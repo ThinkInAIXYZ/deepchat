@@ -1,4 +1,4 @@
-import { signal, Text, View } from 'nsh'
+import { openUrl, signal, Text, View } from 'nsh'
 import {
   checkForUpdate,
   downloadUpdate,
@@ -7,9 +7,17 @@ import {
   shellInfo,
   type AppUpdate
 } from 'nsh/updater'
+import { coreStatus, createUpgradeClient } from '../../api'
+import { currentLocale } from '../../stores/app'
 import { Badge, Button, InlineError, pushToast, tr } from '../../ui'
 
-export function UpdateManager() {
+const GITHUB_RELEASES_URL = 'https://github.com/ThinkInAIXYZ/deepchat/releases'
+
+export interface UpdateManagerProps {
+  channel?: 'stable' | 'beta'
+}
+
+export function UpdateManager(props: UpdateManagerProps = {}) {
   const checking = signal(false)
   const downloading = signal(false)
   const downloaded = signal(false)
@@ -20,9 +28,11 @@ export function UpdateManager() {
   let abortController: AbortController | null = null
 
   let runtimeLabel = 'NSH'
+  let nativeUpdaterConfigured = false
   try {
     const info = shellInfo()
     runtimeLabel = `NSH ${info.nshVersion}${info.version ? ` · ${info.version}` : ''}`
+    nativeUpdaterConfigured = Boolean(info.version)
   } catch {
     runtimeLabel = 'NSH Runtime'
   }
@@ -30,14 +40,52 @@ export function UpdateManager() {
   const handleCheck = async () => {
     checking.set(true)
     errorText.set(null)
+    statusText.set(null)
+    available.set(null)
+    const activeChannel = props.channel ?? 'beta'
+    const locale = currentLocale() === 'system' ? undefined : currentLocale()
+
     try {
-      const result = await checkForUpdate()
-      available.set(result)
-      if (result) {
-        statusText.set(tr('update.versionAvailable', { version: result.version }))
-      } else {
-        statusText.set(tr('update.alreadyUpToDate'))
+      if (nativeUpdaterConfigured) {
+        const result = await checkForUpdate({ channel: activeChannel, locale })
+        available.set(result)
+        statusText.set(
+          result
+            ? tr('update.versionAvailable', { version: result.version })
+            : tr('update.alreadyUpToDate')
+        )
+        return
       }
+
+      if (coreStatus().state === 'ready') {
+        const upgradeClient = createUpgradeClient()
+        await upgradeClient.checkUpdate('manual')
+        const snapshot = await upgradeClient.getUpdateStatus()
+        if (snapshot.status === 'available' && snapshot.updateInfo) {
+          const info = snapshot.updateInfo
+          available.set({
+            version: info.version,
+            notes: info.releaseNotes || null,
+            url: info.githubUrl || info.downloadUrl || GITHUB_RELEASES_URL,
+            canInstall: false,
+            shell: false
+          })
+          statusText.set(tr('update.versionAvailable', { version: info.version }))
+        } else if (snapshot.status === 'not-available') {
+          statusText.set(tr('update.alreadyUpToDate'))
+        } else if (snapshot.status === 'error') {
+          errorText.set(snapshot.error || 'Update check failed.')
+        } else {
+          statusText.set(
+            `Automatic update feed is not configured in this build (${activeChannel}). Check GitHub Releases for manual downloads.`
+          )
+        }
+        return
+      }
+
+      errorText.set(
+        `Update feed is not configured for this build (${activeChannel}) and Core runtime is unavailable.`
+      )
     } catch (err) {
       errorText.set(err instanceof Error ? err.message : String(err))
     } finally {
@@ -88,9 +136,9 @@ export function UpdateManager() {
         />
       </View>
 
-      <Text class="text-xs text-muted-foreground">
-        {statusText() ?? tr('settings.about.latestVersion')}
-      </Text>
+      <If when={statusText()}>
+        {(msg) => <Text class="text-xs text-muted-foreground">{msg()}</Text>}
+      </If>
 
       <If when={progressText()}>{(msg) => <Text class="text-xs text-foreground">{msg()}</Text>}</If>
 
@@ -119,6 +167,16 @@ export function UpdateManager() {
                   icon="download"
                   label={tr('update.installUpdate')}
                   onPress={() => void handleDownload()}
+                />
+              </If>
+              <If when={!upd().canInstall}>
+                <Button
+                  testID="updater-manual-download-btn"
+                  variant="primary"
+                  size="sm"
+                  icon="external-link"
+                  label={tr('update.githubDownload')}
+                  onPress={() => void openUrl(upd().url || GITHUB_RELEASES_URL)}
                 />
               </If>
               <If when={downloading()}>

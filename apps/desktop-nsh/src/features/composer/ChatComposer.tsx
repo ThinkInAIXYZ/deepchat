@@ -50,10 +50,12 @@ export function ChatComposer(props: ChatComposerProps = {}) {
     const value = text().trim()
     const currentAtts = attachments()
     if (!value && currentAtts.length === 0) return
-    setSessionDraft(activeSessionId() ?? '__new__', '')
-    attachments.set([])
     suggestions.set([])
-    void sendChatMessage(value, currentAtts)
+    void sendChatMessage(value, currentAtts).then((accepted) => {
+      if (accepted) {
+        attachments.set([])
+      }
+    })
   }
 
   const handleAttachFiles = async () => {

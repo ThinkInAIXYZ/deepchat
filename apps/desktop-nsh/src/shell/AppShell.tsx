@@ -1,7 +1,15 @@
-import { cleanup, Text, View } from 'nsh'
+import { cleanup, reduceMotion, signal, Text, token, View, type ViewRef } from 'nsh'
 import { ResizablePanel, ResizablePanelGroup } from 'nsh/base'
 import { Window } from 'nsh/desktop'
-import { bootstrapNshCore, coreStatus, installNshApiBridge, onHostRequest } from '../api'
+import type { HistorySearchHit } from '@shared/contracts/routes/sessions.routes'
+import {
+  bootstrapNshCore,
+  coreStatus,
+  createSessionClient,
+  installNshApiBridge,
+  offlinePreviewMode,
+  onHostRequest
+} from '../api'
 import {
   hydrateAppearanceFromCore,
   openSettingsSection,
@@ -13,6 +21,7 @@ import { loadModelCatalog, onboardingRequired } from '../stores/modelCatalogStor
 import { loadProjectsAndAgents } from '../stores/projectStore'
 import {
   activeSessionId,
+  hydrateSidebarGroupMode,
   loadSessions,
   selectSession,
   sessions,
@@ -25,6 +34,7 @@ import {
   mcpOverlaysSlot,
   pluginsHubOpen,
   pluginsHubSlot,
+  registerSidebarAnimator,
   settingsWindowSlot,
   sidebarOpen,
   sidePanelOpen,
@@ -35,13 +45,15 @@ import {
   toggleSidePanel,
   traceDialogSlot
 } from '../stores/uiLayoutStore'
-import { Button, CommandPalette, Dialog, ToastViewport, tr, type CommandItem } from '../ui'
+import { Button, CommandPalette, Dialog, Icon, ToastViewport, tr, type CommandItem } from '../ui'
 import { ChatView } from '../features/chat/ChatView'
 import { NewThreadView } from '../features/chat/NewThreadView'
 import { WelcomeView } from '../features/onboarding/WelcomeView'
 import { Sidebar } from '../features/sidebar/Sidebar'
 import { DatabaseUnlockDialog, pendingUnlockRequest } from './DatabaseUnlockDialog'
+import { DeepLinkConfirmationDialog, handleIncomingDeepLink } from './DeepLinkHandler'
 import { installDesktopIntegration } from './DesktopIntegration'
+import { disposeAppShortcuts, loadAndApplyShortcuts } from './shortcutManager'
 import { TitleBar } from './TitleBar'
 
 export interface AppShellProps {
@@ -51,13 +63,29 @@ export interface AppShellProps {
 
 function hydrateAllFromCore(): void {
   void hydrateAppearanceFromCore()
+  void hydrateSidebarGroupMode()
   void loadSessions()
   void loadModelCatalog()
   void loadProjectsAndAgents()
+  void loadAndApplyShortcuts()
 }
 
 export function AppShell(props: AppShellProps) {
   installNshApiBridge()
+
+  const paletteQuery = signal('')
+  const paletteHistoryHits = signal<HistorySearchHit[]>([])
+  const paletteSearching = signal(false)
+  const coreRetrying = signal(false)
+  let paletteSearchTimer: ReturnType<typeof setTimeout> | null = null
+  let paletteSearchSeq = 0
+  let sidebarContainerRef: ViewRef | null = null
+
+  registerSidebarAnimator(() => {
+    if (!reduceMotion()) {
+      sidebarContainerRef?.animateLayout({ type: 'easeInEaseOut', duration: 200 })
+    }
+  })
 
   const stopStream = subscribeChatStreamEvents()
   const stopHostReq = onHostRequest((req) => {
@@ -66,13 +94,37 @@ export function AppShell(props: AppShellProps) {
       unlockWindowOpen.set(true)
     }
   })
-  const stopDesktop = props.autoConnectDesktop === false ? () => {} : installDesktopIntegration()
+  const stopDesktop =
+    props.autoConnectDesktop === false
+      ? () => {}
+      : installDesktopIntegration({
+          onDeepLink: handleIncomingDeepLink
+        })
+
+  void hydrateSidebarGroupMode()
+  void loadAndApplyShortcuts()
 
   cleanup(() => {
+    registerSidebarAnimator(null)
+    if (paletteSearchTimer) clearTimeout(paletteSearchTimer)
+    disposeAppShortcuts()
     stopStream()
     stopHostReq()
     stopDesktop()
   })
+
+  const retryCoreBootstrap = async () => {
+    if (coreRetrying()) return
+    coreRetrying.set(true)
+    try {
+      await bootstrapNshCore()
+      hydrateAllFromCore()
+    } catch (error) {
+      console.warn('[AppShell] Headless Core retry failed:', error)
+    } finally {
+      coreRetrying.set(false)
+    }
+  }
 
   if (coreStatus().state === 'ready') {
     hydrateAllFromCore()
@@ -86,14 +138,38 @@ export function AppShell(props: AppShellProps) {
       })
   }
 
-  const commandItems = (): CommandItem[] => [
-    ...sessions()
-      .slice(0, 30)
-      .map((s) => ({
-        id: `session::${s.id}`,
-        label: s.title,
-        group: tr('chat.spotlight.kind.session')
-      })),
+  const handlePaletteQueryChange = (q: string) => {
+    paletteQuery.set(q)
+    if (paletteSearchTimer) {
+      clearTimeout(paletteSearchTimer)
+      paletteSearchTimer = null
+    }
+    const trimmed = q.trim()
+    if (!trimmed || coreStatus().state !== 'ready') {
+      paletteHistoryHits.set([])
+      paletteSearching.set(false)
+      return
+    }
+    const seq = ++paletteSearchSeq
+    paletteSearching.set(true)
+    paletteSearchTimer = setTimeout(() => {
+      void createSessionClient()
+        .searchHistory(trimmed, { limit: 40 })
+        .then((hits) => {
+          if (seq === paletteSearchSeq) {
+            paletteHistoryHits.set(Array.isArray(hits) ? hits : [])
+          }
+        })
+        .catch(() => {
+          if (seq === paletteSearchSeq) paletteHistoryHits.set([])
+        })
+        .finally(() => {
+          if (seq === paletteSearchSeq) paletteSearching.set(false)
+        })
+    }, 150)
+  }
+
+  const staticActionItems = (): CommandItem[] => [
     {
       id: 'new-chat',
       label: tr('common.newChat'),
@@ -130,8 +206,101 @@ export function AppShell(props: AppShellProps) {
     }
   ]
 
+  const isRemotePaletteSearch = () =>
+    paletteQuery().trim().length > 0 && coreStatus().state === 'ready'
+
+  const commandItems = (): CommandItem[] => {
+    const q = paletteQuery().trim().toLowerCase()
+    const actions = staticActionItems()
+
+    if (isRemotePaletteSearch()) {
+      const seenSessionIds = new Set<string>()
+      const remoteItems: CommandItem[] = []
+
+      for (const hit of paletteHistoryHits()) {
+        if (hit.kind === 'session') {
+          if (seenSessionIds.has(hit.sessionId)) continue
+          seenSessionIds.add(hit.sessionId)
+          remoteItems.push({
+            id: `session::${hit.sessionId}`,
+            label: hit.title || tr('common.newChat'),
+            group: tr('chat.spotlight.kind.session'),
+            keywords: [q]
+          })
+        } else {
+          const snippet = hit.snippet.replace(/\s+/g, ' ').trim().slice(0, 96)
+          remoteItems.push({
+            id: `session::${hit.sessionId}::${hit.messageId}`,
+            label: `${hit.title || tr('common.newChat')} — ${snippet}`,
+            group: tr('chat.spotlight.kind.message'),
+            keywords: [q]
+          })
+        }
+      }
+
+      for (const s of sessions()) {
+        if (seenSessionIds.has(s.id)) continue
+        if (
+          s.title.toLowerCase().includes(q) ||
+          (s.projectDir && s.projectDir.toLowerCase().includes(q))
+        ) {
+          seenSessionIds.add(s.id)
+          remoteItems.push({
+            id: `session::${s.id}`,
+            label: s.title,
+            group: tr('chat.spotlight.kind.session'),
+            keywords: [q]
+          })
+        }
+      }
+
+      const matchingActions = actions.filter((a) => a.label.toLowerCase().includes(q))
+      return [...remoteItems, ...matchingActions]
+    }
+
+    return [
+      ...sessions().map((s) => ({
+        id: `session::${s.id}`,
+        label: s.title,
+        group: tr('chat.spotlight.kind.session')
+      })),
+      ...actions
+    ]
+  }
+
+  const showCoreUnavailableBanner = () => {
+    if (offlinePreviewMode()) return false
+    const st = coreStatus().state
+    return st === 'failed' || (st === 'stopped' && Boolean(props.autoStartCore))
+  }
+
   const renderMainStage = () => (
     <View class="flex-1 bg-background">
+      <If when={showCoreUnavailableBanner()}>
+        <View
+          testID="core-unavailable-banner"
+          class="px-4 py-2 border-b border-destructive/30 bg-destructive/10 flex-row items-center justify-between gap-3"
+        >
+          <View class="flex-row items-center gap-2 flex-1 min-w-0">
+            <Icon name="circle-alert" size={15} color={token('destructive')} />
+            <Text class="text-xs text-foreground flex-1 truncate">
+              {coreStatus().error
+                ? `DeepChat Core unavailable: ${coreStatus().error}`
+                : 'DeepChat Core is disconnected. Reconnect to resume chatting.'}
+            </Text>
+          </View>
+          <Button
+            testID="core-retry-btn"
+            variant="outline"
+            size="sm"
+            icon="refresh-cw"
+            label="Retry"
+            loading={coreRetrying()}
+            onPress={() => void retryCoreBootstrap()}
+          />
+        </View>
+      </If>
+
       <If when={onboardingRequired()}>
         <WelcomeView />
       </If>
@@ -156,7 +325,12 @@ export function AppShell(props: AppShellProps) {
         <View class="flex-1 bg-sidebar">
           <TitleBar />
           <View class="flex-1 flex-row pb-2 pr-2">
-            <View style={{ width: sidebarOpen() ? 260 : 48 }}>
+            <View
+              ref={(node) => {
+                sidebarContainerRef = node
+              }}
+              style={{ width: sidebarOpen() ? 260 : 48 }}
+            >
               <Sidebar />
             </View>
 
@@ -190,7 +364,11 @@ export function AppShell(props: AppShellProps) {
             open={commandPaletteOpen()}
             testID="global-command-palette"
             placeholder={tr('chat.spotlight.placeholder')}
+            query={paletteQuery()}
+            filterable={!isRemotePaletteSearch()}
+            loading={paletteSearching()}
             items={commandItems()}
+            onQueryChange={handlePaletteQueryChange}
             onSelect={(id) => {
               if (id === 'new-chat') startNewThread()
               else if (id === 'toggle-sidebar') toggleSidebar()
@@ -199,13 +377,21 @@ export function AppShell(props: AppShellProps) {
               else if (id === 'open-plugins') pluginsHubOpen.set(true)
               else if (id === 'open-settings') openSettingsSection('common')
               else if (id.startsWith('session::')) {
-                const sid = id.slice('session::'.length)
-                selectSession(sid)
-                void loadSessionMessages(sid)
+                const rest = id.slice('session::'.length)
+                const sid = rest.split('::')[0]
+                if (sid) {
+                  selectSession(sid)
+                  void loadSessionMessages(sid)
+                }
               }
             }}
-            onClose={() => commandPaletteOpen.set(false)}
+            onClose={() => {
+              commandPaletteOpen.set(false)
+              handlePaletteQueryChange('')
+            }}
           />
+
+          <DeepLinkConfirmationDialog />
 
           <If when={pluginsHubOpen() ? pluginsHubSlot() : null}>
             {(render) => (

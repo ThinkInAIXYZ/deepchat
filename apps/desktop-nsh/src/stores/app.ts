@@ -6,10 +6,22 @@ export type ThemePreference = 'system' | 'light' | 'dark'
 
 export const themePreference = signal<ThemePreference>('system')
 export const currentLocale = signal<string>('en-US')
+export const uiFontScale = signal<number>(1)
 export const settingsWindowOpen = signal(false)
 export const settingsActiveSection = signal<string>('common')
 export const unlockWindowOpen = signal(false)
 export const appReady = signal(false)
+
+export function adjustUiFontScale(action: 'in' | 'out' | 'reset'): void {
+  if (action === 'reset') {
+    uiFontScale.set(1)
+    return
+  }
+  uiFontScale.update((prev) => {
+    const next = action === 'in' ? prev + 0.1 : prev - 0.1
+    return Math.round(Math.min(1.5, Math.max(0.8, next)) * 10) / 10
+  })
+}
 
 export function applyThemePreference(pref: ThemePreference): void {
   themePreference.set(pref)

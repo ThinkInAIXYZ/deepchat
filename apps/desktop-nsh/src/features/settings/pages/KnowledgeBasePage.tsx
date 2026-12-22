@@ -4,7 +4,8 @@ import {
   coreStatus,
   createConfigClient,
   createDeviceClient,
-  createKnowledgeClient
+  createKnowledgeClient,
+  offlinePreviewMode
 } from '../../../api'
 import { availableModels } from '../../../stores/modelCatalogStore'
 import { Badge, Button, Dialog, Input, pushToast, Select, Switch, tr } from '../../../ui'
@@ -102,8 +103,16 @@ export function KnowledgeBasePage() {
       if (coreStatus().state === 'ready') {
         const current = bases().map((b) => b.config)
         await persistConfigs([...current, created])
-      } else {
+      } else if (offlinePreviewMode()) {
         bases.update((list) => [...list, { config: created, files: [] }])
+      } else {
+        pushToast({
+          title: tr('common.error.operationFailed'),
+          description:
+            'Core runtime is unavailable. Start or reconnect Core before adding a knowledge base.',
+          tone: 'error'
+        })
+        return
       }
       draftName.set('')
       createOpen.set(false)

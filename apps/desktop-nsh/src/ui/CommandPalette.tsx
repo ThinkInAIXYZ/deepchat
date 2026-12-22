@@ -6,6 +6,7 @@ import {
   type CommandItem
 } from 'nsh/base'
 import { Icon } from './Icon'
+import { Spinner } from './Spinner'
 import { tr } from './i18n'
 
 export type { CommandItem }
@@ -13,8 +14,12 @@ export type { CommandItem }
 export interface CommandPaletteProps {
   open: boolean
   items: CommandItem[]
+  query?: string
+  filterable?: boolean
+  loading?: boolean
   placeholder?: string
   testID?: string
+  onQueryChange?: (query: string) => void
   onSelect: (id: string) => void
   onClose: () => void
 }
@@ -38,18 +43,26 @@ export function CommandPalette(props: CommandPaletteProps) {
         >
           <BaseCommand
             items={props.items}
+            query={props.query}
+            filterable={props.filterable}
+            loading={props.loading}
             placeholder={props.placeholder ?? tr('chat.spotlight.placeholder')}
             autoFocus
             searchBarClass="h-11 px-3.5 border-b border-border flex-row items-center gap-2.5"
             searchPrefix={<Icon name="search" size={16} color={token('muted-foreground')} />}
             searchSuffix={
-              <BaseButton
-                accessibilityLabel={tr('common.close')}
-                onPress={props.onClose}
-                class="h-7 w-7 rounded-md items-center justify-center hover:bg-accent"
-              >
-                <Icon name="x" size={15} color={token('muted-foreground')} />
-              </BaseButton>
+              <View class="flex-row items-center gap-1.5">
+                <If when={Boolean(props.loading)}>
+                  <Spinner size={14} color={token('muted-foreground')} />
+                </If>
+                <BaseButton
+                  accessibilityLabel={tr('common.close')}
+                  onPress={props.onClose}
+                  class="h-7 w-7 rounded-md items-center justify-center hover:bg-accent"
+                >
+                  <Icon name="x" size={15} color={token('muted-foreground')} />
+                </BaseButton>
+              </View>
             }
             searchClass="flex-1 text-sm text-popover-foreground"
             listClass="p-2"
@@ -67,6 +80,7 @@ export function CommandPalette(props: CommandPaletteProps) {
                 </Text>
               </View>
             }
+            onQueryChange={(e) => props.onQueryChange?.(e.query)}
             onSelect={(e) => {
               props.onSelect(e.id)
               props.onClose()

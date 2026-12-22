@@ -316,7 +316,7 @@ export async function startHeadlessCoreDaemon(
     proxyConfig.initFromConfig(proxySettings.getMode(), proxySettings.getCustomUrl())
 
     const startupWorkloadCoordinator = new StartupWorkloadCoordinator()
-    const startupRunId = `headless-${randomUUID().slice(0, 8)}`
+    const startupRunId = startupWorkloadCoordinator.createRun('main')
     const browserAdapter = createExternalCdpBrowserAdapter({ userDataPath })
     let emittedReady = false
     const markRoutesReady = (dispatcher: RouteDispatcher): void => {

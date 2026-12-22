@@ -304,7 +304,7 @@ impl CoreSupervisor {
                 "clientId": "nsh-native-host",
                 "windowId": 1,
                 "windowKind": "main",
-                "capabilities": ["host_callbacks", "sandbox_http", "shell", "database_unlock", "lifecycle"]
+                "capabilities": ["host_callbacks", "sandbox_http", "shell", "dialog", "database_unlock", "lifecycle"]
             }),
         )
         .map_err(|e| format!("failed to send hello frame: {e}"))?;
@@ -411,10 +411,42 @@ impl CoreSupervisor {
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_string();
-                            let method = frame.get("method").and_then(Value::as_str).unwrap_or("");
+                            let method = frame
+                                .get("method")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
                             let params = frame.get("params").cloned().unwrap_or(Value::Null);
-                            if let Some(res) = try_handle_native_host_callback(
-                                method,
+                            if method.starts_with("dialog.") {
+                                let writer_clone = Arc::clone(&reader_writer);
+                                thread::Builder::new()
+                                    .name("deepchat-native-dialog".into())
+                                    .spawn(move || {
+                                        if let Some(res) =
+                                            try_handle_native_host_callback(&method, &params, None)
+                                        {
+                                            let reply = match res {
+                                                Ok(result) => json!({
+                                                    "type": "host_res",
+                                                    "id": id,
+                                                    "ok": true,
+                                                    "result": result
+                                                }),
+                                                Err(message) => json!({
+                                                    "type": "host_res",
+                                                    "id": id,
+                                                    "ok": false,
+                                                    "error": { "code": "HOST_CALLBACK_ERROR", "message": message }
+                                                }),
+                                            };
+                                            if let Ok(mut w) = writer_clone.lock() {
+                                                let _ = write_frame(&mut *w, &reply);
+                                            }
+                                        }
+                                    })
+                                    .ok();
+                            } else if let Some(res) = try_handle_native_host_callback(
+                                &method,
                                 &params,
                                 reader_sandbox.as_ref(),
                             ) {

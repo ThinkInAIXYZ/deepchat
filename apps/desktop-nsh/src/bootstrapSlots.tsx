@@ -49,5 +49,5 @@ export function registerNshFeatureSlots(): void {
   ))
   cliApprovalSlot.set(() => <CliApprovalDialog />)
   mcpOverlaysSlot.set(() => <McpOverlaysHost />)
-  updaterCardSlot.set(() => <UpdateManager />)
+  updaterCardSlot.set((props) => <UpdateManager channel={props.channel} />)
 }

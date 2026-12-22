@@ -1,28 +1,53 @@
-import { Text, token, View } from 'nsh'
-import { Button as BaseButton } from 'nsh/base'
+import { effect, signal, Text, token, View } from 'nsh'
+import { Button as BaseButton, Input as BaseInput } from 'nsh/base'
+import { writeFile } from 'fs/promises'
+import { coreStatus, createSessionClient, showNativeSaveDialog } from '../../api'
+import { pendingSessionShortcutAction } from '../../shell/shortcutManager'
 import {
+  clearSessionMessages,
   pendingApprovals,
   pendingQueue,
   resolveApprovalDecision
 } from '../../stores/chatStreamStore'
-import { basenameOfPath, defaultChatWorkspacePath } from '../../stores/projectStore'
-import { activeSession, deleteSession, togglePinSession } from '../../stores/sessionStore'
+import {
+  basenameOfPath,
+  defaultChatWorkspacePath,
+  pickWorkspaceFolder,
+  projects
+} from '../../stores/projectStore'
+import {
+  activeSession,
+  deleteSession,
+  moveSessionToProject,
+  renameSession,
+  togglePinSession
+} from '../../stores/sessionStore'
 import {
   chatSearchOpen,
   sidePanelOpen,
   tapeInspectorOpen,
   toggleSidePanel
 } from '../../stores/uiLayoutStore'
-import { Badge, Button, DropdownMenu, Icon, tr } from '../../ui'
+import { Badge, Button, ConfirmDialog, Dialog, DropdownMenu, Icon, pushToast, tr } from '../../ui'
 import { ChatComposer } from '../composer/ChatComposer'
 import { MessageList } from './MessageList'
 import { MessageSearchBar } from './MessageSearchBar'
 
 /**
  * Active conversation view matching DeepChat's ChatTopBar.vue + ChatPage:
- * quiet borderless top bar, centered virtualized message stream, and bottom-docked composer.
+ * quiet borderless top bar with inline rename, export, move, clear, confirm-delete,
+ * centered virtualized message stream, and bottom-docked composer.
  */
 export function ChatView() {
+  const editingTitle = signal(false)
+  const titleDraft = signal('')
+  const deleteConfirmOpen = signal(false)
+  const deleteBusy = signal(false)
+  const clearConfirmOpen = signal(false)
+  const clearBusy = signal(false)
+  const moveDialogOpen = signal(false)
+  const exportBusy = signal(false)
+
   const session = () => activeSession()
   const showProjectBreadcrumb = () => {
     const dir = session()?.projectDir?.trim()
@@ -30,6 +55,131 @@ export function ChatView() {
     const defaultChat = defaultChatWorkspacePath()?.trim()
     if (defaultChat && dir === defaultChat) return false
     return true
+  }
+
+  let handledActionNonce = 0
+  effect(() => {
+    const action = pendingSessionShortcutAction()
+    const current = session()
+    if (!action || !current || action.sessionId !== current.id) return
+    if (action.nonce === handledActionNonce) return
+    handledActionNonce = action.nonce
+    if (action.type === 'clear') {
+      queueMicrotask(() => clearConfirmOpen.set(true))
+    } else if (action.type === 'delete') {
+      queueMicrotask(() => deleteConfirmOpen.set(true))
+    }
+  })
+
+  const beginInlineRename = () => {
+    const current = session()
+    if (!current) return
+    titleDraft.set(current.title)
+    editingTitle.set(true)
+  }
+
+  const commitInlineRename = async () => {
+    const current = session()
+    const nextTitle = titleDraft().trim()
+    editingTitle.set(false)
+    if (!current || !nextTitle || nextTitle === current.title) return
+    await renameSession(current.id, nextTitle)
+  }
+
+  const handleExportFormat = async (format: 'markdown' | 'html' | 'txt' | 'nowledge-mem') => {
+    const current = session()
+    if (!current || exportBusy()) return
+    if (coreStatus().state !== 'ready') {
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: 'Core runtime is unavailable.',
+        tone: 'error'
+      })
+      return
+    }
+    exportBusy.set(true)
+    try {
+      const exported = await createSessionClient().exportSession(current.id, format)
+      const ext =
+        format === 'markdown'
+          ? 'md'
+          : format === 'html'
+            ? 'html'
+            : format === 'txt'
+              ? 'txt'
+              : 'json'
+      const saveRes = await showNativeSaveDialog({
+        title: tr('chat.topbar.share'),
+        defaultPath: exported.filename || `${current.title || 'conversation'}.${ext}`,
+        filters: [{ name: format.toUpperCase(), extensions: [ext] }]
+      })
+      if (saveRes.canceled || !saveRes.filePath) {
+        return
+      }
+      await writeFile(saveRes.filePath, exported.content)
+      pushToast({
+        title: tr('common.exportSuccess'),
+        description: saveRes.filePath,
+        tone: 'success',
+        durationMs: 2800
+      })
+    } catch (error) {
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: error instanceof Error ? error.message : String(error),
+        tone: 'error'
+      })
+    } finally {
+      exportBusy.set(false)
+    }
+  }
+
+  const handleExportObsidian = async (chooseVault: boolean) => {
+    const current = session()
+    if (!current || exportBusy()) return
+    if (coreStatus().state !== 'ready') {
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: 'Core runtime is unavailable.',
+        tone: 'error'
+      })
+      return
+    }
+    exportBusy.set(true)
+    try {
+      const res = await createSessionClient().exportSessionToObsidian(current.id, { chooseVault })
+      if (res.status === 'exported') {
+        pushToast({
+          title: tr('thread.actions.exportObsidian'),
+          description: res.filePath,
+          tone: 'success',
+          durationMs: 2800
+        })
+      }
+    } catch (error) {
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: error instanceof Error ? error.message : String(error),
+        tone: 'error'
+      })
+    } finally {
+      exportBusy.set(false)
+    }
+  }
+
+  const handleMoveToDir = async (dir: string | null) => {
+    const current = session()
+    if (!current) return
+    const ok = await moveSessionToProject(current.id, dir)
+    if (ok) {
+      moveDialogOpen.set(false)
+      pushToast({
+        title: tr('thread.actions.moveConversation'),
+        description: dir ? basenameOfPath(dir) : tr('chat.sidebar.chats'),
+        tone: 'success',
+        durationMs: 2200
+      })
+    }
   }
 
   return (
@@ -45,9 +195,38 @@ export function ChatView() {
               <Icon name="chevron-right" size={12} color={token('muted-foreground')} />
             </View>
           </If>
-          <Text class="text-sm font-medium text-foreground flex-1 truncate">
-            {session()?.title ?? tr('common.newChat')}
-          </Text>
+
+          <If when={!editingTitle()}>
+            <BaseButton
+              testID="chat-title-btn"
+              accessibilityLabel={tr('thread.actions.rename')}
+              onPress={beginInlineRename}
+              class="flex-1 flex-row items-center rounded-md px-1.5 py-1 hover:bg-accent/60"
+            >
+              <Text class="text-sm font-medium text-foreground flex-1 truncate">
+                {session()?.title ?? tr('common.newChat')}
+              </Text>
+            </BaseButton>
+          </If>
+
+          <If when={editingTitle()}>
+            <View class="flex-1 flex-row items-center gap-1.5 pr-2">
+              <BaseInput
+                testID="chat-title-inline-input"
+                value={titleDraft()}
+                autoFocus
+                class="flex-1 h-7 px-2 rounded-md border border-primary bg-background text-sm text-foreground"
+                onChange={(ev) => titleDraft.set(ev.value)}
+                onSubmit={() => void commitInlineRename()}
+                onBlur={() => void commitInlineRename()}
+                onKeyDown={(ev) => {
+                  if (ev.key === 'Escape') {
+                    editingTitle.set(false)
+                  }
+                }}
+              />
+            </View>
+          </If>
         </View>
 
         <View class="flex-row items-center gap-1">
@@ -87,6 +266,70 @@ export function ChatView() {
               align="end"
               items={[
                 {
+                  id: 'export-md',
+                  label: `${tr('artifacts.markdownDocument')} (.md)`,
+                  icon: 'file-text',
+                  disabled: exportBusy(),
+                  onSelect: () => void handleExportFormat('markdown')
+                },
+                {
+                  id: 'export-html',
+                  label: `${tr('artifacts.htmlDocument')} (.html)`,
+                  icon: 'globe',
+                  disabled: exportBusy(),
+                  onSelect: () => void handleExportFormat('html')
+                },
+                {
+                  id: 'export-txt',
+                  label: `${tr('thread.actions.exportText')} (.txt)`,
+                  icon: 'file-text',
+                  disabled: exportBusy(),
+                  onSelect: () => void handleExportFormat('txt')
+                },
+                {
+                  id: 'export-nowledge',
+                  label: `${tr('thread.actions.exportNowledgeMem')} (.json)`,
+                  icon: 'brain',
+                  disabled: exportBusy(),
+                  onSelect: () => void handleExportFormat('nowledge-mem')
+                },
+                {
+                  id: 'export-obsidian',
+                  label: tr('thread.actions.exportObsidian'),
+                  icon: 'book-open',
+                  separatorBefore: true,
+                  disabled: exportBusy(),
+                  onSelect: () => void handleExportObsidian(false)
+                },
+                {
+                  id: 'export-obsidian-vault',
+                  label: tr('thread.actions.chooseObsidianVault'),
+                  icon: 'folder-open',
+                  disabled: exportBusy(),
+                  onSelect: () => void handleExportObsidian(true)
+                }
+              ]}
+              trigger={
+                <View
+                  testID="chat-export-btn"
+                  accessibilityLabel={tr('chat.topbar.share')}
+                  class="h-7 w-7 rounded-md items-center justify-center hover:bg-accent"
+                >
+                  <Icon name="share" size={15} color={token('muted-foreground')} />
+                </View>
+              }
+            />
+
+            <DropdownMenu
+              align="end"
+              items={[
+                {
+                  id: 'rename',
+                  label: tr('thread.actions.rename'),
+                  icon: 'pencil',
+                  onSelect: beginInlineRename
+                },
+                {
                   id: 'pin',
                   label: session()?.isPinned
                     ? tr('thread.actions.unpin')
@@ -98,15 +341,24 @@ export function ChatView() {
                   }
                 },
                 {
+                  id: 'move',
+                  label: tr('thread.actions.moveConversation'),
+                  icon: 'arrow-right',
+                  onSelect: () => moveDialogOpen.set(true)
+                },
+                {
+                  id: 'clear',
+                  label: tr('thread.actions.cleanMessages'),
+                  icon: 'x',
+                  onSelect: () => clearConfirmOpen.set(true)
+                },
+                {
                   id: 'delete',
                   label: tr('thread.actions.delete'),
                   icon: 'trash-2',
                   destructive: true,
                   separatorBefore: true,
-                  onSelect: () => {
-                    const s = session()
-                    if (s) void deleteSession(s.id)
-                  }
+                  onSelect: () => deleteConfirmOpen.set(true)
                 }
               ]}
               trigger={
@@ -166,6 +418,114 @@ export function ChatView() {
       </If>
 
       <ChatComposer maxWidth={780} />
+
+      <ConfirmDialog
+        open={clearConfirmOpen()}
+        testID="chat-clear-confirm-dialog"
+        title={tr('dialog.cleanMessages.title')}
+        description={tr('dialog.cleanMessages.description')}
+        confirmLabel={tr('common.confirm')}
+        cancelLabel={tr('common.cancel')}
+        destructive
+        loading={clearBusy()}
+        onConfirm={() => {
+          const s = session()
+          if (!s || clearBusy()) return
+          clearBusy.set(true)
+          void clearSessionMessages(s.id).finally(() => {
+            clearBusy.set(false)
+            clearConfirmOpen.set(false)
+          })
+        }}
+        onCancel={() => {
+          if (!clearBusy()) clearConfirmOpen.set(false)
+        }}
+      />
+
+      <ConfirmDialog
+        open={deleteConfirmOpen()}
+        testID="chat-delete-confirm-dialog"
+        title={tr('dialog.delete.title')}
+        description={session()?.title ?? tr('dialog.delete.description')}
+        confirmLabel={tr('dialog.delete.confirm')}
+        cancelLabel={tr('dialog.cancel')}
+        destructive
+        loading={deleteBusy()}
+        onConfirm={() => {
+          const s = session()
+          if (!s || deleteBusy()) return
+          deleteBusy.set(true)
+          void deleteSession(s.id).finally(() => {
+            deleteBusy.set(false)
+            deleteConfirmOpen.set(false)
+          })
+        }}
+        onCancel={() => {
+          if (!deleteBusy()) deleteConfirmOpen.set(false)
+        }}
+      />
+
+      <Dialog
+        open={moveDialogOpen()}
+        testID="chat-move-project-dialog"
+        title={tr('thread.actions.moveConversation')}
+        description="Choose a workspace folder for this conversation."
+        width={460}
+        onClose={() => moveDialogOpen.set(false)}
+        footer={
+          <>
+            <Button
+              variant="outline"
+              label={tr('common.project.openFolder')}
+              icon="folder-open"
+              onPress={() => {
+                void pickWorkspaceFolder().then((picked) => {
+                  if (picked) void handleMoveToDir(picked)
+                })
+              }}
+            />
+            <Button
+              variant="ghost"
+              label={tr('common.cancel')}
+              onPress={() => moveDialogOpen.set(false)}
+            />
+          </>
+        }
+      >
+        <View class="gap-1.5">
+          <BaseButton
+            onPress={() => void handleMoveToDir(defaultChatWorkspacePath() || null)}
+            class="w-full flex-row items-center justify-between px-3 py-2 rounded-md hover:bg-accent"
+          >
+            <View class="flex-row items-center gap-2">
+              <Icon name="message-square" size={14} color={token('muted-foreground')} />
+              <Text class="text-sm text-foreground">{tr('chat.sidebar.chats')}</Text>
+            </View>
+            <If when={!showProjectBreadcrumb()}>
+              <Icon name="check" size={14} color={token('primary')} />
+            </If>
+          </BaseButton>
+          <Each of={projects()}>
+            {(proj) => (
+              <BaseButton
+                onPress={() => void handleMoveToDir(proj().path)}
+                class="w-full flex-row items-center justify-between px-3 py-2 rounded-md hover:bg-accent"
+              >
+                <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                  <Icon name="folder" size={14} color={token('muted-foreground')} />
+                  <View class="flex-1 min-w-0">
+                    <Text class="text-sm text-foreground truncate">{proj().name}</Text>
+                    <Text class="text-xs text-muted-foreground truncate">{proj().path}</Text>
+                  </View>
+                </View>
+                <If when={session()?.projectDir === proj().path}>
+                  <Icon name="check" size={14} color={token('primary')} />
+                </If>
+              </BaseButton>
+            )}
+          </Each>
+        </View>
+      </Dialog>
     </View>
   )
 }

@@ -1,8 +1,8 @@
-import { List, Scroll, signal, Text, View } from 'nsh'
+import { effect, List, Scroll, signal, Text, View } from 'nsh'
 import { Button as BaseButton, ResizablePanel, ResizablePanelGroup } from 'nsh/base'
-import { coreStatus, createSessionClient } from '../../api'
+import { coreStatus, createSessionClient, offlinePreviewMode } from '../../api'
 import { activeSessionId } from '../../stores/sessionStore'
-import { Badge, Button, EmptyState, pushToast } from '../../ui'
+import { Badge, Button, EmptyState, InlineError, pushToast } from '../../ui'
 
 interface TapeEntrySummary {
   entryId: number
@@ -30,21 +30,52 @@ const DEMO_TAPE: TapeEntrySummary[] = [
 ]
 
 export function TapeInspectorPanel() {
-  const entries = signal<TapeEntrySummary[]>(DEMO_TAPE)
+  const entries = signal<TapeEntrySummary[]>(offlinePreviewMode() ? DEMO_TAPE : [])
   const tapeIncarnationId = signal<string | null>(null)
-  const selectedEntryId = signal<number | null>(DEMO_TAPE[0]?.entryId ?? null)
-  const detailJson = signal<string>(JSON.stringify(DEMO_TAPE[0], null, 2))
+  const selectedEntryId = signal<number | null>(
+    offlinePreviewMode() ? (DEMO_TAPE[0]?.entryId ?? null) : null
+  )
+  const detailJson = signal<string>(
+    offlinePreviewMode() ? JSON.stringify(DEMO_TAPE[0], null, 2) : ''
+  )
+  const loadError = signal<string | null>(null)
+  const loading = signal(false)
 
   const refresh = async () => {
     const sid = activeSessionId()
-    if (!sid || coreStatus().state !== 'ready') return
+    if (!sid) {
+      if (!offlinePreviewMode()) {
+        entries.set([])
+        selectedEntryId.set(null)
+        detailJson.set('')
+        tapeIncarnationId.set(null)
+        loadError.set(null)
+      }
+      return
+    }
+    if (coreStatus().state !== 'ready') {
+      if (!offlinePreviewMode()) {
+        entries.set([])
+        selectedEntryId.set(null)
+        detailJson.set('')
+        loadError.set(coreStatus().error || 'Headless Core is unavailable.')
+      }
+      return
+    }
+    loading.set(true)
+    loadError.set(null)
     try {
       const page = await createSessionClient().listTapeInspectorPage({
         sessionId: sid,
         mode: 'tail',
         limit: 100
       })
-      if (page.status !== 'ok') return
+      if (page.status !== 'ok') {
+        entries.set([])
+        selectedEntryId.set(null)
+        detailJson.set('')
+        return
+      }
       tapeIncarnationId.set(page.tapeIncarnationId)
       const mapped = (page.records ?? []).map((e) => ({
         entryId: e.entryId,
@@ -56,9 +87,17 @@ export function TapeInspectorPanel() {
       entries.set(mapped)
       if (mapped[0]) {
         void selectEntry(mapped[0])
+      } else {
+        selectedEntryId.set(null)
+        detailJson.set('')
       }
-    } catch {
-      // keep existing entries
+    } catch (err) {
+      entries.set([])
+      selectedEntryId.set(null)
+      detailJson.set('')
+      loadError.set(err instanceof Error ? err.message : String(err))
+    } finally {
+      loading.set(false)
     }
   }
 
@@ -82,9 +121,13 @@ export function TapeInspectorPanel() {
     detailJson.set(JSON.stringify(entry, null, 2))
   }
 
-  if (coreStatus().state === 'ready') {
-    void refresh()
-  }
+  effect(() => {
+    const sid = activeSessionId()
+    const state = coreStatus().state
+    void sid
+    void state
+    queueMicrotask(() => void refresh())
+  })
 
   return (
     <View testID="tape-inspector-panel" style={{ height: 500 }} class="gap-2">
@@ -121,20 +164,27 @@ export function TapeInspectorPanel() {
         </View>
       </View>
 
-      <ResizablePanelGroup
-        axis="horizontal"
-        class="flex-1 rounded-lg border border-border overflow-hidden"
-        handleClass="w-1 bg-border hover:bg-primary/40"
-      >
-        <ResizablePanel size={340} minSize={220}>
-          <If when={entries().length === 0}>
-            <EmptyState
-              icon="activity"
-              title="No tape entries"
-              description="Send a message to inspect execution journal records."
-            />
-          </If>
-          <If when={entries().length > 0}>
+      <If when={loadError()}>{(err) => <InlineError message={err()} />}</If>
+
+      <If when={!loadError() && entries().length === 0}>
+        <EmptyState
+          icon="scan-search"
+          title={activeSessionId() ? 'No tape records' : 'No active session'}
+          description={
+            activeSessionId()
+              ? 'No execution tape entries have been recorded for this session yet.'
+              : 'Open a conversation to inspect its execution tape.'
+          }
+        />
+      </If>
+
+      <If when={entries().length > 0}>
+        <ResizablePanelGroup
+          axis="horizontal"
+          class="flex-1 rounded-lg border border-border overflow-hidden"
+          handleClass="w-1 bg-border hover:bg-primary/40"
+        >
+          <ResizablePanel size={340} minSize={220}>
             <List
               each={entries()}
               keyExtractor={(item) => String(item.entryId)}
@@ -159,15 +209,15 @@ export function TapeInspectorPanel() {
                 </BaseButton>
               )}
             </List>
-          </If>
-        </ResizablePanel>
+          </ResizablePanel>
 
-        <ResizablePanel minSize={300}>
-          <Scroll class="flex-1 bg-muted/30 p-3">
-            <Text class="text-xs font-mono text-foreground">{detailJson()}</Text>
-          </Scroll>
-        </ResizablePanel>
-      </ResizablePanelGroup>
+          <ResizablePanel minSize={300}>
+            <Scroll class="flex-1 bg-muted/30 p-3">
+              <Text class="text-xs font-mono text-foreground">{detailJson()}</Text>
+            </Scroll>
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      </If>
     </View>
   )
 }

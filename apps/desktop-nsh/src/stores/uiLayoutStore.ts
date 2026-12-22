@@ -31,7 +31,14 @@ export const freefallGuideSlot = signal<SlotRenderer | null>(null)
 export const cliApprovalSlot = signal<SlotRenderer | null>(null)
 export const mcpOverlaysSlot = signal<SlotRenderer | null>(null)
 
+let sidebarAnimator: (() => void) | null = null
+
+export function registerSidebarAnimator(fn: (() => void) | null): void {
+  sidebarAnimator = fn
+}
+
 export function toggleSidebar(): void {
+  sidebarAnimator?.()
   sidebarOpen.update((v) => !v)
 }
 

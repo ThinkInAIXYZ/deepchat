@@ -3271,6 +3271,22 @@ export async function createCoreComposition(dependencies: {
     scheduleMainStartupTask(
       mainRunId,
       {
+        id: 'main:dim-session-recovery',
+        target: 'main',
+        phase: 'deferred',
+        resource: 'io',
+        labelKey: 'startup.main.mcpInit',
+        run: async () => {
+          await recoverDimSessions()
+        }
+      },
+      'Failed to schedule interrupted session recovery:',
+      { component: 'mcp_integration', category: 'unknown' }
+    )
+
+    scheduleMainStartupTask(
+      mainRunId,
+      {
         id: 'main:floating-button',
         target: 'main',
         phase: 'deferred',
@@ -3797,7 +3813,26 @@ export async function createCoreComposition(dependencies: {
       translation: sessionTranslation,
       usageStats: usageStatsService,
       tapeInspectorHeadWatcher,
-      sessionReferences: sessionData.sessionReferences
+      sessionReferences: sessionData.sessionReferences,
+      onBeforeRestoreSession: async (sessionId: string) => {
+        const binding = sessionData.database.dimSessionBindingsTable.get(sessionId)
+        const pendingRows = sessionData.database.deepchatMessagesTable
+          .getByStatus('pending')
+          .filter((row) => row.session_id === sessionId)
+        if (binding) {
+          if (binding.status === 'generating' || pendingRows.length > 0) {
+            await dimAgent.runtime.open(sessionId)
+          }
+          return
+        }
+        if (pendingRows.length > 0) {
+          sessionData.transcript.recoverPendingMessages({
+            forceRecoverMessagesBySession: new Map([
+              [sessionId, new Set(pendingRows.map((r) => r.id))]
+            ])
+          })
+        }
+      }
     })
     const agentRoutes = createAgentRoutes({
       agentSettings,

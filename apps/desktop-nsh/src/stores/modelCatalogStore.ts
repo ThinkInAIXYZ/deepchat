@@ -1,11 +1,14 @@
-import { computed, signal } from 'nsh'
+import { computed, signal, Storage } from 'nsh'
 import {
   coreStatus,
   createConfigClient,
   createModelClient,
+  createOnboardingClient,
   createProviderCatalogClient,
   createProviderClient
 } from '../api'
+
+const ONBOARDING_DISMISSED_KEY = 'deepchat.nsh.onboardingDismissed'
 
 export interface ModelSummary {
   id: string
@@ -42,6 +45,23 @@ export const temperatureSetting = signal<number>(0.7)
 export const maxTokensSetting = signal<number>(4096)
 export const systemPromptSetting = signal<string>('')
 export const onboardingRequired = signal<boolean>(false)
+export const onboardingDismissed = signal<boolean>(false)
+
+export async function dismissOnboarding(): Promise<void> {
+  onboardingDismissed.set(true)
+  onboardingRequired.set(false)
+  try {
+    await Storage.setItem(ONBOARDING_DISMISSED_KEY, '1')
+  } catch {
+    // ignore storage errors in headless environments
+  }
+  if (coreStatus().state === 'ready') {
+    await Promise.allSettled([
+      createOnboardingClient().complete({ force: true }),
+      createConfigClient().setSetting('init_complete', true)
+    ])
+  }
+}
 
 export const llmProviders = computed(() => providerSummaries().filter((p) => !isAcpProvider(p)))
 export const enabledProviders = computed(() => llmProviders().filter((p) => p.enable))
@@ -138,11 +158,24 @@ export async function loadModelCatalog(): Promise<void> {
     const modelClient = createModelClient()
     const configClient = createConfigClient()
 
-    const [rawSummaries, agentCfgRes, preferredRes, defaultRes] = await Promise.all([
+    const [
+      rawSummaries,
+      agentCfgRes,
+      preferredRes,
+      defaultRes,
+      onboardingStateRes,
+      dismissedCfgRes,
+      localDismissed
+    ] = await Promise.all([
       providerClient.getProviderSummaries(),
       configClient.resolveDeepChatAgentConfig('deepchat').catch(() => undefined),
       configClient.getSetting('preferredModel').catch(() => undefined),
-      configClient.getSetting('defaultModel').catch(() => undefined)
+      configClient.getSetting('defaultModel').catch(() => undefined),
+      createOnboardingClient()
+        .getState()
+        .catch(() => null),
+      configClient.getSetting('init_complete').catch(() => undefined),
+      Storage.getItem(ONBOARDING_DISMISSED_KEY).catch(() => null)
     ])
     // Match original DeepChat ModelProviderSettings.vue: ACP is managed separately on ACP Agent page.
     const summaries = rawSummaries.filter((p) => !isAcpProvider(p))
@@ -210,7 +243,13 @@ export async function loadModelCatalog(): Promise<void> {
     }))
 
     providerSummaries.set(nextList)
-    onboardingRequired.set(enabled.length === 0)
+    const alreadyDismissed =
+      onboardingDismissed() ||
+      Boolean(dismissedCfgRes) ||
+      localDismissed === '1' ||
+      onboardingStateRes?.status === 'completed'
+    onboardingDismissed.set(alreadyDismissed)
+    onboardingRequired.set(enabled.length === 0 && !alreadyDismissed)
 
     const allEnabledModels = nextList.filter((p) => p.enable).flatMap((p) => p.models)
     const findModel = (sel?: { providerId?: string; modelId?: string } | null) =>

@@ -1,5 +1,6 @@
-import { computed, signal } from 'nsh'
-import { coreStatus, createSessionClient } from '../api'
+import { computed, LayoutAnimation, reduceMotion, signal, Storage } from 'nsh'
+import { coreStatus, createSessionClient, offlinePreviewMode } from '../api'
+import { pushToast, tr } from '../ui'
 import {
   archivedProjectPaths,
   basenameOfPath,
@@ -29,7 +30,7 @@ export interface SessionSummary {
   modelId?: string | null
   isPinned: boolean
   updatedAt: number
-  status?: 'idle' | 'generating' | 'error'
+  status?: 'idle' | 'generating' | 'completed' | 'error'
   isGenerating?: boolean
 }
 
@@ -62,6 +63,38 @@ export const sessionsError = signal<string | null>(null)
 export const groupBatches = signal<Record<string, SessionGroupBatch>>({})
 export const sidebarGroupMode = signal<'project' | 'date'>('project')
 export const draftBySession = signal<Record<string, string>>({})
+
+const SIDEBAR_GROUP_MODE_STORAGE_KEY = 'deepchat.nsh.sidebarGroupMode'
+
+function animateSingleRowMutation(): void {
+  if (reduceMotion()) return
+  try {
+    LayoutAnimation.configureNext({
+      duration: 180,
+      update: { type: 'easeInEaseOut' },
+      create: { type: 'easeOut', property: 'opacity' },
+      delete: { type: 'easeOut', property: 'opacity' }
+    })
+  } catch {
+    // ignore in headless test environments
+  }
+}
+
+export async function hydrateSidebarGroupMode(): Promise<void> {
+  try {
+    const local = await Storage.getItem(SIDEBAR_GROUP_MODE_STORAGE_KEY)
+    if (local === 'project' || local === 'date') {
+      sidebarGroupMode.set(local)
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function setSidebarGroupMode(mode: 'project' | 'date'): void {
+  sidebarGroupMode.set(mode)
+  void Storage.setItem(SIDEBAR_GROUP_MODE_STORAGE_KEY, mode).catch(() => {})
+}
 
 let sessionListEpoch = 0
 
@@ -103,7 +136,13 @@ function mapRawSessionItem(item: {
 }): SessionSummary {
   const rawStatus = item.status
   const status: SessionSummary['status'] =
-    rawStatus === 'error' ? 'error' : rawStatus === 'generating' ? 'generating' : 'idle'
+    rawStatus === 'error'
+      ? 'error'
+      : rawStatus === 'generating'
+        ? 'generating'
+        : rawStatus === 'completed'
+          ? 'completed'
+          : 'idle'
   return {
     id: item.id,
     title: item.title || 'New Chat',
@@ -441,7 +480,7 @@ export async function createNewSession(options?: {
   title?: string
   projectDir?: string | null
   agentId?: string
-}): Promise<SessionSummary> {
+}): Promise<SessionSummary | null> {
   const agentId = options?.agentId ?? selectedAgentId() ?? 'deepchat'
   const projectDir =
     options?.projectDir !== undefined ? options.projectDir : (selectedProjectPath() ?? null)
@@ -459,12 +498,27 @@ export async function createNewSession(options?: {
         updatedAt: Date.now(),
         status: 'idle'
       }
+      animateSingleRowMutation()
       sessions.update((list) => [created, ...list.filter((s) => s.id !== created.id)])
       activeSessionId.set(created.id)
       return created
     } catch (error) {
-      console.warn('[SessionStore] createDraftSession fallback:', error)
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: error instanceof Error ? error.message : String(error),
+        tone: 'error'
+      })
+      return null
     }
+  }
+
+  if (!offlinePreviewMode()) {
+    pushToast({
+      title: tr('common.error.operationFailed'),
+      description: 'Core runtime is unavailable. Reconnect Core to start a new conversation.',
+      tone: 'error'
+    })
+    return null
   }
 
   const local: SessionSummary = {
@@ -476,6 +530,7 @@ export async function createNewSession(options?: {
     updatedAt: Date.now(),
     status: 'idle'
   }
+  animateSingleRowMutation()
   sessions.update((list) => [local, ...list])
   activeSessionId.set(local.id)
   return local
@@ -483,6 +538,13 @@ export async function createNewSession(options?: {
 
 export function selectSession(sessionId: string | null): void {
   activeSessionId.set(sessionId)
+  if (sessionId) {
+    sessions.update((list) =>
+      list.map((s) =>
+        s.id === sessionId && s.status === 'completed' ? { ...s, status: 'idle' } : s
+      )
+    )
+  }
   if (coreStatus().state === 'ready') {
     const client = createSessionClient()
     if (sessionId) {
@@ -493,47 +555,96 @@ export function selectSession(sessionId: string | null): void {
   }
 }
 
-export async function renameSession(sessionId: string, title: string): Promise<void> {
+export async function renameSession(sessionId: string, title: string): Promise<boolean> {
   const trimmed = title.trim()
-  if (!trimmed) return
-  sessions.update((list) =>
-    list.map((s) => (s.id === sessionId ? { ...s, title: trimmed, updatedAt: Date.now() } : s))
-  )
+  if (!trimmed) return false
   if (coreStatus().state === 'ready') {
     try {
       await createSessionClient().renameSession(sessionId, trimmed)
     } catch (error) {
-      console.warn('[SessionStore] rename failed:', error)
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: error instanceof Error ? error.message : String(error),
+        tone: 'error'
+      })
+      return false
     }
   }
+  sessions.update((list) =>
+    list.map((s) => (s.id === sessionId ? { ...s, title: trimmed, updatedAt: Date.now() } : s))
+  )
+  return true
+}
+
+export async function moveSessionToProject(
+  sessionId: string,
+  projectDir: string | null
+): Promise<boolean> {
+  if (coreStatus().state === 'ready') {
+    try {
+      await createSessionClient().setSessionProjectDir(sessionId, projectDir)
+    } catch (error) {
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: error instanceof Error ? error.message : String(error),
+        tone: 'error'
+      })
+      return false
+    }
+  }
+  animateSingleRowMutation()
+  sessions.update((list) =>
+    list.map((s) => (s.id === sessionId ? { ...s, projectDir, updatedAt: Date.now() } : s))
+  )
+  return true
 }
 
 export async function togglePinSession(sessionId: string): Promise<void> {
   const current = sessions().find((s) => s.id === sessionId)
   if (!current) return
   const nextPinned = !current.isPinned
-  sessions.update((list) =>
-    list.map((s) => (s.id === sessionId ? { ...s, isPinned: nextPinned } : s))
-  )
   if (coreStatus().state === 'ready') {
     try {
       await createSessionClient().toggleSessionPinned(sessionId, nextPinned)
     } catch (error) {
-      console.warn('[SessionStore] togglePinned failed:', error)
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: error instanceof Error ? error.message : String(error),
+        tone: 'error'
+      })
+      return
     }
   }
+  animateSingleRowMutation()
+  sessions.update((list) =>
+    list.map((s) => (s.id === sessionId ? { ...s, isPinned: nextPinned } : s))
+  )
 }
 
-export async function deleteSession(sessionId: string): Promise<void> {
-  sessions.update((list) => list.filter((s) => s.id !== sessionId))
-  if (activeSessionId() === sessionId) {
-    activeSessionId.set(null)
-  }
+export async function deleteSession(sessionId: string): Promise<boolean> {
   if (coreStatus().state === 'ready') {
     try {
       await createSessionClient().deleteSession(sessionId)
     } catch (error) {
-      console.warn('[SessionStore] delete failed:', error)
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: error instanceof Error ? error.message : String(error),
+        tone: 'error'
+      })
+      return false
     }
+  } else if (!offlinePreviewMode()) {
+    pushToast({
+      title: tr('common.error.operationFailed'),
+      description: 'Core runtime is unavailable. Cannot delete session while disconnected.',
+      tone: 'error'
+    })
+    return false
   }
+  animateSingleRowMutation()
+  sessions.update((list) => list.filter((s) => s.id !== sessionId))
+  if (activeSessionId() === sessionId) {
+    activeSessionId.set(null)
+  }
+  return true
 }

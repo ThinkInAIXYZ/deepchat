@@ -30,10 +30,11 @@ import {
 interface ContentFreeMemoryHealth {
   status: 'healthy' | 'degraded' | 'disabled' | 'unknown'
   degradeReason: 'none' | 'embedding_unavailable' | 'queue_backpressure' | 'vector_rebuilding'
-  queueDepth: number
-  avgLatencyMs: number
-  vectorReady: boolean
-  checkedAtIso: string
+  queueDepth: number | null
+  embeddingPending: number | null
+  avgLatencyMs: number | null
+  vectorReady: boolean | null
+  checkedAtIso: string | null
 }
 
 interface DirectiveRow {
@@ -54,12 +55,13 @@ export function MemorySettingsPage() {
   const newDirectiveText = signal('')
   const clearConfirmOpen = signal(false)
   const health = signal<ContentFreeMemoryHealth>({
-    status: 'healthy',
+    status: 'unknown',
     degradeReason: 'none',
-    queueDepth: 0,
-    avgLatencyMs: 18,
-    vectorReady: true,
-    checkedAtIso: new Date().toISOString()
+    queueDepth: null,
+    embeddingPending: null,
+    avgLatencyMs: null,
+    vectorReady: null,
+    checkedAtIso: null
   })
   const nowledgeEnabled = signal(false)
   const nowledgeBaseUrl = signal('http://127.0.0.1:14242')
@@ -96,24 +98,57 @@ export function MemorySettingsPage() {
         archivedCount.set(typeof st.archived === 'number' ? st.archived : 0)
       }
       if (h) {
-        const rawHealth = h as unknown as Record<string, unknown>
+        const circuitState = h.runtime?.agent?.queryEmbeddingCircuit?.state ?? 'closed'
+        const embedErrors = h.embeddings?.error ?? 0
+        const embedPending = h.embeddings?.pending ?? 0
+        const embedStale = h.embeddings?.stale ?? 0
+        const queueDepth = h.runtime?.process?.extractionQueue?.depth ?? 0
+        const backlogPending = h.runtime?.process?.embeddingBacklog?.pending ?? 0
+        const vectorStats = h.runtime?.process?.vector
+        const warmupFailed = vectorStats?.warmupFailed ?? 0
+        const drainDist = h.runtime?.agent?.embedding?.drainDurationMs
+        const avgLatencyMs =
+          drainDist && drainDist.samples > 0 && drainDist.p50 !== null
+            ? Math.round(drainDist.p50)
+            : null
+        const vectorReady = vectorStats
+          ? warmupFailed === 0 && (vectorStats.openStores > 0 || h.totalRows === 0)
+          : null
+
+        let degradeReason: ContentFreeMemoryHealth['degradeReason'] = 'none'
+        if (circuitState !== 'closed' || embedErrors > 0) {
+          degradeReason = 'embedding_unavailable'
+        } else if (queueDepth > 16 || backlogPending > 32) {
+          degradeReason = 'queue_backpressure'
+        } else if (embedPending > 0 || embedStale > 0 || warmupFailed > 0) {
+          degradeReason = 'vector_rebuilding'
+        }
+
+        const isEnabled = resolvedCfg ? Boolean(resolvedCfg.memoryEnabled) : memoryEnabled()
+        const status: ContentFreeMemoryHealth['status'] = !isEnabled
+          ? 'disabled'
+          : degradeReason !== 'none' || (h.maintenance?.failed ?? 0) > 0
+            ? 'degraded'
+            : 'healthy'
+
         health.set({
-          status:
-            rawHealth.status === 'healthy' ||
-            rawHealth.status === 'degraded' ||
-            rawHealth.status === 'disabled'
-              ? rawHealth.status
-              : 'unknown',
-          degradeReason:
-            rawHealth.degradeReason === 'embedding_unavailable' ||
-            rawHealth.degradeReason === 'queue_backpressure' ||
-            rawHealth.degradeReason === 'vector_rebuilding'
-              ? rawHealth.degradeReason
-              : 'none',
-          queueDepth: typeof rawHealth.queueDepth === 'number' ? rawHealth.queueDepth : 0,
-          avgLatencyMs: typeof rawHealth.avgLatencyMs === 'number' ? rawHealth.avgLatencyMs : 0,
-          vectorReady: Boolean(rawHealth.vectorReady ?? true),
+          status,
+          degradeReason,
+          queueDepth,
+          embeddingPending: embedPending,
+          avgLatencyMs,
+          vectorReady,
           checkedAtIso: new Date().toISOString()
+        })
+      } else {
+        health.set({
+          status: memoryEnabled() ? 'unknown' : 'disabled',
+          degradeReason: 'none',
+          queueDepth: null,
+          embeddingPending: null,
+          avgLatencyMs: null,
+          vectorReady: null,
+          checkedAtIso: null
         })
       }
       directives.set(
@@ -225,18 +260,41 @@ export function MemorySettingsPage() {
         <View testID="memory-health-panel" class="gap-2">
           <View class="flex-row flex-wrap items-center gap-2">
             <StatusPill
-              status={health().status === 'healthy' ? 'connected' : 'warning'}
+              status={
+                health().status === 'healthy'
+                  ? 'connected'
+                  : health().status === 'disabled' || health().status === 'unknown'
+                    ? 'idle'
+                    : 'warning'
+              }
               label={`Status: ${health().status}`}
             />
             <Badge label={`Degrade: ${health().degradeReason}`} variant="outline" />
-            <Badge label={`Queue: ${health().queueDepth}`} variant="secondary" />
-            <Badge label={`Latency: ${health().avgLatencyMs}ms`} variant="secondary" />
             <Badge
-              label={`Vector Ready: ${health().vectorReady ? 'true' : 'false'}`}
-              variant={health().vectorReady ? 'success' : 'warning'}
+              label={`Queue: ${health().queueDepth === null ? '—' : health().queueDepth}`}
+              variant="secondary"
             />
+            <Badge
+              label={`Latency: ${health().avgLatencyMs === null ? '—' : `${health().avgLatencyMs}ms`}`}
+              variant="secondary"
+            />
+            <Badge
+              label={`Vector Ready: ${health().vectorReady === null ? 'unknown' : health().vectorReady ? 'true' : 'false'}`}
+              variant={
+                health().vectorReady === null
+                  ? 'outline'
+                  : health().vectorReady
+                    ? 'success'
+                    : 'warning'
+              }
+            />
+            <If when={health().embeddingPending !== null && (health().embeddingPending ?? 0) > 0}>
+              <Badge label={`Pending: ${health().embeddingPending}`} variant="outline" />
+            </If>
           </View>
-          <Text class="text-xs text-muted-foreground">{health().checkedAtIso}</Text>
+          <Text class="text-xs text-muted-foreground">
+            {health().checkedAtIso ?? 'Not yet inspected'}
+          </Text>
         </View>
       </SettingsSectionCard>
 

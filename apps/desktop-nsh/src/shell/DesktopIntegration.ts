@@ -1,13 +1,13 @@
 import { UrlScheme } from 'nsh'
-import { Application, GlobalShortcut, Tray, Window, isAvailable } from 'nsh/desktop'
+import { Application, Tray, Window, isAvailable } from 'nsh/desktop'
 import { shutdownNshCore } from '../api'
 import { openSettingsSection } from '../stores/app'
-import { createNewSession } from '../stores/sessionStore'
+import { startNewThread } from '../stores/sessionStore'
 import { pushToast } from '../ui'
 import trayIcon from '../../assets/icons/sparkles.svg'
+import { redactDeepLinkUrl } from './DeepLinkHandler'
 
 export interface DesktopIntegrationOptions {
-  quickSummonShortcut?: string
   onOpenFiles?: (paths: string[]) => void
   onDeepLink?: (url: string) => void
 }
@@ -15,6 +15,7 @@ export interface DesktopIntegrationOptions {
 function focusOrShowMainWindow(): void {
   const main = Window.get('main')
   if (main) {
+    main.show()
     main.focus()
   }
 }
@@ -22,7 +23,7 @@ function focusOrShowMainWindow(): void {
 export function installDesktopIntegration(options: DesktopIntegrationOptions = {}): () => void {
   const cleanups: Array<() => void> = []
 
-  // Deep link handler (`deepchat://...`)
+  // Deep link handler (`deepchat://...`) — never echo raw query strings or secrets.
   try {
     cleanups.push(
       UrlScheme.on('open', (ev) => {
@@ -30,7 +31,11 @@ export function installDesktopIntegration(options: DesktopIntegrationOptions = {
         if (options.onDeepLink) {
           options.onDeepLink(ev.url)
         } else {
-          pushToast({ title: 'Deep link received', description: ev.url, tone: 'info' })
+          pushToast({
+            title: 'Deep link received',
+            description: redactDeepLinkUrl(ev.url),
+            tone: 'info'
+          })
         }
       })
     )
@@ -59,7 +64,7 @@ export function installDesktopIntegration(options: DesktopIntegrationOptions = {
           label: 'New Chat',
           onSelect: () => {
             focusOrShowMainWindow()
-            void createNewSession()
+            startNewThread()
           }
         },
         {
@@ -77,19 +82,6 @@ export function installDesktopIntegration(options: DesktopIntegrationOptions = {
   } catch {
     // Tray unavailable in headless tests
   }
-
-  // Global quick-summon shortcut (replaces floating button quick access)
-  const shortcut = options.quickSummonShortcut ?? 'CmdOrCtrl+Shift+D'
-  void GlobalShortcut.register(shortcut, () => {
-    focusOrShowMainWindow()
-  }).catch(() => {})
-  cleanups.push(() => {
-    try {
-      GlobalShortcut.unregister(shortcut)
-    } catch {
-      // ignore
-    }
-  })
 
   // Application lifecycle hooks
   try {

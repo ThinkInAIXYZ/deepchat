@@ -1,5 +1,6 @@
 import { effect, openUrl, platform, signal, Text, View, type JSX } from 'nsh'
-import { coreStatus, createConfigClient } from '../../../api'
+import { shellInfo } from 'nsh/updater'
+import { coreStatus, createConfigClient, createDeviceClient, getHostArch } from '../../../api'
 import { Badge, Button, Select, tr } from '../../../ui'
 import {
   SettingsFieldRow,
@@ -7,10 +8,23 @@ import {
   SettingsSectionCard
 } from '../components/SettingsPrimitives'
 
-export const updaterCardSlot = signal<(() => JSX.Element) | null>(null)
+export const updaterCardSlot = signal<
+  ((props: { channel: 'stable' | 'beta' }) => JSX.Element) | null
+>(null)
+
+function readInitialAppVersion(): string {
+  try {
+    const info = shellInfo()
+    if (info.version) return info.version
+  } catch {
+    // ignore in non-packaged dev runs
+  }
+  return '—'
+}
 
 export function AboutPage() {
   const channel = signal<'stable' | 'beta'>('beta')
+  const appVersion = signal<string>(readInitialAppVersion())
   let hydrated = false
 
   effect(() => {
@@ -24,6 +38,12 @@ export function AboutPage() {
             if (val === 'stable' || val === 'beta') channel.set(val)
           })
           .catch(() => {})
+        void createDeviceClient()
+          .getAppVersion()
+          .then((ver) => {
+            if (ver && ver.trim()) appVersion.set(ver.trim())
+          })
+          .catch(() => {})
       })
     } else if (!ready) {
       hydrated = false
@@ -34,8 +54,11 @@ export function AboutPage() {
     <SettingsPageShell title={tr('settings.about.title')}>
       <SettingsSectionCard title={tr('about.title')} description={tr('about.description')}>
         <View class="flex-row items-center gap-2 flex-wrap">
-          <Badge label={`${tr('settings.about.version')} 1.2.1-beta.1`} variant="info" />
-          <Badge label={`${tr('about.deviceInfo.platform')}: ${platform.os}`} variant="outline" />
+          <Badge label={`${tr('settings.about.version')} ${appVersion()}`} variant="info" />
+          <Badge
+            label={`${tr('about.deviceInfo.platform')}: ${platform.os} (${getHostArch()})`}
+            variant="outline"
+          />
         </View>
         <View class="flex-row items-center gap-2 flex-wrap pt-1">
           <Button
@@ -87,9 +110,9 @@ export function AboutPage() {
           }
         />
 
-        <If when={updaterCardSlot()}>{(render) => render()()}</If>
+        <If when={updaterCardSlot()}>{(render) => render()({ channel: channel() })}</If>
         <If when={!updaterCardSlot()}>
-          <Text class="text-xs text-muted-foreground">{tr('update.alreadyUpToDate')}</Text>
+          <Text class="text-xs text-muted-foreground">{tr('about.checkUpdateButton')}</Text>
         </If>
       </SettingsSectionCard>
     </SettingsPageShell>

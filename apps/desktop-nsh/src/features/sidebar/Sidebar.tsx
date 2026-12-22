@@ -33,6 +33,7 @@ import {
   sessionsLoading,
   sessionsLoadingMore,
   setAgentFilterAndReload,
+  setSidebarGroupMode,
   showMoreGroupSessions,
   sidebarGroupMode,
   startNewThread,
@@ -92,6 +93,7 @@ export function Sidebar() {
   const renameTarget = signal<SessionSummary | null>(null)
   const renameDraft = signal('')
   const deleteTarget = signal<SessionSummary | null>(null)
+  const deletingSession = signal(false)
   const expandedWorkspaces = signal<Record<string, boolean>>({})
 
   const handleSelectSession = (session: SessionSummary) => {
@@ -228,6 +230,9 @@ export function Sidebar() {
           </If>
           <If when={getSession().status !== 'error' && Boolean(getSession().isGenerating)}>
             <Spinner size={14} color={token('muted-foreground')} />
+          </If>
+          <If when={getSession().status === 'completed' && !getSession().isGenerating}>
+            <Icon name="check-circle-2" size={14} color={token('success')} />
           </If>
         </BaseButton>
       </ContextMenu>
@@ -458,7 +463,7 @@ export function Sidebar() {
                       <BaseButton
                         testID="sidebar-group-mode-btn"
                         accessibilityLabel={tr('chat.sidebar.groupByDate')}
-                        onPress={() => sidebarGroupMode.set('date')}
+                        onPress={() => setSidebarGroupMode('date')}
                         class="h-7 w-7 rounded-md items-center justify-center bg-sidebar-accent transition-colors duration-150"
                       >
                         <Icon name="folder-kanban" size={15} color={token('foreground')} />
@@ -615,7 +620,7 @@ export function Sidebar() {
                     <BaseButton
                       testID="sidebar-group-mode-btn"
                       accessibilityLabel={tr('chat.sidebar.groupByProject')}
-                      onPress={() => sidebarGroupMode.set('project')}
+                      onPress={() => setSidebarGroupMode('project')}
                       class="h-7 w-7 rounded-md items-center justify-center transition-colors duration-150 hover:bg-sidebar-accent"
                     >
                       <Icon name="folder-kanban" size={15} color={token('muted-foreground')} />
@@ -744,14 +749,19 @@ export function Sidebar() {
         confirmLabel={tr('dialog.delete.confirm')}
         cancelLabel={tr('dialog.cancel')}
         destructive
+        loading={deletingSession()}
         onConfirm={() => {
           const target = deleteTarget()
-          if (target) {
-            void deleteSession(target.id)
-          }
-          deleteTarget.set(null)
+          if (!target || deletingSession()) return
+          deletingSession.set(true)
+          void deleteSession(target.id).finally(() => {
+            deletingSession.set(false)
+            deleteTarget.set(null)
+          })
         }}
-        onCancel={() => deleteTarget.set(null)}
+        onCancel={() => {
+          if (!deletingSession()) deleteTarget.set(null)
+        }}
       />
     </View>
   )

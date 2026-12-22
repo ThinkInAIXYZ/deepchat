@@ -120,6 +120,63 @@ impl CoreBridge {
         shared_supervisor().status().to_json().to_string()
     }
 
+    /// Returns the host CPU architecture in Node.js `process.arch` format (`arm64`, `x64`, `ia32`).
+    pub fn arch() -> String {
+        match std::env::consts::ARCH {
+            "x86_64" => "x64",
+            "aarch64" => "arm64",
+            "x86" => "ia32",
+            other => other,
+        }
+        .to_string()
+    }
+
+    /// Shows a native OS open file/folder dialog and returns `{ canceled, filePaths }` JSON.
+    pub async fn show_open_dialog(options_json: String) -> Result<String, String> {
+        let params: serde_json::Value = if options_json.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str(&options_json)
+                .map_err(|e| format!("invalid open dialog options JSON: {e}"))?
+        };
+        let val = background(async move {
+            tokio::task::spawn_blocking(move || {
+                match host_callbacks::try_handle_native_host_callback("dialog.showOpenDialog", &params, None) {
+                    Some(res) => res,
+                    None => Ok(serde_json::json!({ "canceled": true, "filePaths": [] })),
+                }
+            })
+            .await
+            .map_err(|e| format!("open dialog join error: {e}"))?
+        })
+        .await
+        .map_err(|e| format!("background open dialog error: {e}"))??;
+        serde_json::to_string(&val).map_err(|e| e.to_string())
+    }
+
+    /// Shows a native OS save file dialog and returns `{ canceled, filePath }` JSON.
+    pub async fn show_save_dialog(options_json: String) -> Result<String, String> {
+        let params: serde_json::Value = if options_json.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str(&options_json)
+                .map_err(|e| format!("invalid save dialog options JSON: {e}"))?
+        };
+        let val = background(async move {
+            tokio::task::spawn_blocking(move || {
+                match host_callbacks::try_handle_native_host_callback("dialog.showSaveDialog", &params, None) {
+                    Some(res) => res,
+                    None => Ok(serde_json::json!({ "canceled": true })),
+                }
+            })
+            .await
+            .map_err(|e| format!("save dialog join error: {e}"))?
+        })
+        .await
+        .map_err(|e| format!("background save dialog error: {e}"))??;
+        serde_json::to_string(&val).map_err(|e| e.to_string())
+    }
+
     /// Gracefully shuts down Headless Core and cleans up its local IPC endpoint.
     pub async fn shutdown() -> Result<(), String> {
         let sup = Arc::clone(shared_supervisor());

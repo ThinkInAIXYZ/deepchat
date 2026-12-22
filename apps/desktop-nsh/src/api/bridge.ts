@@ -53,6 +53,13 @@ export const coreStatus = signal<CoreStatusInfo>({
   error: null
 })
 
+/**
+ * Strictly `true` only inside standalone offline preview/test entrypoints (`TestApp.tsx`).
+ * Production (`App.tsx`) always keeps this `false` so Core failures or empty datasets
+ * never fabricate fake replies, demo files, fake token metrics, or fake success toasts.
+ */
+export const offlinePreviewMode = signal(false)
+
 type RawEventListener = (payload: unknown) => void
 const eventListeners = new Map<string, Set<RawEventListener>>()
 const hostRequestHandlers = new Set<(req: HostRequestEnvelope) => void>()
@@ -233,7 +240,13 @@ export function installNshApiBridge(): DeepchatBridge {
         if (platform.os === 'windows') return 'win32'
         return platform.os
       },
-      getArch: () => 'arm64',
+      getArch: () => {
+        try {
+          return CoreBridge.arch()
+        } catch {
+          return 'x64'
+        }
+      },
       openExternal: async (url: string) => {
         await openUrl(url)
       },
@@ -283,6 +296,69 @@ export function refreshCoreStatus(): CoreStatusInfo {
   const snap = parseStatusJson(CoreBridge.status())
   coreStatus.set(snap)
   return snap
+}
+
+export function getHostArch(): string {
+  try {
+    return CoreBridge.arch()
+  } catch {
+    return 'x64'
+  }
+}
+
+export async function showNativeOpenDialog(
+  options: {
+    title?: string
+    defaultPath?: string
+    properties?: Array<'openFile' | 'openDirectory' | 'multiSelections' | 'createDirectory'>
+    filters?: Array<{ name: string; extensions: string[] }>
+  } = {}
+): Promise<{ canceled: boolean; filePaths: string[] }> {
+  try {
+    const fn = (
+      CoreBridge as unknown as {
+        showOpenDialog?: (optionsJson: string) => Promise<string>
+      }
+    ).showOpenDialog
+    if (typeof fn !== 'function') {
+      return { canceled: true, filePaths: [] }
+    }
+    const raw = await fn(JSON.stringify(options))
+    const parsed = JSON.parse(raw) as { canceled?: boolean; filePaths?: string[] }
+    return {
+      canceled: Boolean(parsed.canceled),
+      filePaths: Array.isArray(parsed.filePaths) ? parsed.filePaths : []
+    }
+  } catch {
+    return { canceled: true, filePaths: [] }
+  }
+}
+
+export async function showNativeSaveDialog(
+  options: {
+    title?: string
+    defaultPath?: string
+    filters?: Array<{ name: string; extensions: string[] }>
+  } = {}
+): Promise<{ canceled: boolean; filePath?: string }> {
+  try {
+    const fn = (
+      CoreBridge as unknown as {
+        showSaveDialog?: (optionsJson: string) => Promise<string>
+      }
+    ).showSaveDialog
+    if (typeof fn !== 'function') {
+      return { canceled: true }
+    }
+    const raw = await fn(JSON.stringify(options))
+    const parsed = JSON.parse(raw) as { canceled?: boolean; filePath?: string }
+    return {
+      canceled: Boolean(parsed.canceled),
+      filePath: typeof parsed.filePath === 'string' ? parsed.filePath : undefined
+    }
+  } catch {
+    return { canceled: true }
+  }
 }
 
 export { CoreBridge, MediaBridge, SandboxServer, SecretMigration }

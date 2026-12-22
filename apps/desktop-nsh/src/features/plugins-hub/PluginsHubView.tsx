@@ -1,11 +1,13 @@
-import { platform, Scroll, signal, Text, View } from 'nsh'
-import { coreStatus, createPluginClient, createSkillClient } from '../../api'
+import { effect, platform, Scroll, signal, Text, View } from 'nsh'
+import { coreStatus, createPluginClient, createSkillClient, offlinePreviewMode } from '../../api'
 import { activeSessionId } from '../../stores/sessionStore'
 import {
   Badge,
   Button,
   ConfirmDialog,
   Dialog,
+  EmptyState,
+  InlineError,
   Input,
   pushToast,
   StatusPill,
@@ -32,46 +34,51 @@ interface SkillLayerRow {
   activeInSession: boolean
 }
 
+const OFFLINE_DEMO_PLUGINS: PluginRow[] = [
+  {
+    id: 'official-freefall',
+    name: 'DeepChat Freefall (Computer Use)',
+    kind: 'official',
+    enabled: false,
+    summary: 'Native macOS 14+ GUI automation plugin (Screen Recording + Accessibility).',
+    platformGate: 'macos'
+  },
+  {
+    id: 'official-cua',
+    name: 'DeepChat CUA (Computer Use)',
+    kind: 'official',
+    enabled: false,
+    summary: 'Windows / Linux desktop automation runtime.',
+    platformGate: 'windows-linux'
+  },
+  {
+    id: 'official-external-cdp',
+    name: 'External Browser CDP Automation',
+    kind: 'official',
+    enabled: true,
+    summary: 'Connects to user Chrome/Edge via CDP without bundling Chromium.',
+    platformGate: 'all'
+  }
+]
+
+const OFFLINE_DEMO_SKILLS: SkillLayerRow[] = [
+  {
+    name: 'code-review',
+    description: 'Structured root-cause and security review checklist.',
+    installedGlobally: true,
+    boundToAgent: true,
+    activeInSession: false
+  }
+]
+
 export function PluginsHubView() {
   const tab = signal<'plugins' | 'skills'>('plugins')
   const isMac = platform.os === 'macos'
 
-  const plugins = signal<PluginRow[]>([
-    {
-      id: 'official-freefall',
-      name: 'DeepChat Freefall (Computer Use)',
-      kind: 'official',
-      enabled: false,
-      summary: 'Native macOS 14+ GUI automation plugin (Screen Recording + Accessibility).',
-      platformGate: 'macos'
-    },
-    {
-      id: 'official-cua',
-      name: 'DeepChat CUA (Computer Use)',
-      kind: 'official',
-      enabled: false,
-      summary: 'Windows / Linux desktop automation runtime.',
-      platformGate: 'windows-linux'
-    },
-    {
-      id: 'official-external-cdp',
-      name: 'External Browser CDP Automation',
-      kind: 'official',
-      enabled: true,
-      summary: 'Connects to user Chrome/Edge via CDP without bundling Chromium.',
-      platformGate: 'all'
-    }
-  ])
-
-  const skills = signal<SkillLayerRow[]>([
-    {
-      name: 'code-review',
-      description: 'Structured root-cause and security review checklist.',
-      installedGlobally: true,
-      boundToAgent: true,
-      activeInSession: false
-    }
-  ])
+  const plugins = signal<PluginRow[]>(offlinePreviewMode() ? OFFLINE_DEMO_PLUGINS : [])
+  const skills = signal<SkillLayerRow[]>(offlinePreviewMode() ? OFFLINE_DEMO_SKILLS : [])
+  const hubLoading = signal(false)
+  const hubError = signal<string | null>(null)
 
   const installDialogOpen = signal(false)
   const installSourceUrl = signal('')
@@ -87,51 +94,76 @@ export function PluginsHubView() {
     })
 
   const refreshHub = async () => {
-    if (coreStatus().state !== 'ready') return
+    if (coreStatus().state !== 'ready') {
+      if (!offlinePreviewMode()) {
+        plugins.set([])
+        skills.set([])
+        hubError.set('Core runtime is unavailable. Start or reconnect Core to manage plugins.')
+      }
+      return
+    }
+    hubLoading.set(true)
+    hubError.set(null)
     try {
       const [pluginList, skillList] = await Promise.all([
-        createPluginClient()
-          .listPlugins()
-          .catch(() => []),
-        createSkillClient()
-          .getAllSkills()
-          .catch(() => [])
+        createPluginClient().listPlugins(),
+        createSkillClient().getAllSkills()
       ])
-      if (Array.isArray(pluginList) && pluginList.length > 0) {
-        plugins.set(
-          pluginList.map((p) => ({
-            id: p.id,
-            name: p.name || p.id,
-            kind: p.official ? 'official' : 'user',
-            enabled: Boolean(p.enabled),
-            summary: `${p.publisher} · v${p.version}`,
-            platformGate: 'all'
-          }))
-        )
-      }
-      if (Array.isArray(skillList) && skillList.length > 0) {
-        skills.set(
-          skillList.map((s) => ({
-            name: s.name,
-            description: s.description || '',
-            installedGlobally: true,
-            boundToAgent: !s.disabled,
-            activeInSession: false
-          }))
-        )
-      }
-    } catch {
-      // ignore
+      plugins.set(
+        Array.isArray(pluginList)
+          ? pluginList.map((p) => ({
+              id: p.id,
+              name: p.name || p.id,
+              kind: p.official ? 'official' : 'user',
+              enabled: Boolean(p.enabled),
+              summary: `${p.publisher} · v${p.version}`,
+              platformGate: 'all'
+            }))
+          : []
+      )
+      skills.set(
+        Array.isArray(skillList)
+          ? skillList.map((s) => ({
+              name: s.name,
+              description: s.description || '',
+              installedGlobally: true,
+              boundToAgent: !s.disabled,
+              activeInSession: false
+            }))
+          : []
+      )
+    } catch (error) {
+      hubError.set(error instanceof Error ? error.message : String(error))
+    } finally {
+      hubLoading.set(false)
     }
   }
 
-  if (coreStatus().state === 'ready') {
-    void refreshHub()
-  }
+  let hydrated = false
+  effect(() => {
+    const ready = coreStatus().state === 'ready'
+    if (ready && !hydrated) {
+      hydrated = true
+      queueMicrotask(() => void refreshHub())
+    } else if (!ready) {
+      hydrated = false
+      if (!offlinePreviewMode()) {
+        queueMicrotask(() => hubError.set('Core runtime is unavailable.'))
+      }
+    }
+  })
 
   const installUserPlugin = () => {
     const src = installSourceUrl().trim()
     if (!src || !installReviewAccepted()) return
+    if (coreStatus().state !== 'ready' && !offlinePreviewMode()) {
+      pushToast({
+        title: 'Core runtime is unavailable',
+        description: 'Cannot install plugin while DeepChat Core is disconnected.',
+        tone: 'error'
+      })
+      return
+    }
     // Security invariant: newly installed user plugins ALWAYS start DISABLED until explicitly enabled!
     plugins.update((list) => [
       ...list,
@@ -167,6 +199,14 @@ export function PluginsHubView() {
           ]}
         />
         <View class="flex-row gap-1.5">
+          <Button
+            variant="ghost"
+            size="sm"
+            icon="refresh-cw"
+            loading={hubLoading()}
+            accessibilityLabel="Refresh plugins and skills"
+            onPress={() => void refreshHub()}
+          />
           <If when={tab() === 'plugins'}>
             <Button
               testID="plugins-install-user-btn"
@@ -189,8 +229,17 @@ export function PluginsHubView() {
         </View>
       </View>
 
+      <If when={hubError()}>{(err) => <InlineError message={err()} />}</If>
+
       <Scroll class="flex-1">
         <If when={tab() === 'plugins'}>
+          <If when={visiblePlugins().length === 0 && !hubLoading()}>
+            <EmptyState
+              icon="puzzle"
+              title="No plugins installed"
+              description="Install a plugin from a Git repository or ZIP archive, or refresh once Core is connected."
+            />
+          </If>
           <View class="gap-2.5">
             <Each of={visiblePlugins()}>
               {(item) => (
@@ -244,6 +293,13 @@ export function PluginsHubView() {
               Three-layer skill authorization: 1) Global Install → 2) Agent Binding → 3) Active in
               Current Session. External imports never implicitly enable an Agent.
             </Text>
+            <If when={skills().length === 0 && !hubLoading()}>
+              <EmptyState
+                icon="sparkles"
+                title="No skills installed"
+                description="Import external skills or install a skill plugin to bind skills to agents."
+              />
+            </If>
             <Each of={skills()}>
               {(sk) => (
                 <View class="rounded-lg border border-border bg-card p-3 gap-2">

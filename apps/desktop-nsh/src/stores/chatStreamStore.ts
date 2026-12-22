@@ -1,5 +1,12 @@
 import { computed, signal, type JSX } from 'nsh'
-import { coreStatus, createApprovalClient, createChatClient, createSessionClient } from '../api'
+import {
+  coreStatus,
+  createApprovalClient,
+  createChatClient,
+  createSessionClient,
+  offlinePreviewMode
+} from '../api'
+import { pushToast, tr } from '../ui'
 import {
   activeSessionId,
   createNewSession,
@@ -257,10 +264,29 @@ function touchCachedSession(sessionId: string): void {
   }
 }
 
+function hasRenderableAssistantBlocks(blocks: readonly ChatMessageBlock[]): boolean {
+  return blocks.some(
+    (b) =>
+      b.type === 'tool_call' ||
+      b.type === 'activity_group' ||
+      b.type === 'approval' ||
+      b.type === 'question' ||
+      b.type === 'image' ||
+      b.type === 'audio' ||
+      b.type === 'video' ||
+      b.type === 'error' ||
+      b.type === 'guard_stop' ||
+      b.content.trim().length > 0
+  )
+}
+
 export const activeMessages = computed<ChatMessageItem[]>(() => {
   const sid = activeSessionId()
   if (!sid) return []
-  return messagesBySession()[sid] ?? []
+  return (messagesBySession()[sid] ?? []).filter(
+    (m) =>
+      m.role !== 'assistant' || Boolean(m.isStreaming) || hasRenderableAssistantBlocks(m.blocks)
+  )
 })
 
 export const isActiveMessagesLoading = computed<boolean>(() => {
@@ -549,13 +575,18 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
       }
     }
 
+    const isGeneratingSession = restoredSession?.status === 'generating'
     const mapped = sortChatMessages(
-      rawMessages.map((raw) =>
-        mapPersistedMessageRecord(raw, sessionId, {
+      rawMessages.map((raw) => {
+        const mappedMsg = mapPersistedMessageRecord(raw, sessionId, {
           providerId: sessionProviderId,
           modelId: sessionModelId
         })
-      )
+        if (restoredSession && !isGeneratingSession && mappedMsg.isStreaming) {
+          return { ...mappedMsg, isStreaming: false }
+        }
+        return mappedMsg
+      })
     )
     messagesBySession.update((map) => ({ ...map, [sessionId]: mapped }))
     messagePaginationBySession.update((map) => ({
@@ -642,9 +673,20 @@ export async function loadOlderMessages(sessionId: string): Promise<number> {
 export async function sendChatMessage(
   text: string,
   attachments: PendingAttachment[] = []
-): Promise<void> {
+): Promise<boolean> {
   const trimmed = text.trim()
-  if (!trimmed && attachments.length === 0) return
+  if (!trimmed && attachments.length === 0) return false
+
+  if (coreStatus().state !== 'ready' && !offlinePreviewMode()) {
+    pushToast({
+      title: tr('common.error.operationFailed'),
+      description:
+        coreStatus().error || 'Headless Core is unavailable. Reconnect and retry sending.',
+      tone: 'error',
+      durationMs: 3600
+    })
+    return false
+  }
 
   let sessionId = activeSessionId()
   let createdViaSessionsCreate = false
@@ -679,14 +721,22 @@ export async function sendChatMessage(
         sessionId = created.id
         createdViaSessionsCreate = true
       } catch (error) {
-        console.warn('[ChatStreamStore] sessions.create fallback:', error)
+        pushToast({
+          title: tr('common.error.operationFailed'),
+          description: error instanceof Error ? error.message : String(error),
+          tone: 'error',
+          durationMs: 3600
+        })
+        return false
       }
-    }
-    if (!sessionId) {
+    } else if (offlinePreviewMode()) {
       const created = await createNewSession({
         title: trimmed.slice(0, 36) || 'New Chat'
       })
+      if (!created) return false
       sessionId = created.id
+    } else {
+      return false
     }
   }
 
@@ -758,11 +808,11 @@ export async function sendChatMessage(
 
   if (coreStatus().state === 'ready') {
     if (createdViaSessionsCreate) {
-      return
+      return true
     }
     try {
       await createChatClient().sendMessage(sessionId, trimmed)
-      return
+      return true
     } catch (error) {
       if (!wasAlreadyStreaming) {
         updateAssistantMessage(sessionId, assistantId, (msg) => ({
@@ -778,12 +828,24 @@ export async function sendChatMessage(
           ]
         }))
         setSessionGeneratingState(sessionId!, false, 'error')
+      } else {
+        setSessionDraft(sessionId, trimmed)
+        pushToast({
+          title: tr('common.error.operationFailed'),
+          description: error instanceof Error ? error.message : String(error),
+          tone: 'error',
+          durationMs: 3600
+        })
       }
-      return
+      return false
     }
   }
 
-  // Offline / headless UI test local echo fallback when Headless Core is not booted.
+  if (!offlinePreviewMode()) {
+    return false
+  }
+
+  // Standalone offline UI test echo (strictly gated on TestApp `offlinePreviewMode`).
   const replyText = `Echo (${selectedProviderId()}/${selectedModelId()}): ${trimmed}`
   updateAssistantMessage(sessionId, assistantId, (msg) => ({
     ...msg,
@@ -791,6 +853,36 @@ export async function sendChatMessage(
     blocks: [{ id: `${assistantId}-c`, type: 'content', content: replyText, status: 'success' }]
   }))
   setSessionGeneratingState(sessionId!, false, 'idle')
+  return true
+}
+
+export async function clearSessionMessages(sessionId: string): Promise<boolean> {
+  if (coreStatus().state === 'ready') {
+    try {
+      await createSessionClient().clearSessionMessages(sessionId)
+    } catch (error) {
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: error instanceof Error ? error.message : String(error),
+        tone: 'error'
+      })
+      return false
+    }
+  } else if (!offlinePreviewMode()) {
+    pushToast({
+      title: tr('common.error.operationFailed'),
+      description: coreStatus().error || 'Headless Core is unavailable.',
+      tone: 'error'
+    })
+    return false
+  }
+  bumpSessionMutationRevision(sessionId)
+  messagesBySession.update((map) => ({ ...map, [sessionId]: [] }))
+  messagePaginationBySession.update((map) => ({
+    ...map,
+    [sessionId]: { nextCursor: null, hasMore: false, loadingOlder: false, error: false }
+  }))
+  return true
 }
 
 export async function stopActiveGeneration(): Promise<void> {
@@ -947,8 +1039,16 @@ export function subscribeChatStreamEvents(): () => void {
       sessionClient.onStatusChanged((payload) => {
         const sid = payload.sessionId
         if (!sid) return
+        const prev = sessions().find((s) => s.id === sid)
         const isGenerating = payload.status === 'generating'
-        setSessionGeneratingState(sid, isGenerating, payload.status)
+        const nextStatus: SessionSummary['status'] =
+          !isGenerating &&
+          payload.status === 'idle' &&
+          prev?.isGenerating &&
+          sid !== activeSessionId()
+            ? 'completed'
+            : payload.status
+        setSessionGeneratingState(sid, isGenerating, nextStatus)
         if (!isGenerating) {
           clearStreamingFlagsOnMessages(sid)
         }
@@ -1070,7 +1170,7 @@ export function subscribeChatStreamEvents(): () => void {
         if (!sid) return
         settleStreamRequest(sid, payload.requestId)
         bumpSessionMutationRevision(sid)
-        setSessionGeneratingState(sid, false, 'idle')
+        setSessionGeneratingState(sid, false, sid === activeSessionId() ? 'idle' : 'completed')
         messagesBySession.update((map) => {
           const list = map[sid] ?? []
           const targetIdx = findStreamingAssistantIndex(list, payload.messageId)

@@ -1,8 +1,8 @@
 import { effect, Scroll, signal, Text, token, View } from 'nsh'
 import { Bar, Grid, Plot, PlotAxis } from 'nsh/base/plot'
-import { coreStatus, createSessionClient } from '../../../api'
+import { coreStatus, createSessionClient, offlinePreviewMode } from '../../../api'
 import { currentLocale } from '../../../stores/app'
-import { Button, Icon, tr } from '../../../ui'
+import { Button, Icon, InlineError, Skeleton, tr } from '../../../ui'
 import { SettingsPageShell, SettingsSectionCard } from '../components/SettingsPrimitives'
 
 interface DashboardSummary {
@@ -63,6 +63,25 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000
 const CELL_SIZE = 9
 const CELL_GAP = 2
 const CELL_PITCH = CELL_SIZE + CELL_GAP
+
+const EMPTY_DASHBOARD: DashboardState = {
+  recordingStartedAt: null,
+  backfillStatus: { status: 'idle' },
+  summary: {
+    messageCount: 0,
+    sessionCount: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    cachedInputTokens: 0,
+    cacheHitRate: 0,
+    mostActiveDay: { date: null, messageCount: 0 }
+  },
+  calendar: [],
+  providerBreakdown: [],
+  modelBreakdown: [],
+  categoryBreakdown: []
+}
 
 const FALLBACK_DASHBOARD: DashboardState = {
   recordingStartedAt: Date.now() - 14 * MS_PER_DAY,
@@ -308,7 +327,10 @@ function formatDayTooltip(day: CalendarDay): string {
  * and provider/model rankings.
  */
 export function DashboardAndDebugPage() {
-  const dashboard = signal<DashboardState>(FALLBACK_DASHBOARD)
+  const dashboard = signal<DashboardState>(
+    offlinePreviewMode() ? FALLBACK_DASHBOARD : EMPTY_DASHBOARD
+  )
+  const hasLoaded = signal(offlinePreviewMode())
   const loading = signal(false)
   const errorMessage = signal<string | null>(null)
   const hoveredDay = signal<CalendarDay | null>(null)
@@ -316,7 +338,12 @@ export function DashboardAndDebugPage() {
   let hydratedCoreReady = false
 
   const refresh = async () => {
-    if (coreStatus().state !== 'ready') return
+    if (coreStatus().state !== 'ready') {
+      if (!offlinePreviewMode()) {
+        errorMessage.set(coreStatus().error || 'Headless Core is not connected.')
+      }
+      return
+    }
     loading.set(true)
     errorMessage.set(null)
     try {
@@ -331,6 +358,7 @@ export function DashboardAndDebugPage() {
           modelBreakdown: (dash.modelBreakdown ?? []) as BreakdownItem[],
           categoryBreakdown: (dash.categoryBreakdown ?? []) as CategoryItem[]
         })
+        hasLoaded.set(true)
       }
     } catch (error) {
       errorMessage.set(
@@ -342,14 +370,22 @@ export function DashboardAndDebugPage() {
   }
 
   effect(() => {
-    const ready = coreStatus().state === 'ready'
-    if (ready && !hydratedCoreReady) {
+    const state = coreStatus().state
+    if (state === 'ready' && !hydratedCoreReady) {
       hydratedCoreReady = true
       queueMicrotask(() => void refresh())
-    } else if (!ready) {
+    } else if (state === 'failed' && !offlinePreviewMode()) {
+      hydratedCoreReady = false
+      queueMicrotask(() =>
+        errorMessage.set(coreStatus().error || tr('settings.dashboard.error.description'))
+      )
+    } else if (state !== 'ready') {
       hydratedCoreReady = false
     }
   })
+
+  const coreUnavailable = () =>
+    !offlinePreviewMode() && coreStatus().state !== 'ready' && !hasLoaded()
 
   const summary = () => dashboard().summary
   const hasData = () => summary().messageCount > 0 || dashboard().categoryBreakdown.length > 0
@@ -442,6 +478,17 @@ export function DashboardAndDebugPage() {
               tr('settings.dashboard.backfill.failedDescription')}
           </Text>
         </View>
+      </If>
+
+      <If when={loading() && !hasLoaded()}>
+        <View class="gap-3 py-2">
+          <Skeleton width="100%" height={84} class="rounded-xl" />
+          <Skeleton width="100%" height={120} class="rounded-xl" />
+        </View>
+      </If>
+
+      <If when={coreUnavailable() && !loading() && !errorMessage()}>
+        <InlineError message={coreStatus().error || tr('settings.dashboard.error.description')} />
       </If>
 
       <If when={Boolean(errorMessage())}>

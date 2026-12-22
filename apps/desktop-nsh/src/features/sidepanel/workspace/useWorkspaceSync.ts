@@ -6,7 +6,7 @@ import type {
   WorkspaceGitFileChange,
   WorkspaceGitState
 } from '@shared/types/workspace'
-import { coreStatus, createWorkspaceClient } from '../../../api'
+import { coreStatus, createWorkspaceClient, offlinePreviewMode } from '../../../api'
 import { activeWorkspacePath } from '../../../stores/uiLayoutStore'
 
 export const MAX_INLINE_EDITOR_BYTES = 2 * 1024 * 1024
@@ -118,12 +118,7 @@ const DEMO_DIFF: WorkspaceGitDiff = {
   ].join('\n')
 }
 
-export const workspaceNodes = signal<WorkspaceFileNode[]>(DEMO_TREE)
-export const workspaceExpandedIds = signal<string[]>(['/workspace/src'])
-export const workspaceSelectedPath = signal<string | null>(null)
-export const workspaceSearchQuery = signal('')
-export const workspaceSearchResults = signal<WorkspaceFileNode[] | null>(null)
-export const workspaceGitState = signal<WorkspaceGitState | null>({
+const DEMO_GIT_STATE: WorkspaceGitState = {
   workspacePath: '/workspace',
   branch: 'feat/nsh-migration',
   ahead: 0,
@@ -137,10 +132,27 @@ export const workspaceGitState = signal<WorkspaceGitState | null>({
       type: 'modified'
     }
   ]
-})
+}
+
+export const workspaceNodes = signal<WorkspaceFileNode[]>([])
+export const workspaceExpandedIds = signal<string[]>([])
+export const workspaceSelectedPath = signal<string | null>(null)
+export const workspaceSearchQuery = signal('')
+export const workspaceSearchResults = signal<WorkspaceFileNode[] | null>(null)
+export const workspaceGitState = signal<WorkspaceGitState | null>(null)
+export const workspaceError = signal<string | null>(null)
 export const openWorkspaceTabs = signal<OpenWorkspaceTab[]>([])
 export const activeWorkspaceTabPath = signal<string | null>(null)
 export const workspaceLoading = signal(false)
+
+export function seedOfflineWorkspaceDemo(): void {
+  if (!offlinePreviewMode()) return
+  if (workspaceNodes().length === 0) {
+    workspaceNodes.set(DEMO_TREE)
+    workspaceExpandedIds.set(['/workspace/src'])
+    workspaceGitState.set(DEMO_GIT_STATE)
+  }
+}
 
 export const gitStatusByPath = computed<Record<string, WorkspaceGitFileChange>>(() => {
   const state = workspaceGitState()
@@ -188,24 +200,51 @@ function replaceNodeChildren(
   })
 }
 
+export function clearWorkspaceState(): void {
+  activeWorkspacePath.set(null)
+  workspaceNodes.set([])
+  workspaceExpandedIds.set([])
+  workspaceSelectedPath.set(null)
+  workspaceSearchQuery.set('')
+  workspaceSearchResults.set(null)
+  workspaceGitState.set(null)
+  workspaceError.set(null)
+}
+
 export async function loadWorkspaceRoot(rootPath: string): Promise<void> {
-  activeWorkspacePath.set(rootPath)
+  const normalized = rootPath.trim()
+  if (!normalized) {
+    clearWorkspaceState()
+    return
+  }
+  activeWorkspacePath.set(normalized)
+  workspaceError.set(null)
   if (coreStatus().state !== 'ready') {
-    workspaceNodes.set(DEMO_TREE)
+    if (offlinePreviewMode()) {
+      workspaceNodes.set(DEMO_TREE)
+      workspaceGitState.set(DEMO_GIT_STATE)
+    } else {
+      workspaceNodes.set([])
+      workspaceGitState.set(null)
+      workspaceError.set('Core runtime is unavailable. Start or reconnect Core to inspect files.')
+    }
     return
   }
   workspaceLoading.set(true)
   try {
     const client = createWorkspaceClient()
-    await client.registerWorkspace(rootPath, 'workspace').catch(() => {})
-    await client.watchWorkspace(rootPath).catch(() => {})
+    await client.registerWorkspace(normalized, 'workspace').catch(() => {})
+    await client.watchWorkspace(normalized).catch(() => {})
     const [nodes, gitState] = await Promise.all([
-      client.readDirectory(rootPath),
-      client.getGitStatus(rootPath).catch(() => null)
+      client.readDirectory(normalized),
+      client.getGitStatus(normalized).catch(() => null)
     ])
     workspaceNodes.set(normalizeWorkspaceNodes(nodes))
     workspaceGitState.set(gitState)
   } catch (error) {
+    workspaceNodes.set([])
+    workspaceGitState.set(null)
+    workspaceError.set(error instanceof Error ? error.message : String(error))
     console.warn('[WorkspaceSync] loadWorkspaceRoot failed:', error)
   } finally {
     workspaceLoading.set(false)
@@ -284,6 +323,14 @@ export async function openWorkspaceFile(
   activeWorkspaceTabPath.set(filePath)
 
   if (coreStatus().state !== 'ready') {
+    if (!offlinePreviewMode()) {
+      openWorkspaceTabs.update((tabs) =>
+        tabs.map((t) =>
+          t.path === filePath ? { ...t, loading: false, error: 'Core runtime is unavailable.' } : t
+        )
+      )
+      return
+    }
     const preview = DEMO_PREVIEWS[filePath] ?? {
       path: filePath,
       relativePath: name,

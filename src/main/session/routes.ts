@@ -135,6 +135,7 @@ export function createSessionRoutes(deps: {
   usageStats: Pick<UsageStatsService, 'getDashboard'>
   tapeInspectorHeadWatcher: Pick<TapeInspectorHeadWatcher, 'subscribe' | 'unsubscribe'>
   sessionReferences: Pick<SessionReferences, 'searchCandidates' | 'resolve'>
+  onBeforeRestoreSession?: (sessionId: string) => Promise<void>
 }): DeepchatRouteMap {
   const submissionCancellations = new SubmissionCancellationRegistry()
   const sessionService = new SessionService({
@@ -206,6 +207,13 @@ export function createSessionRoutes(deps: {
     }),
     routeEntry(sessionsRestoreRoute, async (rawInput) => {
       const input = sessionsRestoreRoute.input.parse(rawInput)
+      if (deps.onBeforeRestoreSession) {
+        try {
+          await deps.onBeforeRestoreSession(input.sessionId)
+        } catch {
+          // Best-effort reconciliation before restoring persisted rows
+        }
+      }
       return sessionsRestoreRoute.output.parse(
         await sessionService.restoreSession(input.sessionId, input.limit)
       )

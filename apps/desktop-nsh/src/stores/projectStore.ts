@@ -1,4 +1,4 @@
-import { computed, Picker, signal } from 'nsh'
+import { computed, signal } from 'nsh'
 import { coreStatus, createConfigClient, createProjectClient, createSessionClient } from '../api'
 
 export interface UIProject {
@@ -187,32 +187,21 @@ export async function loadProjectsAndAgents(): Promise<void> {
 }
 
 export async function pickWorkspaceFolder(): Promise<string | null> {
-  try {
-    if (coreStatus().state === 'ready') {
-      const picked = await createProjectClient().selectDirectory()
-      if (picked) {
-        selectProject(picked)
-        void loadProjectsAndAgents()
-        return picked
-      }
-      return null
-    }
-  } catch {
-    // Fallback to native NSH folder picker
+  if (coreStatus().state !== 'ready') {
+    return null
   }
   try {
-    const folder = await Picker.pickFolder()
-    if (folder) {
-      const folderPath = typeof folder === 'string' ? folder : (folder as { path?: string }).path
-      if (folderPath) {
-        selectProject(folderPath)
-        return folderPath
-      }
+    const picked = await createProjectClient().selectDirectory()
+    if (picked) {
+      selectProject(picked)
+      void loadProjectsAndAgents()
+      return picked
     }
-  } catch {
-    // Cancelled
+    return null
+  } catch (error) {
+    console.warn('[ProjectStore] selectDirectory failed:', error)
+    return null
   }
-  return null
 }
 
 export async function openWorkspaceDirectory(dirPath: string): Promise<void> {
