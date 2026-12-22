@@ -1,4 +1,17 @@
-import { Clipboard, Image, openUrl, signal, Text, token, View } from 'nsh'
+import {
+  Animated,
+  AnimatedValue,
+  cleanup,
+  Clipboard,
+  effect,
+  Image,
+  openUrl,
+  reduceMotion,
+  signal,
+  Text,
+  token,
+  View
+} from 'nsh'
 import { Button as BaseButton, Collapsible, TextView } from 'nsh/base'
 import { MediaBridge } from '../../../api'
 import {
@@ -16,6 +29,7 @@ import {
   InlineError,
   ProviderIcon,
   pushToast,
+  Spinner,
   tr,
   type IconName
 } from '../../../ui'
@@ -117,14 +131,60 @@ function formatToolDisplayName(rawName?: string): string {
   return rawName.replace(/^deepchat_mcp_/, '')
 }
 
+function ActivitySweepBar() {
+  const x = new AnimatedValue(0)
+  const anim = Animated.loop(
+    Animated.sequence([
+      Animated.timing(x, { toValue: 28, duration: 950, easing: 'easeInOut' }),
+      Animated.timing(x, { toValue: 0, duration: 950, easing: 'easeInOut' })
+    ])
+  )
+  if (!reduceMotion()) {
+    void anim.start()
+  } else {
+    x.set(14)
+  }
+  cleanup(() => anim.stop())
+
+  return (
+    <View testID="message-activity-indicator" class="h-4 justify-center self-start">
+      <View class="h-1 w-10 rounded-full bg-muted overflow-hidden">
+        <View
+          class="h-1 w-3 rounded-full bg-muted-foreground"
+          style={{ transform: [{ translateX: x }] }}
+        />
+      </View>
+    </View>
+  )
+}
+
 export function ThinkBlock(props: { block: ChatMessageBlock }) {
   const expanded = signal(false)
-  const seconds = () => Math.max(0, Math.floor((props.block.durationMs ?? 0) / 1000))
-  const headerText = () => {
-    if (props.block.status === 'streaming') {
-      return tr('chat.messages.thinking')
+  const now = signal(Date.now())
+  const isThinking = () => props.block.status === 'streaming'
+
+  effect(() => {
+    if (!isThinking()) return
+    const timer = setInterval(() => now.set(Date.now()), 1000)
+    return () => clearInterval(timer)
+  })
+
+  const seconds = () => {
+    if (isThinking()) {
+      const start = props.block.timestamp ?? now()
+      const elapsed = Math.max(props.block.durationMs ?? 0, now() - start)
+      return Math.max(0, Math.floor(elapsed / 1000))
     }
+    return Math.max(0, Math.floor((props.block.durationMs ?? 0) / 1000))
+  }
+
+  const headerText = () => {
     const sec = seconds()
+    if (isThinking()) {
+      return sec === 0
+        ? tr('chat.messages.thinking')
+        : tr('chat.features.thoughtForSecondsLoading', { seconds: sec })
+    }
     if (sec === 0) return tr('chat.features.thoughtForLessThanOneSecond')
     return tr('chat.features.thoughtForSeconds', { seconds: sec })
   }
@@ -139,7 +199,7 @@ export function ThinkBlock(props: { block: ChatMessageBlock }) {
           <View class="w-full ml-2 pl-3 pt-1 pb-1.5 border-l border-border">
             <TextView
               markdown={props.block.content}
-              options={{ streaming: props.block.status === 'streaming', math: true }}
+              options={{ streaming: isThinking(), math: true }}
               selectable
               class="text-xs text-muted-foreground"
             />
@@ -150,7 +210,12 @@ export function ThinkBlock(props: { block: ChatMessageBlock }) {
           onPress={() => expanded.update((v) => !v)}
           class="h-7 flex-row items-center gap-2 px-1.5 rounded-md transition-colors duration-150 hover:bg-accent self-start"
         >
-          <Icon name="brain" size={14} color={token('muted-foreground')} />
+          <If when={isThinking()}>
+            <Spinner size={13} color={token('muted-foreground')} />
+          </If>
+          <If when={!isThinking()}>
+            <Icon name="brain" size={14} color={token('muted-foreground')} />
+          </If>
           <Text class="text-xs text-muted-foreground">{headerText()}</Text>
           <Icon
             name={expanded() ? 'chevron-down' : 'chevron-right'}
@@ -204,11 +269,16 @@ export function ToolCallBlock(props: { block: ChatMessageBlock }) {
           class="h-7 flex-row items-center gap-2 rounded-md border border-border bg-card px-2.5 transition-colors duration-150 hover:bg-accent self-start"
           style={{ maxWidth: 680 }}
         >
-          <Icon
-            name={isError() ? 'circle-alert' : resolveToolIcon(props.block.toolName)}
-            size={14}
-            color={isError() ? token('destructive') : token('muted-foreground')}
-          />
+          <If when={!isError() && isRunning()}>
+            <Spinner size={13} color={token('muted-foreground')} />
+          </If>
+          <If when={isError() || !isRunning()}>
+            <Icon
+              name={isError() ? 'circle-alert' : resolveToolIcon(props.block.toolName)}
+              size={14}
+              color={isError() ? token('destructive') : token('muted-foreground')}
+            />
+          </If>
           <Text class="text-xs font-medium text-card-foreground truncate" style={{ maxWidth: 280 }}>
             {formatToolDisplayName(props.block.toolName)}
           </Text>
@@ -561,114 +631,115 @@ export function MessageCard(props: { message: ChatMessageItem }) {
     props.message.modelId ||
     'DeepChat'
 
-  if (props.message.role === 'user') {
-    return (
-      <View
-        testID={`message-${props.message.id}`}
-        class="w-full flex-row-reverse items-start gap-2.5 pt-4 pb-1"
-      >
-        <View class="h-6 w-6 rounded-md bg-muted items-center justify-center shrink-0 mt-0.5">
-          <Icon name="user" size={14} color={token('muted-foreground')} />
-        </View>
-        <View class="flex-1 items-end gap-1">
-          <View class="flex-row items-center gap-2">
-            <Text class="text-xs text-muted-foreground">
-              {formatMessageTime(props.message.createdAt)}
-            </Text>
-          </View>
-          <View class="rounded-xl bg-muted px-3.5 py-2.5 gap-1.5" style={{ maxWidth: 620 }}>
-            <Each of={props.message.blocks}>{(blk) => <MessageBlockRenderer block={blk()} />}</Each>
-          </View>
-        </View>
-      </View>
-    )
-  }
-
   return (
-    <View
-      testID={`message-${props.message.id}`}
-      class="w-full flex-row items-start gap-2.5 pt-4 pb-2"
-    >
-      <ProviderIcon
-        providerId={props.message.providerId}
-        modelId={props.message.modelId}
-        size={18}
-        class="rounded-sm shrink-0 mt-0.5"
-      />
-
-      <View class="flex-1 gap-1.5">
-        <View class="flex-row items-center gap-2">
-          <Text class="text-xs font-semibold text-foreground">{resolvedAssistantName()}</Text>
-          <Text class="text-xs text-muted-foreground">
-            {formatMessageTime(props.message.createdAt)}
-          </Text>
+    <View testID={`message-${props.message.id}`} class="w-full">
+      <If when={props.message.role === 'user'}>
+        <View
+          testID={`message-user-${props.message.id}`}
+          class="w-full flex-row-reverse items-start gap-2.5 pt-4 pb-1"
+        >
+          <View class="h-6 w-6 rounded-md bg-muted items-center justify-center shrink-0 mt-0.5">
+            <Icon name="user" size={14} color={token('muted-foreground')} />
+          </View>
+          <View class="flex-1 items-end gap-1">
+            <View class="flex-row items-center gap-2">
+              <Text class="text-xs text-muted-foreground">
+                {formatMessageTime(props.message.createdAt)}
+              </Text>
+            </View>
+            <View class="rounded-xl bg-muted px-3.5 py-2.5 gap-1.5" style={{ maxWidth: 620 }}>
+              <Each of={props.message.blocks}>
+                {(blk) => <MessageBlockRenderer block={blk()} />}
+              </Each>
+            </View>
+          </View>
         </View>
+      </If>
 
-        <View class="w-full gap-1.5">
-          <Each of={assistantSegments()}>
-            {(seg) => (
-              <View class="w-full">
-                <If when={seg().kind === 'activity-group'}>
-                  <ActivityGroupDisclosure
-                    group={(seg() as { kind: 'activity-group'; group: ActivityGroupData }).group}
-                  />
-                </If>
-                <If when={seg().kind === 'block'}>
-                  <MessageBlockRenderer
-                    block={(seg() as { kind: 'block'; block: ChatMessageBlock }).block}
-                    isStreaming={props.message.isStreaming}
-                  />
-                </If>
-              </View>
-            )}
-          </Each>
+      <If when={props.message.role !== 'user'}>
+        <View
+          testID={`message-assistant-${props.message.id}`}
+          class="w-full flex-row items-start gap-2.5 pt-4 pb-2"
+        >
+          <ProviderIcon
+            providerId={props.message.providerId}
+            modelId={props.message.modelId}
+            size={18}
+            class="rounded-sm shrink-0 mt-0.5"
+          />
 
-          <If when={Boolean(props.message.isStreaming)}>
-            <View testID="message-streaming-indicator" class="flex-row items-center gap-2 py-1">
-              <If when={!hasVisibleAssistantOutput()}>
-                <Icon
-                  name="loader-2"
-                  size={13}
-                  color={token('muted-foreground')}
-                  class="animate-spin"
-                />
-                <Text class="text-xs text-muted-foreground animate-pulse">
-                  {tr('chat.messages.thinking')}
-                </Text>
-              </If>
-              <If when={hasVisibleAssistantOutput()}>
-                <View class="h-1 w-10 rounded-full bg-foreground/15 animate-pulse" />
+          <View class="flex-1 gap-1.5">
+            <View class="flex-row items-center gap-2">
+              <Text class="text-xs font-semibold text-foreground">{resolvedAssistantName()}</Text>
+              <Text class="text-xs text-muted-foreground">
+                {formatMessageTime(props.message.createdAt)}
+              </Text>
+            </View>
+
+            <View class="w-full gap-1.5">
+              <Each of={assistantSegments()}>
+                {(seg) => (
+                  <View class="w-full">
+                    <If when={seg().kind === 'activity-group'}>
+                      <ActivityGroupDisclosure
+                        group={
+                          (seg() as { kind: 'activity-group'; group: ActivityGroupData }).group
+                        }
+                      />
+                    </If>
+                    <If when={seg().kind === 'block'}>
+                      <MessageBlockRenderer
+                        block={(seg() as { kind: 'block'; block: ChatMessageBlock }).block}
+                        isStreaming={props.message.isStreaming}
+                      />
+                    </If>
+                  </View>
+                )}
+              </Each>
+
+              <If when={Boolean(props.message.isStreaming)}>
+                <View testID="message-streaming-indicator" class="gap-1 py-0.5">
+                  <If when={!hasVisibleAssistantOutput()}>
+                    <View class="flex-row items-center gap-2">
+                      <Spinner size={13} color={token('muted-foreground')} />
+                      <Text class="text-xs text-muted-foreground">
+                        {tr('chat.messages.thinking')}
+                      </Text>
+                    </View>
+                  </If>
+                  <ActivitySweepBar />
+                </View>
               </If>
             </View>
-          </If>
-        </View>
 
-        <If when={!props.message.isStreaming && fullPlainText().length > 0}>
-          <View class="flex-row items-center gap-0.5 pt-0.5">
-            <BaseButton
-              accessibilityLabel={tr('thread.toolbar.copy')}
-              onPress={() => {
-                void Clipboard.writeText(fullPlainText())
-                pushToast({
-                  title: tr('common.copySuccess'),
-                  tone: 'success',
-                  durationMs: 1600
-                })
-              }}
-              class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
-            >
-              <Icon name="copy" size={13} color={token('muted-foreground')} />
-            </BaseButton>
-            <BaseButton
-              accessibilityLabel="Quote"
-              onPress={() => quoteToComposer(`> ${fullPlainText().slice(0, 200)}\n\n`)}
-              class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
-            >
-              <Icon name="corner-up-left" size={13} color={token('muted-foreground')} />
-            </BaseButton>
+            <If when={!props.message.isStreaming && fullPlainText().length > 0}>
+              <View class="flex-row items-center gap-0.5 pt-0.5">
+                <BaseButton
+                  accessibilityLabel={tr('thread.toolbar.copy')}
+                  onPress={() => {
+                    void Clipboard.writeText(fullPlainText())
+                    pushToast({
+                      title: tr('common.copySuccess'),
+                      tone: 'success',
+                      durationMs: 1600
+                    })
+                  }}
+                  class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
+                >
+                  <Icon name="copy" size={13} color={token('muted-foreground')} />
+                </BaseButton>
+                <BaseButton
+                  accessibilityLabel="Quote"
+                  onPress={() => quoteToComposer(`> ${fullPlainText().slice(0, 200)}\n\n`)}
+                  class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
+                >
+                  <Icon name="corner-up-left" size={13} color={token('muted-foreground')} />
+                </BaseButton>
+              </View>
+            </If>
           </View>
-        </If>
-      </View>
+        </View>
+      </If>
     </View>
   )
 }

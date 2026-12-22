@@ -170,3 +170,24 @@ test('opens composer model picker, thinking effort, advanced config, and permiss
   await app.waitUntil(() => app.texts().some((line) => line.includes('Default')))
   await app.keyboard.press('Escape')
 })
+
+test('keeps user/assistant roles distinct and auto-scrolls to latest across multiple turns', async () => {
+  await using app = await open('./src/TestApp.tsx', { platform: 'macos', width: 1200, height: 600 })
+
+  await app.press('id:sidebar-new-chat-btn')
+  for (let i = 1; i <= 6; i += 1) {
+    const prompt = `Turn ${i} prompt message`
+    await app.type('id:chat-composer-input', prompt)
+    await app.press('id:composer-send-btn')
+    await app.waitUntil(() =>
+      app.texts().some((line) => line.includes(`Echo (`) && line.includes(prompt))
+    )
+  }
+
+  // Final turn must remain scrolled into view and distinct from previous turns
+  const visible = app.texts()
+  expect(visible.some((line) => line.includes('Turn 6 prompt message'))).toBe(true)
+  expect(
+    visible.some((line) => line.includes('Echo (') && line.includes('Turn 6 prompt message'))
+  ).toBe(true)
+})

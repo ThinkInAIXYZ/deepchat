@@ -101,10 +101,137 @@ export const messagePaginationBySession = signal<Record<string, MessagePaginatio
 export const loadingMessagesBySession = signal<Record<string, boolean>>({})
 export const streamingSessionIds = signal<Record<string, boolean>>({})
 export const autoFollow = signal(true)
+export const scrollToBottomTick = signal(0)
 export const chatSearchQuery = signal('')
 export const pendingQueue = signal<string[]>([])
 export const pendingApprovals = signal<PendingApprovalItem[]>([])
 export const mermaidCustomRenderer = signal<MermaidRendererFn | null>(null)
+
+export function requestScrollToBottom(): void {
+  autoFollow.set(true)
+  scrollToBottomTick.update((n) => n + 1)
+}
+
+function setSessionGeneratingState(
+  sessionId: string,
+  generating: boolean,
+  status?: SessionSummary['status']
+): void {
+  streamingSessionIds.update((m) => ({ ...m, [sessionId]: generating }))
+  const nextStatus: SessionSummary['status'] = status ?? (generating ? 'generating' : 'idle')
+  sessions.update((list) =>
+    list.map((s) =>
+      s.id === sessionId
+        ? {
+            ...s,
+            status: nextStatus,
+            isGenerating: generating
+          }
+        : s
+    )
+  )
+}
+
+function clearStreamingFlagsOnMessages(sessionId: string): void {
+  messagesBySession.update((map) => {
+    const list = map[sessionId]
+    if (!list || list.length === 0) return map
+    let changed = false
+    const cleaned: ChatMessageItem[] = []
+    for (const msg of list) {
+      if (msg.id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX) && msg.blocks.length === 0) {
+        changed = true
+        continue
+      }
+      if (msg.isStreaming) {
+        changed = true
+        cleaned.push({ ...msg, isStreaming: false })
+      } else {
+        cleaned.push(msg)
+      }
+    }
+    return changed ? { ...map, [sessionId]: cleaned } : map
+  })
+}
+
+const sessionMutationRevisions = new Map<string, number>()
+
+function getSessionMutationRevision(sessionId: string): number {
+  return sessionMutationRevisions.get(sessionId) ?? 0
+}
+
+function bumpSessionMutationRevision(sessionId: string): number {
+  const next = getSessionMutationRevision(sessionId) + 1
+  sessionMutationRevisions.set(sessionId, next)
+  return next
+}
+
+interface StreamSessionTracker {
+  currentRequestId: string | null
+  currentUpdatedAt: number
+  currentRevision: number
+  settledRequestIds: Set<string>
+}
+
+const streamTrackers = new Map<string, StreamSessionTracker>()
+
+function getStreamTracker(sessionId: string): StreamSessionTracker {
+  let tracker = streamTrackers.get(sessionId)
+  if (!tracker) {
+    tracker = {
+      currentRequestId: null,
+      currentUpdatedAt: 0,
+      currentRevision: -1,
+      settledRequestIds: new Set()
+    }
+    streamTrackers.set(sessionId, tracker)
+  }
+  return tracker
+}
+
+function acceptStreamSnapshot(
+  sessionId: string,
+  requestId: string | undefined,
+  updatedAt: number,
+  revision: number | undefined
+): boolean {
+  if (!requestId) return true
+  const tracker = getStreamTracker(sessionId)
+  if (tracker.settledRequestIds.has(requestId)) {
+    return false
+  }
+  if (tracker.currentRequestId === requestId) {
+    if (typeof revision === 'number' && revision < tracker.currentRevision) {
+      return false
+    }
+    if (typeof revision !== 'number' && updatedAt > 0 && updatedAt < tracker.currentUpdatedAt) {
+      return false
+    }
+  }
+  tracker.currentRequestId = requestId
+  tracker.currentUpdatedAt = updatedAt
+  tracker.currentRevision = typeof revision === 'number' ? revision : tracker.currentRevision + 1
+  return true
+}
+
+function settleStreamRequest(sessionId: string, requestId: string | undefined): void {
+  if (!requestId) return
+  const tracker = getStreamTracker(sessionId)
+  tracker.settledRequestIds.add(requestId)
+  if (tracker.settledRequestIds.size > 64) {
+    const oldest = tracker.settledRequestIds.values().next().value
+    if (oldest) tracker.settledRequestIds.delete(oldest)
+  }
+  if (tracker.currentRequestId === requestId) {
+    tracker.currentRequestId = null
+    tracker.currentUpdatedAt = 0
+    tracker.currentRevision = -1
+  }
+}
+
+function isEphemeralStreamMessageId(messageId?: string | null): boolean {
+  return Boolean(messageId && messageId.startsWith('__rate_limit__:'))
+}
 
 const cachedSessionTouchOrder: string[] = []
 
@@ -349,6 +476,10 @@ function mapPersistedMessageRecord(
 
 export async function loadSessionMessages(sessionId: string): Promise<void> {
   if (coreStatus().state !== 'ready') return
+  if (sessionId === activeSessionId()) {
+    autoFollow.set(true)
+  }
+  const revAtStart = getSessionMutationRevision(sessionId)
   const hasCached = (messagesBySession()[sessionId]?.length ?? 0) > 0
   if (!hasCached) {
     loadingMessagesBySession.update((m) => ({ ...m, [sessionId]: true }))
@@ -375,6 +506,14 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
       rawMessages = (page.messages ?? []) as RawMessageLike[]
       nextCursor = page.nextCursor ?? null
       hasMore = Boolean(page.hasMore)
+    }
+
+    // Do not clobber live optimistic/streaming messages if a newer mutation landed during restore.
+    if (
+      getSessionMutationRevision(sessionId) !== revAtStart &&
+      (messagesBySession()[sessionId]?.length ?? 0) > 0
+    ) {
+      return
     }
 
     const existingSession = sessions().find((s) => s.id === sessionId)
@@ -551,10 +690,12 @@ export async function sendChatMessage(
     }
   }
 
-  autoFollow.set(true)
+  requestScrollToBottom()
   setSessionDraft('__new__', '')
   setSessionDraft(sessionId, '')
+  bumpSessionMutationRevision(sessionId)
 
+  const wasAlreadyStreaming = !createdViaSessionsCreate && Boolean(streamingSessionIds()[sessionId])
   const sessionMeta = sessions().find((s) => s.id === sessionId)
   const effectiveProviderId = chosenProviderId ?? sessionMeta?.providerId ?? undefined
   const effectiveModelId = chosenModelId ?? sessionMeta?.modelId ?? undefined
@@ -562,45 +703,58 @@ export async function sendChatMessage(
     resolveModelDisplayName(effectiveModelId, effectiveProviderId) ?? 'DeepChat'
 
   const now = Date.now()
-  const baseSeq = nextOrderSeqFor(messagesBySession()[sessionId] ?? [])
   const userId = `${OPTIMISTIC_USER_PREFIX}${now}`
   const assistantId = `${OPTIMISTIC_ASSISTANT_PREFIX}${now}`
 
-  const userMsg: ChatMessageItem = {
-    id: userId,
-    sessionId,
-    role: 'user',
-    orderSeq: baseSeq,
-    createdAt: now,
-    blocks: [
-      { id: `blk-u-${now}`, type: 'content', content: trimmed },
-      ...attachments.map((att, idx) => ({
-        id: `blk-att-${now}-${idx}`,
-        type: (att.mimeType.startsWith('image/') ? 'image' : 'content') as MessageBlockType,
-        content: att.name,
-        mediaUri: att.path,
-        mediaMime: att.mimeType
-      }))
-    ]
+  if (!wasAlreadyStreaming) {
+    messagesBySession.update((map) => {
+      const current = map[sessionId!] ?? []
+      const hasLiveUser = createdViaSessionsCreate && current.some((m) => m.role === 'user')
+      const hasLiveAssistant =
+        createdViaSessionsCreate && current.some((m) => m.role === 'assistant')
+      const baseSeq = nextOrderSeqFor(current)
+      const additions: ChatMessageItem[] = []
+      if (!hasLiveUser) {
+        additions.push({
+          id: userId,
+          sessionId: sessionId!,
+          role: 'user',
+          orderSeq: baseSeq,
+          createdAt: now,
+          blocks: [
+            { id: `blk-u-${now}`, type: 'content', content: trimmed },
+            ...attachments.map((att, idx) => ({
+              id: `blk-att-${now}-${idx}`,
+              type: (att.mimeType.startsWith('image/') ? 'image' : 'content') as MessageBlockType,
+              content: att.name,
+              mediaUri: att.path,
+              mediaMime: att.mimeType
+            }))
+          ]
+        })
+      }
+      if (!hasLiveAssistant) {
+        additions.push({
+          id: assistantId,
+          sessionId: sessionId!,
+          role: 'assistant',
+          orderSeq: baseSeq + additions.length,
+          createdAt: now + 1,
+          isStreaming: true,
+          providerId: effectiveProviderId,
+          modelId: effectiveModelId,
+          modelName: effectiveModelName,
+          blocks: []
+        })
+      }
+      if (additions.length === 0) return map
+      return {
+        ...map,
+        [sessionId!]: sortChatMessages([...current, ...additions])
+      }
+    })
+    setSessionGeneratingState(sessionId!, true, 'generating')
   }
-  const assistantMsg: ChatMessageItem = {
-    id: assistantId,
-    sessionId,
-    role: 'assistant',
-    orderSeq: baseSeq + 1,
-    createdAt: now + 1,
-    isStreaming: true,
-    providerId: effectiveProviderId,
-    modelId: effectiveModelId,
-    modelName: effectiveModelName,
-    blocks: []
-  }
-
-  messagesBySession.update((map) => ({
-    ...map,
-    [sessionId!]: sortChatMessages([...(map[sessionId!] ?? []), userMsg, assistantMsg])
-  }))
-  streamingSessionIds.update((m) => ({ ...m, [sessionId!]: true }))
 
   if (coreStatus().state === 'ready') {
     if (createdViaSessionsCreate) {
@@ -610,19 +764,21 @@ export async function sendChatMessage(
       await createChatClient().sendMessage(sessionId, trimmed)
       return
     } catch (error) {
-      updateAssistantMessage(sessionId, assistantId, (msg) => ({
-        ...msg,
-        isStreaming: false,
-        blocks: [
-          {
-            id: `${assistantId}-err`,
-            type: 'error',
-            content: error instanceof Error ? error.message : String(error),
-            status: 'error'
-          }
-        ]
-      }))
-      streamingSessionIds.update((m) => ({ ...m, [sessionId!]: false }))
+      if (!wasAlreadyStreaming) {
+        updateAssistantMessage(sessionId, assistantId, (msg) => ({
+          ...msg,
+          isStreaming: false,
+          blocks: [
+            {
+              id: `${assistantId}-err`,
+              type: 'error',
+              content: error instanceof Error ? error.message : String(error),
+              status: 'error'
+            }
+          ]
+        }))
+        setSessionGeneratingState(sessionId!, false, 'error')
+      }
       return
     }
   }
@@ -634,13 +790,15 @@ export async function sendChatMessage(
     isStreaming: false,
     blocks: [{ id: `${assistantId}-c`, type: 'content', content: replyText, status: 'success' }]
   }))
-  streamingSessionIds.update((m) => ({ ...m, [sessionId!]: false }))
+  setSessionGeneratingState(sessionId!, false, 'idle')
 }
 
 export async function stopActiveGeneration(): Promise<void> {
   const sid = activeSessionId()
   if (!sid) return
-  streamingSessionIds.update((m) => ({ ...m, [sid]: false }))
+  bumpSessionMutationRevision(sid)
+  setSessionGeneratingState(sid, false, 'idle')
+  clearStreamingFlagsOnMessages(sid)
   if (coreStatus().state === 'ready') {
     try {
       await createChatClient().stopStream({ sessionId: sid })
@@ -683,11 +841,11 @@ export async function resolveApprovalDecision(
 
 function findStreamingAssistantIndex(list: ChatMessageItem[], messageId?: string | null): number {
   if (messageId) {
-    const exactIdx = list.findIndex((m) => m.id === messageId)
+    const exactIdx = list.findIndex((m) => m.id === messageId && m.role === 'assistant')
     if (exactIdx !== -1) return exactIdx
   }
   for (let i = list.length - 1; i >= 0; i -= 1) {
-    if (list[i].id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX)) {
+    if (list[i].role === 'assistant' && list[i].id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX)) {
       return i
     }
   }
@@ -697,6 +855,22 @@ function findStreamingAssistantIndex(list: ChatMessageItem[], messageId?: string
     }
   }
   return -1
+}
+
+function keepOptimisticMessagesAtTail(list: ChatMessageItem[]): ChatMessageItem[] {
+  const persisted = list.filter(
+    (m) => !m.id.startsWith(OPTIMISTIC_USER_PREFIX) && !m.id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX)
+  )
+  let tailSeq = nextOrderSeqFor(persisted)
+  const normalized = list.map((m) => {
+    if (m.id.startsWith(OPTIMISTIC_USER_PREFIX) || m.id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX)) {
+      const next = { ...m, orderSeq: Math.max(m.orderSeq ?? 0, tailSeq) }
+      tailSeq = (next.orderSeq ?? tailSeq) + 1
+      return next
+    }
+    return m
+  })
+  return sortChatMessages(normalized)
 }
 
 export function subscribeChatStreamEvents(): () => void {
@@ -709,6 +883,7 @@ export function subscribeChatStreamEvents(): () => void {
       sessionClient.onMessagesChanged((payload) => {
         const sid = payload.sessionId
         if (!sid) return
+        bumpSessionMutationRevision(sid)
         const sessionMeta = sessions().find((s) => s.id === sid)
         const removed = new Set(payload.removedMessageIds ?? [])
         const incoming = ((payload.messages ?? []) as RawMessageLike[]).map((raw) =>
@@ -717,36 +892,52 @@ export function subscribeChatStreamEvents(): () => void {
             modelId: sessionMeta?.modelId
           })
         )
-        const hasPersistedUser = incoming.some((m) => m.role === 'user')
-        const hasPersistedAssistant = incoming.some((m) => m.role === 'assistant')
-
         messagesBySession.update((map) => {
-          const existing = (map[sid] ?? []).filter((m) => {
+          const current = map[sid] ?? []
+          const existingIds = new Set(current.map((m) => m.id))
+          const hasNewPersistedUser = incoming.some(
+            (m) => m.role === 'user' && !existingIds.has(m.id)
+          )
+          const hasNewPersistedAssistant = incoming.some(
+            (m) => m.role === 'assistant' && !existingIds.has(m.id)
+          )
+          // Capture any live blocks on an optimistic assistant before dropping it so there is zero flicker.
+          const optimisticAssistant = hasNewPersistedAssistant
+            ? current.find(
+                (m) => m.role === 'assistant' && m.id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX)
+              )
+            : undefined
+          const existing = current.filter((m) => {
             if (removed.has(m.id)) return false
-            if (hasPersistedUser && m.id.startsWith(OPTIMISTIC_USER_PREFIX)) return false
-            if (hasPersistedAssistant && m.id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX)) return false
+            if (hasNewPersistedUser && m.id.startsWith(OPTIMISTIC_USER_PREFIX)) return false
+            if (hasNewPersistedAssistant && m.id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX))
+              return false
             return true
           })
           const byId = new Map<string, ChatMessageItem>()
           for (const item of existing) byId.set(item.id, item)
           for (const item of incoming) {
             const prev = byId.get(item.id)
-            // Keep richer live streaming blocks if persisted message is still pending with empty blocks
+            const carriedBlocks =
+              prev && prev.isStreaming && prev.blocks.length > 0
+                ? prev.blocks
+                : optimisticAssistant && optimisticAssistant.blocks.length > 0
+                  ? optimisticAssistant.blocks
+                  : null
             if (
-              prev &&
-              prev.isStreaming &&
+              item.role === 'assistant' &&
               item.isStreaming &&
               item.blocks.length === 0 &&
-              prev.blocks.length > 0
+              carriedBlocks
             ) {
-              byId.set(item.id, { ...item, blocks: prev.blocks })
+              byId.set(item.id, { ...item, blocks: carriedBlocks })
             } else {
               byId.set(item.id, item)
             }
           }
           return {
             ...map,
-            [sid]: sortChatMessages(Array.from(byId.values()))
+            [sid]: keepOptimisticMessagesAtTail(Array.from(byId.values()))
           }
         })
       })
@@ -757,18 +948,10 @@ export function subscribeChatStreamEvents(): () => void {
         const sid = payload.sessionId
         if (!sid) return
         const isGenerating = payload.status === 'generating'
-        streamingSessionIds.update((m) => ({ ...m, [sid]: isGenerating }))
-        sessions.update((list) =>
-          list.map((s) =>
-            s.id === sid
-              ? {
-                  ...s,
-                  status: payload.status,
-                  isGenerating
-                }
-              : s
-          )
-        )
+        setSessionGeneratingState(sid, isGenerating, payload.status)
+        if (!isGenerating) {
+          clearStreamingFlagsOnMessages(sid)
+        }
       })
     )
 
@@ -776,41 +959,80 @@ export function subscribeChatStreamEvents(): () => void {
       chatClient.onStreamUpdated((payload) => {
         const sid = payload.sessionId
         if (!sid) return
+        if (isEphemeralStreamMessageId(payload.messageId)) return
+        if (
+          !acceptStreamSnapshot(
+            sid,
+            payload.requestId,
+            payload.updatedAt ?? Date.now(),
+            payload.revision
+          )
+        ) {
+          return
+        }
+        bumpSessionMutationRevision(sid)
         const sessionMeta = sessions().find((s) => s.id === sid)
         const providerId =
           payload.providerId || sessionMeta?.providerId || selectedProviderId() || undefined
         const modelId = payload.modelId || sessionMeta?.modelId || selectedModelId() || undefined
         const modelName = resolveModelDisplayName(modelId, providerId) ?? 'DeepChat'
-        const blocks: ChatMessageBlock[] = (payload.blocks ?? []).map((b, idx) => {
-          const rawType: string = typeof b.type === 'string' ? b.type : 'content'
-          const isReasoning = rawType === 'reasoning_content' || rawType === 'artifact-thinking'
-          return {
-            id: `${payload.messageId ?? payload.requestId ?? 'stream'}-${idx}`,
-            type: isReasoning ? 'reasoning' : (rawType as MessageBlockType),
-            content: typeof b.content === 'string' ? b.content : '',
-            status: normalizeBlockStatus(b.status ?? 'streaming'),
-            timestamp: typeof b.timestamp === 'number' ? b.timestamp : Date.now(),
-            toolId: b.tool_call?.id,
-            toolName: b.tool_call?.name,
-            toolServer: b.tool_call?.server_name,
-            toolArgs: b.tool_call?.params,
-            toolResponse: b.tool_call?.response
-          }
-        })
+        const now = payload.updatedAt ?? Date.now()
 
-        streamingSessionIds.update((m) => ({ ...m, [sid]: true }))
+        setSessionGeneratingState(sid, true, 'generating')
         messagesBySession.update((map) => {
           const list = map[sid] ?? []
           const targetIdx = findStreamingAssistantIndex(list, payload.messageId)
+          const prevBlocks = targetIdx !== -1 ? list[targetIdx].blocks : []
+          const blocks: ChatMessageBlock[] = (payload.blocks ?? []).map((b, idx) => {
+            const rawType: string = typeof b.type === 'string' ? b.type : 'content'
+            const isReasoning = rawType === 'reasoning_content' || rawType === 'artifact-thinking'
+            const prevBlock = prevBlocks[idx]
+            const reasoningTime = (
+              b as unknown as { reasoning_time?: { start?: number; end?: number } }
+            ).reasoning_time
+            const durationMs =
+              reasoningTime &&
+              typeof reasoningTime.start === 'number' &&
+              typeof reasoningTime.end === 'number' &&
+              reasoningTime.end >= reasoningTime.start
+                ? reasoningTime.end - reasoningTime.start
+                : undefined
+            const blockTimestamp =
+              typeof reasoningTime?.start === 'number'
+                ? reasoningTime.start
+                : typeof b.timestamp === 'number'
+                  ? b.timestamp
+                  : prevBlock?.type === (isReasoning ? 'reasoning' : rawType) && prevBlock.timestamp
+                    ? prevBlock.timestamp
+                    : now
+            return {
+              id: `${payload.messageId ?? payload.requestId ?? 'stream'}-${idx}`,
+              type: isReasoning ? 'reasoning' : (rawType as MessageBlockType),
+              content: typeof b.content === 'string' ? b.content : '',
+              status: normalizeBlockStatus(b.status ?? 'streaming'),
+              timestamp: blockTimestamp,
+              durationMs,
+              toolId: b.tool_call?.id,
+              toolName: b.tool_call?.name,
+              toolServer: b.tool_call?.server_name,
+              toolArgs: b.tool_call?.params,
+              toolResponse: b.tool_call?.response
+            }
+          })
+
           if (targetIdx !== -1) {
             const target = list[targetIdx]
+            const wasOptimistic = target.id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX)
+            const others = list.filter((_, i) => i !== targetIdx)
+            const orderSeq = wasOptimistic
+              ? Math.max(target.orderSeq ?? 0, nextOrderSeqFor(others))
+              : target.orderSeq
             const updated: ChatMessageItem = {
               ...target,
-              id:
-                payload.messageId && !payload.messageId.startsWith('__rate_limit__:')
-                  ? payload.messageId
-                  : target.id,
-              updatedAt: payload.updatedAt ?? Date.now(),
+              id: payload.messageId ?? target.id,
+              role: 'assistant',
+              orderSeq,
+              updatedAt: now,
               isStreaming: true,
               providerId: providerId ?? target.providerId,
               modelId: modelId ?? target.modelId,
@@ -822,12 +1044,12 @@ export function subscribeChatStreamEvents(): () => void {
             return { ...map, [sid]: sortChatMessages(next) }
           }
           const created: ChatMessageItem = {
-            id: payload.messageId ?? `stream-${Date.now()}`,
+            id: payload.messageId ?? `stream-${now}`,
             sessionId: sid,
             role: 'assistant',
             orderSeq: nextOrderSeqFor(list),
-            createdAt: payload.updatedAt ?? Date.now(),
-            updatedAt: payload.updatedAt ?? Date.now(),
+            createdAt: now,
+            updatedAt: now,
             isStreaming: true,
             providerId,
             modelId,
@@ -846,7 +1068,9 @@ export function subscribeChatStreamEvents(): () => void {
       chatClient.onStreamCompleted((payload) => {
         const sid = payload.sessionId
         if (!sid) return
-        streamingSessionIds.update((m) => ({ ...m, [sid]: false }))
+        settleStreamRequest(sid, payload.requestId)
+        bumpSessionMutationRevision(sid)
+        setSessionGeneratingState(sid, false, 'idle')
         messagesBySession.update((map) => {
           const list = map[sid] ?? []
           const targetIdx = findStreamingAssistantIndex(list, payload.messageId)
@@ -865,7 +1089,9 @@ export function subscribeChatStreamEvents(): () => void {
       chatClient.onStreamFailed((payload) => {
         const sid = payload.sessionId
         if (!sid) return
-        streamingSessionIds.update((m) => ({ ...m, [sid]: false }))
+        settleStreamRequest(sid, payload.requestId)
+        bumpSessionMutationRevision(sid)
+        setSessionGeneratingState(sid, false, 'error')
         const errText = payload.error ?? 'Generation failed'
         const sessionMeta = sessions().find((s) => s.id === sid)
         const providerId = sessionMeta?.providerId || selectedProviderId() || undefined

@@ -1,4 +1,4 @@
-import { List, Text, token, View } from 'nsh'
+import { cleanup, createMotion, effect, List, Text, token, View, type ListRef } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
 import {
   activeMessages,
@@ -7,17 +7,81 @@ import {
   autoFollow,
   isActiveLoadingOlderMessages,
   isActiveMessagesLoading,
-  loadOlderMessages
+  loadOlderMessages,
+  scrollToBottomTick
 } from '../../stores/chatStreamStore'
 import { activeSessionId } from '../../stores/sessionStore'
-import { Button, EmptyState, Icon, Skeleton, tr } from '../../ui'
+import { Button, EmptyState, Skeleton, Spinner, tr } from '../../ui'
 import { MessageCard } from './blocks/MessageBlocks'
+
+function ScrollToLatestPill(props: { onPress: () => void }) {
+  const enter = createMotion({ enter: 'fadeInUp', duration: 160 })
+  cleanup(() => enter.stop())
+  return (
+    <View class="absolute bottom-3 right-6" style={enter.style}>
+      <Button
+        testID="scroll-to-latest-pill"
+        variant="secondary"
+        size="sm"
+        icon="arrow-down"
+        label={tr('common.scrollToBottom')}
+        onPress={props.onPress}
+      />
+    </View>
+  )
+}
 
 /**
  * Single scroll owner for the chat conversation view.
- * Loads the latest 40 messages first and paginates older history lazily when scrolling near top.
+ * Loads the latest 40 messages first, stays pinned to the bottom on send/stream,
+ * and paginates older history lazily when scrolling near top without losing scroll anchor.
  */
 export function MessageList() {
+  let listRef: ListRef | undefined
+  let lastSessionId: string | null = null
+  let lastTailMessageId: string | null = null
+
+  const scrollToEndSafely = (animated: boolean) => {
+    queueMicrotask(() => {
+      listRef?.scrollToEnd({ animated })
+    })
+    const timer = setTimeout(() => {
+      if (autoFollow()) {
+        listRef?.scrollToEnd({ animated })
+      }
+    }, 48)
+    return () => clearTimeout(timer)
+  }
+
+  // Explicit scroll-to-bottom requests (sending a message, clicking "scroll to bottom").
+  effect(() => {
+    const tick = scrollToBottomTick()
+    if (tick === 0 || activeMessages().length === 0) return
+    return scrollToEndSafely(true)
+  })
+
+  // Auto-scroll when switching sessions or when a new message appends at the tail while following.
+  effect(() => {
+    const sid = activeSessionId()
+    const msgs = activeMessages()
+    const tailId = msgs.length > 0 ? msgs[msgs.length - 1].id : null
+    if (sid !== lastSessionId) {
+      lastSessionId = sid
+      lastTailMessageId = tailId
+      if (msgs.length > 0) {
+        return scrollToEndSafely(false)
+      }
+      return
+    }
+    if (tailId && tailId !== lastTailMessageId) {
+      lastTailMessageId = tailId
+      if (autoFollow()) {
+        return scrollToEndSafely(true)
+      }
+    }
+    return
+  })
+
   const triggerLoadOlder = () => {
     const sid = activeSessionId()
     if (!sid || !activeMessagesHasMore() || isActiveLoadingOlderMessages()) return
@@ -66,11 +130,17 @@ export function MessageList() {
 
       <If when={activeMessages().length > 0}>
         <List
+          ref={(node) => {
+            listRef = node
+          }}
           testID="chat-message-list"
           each={activeMessages()}
           keyExtractor={(item) => item.id}
           initialScrollAtEnd
+          maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 96, animated: true }}
+          onLoadMoreAtStart={triggerLoadOlder}
           class="flex-1"
+          contentClass="pb-4"
           header={
             <If when={activeMessagesHasMore() || isActiveLoadingOlderMessages()}>
               <View class="w-full items-center py-3">
@@ -81,12 +151,7 @@ export function MessageList() {
                   class="flex-row items-center gap-1.5 px-3 py-1 rounded-full transition-colors duration-150 hover:bg-accent disabled:opacity-60"
                 >
                   <If when={isActiveLoadingOlderMessages()}>
-                    <Icon
-                      name="loader-2"
-                      size={12}
-                      color={token('muted-foreground')}
-                      class="animate-spin"
-                    />
+                    <Spinner size={12} color={token('muted-foreground')} />
                   </If>
                   <Text
                     class={
@@ -107,9 +172,9 @@ export function MessageList() {
           }
           onScroll={(ev) => {
             const distanceFromBottom = ev.contentSize.height - (ev.offset.y + ev.size.height)
-            if (distanceFromBottom > 80 && autoFollow()) {
+            if (distanceFromBottom > 96 && autoFollow()) {
               autoFollow.set(false)
-            } else if (distanceFromBottom <= 24 && !autoFollow()) {
+            } else if (distanceFromBottom <= 32 && !autoFollow()) {
               autoFollow.set(true)
             }
             if (
@@ -133,16 +198,12 @@ export function MessageList() {
       </If>
 
       <If when={!autoFollow() && activeMessages().length > 0}>
-        <View class="absolute bottom-3 right-6">
-          <Button
-            testID="scroll-to-latest-pill"
-            variant="secondary"
-            size="sm"
-            icon="arrow-down"
-            label={tr('common.scrollToBottom')}
-            onPress={() => autoFollow.set(true)}
-          />
-        </View>
+        <ScrollToLatestPill
+          onPress={() => {
+            autoFollow.set(true)
+            listRef?.scrollToEnd({ animated: true })
+          }}
+        />
       </If>
     </View>
   )

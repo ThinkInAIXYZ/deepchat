@@ -386,7 +386,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
             testID="composer-stop-btn"
             accessibilityLabel={tr('chat.input.stop')}
             onPress={() => void stopActiveGeneration()}
-            class="h-8 w-8 rounded-lg border border-border bg-background items-center justify-center hover:bg-accent"
+            class="h-8 w-8 rounded-lg border border-border bg-background items-center justify-center transition-colors duration-150 hover:bg-accent"
           >
             <Icon name="square" size={14} color={token('destructive')} />
           </BaseButton>
@@ -401,8 +401,8 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
             }}
             class={
               props.canSend
-                ? 'h-8 w-8 rounded-lg bg-primary items-center justify-center hover:opacity-90'
-                : 'h-8 w-8 rounded-lg bg-muted-foreground/45 items-center justify-center'
+                ? 'h-8 w-8 rounded-lg bg-primary items-center justify-center transition-colors duration-150 hover:opacity-90'
+                : 'h-8 w-8 rounded-lg bg-muted-foreground/45 items-center justify-center transition-colors duration-150'
             }
           >
             <Icon name="arrow-up" size={16} color={token('primary-foreground')} />

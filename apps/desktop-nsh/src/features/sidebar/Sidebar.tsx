@@ -55,6 +55,7 @@ import {
   Icon,
   Input,
   Skeleton,
+  Spinner,
   tr,
   type DropdownItem,
   type IconName
@@ -226,12 +227,7 @@ export function Sidebar() {
             <Icon name="circle-alert" size={15} color={token('destructive')} />
           </If>
           <If when={getSession().status !== 'error' && Boolean(getSession().isGenerating)}>
-            <Icon
-              name="loader-2"
-              size={14}
-              color={token('muted-foreground')}
-              class="animate-spin"
-            />
+            <Spinner size={14} color={token('muted-foreground')} />
           </If>
         </BaseButton>
       </ContextMenu>
@@ -410,12 +406,7 @@ export function Sidebar() {
                       class="w-full flex-row items-center gap-1.5 px-2.5 py-2 rounded-md transition-colors duration-150 hover:bg-sidebar-accent disabled:opacity-60"
                     >
                       <If when={chatBatch().loading}>
-                        <Icon
-                          name="loader-2"
-                          size={12}
-                          color={token('muted-foreground')}
-                          class="animate-spin"
-                        />
+                        <Spinner size={12} color={token('muted-foreground')} />
                       </If>
                       <Text
                         class={
@@ -530,12 +521,7 @@ export function Sidebar() {
                                     class="w-full flex-row items-center gap-1.5 px-2.5 py-1.5 rounded-md transition-colors duration-150 hover:bg-sidebar-accent disabled:opacity-60"
                                   >
                                     <If when={batch().loading}>
-                                      <Icon
-                                        name="loader-2"
-                                        size={12}
-                                        color={token('muted-foreground')}
-                                        class="animate-spin"
-                                      />
+                                      <Spinner size={12} color={token('muted-foreground')} />
                                     </If>
                                     <Text
                                       class={
@@ -655,12 +641,7 @@ export function Sidebar() {
                       class="w-full flex-row items-center justify-center gap-1.5 px-2.5 py-2 mt-1 rounded-md transition-colors duration-150 hover:bg-sidebar-accent disabled:opacity-60"
                     >
                       <If when={sessionsLoadingMore()}>
-                        <Icon
-                          name="loader-2"
-                          size={12}
-                          color={token('muted-foreground')}
-                          class="animate-spin"
-                        />
+                        <Spinner size={12} color={token('muted-foreground')} />
                       </If>
                       <Text
                         class={
