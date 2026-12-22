@@ -18,4 +18,17 @@ describe('convertMarkdownToTelegramHtml', () => {
       '<blockquote>\nfirst\nsecond\n</blockquote>\nplain'
     )
   })
+  it('does not apply emphasis inside a link URL', () => {
+    expect(
+      convertMarkdownToTelegramHtml('[**init**](https://example.com/requests/__init__.py)')
+    ).toBe('<a href="https://example.com/requests/__init__.py"><b>init</b></a>')
+  })
+
+  it('keeps balanced parentheses in a link URL', () => {
+    expect(
+      convertMarkdownToTelegramHtml(
+        '([Python](https://en.wikipedia.org/wiki/Python_(programming_language)))'
+      )
+    ).toBe('(<a href="https://en.wikipedia.org/wiki/Python_(programming_language)">Python</a>)')
+  })
 })
