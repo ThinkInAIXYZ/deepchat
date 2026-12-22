@@ -1,6 +1,14 @@
-import { Image, Text, token, View } from 'nsh'
+import { effect, Image, Text, token, View } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
 import logoDark from '../../../assets/logo-dark.png'
+import { coreStatus } from '../../api'
+import {
+  acpConfigError,
+  acpConfigOptions,
+  acpDraftSessionId,
+  acpSessionCommands,
+  ensureAcpComposerState
+} from '../../stores/modelCatalogStore'
 import {
   enabledAgents,
   isSelectedProjectUnavailable,
@@ -23,6 +31,34 @@ import { ChatComposer } from '../composer/ChatComposer'
  * and inline workspace + agent dropdown selectors underneath.
  */
 export function NewThreadView() {
+  let lastWarmupKey = ''
+  effect(() => {
+    const agent = selectedAgent()
+    const proj = selectedProjectPath()
+    const ready = coreStatus().state === 'ready'
+    if (agent.type === 'acp') {
+      if (!ready) return
+      const key = `${agent.id}:${proj ?? ''}`
+      if (key === lastWarmupKey) return
+      lastWarmupKey = key
+      queueMicrotask(() => {
+        void ensureAcpComposerState({
+          agentId: agent.id,
+          projectDir: proj,
+          sessionId: null
+        })
+      })
+    } else {
+      lastWarmupKey = ''
+      queueMicrotask(() => {
+        acpDraftSessionId.set(null)
+        acpConfigOptions.set([])
+        acpSessionCommands.set([])
+        acpConfigError.set(null)
+      })
+    }
+  })
+
   const workspaceMenuItems = (): DropdownItem[] => [
     {
       id: '__chats__',

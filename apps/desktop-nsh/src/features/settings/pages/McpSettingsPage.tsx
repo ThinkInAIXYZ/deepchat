@@ -7,7 +7,8 @@ import type {
   ResourceListEntry
 } from '@shared/types/mcp'
 import type { MCPToolDefinition } from '@shared/types/core/mcp'
-import { coreStatus, createDeviceClient, createMcpClient } from '../../../api'
+import { coreStatus, createDeviceClient, createMcpClient, offlinePreviewMode } from '../../../api'
+import { McpBuiltinMarket } from '../../mcp/McpBuiltinMarket'
 import {
   Badge,
   Button,
@@ -99,7 +100,8 @@ const JSON_IMPORT_PLACEHOLDER = `{
  * `McpServerForm.vue`, tool/prompt/resource inspectors, redacted diagnostics, and NPM registry config.
  */
 export function McpSettingsPage() {
-  const isOfflinePreview = coreStatus().state === 'stopped'
+  const isOfflinePreview = offlinePreviewMode()
+  const marketOpen = signal(false)
   const mcpEnabled = signal(true)
   const mcpLoading = signal(!isOfflinePreview)
   const mcpLoaded = signal(isOfflinePreview)
@@ -797,1418 +799,1465 @@ export function McpSettingsPage() {
 
   return (
     <View testID="settings-mcp-page" class="flex-1 bg-background">
-      <View class="px-5 py-3.5 border-b border-border flex-row items-center justify-between gap-3 bg-background">
-        <View class="flex-1 min-w-0 gap-0.5">
-          <Text class="text-base font-semibold text-foreground">
-            {tr('settings.mcp.center.title')}
-          </Text>
-          <View class="flex-row items-center gap-3 flex-wrap">
-            <Text class="text-xs text-muted-foreground">
-              {tr('settings.mcp.totalServers')}: {servers().length}
-            </Text>
-            <Text class="text-xs text-muted-foreground">
-              {tr('settings.mcp.center.running')}: {runningCount()}
-            </Text>
-            <Text class="text-xs text-muted-foreground">
-              {tr('settings.mcp.center.builtIn')}: {builtInCount()}
-            </Text>
-            <Text class="text-xs text-muted-foreground">
-              {tr('settings.mcp.center.custom')}: {customCount()}
-            </Text>
-            <Text class="text-xs text-muted-foreground">
-              {tr('mcp.tools.toolsCount', { count: allTools().length })}
-            </Text>
-          </View>
-        </View>
-
-        <View class="flex-row items-center gap-2 shrink-0">
-          <Button
-            variant="outline"
-            size="sm"
-            icon="package"
-            label={tr('settings.mcp.npmRegistry.title')}
-            onPress={() => npmDialogOpen.set(true)}
-          />
-          <Button
-            variant="outline"
-            size="sm"
-            icon="refresh-cw"
-            label={tr('mcp.tools.refresh')}
-            loading={mcpLoading()}
-            onPress={() => void refreshMcp()}
-          />
-          <Button
-            testID="mcp-add-server-btn"
-            variant="primary"
-            size="sm"
-            icon="plus"
-            label={tr('settings.mcp.addServer')}
-            onPress={() => {
-              addJsonError.set(null)
-              addMode.set('manual')
-              addOpen.set(true)
-            }}
-          />
-          <Switch
-            testID="mcp-global-switch"
-            checked={mcpEnabled()}
-            accessibilityLabel={tr('settings.mcp.enabledTitle')}
-            onChange={(v) => void handleToggleGlobal(v)}
-          />
-        </View>
-      </View>
-
-      <If when={!mcpEnabled()}>
-        <View class="flex-1 items-center justify-center p-8 gap-2">
-          <Icon name="server" size={28} color={token('muted-foreground')} />
-          <Text class="text-sm text-muted-foreground">{tr('settings.mcp.enableToAccess')}</Text>
-        </View>
+      <If when={marketOpen()}>
+        <McpBuiltinMarket
+          mcpEnabled={mcpEnabled()}
+          onBack={() => {
+            marketOpen.set(false)
+            void refreshMcp()
+          }}
+          onInstalled={() => void refreshMcp()}
+        />
       </If>
 
-      <If when={mcpEnabled()}>
-        <View class="flex-1 flex-row min-h-0">
-          <View class="w-64 border-r border-border bg-sidebar/40 min-h-0">
-            <View class="p-3 border-b border-border gap-2">
-              <Input
-                testID="mcp-server-search-input"
-                value={searchQuery()}
-                placeholder={tr('settings.mcp.center.searchPlaceholder')}
-                onChange={(v) => searchQuery.set(v)}
-              />
-              <View class="flex-row items-center gap-1">
-                <Each of={filterChips}>
-                  {(chip) => (
-                    <BaseButton
-                      onPress={() => activeFilter.set(chip().id)}
-                      class={
-                        activeFilter() === chip().id
-                          ? 'px-1.5 py-0.5 rounded bg-primary'
-                          : 'px-1.5 py-0.5 rounded border border-border bg-card hover:bg-accent'
-                      }
-                    >
-                      <Text
-                        style={{ fontSize: 11 }}
-                        class={
-                          activeFilter() === chip().id
-                            ? 'font-medium text-primary-foreground'
-                            : 'text-muted-foreground'
-                        }
-                      >
-                        {tr(chip().labelKey)}
-                      </Text>
-                    </BaseButton>
-                  )}
-                </Each>
-              </View>
-            </View>
-
-            <Scroll class="flex-1">
-              <View class="p-2.5 gap-1.5">
-                <If when={!mcpLoaded() && mcpLoading() && servers().length === 0}>
-                  <View class="gap-2">
-                    <Skeleton class="h-12 rounded-lg" />
-                    <Skeleton class="h-12 rounded-lg" />
-                    <Skeleton class="h-12 rounded-lg" />
-                    <Skeleton class="h-12 rounded-lg" />
-                    <Skeleton class="h-12 rounded-lg" />
-                  </View>
-                </If>
-                <Each of={filteredServers()}>
-                  {(item) => {
-                    const isSelected = () => selectedName() === item().name
-                    const isEnabled = () => item().config.enabled !== false
-                    const busyState = () => busyServers()[item().name]
-                    const hasError = () => Boolean(serverErrors()[item().name])
-                    return (
-                      <View
-                        class={
-                          isSelected()
-                            ? 'w-full flex-row items-center gap-2 px-2.5 py-2 rounded-lg border border-primary bg-accent/40'
-                            : 'w-full flex-row items-center gap-2 px-2.5 py-2 rounded-lg border border-transparent hover:bg-accent/30'
-                        }
-                      >
-                        <BaseButton
-                          testID={`mcp-server-row-${item().name}`}
-                          onPress={() => {
-                            loadServerIntoForm(item())
-                            if (detailTab() === 'diagnostics') {
-                              void refreshDiagnostics(item().name)
-                            }
-                          }}
-                          class="flex-1 min-w-0 flex-row items-center gap-2"
-                        >
-                          <Text class="text-sm shrink-0">{item().config.icons || '🔌'}</Text>
-                          <View class="flex-1 min-w-0 gap-0.5">
-                            <Text class="text-xs font-medium text-foreground truncate">
-                              {getLocalizedServerName(item())}
-                            </Text>
-                            <View class="flex-row items-center gap-1.5">
-                              <View
-                                class={busyState() ? 'animate-pulse' : undefined}
-                                style={{
-                                  width: 6,
-                                  height: 6,
-                                  borderRadius: 3,
-                                  backgroundColor: busyState()
-                                    ? token('warning')
-                                    : hasError()
-                                      ? token('destructive')
-                                      : item().running
-                                        ? token('success')
-                                        : token('muted-foreground')
-                                }}
-                              />
-                              <Text class="text-xs text-muted-foreground truncate">
-                                {busyState() === 'starting'
-                                  ? tr('settings.mcp.starting')
-                                  : busyState() === 'stopping'
-                                    ? tr('common.loading')
-                                    : item().config.type}
-                              </Text>
-                            </View>
-                          </View>
-                        </BaseButton>
-                        <Switch
-                          checked={isEnabled()}
-                          disabled={Boolean(busyState())}
-                          onChange={(checked) => void handleToggleServerEnabled(item(), checked)}
-                        />
-                      </View>
-                    )
-                  }}
-                </Each>
-
-                <If when={mcpLoaded() && filteredServers().length === 0}>
-                  <Text class="px-2 py-6 text-xs text-muted-foreground text-center">
-                    {tr('settings.mcp.center.noResults')}
-                  </Text>
-                </If>
-              </View>
-            </Scroll>
-          </View>
-
-          <View testID="mcp-server-detail-panel" class="flex-1 min-w-0 min-h-0 bg-background">
-            <If when={!mcpLoaded() && mcpLoading()}>
-              <View class="p-6 gap-4 max-w-3xl">
-                <Skeleton class="h-10 w-64 rounded-lg" />
-                <Skeleton class="h-28 rounded-xl" />
-                <Skeleton class="h-44 rounded-xl" />
-              </View>
-            </If>
-
-            <If when={mcpLoaded() && !selectedItem()}>
-              <View class="flex-1 items-center justify-center p-8 gap-2">
-                <Icon name="server" size={28} color={token('muted-foreground')} />
-                <Text class="text-sm font-medium text-foreground">
-                  {tr('settings.mcp.noServersFound')}
+      <If when={!marketOpen()}>
+        <View class="flex-1 bg-background">
+          <View class="px-5 py-3.5 border-b border-border flex-row items-center justify-between gap-3 bg-background">
+            <View class="flex-1 min-w-0 gap-0.5">
+              <Text class="text-base font-semibold text-foreground">
+                {tr('settings.mcp.center.title')}
+              </Text>
+              <View class="flex-row items-center gap-3 flex-wrap">
+                <Text class="text-xs text-muted-foreground">
+                  {tr('settings.mcp.totalServers')}: {servers().length}
                 </Text>
                 <Text class="text-xs text-muted-foreground">
-                  {tr('settings.mcp.noServersDescription')}
+                  {tr('settings.mcp.center.running')}: {runningCount()}
+                </Text>
+                <Text class="text-xs text-muted-foreground">
+                  {tr('settings.mcp.center.builtIn')}: {builtInCount()}
+                </Text>
+                <Text class="text-xs text-muted-foreground">
+                  {tr('settings.mcp.center.custom')}: {customCount()}
+                </Text>
+                <Text class="text-xs text-muted-foreground">
+                  {tr('mcp.tools.toolsCount', { count: allTools().length })}
                 </Text>
               </View>
-            </If>
-
-            <If when={selectedItem()}>
-              {(item) => {
-                const detailBusy = () => busyServers()[item().name]
-                const detailError = () => serverErrors()[item().name]
-                const detailEnabled = () => item().config.enabled !== false
-                return (
-                  <View class="flex-1 min-h-0">
-                    <View class="px-5 py-3.5 border-b border-border gap-3">
-                      <View class="flex-row items-start justify-between gap-3">
-                        <View class="flex-1 min-w-0 gap-1">
-                          <View class="flex-row items-center gap-2 min-w-0">
-                            <Text class="text-base shrink-0">{item().config.icons || '🔌'}</Text>
-                            <Text class="text-base font-semibold text-foreground truncate flex-1">
-                              {getLocalizedServerName(item())}
-                            </Text>
-                          </View>
-                          <View class="flex-row items-center gap-2 flex-wrap">
-                            <Badge label={item().config.type} variant="outline" />
-                            <StatusPill
-                              status={
-                                detailBusy()
-                                  ? 'connecting'
-                                  : detailError()
-                                    ? 'error'
-                                    : item().running
-                                      ? 'connected'
-                                      : 'idle'
-                              }
-                              label={
-                                detailBusy() === 'starting'
-                                  ? tr('settings.mcp.starting')
-                                  : detailBusy() === 'stopping'
-                                    ? tr('common.loading')
-                                    : detailError()
-                                      ? tr('settings.mcp.error')
-                                      : item().running
-                                        ? tr('settings.mcp.running')
-                                        : tr('settings.mcp.stopped')
-                              }
-                            />
-                            <If when={item().isBuiltIn}>
-                              <Badge
-                                label={tr('settings.mcp.center.builtIn')}
-                                variant="secondary"
-                              />
-                            </If>
-                            <Text class="text-xs text-muted-foreground truncate flex-1">
-                              {getLocalizedServerDescription(item()) ||
-                                formatServerSummaryCommand(item().config)}
-                            </Text>
-                          </View>
-                        </View>
-
-                        <View class="flex-row items-center gap-2 shrink-0">
-                          <Switch
-                            testID="mcp-server-detail-switch"
-                            checked={detailEnabled()}
-                            disabled={Boolean(detailBusy())}
-                            accessibilityLabel={getLocalizedServerName(item())}
-                            onChange={(checked) => void handleToggleServerEnabled(item(), checked)}
-                          />
-                          <If when={!item().isManaged && detailTab() === 'config'}>
-                            <Button
-                              testID="mcp-server-save-btn"
-                              variant="primary"
-                              size="sm"
-                              icon="save"
-                              label={tr('common.save')}
-                              loading={saving()}
-                              onPress={() => void handleSaveServer()}
-                            />
-                          </If>
-                          <If when={!item().isBuiltIn}>
-                            <Button
-                              testID="mcp-server-delete-btn"
-                              variant="destructive"
-                              size="icon"
-                              icon="trash-2"
-                              accessibilityLabel={tr('settings.mcp.removeServer')}
-                              onPress={() => deleteConfirmOpen.set(true)}
-                            />
-                          </If>
-                        </View>
-                      </View>
-
-                      <If when={Boolean(detailError())}>
-                        <InlineError message={detailError()!} />
-                      </If>
-
-                      <View class="flex-row items-center gap-1.5">
-                        <BaseButton
-                          testID="mcp-tab-config"
-                          onPress={() => detailTab.set('config')}
-                          class={
-                            detailTab() === 'config'
-                              ? 'flex-row items-center gap-1 px-2.5 py-1 rounded-md bg-primary'
-                              : 'flex-row items-center gap-1 px-2.5 py-1 rounded-md border border-border bg-card hover:bg-accent'
-                          }
-                        >
-                          <Icon
-                            name="settings"
-                            size={12}
-                            color={
-                              detailTab() === 'config'
-                                ? token('primary-foreground')
-                                : token('muted-foreground')
-                            }
-                          />
-                          <Text
-                            class={
-                              detailTab() === 'config'
-                                ? 'text-xs font-medium text-primary-foreground'
-                                : 'text-xs text-foreground'
-                            }
-                          >
-                            {tr('settings.mcp.editServer')}
-                          </Text>
-                        </BaseButton>
-
-                        <BaseButton
-                          testID="mcp-tab-tools"
-                          onPress={() => detailTab.set('tools')}
-                          class={
-                            detailTab() === 'tools'
-                              ? 'flex-row items-center gap-1 px-2.5 py-1 rounded-md bg-primary'
-                              : 'flex-row items-center gap-1 px-2.5 py-1 rounded-md border border-border bg-card hover:bg-accent'
-                          }
-                        >
-                          <Icon
-                            name="wrench"
-                            size={12}
-                            color={
-                              detailTab() === 'tools'
-                                ? token('primary-foreground')
-                                : token('muted-foreground')
-                            }
-                          />
-                          <Text
-                            class={
-                              detailTab() === 'tools'
-                                ? 'text-xs font-medium text-primary-foreground'
-                                : 'text-xs text-foreground'
-                            }
-                          >
-                            {tr('settings.mcp.tabs.tools')} ({serverTools().length})
-                          </Text>
-                        </BaseButton>
-
-                        <BaseButton
-                          testID="mcp-tab-prompts"
-                          onPress={() => detailTab.set('prompts')}
-                          class={
-                            detailTab() === 'prompts'
-                              ? 'flex-row items-center gap-1 px-2.5 py-1 rounded-md bg-primary'
-                              : 'flex-row items-center gap-1 px-2.5 py-1 rounded-md border border-border bg-card hover:bg-accent'
-                          }
-                        >
-                          <Icon
-                            name="message-square"
-                            size={12}
-                            color={
-                              detailTab() === 'prompts'
-                                ? token('primary-foreground')
-                                : token('muted-foreground')
-                            }
-                          />
-                          <Text
-                            class={
-                              detailTab() === 'prompts'
-                                ? 'text-xs font-medium text-primary-foreground'
-                                : 'text-xs text-foreground'
-                            }
-                          >
-                            {tr('settings.mcp.tabs.prompts')} ({serverPrompts().length})
-                          </Text>
-                        </BaseButton>
-
-                        <BaseButton
-                          testID="mcp-tab-resources"
-                          onPress={() => detailTab.set('resources')}
-                          class={
-                            detailTab() === 'resources'
-                              ? 'flex-row items-center gap-1 px-2.5 py-1 rounded-md bg-primary'
-                              : 'flex-row items-center gap-1 px-2.5 py-1 rounded-md border border-border bg-card hover:bg-accent'
-                          }
-                        >
-                          <Icon
-                            name="folder"
-                            size={12}
-                            color={
-                              detailTab() === 'resources'
-                                ? token('primary-foreground')
-                                : token('muted-foreground')
-                            }
-                          />
-                          <Text
-                            class={
-                              detailTab() === 'resources'
-                                ? 'text-xs font-medium text-primary-foreground'
-                                : 'text-xs text-foreground'
-                            }
-                          >
-                            {tr('settings.mcp.tabs.resources')} ({serverResources().length})
-                          </Text>
-                        </BaseButton>
-
-                        <BaseButton
-                          testID="mcp-tab-diagnostics"
-                          onPress={() => {
-                            detailTab.set('diagnostics')
-                            void refreshDiagnostics(item().name)
-                          }}
-                          class={
-                            detailTab() === 'diagnostics'
-                              ? 'flex-row items-center gap-1 px-2.5 py-1 rounded-md bg-primary'
-                              : 'flex-row items-center gap-1 px-2.5 py-1 rounded-md border border-border bg-card hover:bg-accent'
-                          }
-                        >
-                          <Icon
-                            name="activity"
-                            size={12}
-                            color={
-                              detailTab() === 'diagnostics'
-                                ? token('primary-foreground')
-                                : token('muted-foreground')
-                            }
-                          />
-                          <Text
-                            class={
-                              detailTab() === 'diagnostics'
-                                ? 'text-xs font-medium text-primary-foreground'
-                                : 'text-xs text-foreground'
-                            }
-                          >
-                            {tr('settings.mcp.diagnostics.title')}
-                          </Text>
-                        </BaseButton>
-                      </View>
-                    </View>
-
-                    <Scroll class="flex-1">
-                      <View class="p-6 gap-4 max-w-3xl">
-                        <If when={detailTab() === 'config'}>
-                          <If when={item().isManaged}>
-                            <View class="rounded-lg border border-info bg-info-bg px-4 py-3 gap-0.5">
-                              <Text class="text-xs font-semibold text-foreground">
-                                {tr('settings.mcp.managedServerReadOnly')}
-                              </Text>
-                              <Text class="text-xs text-muted-foreground">
-                                {tr('settings.mcp.managedServerReadOnlyDesc')}
-                              </Text>
-                            </View>
-                          </If>
-
-                          <If when={Boolean(formError())}>
-                            <View class="rounded-lg border border-destructive bg-card px-4 py-2.5">
-                              <Text class="text-xs text-destructive">{formError()}</Text>
-                            </View>
-                          </If>
-
-                          <SettingsSectionCard title={tr('settings.mcp.editServerDialog.title')}>
-                            <View class="flex-row gap-3">
-                              <Input
-                                label={tr('settings.mcp.serverForm.name')}
-                                value={item().name}
-                                readonly
-                                class="flex-1"
-                              />
-                              <Input
-                                label={tr('settings.mcp.serverForm.icons')}
-                                value={formIcon()}
-                                readonly={isSelectedReadOnly()}
-                                style={{ width: 96 }}
-                                onChange={(v) => {
-                                  formIcon.set(v)
-                                  markSettingsDirty(true)
-                                }}
-                              />
-                            </View>
-
-                            <Input
-                              label={tr('settings.mcp.serverForm.descriptions')}
-                              value={formDescriptions()}
-                              placeholder={tr('settings.mcp.serverForm.descriptionsPlaceholder')}
-                              readonly={isSelectedReadOnly()}
-                              onChange={(v) => {
-                                formDescriptions.set(v)
-                                markSettingsDirty(true)
-                              }}
-                            />
-
-                            <Select
-                              label={tr('settings.mcp.serverForm.type')}
-                              value={formType()}
-                              disabled={isSelectedReadOnly() || formType() === 'inmemory'}
-                              items={[
-                                { value: 'stdio', title: tr('settings.mcp.serverForm.typeStdio') },
-                                { value: 'http', title: tr('settings.mcp.serverForm.typeHttp') },
-                                { value: 'sse', title: tr('settings.mcp.serverForm.typeSse') },
-                                {
-                                  value: 'inmemory',
-                                  title: tr('settings.mcp.serverForm.typeInMemory')
-                                }
-                              ]}
-                              onChange={(v) => {
-                                if (v) {
-                                  formType.set(v as McpTransportType)
-                                  markSettingsDirty(true)
-                                }
-                              }}
-                            />
-                          </SettingsSectionCard>
-
-                          <If when={!isRemoteType()}>
-                            <SettingsSectionCard title={tr('settings.mcp.localProcess')}>
-                              <If when={formType() === 'stdio'}>
-                                <Input
-                                  testID="mcp-detail-command-input"
-                                  label={tr('settings.mcp.serverForm.command')}
-                                  value={formCommand()}
-                                  placeholder={tr('settings.mcp.serverForm.commandPlaceholder')}
-                                  readonly={isSelectedReadOnly()}
-                                  onChange={(v) => {
-                                    formCommand.set(v)
-                                    markSettingsDirty(true)
-                                  }}
-                                />
-                              </If>
-
-                              <If when={isBuildInFileSystem()}>
-                                <View class="gap-2">
-                                  <View class="flex-row items-center justify-between">
-                                    <Text class="text-xs font-medium text-foreground">
-                                      {tr('settings.mcp.serverForm.folders')}
-                                    </Text>
-                                    <Button
-                                      variant="outline"
-                                      size="sm"
-                                      icon="folder-plus"
-                                      label={tr('settings.mcp.serverForm.addFolder')}
-                                      onPress={() => void handleAddFolder()}
-                                    />
-                                  </View>
-                                  <If when={formFolders().length === 0}>
-                                    <Text class="text-xs text-muted-foreground">
-                                      {tr('settings.mcp.serverForm.noFoldersSelected')}
-                                    </Text>
-                                  </If>
-                                  <Each of={formFolders()}>
-                                    {(folder) => (
-                                      <View class="flex-row items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-1.5">
-                                        <Text class="text-xs text-foreground flex-1 truncate">
-                                          {folder()}
-                                        </Text>
-                                        <Button
-                                          variant="ghost"
-                                          size="icon"
-                                          icon="x"
-                                          accessibilityLabel="Remove folder"
-                                          onPress={() => {
-                                            formFolders.update((list) =>
-                                              list.filter((f) => f !== folder())
-                                            )
-                                            markSettingsDirty(true)
-                                          }}
-                                        />
-                                      </View>
-                                    )}
-                                  </Each>
-                                </View>
-                              </If>
-
-                              <If when={!isBuildInFileSystem()}>
-                                <TextArea
-                                  testID="mcp-detail-args-input"
-                                  label={tr('settings.mcp.serverForm.args')}
-                                  value={formArgsText()}
-                                  placeholder={tr('settings.mcp.serverForm.argsPlaceholder')}
-                                  readonly={isSelectedReadOnly()}
-                                  minHeight={84}
-                                  onChange={(v) => {
-                                    formArgsText.set(v)
-                                    markSettingsDirty(true)
-                                  }}
-                                />
-                              </If>
-
-                              <TextArea
-                                testID="mcp-detail-env-input"
-                                label={tr('settings.mcp.serverForm.env')}
-                                value={formEnvJson()}
-                                placeholder={tr('settings.mcp.serverForm.envPlaceholder')}
-                                readonly={isSelectedReadOnly()}
-                                minHeight={92}
-                                onChange={(v) => {
-                                  formEnvJson.set(v)
-                                  markSettingsDirty(true)
-                                }}
-                              />
-
-                              <If when={showNpmRegistryField()}>
-                                <Input
-                                  label={tr('settings.mcp.serverForm.npmRegistry')}
-                                  value={formNpmRegistry()}
-                                  placeholder={tr('settings.mcp.serverForm.npmRegistryPlaceholder')}
-                                  readonly={isSelectedReadOnly()}
-                                  onChange={(v) => {
-                                    formNpmRegistry.set(v)
-                                    markSettingsDirty(true)
-                                  }}
-                                />
-                              </If>
-
-                              <If when={formType() === 'stdio'}>
-                                <View class="flex-row gap-3">
-                                  <Input
-                                    label="Working Directory (cwd)"
-                                    value={formCwd()}
-                                    placeholder="/path/to/workspace"
-                                    readonly={isSelectedReadOnly()}
-                                    class="flex-1"
-                                    onChange={(v) => {
-                                      formCwd.set(v)
-                                      markSettingsDirty(true)
-                                    }}
-                                  />
-                                  <View style={{ width: 180 }}>
-                                    <Select
-                                      label="Env Inheritance"
-                                      value={formInheritEnv()}
-                                      disabled={isSelectedReadOnly()}
-                                      items={[
-                                        { value: 'legacy', title: 'Legacy (full env)' },
-                                        { value: 'minimal', title: 'Minimal (safe)' }
-                                      ]}
-                                      onChange={(v) => {
-                                        if (v === 'legacy' || v === 'minimal') {
-                                          formInheritEnv.set(v)
-                                          markSettingsDirty(true)
-                                        }
-                                      }}
-                                    />
-                                  </View>
-                                </View>
-                              </If>
-                            </SettingsSectionCard>
-                          </If>
-
-                          <If when={isRemoteType()}>
-                            <SettingsSectionCard title={tr('settings.mcp.httpServer')}>
-                              <Input
-                                testID="mcp-detail-baseurl-input"
-                                label={tr('settings.mcp.serverForm.baseUrl')}
-                                value={formBaseUrl()}
-                                placeholder={tr('settings.mcp.serverForm.baseUrlPlaceholder')}
-                                readonly={isSelectedReadOnly()}
-                                onChange={(v) => {
-                                  formBaseUrl.set(v)
-                                  markSettingsDirty(true)
-                                }}
-                              />
-
-                              <If when={formType() === 'sse'}>
-                                <Text class="text-xs text-muted-foreground">
-                                  {tr('settings.mcp.serverForm.sseMigrationHint')}
-                                </Text>
-                              </If>
-
-                              <TextArea
-                                testID="mcp-detail-headers-input"
-                                label={tr('settings.mcp.serverForm.customHeaders')}
-                                value={formCustomHeaders()}
-                                placeholder={'Authorization=Bearer ...\nX-Custom-Header=value'}
-                                readonly={isSelectedReadOnly()}
-                                minHeight={84}
-                                onChange={(v) => {
-                                  formCustomHeaders.set(v)
-                                  markSettingsDirty(true)
-                                }}
-                              />
-
-                              <If when={formType() === 'http'}>
-                                <View class="gap-3 pt-2 border-t border-border">
-                                  <View class="flex-row items-center justify-between gap-2">
-                                    <View class="flex-1">
-                                      <Select
-                                        label={tr('settings.mcp.serverForm.authorizationMode')}
-                                        value={formAuthMode()}
-                                        disabled={isSelectedReadOnly()}
-                                        items={[
-                                          {
-                                            value: 'interactive',
-                                            title: tr(
-                                              'settings.mcp.serverForm.authorizationInteractive'
-                                            )
-                                          },
-                                          {
-                                            value: 'none',
-                                            title: tr('settings.mcp.serverForm.authorizationNone')
-                                          },
-                                          {
-                                            value: 'client_credentials',
-                                            title: tr(
-                                              'settings.mcp.serverForm.authorizationClientCredentials'
-                                            )
-                                          },
-                                          {
-                                            value: 'private_key_jwt',
-                                            title: tr(
-                                              'settings.mcp.serverForm.authorizationPrivateKeyJwt'
-                                            )
-                                          },
-                                          {
-                                            value: 'cross_app_access',
-                                            title: tr(
-                                              'settings.mcp.serverForm.authorizationEnterprise'
-                                            )
-                                          }
-                                        ]}
-                                        onChange={(v) => {
-                                          if (v) {
-                                            formAuthMode.set(v as McpAuthorizationMode)
-                                            markSettingsDirty(true)
-                                          }
-                                        }}
-                                      />
-                                    </View>
-                                    <View class="flex-row items-center gap-1.5 pt-4">
-                                      <Button
-                                        variant="outline"
-                                        size="sm"
-                                        icon="key"
-                                        label={tr('settings.mcp.authenticate')}
-                                        onPress={() => void handleStartOAuth()}
-                                      />
-                                      <Button
-                                        variant="ghost"
-                                        size="sm"
-                                        icon="log-out"
-                                        label={tr('settings.mcp.enterpriseProfiles.signOut')}
-                                        onPress={() => {
-                                          if (coreStatus().state === 'ready') {
-                                            void createMcpClient()
-                                              .logoutServerAuth(item().name)
-                                              .then(() =>
-                                                pushToast({
-                                                  title: tr(
-                                                    'settings.mcp.enterpriseProfiles.signOut'
-                                                  ),
-                                                  tone: 'info'
-                                                })
-                                              )
-                                          }
-                                        }}
-                                      />
-                                    </View>
-                                  </View>
-
-                                  <If when={formAuthMode() !== 'none'}>
-                                    <View class="gap-2.5">
-                                      <View class="flex-row gap-3">
-                                        <Input
-                                          label={tr('settings.mcp.enterpriseProfiles.clientId')}
-                                          value={formAuthClientId()}
-                                          readonly={isSelectedReadOnly()}
-                                          class="flex-1"
-                                          onChange={(v) => {
-                                            formAuthClientId.set(v)
-                                            markSettingsDirty(true)
-                                          }}
-                                        />
-                                        <Input
-                                          label={tr('settings.mcp.enterpriseProfiles.scopes')}
-                                          value={formAuthScopes()}
-                                          placeholder="read write"
-                                          readonly={isSelectedReadOnly()}
-                                          class="flex-1"
-                                          onChange={(v) => {
-                                            formAuthScopes.set(v)
-                                            markSettingsDirty(true)
-                                          }}
-                                        />
-                                      </View>
-                                      <Input
-                                        label={tr('settings.mcp.enterpriseProfiles.issuer')}
-                                        value={formAuthIssuer()}
-                                        placeholder="https://auth.example.com"
-                                        readonly={isSelectedReadOnly()}
-                                        onChange={(v) => {
-                                          formAuthIssuer.set(v)
-                                          markSettingsDirty(true)
-                                        }}
-                                      />
-                                      <Input
-                                        label="Protected Resource URL"
-                                        value={formAuthProtectedResource()}
-                                        placeholder="https://api.example.com/mcp"
-                                        readonly={isSelectedReadOnly()}
-                                        onChange={(v) => {
-                                          formAuthProtectedResource.set(v)
-                                          markSettingsDirty(true)
-                                        }}
-                                      />
-                                    </View>
-                                  </If>
-                                </View>
-                              </If>
-                            </SettingsSectionCard>
-                          </If>
-                        </If>
-
-                        <If when={detailTab() === 'tools'}>
-                          <SettingsSectionCard
-                            title={`${tr('mcp.tools.availableTools')} (${serverTools().length})`}
-                            description={tr('mcp.tools.dialogDescription')}
-                          >
-                            <If when={serverTools().length === 0}>
-                              <Text class="text-xs text-muted-foreground">
-                                {tr('mcp.tools.noToolsAvailable')}
-                              </Text>
-                            </If>
-                            <If when={serverTools().length > 0}>
-                              <View class="flex-row flex-wrap gap-1.5">
-                                <Each of={serverTools()}>
-                                  {(tool) => {
-                                    const isPicked = () =>
-                                      activeTool()?.function.name === tool().function.name
-                                    return (
-                                      <BaseButton
-                                        onPress={() => {
-                                          selectedToolName.set(tool().function.name)
-                                          toolArgsJson.set('{}')
-                                          toolResult.set(null)
-                                        }}
-                                        class={
-                                          isPicked()
-                                            ? 'px-2.5 py-1 rounded-md bg-primary'
-                                            : 'px-2.5 py-1 rounded-md border border-border bg-background hover:bg-accent'
-                                        }
-                                      >
-                                        <Text
-                                          class={
-                                            isPicked()
-                                              ? 'text-xs font-medium text-primary-foreground'
-                                              : 'text-xs text-foreground'
-                                          }
-                                        >
-                                          {tool().function.name}
-                                        </Text>
-                                      </BaseButton>
-                                    )
-                                  }}
-                                </Each>
-                              </View>
-
-                              <If when={activeTool()}>
-                                {(tool) => (
-                                  <View class="gap-3 pt-3 border-t border-border">
-                                    <View class="gap-1">
-                                      <Text class="text-sm font-semibold text-foreground">
-                                        {tool().function.name}
-                                      </Text>
-                                      <Text class="text-xs text-muted-foreground">
-                                        {tool().function.description ||
-                                          tr('mcp.tools.noDescription')}
-                                      </Text>
-                                    </View>
-
-                                    <View class="rounded-md border border-border bg-muted/40 p-2.5 gap-1">
-                                      <Text class="text-xs font-medium text-muted-foreground">
-                                        {tr('mcp.tools.parameters')}
-                                      </Text>
-                                      <Text class="text-xs font-mono text-foreground">
-                                        {JSON.stringify(tool().function.parameters ?? {}, null, 2)}
-                                      </Text>
-                                    </View>
-
-                                    <TextArea
-                                      label={tr('mcp.tools.input')}
-                                      value={toolArgsJson()}
-                                      placeholder={tr('mcp.tools.jsonInputPlaceholder')}
-                                      minHeight={72}
-                                      onChange={(v) => toolArgsJson.set(v)}
-                                    />
-
-                                    <View class="flex-row justify-end">
-                                      <Button
-                                        variant="primary"
-                                        size="sm"
-                                        icon="play"
-                                        label={tr('mcp.tools.executeButton')}
-                                        loading={runningTool()}
-                                        onPress={() => void handleRunTool()}
-                                      />
-                                    </View>
-
-                                    <If when={Boolean(toolResult())}>
-                                      <View class="rounded-md border border-border bg-muted/40 p-3 gap-1">
-                                        <Text class="text-xs font-medium text-muted-foreground">
-                                          {tr('mcp.tools.resultTitle')}
-                                        </Text>
-                                        <Text class="text-xs font-mono text-foreground">
-                                          {toolResult()}
-                                        </Text>
-                                      </View>
-                                    </If>
-                                  </View>
-                                )}
-                              </If>
-                            </If>
-                          </SettingsSectionCard>
-                        </If>
-
-                        <If when={detailTab() === 'prompts'}>
-                          <SettingsSectionCard
-                            title={`${tr('settings.mcp.tabs.prompts')} (${serverPrompts().length})`}
-                            description={tr('mcp.prompts.dialogDescription')}
-                          >
-                            <If when={serverPrompts().length === 0}>
-                              <Text class="text-xs text-muted-foreground">
-                                {tr('mcp.prompts.noPromptsAvailable')}
-                              </Text>
-                            </If>
-                            <Each of={serverPrompts()}>
-                              {(prompt) => (
-                                <View class="rounded-lg border border-border bg-background p-3 gap-1.5">
-                                  <View class="flex-row items-center justify-between gap-2">
-                                    <Text class="text-sm font-medium text-foreground">
-                                      {prompt().name}
-                                    </Text>
-                                    <Button
-                                      variant="outline"
-                                      size="sm"
-                                      label={tr('mcp.prompts.executeButton')}
-                                      onPress={() => {
-                                        if (coreStatus().state !== 'ready') return
-                                        void createMcpClient()
-                                          .getPrompt(prompt(), {})
-                                          .then((res) =>
-                                            promptResult.set(JSON.stringify(res, null, 2))
-                                          )
-                                          .catch((err) =>
-                                            promptResult.set(
-                                              err instanceof Error ? err.message : String(err)
-                                            )
-                                          )
-                                      }}
-                                    />
-                                  </View>
-                                  <Text class="text-xs text-muted-foreground">
-                                    {prompt().description || tr('mcp.prompts.noDescription')}
-                                  </Text>
-                                </View>
-                              )}
-                            </Each>
-                            <If when={Boolean(promptResult())}>
-                              <View class="rounded-md border border-border bg-muted/40 p-3 gap-1">
-                                <Text class="text-xs font-medium text-muted-foreground">
-                                  {tr('mcp.prompts.resultTitle')}
-                                </Text>
-                                <Text class="text-xs font-mono text-foreground">
-                                  {promptResult()}
-                                </Text>
-                              </View>
-                            </If>
-                          </SettingsSectionCard>
-                        </If>
-
-                        <If when={detailTab() === 'resources'}>
-                          <SettingsSectionCard
-                            title={`${tr('settings.mcp.tabs.resources')} (${serverResources().length})`}
-                            description={tr('mcp.resources.dialogDescription')}
-                          >
-                            <If when={serverResources().length === 0}>
-                              <Text class="text-xs text-muted-foreground">
-                                {tr('mcp.resources.noResourcesAvailable')}
-                              </Text>
-                            </If>
-                            <Each of={serverResources()}>
-                              {(res) => (
-                                <View class="rounded-lg border border-border bg-background p-3 flex-row items-center justify-between gap-2">
-                                  <View class="flex-1 min-w-0 gap-0.5">
-                                    <Text class="text-sm font-medium text-foreground truncate">
-                                      {res().name || res().uri}
-                                    </Text>
-                                    <Text class="text-xs font-mono text-muted-foreground truncate">
-                                      {res().uri}
-                                    </Text>
-                                  </View>
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    label={tr('mcp.resources.loadContent')}
-                                    onPress={() => {
-                                      if (coreStatus().state !== 'ready') return
-                                      void createMcpClient()
-                                        .readResource(res())
-                                        .then((content) =>
-                                          resourceResult.set(JSON.stringify(content, null, 2))
-                                        )
-                                        .catch((err) =>
-                                          resourceResult.set(
-                                            err instanceof Error ? err.message : String(err)
-                                          )
-                                        )
-                                    }}
-                                  />
-                                </View>
-                              )}
-                            </Each>
-                            <If when={Boolean(resourceResult())}>
-                              <View class="rounded-md border border-border bg-muted/40 p-3 gap-1">
-                                <Text class="text-xs font-mono text-foreground">
-                                  {resourceResult()}
-                                </Text>
-                              </View>
-                            </If>
-                          </SettingsSectionCard>
-                        </If>
-
-                        <If when={detailTab() === 'diagnostics'}>
-                          <SettingsSectionCard
-                            title={tr('settings.mcp.diagnostics.title')}
-                            action={
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                icon="refresh-cw"
-                                label={tr('mcp.tools.refresh')}
-                                loading={diagLoading()}
-                                onPress={() => void refreshDiagnostics(item().name)}
-                              />
-                            }
-                          >
-                            <If when={Boolean(diagError())}>
-                              <Text class="text-xs text-destructive">{diagError()}</Text>
-                            </If>
-                            <If when={diagnostics()}>
-                              {(diag) => (
-                                <View class="gap-2">
-                                  <DiagRow
-                                    label={tr('settings.mcp.diagnostics.serverId')}
-                                    value={diag().serverId || '-'}
-                                    mono
-                                  />
-                                  <DiagRow
-                                    label={tr('settings.mcp.diagnostics.owner')}
-                                    value={diag().owner || '-'}
-                                  />
-                                  <DiagRow
-                                    label={tr('settings.mcp.diagnostics.transport')}
-                                    value={diag().transport || '-'}
-                                  />
-                                  <DiagRow
-                                    label={tr('settings.mcp.diagnostics.connectionState')}
-                                    value={diag().connectionState || '-'}
-                                  />
-                                  <DiagRow
-                                    label={tr('settings.mcp.diagnostics.era')}
-                                    value={
-                                      [diag().era, diag().protocolVersion]
-                                        .filter(Boolean)
-                                        .join(' ') || '-'
-                                    }
-                                  />
-                                  <DiagRow
-                                    label={tr('settings.mcp.diagnostics.serverImplementation')}
-                                    value={
-                                      diag().serverImplementation
-                                        ? `${diag().serverImplementation?.name ?? ''} ${diag().serverImplementation?.version ?? ''}`.trim()
-                                        : '-'
-                                    }
-                                  />
-                                  <DiagRow
-                                    label={tr('settings.mcp.diagnostics.probe')}
-                                    value={
-                                      diag().probe
-                                        ? [diag().probe?.outcome, diag().probe?.reasonCode]
-                                            .filter(Boolean)
-                                            .join(' · ')
-                                        : '-'
-                                    }
-                                  />
-                                  <DiagRow
-                                    label={tr('settings.mcp.diagnostics.extensions')}
-                                    value={(diag().extensions ?? []).join(', ') || '-'}
-                                  />
-                                  <DiagRow
-                                    label={tr('settings.mcp.diagnostics.cache')}
-                                    value={diag().cacheState || '-'}
-                                  />
-                                  <DiagRow
-                                    label={tr('settings.mcp.diagnostics.auth')}
-                                    value={
-                                      diag().auth
-                                        ? [
-                                            diag().auth?.state,
-                                            diag().auth?.mode,
-                                            diag().auth?.persistent === undefined
-                                              ? undefined
-                                              : `persistent=${String(diag().auth?.persistent)}`
-                                          ]
-                                            .filter(Boolean)
-                                            .join(' · ')
-                                        : '-'
-                                    }
-                                  />
-                                </View>
-                              )}
-                            </If>
-                          </SettingsSectionCard>
-                        </If>
-                      </View>
-                    </Scroll>
-                  </View>
-                )
-              }}
-            </If>
-          </View>
-        </View>
-      </If>
-
-      <Dialog
-        open={addOpen()}
-        width={520}
-        title={tr('settings.mcp.addServerDialog.title')}
-        description={tr('settings.mcp.addServerDialog.description')}
-        onClose={() => addOpen.set(false)}
-        footer={
-          <>
-            <Button
-              variant="outline"
-              label={tr('common.cancel')}
-              onPress={() => addOpen.set(false)}
-            />
-            <If when={addMode() === 'json'}>
-              <Button
-                variant="primary"
-                label={tr('settings.mcp.serverForm.parseAndContinue')}
-                onPress={handleParseAddJson}
-              />
-            </If>
-            <If when={addMode() === 'manual'}>
-              <Button
-                variant="primary"
-                label={tr('settings.mcp.serverForm.add')}
-                loading={addSubmitting()}
-                onPress={() => void handleAddServerSubmit()}
-              />
-            </If>
-          </>
-        }
-      >
-        <View class="gap-3">
-          <View class="flex-row gap-2">
-            <Button
-              variant={addMode() === 'manual' ? 'primary' : 'outline'}
-              size="sm"
-              label={tr('settings.mcp.serverForm.skipToManual')}
-              onPress={() => addMode.set('manual')}
-            />
-            <Button
-              variant={addMode() === 'json' ? 'primary' : 'outline'}
-              size="sm"
-              label={tr('settings.mcp.serverForm.jsonConfig')}
-              onPress={() => addMode.set('json')}
-            />
-          </View>
-
-          <If when={Boolean(addJsonError())}>
-            <Text class="text-xs text-destructive">{addJsonError()}</Text>
-          </If>
-
-          <If when={addMode() === 'json'}>
-            <Text class="text-xs text-muted-foreground">
-              {tr('settings.mcp.serverForm.jsonConfigIntro')}
-            </Text>
-            <TextArea
-              label={tr('settings.mcp.serverForm.jsonConfig')}
-              value={addJsonText()}
-              placeholder={JSON_IMPORT_PLACEHOLDER}
-              minHeight={160}
-              onChange={(v) => addJsonText.set(v)}
-            />
-          </If>
-
-          <If when={addMode() === 'manual'}>
-            <Scroll style={{ maxHeight: 360 }}>
-              <View class="gap-3 pr-1">
-                <View class="flex-row gap-2">
-                  <Input
-                    label={tr('settings.mcp.serverForm.name')}
-                    value={addName()}
-                    placeholder={tr('settings.mcp.serverForm.namePlaceholder')}
-                    class="flex-1"
-                    onChange={(v) => addName.set(v)}
-                  />
-                  <Input
-                    label={tr('settings.mcp.serverForm.icons')}
-                    value={addIcon()}
-                    style={{ width: 72 }}
-                    onChange={(v) => addIcon.set(v)}
-                  />
-                </View>
-
-                <Input
-                  label={tr('settings.mcp.serverForm.descriptions')}
-                  value={addDescriptions()}
-                  placeholder={tr('settings.mcp.serverForm.descriptionsPlaceholder')}
-                  onChange={(v) => addDescriptions.set(v)}
-                />
-
-                <Select
-                  label={tr('settings.mcp.serverForm.type')}
-                  value={addType()}
-                  items={[
-                    { value: 'stdio', title: tr('settings.mcp.serverForm.typeStdio') },
-                    { value: 'http', title: tr('settings.mcp.serverForm.typeHttp') },
-                    { value: 'sse', title: tr('settings.mcp.serverForm.typeSse') }
-                  ]}
-                  onChange={(v) => {
-                    if (v === 'stdio' || v === 'http' || v === 'sse') addType.set(v)
-                  }}
-                />
-
-                <If when={addType() === 'stdio'}>
-                  <Input
-                    label={tr('settings.mcp.serverForm.command')}
-                    value={addCommand()}
-                    placeholder="npx"
-                    onChange={(v) => addCommand.set(v)}
-                  />
-                  <TextArea
-                    label={tr('settings.mcp.serverForm.args')}
-                    value={addArgsText()}
-                    placeholder={tr('settings.mcp.serverForm.argsPlaceholder')}
-                    minHeight={64}
-                    onChange={(v) => addArgsText.set(v)}
-                  />
-                  <TextArea
-                    label={tr('settings.mcp.serverForm.env')}
-                    value={addEnvJson()}
-                    placeholder="{}"
-                    minHeight={64}
-                    onChange={(v) => addEnvJson.set(v)}
-                  />
-                </If>
-
-                <If when={addType() !== 'stdio'}>
-                  <Input
-                    label={tr('settings.mcp.serverForm.baseUrl')}
-                    value={addBaseUrl()}
-                    placeholder={tr('settings.mcp.serverForm.baseUrlPlaceholder')}
-                    onChange={(v) => addBaseUrl.set(v)}
-                  />
-                  <TextArea
-                    label={tr('settings.mcp.serverForm.customHeaders')}
-                    value={addCustomHeaders()}
-                    placeholder="Authorization=Bearer ..."
-                    minHeight={64}
-                    onChange={(v) => addCustomHeaders.set(v)}
-                  />
-                </If>
-              </View>
-            </Scroll>
-          </If>
-        </View>
-      </Dialog>
-
-      <Dialog
-        open={npmDialogOpen()}
-        width={460}
-        title={tr('settings.mcp.npmRegistry.title')}
-        description={tr('settings.mcp.npmRegistry.advancedSettingsDesc')}
-        onClose={() => npmDialogOpen.set(false)}
-      >
-        <View class="gap-3">
-          <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-xs text-muted-foreground">
-              {tr('settings.mcp.npmRegistry.currentSource')}
-            </Text>
-            <View class="flex-row items-center gap-1.5">
-              <Text class="text-xs font-mono text-foreground">
-                {npmStatus().currentRegistry || 'Default'}
-              </Text>
-              <Button
-                variant="ghost"
-                size="icon"
-                icon="refresh-cw"
-                accessibilityLabel={tr('settings.mcp.npmRegistry.refresh')}
-                loading={npmBusy()}
-                onPress={() => {
-                  if (coreStatus().state !== 'ready') return
-                  npmBusy.set(true)
-                  void createMcpClient()
-                    .refreshNpmRegistry()
-                    .then(() => refreshMcp())
-                    .finally(() => npmBusy.set(false))
-                }}
-              />
             </View>
-          </View>
 
-          <SettingsFieldRow
-            label={tr('settings.mcp.npmRegistry.autoDetect')}
-            description={tr('settings.mcp.npmRegistry.autoDetectDesc')}
-            control={
-              <Switch
-                checked={npmStatus().autoDetectEnabled}
-                onChange={(v) => {
-                  npmStatus.update((prev) => ({ ...prev, autoDetectEnabled: v }))
-                  if (coreStatus().state === 'ready') {
-                    void createMcpClient().setAutoDetectNpmRegistry(v)
-                  }
-                }}
+            <View class="flex-row items-center gap-2 shrink-0">
+              <Button
+                testID="mcp-open-market-btn"
+                variant="outline"
+                size="sm"
+                icon="blocks"
+                label={tr('routes.settings-mcp-market')}
+                onPress={() => marketOpen.set(true)}
               />
-            }
-          />
-
-          <Input
-            label={tr('settings.mcp.npmRegistry.customSource')}
-            value={npmCustomDraft()}
-            placeholder={tr('settings.mcp.npmRegistry.customSourcePlaceholder')}
-            onChange={(v) => npmCustomDraft.set(v)}
-          />
-
-          <View class="flex-row justify-end gap-2">
-            <If when={Boolean(npmStatus().customRegistry)}>
               <Button
                 variant="outline"
                 size="sm"
-                label={tr('common.clear')}
+                icon="package"
+                label={tr('settings.mcp.npmRegistry.title')}
+                onPress={() => npmDialogOpen.set(true)}
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                icon="refresh-cw"
+                label={tr('mcp.tools.refresh')}
+                loading={mcpLoading()}
+                onPress={() => void refreshMcp()}
+              />
+              <Button
+                testID="mcp-add-server-btn"
+                variant="primary"
+                size="sm"
+                icon="plus"
+                label={tr('settings.mcp.addServer')}
                 onPress={() => {
-                  if (coreStatus().state !== 'ready') return
-                  npmBusy.set(true)
-                  void createMcpClient()
-                    .setCustomNpmRegistry(undefined)
-                    .then(() => {
-                      npmCustomDraft.set('')
-                      return refreshMcp()
-                    })
-                    .finally(() => npmBusy.set(false))
+                  addJsonError.set(null)
+                  addMode.set('manual')
+                  addOpen.set(true)
                 }}
               />
-            </If>
-            <Button
-              variant="primary"
-              size="sm"
-              label={tr('common.save')}
-              loading={npmBusy()}
-              onPress={() => {
-                if (coreStatus().state !== 'ready') return
-                npmBusy.set(true)
-                void createMcpClient()
-                  .setCustomNpmRegistry(npmCustomDraft().trim() || undefined)
-                  .then(() => refreshMcp())
-                  .finally(() => npmBusy.set(false))
-              }}
-            />
+              <Switch
+                testID="mcp-global-switch"
+                checked={mcpEnabled()}
+                accessibilityLabel={tr('settings.mcp.enabledTitle')}
+                onChange={(v) => void handleToggleGlobal(v)}
+              />
+            </View>
           </View>
+
+          <If when={!mcpEnabled()}>
+            <View class="flex-1 items-center justify-center p-8 gap-2">
+              <Icon name="server" size={28} color={token('muted-foreground')} />
+              <Text class="text-sm text-muted-foreground">{tr('settings.mcp.enableToAccess')}</Text>
+            </View>
+          </If>
+
+          <If when={mcpEnabled()}>
+            <View class="flex-1 flex-row min-h-0">
+              <View class="w-64 border-r border-border bg-sidebar/40 min-h-0">
+                <View class="p-3 border-b border-border gap-2">
+                  <Input
+                    testID="mcp-server-search-input"
+                    value={searchQuery()}
+                    placeholder={tr('settings.mcp.center.searchPlaceholder')}
+                    onChange={(v) => searchQuery.set(v)}
+                  />
+                  <View class="flex-row items-center gap-1">
+                    <Each of={filterChips}>
+                      {(chip) => (
+                        <BaseButton
+                          onPress={() => activeFilter.set(chip().id)}
+                          class={
+                            activeFilter() === chip().id
+                              ? 'px-1.5 py-0.5 rounded bg-primary'
+                              : 'px-1.5 py-0.5 rounded border border-border bg-card hover:bg-accent'
+                          }
+                        >
+                          <Text
+                            style={{ fontSize: 11 }}
+                            class={
+                              activeFilter() === chip().id
+                                ? 'font-medium text-primary-foreground'
+                                : 'text-muted-foreground'
+                            }
+                          >
+                            {tr(chip().labelKey)}
+                          </Text>
+                        </BaseButton>
+                      )}
+                    </Each>
+                  </View>
+                </View>
+
+                <Scroll class="flex-1">
+                  <View class="p-2.5 gap-1.5">
+                    <If when={!mcpLoaded() && mcpLoading() && servers().length === 0}>
+                      <View class="gap-2">
+                        <Skeleton class="h-12 rounded-lg" />
+                        <Skeleton class="h-12 rounded-lg" />
+                        <Skeleton class="h-12 rounded-lg" />
+                        <Skeleton class="h-12 rounded-lg" />
+                        <Skeleton class="h-12 rounded-lg" />
+                      </View>
+                    </If>
+                    <Each of={filteredServers()}>
+                      {(item) => {
+                        const isSelected = () => selectedName() === item().name
+                        const isEnabled = () => item().config.enabled !== false
+                        const busyState = () => busyServers()[item().name]
+                        const hasError = () => Boolean(serverErrors()[item().name])
+                        return (
+                          <View
+                            class={
+                              isSelected()
+                                ? 'w-full flex-row items-center gap-2 px-2.5 py-2 rounded-lg border border-primary bg-accent/40'
+                                : 'w-full flex-row items-center gap-2 px-2.5 py-2 rounded-lg border border-transparent hover:bg-accent/30'
+                            }
+                          >
+                            <BaseButton
+                              testID={`mcp-server-row-${item().name}`}
+                              onPress={() => {
+                                loadServerIntoForm(item())
+                                if (detailTab() === 'diagnostics') {
+                                  void refreshDiagnostics(item().name)
+                                }
+                              }}
+                              class="flex-1 min-w-0 flex-row items-center gap-2"
+                            >
+                              <Text class="text-sm shrink-0">{item().config.icons || '🔌'}</Text>
+                              <View class="flex-1 min-w-0 gap-0.5">
+                                <Text class="text-xs font-medium text-foreground truncate">
+                                  {getLocalizedServerName(item())}
+                                </Text>
+                                <View class="flex-row items-center gap-1.5">
+                                  <View
+                                    class={busyState() ? 'animate-pulse' : undefined}
+                                    style={{
+                                      width: 6,
+                                      height: 6,
+                                      borderRadius: 3,
+                                      backgroundColor: busyState()
+                                        ? token('warning')
+                                        : hasError()
+                                          ? token('destructive')
+                                          : item().running
+                                            ? token('success')
+                                            : token('muted-foreground')
+                                    }}
+                                  />
+                                  <Text class="text-xs text-muted-foreground truncate">
+                                    {busyState() === 'starting'
+                                      ? tr('settings.mcp.starting')
+                                      : busyState() === 'stopping'
+                                        ? tr('common.loading')
+                                        : item().config.type}
+                                  </Text>
+                                </View>
+                              </View>
+                            </BaseButton>
+                            <Switch
+                              checked={isEnabled()}
+                              disabled={Boolean(busyState())}
+                              onChange={(checked) =>
+                                void handleToggleServerEnabled(item(), checked)
+                              }
+                            />
+                          </View>
+                        )
+                      }}
+                    </Each>
+
+                    <If when={mcpLoaded() && filteredServers().length === 0}>
+                      <Text class="px-2 py-6 text-xs text-muted-foreground text-center">
+                        {tr('settings.mcp.center.noResults')}
+                      </Text>
+                    </If>
+                  </View>
+                </Scroll>
+              </View>
+
+              <View testID="mcp-server-detail-panel" class="flex-1 min-w-0 min-h-0 bg-background">
+                <If when={!mcpLoaded() && mcpLoading()}>
+                  <View class="p-6 gap-4 max-w-3xl">
+                    <Skeleton class="h-10 w-64 rounded-lg" />
+                    <Skeleton class="h-28 rounded-xl" />
+                    <Skeleton class="h-44 rounded-xl" />
+                  </View>
+                </If>
+
+                <If when={mcpLoaded() && !selectedItem()}>
+                  <View class="flex-1 items-center justify-center p-8 gap-2">
+                    <Icon name="server" size={28} color={token('muted-foreground')} />
+                    <Text class="text-sm font-medium text-foreground">
+                      {tr('settings.mcp.noServersFound')}
+                    </Text>
+                    <Text class="text-xs text-muted-foreground">
+                      {tr('settings.mcp.noServersDescription')}
+                    </Text>
+                  </View>
+                </If>
+
+                <If when={selectedItem()}>
+                  {(item) => {
+                    const detailBusy = () => busyServers()[item().name]
+                    const detailError = () => serverErrors()[item().name]
+                    const detailEnabled = () => item().config.enabled !== false
+                    return (
+                      <View class="flex-1 min-h-0">
+                        <View class="px-5 py-3.5 border-b border-border gap-3">
+                          <View class="flex-row items-start justify-between gap-3">
+                            <View class="flex-1 min-w-0 gap-1">
+                              <View class="flex-row items-center gap-2 min-w-0">
+                                <Text class="text-base shrink-0">
+                                  {item().config.icons || '🔌'}
+                                </Text>
+                                <Text class="text-base font-semibold text-foreground truncate flex-1">
+                                  {getLocalizedServerName(item())}
+                                </Text>
+                              </View>
+                              <View class="flex-row items-center gap-2 flex-wrap">
+                                <Badge label={item().config.type} variant="outline" />
+                                <StatusPill
+                                  status={
+                                    detailBusy()
+                                      ? 'connecting'
+                                      : detailError()
+                                        ? 'error'
+                                        : item().running
+                                          ? 'connected'
+                                          : 'idle'
+                                  }
+                                  label={
+                                    detailBusy() === 'starting'
+                                      ? tr('settings.mcp.starting')
+                                      : detailBusy() === 'stopping'
+                                        ? tr('common.loading')
+                                        : detailError()
+                                          ? tr('settings.mcp.error')
+                                          : item().running
+                                            ? tr('settings.mcp.running')
+                                            : tr('settings.mcp.stopped')
+                                  }
+                                />
+                                <If when={item().isBuiltIn}>
+                                  <Badge
+                                    label={tr('settings.mcp.center.builtIn')}
+                                    variant="secondary"
+                                  />
+                                </If>
+                                <Text class="text-xs text-muted-foreground truncate flex-1">
+                                  {getLocalizedServerDescription(item()) ||
+                                    formatServerSummaryCommand(item().config)}
+                                </Text>
+                              </View>
+                            </View>
+
+                            <View class="flex-row items-center gap-2 shrink-0">
+                              <Switch
+                                testID="mcp-server-detail-switch"
+                                checked={detailEnabled()}
+                                disabled={Boolean(detailBusy())}
+                                accessibilityLabel={getLocalizedServerName(item())}
+                                onChange={(checked) =>
+                                  void handleToggleServerEnabled(item(), checked)
+                                }
+                              />
+                              <If when={!item().isManaged && detailTab() === 'config'}>
+                                <Button
+                                  testID="mcp-server-save-btn"
+                                  variant="primary"
+                                  size="sm"
+                                  icon="save"
+                                  label={tr('common.save')}
+                                  loading={saving()}
+                                  onPress={() => void handleSaveServer()}
+                                />
+                              </If>
+                              <If when={!item().isBuiltIn}>
+                                <Button
+                                  testID="mcp-server-delete-btn"
+                                  variant="destructive"
+                                  size="icon"
+                                  icon="trash-2"
+                                  accessibilityLabel={tr('settings.mcp.removeServer')}
+                                  onPress={() => deleteConfirmOpen.set(true)}
+                                />
+                              </If>
+                            </View>
+                          </View>
+
+                          <If when={Boolean(detailError())}>
+                            <InlineError message={detailError()!} />
+                          </If>
+
+                          <View class="flex-row items-center gap-1.5">
+                            <BaseButton
+                              testID="mcp-tab-config"
+                              onPress={() => detailTab.set('config')}
+                              class={
+                                detailTab() === 'config'
+                                  ? 'flex-row items-center gap-1 px-2.5 py-1 rounded-md bg-primary'
+                                  : 'flex-row items-center gap-1 px-2.5 py-1 rounded-md border border-border bg-card hover:bg-accent'
+                              }
+                            >
+                              <Icon
+                                name="settings"
+                                size={12}
+                                color={
+                                  detailTab() === 'config'
+                                    ? token('primary-foreground')
+                                    : token('muted-foreground')
+                                }
+                              />
+                              <Text
+                                class={
+                                  detailTab() === 'config'
+                                    ? 'text-xs font-medium text-primary-foreground'
+                                    : 'text-xs text-foreground'
+                                }
+                              >
+                                {tr('settings.mcp.editServer')}
+                              </Text>
+                            </BaseButton>
+
+                            <BaseButton
+                              testID="mcp-tab-tools"
+                              onPress={() => detailTab.set('tools')}
+                              class={
+                                detailTab() === 'tools'
+                                  ? 'flex-row items-center gap-1 px-2.5 py-1 rounded-md bg-primary'
+                                  : 'flex-row items-center gap-1 px-2.5 py-1 rounded-md border border-border bg-card hover:bg-accent'
+                              }
+                            >
+                              <Icon
+                                name="wrench"
+                                size={12}
+                                color={
+                                  detailTab() === 'tools'
+                                    ? token('primary-foreground')
+                                    : token('muted-foreground')
+                                }
+                              />
+                              <Text
+                                class={
+                                  detailTab() === 'tools'
+                                    ? 'text-xs font-medium text-primary-foreground'
+                                    : 'text-xs text-foreground'
+                                }
+                              >
+                                {tr('settings.mcp.tabs.tools')} ({serverTools().length})
+                              </Text>
+                            </BaseButton>
+
+                            <BaseButton
+                              testID="mcp-tab-prompts"
+                              onPress={() => detailTab.set('prompts')}
+                              class={
+                                detailTab() === 'prompts'
+                                  ? 'flex-row items-center gap-1 px-2.5 py-1 rounded-md bg-primary'
+                                  : 'flex-row items-center gap-1 px-2.5 py-1 rounded-md border border-border bg-card hover:bg-accent'
+                              }
+                            >
+                              <Icon
+                                name="message-square"
+                                size={12}
+                                color={
+                                  detailTab() === 'prompts'
+                                    ? token('primary-foreground')
+                                    : token('muted-foreground')
+                                }
+                              />
+                              <Text
+                                class={
+                                  detailTab() === 'prompts'
+                                    ? 'text-xs font-medium text-primary-foreground'
+                                    : 'text-xs text-foreground'
+                                }
+                              >
+                                {tr('settings.mcp.tabs.prompts')} ({serverPrompts().length})
+                              </Text>
+                            </BaseButton>
+
+                            <BaseButton
+                              testID="mcp-tab-resources"
+                              onPress={() => detailTab.set('resources')}
+                              class={
+                                detailTab() === 'resources'
+                                  ? 'flex-row items-center gap-1 px-2.5 py-1 rounded-md bg-primary'
+                                  : 'flex-row items-center gap-1 px-2.5 py-1 rounded-md border border-border bg-card hover:bg-accent'
+                              }
+                            >
+                              <Icon
+                                name="folder"
+                                size={12}
+                                color={
+                                  detailTab() === 'resources'
+                                    ? token('primary-foreground')
+                                    : token('muted-foreground')
+                                }
+                              />
+                              <Text
+                                class={
+                                  detailTab() === 'resources'
+                                    ? 'text-xs font-medium text-primary-foreground'
+                                    : 'text-xs text-foreground'
+                                }
+                              >
+                                {tr('settings.mcp.tabs.resources')} ({serverResources().length})
+                              </Text>
+                            </BaseButton>
+
+                            <BaseButton
+                              testID="mcp-tab-diagnostics"
+                              onPress={() => {
+                                detailTab.set('diagnostics')
+                                void refreshDiagnostics(item().name)
+                              }}
+                              class={
+                                detailTab() === 'diagnostics'
+                                  ? 'flex-row items-center gap-1 px-2.5 py-1 rounded-md bg-primary'
+                                  : 'flex-row items-center gap-1 px-2.5 py-1 rounded-md border border-border bg-card hover:bg-accent'
+                              }
+                            >
+                              <Icon
+                                name="activity"
+                                size={12}
+                                color={
+                                  detailTab() === 'diagnostics'
+                                    ? token('primary-foreground')
+                                    : token('muted-foreground')
+                                }
+                              />
+                              <Text
+                                class={
+                                  detailTab() === 'diagnostics'
+                                    ? 'text-xs font-medium text-primary-foreground'
+                                    : 'text-xs text-foreground'
+                                }
+                              >
+                                {tr('settings.mcp.diagnostics.title')}
+                              </Text>
+                            </BaseButton>
+                          </View>
+                        </View>
+
+                        <Scroll class="flex-1">
+                          <View class="p-6 gap-4 max-w-3xl">
+                            <If when={detailTab() === 'config'}>
+                              <If when={item().isManaged}>
+                                <View class="rounded-lg border border-info bg-info-bg px-4 py-3 gap-0.5">
+                                  <Text class="text-xs font-semibold text-foreground">
+                                    {tr('settings.mcp.managedServerReadOnly')}
+                                  </Text>
+                                  <Text class="text-xs text-muted-foreground">
+                                    {tr('settings.mcp.managedServerReadOnlyDesc')}
+                                  </Text>
+                                </View>
+                              </If>
+
+                              <If when={Boolean(formError())}>
+                                <View class="rounded-lg border border-destructive bg-card px-4 py-2.5">
+                                  <Text class="text-xs text-destructive">{formError()}</Text>
+                                </View>
+                              </If>
+
+                              <SettingsSectionCard
+                                title={tr('settings.mcp.editServerDialog.title')}
+                              >
+                                <View class="flex-row gap-3">
+                                  <Input
+                                    label={tr('settings.mcp.serverForm.name')}
+                                    value={item().name}
+                                    readonly
+                                    class="flex-1"
+                                  />
+                                  <Input
+                                    label={tr('settings.mcp.serverForm.icons')}
+                                    value={formIcon()}
+                                    readonly={isSelectedReadOnly()}
+                                    style={{ width: 96 }}
+                                    onChange={(v) => {
+                                      formIcon.set(v)
+                                      markSettingsDirty(true)
+                                    }}
+                                  />
+                                </View>
+
+                                <Input
+                                  label={tr('settings.mcp.serverForm.descriptions')}
+                                  value={formDescriptions()}
+                                  placeholder={tr(
+                                    'settings.mcp.serverForm.descriptionsPlaceholder'
+                                  )}
+                                  readonly={isSelectedReadOnly()}
+                                  onChange={(v) => {
+                                    formDescriptions.set(v)
+                                    markSettingsDirty(true)
+                                  }}
+                                />
+
+                                <Select
+                                  label={tr('settings.mcp.serverForm.type')}
+                                  value={formType()}
+                                  disabled={isSelectedReadOnly() || formType() === 'inmemory'}
+                                  items={[
+                                    {
+                                      value: 'stdio',
+                                      title: tr('settings.mcp.serverForm.typeStdio')
+                                    },
+                                    {
+                                      value: 'http',
+                                      title: tr('settings.mcp.serverForm.typeHttp')
+                                    },
+                                    { value: 'sse', title: tr('settings.mcp.serverForm.typeSse') },
+                                    {
+                                      value: 'inmemory',
+                                      title: tr('settings.mcp.serverForm.typeInMemory')
+                                    }
+                                  ]}
+                                  onChange={(v) => {
+                                    if (v) {
+                                      formType.set(v as McpTransportType)
+                                      markSettingsDirty(true)
+                                    }
+                                  }}
+                                />
+                              </SettingsSectionCard>
+
+                              <If when={!isRemoteType()}>
+                                <SettingsSectionCard title={tr('settings.mcp.localProcess')}>
+                                  <If when={formType() === 'stdio'}>
+                                    <Input
+                                      testID="mcp-detail-command-input"
+                                      label={tr('settings.mcp.serverForm.command')}
+                                      value={formCommand()}
+                                      placeholder={tr('settings.mcp.serverForm.commandPlaceholder')}
+                                      readonly={isSelectedReadOnly()}
+                                      onChange={(v) => {
+                                        formCommand.set(v)
+                                        markSettingsDirty(true)
+                                      }}
+                                    />
+                                  </If>
+
+                                  <If when={isBuildInFileSystem()}>
+                                    <View class="gap-2">
+                                      <View class="flex-row items-center justify-between">
+                                        <Text class="text-xs font-medium text-foreground">
+                                          {tr('settings.mcp.serverForm.folders')}
+                                        </Text>
+                                        <Button
+                                          variant="outline"
+                                          size="sm"
+                                          icon="folder-plus"
+                                          label={tr('settings.mcp.serverForm.addFolder')}
+                                          onPress={() => void handleAddFolder()}
+                                        />
+                                      </View>
+                                      <If when={formFolders().length === 0}>
+                                        <Text class="text-xs text-muted-foreground">
+                                          {tr('settings.mcp.serverForm.noFoldersSelected')}
+                                        </Text>
+                                      </If>
+                                      <Each of={formFolders()}>
+                                        {(folder) => (
+                                          <View class="flex-row items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-1.5">
+                                            <Text class="text-xs text-foreground flex-1 truncate">
+                                              {folder()}
+                                            </Text>
+                                            <Button
+                                              variant="ghost"
+                                              size="icon"
+                                              icon="x"
+                                              accessibilityLabel="Remove folder"
+                                              onPress={() => {
+                                                formFolders.update((list) =>
+                                                  list.filter((f) => f !== folder())
+                                                )
+                                                markSettingsDirty(true)
+                                              }}
+                                            />
+                                          </View>
+                                        )}
+                                      </Each>
+                                    </View>
+                                  </If>
+
+                                  <If when={!isBuildInFileSystem()}>
+                                    <TextArea
+                                      testID="mcp-detail-args-input"
+                                      label={tr('settings.mcp.serverForm.args')}
+                                      value={formArgsText()}
+                                      placeholder={tr('settings.mcp.serverForm.argsPlaceholder')}
+                                      readonly={isSelectedReadOnly()}
+                                      minHeight={84}
+                                      onChange={(v) => {
+                                        formArgsText.set(v)
+                                        markSettingsDirty(true)
+                                      }}
+                                    />
+                                  </If>
+
+                                  <TextArea
+                                    testID="mcp-detail-env-input"
+                                    label={tr('settings.mcp.serverForm.env')}
+                                    value={formEnvJson()}
+                                    placeholder={tr('settings.mcp.serverForm.envPlaceholder')}
+                                    readonly={isSelectedReadOnly()}
+                                    minHeight={92}
+                                    onChange={(v) => {
+                                      formEnvJson.set(v)
+                                      markSettingsDirty(true)
+                                    }}
+                                  />
+
+                                  <If when={showNpmRegistryField()}>
+                                    <Input
+                                      label={tr('settings.mcp.serverForm.npmRegistry')}
+                                      value={formNpmRegistry()}
+                                      placeholder={tr(
+                                        'settings.mcp.serverForm.npmRegistryPlaceholder'
+                                      )}
+                                      readonly={isSelectedReadOnly()}
+                                      onChange={(v) => {
+                                        formNpmRegistry.set(v)
+                                        markSettingsDirty(true)
+                                      }}
+                                    />
+                                  </If>
+
+                                  <If when={formType() === 'stdio'}>
+                                    <View class="flex-row gap-3">
+                                      <Input
+                                        label="Working Directory (cwd)"
+                                        value={formCwd()}
+                                        placeholder="/path/to/workspace"
+                                        readonly={isSelectedReadOnly()}
+                                        class="flex-1"
+                                        onChange={(v) => {
+                                          formCwd.set(v)
+                                          markSettingsDirty(true)
+                                        }}
+                                      />
+                                      <View style={{ width: 180 }}>
+                                        <Select
+                                          label="Env Inheritance"
+                                          value={formInheritEnv()}
+                                          disabled={isSelectedReadOnly()}
+                                          items={[
+                                            { value: 'legacy', title: 'Legacy (full env)' },
+                                            { value: 'minimal', title: 'Minimal (safe)' }
+                                          ]}
+                                          onChange={(v) => {
+                                            if (v === 'legacy' || v === 'minimal') {
+                                              formInheritEnv.set(v)
+                                              markSettingsDirty(true)
+                                            }
+                                          }}
+                                        />
+                                      </View>
+                                    </View>
+                                  </If>
+                                </SettingsSectionCard>
+                              </If>
+
+                              <If when={isRemoteType()}>
+                                <SettingsSectionCard title={tr('settings.mcp.httpServer')}>
+                                  <Input
+                                    testID="mcp-detail-baseurl-input"
+                                    label={tr('settings.mcp.serverForm.baseUrl')}
+                                    value={formBaseUrl()}
+                                    placeholder={tr('settings.mcp.serverForm.baseUrlPlaceholder')}
+                                    readonly={isSelectedReadOnly()}
+                                    onChange={(v) => {
+                                      formBaseUrl.set(v)
+                                      markSettingsDirty(true)
+                                    }}
+                                  />
+
+                                  <If when={formType() === 'sse'}>
+                                    <Text class="text-xs text-muted-foreground">
+                                      {tr('settings.mcp.serverForm.sseMigrationHint')}
+                                    </Text>
+                                  </If>
+
+                                  <TextArea
+                                    testID="mcp-detail-headers-input"
+                                    label={tr('settings.mcp.serverForm.customHeaders')}
+                                    value={formCustomHeaders()}
+                                    placeholder={'Authorization=Bearer ...\nX-Custom-Header=value'}
+                                    readonly={isSelectedReadOnly()}
+                                    minHeight={84}
+                                    onChange={(v) => {
+                                      formCustomHeaders.set(v)
+                                      markSettingsDirty(true)
+                                    }}
+                                  />
+
+                                  <If when={formType() === 'http'}>
+                                    <View class="gap-3 pt-2 border-t border-border">
+                                      <View class="flex-row items-center justify-between gap-2">
+                                        <View class="flex-1">
+                                          <Select
+                                            label={tr('settings.mcp.serverForm.authorizationMode')}
+                                            value={formAuthMode()}
+                                            disabled={isSelectedReadOnly()}
+                                            items={[
+                                              {
+                                                value: 'interactive',
+                                                title: tr(
+                                                  'settings.mcp.serverForm.authorizationInteractive'
+                                                )
+                                              },
+                                              {
+                                                value: 'none',
+                                                title: tr(
+                                                  'settings.mcp.serverForm.authorizationNone'
+                                                )
+                                              },
+                                              {
+                                                value: 'client_credentials',
+                                                title: tr(
+                                                  'settings.mcp.serverForm.authorizationClientCredentials'
+                                                )
+                                              },
+                                              {
+                                                value: 'private_key_jwt',
+                                                title: tr(
+                                                  'settings.mcp.serverForm.authorizationPrivateKeyJwt'
+                                                )
+                                              },
+                                              {
+                                                value: 'cross_app_access',
+                                                title: tr(
+                                                  'settings.mcp.serverForm.authorizationEnterprise'
+                                                )
+                                              }
+                                            ]}
+                                            onChange={(v) => {
+                                              if (v) {
+                                                formAuthMode.set(v as McpAuthorizationMode)
+                                                markSettingsDirty(true)
+                                              }
+                                            }}
+                                          />
+                                        </View>
+                                        <View class="flex-row items-center gap-1.5 pt-4">
+                                          <Button
+                                            variant="outline"
+                                            size="sm"
+                                            icon="key"
+                                            label={tr('settings.mcp.authenticate')}
+                                            onPress={() => void handleStartOAuth()}
+                                          />
+                                          <Button
+                                            variant="ghost"
+                                            size="sm"
+                                            icon="log-out"
+                                            label={tr('settings.mcp.enterpriseProfiles.signOut')}
+                                            onPress={() => {
+                                              if (coreStatus().state === 'ready') {
+                                                void createMcpClient()
+                                                  .logoutServerAuth(item().name)
+                                                  .then(() =>
+                                                    pushToast({
+                                                      title: tr(
+                                                        'settings.mcp.enterpriseProfiles.signOut'
+                                                      ),
+                                                      tone: 'info'
+                                                    })
+                                                  )
+                                              }
+                                            }}
+                                          />
+                                        </View>
+                                      </View>
+
+                                      <If when={formAuthMode() !== 'none'}>
+                                        <View class="gap-2.5">
+                                          <View class="flex-row gap-3">
+                                            <Input
+                                              label={tr('settings.mcp.enterpriseProfiles.clientId')}
+                                              value={formAuthClientId()}
+                                              readonly={isSelectedReadOnly()}
+                                              class="flex-1"
+                                              onChange={(v) => {
+                                                formAuthClientId.set(v)
+                                                markSettingsDirty(true)
+                                              }}
+                                            />
+                                            <Input
+                                              label={tr('settings.mcp.enterpriseProfiles.scopes')}
+                                              value={formAuthScopes()}
+                                              placeholder="read write"
+                                              readonly={isSelectedReadOnly()}
+                                              class="flex-1"
+                                              onChange={(v) => {
+                                                formAuthScopes.set(v)
+                                                markSettingsDirty(true)
+                                              }}
+                                            />
+                                          </View>
+                                          <Input
+                                            label={tr('settings.mcp.enterpriseProfiles.issuer')}
+                                            value={formAuthIssuer()}
+                                            placeholder="https://auth.example.com"
+                                            readonly={isSelectedReadOnly()}
+                                            onChange={(v) => {
+                                              formAuthIssuer.set(v)
+                                              markSettingsDirty(true)
+                                            }}
+                                          />
+                                          <Input
+                                            label="Protected Resource URL"
+                                            value={formAuthProtectedResource()}
+                                            placeholder="https://api.example.com/mcp"
+                                            readonly={isSelectedReadOnly()}
+                                            onChange={(v) => {
+                                              formAuthProtectedResource.set(v)
+                                              markSettingsDirty(true)
+                                            }}
+                                          />
+                                        </View>
+                                      </If>
+                                    </View>
+                                  </If>
+                                </SettingsSectionCard>
+                              </If>
+                            </If>
+
+                            <If when={detailTab() === 'tools'}>
+                              <SettingsSectionCard
+                                title={`${tr('mcp.tools.availableTools')} (${serverTools().length})`}
+                                description={tr('mcp.tools.dialogDescription')}
+                              >
+                                <If when={serverTools().length === 0}>
+                                  <Text class="text-xs text-muted-foreground">
+                                    {tr('mcp.tools.noToolsAvailable')}
+                                  </Text>
+                                </If>
+                                <If when={serverTools().length > 0}>
+                                  <View class="flex-row flex-wrap gap-1.5">
+                                    <Each of={serverTools()}>
+                                      {(tool) => {
+                                        const isPicked = () =>
+                                          activeTool()?.function.name === tool().function.name
+                                        return (
+                                          <BaseButton
+                                            onPress={() => {
+                                              selectedToolName.set(tool().function.name)
+                                              toolArgsJson.set('{}')
+                                              toolResult.set(null)
+                                            }}
+                                            class={
+                                              isPicked()
+                                                ? 'px-2.5 py-1 rounded-md bg-primary'
+                                                : 'px-2.5 py-1 rounded-md border border-border bg-background hover:bg-accent'
+                                            }
+                                          >
+                                            <Text
+                                              class={
+                                                isPicked()
+                                                  ? 'text-xs font-medium text-primary-foreground'
+                                                  : 'text-xs text-foreground'
+                                              }
+                                            >
+                                              {tool().function.name}
+                                            </Text>
+                                          </BaseButton>
+                                        )
+                                      }}
+                                    </Each>
+                                  </View>
+
+                                  <If when={activeTool()}>
+                                    {(tool) => (
+                                      <View class="gap-3 pt-3 border-t border-border">
+                                        <View class="gap-1">
+                                          <Text class="text-sm font-semibold text-foreground">
+                                            {tool().function.name}
+                                          </Text>
+                                          <Text class="text-xs text-muted-foreground">
+                                            {tool().function.description ||
+                                              tr('mcp.tools.noDescription')}
+                                          </Text>
+                                        </View>
+
+                                        <View class="rounded-md border border-border bg-muted/40 p-2.5 gap-1">
+                                          <Text class="text-xs font-medium text-muted-foreground">
+                                            {tr('mcp.tools.parameters')}
+                                          </Text>
+                                          <Text class="text-xs font-mono text-foreground">
+                                            {JSON.stringify(
+                                              tool().function.parameters ?? {},
+                                              null,
+                                              2
+                                            )}
+                                          </Text>
+                                        </View>
+
+                                        <TextArea
+                                          label={tr('mcp.tools.input')}
+                                          value={toolArgsJson()}
+                                          placeholder={tr('mcp.tools.jsonInputPlaceholder')}
+                                          minHeight={72}
+                                          onChange={(v) => toolArgsJson.set(v)}
+                                        />
+
+                                        <View class="flex-row justify-end">
+                                          <Button
+                                            variant="primary"
+                                            size="sm"
+                                            icon="play"
+                                            label={tr('mcp.tools.executeButton')}
+                                            loading={runningTool()}
+                                            onPress={() => void handleRunTool()}
+                                          />
+                                        </View>
+
+                                        <If when={Boolean(toolResult())}>
+                                          <View class="rounded-md border border-border bg-muted/40 p-3 gap-1">
+                                            <Text class="text-xs font-medium text-muted-foreground">
+                                              {tr('mcp.tools.resultTitle')}
+                                            </Text>
+                                            <Text class="text-xs font-mono text-foreground">
+                                              {toolResult()}
+                                            </Text>
+                                          </View>
+                                        </If>
+                                      </View>
+                                    )}
+                                  </If>
+                                </If>
+                              </SettingsSectionCard>
+                            </If>
+
+                            <If when={detailTab() === 'prompts'}>
+                              <SettingsSectionCard
+                                title={`${tr('settings.mcp.tabs.prompts')} (${serverPrompts().length})`}
+                                description={tr('mcp.prompts.dialogDescription')}
+                              >
+                                <If when={serverPrompts().length === 0}>
+                                  <Text class="text-xs text-muted-foreground">
+                                    {tr('mcp.prompts.noPromptsAvailable')}
+                                  </Text>
+                                </If>
+                                <Each of={serverPrompts()}>
+                                  {(prompt) => (
+                                    <View class="rounded-lg border border-border bg-background p-3 gap-1.5">
+                                      <View class="flex-row items-center justify-between gap-2">
+                                        <Text class="text-sm font-medium text-foreground">
+                                          {prompt().name}
+                                        </Text>
+                                        <Button
+                                          variant="outline"
+                                          size="sm"
+                                          label={tr('mcp.prompts.executeButton')}
+                                          onPress={() => {
+                                            if (coreStatus().state !== 'ready') return
+                                            void createMcpClient()
+                                              .getPrompt(prompt(), {})
+                                              .then((res) =>
+                                                promptResult.set(JSON.stringify(res, null, 2))
+                                              )
+                                              .catch((err) =>
+                                                promptResult.set(
+                                                  err instanceof Error ? err.message : String(err)
+                                                )
+                                              )
+                                          }}
+                                        />
+                                      </View>
+                                      <Text class="text-xs text-muted-foreground">
+                                        {prompt().description || tr('mcp.prompts.noDescription')}
+                                      </Text>
+                                    </View>
+                                  )}
+                                </Each>
+                                <If when={Boolean(promptResult())}>
+                                  <View class="rounded-md border border-border bg-muted/40 p-3 gap-1">
+                                    <Text class="text-xs font-medium text-muted-foreground">
+                                      {tr('mcp.prompts.resultTitle')}
+                                    </Text>
+                                    <Text class="text-xs font-mono text-foreground">
+                                      {promptResult()}
+                                    </Text>
+                                  </View>
+                                </If>
+                              </SettingsSectionCard>
+                            </If>
+
+                            <If when={detailTab() === 'resources'}>
+                              <SettingsSectionCard
+                                title={`${tr('settings.mcp.tabs.resources')} (${serverResources().length})`}
+                                description={tr('mcp.resources.dialogDescription')}
+                              >
+                                <If when={serverResources().length === 0}>
+                                  <Text class="text-xs text-muted-foreground">
+                                    {tr('mcp.resources.noResourcesAvailable')}
+                                  </Text>
+                                </If>
+                                <Each of={serverResources()}>
+                                  {(res) => (
+                                    <View class="rounded-lg border border-border bg-background p-3 flex-row items-center justify-between gap-2">
+                                      <View class="flex-1 min-w-0 gap-0.5">
+                                        <Text class="text-sm font-medium text-foreground truncate">
+                                          {res().name || res().uri}
+                                        </Text>
+                                        <Text class="text-xs font-mono text-muted-foreground truncate">
+                                          {res().uri}
+                                        </Text>
+                                      </View>
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        label={tr('mcp.resources.loadContent')}
+                                        onPress={() => {
+                                          if (coreStatus().state !== 'ready') return
+                                          void createMcpClient()
+                                            .readResource(res())
+                                            .then((content) =>
+                                              resourceResult.set(JSON.stringify(content, null, 2))
+                                            )
+                                            .catch((err) =>
+                                              resourceResult.set(
+                                                err instanceof Error ? err.message : String(err)
+                                              )
+                                            )
+                                        }}
+                                      />
+                                    </View>
+                                  )}
+                                </Each>
+                                <If when={Boolean(resourceResult())}>
+                                  <View class="rounded-md border border-border bg-muted/40 p-3 gap-1">
+                                    <Text class="text-xs font-mono text-foreground">
+                                      {resourceResult()}
+                                    </Text>
+                                  </View>
+                                </If>
+                              </SettingsSectionCard>
+                            </If>
+
+                            <If when={detailTab() === 'diagnostics'}>
+                              <SettingsSectionCard
+                                title={tr('settings.mcp.diagnostics.title')}
+                                action={
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    icon="refresh-cw"
+                                    label={tr('mcp.tools.refresh')}
+                                    loading={diagLoading()}
+                                    onPress={() => void refreshDiagnostics(item().name)}
+                                  />
+                                }
+                              >
+                                <If when={Boolean(diagError())}>
+                                  <Text class="text-xs text-destructive">{diagError()}</Text>
+                                </If>
+                                <If when={diagnostics()}>
+                                  {(diag) => (
+                                    <View class="gap-2">
+                                      <DiagRow
+                                        label={tr('settings.mcp.diagnostics.serverId')}
+                                        value={diag().serverId || '-'}
+                                        mono
+                                      />
+                                      <DiagRow
+                                        label={tr('settings.mcp.diagnostics.owner')}
+                                        value={diag().owner || '-'}
+                                      />
+                                      <DiagRow
+                                        label={tr('settings.mcp.diagnostics.transport')}
+                                        value={diag().transport || '-'}
+                                      />
+                                      <DiagRow
+                                        label={tr('settings.mcp.diagnostics.connectionState')}
+                                        value={diag().connectionState || '-'}
+                                      />
+                                      <DiagRow
+                                        label={tr('settings.mcp.diagnostics.era')}
+                                        value={
+                                          [diag().era, diag().protocolVersion]
+                                            .filter(Boolean)
+                                            .join(' ') || '-'
+                                        }
+                                      />
+                                      <DiagRow
+                                        label={tr('settings.mcp.diagnostics.serverImplementation')}
+                                        value={
+                                          diag().serverImplementation
+                                            ? `${diag().serverImplementation?.name ?? ''} ${diag().serverImplementation?.version ?? ''}`.trim()
+                                            : '-'
+                                        }
+                                      />
+                                      <DiagRow
+                                        label={tr('settings.mcp.diagnostics.probe')}
+                                        value={
+                                          diag().probe
+                                            ? [diag().probe?.outcome, diag().probe?.reasonCode]
+                                                .filter(Boolean)
+                                                .join(' · ')
+                                            : '-'
+                                        }
+                                      />
+                                      <DiagRow
+                                        label={tr('settings.mcp.diagnostics.extensions')}
+                                        value={(diag().extensions ?? []).join(', ') || '-'}
+                                      />
+                                      <DiagRow
+                                        label={tr('settings.mcp.diagnostics.cache')}
+                                        value={diag().cacheState || '-'}
+                                      />
+                                      <DiagRow
+                                        label={tr('settings.mcp.diagnostics.auth')}
+                                        value={
+                                          diag().auth
+                                            ? [
+                                                diag().auth?.state,
+                                                diag().auth?.mode,
+                                                diag().auth?.persistent === undefined
+                                                  ? undefined
+                                                  : `persistent=${String(diag().auth?.persistent)}`
+                                              ]
+                                                .filter(Boolean)
+                                                .join(' · ')
+                                            : '-'
+                                        }
+                                      />
+                                    </View>
+                                  )}
+                                </If>
+                              </SettingsSectionCard>
+                            </If>
+                          </View>
+                        </Scroll>
+                      </View>
+                    )
+                  }}
+                </If>
+              </View>
+            </View>
+          </If>
+
+          <Dialog
+            open={addOpen()}
+            width={520}
+            title={tr('settings.mcp.addServerDialog.title')}
+            description={tr('settings.mcp.addServerDialog.description')}
+            onClose={() => addOpen.set(false)}
+            footer={
+              <>
+                <Button
+                  variant="outline"
+                  label={tr('common.cancel')}
+                  onPress={() => addOpen.set(false)}
+                />
+                <If when={addMode() === 'json'}>
+                  <Button
+                    variant="primary"
+                    label={tr('settings.mcp.serverForm.parseAndContinue')}
+                    onPress={handleParseAddJson}
+                  />
+                </If>
+                <If when={addMode() === 'manual'}>
+                  <Button
+                    variant="primary"
+                    label={tr('settings.mcp.serverForm.add')}
+                    loading={addSubmitting()}
+                    onPress={() => void handleAddServerSubmit()}
+                  />
+                </If>
+              </>
+            }
+          >
+            <View class="gap-3">
+              <View class="flex-row gap-2">
+                <Button
+                  variant={addMode() === 'manual' ? 'primary' : 'outline'}
+                  size="sm"
+                  label={tr('settings.mcp.serverForm.skipToManual')}
+                  onPress={() => addMode.set('manual')}
+                />
+                <Button
+                  variant={addMode() === 'json' ? 'primary' : 'outline'}
+                  size="sm"
+                  label={tr('settings.mcp.serverForm.jsonConfig')}
+                  onPress={() => addMode.set('json')}
+                />
+              </View>
+
+              <If when={Boolean(addJsonError())}>
+                <Text class="text-xs text-destructive">{addJsonError()}</Text>
+              </If>
+
+              <If when={addMode() === 'json'}>
+                <Text class="text-xs text-muted-foreground">
+                  {tr('settings.mcp.serverForm.jsonConfigIntro')}
+                </Text>
+                <TextArea
+                  label={tr('settings.mcp.serverForm.jsonConfig')}
+                  value={addJsonText()}
+                  placeholder={JSON_IMPORT_PLACEHOLDER}
+                  minHeight={160}
+                  onChange={(v) => addJsonText.set(v)}
+                />
+              </If>
+
+              <If when={addMode() === 'manual'}>
+                <Scroll style={{ maxHeight: 360 }}>
+                  <View class="gap-3 pr-1">
+                    <View class="flex-row gap-2">
+                      <Input
+                        label={tr('settings.mcp.serverForm.name')}
+                        value={addName()}
+                        placeholder={tr('settings.mcp.serverForm.namePlaceholder')}
+                        class="flex-1"
+                        onChange={(v) => addName.set(v)}
+                      />
+                      <Input
+                        label={tr('settings.mcp.serverForm.icons')}
+                        value={addIcon()}
+                        style={{ width: 72 }}
+                        onChange={(v) => addIcon.set(v)}
+                      />
+                    </View>
+
+                    <Input
+                      label={tr('settings.mcp.serverForm.descriptions')}
+                      value={addDescriptions()}
+                      placeholder={tr('settings.mcp.serverForm.descriptionsPlaceholder')}
+                      onChange={(v) => addDescriptions.set(v)}
+                    />
+
+                    <Select
+                      label={tr('settings.mcp.serverForm.type')}
+                      value={addType()}
+                      items={[
+                        { value: 'stdio', title: tr('settings.mcp.serverForm.typeStdio') },
+                        { value: 'http', title: tr('settings.mcp.serverForm.typeHttp') },
+                        { value: 'sse', title: tr('settings.mcp.serverForm.typeSse') }
+                      ]}
+                      onChange={(v) => {
+                        if (v === 'stdio' || v === 'http' || v === 'sse') addType.set(v)
+                      }}
+                    />
+
+                    <If when={addType() === 'stdio'}>
+                      <Input
+                        label={tr('settings.mcp.serverForm.command')}
+                        value={addCommand()}
+                        placeholder="npx"
+                        onChange={(v) => addCommand.set(v)}
+                      />
+                      <TextArea
+                        label={tr('settings.mcp.serverForm.args')}
+                        value={addArgsText()}
+                        placeholder={tr('settings.mcp.serverForm.argsPlaceholder')}
+                        minHeight={64}
+                        onChange={(v) => addArgsText.set(v)}
+                      />
+                      <TextArea
+                        label={tr('settings.mcp.serverForm.env')}
+                        value={addEnvJson()}
+                        placeholder="{}"
+                        minHeight={64}
+                        onChange={(v) => addEnvJson.set(v)}
+                      />
+                    </If>
+
+                    <If when={addType() !== 'stdio'}>
+                      <Input
+                        label={tr('settings.mcp.serverForm.baseUrl')}
+                        value={addBaseUrl()}
+                        placeholder={tr('settings.mcp.serverForm.baseUrlPlaceholder')}
+                        onChange={(v) => addBaseUrl.set(v)}
+                      />
+                      <TextArea
+                        label={tr('settings.mcp.serverForm.customHeaders')}
+                        value={addCustomHeaders()}
+                        placeholder="Authorization=Bearer ..."
+                        minHeight={64}
+                        onChange={(v) => addCustomHeaders.set(v)}
+                      />
+                    </If>
+                  </View>
+                </Scroll>
+              </If>
+            </View>
+          </Dialog>
+
+          <Dialog
+            open={npmDialogOpen()}
+            width={460}
+            title={tr('settings.mcp.npmRegistry.title')}
+            description={tr('settings.mcp.npmRegistry.advancedSettingsDesc')}
+            onClose={() => npmDialogOpen.set(false)}
+          >
+            <View class="gap-3">
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-xs text-muted-foreground">
+                  {tr('settings.mcp.npmRegistry.currentSource')}
+                </Text>
+                <View class="flex-row items-center gap-1.5">
+                  <Text class="text-xs font-mono text-foreground">
+                    {npmStatus().currentRegistry || 'Default'}
+                  </Text>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    icon="refresh-cw"
+                    accessibilityLabel={tr('settings.mcp.npmRegistry.refresh')}
+                    loading={npmBusy()}
+                    onPress={() => {
+                      if (coreStatus().state !== 'ready') return
+                      npmBusy.set(true)
+                      void createMcpClient()
+                        .refreshNpmRegistry()
+                        .then(() => refreshMcp())
+                        .finally(() => npmBusy.set(false))
+                    }}
+                  />
+                </View>
+              </View>
+
+              <SettingsFieldRow
+                label={tr('settings.mcp.npmRegistry.autoDetect')}
+                description={tr('settings.mcp.npmRegistry.autoDetectDesc')}
+                control={
+                  <Switch
+                    checked={npmStatus().autoDetectEnabled}
+                    onChange={(v) => {
+                      npmStatus.update((prev) => ({ ...prev, autoDetectEnabled: v }))
+                      if (coreStatus().state === 'ready') {
+                        void createMcpClient().setAutoDetectNpmRegistry(v)
+                      }
+                    }}
+                  />
+                }
+              />
+
+              <Input
+                label={tr('settings.mcp.npmRegistry.customSource')}
+                value={npmCustomDraft()}
+                placeholder={tr('settings.mcp.npmRegistry.customSourcePlaceholder')}
+                onChange={(v) => npmCustomDraft.set(v)}
+              />
+
+              <View class="flex-row justify-end gap-2">
+                <If when={Boolean(npmStatus().customRegistry)}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    label={tr('common.clear')}
+                    onPress={() => {
+                      if (coreStatus().state !== 'ready') return
+                      npmBusy.set(true)
+                      void createMcpClient()
+                        .setCustomNpmRegistry(undefined)
+                        .then(() => {
+                          npmCustomDraft.set('')
+                          return refreshMcp()
+                        })
+                        .finally(() => npmBusy.set(false))
+                    }}
+                  />
+                </If>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  label={tr('common.save')}
+                  loading={npmBusy()}
+                  onPress={() => {
+                    if (coreStatus().state !== 'ready') return
+                    npmBusy.set(true)
+                    void createMcpClient()
+                      .setCustomNpmRegistry(npmCustomDraft().trim() || undefined)
+                      .then(() => refreshMcp())
+                      .finally(() => npmBusy.set(false))
+                  }}
+                />
+              </View>
+            </View>
+          </Dialog>
+
+          <Dialog
+            open={authCallbackOpen()}
+            width={460}
+            title={tr('settings.mcp.authCallbackTitle')}
+            description={tr('settings.mcp.authCallbackDescription')}
+            onClose={() => authCallbackOpen.set(false)}
+            footer={
+              <>
+                <Button
+                  variant="outline"
+                  label={tr('common.cancel')}
+                  onPress={() => authCallbackOpen.set(false)}
+                />
+                <Button
+                  variant="primary"
+                  label={tr('settings.mcp.completeAuthentication')}
+                  onPress={() => void handleSubmitOAuthCallback()}
+                />
+              </>
+            }
+          >
+            <Input
+              value={authCallbackUrl()}
+              placeholder={tr('settings.mcp.authCallbackPlaceholder')}
+              onChange={(v) => authCallbackUrl.set(v)}
+            />
+          </Dialog>
+
+          <ConfirmDialog
+            open={deleteConfirmOpen()}
+            title={tr('settings.mcp.removeServerDialog.title')}
+            description={tr('settings.mcp.confirmRemoveServer', { name: selectedName() ?? '' })}
+            confirmLabel={tr('common.confirm')}
+            cancelLabel={tr('common.cancel')}
+            destructive
+            onConfirm={() => void handleConfirmDelete()}
+            onCancel={() => deleteConfirmOpen.set(false)}
+          />
         </View>
-      </Dialog>
-
-      <Dialog
-        open={authCallbackOpen()}
-        width={460}
-        title={tr('settings.mcp.authCallbackTitle')}
-        description={tr('settings.mcp.authCallbackDescription')}
-        onClose={() => authCallbackOpen.set(false)}
-        footer={
-          <>
-            <Button
-              variant="outline"
-              label={tr('common.cancel')}
-              onPress={() => authCallbackOpen.set(false)}
-            />
-            <Button
-              variant="primary"
-              label={tr('settings.mcp.completeAuthentication')}
-              onPress={() => void handleSubmitOAuthCallback()}
-            />
-          </>
-        }
-      >
-        <Input
-          value={authCallbackUrl()}
-          placeholder={tr('settings.mcp.authCallbackPlaceholder')}
-          onChange={(v) => authCallbackUrl.set(v)}
-        />
-      </Dialog>
-
-      <ConfirmDialog
-        open={deleteConfirmOpen()}
-        title={tr('settings.mcp.removeServerDialog.title')}
-        description={tr('settings.mcp.confirmRemoveServer', { name: selectedName() ?? '' })}
-        confirmLabel={tr('common.confirm')}
-        cancelLabel={tr('common.cancel')}
-        destructive
-        onConfirm={() => void handleConfirmDelete()}
-        onCancel={() => deleteConfirmOpen.set(false)}
-      />
+      </If>
     </View>
   )
 }

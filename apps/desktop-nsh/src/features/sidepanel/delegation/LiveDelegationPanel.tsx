@@ -1,56 +1,193 @@
-import { cleanup, signal, Text, View } from 'nsh'
+import { cleanup, computed, effect, signal, Text, View } from 'nsh'
+import type { LiveDelegationStatus } from '@shared/orchestration/liveDelegation'
 import { coreStatus, createOrchestrationClient } from '../../../api'
 import { activeSessionId, selectSession } from '../../../stores/sessionStore'
-import { Badge, Button, EmptyState, Icon } from '../../../ui'
+import { Badge, Button, EmptyState, Icon, InlineError } from '../../../ui'
 
 interface DelegationSummary {
   id: string
+  parentSessionId: string
+  slotId: string
   title: string
-  status: string
+  status: LiveDelegationStatus
   targetSessionId?: string
   summary?: string
+  isError?: boolean
+}
+
+function isDelegationActive(status: LiveDelegationStatus): boolean {
+  return (
+    status === 'queued' ||
+    status === 'running' ||
+    status === 'waiting_permission' ||
+    status === 'waiting_question'
+  )
 }
 
 export function LiveDelegationPanel() {
   const delegations = signal<DelegationSummary[]>([])
   const loading = signal(false)
+  const loadError = signal<string | null>(null)
+  const interruptingIds = signal<string[]>([])
+  const openingId = signal<string | null>(null)
 
-  const refresh = async () => {
+  let mounted = true
+  let refreshSeq = 0
+
+  const visibleDelegations = computed(() => {
     const parentId = activeSessionId()
-    if (!parentId || coreStatus().state !== 'ready') return
-    loading.set(true)
-    try {
-      const list = await createOrchestrationClient().listLiveDelegations(parentId, 50)
-      delegations.set(
-        list.map((d) => ({
-          id: d.id,
-          title: d.title || d.slotId || d.id,
-          status: d.status,
-          targetSessionId: d.childSessionId ?? undefined,
-          summary: d.errorPreview ?? undefined
-        }))
-      )
-    } catch {
-      // ignore when orchestration unavailable
-    } finally {
+    if (!parentId) return []
+    return delegations().filter((item) => item.parentSessionId === parentId)
+  })
+
+  const refresh = async (expectedParentId: string | null = activeSessionId()) => {
+    const seq = ++refreshSeq
+    if (!expectedParentId || coreStatus().state !== 'ready') {
+      delegations.set([])
+      loadError.set(null)
       loading.set(false)
+      return
+    }
+
+    loading.set(true)
+    loadError.set(null)
+    try {
+      const list = await createOrchestrationClient().listLiveDelegations(expectedParentId, 50)
+      if (!mounted || seq !== refreshSeq || activeSessionId() !== expectedParentId) {
+        return
+      }
+      delegations.set(
+        list
+          .filter((d) => d.parentSessionId === expectedParentId)
+          .map((d) => ({
+            id: d.id,
+            parentSessionId: d.parentSessionId,
+            slotId: d.slotId,
+            title: d.title || d.slotId || d.id,
+            status: d.status,
+            targetSessionId: d.childSessionId ?? undefined,
+            summary: d.errorPreview ?? d.summaryPreview ?? undefined,
+            isError: Boolean(d.errorPreview)
+          }))
+      )
+    } catch (err) {
+      if (!mounted || seq !== refreshSeq || activeSessionId() !== expectedParentId) {
+        return
+      }
+      loadError.set(err instanceof Error ? err.message : 'Failed to load delegations.')
+    } finally {
+      if (mounted && seq === refreshSeq && activeSessionId() === expectedParentId) {
+        loading.set(false)
+      }
     }
   }
 
+  const handleInspect = async (item: DelegationSummary) => {
+    const currentParentId = activeSessionId()
+    if (!currentParentId || item.parentSessionId !== currentParentId || !item.targetSessionId) {
+      return
+    }
+    if (openingId()) return
+    openingId.set(item.id)
+    loadError.set(null)
+    try {
+      let targetChildId = item.targetSessionId
+      if (coreStatus().state === 'ready') {
+        const detail = await createOrchestrationClient().inspectLiveDelegation(
+          item.parentSessionId,
+          item.id
+        )
+        if (!mounted || activeSessionId() !== currentParentId) return
+        if (
+          detail.delegation.parentSessionId !== currentParentId ||
+          detail.delegation.id !== item.id
+        ) {
+          throw new Error('Delegation no longer matches the active session.')
+        }
+        if (!detail.delegation.childSessionId) {
+          throw new Error('Child session is not available yet.')
+        }
+        targetChildId = detail.delegation.childSessionId
+      }
+      if (mounted && activeSessionId() === currentParentId) {
+        selectSession(targetChildId)
+      }
+    } catch (err) {
+      if (mounted && activeSessionId() === currentParentId) {
+        loadError.set(err instanceof Error ? err.message : 'Failed to inspect delegated session.')
+      }
+    } finally {
+      if (mounted && openingId() === item.id) {
+        openingId.set(null)
+      }
+    }
+  }
+
+  const handleInterrupt = async (item: DelegationSummary) => {
+    const currentParentId = activeSessionId()
+    if (
+      !currentParentId ||
+      item.parentSessionId !== currentParentId ||
+      coreStatus().state !== 'ready'
+    ) {
+      return
+    }
+    if (interruptingIds().includes(item.id)) return
+    interruptingIds.update((list) => [...list, item.id])
+    loadError.set(null)
+    try {
+      await createOrchestrationClient().interruptLiveDelegation(item.parentSessionId, item.id)
+      if (mounted && activeSessionId() === currentParentId) {
+        void refresh(currentParentId)
+      }
+    } catch (err) {
+      if (mounted && activeSessionId() === currentParentId) {
+        loadError.set(err instanceof Error ? err.message : 'Failed to interrupt delegation.')
+      }
+    } finally {
+      if (mounted) {
+        interruptingIds.update((list) => list.filter((id) => id !== item.id))
+      }
+    }
+  }
+
+  let unsubChanged = () => {}
   try {
-    const off = createOrchestrationClient().onLiveDelegationChanged((ev) => {
-      if (ev.parentSessionId === activeSessionId()) {
-        void refresh()
+    unsubChanged = createOrchestrationClient().onLiveDelegationChanged((ev) => {
+      if (!mounted) return
+      const currentParentId = activeSessionId()
+      if (currentParentId && ev.parentSessionId === currentParentId) {
+        void refresh(currentParentId)
       }
     })
-    cleanup(off)
   } catch {
     // standalone test mode
   }
 
-  if (coreStatus().state === 'ready') {
-    void refresh()
-  }
+  // Strictly reset & reload whenever the active parent session or Core readiness changes (D09)
+  effect(() => {
+    const parentId = activeSessionId()
+    const coreState = coreStatus().state
+    const seq = ++refreshSeq
+
+    queueMicrotask(() => {
+      if (!mounted || seq !== refreshSeq) return
+      delegations.set([])
+      loadError.set(null)
+      loading.set(false)
+      interruptingIds.set([])
+      openingId.set(null)
+      if (parentId && coreState === 'ready') {
+        void refresh(parentId)
+      }
+    })
+  })
+
+  cleanup(() => {
+    mounted = false
+    refreshSeq += 1
+    unsubChanged()
+  })
 
   return (
     <View class="flex-1 bg-background p-3 gap-3">
@@ -65,11 +202,15 @@ export function LiveDelegationPanel() {
           icon="refresh-cw"
           loading={loading()}
           accessibilityLabel="Refresh delegations"
-          onPress={() => void refresh()}
+          onPress={() => void refresh(activeSessionId())}
         />
       </View>
 
-      <If when={delegations().length === 0}>
+      <If when={Boolean(loadError())}>
+        <InlineError message={loadError()!} />
+      </If>
+
+      <If when={visibleDelegations().length === 0}>
         <EmptyState
           icon="layers"
           title="No active subagent delegations"
@@ -77,9 +218,9 @@ export function LiveDelegationPanel() {
         />
       </If>
 
-      <If when={delegations().length > 0}>
+      <If when={visibleDelegations().length > 0}>
         <View class="gap-2">
-          <Each of={delegations()}>
+          <Each of={visibleDelegations()} key={(item) => `${item.parentSessionId}:${item.id}`}>
             {(item) => (
               <View class="rounded-lg border border-border bg-card p-3 gap-2">
                 <View class="flex-row items-center justify-between gap-2">
@@ -88,11 +229,23 @@ export function LiveDelegationPanel() {
                   </Text>
                   <Badge
                     label={item().status}
-                    variant={item().status === 'running' ? 'info' : 'secondary'}
+                    variant={
+                      isDelegationActive(item().status)
+                        ? 'info'
+                        : item().status === 'failed'
+                          ? 'destructive'
+                          : 'secondary'
+                    }
                   />
                 </View>
                 <If when={Boolean(item().summary)}>
-                  <Text class="text-xs text-muted-foreground">{item().summary}</Text>
+                  <Text
+                    class={
+                      item().isError ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'
+                    }
+                  >
+                    {item().summary}
+                  </Text>
                 </If>
                 <View class="flex-row items-center gap-1.5">
                   <If when={Boolean(item().targetSessionId)}>
@@ -100,23 +253,17 @@ export function LiveDelegationPanel() {
                       variant="outline"
                       size="sm"
                       label="Inspect"
-                      onPress={() => selectSession(item().targetSessionId!)}
+                      loading={openingId() === item().id}
+                      onPress={() => void handleInspect(item())}
                     />
                   </If>
-                  <If when={item().status === 'running'}>
+                  <If when={isDelegationActive(item().status)}>
                     <Button
                       variant="destructive"
                       size="sm"
                       label="Interrupt"
-                      onPress={() => {
-                        const parentId = activeSessionId()
-                        if (parentId && coreStatus().state === 'ready') {
-                          void createOrchestrationClient().interruptLiveDelegation(
-                            parentId,
-                            item().id
-                          )
-                        }
-                      }}
+                      loading={interruptingIds().includes(item().id)}
+                      onPress={() => void handleInterrupt(item())}
                     />
                   </If>
                 </View>

@@ -9,6 +9,7 @@ export interface SliderProps {
   disabled?: boolean
   label?: string
   showValue?: boolean
+  formatValue?: (value: number) => string
   testID?: string
   class?: string
   style?: StyleProp<ViewStyle>
@@ -22,7 +23,9 @@ export function Slider(props: SliderProps) {
         <View class="flex-row items-center justify-between">
           <Text class="text-xs font-medium text-foreground">{props.label ?? ''}</Text>
           <If when={Boolean(props.showValue)}>
-            <Text class="text-xs text-muted-foreground">{String(props.value)}</Text>
+            <Text class="text-xs text-muted-foreground">
+              {props.formatValue ? props.formatValue(props.value) : String(props.value)}
+            </Text>
           </If>
         </View>
       </If>

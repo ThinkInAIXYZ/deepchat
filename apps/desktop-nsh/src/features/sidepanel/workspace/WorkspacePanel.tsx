@@ -2,61 +2,115 @@ import { cleanup, effect, signal, Text, View } from 'nsh'
 import { ResizablePanel, ResizablePanelGroup } from 'nsh/base'
 import { coreStatus, createProjectClient, offlinePreviewMode } from '../../../api'
 import { selectedProjectPath } from '../../../stores/projectStore'
-import { activeSession } from '../../../stores/sessionStore'
-import { activeWorkspacePath } from '../../../stores/uiLayoutStore'
-import { Badge, Button, EmptyState, InlineError, Input, tr } from '../../../ui'
+import { activeSession, activeSessionId } from '../../../stores/sessionStore'
+import { activeWorkspacePath, sidePanelOpen } from '../../../stores/uiLayoutStore'
+import { Badge, Button, EmptyState, Icon, InlineError, Input, tr } from '../../../ui'
 import {
+  activeSessionManualRootOverride,
+  activeSessionWorkspacePath,
   clearWorkspaceState,
+  currentWorkspaceSessionKey,
+  guardDirtyTabs,
   loadWorkspaceRoot,
   openWorkspaceFile,
+  resolveWorkspaceRootForSession,
   searchWorkspaceFiles,
+  setManualWorkspaceRootForSession,
   subscribeWorkspaceEvents,
+  unwatchActiveWorkspace,
   workspaceError,
   workspaceGitState,
   workspaceNodes,
-  workspaceSearchQuery
+  workspaceSearchQuery,
+  workspaceWatchStatus
 } from './useWorkspaceSync'
 import { WorkspaceFileTree } from './WorkspaceFileTree'
 import { WorkspaceViewer } from './WorkspaceViewer'
 
 export function WorkspacePanel() {
   const showGitOnly = signal(false)
-  const unsub = subscribeWorkspaceEvents()
-  cleanup(unsub)
+  const unsubEvents = subscribeWorkspaceEvents()
+
+  cleanup(() => {
+    unsubEvents()
+    void unwatchActiveWorkspace()
+  })
 
   let lastLoadedKey = ''
   effect(() => {
     const status = coreStatus().state
-    const sessionDir = activeSession()?.projectDir?.trim() || null
-    const targetDir =
-      sessionDir || selectedProjectPath()?.trim() || activeWorkspacePath()?.trim() || null
+    const panelOpen = sidePanelOpen()
+    const sid = activeSessionId()
+    const sessionKey = currentWorkspaceSessionKey()
+    // Read reactive dependencies explicitly so session/project/manual changes re-trigger sync
+    const _sessionDir = activeSession()?.projectDir?.trim() || null
+    const _selectedDir = selectedProjectPath()?.trim() || null
+    const _manualOverride = activeSessionManualRootOverride()
+    void _sessionDir
+    void _selectedDir
+    void _manualOverride
+
+    const targetDir = resolveWorkspaceRootForSession(sid)
+
+    if (!panelOpen) {
+      lastLoadedKey = ''
+      queueMicrotask(() => void unwatchActiveWorkspace())
+      return
+    }
+
     if (status !== 'ready') {
       if (!offlinePreviewMode()) {
         lastLoadedKey = ''
+        queueMicrotask(() => {
+          activeWorkspacePath.set(targetDir)
+          void unwatchActiveWorkspace()
+        })
+      } else {
+        queueMicrotask(() => activeWorkspacePath.set(targetDir ?? '/workspace'))
       }
       return
     }
-    const key = `${status}:${targetDir ?? ''}`
+
+    const key = `${sessionKey}:${status}:${targetDir ?? ''}`
     if (key === lastLoadedKey) return
     lastLoadedKey = key
+
     if (targetDir) {
-      queueMicrotask(() => void loadWorkspaceRoot(targetDir))
+      queueMicrotask(() => void loadWorkspaceRoot(targetDir, { sessionKey }))
     } else if (!offlinePreviewMode()) {
-      queueMicrotask(() => clearWorkspaceState())
+      queueMicrotask(() => {
+        void unwatchActiveWorkspace()
+        clearWorkspaceState(sessionKey)
+      })
     }
   })
 
   const handleChooseDirectory = async () => {
     if (coreStatus().state !== 'ready') return
+    const sessionKey = currentWorkspaceSessionKey()
     try {
       const picked = await createProjectClient().selectDirectory()
-      if (picked) {
-        lastLoadedKey = `ready:${picked}`
-        void loadWorkspaceRoot(picked)
-      }
+      if (!picked) return
+      guardDirtyTabs({
+        sessionKey,
+        actionDescription: 'switch the workspace folder',
+        onProceed: () => {
+          lastLoadedKey = `${sessionKey}:ready:${picked.trim()}`
+          void setManualWorkspaceRootForSession(picked, sessionKey)
+        }
+      })
     } catch {
       // cancelled
     }
+  }
+
+  const watchStatusBanner = () => {
+    const root = activeSessionWorkspacePath()
+    const status = workspaceWatchStatus()
+    if (!root || !status || status.health === 'healthy') return null
+    return status.health === 'failed'
+      ? tr('chat.workspace.files.watchStatus.failed')
+      : tr('chat.workspace.files.watchStatus.degraded')
   }
 
   return (
@@ -65,7 +119,7 @@ export function WorkspacePanel() {
         <View class="flex-row items-center justify-between gap-2">
           <View class="flex-row items-center gap-1.5 flex-1">
             <Text class="text-xs font-semibold text-foreground truncate">
-              {activeWorkspacePath() ??
+              {activeSessionWorkspacePath() ??
                 (offlinePreviewMode() ? '/workspace' : tr('chat.workspace.title'))}
             </Text>
             <If when={workspaceGitState()?.branch}>
@@ -93,8 +147,13 @@ export function WorkspacePanel() {
               icon="refresh-cw"
               accessibilityLabel="Refresh workspace"
               onPress={() => {
-                const root = activeWorkspacePath()
-                if (root) void loadWorkspaceRoot(root)
+                const root = activeSessionWorkspacePath()
+                if (root) {
+                  void loadWorkspaceRoot(root, {
+                    sessionKey: currentWorkspaceSessionKey(),
+                    forceRefresh: true
+                  })
+                }
               }}
             />
           </View>
@@ -108,6 +167,18 @@ export function WorkspacePanel() {
         />
       </View>
 
+      <If when={watchStatusBanner()}>
+        {(msg) => (
+          <View
+            testID="workspace-watch-status"
+            class="mx-2 mt-2 px-2.5 py-1.5 rounded-md border border-border bg-muted flex-row items-center gap-1.5"
+          >
+            <Icon name="alert-triangle" size={13} />
+            <Text class="text-xs text-muted-foreground flex-1">{msg()}</Text>
+          </View>
+        )}
+      </If>
+
       <If when={workspaceError()}>
         {(err) => (
           <View class="p-2">
@@ -119,7 +190,7 @@ export function WorkspacePanel() {
       <If
         when={
           !offlinePreviewMode() &&
-          !activeWorkspacePath() &&
+          !activeSessionWorkspacePath() &&
           workspaceNodes().length === 0 &&
           !workspaceError()
         }
@@ -134,7 +205,11 @@ export function WorkspacePanel() {
       </If>
 
       <If
-        when={offlinePreviewMode() || Boolean(activeWorkspacePath()) || workspaceNodes().length > 0}
+        when={
+          offlinePreviewMode() ||
+          Boolean(activeSessionWorkspacePath()) ||
+          workspaceNodes().length > 0
+        }
       >
         <ResizablePanelGroup
           axis="vertical"

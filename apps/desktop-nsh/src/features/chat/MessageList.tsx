@@ -1,10 +1,26 @@
-import { cleanup, createMotion, effect, List, Text, token, View, type ListRef } from 'nsh'
+import {
+  Animated,
+  AnimatedValue,
+  cleanup,
+  effect,
+  List,
+  reduceMotion,
+  signal,
+  Text,
+  token,
+  View,
+  type ListRef
+} from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
+import { autoScrollEnabled } from '../../stores/app'
 import {
   activeMessages,
   activeMessagesHasMore,
   activeOlderMessagesError,
+  activeSearchMatches,
   autoFollow,
+  chatSearchActiveIndex,
+  chatSearchJumpTick,
   isActiveLoadingOlderMessages,
   isActiveMessagesLoading,
   loadOlderMessages,
@@ -14,32 +30,79 @@ import { activeSessionId } from '../../stores/sessionStore'
 import { Button, EmptyState, Skeleton, Spinner, tr } from '../../ui'
 import { MessageCard } from './blocks/MessageBlocks'
 
-function ScrollToLatestPill(props: { onPress: () => void }) {
-  const enter = createMotion({ enter: 'fadeInUp', duration: 160 })
-  cleanup(() => enter.stop())
+function ScrollToLatestPill(props: { visible: boolean; belowCount: number; onPress: () => void }) {
+  const mounted = signal(props.visible)
+  const opacity = new AnimatedValue(props.visible ? 1 : 0)
+  const translateY = new AnimatedValue(props.visible ? 0 : 12)
+  let hideTimer: ReturnType<typeof setTimeout> | null = null
+
+  effect(() => {
+    const show = props.visible
+    if (hideTimer) {
+      clearTimeout(hideTimer)
+      hideTimer = null
+    }
+    if (reduceMotion()) {
+      opacity.set(show ? 1 : 0)
+      translateY.set(show ? 0 : 12)
+      queueMicrotask(() => mounted.set(show))
+      return
+    }
+    if (show) {
+      queueMicrotask(() => mounted.set(true))
+      void Animated.parallel([
+        Animated.timing(opacity, { toValue: 1, duration: 160, easing: 'easeOut' }),
+        Animated.timing(translateY, { toValue: 0, duration: 160, easing: 'easeOut' })
+      ]).start()
+    } else {
+      void Animated.parallel([
+        Animated.timing(opacity, { toValue: 0, duration: 140, easing: 'easeIn' }),
+        Animated.timing(translateY, { toValue: 12, duration: 140, easing: 'easeIn' })
+      ]).start()
+      hideTimer = setTimeout(() => {
+        mounted.set(false)
+      }, 150)
+    }
+  })
+
+  cleanup(() => {
+    if (hideTimer) clearTimeout(hideTimer)
+  })
+
+  const label = () =>
+    props.belowCount > 0
+      ? `${tr('common.scrollToBottom')} (${props.belowCount})`
+      : tr('common.scrollToBottom')
+
   return (
-    <View class="absolute bottom-3 right-6" style={enter.style}>
-      <Button
-        testID="scroll-to-latest-pill"
-        variant="secondary"
-        size="sm"
-        icon="arrow-down"
-        label={tr('common.scrollToBottom')}
-        onPress={props.onPress}
-      />
-    </View>
+    <If when={mounted()}>
+      <View class="absolute bottom-3 right-8" style={{ opacity, transform: [{ translateY }] }}>
+        <Button
+          testID="scroll-to-latest-pill"
+          variant="secondary"
+          size="sm"
+          icon="arrow-down"
+          label={label()}
+          onPress={props.onPress}
+        />
+      </View>
+    </If>
   )
 }
 
 /**
  * Single scroll owner for the chat conversation view.
- * Loads the latest 40 messages first, stays pinned to the bottom on send/stream,
- * and paginates older history lazily when scrolling near top without losing scroll anchor.
+ * Supports lazy 40-message pagination, autoScrollEnabled preference (M05),
+ * search match jump-to-index (C01), right-edge turn minimap (C02),
+ * smooth enter/exit scroll-to-latest pill (L01), and below-viewport message count (L02).
  */
 export function MessageList() {
   let listRef: ListRef | undefined
   let lastSessionId: string | null = null
   let lastTailMessageId: string | null = null
+
+  const activeTurnIndex = signal(0)
+  const messagesBelowCount = signal(0)
 
   const scrollToEndSafely = (animated: boolean) => {
     queueMicrotask(() => {
@@ -60,6 +123,23 @@ export function MessageList() {
     return scrollToEndSafely(true)
   })
 
+  // Jump to active search match (C01).
+  effect(() => {
+    const tick = chatSearchJumpTick()
+    if (tick === 0) return
+    const matches = activeSearchMatches()
+    const match = matches[chatSearchActiveIndex()]
+    if (!match) return
+    queueMicrotask(() => {
+      autoFollow.set(false)
+      listRef?.scrollToIndex({
+        index: match.messageIndex,
+        animated: !reduceMotion(),
+        viewPosition: 0.35
+      })
+    })
+  })
+
   // Auto-scroll when switching sessions or when a new message appends at the tail while following.
   effect(() => {
     const sid = activeSessionId()
@@ -68,6 +148,10 @@ export function MessageList() {
     if (sid !== lastSessionId) {
       lastSessionId = sid
       lastTailMessageId = tailId
+      queueMicrotask(() => {
+        messagesBelowCount.set(0)
+        activeTurnIndex.set(Math.max(0, msgs.length - 1))
+      })
       if (msgs.length > 0) {
         return scrollToEndSafely(false)
       }
@@ -75,9 +159,12 @@ export function MessageList() {
     }
     if (tailId && tailId !== lastTailMessageId) {
       lastTailMessageId = tailId
-      if (autoFollow()) {
+      if (autoFollow() && autoScrollEnabled()) {
         return scrollToEndSafely(true)
       }
+      queueMicrotask(() => {
+        messagesBelowCount.update((c) => c + 1)
+      })
     }
     return
   })
@@ -86,6 +173,16 @@ export function MessageList() {
     const sid = activeSessionId()
     if (!sid || !activeMessagesHasMore() || isActiveLoadingOlderMessages()) return
     void loadOlderMessages(sid)
+  }
+
+  const minimapTurns = () => {
+    const msgs = activeMessages()
+    if (msgs.length < 3) return []
+    return msgs.map((m, idx) => ({
+      id: m.id,
+      index: idx,
+      role: m.role
+    }))
   }
 
   return (
@@ -137,7 +234,11 @@ export function MessageList() {
           each={activeMessages()}
           keyExtractor={(item) => item.id}
           initialScrollAtEnd
-          maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 96, animated: true }}
+          maintainVisibleContentPosition={
+            autoScrollEnabled()
+              ? { autoscrollToBottomThreshold: 96, animated: !reduceMotion() }
+              : undefined
+          }
           onLoadMoreAtStart={triggerLoadOlder}
           class="flex-1"
           contentClass="pb-4"
@@ -171,12 +272,31 @@ export function MessageList() {
             </If>
           }
           onScroll={(ev) => {
-            const distanceFromBottom = ev.contentSize.height - (ev.offset.y + ev.size.height)
+            const totalMsgs = activeMessages().length
+            const distanceFromBottom = Math.max(
+              0,
+              ev.contentSize.height - (ev.offset.y + ev.size.height)
+            )
             if (distanceFromBottom > 96 && autoFollow()) {
               autoFollow.set(false)
             } else if (distanceFromBottom <= 32 && !autoFollow()) {
               autoFollow.set(true)
             }
+
+            if (totalMsgs > 0 && ev.contentSize.height > 0) {
+              const avgRowHeight = Math.max(48, ev.contentSize.height / totalMsgs)
+              const estBelow =
+                distanceFromBottom <= 32
+                  ? 0
+                  : Math.min(
+                      totalMsgs - 1,
+                      Math.max(1, Math.round(distanceFromBottom / avgRowHeight))
+                    )
+              messagesBelowCount.set(estBelow)
+              const bottomIdx = Math.max(0, Math.min(totalMsgs - 1, totalMsgs - 1 - estBelow))
+              activeTurnIndex.set(bottomIdx)
+            }
+
             if (
               ev.offset.y <= 96 &&
               activeMessagesHasMore() &&
@@ -197,14 +317,59 @@ export function MessageList() {
         </List>
       </If>
 
-      <If when={!autoFollow() && activeMessages().length > 0}>
-        <ScrollToLatestPill
-          onPress={() => {
-            autoFollow.set(true)
-            listRef?.scrollToEnd({ animated: true })
-          }}
-        />
+      {/* Right-edge turn minimap navigation (C02) */}
+      <If when={minimapTurns().length >= 3}>
+        <View
+          testID="chat-turn-minimap"
+          class="absolute right-2 top-6 bottom-12 justify-center items-end gap-1"
+          style={{ width: 20 }}
+        >
+          <Each of={minimapTurns().slice(-28)}>
+            {(turn) => {
+              const isCurrent = () => turn().index === activeTurnIndex()
+              return (
+                <BaseButton
+                  testID={`minimap-turn-${turn().index}`}
+                  accessibilityLabel={`Jump to turn ${turn().index + 1}`}
+                  onPress={() => {
+                    autoFollow.set(false)
+                    activeTurnIndex.set(turn().index)
+                    listRef?.scrollToIndex({
+                      index: turn().index,
+                      animated: !reduceMotion(),
+                      viewPosition: 0.1
+                    })
+                  }}
+                  class="py-0.5 px-1 items-end justify-center"
+                >
+                  <View
+                    class={
+                      isCurrent()
+                        ? 'h-1 rounded-full bg-primary'
+                        : turn().role === 'user'
+                          ? 'h-0.5 rounded-full bg-foreground/50'
+                          : 'h-0.5 rounded-full bg-muted-foreground/40'
+                    }
+                    style={{
+                      width: isCurrent() ? 14 : turn().role === 'user' ? 10 : 7
+                    }}
+                  />
+                </BaseButton>
+              )
+            }}
+          </Each>
+        </View>
       </If>
+
+      <ScrollToLatestPill
+        visible={!autoFollow() && activeMessages().length > 0}
+        belowCount={messagesBelowCount()}
+        onPress={() => {
+          autoFollow.set(true)
+          messagesBelowCount.set(0)
+          listRef?.scrollToEnd({ animated: !reduceMotion() })
+        }}
+      />
     </View>
   )
 }

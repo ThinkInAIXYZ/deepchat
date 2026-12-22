@@ -1,3 +1,6 @@
+import type { UserMessageInlineItem } from '@shared/types/agent-interface'
+import type { AcpSlashCommandItem } from '../../stores/modelCatalogStore'
+
 export type ComposerChipKind = 'file' | 'skill' | 'session' | 'command' | 'mention'
 
 export interface ComposerSuggestionItem {
@@ -6,31 +9,41 @@ export interface ComposerSuggestionItem {
   label: string
   detail?: string
   insertText: string
+  commandName?: string
+  filePath?: string
+  relativePath?: string
+  sessionId?: string
+  inlineItem?: UserMessageInlineItem
 }
 
-export const DEFAULT_SLASH_COMMANDS: ComposerSuggestionItem[] = [
-  {
-    id: 'cmd-review',
-    kind: 'command',
-    label: '/review',
-    detail: 'Review uncommitted changes in current workspace',
-    insertText: '/review '
-  },
-  {
-    id: 'cmd-explain',
-    kind: 'command',
-    label: '/explain',
-    detail: 'Explain the referenced file or code block',
-    insertText: '/explain '
-  },
+export const BUILTIN_SLASH_COMMANDS: ComposerSuggestionItem[] = [
   {
     id: 'cmd-compact',
     kind: 'command',
     label: '/compact',
-    detail: 'Summarize earlier turns to compact context',
-    insertText: '/compact '
+    detail: 'Summarize earlier turns to compact conversation context',
+    insertText: '/compact',
+    commandName: 'compact'
+  },
+  {
+    id: 'cmd-new',
+    kind: 'command',
+    label: '/new',
+    detail: 'Start a new conversation thread',
+    insertText: '/new',
+    commandName: 'new'
+  },
+  {
+    id: 'cmd-clear',
+    kind: 'command',
+    label: '/clear',
+    detail: 'Clear messages in the current conversation',
+    insertText: '/clear',
+    commandName: 'clear'
   }
 ]
+
+export const DEFAULT_SLASH_COMMANDS = BUILTIN_SLASH_COMMANDS
 
 export const DEFAULT_MENTION_ITEMS: ComposerSuggestionItem[] = [
   {
@@ -41,11 +54,11 @@ export const DEFAULT_MENTION_ITEMS: ComposerSuggestionItem[] = [
     insertText: '@workspace '
   },
   {
-    id: 'mention-git-diff',
-    kind: 'file',
-    label: '@git-diff',
-    detail: 'Attach current git diff',
-    insertText: '@git-diff '
+    id: 'mention-session',
+    kind: 'session',
+    label: '@session',
+    detail: 'Search and reference a previous conversation',
+    insertText: '@session:'
   },
   {
     id: 'mention-skill',
@@ -53,27 +66,68 @@ export const DEFAULT_MENTION_ITEMS: ComposerSuggestionItem[] = [
     label: '@skill',
     detail: 'Invoke a bound agent skill',
     insertText: '@skill:'
-  },
-  {
-    id: 'mention-session',
-    kind: 'session',
-    label: '@session',
-    detail: 'Reference a previous conversation',
-    insertText: '@session:'
   }
 ]
 
-export function detectComposerTrigger(text: string): { trigger: '@' | '/'; query: string } | null {
+export function detectComposerTrigger(text: string): {
+  trigger: '@' | '/'
+  query: string
+  subMode?: 'session' | 'skill'
+} | null {
   const match = text.match(/(?:^|\s)([@/])([^\s]*)$/)
   if (!match) return null
+  const trigger = match[1] as '@' | '/'
+  const rawQuery = match[2]
+  if (trigger === '@' && rawQuery.toLowerCase().startsWith('session:')) {
+    return {
+      trigger: '@',
+      subMode: 'session',
+      query: rawQuery.slice('session:'.length).toLowerCase()
+    }
+  }
+  if (trigger === '@' && rawQuery.toLowerCase().startsWith('skill:')) {
+    return {
+      trigger: '@',
+      subMode: 'skill',
+      query: rawQuery.slice('skill:'.length).toLowerCase()
+    }
+  }
   return {
-    trigger: match[1] as '@' | '/',
-    query: match[2].toLowerCase()
+    trigger,
+    query: rawQuery.toLowerCase()
   }
 }
 
-export function filterSuggestions(trigger: '@' | '/', query: string): ComposerSuggestionItem[] {
-  const source = trigger === '/' ? DEFAULT_SLASH_COMMANDS : DEFAULT_MENTION_ITEMS
+export function buildSlashSuggestions(
+  query: string,
+  acpCommands: AcpSlashCommandItem[] = []
+): ComposerSuggestionItem[] {
+  const dynamicCommands: ComposerSuggestionItem[] = acpCommands.map((cmd) => ({
+    id: `acp-cmd-${cmd.name}`,
+    kind: 'command',
+    label: cmd.name.startsWith('/') ? cmd.name : `/${cmd.name}`,
+    detail: cmd.description || cmd.input?.hint || 'ACP session command',
+    insertText: `${cmd.name.startsWith('/') ? cmd.name : `/${cmd.name}`} `,
+    commandName: `acp:${cmd.name}`
+  }))
+  const combined = [...BUILTIN_SLASH_COMMANDS, ...dynamicCommands]
+  if (!query) return combined
+  return combined.filter(
+    (item) =>
+      item.label.toLowerCase().includes(query) ||
+      (item.detail && item.detail.toLowerCase().includes(query))
+  )
+}
+
+export function filterSuggestions(
+  trigger: '@' | '/',
+  query: string,
+  extraItems: ComposerSuggestionItem[] = []
+): ComposerSuggestionItem[] {
+  const source =
+    trigger === '/'
+      ? [...BUILTIN_SLASH_COMMANDS, ...extraItems]
+      : [...extraItems, ...DEFAULT_MENTION_ITEMS]
   if (!query) return source
   return source.filter(
     (item) =>

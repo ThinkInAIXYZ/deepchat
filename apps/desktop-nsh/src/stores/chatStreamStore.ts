@@ -1,33 +1,59 @@
 import { computed, signal, type JSX } from 'nsh'
+import type {
+  MessageFile,
+  PendingSessionInputRecord,
+  UserMessageInlineItem
+} from '@shared/types/agent-interface'
+import type { PersistedMcpToolResult } from '@shared/types/mcp'
 import {
   coreStatus,
   createApprovalClient,
   createChatClient,
+  createFileClient,
   createSessionClient,
   offlinePreviewMode
 } from '../api'
+import {
+  extractToolInteractionFields,
+  type ToolInteractionBlockExtra
+} from '../features/cli/ToolInteractionBlocks'
+import { extractMcpToolResult } from '../features/mcp/McpAppView'
 import { pushToast, tr } from '../ui'
 import {
   activeSessionId,
+  clearComposerDraft,
   createNewSession,
+  selectSession,
   sessions,
-  setSessionDraft,
+  updateComposerDraft,
+  type PendingAttachment,
   type SessionSummary
 } from './sessionStore'
 import {
+  acpConfigOptions,
+  acpDraftSessionId,
+  acpSessionCommands,
+  ensureAcpComposerState,
+  getFirstTurnGenerationSettings,
+  hydrateSessionGenerationSettings,
   permissionMode,
+  resetDraftGenerationOverrides,
   resolveModelDisplayName,
   selectedModelId,
   selectedProviderId,
-  selectModel
+  selectModel,
+  type AcpConfigOptionItem
 } from './modelCatalogStore'
-import { selectedAgentId, selectedProjectPath } from './projectStore'
+import { agents, selectedAgentId, selectedProjectPath } from './projectStore'
+
+export type { PendingAttachment }
 
 export type MessageBlockType =
   | 'content'
   | 'reasoning'
   | 'tool_call'
   | 'activity_group'
+  | 'action'
   | 'approval'
   | 'question'
   | 'image'
@@ -52,9 +78,19 @@ export interface ChatMessageBlock {
   approvalReason?: string
   questionId?: string
   questionOptions?: string[]
+  questionMultiple?: boolean
+  questionCustom?: boolean
   mediaUri?: string
   mediaMime?: string
   activities?: Array<{ label: string; status: string }>
+  htmlRender?: {
+    title: string
+    height?: number
+    panelId?: string
+  }
+  mcpResult?: PersistedMcpToolResult
+  actionType?: 'tool_call_permission' | 'question_request' | 'rate_limit'
+  interaction?: ToolInteractionBlockExtra
 }
 
 export interface ChatMessageItem {
@@ -68,15 +104,11 @@ export interface ChatMessageItem {
   modelId?: string
   modelName?: string
   providerId?: string
+  agentId?: string
+  traceCount?: number
+  inlineItems?: UserMessageInlineItem[]
+  variants?: ChatMessageItem[]
   blocks: ChatMessageBlock[]
-}
-
-export interface PendingAttachment {
-  id: string
-  name: string
-  path: string
-  mimeType: string
-  size?: number
 }
 
 export interface PendingApprovalItem {
@@ -110,9 +142,50 @@ export const streamingSessionIds = signal<Record<string, boolean>>({})
 export const autoFollow = signal(true)
 export const scrollToBottomTick = signal(0)
 export const chatSearchQuery = signal('')
+export const chatSearchActiveIndex = signal(0)
+export const chatSearchJumpTick = signal(0)
 export const pendingQueue = signal<string[]>([])
+export const pendingInputsBySession = signal<Record<string, PendingSessionInputRecord[]>>({})
 export const pendingApprovals = signal<PendingApprovalItem[]>([])
 export const mermaidCustomRenderer = signal<MermaidRendererFn | null>(null)
+export const infographicCustomRenderer = signal<MermaidRendererFn | null>(null)
+export const htmlRenderSectionRevision = signal<Record<string, number>>({})
+export const selectedVariantByMessageId = signal<Record<string, number>>({})
+
+export interface ChatSearchMatch {
+  messageIndex: number
+  messageId: string
+  blockId: string
+  occurrenceInBlock: number
+}
+
+export const activePendingInputs = computed<PendingSessionInputRecord[]>(() => {
+  const sid = activeSessionId()
+  if (!sid) return []
+  return (pendingInputsBySession()[sid] ?? []).filter((item) => item.state !== 'consumed')
+})
+
+export function resolveAgentOrModelDisplayName(options: {
+  agentId?: string | null
+  providerId?: string | null
+  modelId?: string | null
+}): string {
+  const agent = options.agentId
+    ? agents().find((a) => a.id === options.agentId)
+    : options.modelId
+      ? agents().find((a) => a.id === options.modelId)
+      : undefined
+  if (agent && (agent.type === 'acp' || options.providerId === 'acp')) {
+    return agent.name || 'ACP Agent'
+  }
+  const byModel = resolveModelDisplayName(options.modelId, options.providerId)
+  if (byModel) {
+    const acpById = agents().find((a) => a.type === 'acp' && a.id === byModel)
+    if (acpById) return acpById.name
+    return byModel
+  }
+  return agent?.name || 'DeepChat'
+}
 
 export function requestScrollToBottom(): void {
   autoFollow.set(true)
@@ -269,6 +342,7 @@ function hasRenderableAssistantBlocks(blocks: readonly ChatMessageBlock[]): bool
     (b) =>
       b.type === 'tool_call' ||
       b.type === 'activity_group' ||
+      b.type === 'action' ||
       b.type === 'approval' ||
       b.type === 'question' ||
       b.type === 'image' ||
@@ -280,14 +354,76 @@ function hasRenderableAssistantBlocks(blocks: readonly ChatMessageBlock[]): bool
   )
 }
 
+function groupAssistantVariants(list: ChatMessageItem[]): ChatMessageItem[] {
+  const result: ChatMessageItem[] = []
+  for (const msg of list) {
+    if (
+      msg.role === 'assistant' &&
+      result.length > 0 &&
+      result[result.length - 1].role === 'assistant' &&
+      !msg.id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX) &&
+      !result[result.length - 1].id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX)
+    ) {
+      const prev = result[result.length - 1]
+      const prevVariants = prev.variants ? [...prev.variants] : [prev]
+      prevVariants.push(msg)
+      result[result.length - 1] = {
+        ...msg,
+        variants: prevVariants
+      }
+      continue
+    }
+    result.push(msg)
+  }
+  return result
+}
+
 export const activeMessages = computed<ChatMessageItem[]>(() => {
   const sid = activeSessionId()
   if (!sid) return []
-  return (messagesBySession()[sid] ?? []).filter(
+  const filtered = (messagesBySession()[sid] ?? []).filter(
     (m) =>
       m.role !== 'assistant' || Boolean(m.isStreaming) || hasRenderableAssistantBlocks(m.blocks)
   )
+  return groupAssistantVariants(filtered)
 })
+
+export const activeSearchMatches = computed<ChatSearchMatch[]>(() => {
+  const q = chatSearchQuery().trim().toLowerCase()
+  if (!q) return []
+  const matches: ChatSearchMatch[] = []
+  const msgs = activeMessages()
+  for (let mIdx = 0; mIdx < msgs.length; mIdx += 1) {
+    const msg = msgs[mIdx]
+    for (const blk of msg.blocks) {
+      const text = (blk.content || '').toLowerCase()
+      if (!text) continue
+      let pos = 0
+      let occ = 0
+      while (pos <= text.length - q.length) {
+        const hit = text.indexOf(q, pos)
+        if (hit === -1) break
+        matches.push({
+          messageIndex: mIdx,
+          messageId: msg.id,
+          blockId: blk.id,
+          occurrenceInBlock: occ
+        })
+        occ += 1
+        pos = hit + Math.max(1, q.length)
+      }
+    }
+  }
+  return matches
+})
+
+export function stepChatSearchMatch(delta: 1 | -1): void {
+  const total = activeSearchMatches().length
+  if (total === 0) return
+  const next = (chatSearchActiveIndex() + delta + total) % total
+  chatSearchActiveIndex.set(next)
+  chatSearchJumpTick.update((n) => n + 1)
+}
 
 export const isActiveMessagesLoading = computed<boolean>(() => {
   const sid = activeSessionId()
@@ -395,12 +531,13 @@ interface RawMessageLike {
   createdAt?: number
   updatedAt?: number
   metadata?: unknown
+  traceCount?: number
 }
 
 function mapPersistedMessageRecord(
   raw: RawMessageLike,
   sessionId: string,
-  fallbackMeta?: { providerId?: string | null; modelId?: string | null }
+  fallbackMeta?: { providerId?: string | null; modelId?: string | null; agentId?: string | null }
 ): ChatMessageItem {
   const role: 'user' | 'assistant' = raw.role === 'user' ? 'user' : 'assistant'
   const meta = parseJsonRecord(raw.metadata)
@@ -417,10 +554,15 @@ function mapPersistedMessageRecord(
     undefined
   const modelName =
     role === 'assistant'
-      ? (resolveModelDisplayName(metaModelId, metaProviderId) ?? 'DeepChat')
+      ? resolveAgentOrModelDisplayName({
+          agentId: fallbackMeta?.agentId,
+          providerId: metaProviderId,
+          modelId: metaModelId
+        })
       : undefined
 
   let blocks: ChatMessageBlock[] = []
+  let inlineItems: UserMessageInlineItem[] | undefined
   try {
     const parsed = typeof raw.content === 'string' ? JSON.parse(raw.content) : raw.content
     if (Array.isArray(parsed)) {
@@ -434,6 +576,12 @@ function mapPersistedMessageRecord(
           continue
         }
         const toolCall = (b.tool_call as Record<string, unknown> | undefined) ?? undefined
+        const extra = (b.extra as Record<string, unknown> | undefined) ?? undefined
+        const actionType =
+          typeof b.action_type === 'string'
+            ? (b.action_type as ChatMessageBlock['actionType'])
+            : undefined
+        const imageData = b.image_data as { data?: string; mimeType?: string } | undefined
         const reasoningTime = b.reasoning_time as { start?: number; end?: number } | undefined
         const durationMs =
           reasoningTime &&
@@ -442,18 +590,93 @@ function mapPersistedMessageRecord(
           reasoningTime.end >= reasoningTime.start
             ? reasoningTime.end - reasoningTime.start
             : undefined
+        const rawHtmlRender = toolCall?.htmlRender as
+          | { title?: string; height?: number; panelId?: string }
+          | undefined
+        const htmlRender =
+          rawHtmlRender && typeof rawHtmlRender.title === 'string'
+            ? {
+                title: rawHtmlRender.title,
+                height: typeof rawHtmlRender.height === 'number' ? rawHtmlRender.height : undefined,
+                panelId:
+                  typeof rawHtmlRender.panelId === 'string' ? rawHtmlRender.panelId : undefined
+              }
+            : undefined
+
+        let resolvedType: MessageBlockType = isReasoning
+          ? 'reasoning'
+          : (rawType as MessageBlockType)
+        let questionOptions: string[] | undefined
+        if (rawType === 'action' && actionType === 'question_request') {
+          resolvedType = 'question'
+          const rawOpts = extra?.questionOptions
+          if (Array.isArray(rawOpts)) {
+            questionOptions = rawOpts.map((o) =>
+              typeof o === 'string' ? o : String((o as { label?: string }).label ?? '')
+            )
+          } else if (typeof rawOpts === 'string') {
+            try {
+              const arr = JSON.parse(rawOpts) as Array<{ label?: string } | string>
+              if (Array.isArray(arr)) {
+                questionOptions = arr.map((o) =>
+                  typeof o === 'string' ? o : String(o.label ?? '')
+                )
+              }
+            } catch {
+              // ignore
+            }
+          }
+        } else if (rawType === 'action' && actionType === 'tool_call_permission') {
+          resolvedType = 'approval'
+        }
+
+        const mediaUri =
+          typeof b.mediaUri === 'string'
+            ? b.mediaUri
+            : imageData?.data
+              ? imageData.data.startsWith('data:') ||
+                imageData.data.startsWith('http') ||
+                imageData.data.startsWith('imgcache://') ||
+                imageData.data.startsWith('file://')
+                ? imageData.data
+                : `data:${imageData.mimeType || 'image/png'};base64,${imageData.data}`
+              : undefined
+
         blocks.push({
           id: typeof b.id === 'string' ? b.id : `${raw.id}-b-${idx}`,
-          type: isReasoning ? 'reasoning' : (rawType as MessageBlockType),
-          content: contentStr,
+          type: resolvedType,
+          content:
+            resolvedType === 'question' && typeof extra?.questionText === 'string'
+              ? extra.questionText
+              : contentStr,
           status: normalizeBlockStatus(b.status),
           timestamp: typeof b.timestamp === 'number' ? b.timestamp : raw.createdAt,
           durationMs,
           toolId: typeof toolCall?.id === 'string' ? toolCall.id : undefined,
-          toolName: typeof toolCall?.name === 'string' ? toolCall.name : undefined,
+          toolName:
+            typeof toolCall?.name === 'string'
+              ? toolCall.name
+              : typeof extra?.toolName === 'string'
+                ? extra.toolName
+                : undefined,
           toolServer: typeof toolCall?.server_name === 'string' ? toolCall.server_name : undefined,
           toolArgs: typeof toolCall?.params === 'string' ? toolCall.params : undefined,
-          toolResponse: typeof toolCall?.response === 'string' ? toolCall.response : undefined
+          toolResponse: typeof toolCall?.response === 'string' ? toolCall.response : undefined,
+          approvalId:
+            typeof extra?.permissionRequestId === 'string' ? extra.permissionRequestId : undefined,
+          questionId: typeof toolCall?.id === 'string' ? toolCall.id : undefined,
+          questionOptions,
+          questionMultiple: Boolean(extra?.questionMultiple),
+          questionCustom: Boolean(extra?.questionCustom),
+          mediaUri,
+          mediaMime: imageData?.mimeType,
+          htmlRender,
+          mcpResult: extractMcpToolResult(toolCall),
+          actionType,
+          interaction:
+            resolvedType === 'approval' || resolvedType === 'question' || rawType === 'action'
+              ? extractToolInteractionFields(b)
+              : undefined
         })
       }
     } else if (
@@ -463,18 +686,30 @@ function mapPersistedMessageRecord(
     ) {
       const userPayload = parsed as {
         text: string
-        files?: Array<{ name?: string; path?: string; mimeType?: string }>
+        files?: Array<{
+          name?: string
+          path?: string
+          mimeType?: string
+          thumbnail?: string
+        }>
+        inlineItems?: UserMessageInlineItem[]
+      }
+      if (Array.isArray(userPayload.inlineItems) && userPayload.inlineItems.length > 0) {
+        inlineItems = userPayload.inlineItems
       }
       if (userPayload.text.trim().length > 0) {
         blocks.push({ id: `${raw.id}-text`, type: 'content', content: userPayload.text })
       }
       for (const [idx, f] of (userPayload.files ?? []).entries()) {
-        const isImg = typeof f.mimeType === 'string' && f.mimeType.startsWith('image/')
+        const mime = f.mimeType || ''
+        const isImg = mime.startsWith('image/')
+        const isAudio = mime.startsWith('audio/')
+        const isVideo = mime.startsWith('video/')
         blocks.push({
           id: `${raw.id}-file-${idx}`,
-          type: isImg ? 'image' : 'content',
+          type: isImg ? 'image' : isAudio ? 'audio' : isVideo ? 'video' : 'content',
           content: f.name || f.path || 'attachment',
-          mediaUri: f.path,
+          mediaUri: f.thumbnail || f.path,
           mediaMime: f.mimeType
         })
       }
@@ -496,6 +731,9 @@ function mapPersistedMessageRecord(
     modelId: metaModelId,
     modelName,
     providerId: metaProviderId,
+    agentId: fallbackMeta?.agentId ?? undefined,
+    traceCount: typeof raw.traceCount === 'number' ? raw.traceCount : undefined,
+    inlineItems,
     blocks
   }
 }
@@ -545,6 +783,7 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
     const existingSession = sessions().find((s) => s.id === sessionId)
     const sessionProviderId = restoredSession?.providerId ?? existingSession?.providerId ?? null
     const sessionModelId = restoredSession?.modelId ?? existingSession?.modelId ?? null
+    const sessionAgentId = existingSession?.agentId ?? 'deepchat'
 
     if (restoredSession) {
       const normalizedStatus: SessionSummary['status'] =
@@ -580,7 +819,8 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
       rawMessages.map((raw) => {
         const mappedMsg = mapPersistedMessageRecord(raw, sessionId, {
           providerId: sessionProviderId,
-          modelId: sessionModelId
+          modelId: sessionModelId,
+          agentId: sessionAgentId
         })
         if (restoredSession && !isGeneratingSession && mappedMsg.isStreaming) {
           return { ...mappedMsg, isStreaming: false }
@@ -599,6 +839,20 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
       }
     }))
     touchCachedSession(sessionId)
+
+    if (sessionId === activeSessionId()) {
+      void refreshPendingInputs(sessionId)
+      const sessionAgent = agents().find((a) => a.id === sessionAgentId)
+      if (sessionAgent?.type === 'acp') {
+        void ensureAcpComposerState({
+          agentId: sessionAgent.id,
+          projectDir: existingSession?.projectDir ?? null,
+          sessionId
+        })
+      } else {
+        void hydrateSessionGenerationSettings(sessionId)
+      }
+    }
   } catch (error) {
     console.warn('[ChatStreamStore] getMessages failed:', error)
   } finally {
@@ -670,9 +924,125 @@ export async function loadOlderMessages(sessionId: string): Promise<number> {
   }
 }
 
+async function prepareOutgoingFiles(attachments: PendingAttachment[]): Promise<MessageFile[]> {
+  if (attachments.length === 0) return []
+  const fileClient = coreStatus().state === 'ready' ? createFileClient() : null
+  const prepared: MessageFile[] = []
+  for (const att of attachments) {
+    if (att.preparedFile) {
+      prepared.push(att.preparedFile)
+      continue
+    }
+    if (fileClient && att.path && (att.path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(att.path))) {
+      try {
+        const ready = await fileClient.prepareFile(att.path, att.mimeType)
+        if (ready) {
+          prepared.push({
+            ...ready,
+            name: ready.name || att.name,
+            path: ready.path || att.path,
+            mimeType: ready.mimeType || att.mimeType,
+            thumbnail: ready.thumbnail || att.previewUri
+          })
+          continue
+        }
+      } catch {
+        // fall through to minimal descriptor
+      }
+    }
+    prepared.push({
+      name: att.name,
+      path: att.path,
+      mimeType: att.mimeType,
+      size: att.size,
+      thumbnail: att.previewUri
+    })
+  }
+  return prepared
+}
+
+export async function refreshPendingInputs(sessionId: string): Promise<void> {
+  if (coreStatus().state !== 'ready') return
+  try {
+    const res = await createSessionClient().listPendingInputs(sessionId)
+    const items = Array.isArray(res?.items) ? (res.items as PendingSessionInputRecord[]) : []
+    pendingInputsBySession.update((map) => ({ ...map, [sessionId]: items }))
+    if (sessionId === activeSessionId()) {
+      pendingQueue.set(
+        items
+          .filter((it) => it.state !== 'consumed')
+          .map((it) => it.payload?.text || '[Attachment]')
+      )
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function deleteQueuedInputItem(sessionId: string, itemId: string): Promise<void> {
+  if (coreStatus().state !== 'ready') return
+  try {
+    await createSessionClient().deletePendingInput(sessionId, itemId)
+    await refreshPendingInputs(sessionId)
+  } catch (error) {
+    pushToast({
+      title: tr('common.error.operationFailed'),
+      description: error instanceof Error ? error.message : String(error),
+      tone: 'error'
+    })
+  }
+}
+
+export async function steerQueuedInputItem(sessionId: string, itemId: string): Promise<void> {
+  if (coreStatus().state !== 'ready') return
+  try {
+    await createSessionClient().steerPendingInput(sessionId, itemId)
+    await refreshPendingInputs(sessionId)
+  } catch (error) {
+    pushToast({
+      title: tr('common.error.operationFailed'),
+      description: error instanceof Error ? error.message : String(error),
+      tone: 'error'
+    })
+  }
+}
+
+export async function moveQueuedInputItem(
+  sessionId: string,
+  itemId: string,
+  toIndex: number
+): Promise<void> {
+  if (coreStatus().state !== 'ready') return
+  try {
+    await createSessionClient().moveQueuedInput(sessionId, itemId, toIndex)
+    await refreshPendingInputs(sessionId)
+  } catch (error) {
+    pushToast({
+      title: tr('common.error.operationFailed'),
+      description: error instanceof Error ? error.message : String(error),
+      tone: 'error'
+    })
+  }
+}
+
+export async function retryQueuedInputItem(sessionId: string, itemId: string): Promise<void> {
+  if (coreStatus().state !== 'ready') return
+  try {
+    await createSessionClient().retryPendingQueueInput(sessionId, itemId)
+    await refreshPendingInputs(sessionId)
+  } catch (error) {
+    pushToast({
+      title: tr('common.error.operationFailed'),
+      description: error instanceof Error ? error.message : String(error),
+      tone: 'error'
+    })
+  }
+}
+
 export async function sendChatMessage(
   text: string,
-  attachments: PendingAttachment[] = []
+  attachments: PendingAttachment[] = [],
+  inlineItems: UserMessageInlineItem[] = []
 ): Promise<boolean> {
   const trimmed = text.trim()
   if (!trimmed && attachments.length === 0) return false
@@ -690,24 +1060,32 @@ export async function sendChatMessage(
 
   let sessionId = activeSessionId()
   let createdViaSessionsCreate = false
+  const activeAgentId = selectedAgentId() || 'deepchat'
   const chosenProviderId = selectedProviderId() || undefined
   const chosenModelId = selectedModelId() || undefined
+  const preparedFiles = await prepareOutgoingFiles(attachments)
 
   if (!sessionId) {
     if (coreStatus().state === 'ready') {
       try {
+        const draftSid = acpDraftSessionId() || undefined
+        const genSettings = getFirstTurnGenerationSettings()
         const res = await createSessionClient().create({
-          agentId: selectedAgentId() || 'deepchat',
+          agentId: activeAgentId,
+          draftSessionId: draftSid,
           message: trimmed,
+          files: preparedFiles.length > 0 ? preparedFiles : undefined,
+          inlineItems: inlineItems.length > 0 ? inlineItems : undefined,
           projectDir: selectedProjectPath() ?? undefined,
           providerId: chosenProviderId,
           modelId: chosenModelId,
-          permissionMode: permissionMode()
+          permissionMode: permissionMode(),
+          generationSettings: genSettings
         })
         const created: SessionSummary = {
           id: res.session.id,
           title: res.session.title || trimmed.slice(0, 36) || 'New Chat',
-          agentId: res.session.agentId ?? (selectedAgentId() || 'deepchat'),
+          agentId: res.session.agentId ?? activeAgentId,
           projectDir: res.session.projectDir ?? selectedProjectPath() ?? null,
           providerId: res.session.providerId ?? chosenProviderId ?? null,
           modelId: res.session.modelId ?? chosenModelId ?? null,
@@ -720,6 +1098,8 @@ export async function sendChatMessage(
         activeSessionId.set(created.id)
         sessionId = created.id
         createdViaSessionsCreate = true
+        acpDraftSessionId.set(null)
+        resetDraftGenerationOverrides()
       } catch (error) {
         pushToast({
           title: tr('common.error.operationFailed'),
@@ -741,16 +1121,20 @@ export async function sendChatMessage(
   }
 
   requestScrollToBottom()
-  setSessionDraft('__new__', '')
-  setSessionDraft(sessionId, '')
+  clearComposerDraft(null, activeAgentId)
+  clearComposerDraft(sessionId, activeAgentId)
   bumpSessionMutationRevision(sessionId)
 
   const wasAlreadyStreaming = !createdViaSessionsCreate && Boolean(streamingSessionIds()[sessionId])
   const sessionMeta = sessions().find((s) => s.id === sessionId)
   const effectiveProviderId = chosenProviderId ?? sessionMeta?.providerId ?? undefined
   const effectiveModelId = chosenModelId ?? sessionMeta?.modelId ?? undefined
-  const effectiveModelName =
-    resolveModelDisplayName(effectiveModelId, effectiveProviderId) ?? 'DeepChat'
+  const effectiveAgentId = sessionMeta?.agentId ?? activeAgentId
+  const effectiveModelName = resolveAgentOrModelDisplayName({
+    agentId: effectiveAgentId,
+    providerId: effectiveProviderId,
+    modelId: effectiveModelId
+  })
 
   const now = Date.now()
   const userId = `${OPTIMISTIC_USER_PREFIX}${now}`
@@ -771,13 +1155,22 @@ export async function sendChatMessage(
           role: 'user',
           orderSeq: baseSeq,
           createdAt: now,
+          inlineItems: inlineItems.length > 0 ? inlineItems : undefined,
           blocks: [
-            { id: `blk-u-${now}`, type: 'content', content: trimmed },
+            ...(trimmed
+              ? [{ id: `blk-u-${now}`, type: 'content' as const, content: trimmed }]
+              : []),
             ...attachments.map((att, idx) => ({
               id: `blk-att-${now}-${idx}`,
-              type: (att.mimeType.startsWith('image/') ? 'image' : 'content') as MessageBlockType,
+              type: (att.mimeType.startsWith('image/')
+                ? 'image'
+                : att.mimeType.startsWith('audio/')
+                  ? 'audio'
+                  : att.mimeType.startsWith('video/')
+                    ? 'video'
+                    : 'content') as MessageBlockType,
               content: att.name,
-              mediaUri: att.path,
+              mediaUri: att.previewUri || att.path,
               mediaMime: att.mimeType
             }))
           ]
@@ -794,6 +1187,7 @@ export async function sendChatMessage(
           providerId: effectiveProviderId,
           modelId: effectiveModelId,
           modelName: effectiveModelName,
+          agentId: effectiveAgentId,
           blocks: []
         })
       }
@@ -810,8 +1204,18 @@ export async function sendChatMessage(
     if (createdViaSessionsCreate) {
       return true
     }
+    const payload = {
+      text: trimmed,
+      files: preparedFiles.length > 0 ? preparedFiles : undefined,
+      inlineItems: inlineItems.length > 0 ? inlineItems : undefined
+    }
     try {
-      await createChatClient().sendMessage(sessionId, trimmed)
+      if (wasAlreadyStreaming) {
+        await createSessionClient().queuePendingInput(sessionId, payload)
+        await refreshPendingInputs(sessionId)
+        return true
+      }
+      await createChatClient().sendMessage(sessionId, payload)
       return true
     } catch (error) {
       if (!wasAlreadyStreaming) {
@@ -829,7 +1233,15 @@ export async function sendChatMessage(
         }))
         setSessionGeneratingState(sessionId!, false, 'error')
       } else {
-        setSessionDraft(sessionId, trimmed)
+        updateComposerDraft(
+          sessionId,
+          () => ({
+            text: trimmed,
+            attachments: [...attachments],
+            inlineItems: [...inlineItems]
+          }),
+          effectiveAgentId
+        )
         pushToast({
           title: tr('common.error.operationFailed'),
           description: error instanceof Error ? error.message : String(error),
@@ -853,6 +1265,101 @@ export async function sendChatMessage(
     blocks: [{ id: `${assistantId}-c`, type: 'content', content: replyText, status: 'success' }]
   }))
   setSessionGeneratingState(sessionId!, false, 'idle')
+  return true
+}
+
+export async function editAndResubmitUserMessage(
+  sessionId: string,
+  messageId: string,
+  nextText: string
+): Promise<boolean> {
+  const trimmed = nextText.trim()
+  if (!trimmed || coreStatus().state !== 'ready') return false
+  try {
+    await createSessionClient().editUserMessage(sessionId, messageId, trimmed)
+    bumpSessionMutationRevision(sessionId)
+    await loadSessionMessages(sessionId)
+    return true
+  } catch (error) {
+    pushToast({
+      title: tr('common.error.operationFailed'),
+      description: error instanceof Error ? error.message : String(error),
+      tone: 'error'
+    })
+    return false
+  }
+}
+
+export async function retryAssistantMessage(
+  sessionId: string,
+  messageId: string
+): Promise<boolean> {
+  if (streamingSessionIds()[sessionId] || coreStatus().state !== 'ready') return false
+  try {
+    setSessionGeneratingState(sessionId, true, 'generating')
+    await createSessionClient().retryMessage(sessionId, messageId)
+    return true
+  } catch (error) {
+    setSessionGeneratingState(sessionId, false, 'error')
+    pushToast({
+      title: tr('common.error.operationFailed'),
+      description: error instanceof Error ? error.message : String(error),
+      tone: 'error'
+    })
+    return false
+  }
+}
+
+export async function forkFromMessage(sessionId: string, messageId: string): Promise<boolean> {
+  if (coreStatus().state !== 'ready') return false
+  try {
+    const forked = await createSessionClient().forkSession(sessionId, messageId)
+    const created: SessionSummary = {
+      id: forked.id,
+      title: forked.title || 'Forked Chat',
+      agentId: forked.agentId ?? 'deepchat',
+      projectDir: forked.projectDir ?? null,
+      providerId: (forked as { providerId?: string | null }).providerId ?? null,
+      modelId: (forked as { modelId?: string | null }).modelId ?? null,
+      isPinned: Boolean(forked.isPinned),
+      updatedAt: forked.updatedAt ?? Date.now(),
+      status: 'idle'
+    }
+    sessions.update((list) => [created, ...list.filter((s) => s.id !== created.id)])
+    selectSession(created.id)
+    void loadSessionMessages(created.id)
+    pushToast({ title: tr('thread.toolbar.fork'), description: created.title, tone: 'success' })
+    return true
+  } catch (error) {
+    pushToast({
+      title: tr('common.error.operationFailed'),
+      description: error instanceof Error ? error.message : String(error),
+      tone: 'error'
+    })
+    return false
+  }
+}
+
+export async function deleteSingleMessage(sessionId: string, messageId: string): Promise<boolean> {
+  if (coreStatus().state === 'ready') {
+    try {
+      await createSessionClient().deleteMessage(sessionId, messageId)
+    } catch (error) {
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: error instanceof Error ? error.message : String(error),
+        tone: 'error'
+      })
+      return false
+    }
+  } else if (!offlinePreviewMode()) {
+    return false
+  }
+  bumpSessionMutationRevision(sessionId)
+  messagesBySession.update((map) => ({
+    ...map,
+    [sessionId]: (map[sessionId] ?? []).filter((m) => m.id !== messageId)
+  }))
   return true
 }
 
@@ -981,9 +1488,27 @@ export function subscribeChatStreamEvents(): () => void {
         const incoming = ((payload.messages ?? []) as RawMessageLike[]).map((raw) =>
           mapPersistedMessageRecord(raw, sid, {
             providerId: sessionMeta?.providerId,
-            modelId: sessionMeta?.modelId
+            modelId: sessionMeta?.modelId,
+            agentId: sessionMeta?.agentId
           })
         )
+        for (const msg of incoming) {
+          for (const blk of msg.blocks) {
+            if (blk.toolName === 'html_render_section' && blk.toolArgs) {
+              try {
+                const parsed = JSON.parse(blk.toolArgs) as { panelId?: string }
+                if (parsed.panelId) {
+                  htmlRenderSectionRevision.update((rev) => ({
+                    ...rev,
+                    [parsed.panelId!]: (rev[parsed.panelId!] ?? 0) + 1
+                  }))
+                }
+              } catch {
+                // ignore
+              }
+            }
+          }
+        }
         messagesBySession.update((map) => {
           const current = map[sid] ?? []
           const existingIds = new Set(current.map((m) => m.id))
@@ -1075,7 +1600,11 @@ export function subscribeChatStreamEvents(): () => void {
         const providerId =
           payload.providerId || sessionMeta?.providerId || selectedProviderId() || undefined
         const modelId = payload.modelId || sessionMeta?.modelId || selectedModelId() || undefined
-        const modelName = resolveModelDisplayName(modelId, providerId) ?? 'DeepChat'
+        const modelName = resolveAgentOrModelDisplayName({
+          agentId: sessionMeta?.agentId,
+          providerId,
+          modelId
+        })
         const now = payload.updatedAt ?? Date.now()
 
         setSessionGeneratingState(sid, true, 'generating')
@@ -1105,18 +1634,62 @@ export function subscribeChatStreamEvents(): () => void {
                   : prevBlock?.type === (isReasoning ? 'reasoning' : rawType) && prevBlock.timestamp
                     ? prevBlock.timestamp
                     : now
+            const rawRec = b as unknown as Record<string, unknown>
+            const toolCall = (rawRec.tool_call as Record<string, unknown> | undefined) ?? undefined
+            const extra = (rawRec.extra as Record<string, unknown> | undefined) ?? undefined
+            const actionType =
+              typeof rawRec.action_type === 'string'
+                ? (rawRec.action_type as ChatMessageBlock['actionType'])
+                : undefined
+            const rawHtmlRender = toolCall?.htmlRender as
+              | { title?: string; height?: number; panelId?: string }
+              | undefined
+            const htmlRender =
+              rawHtmlRender && typeof rawHtmlRender.title === 'string'
+                ? {
+                    title: rawHtmlRender.title,
+                    height:
+                      typeof rawHtmlRender.height === 'number' ? rawHtmlRender.height : undefined,
+                    panelId:
+                      typeof rawHtmlRender.panelId === 'string' ? rawHtmlRender.panelId : undefined
+                  }
+                : undefined
+            const resolvedType: MessageBlockType = isReasoning
+              ? 'reasoning'
+              : rawType === 'action' && actionType === 'tool_call_permission'
+                ? 'approval'
+                : rawType === 'action' && actionType === 'question_request'
+                  ? 'question'
+                  : (rawType as MessageBlockType)
+            const interaction =
+              resolvedType === 'approval' || resolvedType === 'question' || rawType === 'action'
+                ? extractToolInteractionFields(rawRec)
+                : undefined
             return {
               id: `${payload.messageId ?? payload.requestId ?? 'stream'}-${idx}`,
-              type: isReasoning ? 'reasoning' : (rawType as MessageBlockType),
-              content: typeof b.content === 'string' ? b.content : '',
+              type: resolvedType,
+              content:
+                resolvedType === 'question' && typeof extra?.questionText === 'string'
+                  ? extra.questionText
+                  : typeof b.content === 'string'
+                    ? b.content
+                    : '',
               status: normalizeBlockStatus(b.status ?? 'streaming'),
               timestamp: blockTimestamp,
               durationMs,
               toolId: b.tool_call?.id,
-              toolName: b.tool_call?.name,
+              toolName:
+                b.tool_call?.name ??
+                (typeof extra?.toolName === 'string' ? extra.toolName : undefined),
               toolServer: b.tool_call?.server_name,
               toolArgs: b.tool_call?.params,
-              toolResponse: b.tool_call?.response
+              toolResponse: b.tool_call?.response,
+              approvalId: interaction?.permissionRequestId,
+              questionId: b.tool_call?.id,
+              htmlRender,
+              mcpResult: extractMcpToolResult(toolCall),
+              actionType,
+              interaction
             }
           })
 
@@ -1196,7 +1769,11 @@ export function subscribeChatStreamEvents(): () => void {
         const sessionMeta = sessions().find((s) => s.id === sid)
         const providerId = sessionMeta?.providerId || selectedProviderId() || undefined
         const modelId = sessionMeta?.modelId || selectedModelId() || undefined
-        const modelName = resolveModelDisplayName(modelId, providerId) ?? 'DeepChat'
+        const modelName = resolveAgentOrModelDisplayName({
+          agentId: sessionMeta?.agentId,
+          providerId,
+          modelId
+        })
 
         messagesBySession.update((map) => {
           const list = map[sid] ?? []
@@ -1259,27 +1836,43 @@ export function subscribeChatStreamEvents(): () => void {
       })
     )
 
-    const approvalClient = createApprovalClient()
     unsubs.push(
-      approvalClient.onRequested((req) => {
-        pendingApprovals.update((list) => [
-          ...list.filter((item) => item.id !== req.requestId),
-          {
-            id: req.requestId,
-            sessionId: activeSessionId() ?? 'global',
-            toolName: req.operation,
-            summary: `${req.principal} requested ${req.operation} (${req.effect})`,
-            scope: req.effect,
-            expiresAt: req.expiresAt
-          }
-        ])
+      sessionClient.onPendingInputsChanged((payload) => {
+        if (payload.sessionId) {
+          void refreshPendingInputs(payload.sessionId)
+        }
       })
     )
+
     unsubs.push(
-      approvalClient.onClosed((ev) => {
-        pendingApprovals.update((list) => list.filter((item) => item.id !== ev.requestId))
+      sessionClient.onAcpConfigOptionsReady((payload) => {
+        const activeSid = activeSessionId()
+        const draftSid = acpDraftSessionId()
+        const targetMatches =
+          (payload.conversationId &&
+            (payload.conversationId === activeSid || payload.conversationId === draftSid)) ||
+          (!activeSid && payload.agentId === selectedAgentId())
+        if (targetMatches && payload.configState?.options) {
+          acpConfigOptions.set(payload.configState.options as AcpConfigOptionItem[])
+        }
       })
     )
+
+    unsubs.push(
+      sessionClient.onAcpCommandsReady((payload) => {
+        const activeSid = activeSessionId()
+        const draftSid = acpDraftSessionId()
+        if (
+          payload.conversationId === activeSid ||
+          payload.conversationId === draftSid ||
+          (!activeSid && payload.agentId === selectedAgentId())
+        ) {
+          acpSessionCommands.set(payload.commands ?? [])
+        }
+      })
+    )
+
+    // Global CLI approvals are owned exclusively by CliApprovalDialog (E09).
   } catch {
     // Bridge not yet installed in standalone test mode
   }

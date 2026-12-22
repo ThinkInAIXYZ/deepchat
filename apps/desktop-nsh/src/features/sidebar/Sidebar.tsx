@@ -288,7 +288,7 @@ export function Sidebar() {
             <BaseButton
               testID="sidebar-settings-btn"
               accessibilityLabel={tr('routes.settings')}
-              onPress={() => openSettingsSection('common')}
+              onPress={() => openSettingsSection('overview')}
               class="h-8 w-8 rounded-lg items-center justify-center hover:bg-sidebar-accent"
             >
               <Icon name="settings" size={15} color={token('muted-foreground')} />
@@ -586,7 +586,7 @@ export function Sidebar() {
                                     label: tr('chat.sidebar.manageWorkspaces'),
                                     icon: 'settings',
                                     separatorBefore: true,
-                                    onSelect: () => openSettingsSection('common')
+                                    onSelect: () => openSettingsSection('environments')
                                   }
                                 ]}
                                 trigger={
@@ -704,7 +704,7 @@ export function Sidebar() {
               <BaseButton
                 testID="sidebar-settings-btn"
                 accessibilityLabel={tr('routes.settings')}
-                onPress={() => openSettingsSection('common')}
+                onPress={() => openSettingsSection('overview')}
                 class="h-9 w-9 rounded-lg items-center justify-center hover:bg-sidebar-accent"
               >
                 <Icon name="settings" size={16} color={token('muted-foreground')} />

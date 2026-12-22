@@ -1,6 +1,7 @@
 import {
   Animated,
   AnimatedValue,
+  AudioPlayer,
   cleanup,
   Clipboard,
   effect,
@@ -10,31 +11,67 @@ import {
   signal,
   Text,
   token,
-  View
+  Video,
+  View,
+  WebView
 } from 'nsh'
 import { Button as BaseButton, Collapsible, TextView } from 'nsh/base'
-import { MediaBridge } from '../../../api'
 import {
+  coreStatus,
+  createMcpClient,
+  MediaBridge,
+  registerSandboxHtmlView,
+  SandboxServer
+} from '../../../api'
+import {
+  copyWithCotEnabled,
+  isDarkAppearance,
+  openSettingsSection,
+  traceDebugEnabled
+} from '../../../stores/app'
+import {
+  activeSearchMatches,
+  chatSearchActiveIndex,
+  chatSearchQuery,
+  deleteSingleMessage,
+  editAndResubmitUserMessage,
+  forkFromMessage,
+  htmlRenderSectionRevision,
+  infographicCustomRenderer,
+  isActiveStreaming,
+  loadSessionMessages,
   mermaidCustomRenderer,
-  resolveApprovalDecision,
+  resolveAgentOrModelDisplayName,
+  retryAssistantMessage,
+  selectedVariantByMessageId,
   type ChatMessageBlock,
   type ChatMessageItem
 } from '../../../stores/chatStreamStore'
-import { resolveModelDisplayName } from '../../../stores/modelCatalogStore'
+import { agents } from '../../../stores/projectStore'
+import { activeSessionId, selectSession } from '../../../stores/sessionStore'
 import { quoteToComposer } from '../../../stores/uiLayoutStore'
 import {
   Badge,
   Button,
+  ConfirmDialog,
   Icon,
   InlineError,
   ProviderIcon,
   pushToast,
   Spinner,
+  TextArea,
   tr,
   type IconName
 } from '../../../ui'
+import {
+  NativeQuestionRequestCard,
+  NativeToolPermissionCard
+} from '../../cli/ToolInteractionBlocks'
+import { openMessageTraceDialog } from '../../inspector/TraceDialog'
+import { McpToolAppEmbed } from '../../mcp/McpAppView'
+import { openMessageMemoryImpact } from '../../settings/components/MessageMemoryImpactDialog'
 
-function resolveSafeImageSrc(uri?: string): string | null {
+function resolveSafeMediaSrc(uri?: string): string | null {
   if (!uri) return null
   if (uri.startsWith('imgcache://') || uri.startsWith('deepcdn://')) {
     try {
@@ -51,7 +88,10 @@ function resolveSafeImageSrc(uri?: string): string | null {
   ) {
     return uri
   }
-  return `file://${uri}`
+  if (uri.startsWith('/') || /^[A-Za-z]:[\\/]/.test(uri)) {
+    return `file://${uri}`
+  }
+  return null
 }
 
 function formatMessageTime(ts: number): string {
@@ -61,6 +101,14 @@ function formatMessageTime(ts: number): string {
   } catch {
     return ''
   }
+}
+
+function formatClockSeconds(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00'
+  const whole = Math.floor(sec)
+  const m = Math.floor(whole / 60)
+  const s = whole % 60
+  return `${m}:${s < 10 ? '0' : ''}${s}`
 }
 
 function formatActivityDuration(durationMs: number): string {
@@ -131,6 +179,24 @@ function formatToolDisplayName(rawName?: string): string {
   return rawName.replace(/^deepchat_mcp_/, '')
 }
 
+/** Smoothly rotating disclosure chevron (C09) — respects `reduceMotion()`. */
+function RotatingChevron(props: { expanded: boolean }) {
+  const rot = new AnimatedValue(props.expanded ? 90 : 0)
+  effect(() => {
+    const target = props.expanded ? 90 : 0
+    if (reduceMotion()) {
+      rot.set(target)
+      return
+    }
+    void Animated.timing(rot, { toValue: target, duration: 150, easing: 'easeOut' }).start()
+  })
+  return (
+    <View style={{ transform: [{ rotate: rot }] }}>
+      <Icon name="chevron-right" size={13} color={token('muted-foreground')} />
+    </View>
+  )
+}
+
 function ActivitySweepBar() {
   const x = new AnimatedValue(0)
   const anim = Animated.loop(
@@ -154,6 +220,306 @@ function ActivitySweepBar() {
           style={{ transform: [{ translateX: x }] }}
         />
       </View>
+    </View>
+  )
+}
+
+/** Real interactive Audio message player using NSH native AudioPlayer (C10). */
+function AudioMessageBlock(props: { uri?: string; label?: string }) {
+  const playing = signal(false)
+  const currentTime = signal(0)
+  const duration = signal(0)
+  const errorText = signal<string | null>(null)
+  const src = () => resolveSafeMediaSrc(props.uri)
+  let player: AudioPlayer | null = null
+  let unsubs: Array<() => void> = []
+
+  const disposePlayer = () => {
+    for (const u of unsubs) {
+      try {
+        u()
+      } catch {
+        // ignore
+      }
+    }
+    unsubs = []
+    if (player) {
+      try {
+        player.pause()
+        player.dispose()
+      } catch {
+        // ignore
+      }
+      player = null
+    }
+    playing.set(false)
+  }
+
+  // Stop playback when switching conversations
+  let mountedSession = activeSessionId()
+  effect(() => {
+    const sid = activeSessionId()
+    if (sid !== mountedSession) {
+      mountedSession = sid
+      queueMicrotask(() => disposePlayer())
+    }
+  })
+  cleanup(disposePlayer)
+
+  const togglePlay = async () => {
+    const resolved = src()
+    if (!resolved) {
+      errorText.set('Audio source is missing or invalid.')
+      return
+    }
+    errorText.set(null)
+    if (!player) {
+      try {
+        player = new AudioPlayer(resolved)
+        unsubs.push(
+          player.on('load', (ev) => duration.set(ev.duration || 0)),
+          player.on('progress', (ev) => {
+            currentTime.set(ev.currentTime || 0)
+            if (ev.duration) duration.set(ev.duration)
+          }),
+          player.on('end', () => {
+            playing.set(false)
+            currentTime.set(0)
+          }),
+          player.on('error', (ev) => {
+            playing.set(false)
+            errorText.set(ev.message || `Audio playback error (${ev.code})`)
+          })
+        )
+      } catch (err) {
+        errorText.set(err instanceof Error ? err.message : String(err))
+        return
+      }
+    }
+    if (playing()) {
+      player.pause()
+      playing.set(false)
+    } else {
+      try {
+        await player.play()
+        playing.set(true)
+      } catch (err) {
+        playing.set(false)
+        errorText.set(err instanceof Error ? err.message : String(err))
+      }
+    }
+  }
+
+  return (
+    <View
+      testID="message-audio-player"
+      class="rounded-lg border border-border bg-card px-3 py-2 gap-1.5 self-start"
+      style={{ minWidth: 240, maxWidth: 420 }}
+    >
+      <View class="flex-row items-center gap-2">
+        <BaseButton
+          accessibilityLabel={playing() ? 'Pause audio' : 'Play audio'}
+          onPress={() => void togglePlay()}
+          class="h-7 w-7 rounded-full bg-primary items-center justify-center"
+        >
+          <Icon name={playing() ? 'pause' : 'play'} size={13} color={token('primary-foreground')} />
+        </BaseButton>
+        <View class="flex-1 min-w-0 gap-0.5">
+          <Text class="text-xs font-medium text-foreground truncate">
+            {props.label || props.uri || 'Audio'}
+          </Text>
+          <Text class="text-xs text-muted-foreground">
+            {formatClockSeconds(currentTime())}
+            {duration() > 0 ? ` / ${formatClockSeconds(duration())}` : ''}
+          </Text>
+        </View>
+      </View>
+      <If when={errorText()}>{(err) => <InlineError message={err()} />}</If>
+    </View>
+  )
+}
+
+/** Real playable Video message component using NSH native Video (C11). */
+function VideoMessageBlock(props: { uri?: string; label?: string }) {
+  const paused = signal(true)
+  const errorText = signal<string | null>(null)
+  const src = () => resolveSafeMediaSrc(props.uri)
+
+  return (
+    <View
+      testID="message-video-player"
+      class="rounded-lg border border-border bg-card overflow-hidden self-start gap-1.5"
+      style={{ width: 380, maxWidth: '100%' }}
+    >
+      <If when={Boolean(src()) && !errorText()}>
+        <Video
+          src={src()!}
+          paused={paused()}
+          controls
+          style={{ width: 380, height: 214 }}
+          onError={(ev) => errorText.set(ev.message || 'Unable to load video source.')}
+          onEnd={() => paused.set(true)}
+        />
+      </If>
+      <View class="px-3 py-1.5 flex-row items-center justify-between gap-2">
+        <Text class="text-xs text-muted-foreground flex-1 truncate">
+          {props.label || props.uri || 'Video'}
+        </Text>
+        <If when={Boolean(src()) && !errorText()}>
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={paused() ? 'play' : 'pause'}
+            label={paused() ? 'Play' : 'Pause'}
+            onPress={() => paused.update((v) => !v)}
+          />
+        </If>
+      </View>
+      <If when={!src() || Boolean(errorText())}>
+        <View class="px-3 pb-2">
+          <InlineError message={errorText() || 'Video source is unavailable or invalid.'} />
+        </View>
+      </If>
+    </View>
+  )
+}
+
+/** Sandboxed interactive html_render preview mounted directly inside tool cards (C18). */
+function HtmlRenderToolView(props: {
+  sessionId: string
+  messageId: string
+  blockId: string
+  title: string
+  height?: number
+  panelId?: string
+}) {
+  const sandboxUrl = signal<string | null>(null)
+  const sandboxOrigin = signal<string | null>(null)
+  const loading = signal(true)
+  const errorText = signal<string | null>(null)
+  const viewId = `html-render-${props.blockId}-${Math.random().toString(36).slice(2, 6)}`
+  let instanceIdToRelease: string | null = null
+
+  const decorateHtml = (rawHtml: string): string => {
+    const dark = isDarkAppearance()
+    const hostStyle = `<style data-dc-host-vars>html:root{color-scheme:${dark ? 'dark' : 'light'};--background:${dark ? '#09090b' : '#ffffff'};--foreground:${dark ? '#fafafa' : '#18181b'};--border:${dark ? '#27272a' : '#e4e4e7'};--muted:${dark ? '#18181b' : '#f4f4f5'};--muted-foreground:${dark ? '#a1a1aa' : '#52525b'};--primary:#2563eb;}</style>`
+    return rawHtml.replace('<style data-dc-host-vars></style>', hostStyle)
+  }
+
+  const loadView = async () => {
+    if (coreStatus().state !== 'ready') {
+      loading.set(false)
+      errorText.set('Core runtime is unavailable.')
+      return
+    }
+    loading.set(true)
+    errorText.set(null)
+    try {
+      const mcpClient = createMcpClient()
+      const view = await mcpClient.prepareHtmlRenderView({
+        conversationId: props.sessionId,
+        messageId: props.messageId,
+        blockId: props.blockId
+      })
+      if (view && typeof (view as { instanceId?: string }).instanceId === 'string') {
+        instanceIdToRelease = (view as { instanceId: string }).instanceId
+      }
+      let html =
+        typeof (view as { html?: string }).html === 'string' ? (view as { html: string }).html : ''
+      if (props.panelId) {
+        const sections = await mcpClient
+          .readHtmlRenderSections({
+            conversationId: props.sessionId,
+            messageId: props.messageId,
+            blockId: props.blockId
+          })
+          .catch(() => null)
+        if (sections && Array.isArray(sections) && sections.length > 0 && html) {
+          const sectionsJson = JSON.stringify(sections).replace(/</g, '\\u003c')
+          html = `${html}<script>window.dispatchEvent(new MessageEvent('message',{data:{jsonrpc:'2.0',method:'dc/html-render/sections',params:{sections:${sectionsJson}}}}));</script>`
+        }
+      }
+      if (!html) {
+        errorText.set('Empty HTML render output.')
+        return
+      }
+      const registered = registerSandboxHtmlView(
+        viewId,
+        decorateHtml(html),
+        "default-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'none'; frame-ancestors 'none'"
+      )
+      if (!registered) {
+        errorText.set('Failed to initialize sandbox preview.')
+        return
+      }
+      sandboxOrigin.set(registered.origin)
+      sandboxUrl.set(registered.url)
+    } catch (err) {
+      errorText.set(err instanceof Error ? err.message : String(err))
+    } finally {
+      loading.set(false)
+    }
+  }
+
+  effect(() => {
+    const rev = props.panelId ? (htmlRenderSectionRevision()[props.panelId] ?? 0) : 0
+    void rev
+    queueMicrotask(() => void loadView())
+  })
+
+  cleanup(() => {
+    try {
+      SandboxServer.unregisterView(viewId)
+    } catch {
+      // ignore
+    }
+    if (instanceIdToRelease && coreStatus().state === 'ready') {
+      void createMcpClient()
+        .releaseAppView(instanceIdToRelease)
+        .catch(() => {})
+    }
+  })
+
+  const frameHeight = Math.max(120, Math.min(640, props.height ?? 320))
+
+  return (
+    <View
+      testID={`html-render-view-${props.blockId}`}
+      class="w-full mt-1.5 rounded-xl border border-border bg-card overflow-hidden"
+    >
+      <View class="px-3 py-1.5 border-b border-border flex-row items-center justify-between gap-2">
+        <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+          <Icon name="globe" size={13} color={token('muted-foreground')} />
+          <Text class="text-xs font-medium text-foreground truncate">{props.title}</Text>
+          <Badge label="Sandboxed" variant="outline" />
+        </View>
+        <Button
+          variant="ghost"
+          size="icon"
+          icon="refresh-cw"
+          accessibilityLabel="Reload HTML preview"
+          onPress={() => void loadView()}
+        />
+      </View>
+      <If when={loading()}>
+        <View class="items-center justify-center p-6 gap-2" style={{ height: 120 }}>
+          <Spinner size={16} />
+          <Text class="text-xs text-muted-foreground">{tr('common.loading')}</Text>
+        </View>
+      </If>
+      <If when={!loading() && Boolean(errorText())}>
+        <View class="p-3">
+          <InlineError message={errorText()!} />
+        </View>
+      </If>
+      <If when={!loading() && !errorText() && Boolean(sandboxUrl()) && Boolean(sandboxOrigin())}>
+        <WebView
+          src={sandboxUrl()!}
+          allowOrigin={sandboxOrigin()!}
+          incognito
+          style={{ height: frameHeight }}
+        />
+      </If>
     </View>
   )
 }
@@ -217,18 +583,18 @@ export function ThinkBlock(props: { block: ChatMessageBlock }) {
             <Icon name="brain" size={14} color={token('muted-foreground')} />
           </If>
           <Text class="text-xs text-muted-foreground">{headerText()}</Text>
-          <Icon
-            name={expanded() ? 'chevron-down' : 'chevron-right'}
-            size={13}
-            color={token('muted-foreground')}
-          />
+          <RotatingChevron expanded={expanded()} />
         </BaseButton>
       </Collapsible>
     </View>
   )
 }
 
-export function ToolCallBlock(props: { block: ChatMessageBlock }) {
+export function ToolCallBlock(props: {
+  block: ChatMessageBlock
+  sessionId?: string
+  messageId?: string
+}) {
   const expanded = signal(false)
   const isError = () => props.block.status === 'error'
   const isRunning = () => props.block.status === 'streaming' || props.block.status === 'pending'
@@ -298,13 +664,37 @@ export function ToolCallBlock(props: { block: ChatMessageBlock }) {
           <If when={!isError() && !isRunning()}>
             <Text class="text-xs text-muted-foreground">{tr('toolCall.end')}</Text>
           </If>
-          <Icon
-            name={expanded() ? 'chevron-down' : 'chevron-right'}
-            size={13}
-            color={token('muted-foreground')}
-          />
+          <RotatingChevron expanded={expanded()} />
         </BaseButton>
       </Collapsible>
+
+      <If
+        when={
+          Boolean(props.block.htmlRender) &&
+          props.block.status === 'success' &&
+          Boolean(props.sessionId && props.messageId)
+        }
+      >
+        <HtmlRenderToolView
+          sessionId={props.sessionId!}
+          messageId={props.messageId!}
+          blockId={props.block.id}
+          title={props.block.htmlRender!.title}
+          height={props.block.htmlRender!.height}
+          panelId={props.block.htmlRender!.panelId}
+        />
+      </If>
+
+      <If when={Boolean(props.block.mcpResult?.app) && Boolean(props.sessionId && props.messageId)}>
+        <McpToolAppEmbed
+          descriptor={props.block.mcpResult!.app!}
+          result={props.block.mcpResult!}
+          conversationId={props.sessionId!}
+          messageId={props.messageId!}
+          blockId={props.block.id}
+          toolArgs={props.block.toolArgs}
+        />
+      </If>
     </View>
   )
 }
@@ -317,7 +707,11 @@ interface ActivityGroupData {
   durationMs: number
 }
 
-function ActivityGroupDisclosure(props: { group: ActivityGroupData }) {
+function ActivityGroupDisclosure(props: {
+  group: ActivityGroupData
+  sessionId?: string
+  messageId?: string
+}) {
   const expanded = signal(false)
   const titleText = () => {
     const parts: string[] = []
@@ -352,7 +746,11 @@ function ActivityGroupDisclosure(props: { group: ActivityGroupData }) {
                     <ThinkBlock block={blk()} />
                   </If>
                   <If when={blk().type === 'tool_call'}>
-                    <ToolCallBlock block={blk()} />
+                    <ToolCallBlock
+                      block={blk()}
+                      sessionId={props.sessionId}
+                      messageId={props.messageId}
+                    />
                   </If>
                 </View>
               )}
@@ -367,11 +765,7 @@ function ActivityGroupDisclosure(props: { group: ActivityGroupData }) {
         >
           <Icon name="activity" size={14} color={token('muted-foreground')} />
           <Text class="text-xs text-muted-foreground">{titleText()}</Text>
-          <Icon
-            name={expanded() ? 'chevron-down' : 'chevron-right'}
-            size={13}
-            color={token('muted-foreground')}
-          />
+          <RotatingChevron expanded={expanded()} />
         </BaseButton>
       </Collapsible>
     </View>
@@ -384,6 +778,7 @@ type RenderSegment =
 
 function isCollapsibleActivityBlock(block: ChatMessageBlock): boolean {
   if (block.status === 'streaming' || block.status === 'pending') return false
+  if (block.htmlRender || block.mcpResult) return false
   if (block.type === 'tool_call') return true
   if (block.type === 'reasoning' && block.content.trim().length > 0) return true
   return false
@@ -432,84 +827,83 @@ function buildRenderSegments(
   return segments
 }
 
-export function ApprovalBlock(props: { block: ChatMessageBlock }) {
-  const approvalId = () => props.block.approvalId ?? props.block.id
-  return (
-    <View
-      testID={`approval-block-${approvalId()}`}
-      class="w-full rounded-lg border border-warning bg-warning-bg p-3 gap-2"
-    >
-      <View class="flex-row items-center gap-2">
-        <Icon name="shield-alert" size={16} color={token('warning')} />
-        <Text class="text-sm font-semibold text-foreground">
-          {tr('components.messageBlockPermissionRequest.title')}: {props.block.toolName ?? ''}
-        </Text>
-      </View>
-      <Text class="text-xs text-muted-foreground">{props.block.content}</Text>
-      <If when={props.block.status === 'pending' || !props.block.status}>
-        <View class="flex-row gap-2 pt-1">
-          <Button
-            testID={`approve-once-${approvalId()}`}
-            variant="primary"
-            size="sm"
-            icon="check"
-            label={tr('common.confirm')}
-            onPress={() => {
-              void resolveApprovalDecision(approvalId(), 'allow_once')
-            }}
-          />
-          <Button
-            testID={`deny-${approvalId()}`}
-            variant="destructive"
-            size="sm"
-            icon="x"
-            label={tr('common.cancel')}
-            onPress={() => {
-              void resolveApprovalDecision(approvalId(), 'deny')
-            }}
-          />
-        </View>
-      </If>
-      <If when={props.block.status === 'success'}>
-        <Badge label={tr('toolCall.badge.allowed')} variant="success" />
-      </If>
-      <If when={props.block.status === 'rejected'}>
-        <Badge label={tr('toolCall.badge.denied')} variant="destructive" />
-      </If>
-    </View>
-  )
+function buildHighlightedMarkdown(raw: string, query: string): string {
+  const trimmed = query.trim()
+  if (!trimmed) return raw
+  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  try {
+    return raw.replace(new RegExp(`(${escaped})`, 'gi'), '**`$1`**')
+  } catch {
+    return raw
+  }
 }
 
-export function MessageBlockRenderer(props: { block: ChatMessageBlock; isStreaming?: boolean }) {
-  const renderMermaidCustom = (code: string) => {
-    const custom = mermaidCustomRenderer()
-    if (custom) {
-      return custom(code, props.block.id)
+export function MessageBlockRenderer(props: {
+  block: ChatMessageBlock
+  sessionId?: string
+  messageId?: string
+  isStreaming?: boolean
+  isAcp?: boolean
+  onRetry?: () => void
+}) {
+  const renderCustomFence = (name: string, code: string) => {
+    if (name === 'infographic') {
+      const customInfo = infographicCustomRenderer()
+      if (customInfo) return customInfo(code, props.block.id)
+    }
+    const customMermaid = mermaidCustomRenderer()
+    if (name === 'mermaid' && customMermaid) {
+      return customMermaid(code, props.block.id)
     }
     return (
       <View class="rounded-lg border border-border bg-muted p-3 gap-1.5 my-2">
         <View class="flex-row items-center gap-1.5">
           <Icon name="git-branch" size={14} color={token('muted-foreground')} />
-          <Text class="text-xs font-medium text-muted-foreground">Mermaid</Text>
+          <Text class="text-xs font-medium text-muted-foreground">{name}</Text>
         </View>
         <Text class="text-xs font-mono text-foreground">{code}</Text>
       </View>
     )
   }
 
+  const isActiveSearchBlock = () => {
+    const q = chatSearchQuery().trim()
+    if (!q) return false
+    const active = activeSearchMatches()[chatSearchActiveIndex()]
+    return Boolean(active && active.blockId === props.block.id)
+  }
+
+  const markdownContent = () => {
+    const q = chatSearchQuery().trim()
+    if (!q || props.isStreaming) return props.block.content
+    return buildHighlightedMarkdown(props.block.content, q)
+  }
+
   return (
-    <View class="w-full">
+    <View
+      class={
+        isActiveSearchBlock()
+          ? 'w-full rounded-md border border-primary/50 bg-primary/5 px-1.5 py-0.5'
+          : 'w-full'
+      }
+    >
       <If when={props.block.type === 'content'}>
         <TextView
-          markdown={props.block.content}
+          markdown={markdownContent()}
           options={{
             streaming: Boolean(props.isStreaming || props.block.status === 'streaming'),
             math: true,
             alerts: true
           }}
-          extensions={[{ name: 'mermaid', language: 'mermaid' }]}
+          extensions={[
+            { name: 'mermaid', language: 'mermaid' },
+            { name: 'infographic', language: 'infographic' }
+          ]}
           renderCustom={(node) =>
-            renderMermaidCustom(typeof node.content === 'string' ? node.content : '')
+            renderCustomFence(
+              node.name || 'mermaid',
+              typeof node.content === 'string' ? node.content : ''
+            )
           }
           selectable
           onLinkPress={(ev) => {
@@ -526,7 +920,11 @@ export function MessageBlockRenderer(props: { block: ChatMessageBlock; isStreami
       </If>
 
       <If when={props.block.type === 'tool_call'}>
-        <ToolCallBlock block={props.block} />
+        <ToolCallBlock
+          block={props.block}
+          sessionId={props.sessionId}
+          messageId={props.messageId}
+        />
       </If>
 
       <If when={props.block.type === 'activity_group'}>
@@ -542,34 +940,66 @@ export function MessageBlockRenderer(props: { block: ChatMessageBlock; isStreami
         </View>
       </If>
 
-      <If when={props.block.type === 'approval'}>
-        <ApprovalBlock block={props.block} />
+      <If
+        when={
+          (props.block.type === 'approval' ||
+            (props.block.type === 'action' && props.block.actionType === 'tool_call_permission')) &&
+          Boolean(props.sessionId && props.messageId)
+        }
+      >
+        <NativeToolPermissionCard
+          sessionId={props.sessionId!}
+          messageId={props.messageId!}
+          toolCallId={props.block.toolId ?? props.block.id}
+          toolName={props.block.toolName}
+          toolArgs={props.block.toolArgs}
+          content={props.block.content}
+          status={props.block.status}
+          needsUserAction={props.block.interaction?.needsUserAction}
+          permissionRequestId={
+            props.block.interaction?.permissionRequestId ?? props.block.approvalId
+          }
+          permissionRequestRaw={props.block.interaction?.permissionRequestRaw}
+          canRememberCommand={props.block.interaction?.canRememberCommand}
+        />
       </If>
 
-      <If when={props.block.type === 'question'}>
-        <View class="rounded-lg border border-border bg-info-bg p-3 gap-2">
-          <Text class="text-sm font-medium text-foreground">{props.block.content}</Text>
-          <View class="flex-row gap-2">
-            <Each of={props.block.questionOptions ?? []}>
-              {(opt) => (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  label={opt()}
-                  onPress={() => quoteToComposer(opt())}
-                />
-              )}
-            </Each>
-          </View>
-        </View>
+      <If
+        when={
+          (props.block.type === 'question' ||
+            (props.block.type === 'action' && props.block.actionType === 'question_request')) &&
+          Boolean(props.sessionId && props.messageId)
+        }
+      >
+        <NativeQuestionRequestCard
+          sessionId={props.sessionId!}
+          messageId={props.messageId!}
+          toolCallId={props.block.questionId ?? props.block.toolId ?? props.block.id}
+          content={props.block.content}
+          status={props.block.status}
+          needsUserAction={props.block.interaction?.needsUserAction}
+          questionHeader={props.block.interaction?.questionHeader}
+          questionText={props.block.interaction?.questionText}
+          questionOptions={
+            props.block.interaction?.questionOptionsList ??
+            (props.block.questionOptions ?? []).map((label) => ({ label, rawLabel: label }))
+          }
+          questionMultiple={
+            props.block.interaction?.questionMultiple ?? props.block.questionMultiple
+          }
+          questionCustom={props.block.interaction?.questionCustom ?? props.block.questionCustom}
+          isSkillDraft={props.block.interaction?.isSkillDraft}
+          dimQuestionsList={props.block.interaction?.dimQuestionsList}
+          answerText={props.block.interaction?.answerText}
+        />
       </If>
 
       <If when={props.block.type === 'image'}>
         <View class="rounded-lg overflow-hidden border border-border self-start my-1">
-          <If when={resolveSafeImageSrc(props.block.mediaUri)}>
+          <If when={resolveSafeMediaSrc(props.block.mediaUri)}>
             {(src) => <Image src={src()} style={{ width: 280, height: 180 }} />}
           </If>
-          <If when={!resolveSafeImageSrc(props.block.mediaUri)}>
+          <If when={!resolveSafeMediaSrc(props.block.mediaUri)}>
             <View class="p-3 bg-muted flex-row items-center gap-2">
               <Icon name="image" size={16} color={token('muted-foreground')} />
               <Text class="text-xs text-muted-foreground">{props.block.content}</Text>
@@ -578,43 +1008,93 @@ export function MessageBlockRenderer(props: { block: ChatMessageBlock; isStreami
         </View>
       </If>
 
-      <If when={props.block.type === 'audio' || props.block.type === 'video'}>
-        <View class="rounded-lg border border-border bg-muted px-3 py-2 flex-row items-center gap-2 self-start">
-          <Icon
-            name={props.block.type === 'audio' ? 'mic' : 'play'}
-            size={15}
-            color={token('muted-foreground')}
-          />
-          <Text class="text-xs text-foreground">{props.block.content || props.block.mediaUri}</Text>
-        </View>
+      <If when={props.block.type === 'audio'}>
+        <AudioMessageBlock uri={props.block.mediaUri} label={props.block.content} />
+      </If>
+
+      <If when={props.block.type === 'video'}>
+        <VideoMessageBlock uri={props.block.mediaUri} label={props.block.content} />
       </If>
 
       <If when={props.block.type === 'error' || props.block.type === 'guard_stop'}>
-        <InlineError message={props.block.content} />
+        <View class="gap-1.5">
+          <InlineError message={props.block.content} />
+          <View class="flex-row items-center gap-1.5">
+            <If when={Boolean(props.onRetry)}>
+              <Button
+                testID={`error-retry-btn-${props.block.id}`}
+                variant="outline"
+                size="sm"
+                icon="refresh-cw"
+                disabled={isActiveStreaming()}
+                label={tr('thread.toolbar.retry')}
+                onPress={() => props.onRetry?.()}
+              />
+            </If>
+            <If when={Boolean(props.isAcp)}>
+              <Button
+                variant="ghost"
+                size="sm"
+                icon="settings"
+                label="Check ACP Config"
+                onPress={() => openSettingsSection('acp')}
+              />
+            </If>
+          </View>
+        </View>
       </If>
     </View>
   )
 }
 
 export function MessageCard(props: { message: ChatMessageItem }) {
-  const fullPlainText = () =>
+  const editingUser = signal(false)
+  const editDraft = signal('')
+  const editSaving = signal(false)
+  const deleteConfirmOpen = signal(false)
+  const deleteBusy = signal(false)
+
+  const variants = () => props.message.variants ?? [props.message]
+  const activeVariantIndex = () => {
+    const list = variants()
+    if (list.length <= 1) return 0
+    const saved = selectedVariantByMessageId()[props.message.id]
+    if (typeof saved === 'number' && saved >= 0 && saved < list.length) return saved
+    return list.length - 1
+  }
+  const activeMsg = () => variants()[activeVariantIndex()] ?? props.message
+
+  const copyText = () => {
+    const msg = activeMsg()
+    const contentText = msg.blocks
+      .filter((b) => b.type === 'content')
+      .map((b) => b.content)
+      .join('\n')
+    if (!copyWithCotEnabled()) return contentText
+    const thinkingText = msg.blocks
+      .filter((b) => b.type === 'reasoning' && b.content.trim().length > 0)
+      .map((b) => `<think>\n${b.content.trim()}\n</think>`)
+      .join('\n\n')
+    return thinkingText ? `${thinkingText}\n\n${contentText}` : contentText
+  }
+
+  const userPlainText = () =>
     props.message.blocks
       .filter((b) => b.type === 'content')
       .map((b) => b.content)
       .join('\n')
 
-  const assistantSegments = () =>
-    buildRenderSegments(
-      props.message.blocks,
-      props.message.updatedAt ?? props.message.createdAt,
-      Boolean(props.message.isStreaming)
-    )
+  const assistantSegments = () => {
+    const msg = activeMsg()
+    return buildRenderSegments(msg.blocks, msg.updatedAt ?? msg.createdAt, Boolean(msg.isStreaming))
+  }
 
   const hasVisibleAssistantOutput = () =>
-    props.message.blocks.some(
+    activeMsg().blocks.some(
       (b) =>
         b.type === 'tool_call' ||
         b.type === 'activity_group' ||
+        b.type === 'action' ||
         b.type === 'approval' ||
         b.type === 'question' ||
         b.type === 'image' ||
@@ -625,14 +1105,36 @@ export function MessageCard(props: { message: ChatMessageItem }) {
         b.content.trim().length > 0
     )
 
-  const resolvedAssistantName = () =>
-    props.message.modelName ||
-    resolveModelDisplayName(props.message.modelId, props.message.providerId) ||
-    props.message.modelId ||
-    'DeepChat'
+  const isAcpMessage = () => {
+    const msg = activeMsg()
+    if (msg.providerId === 'acp') return true
+    if (msg.agentId && agents().some((a) => a.id === msg.agentId && a.type === 'acp')) return true
+    return false
+  }
+
+  const resolvedAssistantName = () => {
+    const msg = activeMsg()
+    return resolveAgentOrModelDisplayName({
+      agentId: msg.agentId,
+      providerId: msg.providerId,
+      modelId: msg.modelId
+    })
+  }
+
+  const sessionRefs = () =>
+    (props.message.inlineItems ?? []).filter(
+      (item): item is Extract<typeof item, { type: 'session' }> => item.type === 'session'
+    )
+
+  const stepVariant = (delta: 1 | -1) => {
+    const list = variants()
+    if (list.length <= 1) return
+    const next = Math.max(0, Math.min(list.length - 1, activeVariantIndex() + delta))
+    selectedVariantByMessageId.update((map) => ({ ...map, [props.message.id]: next }))
+  }
 
   return (
-    <View testID={`message-${props.message.id}`} class="w-full">
+    <View testID={`message-${props.message.id}`} class="w-full group">
       <If when={props.message.role === 'user'}>
         <View
           testID={`message-user-${props.message.id}`}
@@ -647,23 +1149,136 @@ export function MessageCard(props: { message: ChatMessageItem }) {
                 {formatMessageTime(props.message.createdAt)}
               </Text>
             </View>
-            <View class="rounded-xl bg-muted px-3.5 py-2.5 gap-1.5" style={{ maxWidth: 620 }}>
-              <Each of={props.message.blocks}>
-                {(blk) => <MessageBlockRenderer block={blk()} />}
-              </Each>
-            </View>
+
+            <If when={!editingUser()}>
+              <View class="rounded-xl bg-muted px-3.5 py-2.5 gap-1.5" style={{ maxWidth: 620 }}>
+                <If when={sessionRefs().length > 0}>
+                  <View class="flex-row flex-wrap gap-1">
+                    <Each of={sessionRefs()}>
+                      {(refItem) => (
+                        <BaseButton
+                          onPress={() => {
+                            selectSession(refItem().sessionId)
+                            void loadSessionMessages(refItem().sessionId)
+                          }}
+                          class="flex-row items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 hover:bg-primary/20"
+                        >
+                          <Icon name="message-square" size={11} color={token('primary')} />
+                          <Text class="text-xs text-primary">
+                            {refItem().title || refItem().sessionId}
+                          </Text>
+                        </BaseButton>
+                      )}
+                    </Each>
+                  </View>
+                </If>
+                <Each of={props.message.blocks}>
+                  {(blk) => (
+                    <MessageBlockRenderer
+                      block={blk()}
+                      sessionId={props.message.sessionId}
+                      messageId={props.message.id}
+                    />
+                  )}
+                </Each>
+              </View>
+
+              {/* User message hover/focus toolbar (C03, C07, C08) */}
+              <View class="h-6 flex-row items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
+                <BaseButton
+                  testID={`user-copy-btn-${props.message.id}`}
+                  accessibilityLabel={tr('thread.toolbar.copy')}
+                  onPress={() => {
+                    void Clipboard.writeText(userPlainText())
+                    pushToast({
+                      title: tr('common.copySuccess'),
+                      tone: 'success',
+                      durationMs: 1400
+                    })
+                  }}
+                  class="h-6 w-6 rounded-md items-center justify-center hover:bg-accent"
+                >
+                  <Icon name="copy" size={13} color={token('muted-foreground')} />
+                </BaseButton>
+                <If when={!isActiveStreaming()}>
+                  <BaseButton
+                    testID={`user-edit-btn-${props.message.id}`}
+                    accessibilityLabel="Edit message"
+                    onPress={() => {
+                      editDraft.set(userPlainText())
+                      editingUser.set(true)
+                    }}
+                    class="h-6 w-6 rounded-md items-center justify-center hover:bg-accent"
+                  >
+                    <Icon name="pencil" size={13} color={token('muted-foreground')} />
+                  </BaseButton>
+                  <BaseButton
+                    testID={`user-delete-btn-${props.message.id}`}
+                    accessibilityLabel="Delete message"
+                    onPress={() => deleteConfirmOpen.set(true)}
+                    class="h-6 w-6 rounded-md items-center justify-center hover:bg-accent"
+                  >
+                    <Icon name="trash-2" size={13} color={token('muted-foreground')} />
+                  </BaseButton>
+                </If>
+              </View>
+            </If>
+
+            <If when={editingUser()}>
+              <View
+                class="w-full rounded-xl border border-primary/50 bg-card p-3 gap-2"
+                style={{ maxWidth: 620 }}
+              >
+                <TextArea
+                  testID={`user-edit-textarea-${props.message.id}`}
+                  value={editDraft()}
+                  minHeight={64}
+                  onChange={(v) => editDraft.set(v)}
+                />
+                <Text class="text-xs text-muted-foreground">
+                  Saving will update this message and regenerate subsequent replies.
+                </Text>
+                <View class="flex-row items-center justify-end gap-1.5">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    label={tr('common.cancel')}
+                    disabled={editSaving()}
+                    onPress={() => editingUser.set(false)}
+                  />
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    label={tr('common.save')}
+                    loading={editSaving()}
+                    disabled={!editDraft().trim()}
+                    onPress={() => {
+                      editSaving.set(true)
+                      void editAndResubmitUserMessage(
+                        props.message.sessionId,
+                        props.message.id,
+                        editDraft()
+                      ).finally(() => {
+                        editSaving.set(false)
+                        editingUser.set(false)
+                      })
+                    }}
+                  />
+                </View>
+              </View>
+            </If>
           </View>
         </View>
       </If>
 
       <If when={props.message.role !== 'user'}>
         <View
-          testID={`message-assistant-${props.message.id}`}
+          testID={`message-assistant-${activeMsg().id}`}
           class="w-full flex-row items-start gap-2.5 pt-4 pb-2"
         >
           <ProviderIcon
-            providerId={props.message.providerId}
-            modelId={props.message.modelId}
+            providerId={activeMsg().providerId}
+            modelId={activeMsg().modelId}
             size={18}
             class="rounded-sm shrink-0 mt-0.5"
           />
@@ -672,7 +1287,7 @@ export function MessageCard(props: { message: ChatMessageItem }) {
             <View class="flex-row items-center gap-2">
               <Text class="text-xs font-semibold text-foreground">{resolvedAssistantName()}</Text>
               <Text class="text-xs text-muted-foreground">
-                {formatMessageTime(props.message.createdAt)}
+                {formatMessageTime(activeMsg().createdAt)}
               </Text>
             </View>
 
@@ -685,19 +1300,27 @@ export function MessageCard(props: { message: ChatMessageItem }) {
                         group={
                           (seg() as { kind: 'activity-group'; group: ActivityGroupData }).group
                         }
+                        sessionId={activeMsg().sessionId}
+                        messageId={activeMsg().id}
                       />
                     </If>
                     <If when={seg().kind === 'block'}>
                       <MessageBlockRenderer
                         block={(seg() as { kind: 'block'; block: ChatMessageBlock }).block}
-                        isStreaming={props.message.isStreaming}
+                        sessionId={activeMsg().sessionId}
+                        messageId={activeMsg().id}
+                        isStreaming={activeMsg().isStreaming}
+                        isAcp={isAcpMessage()}
+                        onRetry={() =>
+                          void retryAssistantMessage(activeMsg().sessionId, activeMsg().id)
+                        }
                       />
                     </If>
                   </View>
                 )}
               </Each>
 
-              <If when={Boolean(props.message.isStreaming)}>
+              <If when={Boolean(activeMsg().isStreaming)}>
                 <View testID="message-streaming-indicator" class="gap-1 py-0.5">
                   <If when={!hasVisibleAssistantOutput()}>
                     <View class="flex-row items-center gap-2">
@@ -712,34 +1335,138 @@ export function MessageCard(props: { message: ChatMessageItem }) {
               </If>
             </View>
 
-            <If when={!props.message.isStreaming && fullPlainText().length > 0}>
-              <View class="flex-row items-center gap-0.5 pt-0.5">
+            {/* Assistant hover/focus toolbar: Variant switcher, Copy (respects CoT pref), Retry, Fork, Trace, Quote, Delete */}
+            <If when={!activeMsg().isStreaming}>
+              <View class="h-6 flex-row items-center gap-0.5 pt-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
+                <If when={variants().length > 1}>
+                  <View class="flex-row items-center gap-0.5 mr-1">
+                    <BaseButton
+                      testID={`variant-prev-${props.message.id}`}
+                      accessibilityLabel={tr('thread.toolbar.previousVariant')}
+                      disabled={activeVariantIndex() <= 0}
+                      onPress={() => stepVariant(-1)}
+                      class="h-6 w-6 rounded-md items-center justify-center hover:bg-accent disabled:opacity-40"
+                    >
+                      <Icon name="chevron-left" size={13} color={token('muted-foreground')} />
+                    </BaseButton>
+                    <Text class="text-xs text-muted-foreground px-0.5">
+                      {activeVariantIndex() + 1}/{variants().length}
+                    </Text>
+                    <BaseButton
+                      testID={`variant-next-${props.message.id}`}
+                      accessibilityLabel={tr('thread.toolbar.nextVariant')}
+                      disabled={activeVariantIndex() >= variants().length - 1}
+                      onPress={() => stepVariant(1)}
+                      class="h-6 w-6 rounded-md items-center justify-center hover:bg-accent disabled:opacity-40"
+                    >
+                      <Icon name="chevron-right" size={13} color={token('muted-foreground')} />
+                    </BaseButton>
+                  </View>
+                </If>
+
+                <If when={copyText().length > 0}>
+                  <BaseButton
+                    accessibilityLabel={tr('thread.toolbar.copy')}
+                    onPress={() => {
+                      void Clipboard.writeText(copyText())
+                      pushToast({
+                        title: tr('common.copySuccess'),
+                        tone: 'success',
+                        durationMs: 1600
+                      })
+                    }}
+                    class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
+                  >
+                    <Icon name="copy" size={13} color={token('muted-foreground')} />
+                  </BaseButton>
+                </If>
+
                 <BaseButton
-                  accessibilityLabel={tr('thread.toolbar.copy')}
-                  onPress={() => {
-                    void Clipboard.writeText(fullPlainText())
-                    pushToast({
-                      title: tr('common.copySuccess'),
-                      tone: 'success',
-                      durationMs: 1600
-                    })
-                  }}
-                  class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
+                  testID={`assistant-retry-btn-${activeMsg().id}`}
+                  accessibilityLabel={tr('thread.toolbar.retry')}
+                  disabled={isActiveStreaming()}
+                  onPress={() => void retryAssistantMessage(activeMsg().sessionId, activeMsg().id)}
+                  class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent disabled:opacity-40"
                 >
-                  <Icon name="copy" size={13} color={token('muted-foreground')} />
+                  <Icon name="refresh-cw" size={13} color={token('muted-foreground')} />
                 </BaseButton>
+
                 <BaseButton
-                  accessibilityLabel="Quote"
-                  onPress={() => quoteToComposer(`> ${fullPlainText().slice(0, 200)}\n\n`)}
+                  testID={`assistant-fork-btn-${activeMsg().id}`}
+                  accessibilityLabel={tr('thread.toolbar.fork')}
+                  disabled={isActiveStreaming()}
+                  onPress={() => void forkFromMessage(activeMsg().sessionId, activeMsg().id)}
+                  class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent disabled:opacity-40"
+                >
+                  <Icon name="git-branch" size={13} color={token('muted-foreground')} />
+                </BaseButton>
+
+                <If when={traceDebugEnabled() || (activeMsg().traceCount ?? 0) > 0}>
+                  <BaseButton
+                    testID={`assistant-trace-btn-${activeMsg().id}`}
+                    accessibilityLabel="Inspect execution trace"
+                    onPress={() => void openMessageTraceDialog(activeMsg().id)}
+                    class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
+                  >
+                    <Icon name="activity" size={13} color={token('muted-foreground')} />
+                  </BaseButton>
+                </If>
+
+                <BaseButton
+                  testID={`assistant-memory-impact-btn-${activeMsg().id}`}
+                  accessibilityLabel={tr('routes.settings-memory')}
+                  onPress={() => void openMessageMemoryImpact(activeMsg().id, activeMsg().agentId)}
                   class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
                 >
-                  <Icon name="corner-up-left" size={13} color={token('muted-foreground')} />
+                  <Icon name="brain" size={13} color={token('muted-foreground')} />
+                </BaseButton>
+
+                <If when={copyText().length > 0}>
+                  <BaseButton
+                    accessibilityLabel="Quote"
+                    onPress={() => quoteToComposer(`> ${copyText().slice(0, 200)}\n\n`)}
+                    class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
+                  >
+                    <Icon name="corner-up-left" size={13} color={token('muted-foreground')} />
+                  </BaseButton>
+                </If>
+
+                <BaseButton
+                  testID={`assistant-delete-btn-${activeMsg().id}`}
+                  accessibilityLabel="Delete message"
+                  disabled={isActiveStreaming()}
+                  onPress={() => deleteConfirmOpen.set(true)}
+                  class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent disabled:opacity-40"
+                >
+                  <Icon name="trash-2" size={13} color={token('muted-foreground')} />
                 </BaseButton>
               </View>
             </If>
           </View>
         </View>
       </If>
+
+      <ConfirmDialog
+        open={deleteConfirmOpen()}
+        title="Delete This Message?"
+        description="Only this single message will be removed. The rest of the conversation will remain intact."
+        confirmLabel={tr('dialog.delete.confirm')}
+        cancelLabel={tr('common.cancel')}
+        destructive
+        loading={deleteBusy()}
+        onConfirm={() => {
+          const target = activeMsg()
+          if (deleteBusy()) return
+          deleteBusy.set(true)
+          void deleteSingleMessage(target.sessionId, target.id).finally(() => {
+            deleteBusy.set(false)
+            deleteConfirmOpen.set(false)
+          })
+        }}
+        onCancel={() => {
+          if (!deleteBusy()) deleteConfirmOpen.set(false)
+        }}
+      />
     </View>
   )
 }

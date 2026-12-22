@@ -14,6 +14,7 @@ import {
   hydrateAppearanceFromCore,
   openSettingsSection,
   settingsWindowOpen,
+  traceDebugEnabled,
   unlockWindowOpen
 } from '../stores/app'
 import { loadSessionMessages, subscribeChatStreamEvents } from '../stores/chatStreamStore'
@@ -21,6 +22,7 @@ import { loadModelCatalog, onboardingRequired } from '../stores/modelCatalogStor
 import { loadProjectsAndAgents } from '../stores/projectStore'
 import {
   activeSessionId,
+  hydrateComposerDrafts,
   hydrateSidebarGroupMode,
   loadSessions,
   selectSession,
@@ -39,6 +41,7 @@ import {
   sidebarOpen,
   sidePanelOpen,
   sidePanelSlot,
+  sidePanelWidth,
   tapeInspectorOpen,
   tapeInspectorSlot,
   toggleSidebar,
@@ -49,7 +52,13 @@ import { Button, CommandPalette, Dialog, Icon, ToastViewport, tr, type CommandIt
 import { ChatView } from '../features/chat/ChatView'
 import { NewThreadView } from '../features/chat/NewThreadView'
 import { WelcomeView } from '../features/onboarding/WelcomeView'
+import {
+  hasUnsavedSettingsChanges,
+  requestCloseSettingsWindow
+} from '../features/settings/SettingsWindow'
+import { MessageMemoryImpactDialog } from '../features/settings/components/MessageMemoryImpactDialog'
 import { Sidebar } from '../features/sidebar/Sidebar'
+import { sidePanelFullscreen } from '../features/sidepanel/ChatSidePanel'
 import { DatabaseUnlockDialog, pendingUnlockRequest } from './DatabaseUnlockDialog'
 import { DeepLinkConfirmationDialog, handleIncomingDeepLink } from './DeepLinkHandler'
 import { installDesktopIntegration } from './DesktopIntegration'
@@ -102,6 +111,7 @@ export function AppShell(props: AppShellProps) {
         })
 
   void hydrateSidebarGroupMode()
+  void hydrateComposerDrafts()
   void loadAndApplyShortcuts()
 
   cleanup(() => {
@@ -188,11 +198,15 @@ export function AppShell(props: AppShellProps) {
       group: tr('chat.spotlight.kind.action'),
       shortcut: 'mod+\\'
     },
-    {
-      id: 'open-inspector',
-      label: 'Tape Inspector',
-      group: tr('chat.spotlight.kind.action')
-    },
+    ...(traceDebugEnabled() || offlinePreviewMode()
+      ? [
+          {
+            id: 'open-inspector',
+            label: 'Tape Inspector',
+            group: tr('chat.spotlight.kind.action')
+          }
+        ]
+      : []),
     {
       id: 'open-plugins',
       label: tr('routes.plugins'),
@@ -343,9 +357,15 @@ export function AppShell(props: AppShellProps) {
                   class="flex-1"
                   handleClass="w-px bg-border hover:bg-primary/40"
                 >
-                  <ResizablePanel minSize={420}>{renderMainStage()}</ResizablePanel>
+                  <ResizablePanel visible={!sidePanelFullscreen()} minSize={420}>
+                    {renderMainStage()}
+                  </ResizablePanel>
 
-                  <ResizablePanel size={420} minSize={300} maxSize={680}>
+                  <ResizablePanel
+                    size={sidePanelFullscreen() ? null : sidePanelWidth()}
+                    minSize={300}
+                    maxSize={sidePanelFullscreen() ? null : 680}
+                  >
                     <View class="flex-1 border-l border-border bg-card">
                       <If when={sidePanelSlot()}>{(render) => render()()}</If>
                       <If when={!sidePanelSlot()}>
@@ -375,7 +395,7 @@ export function AppShell(props: AppShellProps) {
               else if (id === 'toggle-workspace') toggleSidePanel('workspace')
               else if (id === 'open-inspector') tapeInspectorOpen.update((v) => !v)
               else if (id === 'open-plugins') pluginsHubOpen.set(true)
-              else if (id === 'open-settings') openSettingsSection('common')
+              else if (id === 'open-settings') openSettingsSection('overview')
               else if (id.startsWith('session::')) {
                 const rest = id.slice('session::'.length)
                 const sid = rest.split('::')[0]
@@ -420,6 +440,7 @@ export function AppShell(props: AppShellProps) {
           </If>
 
           <If when={traceDialogSlot()}>{(render) => render()()}</If>
+          <MessageMemoryImpactDialog />
           <If when={freefallGuideSlot()}>{(render) => render()()}</If>
           <If when={cliApprovalSlot()}>{(render) => render()()}</If>
           <If when={mcpOverlaysSlot()}>{(render) => render()()}</If>
@@ -435,7 +456,15 @@ export function AppShell(props: AppShellProps) {
         defaultSize={{ width: 980, height: 680 }}
         minSize={{ width: 760, height: 520 }}
         titleBar={{ style: 'hidden' }}
-        onOpenChange={(ev) => settingsWindowOpen.set(ev.open)}
+        closeOnPress={!hasUnsavedSettingsChanges()}
+        onClosePress={() => requestCloseSettingsWindow()}
+        onOpenChange={(ev) => {
+          if (!ev.open && hasUnsavedSettingsChanges()) {
+            requestCloseSettingsWindow()
+            return
+          }
+          settingsWindowOpen.set(ev.open)
+        }}
       >
         <View class="flex-1 bg-sidebar">
           <If when={settingsWindowOpen() && Boolean(settingsWindowSlot())}>

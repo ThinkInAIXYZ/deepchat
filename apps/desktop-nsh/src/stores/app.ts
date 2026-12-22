@@ -1,26 +1,117 @@
-import { colorScheme, setColorScheme, signal } from 'nsh'
+import { colorScheme, setColorScheme, setTheme, signal } from 'nsh'
 import { availableLocales, setLocale, type LocaleTag } from 'nsh/i18n'
-import { coreStatus, createConfigClient } from '../api'
+import type { SettingsChange, SettingsSnapshotValues } from '@shared/contracts/routes'
+import baseTheme from '../../theme.json'
+import { coreStatus, createConfigClient, createSettingsClient } from '../api'
 
 export type ThemePreference = 'system' | 'light' | 'dark'
 
 export const themePreference = signal<ThemePreference>('system')
 export const currentLocale = signal<string>('en-US')
 export const uiFontScale = signal<number>(1)
+export const fontSizeLevel = signal<number>(1)
+export const fontFamilySetting = signal<string>('')
+export const codeFontFamilySetting = signal<string>('')
+export const autoScrollEnabled = signal<boolean>(true)
+export const copyWithCotEnabled = signal<boolean>(true)
+export const traceDebugEnabled = signal<boolean>(false)
+export const privacyModeEnabled = signal<boolean>(false)
+export const launchAtLoginEnabled = signal<boolean>(false)
 export const settingsWindowOpen = signal(false)
-export const settingsActiveSection = signal<string>('common')
+export const settingsActiveSection = signal<string>('overview')
 export const unlockWindowOpen = signal(false)
 export const appReady = signal(false)
 
+const FONT_SIZE_LEVEL_SCALES = [0.85, 1.0, 1.12, 1.25, 1.4] as const
+
+export function fontSizeLevelToScale(level: number): number {
+  const clamped = Math.max(0, Math.min(FONT_SIZE_LEVEL_SCALES.length - 1, Math.round(level)))
+  return FONT_SIZE_LEVEL_SCALES[clamped]
+}
+
+const DEFAULT_SANS_STACK = baseTheme.cssVars.theme['font-sans']
+const DEFAULT_MONO_STACK = baseTheme.cssVars.theme['font-mono']
+
+function formatCssFontStack(font: string, fallback: string): string {
+  const trimmed = font.trim()
+  if (!trimmed) return fallback
+  const wrapped = /\s/.test(trimmed) && !trimmed.includes(',') ? `"${trimmed}"` : trimmed
+  return `${wrapped}, ${fallback}`
+}
+
+export function applyLiveFontTheme(fontFamily: string, codeFontFamily: string): void {
+  try {
+    const cleanText = fontFamily.trim()
+    const cleanCode = codeFontFamily.trim()
+    if (!cleanText && !cleanCode) {
+      setTheme(null)
+      return
+    }
+    setTheme({
+      cssVars: {
+        ...baseTheme.cssVars,
+        theme: {
+          ...baseTheme.cssVars.theme,
+          'font-sans': formatCssFontStack(cleanText, DEFAULT_SANS_STACK),
+          'font-mono': formatCssFontStack(cleanCode, DEFAULT_MONO_STACK)
+        }
+      }
+    })
+  } catch {
+    // Ignore unsupported font names in theme validation
+  }
+}
+
+export function applySettingsSnapshotValues(values: Partial<SettingsSnapshotValues>): void {
+  if (typeof values.fontSizeLevel === 'number') {
+    fontSizeLevel.set(values.fontSizeLevel)
+    uiFontScale.set(fontSizeLevelToScale(values.fontSizeLevel))
+  }
+  let fontChanged = false
+  if (typeof values.fontFamily === 'string') {
+    fontFamilySetting.set(values.fontFamily)
+    fontChanged = true
+  }
+  if (typeof values.codeFontFamily === 'string') {
+    codeFontFamilySetting.set(values.codeFontFamily)
+    fontChanged = true
+  }
+  if (fontChanged) {
+    applyLiveFontTheme(fontFamilySetting(), codeFontFamilySetting())
+  }
+  if (typeof values.autoScrollEnabled === 'boolean') autoScrollEnabled.set(values.autoScrollEnabled)
+  if (typeof values.copyWithCotEnabled === 'boolean')
+    copyWithCotEnabled.set(values.copyWithCotEnabled)
+  if (typeof values.traceDebugEnabled === 'boolean') traceDebugEnabled.set(values.traceDebugEnabled)
+  if (typeof values.privacyModeEnabled === 'boolean')
+    privacyModeEnabled.set(values.privacyModeEnabled)
+  if (typeof values.launchAtLoginEnabled === 'boolean') {
+    launchAtLoginEnabled.set(values.launchAtLoginEnabled)
+  }
+}
+
+export async function updateAppSettings(changes: SettingsChange[]): Promise<void> {
+  const localPatch: Partial<SettingsSnapshotValues> = {}
+  for (const ch of changes) {
+    ;(localPatch as Record<string, unknown>)[ch.key] = ch.value
+  }
+  applySettingsSnapshotValues(localPatch)
+  if (coreStatus().state === 'ready') {
+    const res = await createSettingsClient().update(changes)
+    if (res?.values) {
+      applySettingsSnapshotValues(res.values)
+    }
+  }
+}
+
 export function adjustUiFontScale(action: 'in' | 'out' | 'reset'): void {
   if (action === 'reset') {
+    void updateAppSettings([{ key: 'fontSizeLevel', value: 1 }]).catch(() => {})
     uiFontScale.set(1)
     return
   }
-  uiFontScale.update((prev) => {
-    const next = action === 'in' ? prev + 0.1 : prev - 0.1
-    return Math.round(Math.min(1.5, Math.max(0.8, next)) * 10) / 10
-  })
+  const nextLevel = Math.max(0, Math.min(4, fontSizeLevel() + (action === 'in' ? 1 : -1)))
+  void updateAppSettings([{ key: 'fontSizeLevel', value: nextLevel }]).catch(() => {})
 }
 
 export function applyThemePreference(pref: ThemePreference): void {
@@ -58,12 +149,35 @@ export function applyLocalePreference(locale: string | null): void {
   currentLocale.set(resolved)
 }
 
+let settingsSubscribed = false
+
 export async function hydrateAppearanceFromCore(): Promise<void> {
   if (coreStatus().state !== 'ready') return
   const configClient = createConfigClient()
-  const [langRes, themeRes] = await Promise.allSettled([
+  const settingsClient = createSettingsClient()
+  if (!settingsSubscribed) {
+    settingsSubscribed = true
+    try {
+      settingsClient.onChanged((ev) => {
+        if (ev.values) applySettingsSnapshotValues(ev.values)
+      })
+    } catch {
+      settingsSubscribed = false
+    }
+  }
+  const [langRes, themeRes, snapRes] = await Promise.allSettled([
     configClient.getLanguage(),
-    configClient.getTheme()
+    configClient.getTheme(),
+    settingsClient.getSnapshot([
+      'fontSizeLevel',
+      'fontFamily',
+      'codeFontFamily',
+      'autoScrollEnabled',
+      'copyWithCotEnabled',
+      'traceDebugEnabled',
+      'privacyModeEnabled',
+      'launchAtLoginEnabled'
+    ])
   ])
   if (langRes.status === 'fulfilled' && langRes.value) {
     applyLocalePreference(langRes.value)
@@ -74,9 +188,12 @@ export async function hydrateAppearanceFromCore(): Promise<void> {
   ) {
     applyThemePreference(themeRes.value)
   }
+  if (snapRes.status === 'fulfilled' && snapRes.value) {
+    applySettingsSnapshotValues(snapRes.value)
+  }
 }
 
-export function openSettingsSection(section = 'common'): void {
+export function openSettingsSection(section = 'overview'): void {
   settingsActiveSection.set(section)
   settingsWindowOpen.set(true)
 }

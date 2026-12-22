@@ -361,4 +361,38 @@ export async function showNativeSaveDialog(
   }
 }
 
+export function registerSandboxHtmlView(
+  viewId: string,
+  html: string,
+  csp: string
+): { origin: string; url: string } | null {
+  try {
+    const fallbackOrigin = SandboxServer.origin()
+    const raw = SandboxServer.registerView(viewId, 'html', html, csp)
+    const trimmed = typeof raw === 'string' ? raw.trim() : ''
+    if (!trimmed) return null
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      try {
+        return { origin: new URL(trimmed).origin, url: trimmed }
+      } catch {
+        return { origin: fallbackOrigin, url: trimmed }
+      }
+    }
+    const parsed = JSON.parse(trimmed) as { origin?: unknown; url?: unknown }
+    const url = typeof parsed.url === 'string' ? parsed.url : null
+    if (!url) return null
+    let origin = typeof parsed.origin === 'string' ? parsed.origin : fallbackOrigin
+    if (!origin) {
+      try {
+        origin = new URL(url).origin
+      } catch {
+        origin = fallbackOrigin
+      }
+    }
+    return origin ? { origin, url } : null
+  } catch {
+    return null
+  }
+}
+
 export { CoreBridge, MediaBridge, SandboxServer, SecretMigration }

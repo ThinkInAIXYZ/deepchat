@@ -1,13 +1,21 @@
 import { effect, signal, Text, token, View } from 'nsh'
 import { Button as BaseButton, Input as BaseInput } from 'nsh/base'
 import { writeFile } from 'fs/promises'
-import { coreStatus, createSessionClient, showNativeSaveDialog } from '../../api'
-import { pendingSessionShortcutAction } from '../../shell/shortcutManager'
 import {
+  coreStatus,
+  createSessionClient,
+  offlinePreviewMode,
+  showNativeSaveDialog
+} from '../../api'
+import { pendingSessionShortcutAction } from '../../shell/shortcutManager'
+import { traceDebugEnabled } from '../../stores/app'
+import {
+  activePendingInputs,
   clearSessionMessages,
-  pendingApprovals,
-  pendingQueue,
-  resolveApprovalDecision
+  deleteQueuedInputItem,
+  moveQueuedInputItem,
+  retryQueuedInputItem,
+  steerQueuedInputItem
 } from '../../stores/chatStreamStore'
 import {
   basenameOfPath,
@@ -118,7 +126,7 @@ export function ChatView() {
       }
       await writeFile(saveRes.filePath, exported.content)
       pushToast({
-        title: tr('common.exportSuccess'),
+        title: tr('common.export'),
         description: saveRes.filePath,
         tone: 'success',
         durationMs: 2800
@@ -252,14 +260,16 @@ export function ChatView() {
             <Icon name="folder-tree" size={15} color={token('muted-foreground')} />
           </BaseButton>
 
-          <BaseButton
-            testID="chat-inspector-btn"
-            accessibilityLabel={tr('tapeInspector.actions.openSession')}
-            onPress={() => tapeInspectorOpen.update((v) => !v)}
-            class="h-7 w-7 rounded-md items-center justify-center hover:bg-accent"
-          >
-            <Icon name="scan-search" size={15} color={token('muted-foreground')} />
-          </BaseButton>
+          <If when={traceDebugEnabled() || offlinePreviewMode()}>
+            <BaseButton
+              testID="chat-inspector-btn"
+              accessibilityLabel={tr('tapeInspector.actions.openSession')}
+              onPress={() => tapeInspectorOpen.update((v) => !v)}
+              class="h-7 w-7 rounded-md items-center justify-center hover:bg-accent"
+            >
+              <Icon name="scan-search" size={15} color={token('muted-foreground')} />
+            </BaseButton>
+          </If>
 
           <If when={Boolean(session())}>
             <DropdownMenu
@@ -379,41 +389,87 @@ export function ChatView() {
 
       <MessageList />
 
-      <If when={pendingApprovals().length > 0}>
-        <View class="px-6 py-2 border-t border-warning bg-warning-bg gap-2">
-          <Each of={pendingApprovals()}>
-            {(req) => (
-              <View class="flex-row items-center justify-between gap-3">
-                <View class="flex-row items-center gap-2 flex-1">
-                  <Icon name="shield-alert" size={14} color={token('warning')} />
-                  <Text class="text-xs font-medium text-foreground flex-1 truncate">
-                    {req().toolName}: {req().summary}
-                  </Text>
-                </View>
-                <View class="flex-row gap-1.5">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    label={tr('common.confirm')}
-                    onPress={() => void resolveApprovalDecision(req().id, 'allow_once')}
-                  />
-                  <Button
-                    variant="destructive"
-                    size="sm"
-                    label={tr('common.cancel')}
-                    onPress={() => void resolveApprovalDecision(req().id, 'deny')}
-                  />
-                </View>
+      <If when={activePendingInputs().length > 0}>
+        <View
+          testID="chat-pending-input-lane"
+          class="px-6 py-2 border-t border-border bg-muted/40 items-center"
+        >
+          <View class="w-full gap-1.5" style={{ maxWidth: 780 }}>
+            <View class="flex-row items-center justify-between">
+              <View class="flex-row items-center gap-1.5">
+                <Badge label={`Queued (${activePendingInputs().length})`} variant="secondary" />
+                <Text class="text-xs text-muted-foreground">
+                  Waiting to send after the current response completes
+                </Text>
               </View>
-            )}
-          </Each>
-        </View>
-      </If>
-
-      <If when={pendingQueue().length > 0}>
-        <View class="px-6 py-1.5 border-t border-border bg-muted flex-row items-center gap-2">
-          <Badge label={`${pendingQueue().length}`} variant="secondary" />
-          <Text class="text-xs text-muted-foreground truncate">{pendingQueue()[0]}</Text>
+            </View>
+            <Each of={activePendingInputs()}>
+              {(item, idx) => (
+                <View
+                  testID={`pending-input-item-${item().id}`}
+                  class="flex-row items-center justify-between gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5"
+                >
+                  <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                    <Text class="text-xs text-muted-foreground">#{idx() + 1}</Text>
+                    <Text class="text-xs text-foreground flex-1 truncate">
+                      {item().payload?.text || '[Attachment]'}
+                    </Text>
+                    <If when={item().state === 'blocked' || item().state === 'retry_required'}>
+                      <Badge label={item().state} variant="warning" />
+                    </If>
+                  </View>
+                  <View class="flex-row items-center gap-0.5 shrink-0">
+                    <If when={item().state === 'retry_required' || item().state === 'blocked'}>
+                      <BaseButton
+                        accessibilityLabel="Retry queued input"
+                        onPress={() => void retryQueuedInputItem(item().sessionId, item().id)}
+                        class="h-6 w-6 rounded hover:bg-accent items-center justify-center"
+                      >
+                        <Icon name="refresh-cw" size={12} color={token('foreground')} />
+                      </BaseButton>
+                    </If>
+                    <If when={idx() > 0}>
+                      <BaseButton
+                        accessibilityLabel="Move queued input up"
+                        onPress={() =>
+                          void moveQueuedInputItem(item().sessionId, item().id, idx() - 1)
+                        }
+                        class="h-6 w-6 rounded hover:bg-accent items-center justify-center"
+                      >
+                        <Icon name="chevron-up" size={12} color={token('muted-foreground')} />
+                      </BaseButton>
+                    </If>
+                    <If when={idx() < activePendingInputs().length - 1}>
+                      <BaseButton
+                        accessibilityLabel="Move queued input down"
+                        onPress={() =>
+                          void moveQueuedInputItem(item().sessionId, item().id, idx() + 1)
+                        }
+                        class="h-6 w-6 rounded hover:bg-accent items-center justify-center"
+                      >
+                        <Icon name="chevron-down" size={12} color={token('muted-foreground')} />
+                      </BaseButton>
+                    </If>
+                    <BaseButton
+                      accessibilityLabel="Send now (steer)"
+                      onPress={() => void steerQueuedInputItem(item().sessionId, item().id)}
+                      class="h-6 px-1.5 rounded hover:bg-accent items-center justify-center"
+                    >
+                      <Text class="text-xs text-primary">Steer</Text>
+                    </BaseButton>
+                    <BaseButton
+                      testID={`pending-input-remove-${item().id}`}
+                      accessibilityLabel="Remove queued input"
+                      onPress={() => void deleteQueuedInputItem(item().sessionId, item().id)}
+                      class="h-6 w-6 rounded hover:bg-accent items-center justify-center"
+                    >
+                      <Icon name="x" size={12} color={token('muted-foreground')} />
+                    </BaseButton>
+                  </View>
+                </View>
+              )}
+            </Each>
+          </View>
         </View>
       </If>
 

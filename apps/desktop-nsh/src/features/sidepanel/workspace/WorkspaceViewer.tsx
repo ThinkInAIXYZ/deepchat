@@ -1,6 +1,6 @@
 import { Text, View } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
-import { Button, EmptyState, Icon, Skeleton } from '../../../ui'
+import { Button, EmptyState, Icon, InlineError, Skeleton } from '../../../ui'
 import { CodePane } from './CodePane'
 import { DiffPane } from './DiffPane'
 import { PreviewPane } from './PreviewPane'
@@ -8,16 +8,27 @@ import {
   activeWorkspaceTab,
   activeWorkspaceTabPath,
   closeWorkspaceTab,
+  guardDirtyTabs,
+  isWorkspaceTabDirty,
   openWorkspaceTabs,
+  setActiveWorkspaceTabPath,
   setWorkspaceTabMode
 } from './useWorkspaceSync'
 
 export function WorkspaceViewer() {
+  const requestCloseTab = (filePath: string, name: string) => {
+    guardDirtyTabs({
+      filePaths: [filePath],
+      actionDescription: `close "${name}"`,
+      onProceed: () => closeWorkspaceTab(filePath)
+    })
+  }
+
   return (
     <View class="flex-1 bg-background">
       <If when={openWorkspaceTabs().length > 0}>
         <View class="h-9 flex-row items-center gap-1 px-2 border-b border-border bg-sidebar">
-          <Each of={openWorkspaceTabs()}>
+          <Each of={openWorkspaceTabs()} key={(tab) => tab.path}>
             {(tab) => (
               <View
                 class={`flex-row items-center gap-1 px-2 py-1 rounded-md ${
@@ -28,15 +39,24 @@ export function WorkspaceViewer() {
               >
                 <BaseButton
                   testID={`workspace-tab-${tab().name}`}
-                  onPress={() => activeWorkspaceTabPath.set(tab().path)}
+                  onPress={() => setActiveWorkspaceTabPath(tab().path)}
                   class="flex-row items-center gap-1"
                 >
                   <Icon name="file-code" size={12} />
                   <Text class="text-xs text-foreground truncate">{tab().name}</Text>
+                  <If when={isWorkspaceTabDirty(tab())}>
+                    <Text
+                      testID={`workspace-tab-dirty-${tab().name}`}
+                      class="text-xs font-bold text-primary"
+                    >
+                      •
+                    </Text>
+                  </If>
                 </BaseButton>
                 <BaseButton
+                  testID={`workspace-tab-close-${tab().name}`}
                   accessibilityLabel={`Close ${tab().name}`}
-                  onPress={() => closeWorkspaceTab(tab().path)}
+                  onPress={() => requestCloseTab(tab().path, tab().name)}
                   class="p-0.5 rounded hover:bg-muted"
                 >
                   <Icon name="x" size={10} />
@@ -85,13 +105,19 @@ export function WorkspaceViewer() {
               </View>
             </If>
 
-            <If when={!tab().loading && tab().viewMode === 'code'}>
-              <CodePane filePath={tab().path} preview={tab().preview} />
+            <If when={!tab().loading && Boolean(tab().error)}>
+              <View class="p-3">
+                <InlineError message={tab().error!} />
+              </View>
             </If>
-            <If when={!tab().loading && tab().viewMode === 'diff'}>
+
+            <If when={!tab().loading && !tab().error && tab().viewMode === 'code'}>
+              <CodePane tab={tab()} />
+            </If>
+            <If when={!tab().loading && !tab().error && tab().viewMode === 'diff'}>
               <DiffPane filePath={tab().path} diff={tab().diff} />
             </If>
-            <If when={!tab().loading && tab().viewMode === 'preview'}>
+            <If when={!tab().loading && !tab().error && tab().viewMode === 'preview'}>
               <PreviewPane filePath={tab().path} preview={tab().preview} />
             </If>
           </View>

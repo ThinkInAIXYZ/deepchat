@@ -1,11 +1,14 @@
 import { computed, signal, Storage } from 'nsh'
+import { ModelType } from '@shared/model'
+import type { SessionGenerationSettings } from '@shared/types/agent-interface'
 import {
   coreStatus,
   createConfigClient,
   createModelClient,
   createOnboardingClient,
   createProviderCatalogClient,
-  createProviderClient
+  createProviderClient,
+  createSessionClient
 } from '../api'
 
 const ONBOARDING_DISMISSED_KEY = 'deepchat.nsh.onboardingDismissed'
@@ -14,6 +17,7 @@ export interface ModelSummary {
   id: string
   name: string
   providerId: string
+  type?: ModelType
   reasoning?: boolean
   vision?: boolean
   functionCall?: boolean
@@ -37,15 +41,331 @@ export const providerSummaries = signal<ProviderSummaryItem[]>([])
 export const catalogLoading = signal<boolean>(false)
 export const catalogLoaded = signal<boolean>(false)
 
+export type ThinkingEffortOption = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
+
+export interface ActiveModelCapabilityBounds {
+  loading: boolean
+  supportsReasoning: boolean
+  effortOptions: ThinkingEffortOption[]
+  temperatureMode: 'editable' | 'fixed' | 'unsupported'
+  fixedTemperature?: number
+  maxTokensLimit: number
+  contextLengthLimit: number
+  speechRecognition: boolean
+}
+
+export interface AcpConfigOptionItem {
+  id: string
+  label: string
+  description?: string | null
+  type: 'select' | 'boolean'
+  category?: string | null
+  currentValue: string | boolean
+  options?: Array<{
+    value: string
+    label: string
+    description?: string | null
+    groupId?: string | null
+    groupLabel?: string | null
+  }>
+}
+
+export interface AcpSlashCommandItem {
+  name: string
+  description: string
+  input?: { hint: string } | null
+}
+
+export interface GenerationSettingsState {
+  temperature: number
+  maxTokens: number
+  contextLength: number
+  systemPrompt: string
+  thinkingEffort: ThinkingEffortOption
+}
+
+const DEFAULT_CAPABILITY_BOUNDS: ActiveModelCapabilityBounds = {
+  loading: false,
+  supportsReasoning: true,
+  effortOptions: ['off', 'low', 'medium', 'high'],
+  temperatureMode: 'editable',
+  maxTokensLimit: 32768,
+  contextLengthLimit: 128000,
+  speechRecognition: false
+}
+
 export const selectedProviderId = signal<string>('')
 export const selectedModelId = signal<string>('')
-export const thinkingEffort = signal<'off' | 'low' | 'medium' | 'high'>('medium')
+export const thinkingEffort = signal<ThinkingEffortOption>('medium')
 export const permissionMode = signal<PermissionModeOption>('full_access')
 export const temperatureSetting = signal<number>(0.7)
 export const maxTokensSetting = signal<number>(4096)
+export const contextLengthSetting = signal<number>(32768)
 export const systemPromptSetting = signal<string>('')
+export const draftGenerationOverrides = signal<Partial<SessionGenerationSettings>>({})
+export const sessionGenerationById = signal<Record<string, GenerationSettingsState>>({})
+export const activeModelCapabilities =
+  signal<ActiveModelCapabilityBounds>(DEFAULT_CAPABILITY_BOUNDS)
+
+export const acpDraftSessionId = signal<string | null>(null)
+export const acpConfigLoading = signal<boolean>(false)
+export const acpConfigError = signal<string | null>(null)
+export const acpConfigOptions = signal<AcpConfigOptionItem[]>([])
+export const acpSessionCommands = signal<AcpSlashCommandItem[]>([])
+
 export const onboardingRequired = signal<boolean>(false)
 export const onboardingDismissed = signal<boolean>(false)
+
+let capabilityReqSeq = 0
+let acpWarmupSeq = 0
+
+export function resetDraftGenerationOverrides(): void {
+  draftGenerationOverrides.set({})
+}
+
+export function setDraftGenerationField<K extends keyof SessionGenerationSettings>(
+  key: K,
+  value: SessionGenerationSettings[K]
+): void {
+  draftGenerationOverrides.update((prev) => ({ ...prev, [key]: value }))
+}
+
+export function getFirstTurnGenerationSettings(): Partial<SessionGenerationSettings> | undefined {
+  const overrides = draftGenerationOverrides()
+  return Object.keys(overrides).length > 0 ? { ...overrides } : undefined
+}
+
+export function applyGenerationStateToSignals(state: Partial<GenerationSettingsState>): void {
+  if (typeof state.temperature === 'number' && Number.isFinite(state.temperature)) {
+    temperatureSetting.set(Math.round(state.temperature * 100) / 100)
+  }
+  if (typeof state.maxTokens === 'number' && Number.isFinite(state.maxTokens)) {
+    maxTokensSetting.set(state.maxTokens)
+  }
+  if (typeof state.contextLength === 'number' && Number.isFinite(state.contextLength)) {
+    contextLengthSetting.set(state.contextLength)
+  }
+  if (typeof state.systemPrompt === 'string') {
+    systemPromptSetting.set(state.systemPrompt)
+  }
+  if (state.thinkingEffort) {
+    thinkingEffort.set(state.thinkingEffort)
+  }
+}
+
+export async function hydrateSessionGenerationSettings(sessionId: string): Promise<void> {
+  const cached = sessionGenerationById()[sessionId]
+  if (cached) {
+    applyGenerationStateToSignals(cached)
+  }
+  if (coreStatus().state !== 'ready') return
+  try {
+    const raw = await createSessionClient().getSessionGenerationSettings(sessionId)
+    if (!raw) return
+    const effort: ThinkingEffortOption =
+      raw.reasoningEffort === 'none' || !raw.reasoningEffort
+        ? 'off'
+        : raw.reasoningEffort === 'minimal' ||
+            raw.reasoningEffort === 'low' ||
+            raw.reasoningEffort === 'medium' ||
+            raw.reasoningEffort === 'high' ||
+            raw.reasoningEffort === 'xhigh'
+          ? raw.reasoningEffort
+          : 'medium'
+    const mapped: GenerationSettingsState = {
+      temperature: typeof raw.temperature === 'number' ? raw.temperature : 0.7,
+      maxTokens: typeof raw.maxTokens === 'number' ? raw.maxTokens : 4096,
+      contextLength: typeof raw.contextLength === 'number' ? raw.contextLength : 32768,
+      systemPrompt: typeof raw.systemPrompt === 'string' ? raw.systemPrompt : '',
+      thinkingEffort: effort
+    }
+    sessionGenerationById.update((m) => ({ ...m, [sessionId]: mapped }))
+    applyGenerationStateToSignals(mapped)
+  } catch {
+    // keep cached/current values if session doesn't expose generation settings (e.g. ACP)
+  }
+}
+
+export function recordSessionGenerationUpdate(
+  sessionId: string,
+  patch: Partial<GenerationSettingsState>
+): void {
+  sessionGenerationById.update((map) => {
+    const prev: GenerationSettingsState = map[sessionId] ?? {
+      temperature: temperatureSetting(),
+      maxTokens: maxTokensSetting(),
+      contextLength: contextLengthSetting(),
+      systemPrompt: systemPromptSetting(),
+      thinkingEffort: thinkingEffort()
+    }
+    return { ...map, [sessionId]: { ...prev, ...patch } }
+  })
+}
+
+export async function refreshActiveModelCapabilities(
+  providerId = selectedProviderId(),
+  modelId = selectedModelId()
+): Promise<void> {
+  if (!providerId || !modelId) {
+    activeModelCapabilities.set(DEFAULT_CAPABILITY_BOUNDS)
+    return
+  }
+  if (coreStatus().state !== 'ready') {
+    const info = availableModels().find((m) => m.providerId === providerId && m.id === modelId)
+    activeModelCapabilities.set({
+      ...DEFAULT_CAPABILITY_BOUNDS,
+      supportsReasoning: info ? Boolean(info.reasoning ?? true) : true
+    })
+    return
+  }
+  const seq = ++capabilityReqSeq
+  activeModelCapabilities.update((prev) => ({ ...prev, loading: true }))
+  try {
+    const modelClient = createModelClient()
+    const [capsRes, cfgRes] = await Promise.allSettled([
+      modelClient.getCapabilities({ providerId, modelId }),
+      modelClient.getModelConfig(modelId, providerId)
+    ])
+    if (seq !== capabilityReqSeq) return
+    const caps = capsRes.status === 'fulfilled' ? capsRes.value : null
+    const cfg = cfgRes.status === 'fulfilled' ? cfgRes.value : null
+
+    const supportsReasoning = Boolean(caps?.supportsReasoning)
+    const rawOptions = caps?.reasoningPortrait?.effortOptions
+    const effortOptions: ThinkingEffortOption[] =
+      Array.isArray(rawOptions) && rawOptions.length > 0
+        ? rawOptions.map((opt) => (opt === 'none' ? 'off' : (opt as ThinkingEffortOption)))
+        : supportsReasoning
+          ? ['off', 'low', 'medium', 'high']
+          : []
+
+    let temperatureMode: ActiveModelCapabilityBounds['temperatureMode'] = 'editable'
+    let fixedTemperature: number | undefined
+    const tempCap = caps?.temperatureCapability
+    if (tempCap && typeof tempCap === 'object') {
+      const rec = tempCap as unknown as Record<string, unknown>
+      if (rec.supported === false || rec.mode === 'unsupported') {
+        temperatureMode = 'unsupported'
+      } else if (typeof rec.fixedValue === 'number' || typeof rec.fixed === 'number') {
+        temperatureMode = 'fixed'
+        fixedTemperature =
+          typeof rec.fixedValue === 'number' ? rec.fixedValue : (rec.fixed as number)
+      }
+    } else if (caps?.supportsTemperatureControl === false) {
+      temperatureMode = 'unsupported'
+    }
+
+    const maxTokensLimit =
+      typeof cfg?.maxTokens === 'number' && cfg.maxTokens > 0 ? cfg.maxTokens : 32768
+    const contextLengthLimit =
+      typeof cfg?.contextLength === 'number' && cfg.contextLength > 0 ? cfg.contextLength : 128000
+    const speechRecognition = Boolean(cfg?.speechRecognition)
+
+    activeModelCapabilities.set({
+      loading: false,
+      supportsReasoning,
+      effortOptions,
+      temperatureMode,
+      fixedTemperature,
+      maxTokensLimit,
+      contextLengthLimit,
+      speechRecognition
+    })
+    if (fixedTemperature !== undefined) {
+      temperatureSetting.set(fixedTemperature)
+    }
+    if (maxTokensSetting() > maxTokensLimit) {
+      maxTokensSetting.set(maxTokensLimit)
+    }
+  } catch {
+    if (seq === capabilityReqSeq) {
+      activeModelCapabilities.update((prev) => ({ ...prev, loading: false }))
+    }
+  }
+}
+
+export async function ensureAcpComposerState(options: {
+  agentId: string
+  projectDir: string | null
+  sessionId: string | null
+}): Promise<void> {
+  if (coreStatus().state !== 'ready') return
+  const seq = ++acpWarmupSeq
+  acpConfigLoading.set(true)
+  acpConfigError.set(null)
+  try {
+    const client = createSessionClient()
+    let targetSessionId = options.sessionId
+    if (!targetSessionId) {
+      const draft = await client.ensureAcpDraftSession({
+        agentId: options.agentId,
+        projectDir: options.projectDir || '',
+        permissionMode: permissionMode()
+      })
+      if (seq !== acpWarmupSeq) return
+      const draftRec = draft as unknown as { sessionId?: string; id?: string }
+      targetSessionId = draftRec.sessionId ?? draftRec.id ?? null
+      acpDraftSessionId.set(targetSessionId)
+    } else {
+      acpDraftSessionId.set(null)
+    }
+
+    if (!targetSessionId) {
+      acpConfigOptions.set([])
+      acpSessionCommands.set([])
+      return
+    }
+
+    const [cfgRes, cmdRes] = await Promise.allSettled([
+      client.getAcpSessionConfigOptions(targetSessionId),
+      client.getAcpSessionCommands(targetSessionId)
+    ])
+    if (seq !== acpWarmupSeq) return
+
+    if (cfgRes.status === 'fulfilled' && cfgRes.value?.options) {
+      acpConfigOptions.set(cfgRes.value.options as AcpConfigOptionItem[])
+    }
+    if (cmdRes.status === 'fulfilled' && Array.isArray(cmdRes.value)) {
+      acpSessionCommands.set(cmdRes.value)
+    }
+  } catch (error) {
+    if (seq === acpWarmupSeq) {
+      acpConfigError.set(error instanceof Error ? error.message : String(error))
+    }
+  } finally {
+    if (seq === acpWarmupSeq) {
+      acpConfigLoading.set(false)
+    }
+  }
+}
+
+export async function setAcpComposerOption(
+  sessionId: string | null,
+  configId: string,
+  value: string | boolean
+): Promise<boolean> {
+  const targetId = sessionId || acpDraftSessionId()
+  if (!targetId || coreStatus().state !== 'ready') return false
+  try {
+    const nextState = await createSessionClient().setAcpSessionConfigOption(
+      targetId,
+      configId,
+      value
+    )
+    if (nextState?.options) {
+      acpConfigOptions.set(nextState.options as AcpConfigOptionItem[])
+    } else {
+      acpConfigOptions.update((list) =>
+        list.map((opt) => (opt.id === configId ? { ...opt, currentValue: value } : opt))
+      )
+    }
+    acpConfigError.set(null)
+    return true
+  } catch (error) {
+    acpConfigError.set(error instanceof Error ? error.message : String(error))
+    return false
+  }
+}
 
 export async function dismissOnboarding(): Promise<void> {
   onboardingDismissed.set(true)
@@ -65,10 +385,34 @@ export async function dismissOnboarding(): Promise<void> {
 
 export const llmProviders = computed(() => providerSummaries().filter((p) => !isAcpProvider(p)))
 export const enabledProviders = computed(() => llmProviders().filter((p) => p.enable))
+export const allEnabledModels = computed(() => enabledProviders().flatMap((p) => p.models))
 export const enabledProviderGroups = computed(() =>
-  enabledProviders().filter((p) => p.models.length > 0)
+  enabledProviders()
+    .map((p) => ({ ...p, models: p.models.filter((m) => isSelectableChatModel(m)) }))
+    .filter((p) => p.models.length > 0)
 )
-export const availableModels = computed(() => enabledProviders().flatMap((p) => p.models))
+export const availableModels = computed(() =>
+  enabledProviders().flatMap((p) => p.models.filter((m) => isSelectableChatModel(m)))
+)
+
+export type AgentModelRole = 'chat' | 'vision' | 'imageGeneration' | 'judgment'
+
+export function isModelCompatibleWithRole(model: ModelSummary, role: AgentModelRole): boolean {
+  if (role === 'imageGeneration') {
+    return model.type === ModelType.ImageGeneration
+  }
+  if (role === 'judgment') {
+    return model.type === ModelType.Judgment
+  }
+  if (role === 'vision') {
+    return isSelectableChatModel(model) && Boolean(model.vision)
+  }
+  return isSelectableChatModel(model)
+}
+
+export function getModelsForAgentRole(role: AgentModelRole): ModelSummary[] {
+  return allEnabledModels().filter((m) => isModelCompatibleWithRole(m, role))
+}
 
 export const selectedModelInfo = computed(
   () =>
@@ -121,6 +465,7 @@ export function seedOfflinePreviewCatalog(): void {
 export function selectModel(providerId: string, modelId: string, persist = false): void {
   selectedProviderId.set(providerId)
   selectedModelId.set(modelId)
+  void refreshActiveModelCapabilities(providerId, modelId)
   if (persist && coreStatus().state === 'ready') {
     void createConfigClient()
       .setSetting('preferredModel', { providerId, modelId } as never)
@@ -143,8 +488,12 @@ export function resolveModelDisplayName(
 
 function isSelectableChatModel(model: { type?: string; enabled?: boolean }): boolean {
   if (model.enabled === false) return false
-  if (model.type && model.type !== 'chat') return false
+  if (model.type && model.type !== ModelType.Chat) return false
   return true
+}
+
+function isEnabledCatalogModel(model: { enabled?: boolean }): boolean {
+  return model.enabled !== false
 }
 
 export async function loadModelCatalog(): Promise<void> {
@@ -188,11 +537,12 @@ export async function loadModelCatalog(): Promise<void> {
         const snapshots = await catalogClient.listCatalogs(enabledIds)
         for (const snap of snapshots) {
           const models = (snap.models ?? [])
-            .filter((m) => isSelectableChatModel(m))
+            .filter((m) => isEnabledCatalogModel(m))
             .map((m) => ({
               id: m.id,
               name: m.name || m.id,
               providerId: snap.providerId,
+              type: m.type as ModelType | undefined,
               reasoning: Boolean(m.reasoning),
               vision: Boolean(m.vision),
               functionCall: Boolean(m.functionCall)
@@ -214,11 +564,12 @@ export async function loadModelCatalog(): Promise<void> {
           try {
             const raw = await modelClient.getDbProviderModels(providerId)
             const models = raw
-              .filter((m) => isSelectableChatModel(m))
+              .filter((m) => isEnabledCatalogModel(m))
               .map((m) => ({
                 id: m.id,
                 name: m.name || m.id,
                 providerId,
+                type: (m as { type?: ModelType }).type,
                 reasoning: Boolean(m.reasoning),
                 vision: Boolean(m.vision),
                 functionCall: Boolean(m.functionCall)
@@ -251,10 +602,12 @@ export async function loadModelCatalog(): Promise<void> {
     onboardingDismissed.set(alreadyDismissed)
     onboardingRequired.set(enabled.length === 0 && !alreadyDismissed)
 
-    const allEnabledModels = nextList.filter((p) => p.enable).flatMap((p) => p.models)
+    const allEnabledChatModels = nextList
+      .filter((p) => p.enable)
+      .flatMap((p) => p.models.filter((m) => isSelectableChatModel(m)))
     const findModel = (sel?: { providerId?: string; modelId?: string } | null) =>
       sel?.providerId && sel?.modelId
-        ? allEnabledModels.find((m) => m.providerId === sel.providerId && m.id === sel.modelId)
+        ? allEnabledChatModels.find((m) => m.providerId === sel.providerId && m.id === sel.modelId)
         : undefined
 
     const agentCfg = agentCfgRes
@@ -276,7 +629,7 @@ export async function loadModelCatalog(): Promise<void> {
       findModel(agentPreset) ??
       findModel(preferred) ??
       findModel(defModel) ??
-      allEnabledModels[0]
+      allEnabledChatModels[0]
     if (chosen) {
       selectModel(chosen.providerId, chosen.id, false)
     }

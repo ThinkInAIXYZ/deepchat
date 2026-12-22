@@ -8,6 +8,8 @@ import {
   expandWorkspaceDirectory,
   gitStatusByPath,
   openWorkspaceFile,
+  setWorkspaceExpandedIds,
+  setWorkspaceSelectedPath,
   workspaceExpandedIds,
   workspaceNodes,
   workspaceSearchResults,
@@ -125,12 +127,12 @@ export function WorkspaceFileTree() {
       listClass="p-1.5"
       itemClass="rounded-md hover:bg-accent selected:bg-accent"
       renderItem={renderEntry}
-      onExpandedChange={(ev) => workspaceExpandedIds.set(ev.expanded)}
+      onExpandedChange={(ev) => setWorkspaceExpandedIds(ev.expanded)}
       onExpand={(ev) => {
         void expandWorkspaceDirectory(ev.id)
       }}
       onSelectedChange={(ev) => {
-        workspaceSelectedPath.set(ev.selected)
+        setWorkspaceSelectedPath(ev.selected)
         const node = findNode(visibleNodes(), ev.selected)
         if (node && !node.isDirectory) {
           void openWorkspaceFile(node.path)

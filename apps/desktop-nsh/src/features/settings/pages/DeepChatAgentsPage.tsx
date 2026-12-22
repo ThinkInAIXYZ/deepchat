@@ -1,8 +1,19 @@
 import { effect, Image, Scroll, signal, Text, View } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
+import {
+  DEEPCHAT_SUBAGENT_SLOT_LIMIT,
+  createDefaultDeepChatSubagentSlots,
+  normalizeDeepChatSubagentSlots
+} from '@shared/lib/deepchatSubagents'
+import type { Agent, DeepChatSubagentSlot } from '@shared/types/agent-interface'
 import logoDark from '../../../../assets/logo-dark.png'
 import { coreStatus, createConfigClient } from '../../../api'
-import { availableModels } from '../../../stores/modelCatalogStore'
+import {
+  allEnabledModels,
+  getModelsForAgentRole,
+  isModelCompatibleWithRole,
+  type AgentModelRole
+} from '../../../stores/modelCatalogStore'
 import { loadProjectsAndAgents, pickWorkspaceFolder } from '../../../stores/projectStore'
 import {
   Badge,
@@ -20,6 +31,8 @@ import {
   SettingsFieldRow,
   SettingsSectionCard
 } from '../components/SettingsPrimitives'
+
+const CURRENT_SUBAGENT_TARGET = '__current_agent__'
 
 interface DeepChatAgentListItem {
   id: string
@@ -48,12 +61,28 @@ function decodeModelSel(val: string | null): ModelSelectionValue | null {
   return providerId && modelId ? { providerId, modelId } : null
 }
 
+function createAgentSlotId(): string {
+  return `slot-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+}
+
+function cloneSlots(slots: DeepChatSubagentSlot[]): DeepChatSubagentSlot[] {
+  return slots.map((slot) => ({ ...slot }))
+}
+
+function isAvailableSubagentTargetAgent(agent: Agent): boolean {
+  const kind = agent.agentType ?? agent.type
+  if (kind === 'deepchat') return true
+  if (kind !== 'acp') return false
+  return agent.source !== 'registry' || agent.installState?.status === 'installed'
+}
+
 /**
  * Master-detail DeepChat Agent editor matching `DeepChatAgentsSettings.vue`:
  * left list of built-in & custom DeepChat agents, right full configuration form
- * persisted via `configClient.createDeepChatAgent / updateDeepChatAgent / deleteDeepChatAgent`.
+ * including subagent delegation slot editing and live main-window agent list sync.
  */
 export function DeepChatAgentsPage() {
+  const allAgents = signal<Agent[]>([])
   const agents = signal<DeepChatAgentListItem[]>([
     { id: 'deepchat', name: 'DeepChat', description: '', enabled: true, protected: true }
   ])
@@ -78,35 +107,124 @@ export function DeepChatAgentsPage() {
   const formPermissionMode = signal<'full_access' | 'default'>('full_access')
   const formSubagentEnabled = signal(false)
   const formProactiveCollab = signal(false)
+  const formSubagents = signal<DeepChatSubagentSlot[]>(
+    normalizeDeepChatSubagentSlots(createDefaultDeepChatSubagentSlots())
+  )
+  const subagentsTouched = signal(false)
   const formAutoCompaction = signal(true)
   const formMemoryEnabled = signal(false)
   const formPersonaEvolution = signal(false)
 
-  const modelOptions = () => {
+  let hydratedCoreReady = false
+
+  const modelOptionsFor = (role: AgentModelRole, currentValue: string) => {
+    const compatible = getModelsForAgentRole(role)
     const list = [
       { value: '__none__', title: tr('settings.acp.none') },
-      ...availableModels().map((m) => ({
+      ...compatible.map((m) => ({
         value: `${m.providerId}::${m.id}`,
         title: `${m.name} (${m.providerId})`
       }))
     ]
-    const known = new Set(list.map((i) => i.value))
-    for (const current of [
-      formDefaultModel(),
-      formAssistantModel(),
-      formJudgmentModel(),
-      formVisionModel(),
-      formImageModel()
-    ]) {
-      if (current && current !== '__none__' && !known.has(current)) {
-        const decoded = decodeModelSel(current)
-        if (decoded) {
-          known.add(current)
-          list.push({ value: current, title: `${decoded.modelId} (${decoded.providerId})` })
-        }
+    if (
+      currentValue &&
+      currentValue !== '__none__' &&
+      !list.some((i) => i.value === currentValue)
+    ) {
+      const decoded = decodeModelSel(currentValue)
+      if (decoded) {
+        const known = allEnabledModels().find(
+          (m) => m.providerId === decoded.providerId && m.id === decoded.modelId
+        )
+        const label = known
+          ? `${known.name} (${known.providerId})`
+          : `${decoded.modelId} (${decoded.providerId})`
+        list.push({
+          value: currentValue,
+          title: `${label} [${tr('settings.ocr.unavailable')}]`
+        })
       }
     }
     return list
+  }
+
+  const isIncompatibleSelection = (role: AgentModelRole, currentValue: string): boolean => {
+    if (!currentValue || currentValue === '__none__') return false
+    const decoded = decodeModelSel(currentValue)
+    if (!decoded) return false
+    const known = allEnabledModels().find(
+      (m) => m.providerId === decoded.providerId && m.id === decoded.modelId
+    )
+    if (!known) return true
+    return !isModelCompatibleWithRole(known, role)
+  }
+
+  const subagentTargetOptionsFor = (slot: DeepChatSubagentSlot) => {
+    const targets = allAgents()
+      .filter(isAvailableSubagentTargetAgent)
+      .sort((a, b) => {
+        const aType = a.agentType ?? a.type
+        const bType = b.agentType ?? b.type
+        if (aType !== bType) return aType === 'deepchat' ? -1 : 1
+        return (a.name || a.id).localeCompare(b.name || b.id)
+      })
+    const items = [
+      { value: CURRENT_SUBAGENT_TARGET, title: tr('settings.deepchatAgents.subagentTargetSelf') },
+      ...targets.map((a) => ({ value: a.id, title: a.name || a.id }))
+    ]
+    if (
+      slot.targetType === 'agent' &&
+      slot.targetAgentId &&
+      !items.some((opt) => opt.value === slot.targetAgentId)
+    ) {
+      items.push({ value: slot.targetAgentId, title: slot.targetAgentId })
+    }
+    return items
+  }
+
+  const getSubagentTargetValue = (slot: DeepChatSubagentSlot): string =>
+    slot.targetType === 'self'
+      ? CURRENT_SUBAGENT_TARGET
+      : (slot.targetAgentId ?? CURRENT_SUBAGENT_TARGET)
+
+  const updateSubagentSlot = (
+    slotId: string,
+    updater: (slot: DeepChatSubagentSlot) => DeepChatSubagentSlot
+  ) => {
+    formSubagents.update((list) => list.map((slot) => (slot.id === slotId ? updater(slot) : slot)))
+    subagentsTouched.set(true)
+    markSettingsDirty(true)
+  }
+
+  const addSubagentSlot = () => {
+    if (formSubagents().length >= DEEPCHAT_SUBAGENT_SLOT_LIMIT) return
+    formSubagents.update((list) => [
+      ...list,
+      {
+        id: createAgentSlotId(),
+        targetType: 'self',
+        displayName: '',
+        description: ''
+      }
+    ])
+    subagentsTouched.set(true)
+    markSettingsDirty(true)
+  }
+
+  const removeSubagentSlot = (slotId: string) => {
+    if (formSubagentEnabled() && formSubagents().length <= 1) return
+    formSubagents.update((list) => list.filter((slot) => slot.id !== slotId))
+    subagentsTouched.set(true)
+    markSettingsDirty(true)
+  }
+
+  const handleToggleSubagentEnabled = (enabled: boolean) => {
+    if (enabled && normalizeDeepChatSubagentSlots(formSubagents()).length === 0) {
+      formSubagents.set(normalizeDeepChatSubagentSlots(createDefaultDeepChatSubagentSlots()))
+      subagentsTouched.set(true)
+    }
+    formSubagentEnabled.set(enabled)
+    markSettingsDirty(true)
   }
 
   const loadAgentIntoForm = async (agent: DeepChatAgentListItem) => {
@@ -116,6 +234,7 @@ export function DeepChatAgentsPage() {
     formDescription.set(agent.description)
     formEnabled.set(agent.enabled)
     formProtected.set(agent.protected)
+    subagentsTouched.set(false)
     markSettingsDirty(false)
 
     if (coreStatus().state !== 'ready') return
@@ -133,6 +252,11 @@ export function DeepChatAgentsPage() {
       formPermissionMode.set(cfg?.permissionMode === 'default' ? 'default' : 'full_access')
       formSubagentEnabled.set(Boolean(cfg?.subagentEnabled))
       formProactiveCollab.set(cfg?.defaultOrchestrationPolicy === 'proactive')
+      const loadedSlots = Array.isArray(cfg?.subagents)
+        ? cloneSlots(normalizeDeepChatSubagentSlots(cfg.subagents as DeepChatSubagentSlot[]))
+        : normalizeDeepChatSubagentSlots(createDefaultDeepChatSubagentSlots())
+      formSubagents.set(loadedSlots)
+      subagentsTouched.set(false)
       formAutoCompaction.set(cfg?.autoCompactionEnabled !== false)
       formMemoryEnabled.set(Boolean(cfg?.memoryEnabled))
       formPersonaEvolution.set(Boolean(cfg?.personaEvolutionEnabled))
@@ -146,9 +270,17 @@ export function DeepChatAgentsPage() {
   const refreshAgents = async (preferredId?: string | null) => {
     if (coreStatus().state !== 'ready') return
     try {
-      const raw = await createConfigClient().listAgents({ agentType: 'deepchat' })
-      const mapped: DeepChatAgentListItem[] = raw
+      const rawAll = await createConfigClient().listAgents()
+      allAgents.set(rawAll)
+      const mapped: DeepChatAgentListItem[] = rawAll
         .filter((a) => (a.agentType ?? a.type) === 'deepchat')
+        .sort((a, b) =>
+          a.id === 'deepchat'
+            ? -1
+            : b.id === 'deepchat'
+              ? 1
+              : (a.name || a.id).localeCompare(b.name || b.id)
+        )
         .map((a) => ({
           id: a.id,
           name: a.name || a.id,
@@ -160,7 +292,7 @@ export function DeepChatAgentsPage() {
         agents.set(mapped)
         const target = mapped.find((a) => a.id === (preferredId ?? selectedId())) ?? mapped[0]
         if (target) {
-          void loadAgentIntoForm(target)
+          await loadAgentIntoForm(target)
         }
       }
     } catch (error) {
@@ -169,8 +301,12 @@ export function DeepChatAgentsPage() {
   }
 
   effect(() => {
-    if (coreStatus().state === 'ready') {
-      void refreshAgents()
+    const ready = coreStatus().state === 'ready'
+    if (ready && !hydratedCoreReady) {
+      hydratedCoreReady = true
+      queueMicrotask(() => void refreshAgents())
+    } else if (!ready) {
+      hydratedCoreReady = false
     }
   })
 
@@ -189,8 +325,10 @@ export function DeepChatAgentsPage() {
     formDefaultProjectPath.set('')
     formSystemPrompt.set('')
     formPermissionMode.set('full_access')
-    formSubagentEnabled.set(false)
+    formSubagentEnabled.set(true)
     formProactiveCollab.set(false)
+    formSubagents.set(normalizeDeepChatSubagentSlots(createDefaultDeepChatSubagentSlots()))
+    subagentsTouched.set(true)
     formAutoCompaction.set(true)
     formMemoryEnabled.set(false)
     formPersonaEvolution.set(false)
@@ -210,6 +348,8 @@ export function DeepChatAgentsPage() {
     if (!trimmedName) return
     saving.set(true)
     try {
+      const creating = isCreating() || !selectedId()
+      const normalizedSlots = normalizeDeepChatSubagentSlots(formSubagents())
       const configPayload = {
         defaultModelPreset: decodeModelSel(formDefaultModel()),
         assistantModel: decodeModelSel(formAssistantModel()),
@@ -223,6 +363,7 @@ export function DeepChatAgentsPage() {
         defaultOrchestrationPolicy: (formSubagentEnabled() && formProactiveCollab()
           ? 'proactive'
           : 'explicit') as 'proactive' | 'explicit',
+        ...(creating || subagentsTouched() ? { subagents: normalizedSlots } : {}),
         autoCompactionEnabled: formAutoCompaction(),
         memoryEnabled: formMemoryEnabled(),
         personaEvolutionEnabled: formPersonaEvolution()
@@ -230,7 +371,7 @@ export function DeepChatAgentsPage() {
 
       if (coreStatus().state === 'ready') {
         const cfg = createConfigClient()
-        if (isCreating() || !selectedId()) {
+        if (creating) {
           const created = await cfg.createDeepChatAgent({
             name: trimmedName,
             description: formDescription().trim(),
@@ -248,8 +389,9 @@ export function DeepChatAgentsPage() {
           })
           await refreshAgents(id)
         }
-        void loadProjectsAndAgents()
+        await loadProjectsAndAgents()
       }
+      subagentsTouched.set(false)
       markSettingsDirty(false)
       pushToast({
         title: tr('settings.deepchatAgents.saveFeedback.saved'),
@@ -274,11 +416,13 @@ export function DeepChatAgentsPage() {
     try {
       if (coreStatus().state === 'ready') {
         await createConfigClient().deleteDeepChatAgent(id)
-        void loadProjectsAndAgents()
+        await refreshAgents('deepchat')
+        await loadProjectsAndAgents()
+      } else {
+        agents.update((list) => list.filter((a) => a.id !== id))
+        const next = agents()[0]
+        if (next) void loadAgentIntoForm(next)
       }
-      agents.update((list) => list.filter((a) => a.id !== id))
-      const next = agents()[0]
-      if (next) void loadAgentIntoForm(next)
       markSettingsDirty(false)
     } catch (error) {
       pushToast({
@@ -462,12 +606,17 @@ export function DeepChatAgentsPage() {
             <SettingsSectionCard title={tr('settings.deepchatAgents.modelsTitle')}>
               <SettingsFieldRow
                 label={tr('settings.deepchatAgents.chatModel')}
+                description={
+                  isIncompatibleSelection('chat', formDefaultModel())
+                    ? tr('settings.deepchatAgents.modelIncompatibleHint')
+                    : undefined
+                }
                 control={
                   <View class="w-64">
                     <Select
                       testID="deepchat-agent-default-model-select"
                       value={formDefaultModel()}
-                      items={modelOptions()}
+                      items={modelOptionsFor('chat', formDefaultModel())}
                       onChange={(v) => {
                         formDefaultModel.set(v ?? '__none__')
                         markSettingsDirty(true)
@@ -478,11 +627,16 @@ export function DeepChatAgentsPage() {
               />
               <SettingsFieldRow
                 label={tr('settings.deepchatAgents.assistantModel')}
+                description={
+                  isIncompatibleSelection('chat', formAssistantModel())
+                    ? tr('settings.deepchatAgents.modelIncompatibleHint')
+                    : undefined
+                }
                 control={
                   <View class="w-64">
                     <Select
                       value={formAssistantModel()}
-                      items={modelOptions()}
+                      items={modelOptionsFor('chat', formAssistantModel())}
                       onChange={(v) => {
                         formAssistantModel.set(v ?? '__none__')
                         markSettingsDirty(true)
@@ -493,12 +647,17 @@ export function DeepChatAgentsPage() {
               />
               <SettingsFieldRow
                 label={tr('settings.deepchatAgents.judgmentModel')}
-                description={tr('settings.deepchatAgents.judgmentModelDesc')}
+                description={
+                  isIncompatibleSelection('judgment', formJudgmentModel())
+                    ? tr('settings.deepchatAgents.modelIncompatibleHint')
+                    : tr('settings.deepchatAgents.judgmentModelDesc')
+                }
                 control={
                   <View class="w-64">
                     <Select
+                      testID="deepchat-agent-judgment-model-select"
                       value={formJudgmentModel()}
-                      items={modelOptions()}
+                      items={modelOptionsFor('judgment', formJudgmentModel())}
                       onChange={(v) => {
                         formJudgmentModel.set(v ?? '__none__')
                         markSettingsDirty(true)
@@ -509,11 +668,17 @@ export function DeepChatAgentsPage() {
               />
               <SettingsFieldRow
                 label={tr('settings.deepchatAgents.visionModel')}
+                description={
+                  isIncompatibleSelection('vision', formVisionModel())
+                    ? tr('settings.deepchatAgents.modelIncompatibleHint')
+                    : undefined
+                }
                 control={
                   <View class="w-64">
                     <Select
+                      testID="deepchat-agent-vision-model-select"
                       value={formVisionModel()}
-                      items={modelOptions()}
+                      items={modelOptionsFor('vision', formVisionModel())}
                       onChange={(v) => {
                         formVisionModel.set(v ?? '__none__')
                         markSettingsDirty(true)
@@ -524,11 +689,17 @@ export function DeepChatAgentsPage() {
               />
               <SettingsFieldRow
                 label={tr('settings.deepchatAgents.imageGenerationModel')}
+                description={
+                  isIncompatibleSelection('imageGeneration', formImageModel())
+                    ? tr('settings.deepchatAgents.modelIncompatibleHint')
+                    : undefined
+                }
                 control={
                   <View class="w-64">
                     <Select
+                      testID="deepchat-agent-image-model-select"
                       value={formImageModel()}
-                      items={modelOptions()}
+                      items={modelOptionsFor('imageGeneration', formImageModel())}
                       onChange={(v) => {
                         formImageModel.set(v ?? '__none__')
                         markSettingsDirty(true)
@@ -613,31 +784,126 @@ export function DeepChatAgentsPage() {
                 label={tr('settings.deepchatAgents.subagentsEnabled')}
                 control={
                   <Switch
+                    testID="deepchat-agent-subagent-switch"
                     checked={formSubagentEnabled()}
+                    onChange={handleToggleSubagentEnabled}
+                  />
+                }
+              />
+              <SettingsFieldRow
+                label={tr('settings.deepchatAgents.defaultProactiveCollaboration')}
+                description={tr('settings.deepchatAgents.defaultProactiveCollaborationDescription')}
+                control={
+                  <Switch
+                    checked={formProactiveCollab()}
+                    disabled={!formSubagentEnabled()}
                     onChange={(v) => {
-                      formSubagentEnabled.set(v)
+                      formProactiveCollab.set(v)
                       markSettingsDirty(true)
                     }}
                   />
                 }
               />
-              <If when={formSubagentEnabled()}>
-                <SettingsFieldRow
-                  label={tr('settings.deepchatAgents.defaultProactiveCollaboration')}
-                  description={tr(
-                    'settings.deepchatAgents.defaultProactiveCollaborationDescription'
+
+              <View class="gap-3 pt-2 border-t border-border">
+                <Each of={formSubagents()}>
+                  {(slot) => (
+                    <View
+                      testID={`deepchat-subagent-slot-${slot().id}`}
+                      class="rounded-xl border border-border bg-background p-3.5 gap-3"
+                    >
+                      <View class="flex-row items-center justify-between gap-2">
+                        <Text class="text-xs font-mono font-semibold text-muted-foreground">
+                          {slot().id}
+                        </Text>
+                        <Button
+                          testID={`deepchat-subagent-delete-${slot().id}`}
+                          variant="ghost"
+                          size="sm"
+                          icon="trash-2"
+                          label={tr('common.delete')}
+                          disabled={formSubagentEnabled() && formSubagents().length <= 1}
+                          onPress={() => removeSubagentSlot(slot().id)}
+                        />
+                      </View>
+
+                      <View class="flex-row gap-3">
+                        <View class="flex-1">
+                          <Select
+                            testID={`deepchat-subagent-target-${slot().id}`}
+                            label={tr('settings.deepchatAgents.subagentTargetAgentLabel')}
+                            value={getSubagentTargetValue(slot())}
+                            items={subagentTargetOptionsFor(slot())}
+                            onChange={(val) => {
+                              if (!val) return
+                              updateSubagentSlot(slot().id, (prev) =>
+                                val === CURRENT_SUBAGENT_TARGET
+                                  ? {
+                                      id: prev.id,
+                                      targetType: 'self',
+                                      displayName: prev.displayName,
+                                      description: prev.description
+                                    }
+                                  : {
+                                      id: prev.id,
+                                      targetType: 'agent',
+                                      targetAgentId: val,
+                                      displayName: prev.displayName,
+                                      description: prev.description
+                                    }
+                              )
+                            }}
+                          />
+                        </View>
+                        <View class="flex-1">
+                          <Input
+                            testID={`deepchat-subagent-name-${slot().id}`}
+                            label={tr('settings.deepchatAgents.subagentDisplayName')}
+                            value={slot().displayName}
+                            onChange={(val) =>
+                              updateSubagentSlot(slot().id, (prev) => ({
+                                ...prev,
+                                displayName: val
+                              }))
+                            }
+                          />
+                        </View>
+                      </View>
+
+                      <TextArea
+                        testID={`deepchat-subagent-desc-${slot().id}`}
+                        label={tr('settings.deepchatAgents.subagentDescription')}
+                        value={slot().description}
+                        minHeight={68}
+                        onChange={(val) =>
+                          updateSubagentSlot(slot().id, (prev) => ({
+                            ...prev,
+                            description: val
+                          }))
+                        }
+                      />
+                    </View>
                   )}
-                  control={
-                    <Switch
-                      checked={formProactiveCollab()}
-                      onChange={(v) => {
-                        formProactiveCollab.set(v)
-                        markSettingsDirty(true)
-                      }}
-                    />
-                  }
-                />
-              </If>
+                </Each>
+
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-xs text-muted-foreground">
+                    {tr('settings.deepchatAgents.subagentLimit', {
+                      count: formSubagents().length,
+                      max: DEEPCHAT_SUBAGENT_SLOT_LIMIT
+                    })}
+                  </Text>
+                  <Button
+                    testID="deepchat-subagent-add-slot-btn"
+                    variant="outline"
+                    size="sm"
+                    icon="plus"
+                    label={tr('settings.deepchatAgents.addSubagentSlot')}
+                    disabled={formSubagents().length >= DEEPCHAT_SUBAGENT_SLOT_LIMIT}
+                    onPress={addSubagentSlot}
+                  />
+                </View>
+              </View>
             </SettingsSectionCard>
 
             <SettingsSectionCard

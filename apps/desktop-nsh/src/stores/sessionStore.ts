@@ -1,4 +1,5 @@
 import { computed, LayoutAnimation, reduceMotion, signal, Storage } from 'nsh'
+import type { MessageFile, UserMessageInlineItem } from '@shared/types/agent-interface'
 import { coreStatus, createSessionClient, offlinePreviewMode } from '../api'
 import { pushToast, tr } from '../ui'
 import {
@@ -61,10 +62,130 @@ export const sessionsHasMore = signal(false)
 export const sessionsNextCursor = signal<SessionPageCursor | null>(null)
 export const sessionsError = signal<string | null>(null)
 export const groupBatches = signal<Record<string, SessionGroupBatch>>({})
+export interface PendingAttachment {
+  id: string
+  name: string
+  path: string
+  mimeType: string
+  size?: number
+  previewUri?: string
+  preparedFile?: MessageFile
+}
+
+export interface ComposerDraftState {
+  text: string
+  attachments: PendingAttachment[]
+  inlineItems: UserMessageInlineItem[]
+}
+
+const EMPTY_DRAFT: ComposerDraftState = { text: '', attachments: [], inlineItems: [] }
+
 export const sidebarGroupMode = signal<'project' | 'date'>('project')
 export const draftBySession = signal<Record<string, string>>({})
+export const composerDraftsByKey = signal<Record<string, ComposerDraftState>>({})
 
 const SIDEBAR_GROUP_MODE_STORAGE_KEY = 'deepchat.nsh.sidebarGroupMode'
+const COMPOSER_DRAFTS_STORAGE_KEY = 'deepchat.nsh.composerDrafts.v1'
+let persistDraftsTimer: ReturnType<typeof setTimeout> | null = null
+
+export function getComposerDraftKey(sessionId: string | null, agentId?: string | null): string {
+  if (sessionId) return sessionId
+  const aid = (agentId ?? selectedAgentId() ?? 'deepchat').trim() || 'deepchat'
+  return `__new__::${aid}`
+}
+
+function schedulePersistNewThreadDrafts(): void {
+  if (persistDraftsTimer) clearTimeout(persistDraftsTimer)
+  persistDraftsTimer = setTimeout(() => {
+    persistDraftsTimer = null
+    const all = composerDraftsByKey()
+    const toPersist: Record<string, ComposerDraftState> = {}
+    for (const [k, v] of Object.entries(all)) {
+      if (!k.startsWith('__new__::')) continue
+      if (v.text || v.attachments.length > 0 || v.inlineItems.length > 0) {
+        toPersist[k] = {
+          text: v.text,
+          attachments: v.attachments.map((att) => ({
+            id: att.id,
+            name: att.name,
+            path: att.path,
+            mimeType: att.mimeType,
+            size: att.size,
+            previewUri:
+              att.previewUri && att.previewUri.length <= 128_000 ? att.previewUri : undefined
+          })),
+          inlineItems: v.inlineItems
+        }
+      }
+    }
+    void Storage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(toPersist)).catch(() => {})
+  }, 220)
+}
+
+export async function hydrateComposerDrafts(): Promise<void> {
+  try {
+    const raw = await Storage.getItem(COMPOSER_DRAFTS_STORAGE_KEY)
+    if (!raw) return
+    const parsed = JSON.parse(raw) as Record<string, Partial<ComposerDraftState>>
+    if (!parsed || typeof parsed !== 'object') return
+    composerDraftsByKey.update((prev) => {
+      const next = { ...prev }
+      for (const [k, v] of Object.entries(parsed)) {
+        if (!k.startsWith('__new__::') || !v || typeof v !== 'object') continue
+        if (next[k] && (next[k].text || next[k].attachments.length > 0)) continue
+        next[k] = {
+          text: typeof v.text === 'string' ? v.text : '',
+          attachments: Array.isArray(v.attachments) ? (v.attachments as PendingAttachment[]) : [],
+          inlineItems: Array.isArray(v.inlineItems)
+            ? (v.inlineItems as UserMessageInlineItem[])
+            : []
+        }
+      }
+      return next
+    })
+    draftBySession.update((prev) => {
+      const next = { ...prev }
+      for (const [k, v] of Object.entries(composerDraftsByKey())) {
+        if (k.startsWith('__new__::') && !(k in next)) {
+          next[k] = v.text
+        }
+      }
+      return next
+    })
+  } catch {
+    // ignore malformed storage
+  }
+}
+
+export function getComposerDraft(
+  sessionId: string | null,
+  agentId?: string | null
+): ComposerDraftState {
+  const key = getComposerDraftKey(sessionId, agentId)
+  return composerDraftsByKey()[key] ?? EMPTY_DRAFT
+}
+
+export function updateComposerDraft(
+  sessionId: string | null,
+  updater: (prev: ComposerDraftState) => ComposerDraftState,
+  agentId?: string | null
+): void {
+  const key = getComposerDraftKey(sessionId, agentId)
+  composerDraftsByKey.update((map) => {
+    const prev = map[key] ?? EMPTY_DRAFT
+    const updated = updater(prev)
+    return { ...map, [key]: updated }
+  })
+  const latestText = composerDraftsByKey()[key]?.text ?? ''
+  draftBySession.update((map) => ({ ...map, [key]: latestText }))
+  if (key.startsWith('__new__::')) {
+    schedulePersistNewThreadDrafts()
+  }
+}
+
+export function clearComposerDraft(sessionId: string | null, agentId?: string | null): void {
+  updateComposerDraft(sessionId, () => EMPTY_DRAFT, agentId)
+}
 
 function animateSingleRowMutation(): void {
   if (reduceMotion()) return
@@ -239,12 +360,12 @@ export const activeSession = computed(
 )
 
 export function setSessionDraft(sessionId: string, text: string): void {
-  draftBySession.update((map) => ({ ...map, [sessionId]: text }))
+  const resolvedSession = sessionId === '__new__' ? null : sessionId
+  updateComposerDraft(resolvedSession, (prev) => ({ ...prev, text }))
 }
 
 export function getSessionDraft(sessionId: string | null): string {
-  if (!sessionId) return draftBySession()['__new__'] ?? ''
-  return draftBySession()[sessionId] ?? ''
+  return getComposerDraft(sessionId).text
 }
 
 export function startNewThread(projectDir?: string | null): void {
