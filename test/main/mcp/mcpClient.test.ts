@@ -391,11 +391,11 @@ describe('McpClient Runtime Command Processing Tests', () => {
     })
 
     it('resolves stdio args bindings when args are provided', async () => {
-      vi.stubEnv('MCP_TEST_ARG', 'resolved-arg')
+      vi.stubEnv('MCP_TEST_ARG', '~/server.js')
       const client = createMcpClient('bound-args', {
         type: 'stdio',
         command: 'node',
-        args: ['${MCP_TEST_ARG}', '~/server.js'],
+        args: ['${env:MCP_TEST_ARG}'],
         environmentVariables: ['MCP_TEST_ARG']
       })
 
@@ -405,7 +405,7 @@ describe('McpClient Runtime Command Processing Tests', () => {
       const transportOptions = transportCalls[transportCalls.length - 1][0] as {
         args: string[]
       }
-      expect(transportOptions.args).toEqual(['resolved-arg', path.join('/mock/home', 'server.js')])
+      expect(transportOptions.args).toEqual(['/mock/home/server.js'])
     })
   })
 
