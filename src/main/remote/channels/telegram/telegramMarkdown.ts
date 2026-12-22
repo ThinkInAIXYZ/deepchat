@@ -1,5 +1,6 @@
 const PLACEHOLDER_PREFIX = '⁣CB⁣'
 const INLINE_PLACEHOLDER_PREFIX = '⁣CI⁣'
+const LINK_URL_PLACEHOLDER_PREFIX = '⁣LU⁣'
 const PLACEHOLDER_SUFFIX = '⁣'
 
 const HTML_ESCAPE_MAP: Record<string, string> = {
@@ -179,10 +180,13 @@ const renderLine = (line: string): { content: string; isBlockquote: boolean } =>
 
   let escaped = escapeHtml(working)
 
+  // Keep URLs out of the line while the emphasis rules below run over it.
+  const linkUrls: string[] = []
   escaped = escaped.replace(
-    /\[([^\]\n]+)\]\(([^)\s]+?)\)/g,
+    /\[([^\]\n]+)\]\(((?:\([^()\s]*\)|[^)\s])+?)\)/g,
     (_match, label: string, url: string) => {
-      return `<a href="${url.replace(/"/g, '&quot;')}">${label}</a>`
+      const index = linkUrls.push(url.replace(/"/g, '&quot;')) - 1
+      return `<a href="${LINK_URL_PLACEHOLDER_PREFIX}${index}${PLACEHOLDER_SUFFIX}">${label}</a>`
     }
   )
 
@@ -200,6 +204,16 @@ const renderLine = (line: string): { content: string; isBlockquote: boolean } =>
   )
 
   escaped = escaped.replace(/~~([^~\n]+)~~/g, '<s>$1</s>')
+
+  // Only the hrefs written above can contain a raw `<`; literal text was escaped.
+  const linkHrefPattern = new RegExp(
+    `<a href="${LINK_URL_PLACEHOLDER_PREFIX}(\\d+)${PLACEHOLDER_SUFFIX}">`,
+    'g'
+  )
+  escaped = escaped.replace(
+    linkHrefPattern,
+    (_match, indexValue: string) => `<a href="${linkUrls[Number(indexValue)]}">`
+  )
 
   return { content: escaped, isBlockquote }
 }
