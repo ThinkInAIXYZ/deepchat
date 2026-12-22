@@ -1,6 +1,7 @@
 import { BaseFileAdapter } from './BaseFileAdapter'
 import fs from 'fs/promises'
 import path from 'path'
+import { readTextFile } from '../readTextFile'
 
 export class CsvFileAdapter extends BaseFileAdapter {
   private fileContent: string | undefined
@@ -161,7 +162,7 @@ export class CsvFileAdapter extends BaseFileAdapter {
       const fullPath = path.join(this.filePath)
       const stats = await fs.stat(fullPath)
       if (stats.size <= this.maxFileSize) {
-        this.fileContent = await fs.readFile(fullPath, 'utf-8')
+        this.fileContent = await readTextFile(fullPath)
       }
     }
     return this.fileContent
