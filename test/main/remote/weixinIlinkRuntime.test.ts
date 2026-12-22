@@ -51,6 +51,9 @@ describe('WeixinIlinkRuntime', () => {
       {
         getSnapshot: async () => ({
           completed: true,
+          text: '',
+          traceText: '',
+          fullText: '',
           messageId: 'assistant-message',
           deliverySegments: [],
           finalText: '',
