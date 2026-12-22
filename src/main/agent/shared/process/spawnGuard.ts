@@ -1,9 +1,18 @@
 import fs from 'fs'
 import path from 'path'
 
+function isFullyQualifiedWindowsPath(value: string): boolean {
+  const plain = value
+    .replaceAll('/', '\\')
+    .replace(/^\\\\\?\\UNC\\/i, '\\\\')
+    .replace(/^\\\\\?\\(?=[a-z]:\\)/i, '')
+  // A single leading separator is relative to the current drive.
+  return /^[a-z]:\\/i.test(plain) || /^\\\\(?![?.]\\)[^\\]+\\[^\\]+\\/.test(plain)
+}
+
 // Windows checks the child working directory before PATH for bare executable names.
 export function resolveWindowsProgram(name: string, env = process.env): string {
-  if (/^[a-z]:[\\/]/i.test(name)) return name
+  if (isFullyQualifiedWindowsPath(name)) return name
   const root = env.SystemRoot || env.windir || 'C:\\Windows'
   if (!/^[a-z]:[\\/]/i.test(root)) throw new Error('Invalid Windows system directory')
   if (name === 'cmd.exe') return path.win32.join(root, 'System32', name)

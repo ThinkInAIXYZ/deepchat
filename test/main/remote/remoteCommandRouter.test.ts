@@ -463,7 +463,7 @@ describe('RemoteCommandRouter', () => {
     ])
   })
 
-  it('returns pending callback edits immediately before continuation completes', async () => {
+  it.each(['accepted', 'stale'])('acknowledges %s callbacks', async (outcome) => {
     const bindingStore = createBindingStore()
     const deferred = createDeferred<{
       waitingForUserMessage: boolean
@@ -514,7 +514,6 @@ describe('RemoteCommandRouter', () => {
       new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 25))
     ])
 
-    expect(result).not.toBe('timeout')
     expect(runner.respondToPendingInteraction).toHaveBeenCalledWith(
       'telegram:100:0',
       {
@@ -523,27 +522,23 @@ describe('RemoteCommandRouter', () => {
       },
       pending
     )
-    expect(result).toEqual(
-      expect.objectContaining({
-        callbackAnswer: {
-          text: 'Continuing...'
-        },
-        outboundActions: [
-          expect.objectContaining({
-            type: 'editMessageText',
-            messageId: 30,
-            text: expect.stringContaining('Permission handled.')
-          })
-        ],
-        deferred: expect.any(Promise)
-      })
-    )
+    if (result === 'timeout') throw new Error('Callback was not acknowledged')
+    expect(result.callbackAnswer?.text).toBe('Processing response...')
+    expect(result.outboundActions).toBeUndefined()
 
-    deferred.resolve({
-      waitingForUserMessage: false,
-      execution: null
-    })
-    await (result as Exclude<typeof result, 'timeout'>).deferred
+    if (outcome === 'stale') deferred.reject(new Error('Pending interaction changed'))
+    else deferred.resolve({ waitingForUserMessage: false, execution: null })
+
+    expect((await result.deferred)?.outboundActions).toEqual([
+      {
+        type: 'editMessageText',
+        messageId: 30,
+        text: expect.stringContaining(
+          outcome === 'stale' ? 'Response not applied' : 'Permission handled.'
+        ),
+        replyMarkup: null
+      }
+    ])
   })
 
   it('renders an agent menu for /agent', async () => {

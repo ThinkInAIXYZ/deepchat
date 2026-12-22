@@ -184,8 +184,9 @@ export function resolveWorkspacePreviewRequest(requestUrl: string): string | nul
     }
 
     try {
-      checkSensitiveFile(previewFilePath)
-      return fs.realpathSync(previewFilePath) === previewFilePath ? previewFilePath : null
+      if (fs.realpathSync(previewFilePath) !== previewFilePath) return null
+      checkSensitiveFile(path.basename(previewFilePath))
+      return previewFilePath
     } catch {
       return null
     }
@@ -212,7 +213,7 @@ export function resolveWorkspacePreviewRequest(requestUrl: string): string | nul
   try {
     const resolvedPath = fs.realpathSync(path.resolve(workspaceRoot, relativePath))
     if (!isPathInsideRoot(workspaceRoot, resolvedPath)) return null
-    checkSensitiveFile(resolvedPath)
+    checkSensitiveFile(path.relative(workspaceRoot, resolvedPath))
     return resolvedPath
   } catch {
     return null

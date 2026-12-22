@@ -23,8 +23,6 @@ const WEIXIN_SESSION_EXPIRED_ERRCODE = -14
 const WEIXIN_INBOUND_DEDUP_LIMIT = 500
 const WEIXIN_INBOUND_DEDUP_TTL_MS = 10 * 60 * 1000
 const WEIXIN_INTERNAL_ERROR_REPLY = 'An internal error occurred while processing your request.'
-const WEIXIN_LOG_TEXT_PREVIEW_LIMIT = 120
-const WEIXIN_TRACE_LOG_ENABLED = process.env.DEEPCHAT_WEIXIN_TRACE === '1'
 
 const sleep = async (ms: number): Promise<void> => {
   await new Promise((resolve) => setTimeout(resolve, ms))
@@ -197,8 +195,7 @@ export class WeixinIlinkRuntime {
             endpointKey: buildWeixinIlinkEndpointKey(parsed.accountId, parsed.userId),
             command: parsed.command?.name ?? null,
             hasContextToken: Boolean(parsed.contextToken),
-            textLength: parsed.text.length,
-            textPreview: this.getTextPreview(parsed.text)
+            textLength: parsed.text.length
           })
 
           const endpointKey = buildWeixinIlinkEndpointKey(parsed.accountId, parsed.userId)
@@ -319,7 +316,10 @@ export class WeixinIlinkRuntime {
       await this.dispatchRouteResult(message, sendContext, routed, runId)
     } catch (error) {
       if (this.deps.logger?.error) {
-        this.deps.logger.error(error, {
+        this.deps.logger.error('Weixin iLink message handling failed.', {
+          ...(error instanceof WeixinIlinkApiError
+            ? { status: error.status, errcode: error.errcode }
+            : {}),
           accountId: message.accountId,
           userId: message.userId,
           messageId: message.messageId
@@ -412,8 +412,7 @@ export class WeixinIlinkRuntime {
             inboundMessageId: message.messageId,
             endpointKey,
             sourceMessageId,
-            textLength: finalText.trim().length,
-            textPreview: this.getTextPreview(finalText)
+            textLength: finalText.trim().length
           })
           await this.sendText(sendContext, finalText, 'final-fallback', {
             accountId: message.accountId,
@@ -605,7 +604,6 @@ export class WeixinIlinkRuntime {
         segmentKey: segment.key,
         segmentKind: segment.kind,
         textLength: nextText.length,
-        textPreview: this.getTextPreview(nextText),
         previousTextLength: existing?.lastText.length ?? 0
       })
 
@@ -667,7 +665,6 @@ export class WeixinIlinkRuntime {
       hasContextToken: Boolean(sendContext.contextToken),
       reason,
       textLength: normalizedText.length,
-      textPreview: this.getTextPreview(normalizedText),
       ...context
     })
 
@@ -678,17 +675,8 @@ export class WeixinIlinkRuntime {
     })
   }
 
-  private getTextPreview(value: string): string {
-    const normalized = value.replace(/\s+/g, ' ').trim()
-    if (normalized.length <= WEIXIN_LOG_TEXT_PREVIEW_LIMIT) {
-      return normalized
-    }
-
-    return `${normalized.slice(0, WEIXIN_LOG_TEXT_PREVIEW_LIMIT)}...`
-  }
-
   private logInfo(message: string, context?: Record<string, unknown>): void {
-    if (!WEIXIN_TRACE_LOG_ENABLED) {
+    if (process.env.DEEPCHAT_WEIXIN_TRACE !== '1') {
       return
     }
 

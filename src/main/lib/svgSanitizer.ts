@@ -341,10 +341,12 @@ export class SVGSanitizer {
   }
 
   private containsDangerousContent(content: string): boolean {
+    if (/<(?:[\w.-]+:)?(?:animate(?:Color|Motion|Transform)?|set|discard)\b/i.test(content))
+      return true
+
     const decodedContent = this.decodeHtmlEntities(content)
     const dangerousPatterns = [
       /<script/i,
-      /<(?:[\w.-]+:)?(?:animate(?:Color|Motion|Transform)?|set|discard)\b/i,
       /javascript:/i,
       /vbscript:/i,
       /on\w+\s*=/i,

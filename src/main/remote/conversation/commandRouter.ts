@@ -503,24 +503,9 @@ export class RemoteCommandRouter {
 
     this.deps.bindingStore.clearPendingInteractionState(callback.token)
 
-    const waitingForUserMessage = response.kind === 'question_other'
     return {
       replies: [],
-      outboundActions: [
-        {
-          type: 'editMessageText',
-          messageId: event.messageId,
-          text: buildTelegramInteractionResolvedText({
-            interaction,
-            responseText: this.describeInteractionResponse(interaction, response),
-            waitingForUserMessage
-          }),
-          replyMarkup: null
-        }
-      ],
-      callbackAnswer: {
-        text: waitingForUserMessage ? 'Reply with your answer.' : 'Continuing...'
-      },
+      callbackAnswer: { text: 'Processing response...' },
       deferred: this.buildPendingCallbackContinuation(
         endpointKey,
         event.messageId,
@@ -814,39 +799,40 @@ export class RemoteCommandRouter {
     interaction: RemotePendingInteraction,
     response: ToolInteractionResponse
   ): Promise<RemoteCommandRouteContinuation> {
+    let result
     try {
-      const result = await this.deps.runner.respondToPendingInteraction(
+      result = await this.deps.runner.respondToPendingInteraction(
         endpointKey,
         response,
         interaction
       )
-
-      if (result.waitingForUserMessage) {
-        if (response.kind === 'question_other') {
-          return {}
-        }
-
-        return {
-          outboundActions: [
-            {
-              type: 'editMessageText',
-              messageId,
-              text: buildTelegramInteractionResolvedText({
-                interaction,
-                responseText: this.describeInteractionResponse(interaction, response),
-                waitingForUserMessage: true
-              }),
-              replyMarkup: null
-            }
-          ]
-        }
-      }
-
-      return result.execution ? { conversation: result.execution } : {}
-    } catch (error) {
+    } catch {
       return {
-        replies: [error instanceof Error ? error.message : String(error)]
+        outboundActions: [
+          {
+            type: 'editMessageText',
+            messageId,
+            text: 'Response not applied. Use /pending to review the current request.',
+            replyMarkup: null
+          }
+        ]
       }
+    }
+
+    return {
+      outboundActions: [
+        {
+          type: 'editMessageText',
+          messageId,
+          text: buildTelegramInteractionResolvedText({
+            interaction,
+            responseText: this.describeInteractionResponse(interaction, response),
+            waitingForUserMessage: result.waitingForUserMessage
+          }),
+          replyMarkup: null
+        }
+      ],
+      ...(result.execution ? { conversation: result.execution } : {})
     }
   }
 

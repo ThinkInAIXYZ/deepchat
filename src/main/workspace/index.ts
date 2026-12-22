@@ -58,7 +58,10 @@ const GIT_CONFIG_ARGS = [
   '-c',
   `core.hooksPath=${devNull}`
 ]
-const GIT_DIFF_ARGS = ['diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all']
+// Avoid inspecting nested repositories with independent configuration. This
+// also hides submodule-only changes from the workspace status and diff.
+const IGNORE_SUBMODULES = '--ignore-submodules=all'
+const GIT_DIFF_ARGS = ['diff', '--no-ext-diff', '--no-textconv', IGNORE_SUBMODULES]
 
 const TEXT_LIKE_MIME_TYPES = new Set([
   'application/json',
@@ -680,7 +683,6 @@ export class WorkspaceService implements WorkspaceServicePort {
       const env: NodeJS.ProcessEnv = {
         ...process.env,
         GIT_OPTIONAL_LOCKS: '0',
-        GIT_CONFIG_NOSYSTEM: '1',
         GIT_NO_LAZY_FETCH: '1'
       }
       delete env.GIT_EXTERNAL_DIFF
@@ -884,27 +886,27 @@ export class WorkspaceService implements WorkspaceServicePort {
     }
   }
 
-  async readFilePreview(filePath: string): Promise<WorkspaceFilePreview | null> {
-    if (!this.isPathAllowed(filePath)) {
-      console.warn(`[Workspace] Blocked preview attempt for unauthorized path: ${filePath}`)
-      return null
-    }
+  private checkPreviewPath(target: string): string | null {
+    const root = this.getWorkspaceRootForPath(target)
+    if (!root && !this.allowedExactPaths.has(target)) throw new Error('Unauthorized preview path')
+    checkSensitiveFile(root ? path.relative(root, target) : path.basename(target))
+    return root
+  }
 
+  async readFilePreview(filePath: string): Promise<WorkspaceFilePreview | null> {
     let target: string
     try {
       target = fs.realpathSync(filePath)
-      checkSensitiveFile(target)
-      if (!this.isPathAllowed(target) || !fs.statSync(target).isFile()) return null
+      this.checkPreviewPath(target)
+      if (!fs.statSync(target).isFile()) return null
     } catch {
       return null
     }
 
     try {
       const preparedFile = await this.fileService.prepareFileCompletely(target, undefined, 'origin')
-      const normalizedPreparedPath = this.normalizePathForAccess(preparedFile.path)
-      checkSensitiveFile(normalizedPreparedPath)
-      const workspaceRoot = this.getWorkspaceRootForPath(normalizedPreparedPath)
-      if (!workspaceRoot && !this.allowedExactPaths.has(normalizedPreparedPath)) return null
+      const normalizedPreparedPath = fs.realpathSync(preparedFile.path)
+      const workspaceRoot = this.checkPreviewPath(normalizedPreparedPath)
       const kind = this.resolvePreviewKind(preparedFile.mimeType, normalizedPreparedPath)
 
       return {
@@ -943,7 +945,7 @@ export class WorkspaceService implements WorkspaceServicePort {
     try {
       const output = await this.runGitCommand(workspacePath, [
         'status',
-        '--ignore-submodules=all',
+        IGNORE_SUBMODULES,
         '--porcelain=v1',
         '--branch'
       ])

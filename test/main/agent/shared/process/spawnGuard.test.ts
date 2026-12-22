@@ -2,6 +2,20 @@ import { describe, expect, it } from 'vitest'
 import { resolveWindowsProgram } from '@/agent/shared/process/spawnGuard'
 
 describe('Windows workspace programs', () => {
+  it.each([
+    'C:\\Tools\\bash.exe',
+    '\\\\server\\tools\\Git\\bin\\bash.exe',
+    '\\\\?\\C:\\Tools\\bash.exe',
+    '\\\\?\\UNC\\server\\tools\\bash.exe'
+  ])('preserves the configured executable %s', (name) => {
+    expect(resolveWindowsProgram(name, {})).toBe(name)
+  })
+
+  it.each(['C:bash.exe', '\\bin\\bash.exe', '.\\bash.exe', '\\\\.\\pipe\\name'])(
+    'rejects ambiguous executable paths such as %s',
+    (name) => expect(() => resolveWindowsProgram(name, {})).toThrow()
+  )
+
   it('uses system shells and rejects relative PATH entries', () => {
     const env = { SystemRoot: 'D:\\Windows', Path: '.;bin;\\tools' }
     expect(resolveWindowsProgram('cmd.exe', env)).toBe('D:\\Windows\\System32\\cmd.exe')
