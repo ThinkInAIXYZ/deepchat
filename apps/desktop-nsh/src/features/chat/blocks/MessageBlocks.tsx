@@ -13,7 +13,8 @@ import {
   token,
   Video,
   View,
-  WebView
+  WebView,
+  type JSX
 } from 'nsh'
 import { Button as BaseButton, Collapsible, TextView } from 'nsh/base'
 import {
@@ -27,6 +28,8 @@ import {
   copyWithCotEnabled,
   isDarkAppearance,
   openSettingsSection,
+  setThinkCollapsePreference,
+  thinkCollapsePreference,
   traceDebugEnabled
 } from '../../../stores/app'
 import {
@@ -524,15 +527,181 @@ function HtmlRenderToolView(props: {
   )
 }
 
+const MARKDOWN_EXTENSIONS = [
+  { name: 'mermaid', language: 'mermaid' },
+  { name: 'infographic', language: 'infographic' }
+]
+const STREAMING_MD_OPTIONS = { streaming: true, math: true, alerts: true }
+const FINAL_MD_OPTIONS = { streaming: false, math: true, alerts: true }
+const THINK_STREAMING_MD_OPTIONS = { streaming: true, math: true }
+const THINK_FINAL_MD_OPTIONS = { streaming: false, math: true }
+
+/**
+ * Adaptive vsync typewriter reveal for live streaming markdown/reasoning blocks.
+ * Bridges bursty LLM/IPC chunks into a continuous 60/120fps glide without remounting
+ * `<TextView>`, while rendering historical or reduced-motion blocks immediately at 100%.
+ */
+function useSmoothStreamingText(
+  getText: () => string,
+  getStreaming: () => boolean
+): { text: () => string; revealing: () => boolean } {
+  const initialText = getText()
+  const mountedStreaming = getStreaming() && !reduceMotion()
+  // Start from 0 for fresh streaming blocks (first chunk <= 64 chars) so even the initial chunk
+  // glides smoothly; when returning to a long mid-stream message, reveal the prefix immediately
+  // and smooth all newly arriving tokens from there.
+  const initialRevealed = mountedStreaming && initialText.length <= 64 ? 0 : initialText.length
+
+  const revealedLen = signal(initialRevealed)
+  let cursor = initialRevealed
+  let rafId: number | null = null
+  let lastFrameMs = 0
+  let disposed = false
+
+  const stopLoop = () => {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId)
+      rafId = null
+    }
+    lastFrameMs = 0
+  }
+
+  const stepFrame = (nowMs: number) => {
+    rafId = null
+    if (disposed) return
+    const target = getText()
+    if (reduceMotion()) {
+      cursor = target.length
+      if (revealedLen() !== target.length) revealedLen.set(target.length)
+      return
+    }
+    if (cursor > target.length) {
+      cursor = target.length
+      if (revealedLen() !== target.length) revealedLen.set(target.length)
+      return
+    }
+    const backlog = target.length - cursor
+    if (backlog <= 0) {
+      if (revealedLen() !== target.length) revealedLen.set(target.length)
+      return
+    }
+
+    const dtMs = lastFrameMs > 0 ? Math.max(4, Math.min(48, nowMs - lastFrameMs)) : 16
+    lastFrameMs = nowMs
+
+    const streamingNow = getStreaming()
+    // Adaptive spring-like catch-up: smooth ~1 char/frame on small bursts, faster on large
+    // backlogs so we bridge 80-200ms chunk intervals seamlessly without falling behind.
+    const charsPerSec = streamingNow
+      ? Math.max(26, Math.min(2400, backlog * 5.0 + 18))
+      : Math.max(95, Math.min(3600, backlog * 11.0 + 45))
+
+    cursor = Math.min(target.length, cursor + (charsPerSec * dtMs) / 1000)
+    let nextInt = Math.floor(cursor)
+    if (nextInt > 0 && nextInt < target.length) {
+      const code = target.charCodeAt(nextInt - 1)
+      if (code >= 0xd800 && code <= 0xdbff) {
+        nextInt += 1
+        cursor = Math.max(cursor, nextInt)
+      }
+    }
+
+    if (nextInt !== revealedLen()) {
+      revealedLen.set(nextInt)
+    }
+
+    if (nextInt < target.length) {
+      rafId = requestAnimationFrame(stepFrame)
+    } else {
+      lastFrameMs = 0
+    }
+  }
+
+  const ensureLoop = () => {
+    if (disposed || rafId !== null) return
+    lastFrameMs = 0
+    rafId = requestAnimationFrame(stepFrame)
+  }
+
+  effect(() => {
+    const target = getText()
+    const streamingNow = getStreaming()
+    const reduced = reduceMotion()
+    void streamingNow
+    if (reduced) {
+      stopLoop()
+      cursor = target.length
+      queueMicrotask(() => {
+        if (!disposed && revealedLen() !== target.length) {
+          revealedLen.set(target.length)
+        }
+      })
+      return
+    }
+    if (target.length < cursor) {
+      cursor = target.length
+      queueMicrotask(() => {
+        if (!disposed && revealedLen() !== target.length) {
+          revealedLen.set(target.length)
+        }
+      })
+    }
+    if (cursor < target.length) {
+      ensureLoop()
+    }
+  })
+
+  cleanup(() => {
+    disposed = true
+    stopLoop()
+  })
+
+  const revealing = () => getStreaming() || revealedLen() < getText().length
+  const text = () => {
+    const full = getText()
+    const len = revealedLen()
+    if (reduceMotion() || len >= full.length) return full
+    return full.slice(0, len)
+  }
+  return { text, revealing }
+}
+
 export function ThinkBlock(props: { block: ChatMessageBlock }) {
-  const expanded = signal(false)
-  const now = signal(Date.now())
   const isThinking = () => props.block.status === 'streaming'
+  const startedStreaming = isThinking()
+  const expanded = signal(startedStreaming ? !thinkCollapsePreference() : false)
+  const now = signal(Date.now())
+  const smooth = useSmoothStreamingText(() => props.block.content, isThinking)
+  let manualToggle = false
+  let autoFoldTimer: ReturnType<typeof setTimeout> | null = null
 
   effect(() => {
     if (!isThinking()) return
     const timer = setInterval(() => now.set(Date.now()), 1000)
     return () => clearInterval(timer)
+  })
+
+  // Smoothly auto-fold live thinking once reasoning finishes & tail finishes gliding out,
+  // unless the user manually toggled this ThinkBlock.
+  effect(() => {
+    if (!startedStreaming || manualToggle) return
+    const stillActive = isThinking() || smooth.revealing()
+    if (autoFoldTimer) {
+      clearTimeout(autoFoldTimer)
+      autoFoldTimer = null
+    }
+    if (!stillActive && expanded()) {
+      autoFoldTimer = setTimeout(
+        () => {
+          if (!manualToggle) expanded.set(false)
+        },
+        reduceMotion() ? 0 : 280
+      )
+    }
+  })
+
+  cleanup(() => {
+    if (autoFoldTimer) clearTimeout(autoFoldTimer)
   })
 
   const seconds = () => {
@@ -564,8 +733,8 @@ export function ThinkBlock(props: { block: ChatMessageBlock }) {
         content={
           <View class="w-full ml-2 pl-3 pt-1 pb-1.5 border-l border-border">
             <TextView
-              markdown={props.block.content}
-              options={{ streaming: isThinking(), math: true }}
+              markdown={smooth.text()}
+              options={smooth.revealing() ? THINK_STREAMING_MD_OPTIONS : THINK_FINAL_MD_OPTIONS}
               selectable
               class="text-xs text-muted-foreground"
             />
@@ -573,7 +742,12 @@ export function ThinkBlock(props: { block: ChatMessageBlock }) {
         }
       >
         <BaseButton
-          onPress={() => expanded.update((v) => !v)}
+          onPress={() => {
+            manualToggle = true
+            const next = !expanded()
+            expanded.set(next)
+            setThinkCollapsePreference(!next)
+          }}
           class="h-7 flex-row items-center gap-2 px-1.5 rounded-md transition-colors duration-150 hover:bg-accent self-start"
         >
           <If when={isThinking()}>
@@ -739,7 +913,7 @@ function ActivityGroupDisclosure(props: {
         class="w-full"
         content={
           <View class="w-full mt-1 mb-1 pl-2 border-l border-border gap-1">
-            <Each of={props.group.blocks}>
+            <Each of={props.group.blocks} key={(blk) => blk.id}>
               {(blk) => (
                 <View class="w-full">
                   <If when={blk().type === 'reasoning'}>
@@ -838,6 +1012,45 @@ function buildHighlightedMarkdown(raw: string, query: string): string {
   }
 }
 
+function ContentBlock(props: {
+  block: ChatMessageBlock
+  isStreaming?: boolean
+  renderCustomFence: (name: string, code: string) => JSX.Element
+}) {
+  const isBlockStreaming = () =>
+    props.block.status === 'streaming' || Boolean(props.isStreaming && !props.block.status)
+  const smooth = useSmoothStreamingText(() => props.block.content, isBlockStreaming)
+
+  const markdownContent = () => {
+    const q = chatSearchQuery().trim()
+    if (q && !smooth.revealing()) {
+      return buildHighlightedMarkdown(props.block.content, q)
+    }
+    return smooth.text()
+  }
+
+  return (
+    <TextView
+      markdown={markdownContent()}
+      options={smooth.revealing() ? STREAMING_MD_OPTIONS : FINAL_MD_OPTIONS}
+      extensions={MARKDOWN_EXTENSIONS}
+      renderCustom={(node) =>
+        props.renderCustomFence(
+          node.name || 'mermaid',
+          typeof node.content === 'string' ? node.content : ''
+        )
+      }
+      selectable
+      onLinkPress={(ev) => {
+        if (ev.url.startsWith('http://') || ev.url.startsWith('https://')) {
+          void openUrl(ev.url)
+        }
+      }}
+      class="text-sm text-foreground"
+    />
+  )
+}
+
 export function MessageBlockRenderer(props: {
   block: ChatMessageBlock
   sessionId?: string
@@ -873,12 +1086,6 @@ export function MessageBlockRenderer(props: {
     return Boolean(active && active.blockId === props.block.id)
   }
 
-  const markdownContent = () => {
-    const q = chatSearchQuery().trim()
-    if (!q || props.isStreaming) return props.block.content
-    return buildHighlightedMarkdown(props.block.content, q)
-  }
-
   return (
     <View
       class={
@@ -888,34 +1095,14 @@ export function MessageBlockRenderer(props: {
       }
     >
       <If when={props.block.type === 'content'}>
-        <TextView
-          markdown={markdownContent()}
-          options={{
-            streaming: Boolean(props.isStreaming || props.block.status === 'streaming'),
-            math: true,
-            alerts: true
-          }}
-          extensions={[
-            { name: 'mermaid', language: 'mermaid' },
-            { name: 'infographic', language: 'infographic' }
-          ]}
-          renderCustom={(node) =>
-            renderCustomFence(
-              node.name || 'mermaid',
-              typeof node.content === 'string' ? node.content : ''
-            )
-          }
-          selectable
-          onLinkPress={(ev) => {
-            if (ev.url.startsWith('http://') || ev.url.startsWith('https://')) {
-              void openUrl(ev.url)
-            }
-          }}
-          class="text-sm text-foreground"
+        <ContentBlock
+          block={props.block}
+          isStreaming={props.isStreaming}
+          renderCustomFence={renderCustomFence}
         />
       </If>
 
-      <If when={props.block.type === 'reasoning'}>
+      <If when={props.block.type === 'reasoning' && props.block.content.trim().length > 0}>
         <ThinkBlock block={props.block} />
       </If>
 
@@ -1172,7 +1359,7 @@ export function MessageCard(props: { message: ChatMessageItem }) {
                     </Each>
                   </View>
                 </If>
-                <Each of={props.message.blocks}>
+                <Each of={props.message.blocks} key={(blk) => blk.id}>
                   {(blk) => (
                     <MessageBlockRenderer
                       block={blk()}
@@ -1292,7 +1479,7 @@ export function MessageCard(props: { message: ChatMessageItem }) {
             </View>
 
             <View class="w-full gap-1.5">
-              <Each of={assistantSegments()}>
+              <Each of={assistantSegments()} key={(seg) => seg.key}>
                 {(seg) => (
                   <View class="w-full">
                     <If when={seg().kind === 'activity-group'}>

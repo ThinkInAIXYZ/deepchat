@@ -17,6 +17,7 @@ export const copyWithCotEnabled = signal<boolean>(true)
 export const traceDebugEnabled = signal<boolean>(false)
 export const privacyModeEnabled = signal<boolean>(false)
 export const launchAtLoginEnabled = signal<boolean>(false)
+export const thinkCollapsePreference = signal<boolean>(false)
 export const settingsWindowOpen = signal(false)
 export const settingsActiveSection = signal<string>('overview')
 export const unlockWindowOpen = signal(false)
@@ -114,6 +115,15 @@ export function adjustUiFontScale(action: 'in' | 'out' | 'reset'): void {
   void updateAppSettings([{ key: 'fontSizeLevel', value: nextLevel }]).catch(() => {})
 }
 
+export function setThinkCollapsePreference(collapsed: boolean): void {
+  thinkCollapsePreference.set(collapsed)
+  if (coreStatus().state === 'ready') {
+    void createConfigClient()
+      .setSetting('think_collapse', collapsed)
+      .catch(() => {})
+  }
+}
+
 export function applyThemePreference(pref: ThemePreference): void {
   themePreference.set(pref)
   setColorScheme(pref)
@@ -165,7 +175,7 @@ export async function hydrateAppearanceFromCore(): Promise<void> {
       settingsSubscribed = false
     }
   }
-  const [langRes, themeRes, snapRes] = await Promise.allSettled([
+  const [langRes, themeRes, snapRes, thinkCollapseRes] = await Promise.allSettled([
     configClient.getLanguage(),
     configClient.getTheme(),
     settingsClient.getSnapshot([
@@ -177,7 +187,8 @@ export async function hydrateAppearanceFromCore(): Promise<void> {
       'traceDebugEnabled',
       'privacyModeEnabled',
       'launchAtLoginEnabled'
-    ])
+    ]),
+    configClient.getSetting('think_collapse')
   ])
   if (langRes.status === 'fulfilled' && langRes.value) {
     applyLocalePreference(langRes.value)
@@ -190,6 +201,9 @@ export async function hydrateAppearanceFromCore(): Promise<void> {
   }
   if (snapRes.status === 'fulfilled' && snapRes.value) {
     applySettingsSnapshotValues(snapRes.value)
+  }
+  if (thinkCollapseRes.status === 'fulfilled' && typeof thinkCollapseRes.value === 'boolean') {
+    thinkCollapsePreference.set(thinkCollapseRes.value)
   }
 }
 

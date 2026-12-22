@@ -569,7 +569,10 @@ function mapPersistedMessageRecord(
       for (let idx = 0; idx < parsed.length; idx += 1) {
         const b = parsed[idx] as Record<string, unknown>
         const rawType = typeof b.type === 'string' ? b.type : 'content'
-        const isReasoning = rawType === 'reasoning_content' || rawType === 'artifact-thinking'
+        const isReasoning =
+          rawType === 'reasoning_content' ||
+          rawType === 'artifact-thinking' ||
+          rawType === 'reasoning'
         const contentStr =
           typeof b.content === 'string' ? b.content : b.content ? JSON.stringify(b.content) : ''
         if (isReasoning && contentStr.trim().length === 0) {
@@ -1613,9 +1616,17 @@ export function subscribeChatStreamEvents(): () => void {
           const targetIdx = findStreamingAssistantIndex(list, payload.messageId)
           const prevBlocks = targetIdx !== -1 ? list[targetIdx].blocks : []
           const blocks: ChatMessageBlock[] = (payload.blocks ?? []).map((b, idx) => {
+            const rawRec = b as unknown as Record<string, unknown>
             const rawType: string = typeof b.type === 'string' ? b.type : 'content'
-            const isReasoning = rawType === 'reasoning_content' || rawType === 'artifact-thinking'
-            const prevBlock = prevBlocks[idx]
+            const isReasoning =
+              rawType === 'reasoning_content' ||
+              rawType === 'artifact-thinking' ||
+              rawType === 'reasoning'
+            const blockId =
+              typeof rawRec.id === 'string' && rawRec.id
+                ? rawRec.id
+                : `${payload.messageId ?? payload.requestId ?? 'stream'}-b-${idx}`
+            const prevBlock = prevBlocks.find((pb) => pb.id === blockId) ?? prevBlocks[idx]
             const reasoningTime = (
               b as unknown as { reasoning_time?: { start?: number; end?: number } }
             ).reasoning_time
@@ -1634,7 +1645,6 @@ export function subscribeChatStreamEvents(): () => void {
                   : prevBlock?.type === (isReasoning ? 'reasoning' : rawType) && prevBlock.timestamp
                     ? prevBlock.timestamp
                     : now
-            const rawRec = b as unknown as Record<string, unknown>
             const toolCall = (rawRec.tool_call as Record<string, unknown> | undefined) ?? undefined
             const extra = (rawRec.extra as Record<string, unknown> | undefined) ?? undefined
             const actionType =
@@ -1666,7 +1676,7 @@ export function subscribeChatStreamEvents(): () => void {
                 ? extractToolInteractionFields(rawRec)
                 : undefined
             return {
-              id: `${payload.messageId ?? payload.requestId ?? 'stream'}-${idx}`,
+              id: blockId,
               type: resolvedType,
               content:
                 resolvedType === 'question' && typeof extra?.questionText === 'string'
