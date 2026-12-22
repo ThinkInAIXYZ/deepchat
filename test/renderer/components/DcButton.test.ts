@@ -28,4 +28,25 @@ describe('DcButton accessibility', () => {
     expect(wrapper.get('button').attributes('aria-label')).toBe('Close workspace')
     wrapper.unmount()
   })
+
+  it('keeps the button element and focus stable when tooltip toggles', async () => {
+    const wrapper = mount(DcButton, {
+      attachTo: document.body,
+      props: { label: 'Collapse sidebar', tooltip: undefined }
+    })
+
+    const initialButton = wrapper.get('button').element as HTMLButtonElement
+    initialButton.focus()
+    expect(document.activeElement).toBe(initialButton)
+
+    await wrapper.setProps({ tooltip: 'Expand sidebar' })
+    expect(wrapper.get('button').element).toBe(initialButton)
+    expect(document.activeElement).toBe(initialButton)
+
+    await wrapper.setProps({ tooltip: undefined })
+    expect(wrapper.get('button').element).toBe(initialButton)
+    expect(document.activeElement).toBe(initialButton)
+
+    wrapper.unmount()
+  })
 })

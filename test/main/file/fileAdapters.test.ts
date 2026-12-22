@@ -4,11 +4,14 @@ import path from 'path'
 import { zipSync, strToU8 } from 'fflate'
 import sharp from 'sharp'
 import { afterEach, describe, expect, it } from 'vitest'
+import { CodeFileAdapter } from '../../../src/main/file/adapters/CodeFileAdapter'
 import { CsvFileAdapter } from '../../../src/main/file/adapters/CsvFileAdapter'
+import { DocFileAdapter } from '../../../src/main/file/adapters/DocFileAdapter'
 import { ImageFileAdapter } from '../../../src/main/file/adapters/ImageFileAdapter'
 import { OpenDocumentFileAdapter } from '../../../src/main/file/adapters/OpenDocumentFileAdapter'
 import { PptFileAdapter } from '../../../src/main/file/adapters/PptFileAdapter'
 import { RtfFileAdapter } from '../../../src/main/file/adapters/RtfFileAdapter'
+import { TextFileAdapter } from '../../../src/main/file/adapters/TextFileAdapter'
 
 describe('file adapters', () => {
   const tempDirs: string[] = []
@@ -25,6 +28,48 @@ describe('file adapters', () => {
     await fs.writeFile(filePath, content)
     return filePath
   }
+
+  describe('text encoding', () => {
+    const text = 'Name,City\r\n张三,北京 😀\r\n'
+    const utf16le = Buffer.from(`\uFEFF${text}`, 'utf16le')
+    const utf16be = Buffer.from(utf16le).swap16()
+
+    it.each([
+      ['notes.txt', TextFileAdapter],
+      ['people.csv', CsvFileAdapter],
+      ['script.ts', CodeFileAdapter]
+    ])('reads %s in UTF-16 with a byte order mark', async (name, Adapter) => {
+      for (const bytes of [utf16le, utf16be]) {
+        const adapter = new Adapter(await createTempFile(name, bytes), 1024 * 1024)
+        expect(await adapter.getContent()).toBe(text)
+        expect(await adapter.getLLMContent()).toContain('张三')
+      }
+    })
+
+    it('keeps the text before a cut UTF-16 character and reads a lone mark as empty', async () => {
+      const read = async (bytes: Buffer) =>
+        new TextFileAdapter(await createTempFile('cut.txt', bytes), 1024 * 1024).getContent()
+      const emoji = Buffer.from('\uFEFF好😀', 'utf16le')
+
+      expect(await read(emoji.subarray(0, 5))).toBe('好\uFFFD')
+      expect(await read(emoji.subarray(0, 6))).toBe('好\uFFFD')
+      expect(await read(emoji.subarray(0, 2))).toBe('')
+    })
+
+    it('reads every other file as UTF-8, as before', async () => {
+      for (const bytes of [
+        Buffer.from(text),
+        Buffer.from(`\uFEFF${text}`),
+        Buffer.from(text).subarray(0, 13),
+        utf16le.subarray(2),
+        // UTF-32 LE starts with the UTF-16 LE mark
+        Buffer.from([0xff, 0xfe, 0, 0, 0x41, 0, 0, 0])
+      ]) {
+        const adapter = new TextFileAdapter(await createTempFile('other.txt', bytes), 1024 * 1024)
+        expect(await adapter.getContent()).toBe(bytes.toString('utf-8'))
+      }
+    })
+  })
 
   it('generates table previews for TSV files', async () => {
     const filePath = await createTempFile(
@@ -372,5 +417,91 @@ describe('file adapters', () => {
       expect(data[1]).toBeGreaterThan(240)
       expect(data[2]).toBeGreaterThan(240)
     }
+  })
+
+  describe('Word documents', () => {
+    const xml = (body: string) =>
+      strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>${body}`)
+    const makeDocx = async (paragraphs: Array<{ text: string; style?: string }>) => {
+      const body = paragraphs
+        .map(({ text, style }) => {
+          const pPr = style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ''
+          return `<w:p>${pPr}<w:r><w:t>${text}</w:t></w:r></w:p>`
+        })
+        .join('')
+      const files: Record<string, Uint8Array> = {
+        '[Content_Types].xml': xml(
+          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+            '<Default Extension="xml" ContentType="application/xml"/>' +
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+            '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
+            '</Types>'
+        ),
+        '_rels/.rels': xml(
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+            '</Relationships>'
+        ),
+        'word/_rels/document.xml.rels': xml(
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+            '</Relationships>'
+        ),
+        'word/styles.xml': xml(
+          '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+            '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>' +
+            '<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/></w:style>' +
+            '</w:styles>'
+        ),
+        'word/document.xml': xml(
+          `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`
+        )
+      }
+      const filePath = await createTempFile('sample.docx', Buffer.from(zipSync(files)))
+      return new DocFileAdapter(filePath, 1024 * 1024)
+    }
+
+    it('keeps heading markers on their own pages when text precedes the first heading', async () => {
+      const adapter = await makeDocx([
+        { text: 'Intro paragraph' },
+        { text: 'First Section', style: 'Heading1' },
+        { text: 'Body one' },
+        { text: 'Second Section', style: 'Heading2' },
+        { text: 'Body two' }
+      ])
+
+      const content = await adapter.getLLMContent()
+
+      expect(content).toContain('* **Total Pages:** 3')
+      const pages = content!.split(/### Page \d+/).slice(1)
+      expect(pages).toHaveLength(3)
+      expect(pages[0]).toContain('Intro paragraph')
+      expect(pages[0]).not.toMatch(/^#\s*$/m)
+      expect(pages[1]).toContain('# First Section')
+      expect(pages[1]).toContain('Body one')
+      expect(pages[1]).not.toMatch(/^##\s*$/m)
+      expect(pages[2]).toContain('## Second Section')
+      expect(pages[2]).toContain('Body two')
+    })
+
+    it('splits normally when the document begins with a heading', async () => {
+      const adapter = await makeDocx([
+        { text: 'Opening', style: 'Heading1' },
+        { text: 'Details' },
+        { text: 'Next', style: 'Heading2' },
+        { text: 'More details' }
+      ])
+
+      const content = await adapter.getLLMContent()
+
+      expect(content).toContain('* **Total Pages:** 2')
+      const pages = content!.split(/### Page \d+/).slice(1)
+      expect(pages).toHaveLength(2)
+      expect(pages[0]).toContain('# Opening')
+      expect(pages[0]).toContain('Details')
+      expect(pages[1]).toContain('## Next')
+      expect(pages[1]).toContain('More details')
+    })
   })
 })

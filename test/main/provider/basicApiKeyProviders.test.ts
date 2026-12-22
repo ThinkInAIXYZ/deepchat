@@ -1984,6 +1984,82 @@ describe('basic API-key provider registrations', () => {
     }
   )
 
+  it.each([
+    ['', 'https://api.fluence.cloud/v1/models'],
+    ['https://proxy.test/fluence/v1/', 'https://proxy.test/fluence/v1/models']
+  ])('resolves the Fluence chat catalog for %j', async (baseUrl, expectedUrl) => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'fluence')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, baseUrl, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          {
+            id: 'anthropic/claude-sonnet-5.5',
+            object: 'model',
+            owned_by: 'Anthropic',
+            protocols: ['chat/completions', 'messages']
+          },
+          {
+            id: 'deepseek/deepseek-v4.1-flash',
+            object: 'model',
+            owned_by: 'DeepSeek',
+            protocols: ['chat/completions']
+          },
+          {
+            id: 'z-ai/glm-5.3-flashx',
+            object: 'model',
+            owned_by: 'Z.ai',
+            protocols: ['chat/completions']
+          },
+          {
+            id: 'google/gemini-3-pro-image-preview',
+            object: 'model',
+            owned_by: 'Google',
+            protocols: ['chat/completions']
+          },
+          {
+            id: 'anthropic/claude-opus-4.1',
+            object: 'model',
+            owned_by: 'Anthropic',
+            protocols: ['messages']
+          },
+          {
+            id: 'cloudflare/clairic',
+            object: 'model',
+            owned_by: 'Cloudflare',
+            protocols: ['systemone']
+          },
+          { id: 'acme/no-protocols', object: 'model', owned_by: 'Acme' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'anthropic/claude-sonnet-5.5', providerId: 'fluence' }),
+      expect.objectContaining({ id: 'deepseek/deepseek-v4.1-flash', providerId: 'fluence' }),
+      expect.objectContaining({ id: 'z-ai/glm-5.3-flashx', providerId: 'fluence' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      expectedUrl,
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('resolves Inference.net with OpenAI-compatible discovery and a text-generation check', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'inferencenet')!
     expect(defaults).toBeDefined()
