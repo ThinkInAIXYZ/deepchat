@@ -1,6 +1,11 @@
 import { effect, signal, View } from 'nsh'
 import { availableLocales } from 'nsh/i18n'
-import { coreStatus, createConfigClient, createSettingsClient } from '../../../api'
+import {
+  coreStatus,
+  createConfigClient,
+  createDeviceClient,
+  createSettingsClient
+} from '../../../api'
 import {
   applyLocalePreference,
   applyThemePreference,
@@ -36,48 +41,72 @@ const LOCALE_LABELS: Record<string, string> = {
   'ru-RU': 'Русский'
 }
 
+const FONT_SIZE_LABEL_KEYS = [
+  'settings.display.text-sm',
+  'settings.display.text-base',
+  'settings.display.text-lg',
+  'settings.display.text-xl',
+  'settings.display.text-2xl'
+]
+
 export function GeneralSettingsPage() {
   const fontSizeLevel = signal(1)
   const proxyMode = signal<'system' | 'none' | 'custom'>('system')
   const customProxyUrl = signal('')
   const loggingEnabled = signal(true)
   const commandShellPath = signal('')
+  const defaultProjectPath = signal('')
   const saving = signal(false)
+  let hydrated = false
 
   effect(() => {
-    if (coreStatus().state !== 'ready') return
-    const cfg = createConfigClient()
-    void cfg
-      .getProxySettings()
-      .then((res) => {
-        if (res?.mode === 'system' || res?.mode === 'none' || res?.mode === 'custom') {
-          proxyMode.set(res.mode)
-        }
-        if (typeof res?.customProxyUrl === 'string') {
-          customProxyUrl.set(res.customProxyUrl)
-        }
+    const ready = coreStatus().state === 'ready'
+    if (ready && !hydrated) {
+      hydrated = true
+      queueMicrotask(() => {
+        const cfg = createConfigClient()
+        void cfg
+          .getProxySettings()
+          .then((res) => {
+            if (res?.mode === 'system' || res?.mode === 'none' || res?.mode === 'custom') {
+              proxyMode.set(res.mode)
+            }
+            if (typeof res?.customProxyUrl === 'string') {
+              customProxyUrl.set(res.customProxyUrl)
+            }
+          })
+          .catch(() => {})
+        void cfg
+          .getDefaultProjectPath()
+          .then((p) => {
+            if (typeof p === 'string') defaultProjectPath.set(p)
+          })
+          .catch(() => {})
+
+        const settingsClient = createSettingsClient()
+        void settingsClient
+          .getSnapshot(['fontSizeLevel', 'loggingEnabled'])
+          .then((snap) => {
+            if (typeof snap.fontSizeLevel === 'number' && Number.isFinite(snap.fontSizeLevel)) {
+              fontSizeLevel.set(snap.fontSizeLevel)
+            }
+            if (typeof snap.loggingEnabled === 'boolean') {
+              loggingEnabled.set(snap.loggingEnabled)
+            }
+          })
+          .catch(() => {})
+        void settingsClient
+          .getCommandShell()
+          .then((shell) => {
+            if (shell?.gitBashExecutableOverride) {
+              commandShellPath.set(shell.gitBashExecutableOverride)
+            }
+          })
+          .catch(() => {})
       })
-      .catch(() => {})
-    const settingsClient = createSettingsClient()
-    void settingsClient
-      .getSnapshot(['fontSizeLevel', 'loggingEnabled'])
-      .then((snap) => {
-        if (typeof snap.fontSizeLevel === 'number' && Number.isFinite(snap.fontSizeLevel)) {
-          fontSizeLevel.set(snap.fontSizeLevel)
-        }
-        if (typeof snap.loggingEnabled === 'boolean') {
-          loggingEnabled.set(snap.loggingEnabled)
-        }
-      })
-      .catch(() => {})
-    void settingsClient
-      .getCommandShell()
-      .then((shell) => {
-        if (shell?.gitBashExecutableOverride) {
-          commandShellPath.set(shell.gitBashExecutableOverride)
-        }
-      })
-      .catch(() => {})
+    } else if (!ready) {
+      hydrated = false
+    }
   })
 
   const localeOptions = () => [
@@ -103,6 +132,7 @@ export function GeneralSettingsPage() {
         if (proxyMode() === 'custom') {
           await cfg.setCustomProxyUrl(customProxyUrl())
         }
+        await cfg.setDefaultProjectPath(defaultProjectPath().trim() || null)
         await createSettingsClient().update([
           { key: 'fontSizeLevel', value: fontSizeLevel() },
           { key: 'loggingEnabled', value: loggingEnabled() }
@@ -187,8 +217,9 @@ export function GeneralSettingsPage() {
         />
 
         <Slider
-          label={tr('settings.display.fontSize')}
-          showValue
+          label={`${tr('settings.display.fontSize')} (${tr(
+            FONT_SIZE_LABEL_KEYS[Math.min(4, Math.max(0, fontSizeLevel()))]
+          )})`}
           value={fontSizeLevel()}
           min={0}
           max={4}
@@ -225,6 +256,37 @@ export function GeneralSettingsPage() {
             </View>
           }
         />
+
+        <View class="flex-row items-end gap-2">
+          <Input
+            label={tr('chat.workspace.title')}
+            value={defaultProjectPath()}
+            placeholder="/path/to/workspace"
+            class="flex-1"
+            onChange={(v) => {
+              defaultProjectPath.set(v)
+              markSettingsDirty(true)
+            }}
+          />
+          <Button
+            variant="outline"
+            size="md"
+            icon="folder-open"
+            label={tr('common.open')}
+            onPress={() => {
+              if (coreStatus().state !== 'ready') return
+              void createDeviceClient()
+                .selectDirectory()
+                .then((res) => {
+                  if (!res.canceled && res.filePaths.length > 0) {
+                    defaultProjectPath.set(res.filePaths[0])
+                    markSettingsDirty(true)
+                  }
+                })
+                .catch(() => {})
+            }}
+          />
+        </View>
       </SettingsSectionCard>
 
       <SettingsSectionCard title={tr('settings.common.proxyMode')}>
@@ -260,9 +322,9 @@ export function GeneralSettingsPage() {
         </If>
       </SettingsSectionCard>
 
-      <SettingsSectionCard title={tr('settings.common.loggingEnabled')}>
+      <SettingsSectionCard title={tr('settings.common.commandShell.title')}>
         <Input
-          label="Shell"
+          label={tr('settings.common.commandShell.title')}
           value={commandShellPath()}
           placeholder="/bin/zsh"
           onChange={(v) => {
@@ -273,13 +335,26 @@ export function GeneralSettingsPage() {
         <SettingsFieldRow
           label={tr('settings.common.loggingEnabled')}
           control={
-            <Switch
-              checked={loggingEnabled()}
-              onChange={(checked) => {
-                loggingEnabled.set(checked)
-                markSettingsDirty(true)
-              }}
-            />
+            <View class="flex-row items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                icon="folder-open"
+                label={tr('settings.mcp.viewLogs')}
+                onPress={() => {
+                  if (coreStatus().state === 'ready') {
+                    void createConfigClient().openLoggingFolder()
+                  }
+                }}
+              />
+              <Switch
+                checked={loggingEnabled()}
+                onChange={(checked) => {
+                  loggingEnabled.set(checked)
+                  markSettingsDirty(true)
+                }}
+              />
+            </View>
           }
         />
       </SettingsSectionCard>

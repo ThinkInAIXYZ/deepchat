@@ -7,7 +7,7 @@ import {
   shellInfo,
   type AppUpdate
 } from 'nsh/updater'
-import { Badge, Button, InlineError, pushToast } from '../../ui'
+import { Badge, Button, InlineError, pushToast, tr } from '../../ui'
 
 export function UpdateManager() {
   const checking = signal(false)
@@ -15,16 +15,16 @@ export function UpdateManager() {
   const downloaded = signal(false)
   const progressText = signal<string | null>(null)
   const available = signal<AppUpdate | null>(null)
-  const statusText = signal<string>('Up to date or running in local dev mode.')
+  const statusText = signal<string | null>(null)
   const errorText = signal<string | null>(null)
   let abortController: AbortController | null = null
 
-  let runtimeLabel = 'nsh'
+  let runtimeLabel = 'NSH'
   try {
     const info = shellInfo()
-    runtimeLabel = `NSH ${info.nshVersion}${info.version ? ` · Shell ${info.version}` : ''}`
+    runtimeLabel = `NSH ${info.nshVersion}${info.version ? ` · ${info.version}` : ''}`
   } catch {
-    runtimeLabel = 'NSH Development Runtime'
+    runtimeLabel = 'NSH Runtime'
   }
 
   const handleCheck = async () => {
@@ -34,9 +34,9 @@ export function UpdateManager() {
       const result = await checkForUpdate()
       available.set(result)
       if (result) {
-        statusText.set(`Update available: v${result.version}`)
+        statusText.set(tr('update.versionAvailable', { version: result.version }))
       } else {
-        statusText.set('DeepChat is up to date.')
+        statusText.set(tr('update.alreadyUpToDate'))
       }
     } catch (err) {
       errorText.set(err instanceof Error ? err.message : String(err))
@@ -56,15 +56,15 @@ export function UpdateManager() {
             prog.total && prog.total > 0 ? Math.round((prog.received / prog.total) * 100) : null
           progressText.set(
             pct !== null
-              ? `Downloading... ${pct}% (${Math.round(prog.received / 1024)} KB)`
-              : `Downloading... ${Math.round(prog.received / 1024)} KB`
+              ? `${tr('update.downloading')} ${pct}% (${Math.round(prog.received / 1024)} KB)`
+              : `${tr('update.downloading')} (${Math.round(prog.received / 1024)} KB)`
           )
         },
         { signal: abortController.signal }
       )
       downloaded.set(true)
-      progressText.set('Download verified (zstd delta / signature OK).')
-      pushToast({ title: 'Update ready to install', tone: 'success' })
+      progressText.set(tr('update.installUpdate'))
+      pushToast({ title: tr('update.installUpdate'), tone: 'success' })
     } catch (err) {
       errorText.set(err instanceof Error ? err.message : String(err))
     } finally {
@@ -82,13 +82,15 @@ export function UpdateManager() {
           variant="outline"
           size="sm"
           icon="refresh-cw"
-          label="Check for Updates"
+          label={checking() ? tr('settings.about.checking') : tr('about.checkUpdateButton')}
           loading={checking()}
           onPress={() => void handleCheck()}
         />
       </View>
 
-      <Text class="text-xs text-muted-foreground">{statusText()}</Text>
+      <Text class="text-xs text-muted-foreground">
+        {statusText() ?? tr('settings.about.latestVersion')}
+      </Text>
 
       <If when={progressText()}>{(msg) => <Text class="text-xs text-foreground">{msg()}</Text>}</If>
 
@@ -98,8 +100,13 @@ export function UpdateManager() {
         {(upd) => (
           <View class="rounded-lg border border-border bg-background p-3 gap-2">
             <View class="flex-row items-center justify-between">
-              <Text class="text-xs font-semibold text-foreground">Version {upd().version}</Text>
-              <Badge label={upd().canInstall ? 'Delta Ready' : 'Manual'} variant="info" />
+              <Text class="text-xs font-semibold text-foreground">
+                {tr('update.version')} {upd().version}
+              </Text>
+              <Badge
+                label={upd().canInstall ? tr('update.autoUpdate') : tr('update.githubDownload')}
+                variant="info"
+              />
             </View>
             <If when={upd().notes}>
               {(notes) => <Text class="text-xs text-muted-foreground">{notes()}</Text>}
@@ -110,7 +117,7 @@ export function UpdateManager() {
                   variant="primary"
                   size="sm"
                   icon="download"
-                  label="Download Update"
+                  label={tr('update.installUpdate')}
                   onPress={() => void handleDownload()}
                 />
               </If>
@@ -118,7 +125,7 @@ export function UpdateManager() {
                 <Button
                   variant="destructive"
                   size="sm"
-                  label="Cancel"
+                  label={tr('common.cancel')}
                   onPress={() => abortController?.abort()}
                 />
               </If>
@@ -126,13 +133,13 @@ export function UpdateManager() {
                 <Button
                   variant="primary"
                   size="sm"
-                  label="Install & Restart"
+                  label={tr('update.installNow')}
                   onPress={() => void installAndRestart()}
                 />
                 <Button
                   variant="outline"
                   size="sm"
-                  label="Install on Quit"
+                  label={tr('update.later')}
                   onPress={() => void installOnQuit()}
                 />
               </If>

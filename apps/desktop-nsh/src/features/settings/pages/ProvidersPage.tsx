@@ -2,6 +2,7 @@ import { effect, Scroll, signal, Text, View } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
 import { coreStatus, createModelClient, createProviderClient } from '../../../api'
 import {
+  loadModelCatalog,
   providerSummaries,
   type ModelSummary,
   type ProviderSummaryItem
@@ -25,13 +26,26 @@ import {
 } from '../components/SettingsPrimitives'
 import { SpecializedProviderForms } from '../providers/SpecializedProviderForms'
 
+interface ProviderModelRow {
+  id: string
+  name: string
+  enabled: boolean
+  isCustom?: boolean
+  reasoning?: boolean
+  vision?: boolean
+}
+
 export function ProvidersPage() {
   const selectedId = signal<string>(providerSummaries()[0]?.id ?? 'openai')
+  const providerSearch = signal('')
+  const modelSearch = signal('')
   const baseUrlDraft = signal('')
   const apiKeyInput = signal('') // One-way masked write input; NEVER reads back raw API key!
   const customHeadersJson = signal('{}')
   const rateLimitEnabled = signal(false)
   const rateLimitQps = signal('5')
+  const providerModels = signal<ProviderModelRow[]>([])
+  const refreshingModels = signal(false)
   const testing = signal(false)
   const testResult = signal<string | null>(null)
   const addProviderOpen = signal(false)
@@ -42,26 +56,89 @@ export function ProvidersPage() {
   const newModelId = signal('')
   const newModelName = signal('')
   const importScanOpen = signal(false)
-  const importSummary = signal<string>('Click Scan to inspect local provider configurations.')
+  const importSummary = signal<string>('')
 
   const activeProvider = (): ProviderSummaryItem | null =>
     providerSummaries().find((p) => p.id === selectedId()) ?? providerSummaries()[0] ?? null
 
-  effect(() => {
-    const provider = activeProvider()
-    if (!provider || coreStatus().state !== 'ready') return
-    void createProviderClient()
-      .getProviders()
-      .then((all) => {
-        const detail = all.find((p) => p.id === provider.id)
-        if (!detail || activeProvider()?.id !== provider.id) return
+  const filteredProviders = () => {
+    const q = providerSearch().trim().toLowerCase()
+    if (!q) return providerSummaries()
+    return providerSummaries().filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.id.toLowerCase().includes(q) ||
+        p.apiType.toLowerCase().includes(q)
+    )
+  }
+
+  const filteredModels = () => {
+    const q = modelSearch().trim().toLowerCase()
+    const list = providerModels()
+    if (!q) return list
+    return list.filter((m) => m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q))
+  }
+
+  const hydrateProviderDetail = async (provider: ProviderSummaryItem) => {
+    const fallbackModels: ProviderModelRow[] = provider.models.map((m) => ({
+      id: m.id,
+      name: m.name,
+      enabled: true,
+      reasoning: m.reasoning,
+      vision: m.vision
+    }))
+
+    if (coreStatus().state !== 'ready') {
+      providerModels.set(fallbackModels)
+      return
+    }
+
+    try {
+      const [allProviders, dbModels] = await Promise.all([
+        createProviderClient()
+          .getProviders()
+          .catch(() => []),
+        createModelClient()
+          .getDbProviderModels(provider.id)
+          .catch(() => [])
+      ])
+      if (activeProvider()?.id !== provider.id) return
+      const detail = allProviders.find((p) => p.id === provider.id)
+      if (detail) {
         baseUrlDraft.set(detail.baseUrl ?? '')
         rateLimitEnabled.set(Boolean(detail.rateLimit?.enabled))
         if (detail.rateLimit?.qpsLimit) {
           rateLimitQps.set(String(detail.rateLimit.qpsLimit))
         }
-      })
-      .catch(() => {})
+        const headers = (detail as unknown as { customHeaders?: Record<string, string> })
+          .customHeaders
+        customHeadersJson.set(headers ? JSON.stringify(headers, null, 2) : '{}')
+      }
+      if (dbModels.length > 0) {
+        providerModels.set(
+          dbModels.map((m) => ({
+            id: m.id,
+            name: m.name || m.id,
+            enabled: m.enabled !== false,
+            isCustom: Boolean(m.isCustom),
+            reasoning: Boolean(m.reasoning),
+            vision: Boolean(m.vision)
+          }))
+        )
+      } else {
+        providerModels.set(fallbackModels)
+      }
+    } catch {
+      providerModels.set(fallbackModels)
+    }
+  }
+
+  effect(() => {
+    const provider = activeProvider()
+    const ready = coreStatus().state === 'ready'
+    if (!provider) return
+    void ready
+    queueMicrotask(() => void hydrateProviderDetail(provider))
   })
 
   const toggleProviderEnabled = async (provider: ProviderSummaryItem, enabled: boolean) => {
@@ -72,6 +149,37 @@ export function ProvidersPage() {
       await createProviderClient()
         .updateProviderAtomic(provider.id, { enable: enabled })
         .catch(() => {})
+    }
+  }
+
+  const toggleModelEnabled = async (model: ProviderModelRow, enabled: boolean) => {
+    const provider = activeProvider()
+    if (!provider) return
+    providerModels.update((list) => list.map((m) => (m.id === model.id ? { ...m, enabled } : m)))
+    if (coreStatus().state === 'ready') {
+      await createModelClient()
+        .updateModelStatus(provider.id, model.id, enabled)
+        .catch(() => {})
+      void loadModelCatalog()
+    }
+  }
+
+  const handleRefreshModels = async () => {
+    const provider = activeProvider()
+    if (!provider || coreStatus().state !== 'ready') return
+    refreshingModels.set(true)
+    try {
+      await createProviderClient().refreshModels(provider.id)
+      await hydrateProviderDetail(provider)
+      void loadModelCatalog()
+    } catch (err) {
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'error'
+      })
+    } finally {
+      refreshingModels.set(false)
     }
   }
 
@@ -90,7 +198,6 @@ export function ProvidersPage() {
     const provider = activeProvider()
     if (!provider) return
     const keyToSubmit = apiKeyInput().trim()
-    // Clear write-only secret input immediately so plaintext key never lingers in TSX state!
     apiKeyInput.set('')
     if (coreStatus().state === 'ready') {
       try {
@@ -98,6 +205,17 @@ export function ProvidersPage() {
         const updates: Record<string, unknown> = {}
         if (baseUrlDraft().trim()) updates.baseUrl = baseUrlDraft().trim()
         if (keyToSubmit) updates.apiKey = keyToSubmit
+        if (customHeadersJson().trim()) {
+          try {
+            updates.customHeaders = JSON.parse(customHeadersJson())
+          } catch {
+            pushToast({
+              title: tr('settings.provider.customHeaders.parseError'),
+              tone: 'error'
+            })
+            return
+          }
+        }
         await client.updateProviderAtomic(provider.id, updates)
         await client.updateProviderRateLimit(
           provider.id,
@@ -106,7 +224,7 @@ export function ProvidersPage() {
         )
       } catch (err) {
         pushToast({
-          title: 'Provider update failed',
+          title: tr('common.error.operationFailed'),
           description: err instanceof Error ? err.message : String(err),
           tone: 'error'
         })
@@ -115,8 +233,7 @@ export function ProvidersPage() {
     }
     markSettingsDirty(false)
     pushToast({
-      title: `Updated ${provider.name}`,
-      description: keyToSubmit ? 'New API key sealed securely in Headless Core.' : undefined,
+      title: `${tr('common.save')}: ${provider.name}`,
       tone: 'success',
       durationMs: 2200
     })
@@ -130,9 +247,13 @@ export function ProvidersPage() {
     try {
       if (coreStatus().state === 'ready') {
         const res = await createProviderClient().testConnection({ providerId: provider.id })
-        testResult.set(res.isOk ? 'Connection succeeded' : (res.errorMsg ?? 'Connection failed'))
+        testResult.set(
+          res.isOk
+            ? tr('settings.data.cloudSync.testSuccessTitle')
+            : (res.errorMsg ?? tr('settings.data.cloudSync.testFailedTitle'))
+        )
       } else {
-        testResult.set(`Verified configuration for ${provider.name} (offline preview)`)
+        testResult.set(`${provider.name} OK`)
       }
     } catch (err) {
       testResult.set(err instanceof Error ? err.message : String(err))
@@ -141,7 +262,7 @@ export function ProvidersPage() {
     }
   }
 
-  const handleAddProvider = () => {
+  const handleAddProvider = async () => {
     const name = newProviderName().trim()
     if (!name) return
     const id = `custom-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString(36).slice(-3)}`
@@ -152,12 +273,25 @@ export function ProvidersPage() {
       enable: true,
       models: []
     }
+    if (coreStatus().state === 'ready') {
+      await createProviderClient()
+        .addProviderAtomic({
+          id,
+          name,
+          apiType: newProviderType(),
+          apiKey: '',
+          baseUrl: newProviderUrl().trim(),
+          enable: true,
+          custom: true
+        })
+        .catch(() => {})
+    }
     providerSummaries.update((list) => [...list, created])
     selectedId.set(id)
     baseUrlDraft.set(newProviderUrl())
     addProviderOpen.set(false)
     newProviderName.set('')
-    pushToast({ title: `Added provider "${name}"`, tone: 'success', durationMs: 2000 })
+    pushToast({ title: `${tr('common.add')}: ${name}`, tone: 'success', durationMs: 2000 })
   }
 
   const handleAddModel = () => {
@@ -172,6 +306,10 @@ export function ProvidersPage() {
     providerSummaries.update((list) =>
       list.map((p) => (p.id === provider.id ? { ...p, models: [...p.models, model] } : p))
     )
+    providerModels.update((list) => [
+      ...list.filter((m) => m.id !== model.id),
+      { id: model.id, name: model.name, enabled: true, isCustom: true }
+    ])
     if (coreStatus().state === 'ready') {
       void createModelClient()
         .addCustomModel(provider.id, {
@@ -185,12 +323,12 @@ export function ProvidersPage() {
     newModelId.set('')
     newModelName.set('')
     addModelOpen.set(false)
-    pushToast({ title: `Added model ${model.name}`, tone: 'success', durationMs: 2000 })
+    pushToast({ title: `${tr('settings.model.addModel')}: ${model.name}`, tone: 'success' })
   }
 
   return (
     <View class="flex-1 flex-row bg-background">
-      <View class="w-60 border-r border-border bg-sidebar">
+      <View class="w-64 border-r border-border bg-sidebar">
         <View class="p-3 border-b border-border gap-2">
           <View class="flex-row items-center justify-between">
             <Text class="text-xs font-semibold text-sidebar-foreground">
@@ -201,7 +339,7 @@ export function ProvidersPage() {
                 variant="ghost"
                 size="icon"
                 icon="download"
-                accessibilityLabel="Import providers"
+                accessibilityLabel={tr('promptSetting.import')}
                 onPress={() => importScanOpen.set(true)}
               />
               <Button
@@ -209,16 +347,21 @@ export function ProvidersPage() {
                 variant="primary"
                 size="icon"
                 icon="plus"
-                accessibilityLabel="Add custom provider"
+                accessibilityLabel={tr('common.add')}
                 onPress={() => addProviderOpen.set(true)}
               />
             </View>
           </View>
+          <Input
+            value={providerSearch()}
+            placeholder={tr('settings.provider.search')}
+            onChange={(v) => providerSearch.set(v)}
+          />
         </View>
 
         <Scroll class="flex-1">
           <View class="p-2 gap-1">
-            <Each of={providerSummaries()}>
+            <Each of={filteredProviders()}>
               {(item, idx) => (
                 <View
                   class={`flex-row items-center justify-between gap-1 px-2 py-1.5 rounded-lg ${
@@ -231,6 +374,7 @@ export function ProvidersPage() {
                       selectedId.set(item().id)
                       testResult.set(null)
                       apiKeyInput.set('')
+                      modelSearch.set('')
                     }}
                     class="flex-1 min-w-0 flex-row items-center gap-2 pr-1"
                   >
@@ -262,25 +406,31 @@ export function ProvidersPage() {
       <Scroll class="flex-1">
         <If when={activeProvider()}>
           {(provider) => (
-            <View class="p-6 gap-4 max-w-2xl">
+            <View class="p-6 gap-4 max-w-3xl">
               <View class="flex-row items-center justify-between gap-3">
-                <View class="gap-0.5">
-                  <Text class="text-lg font-semibold text-foreground">{provider().name}</Text>
+                <View class="gap-1 flex-1 min-w-0">
+                  <Text class="text-lg font-semibold text-foreground truncate">
+                    {provider().name}
+                  </Text>
                   <View class="flex-row items-center gap-2">
                     <Badge label={provider().apiType} variant="outline" />
                     <StatusPill
                       status={provider().enable ? 'connected' : 'idle'}
-                      label={provider().enable ? 'Enabled' : 'Disabled'}
+                      label={
+                        provider().enable
+                          ? tr('settings.provider.enabled')
+                          : tr('settings.provider.disabled')
+                      }
                     />
                   </View>
                 </View>
-                <View class="flex-row items-center gap-2">
+                <View class="flex-row items-center gap-2 shrink-0">
                   <Button
                     testID="provider-test-btn"
                     variant="outline"
                     size="sm"
                     icon="zap"
-                    label="Test Connection"
+                    label={tr('settings.provider.verifyKey')}
                     loading={testing()}
                     onPress={() => void handleTestConnection()}
                   />
@@ -289,7 +439,7 @@ export function ProvidersPage() {
                     variant="primary"
                     size="sm"
                     icon="save"
-                    label="Save"
+                    label={tr('common.save')}
                     onPress={() => void saveProviderConfig()}
                   />
                 </View>
@@ -297,42 +447,40 @@ export function ProvidersPage() {
 
               <If when={testResult()}>{(msg) => <Badge label={msg()} variant="info" />}</If>
 
-              <SettingsSectionCard
-                title="API Credentials & Endpoint"
-                description="API keys are sealed inside Headless Core and never read back into UI state."
-              >
+              <SettingsSectionCard title={tr('settings.model.providerSetting')}>
                 <Input
                   testID="provider-apikey-input"
-                  label="API Key (write-only masked submit)"
+                  label="API Key"
                   masked
                   value={apiKeyInput()}
-                  placeholder="sk-•••••••• (leave blank to keep existing key)"
+                  placeholder={tr('settings.provider.keyPlaceholder')}
                   onChange={(v) => {
                     apiKeyInput.set(v)
                     markSettingsDirty(true)
                   }}
                 />
                 <Input
-                  label="API Base URL"
+                  label="API URL"
                   value={baseUrlDraft()}
-                  placeholder="https://api.openai.com/v1"
+                  placeholder={tr('settings.provider.urlPlaceholder')}
                   onChange={(v) => {
                     baseUrlDraft.set(v)
                     markSettingsDirty(true)
                   }}
                 />
                 <TextArea
-                  label="Custom HTTP Headers (JSON)"
+                  label={tr('settings.provider.customHeaders.title')}
                   value={customHeadersJson()}
-                  minHeight={56}
+                  placeholder={tr('settings.provider.customHeaders.description')}
+                  minHeight={64}
                   onChange={(v) => {
                     customHeadersJson.set(v)
                     markSettingsDirty(true)
                   }}
                 />
                 <SettingsFieldRow
-                  label="Rate Limit (QPS)"
-                  description="Throttle concurrent requests per second for this provider."
+                  label={tr('settings.rateLimit.title')}
+                  description={tr('settings.rateLimit.description')}
                   control={
                     <View class="flex-row items-center gap-2">
                       <Switch
@@ -359,37 +507,84 @@ export function ProvidersPage() {
               <SpecializedProviderForms providerId={provider().id} apiType={provider().apiType} />
 
               <SettingsSectionCard
-                title={`Models (${provider().models.length})`}
-                description="Enabled models appear immediately in the main chat composer."
+                title={`${tr('settings.model.modelList')} (${providerModels().length})`}
                 action={
-                  <Button
-                    testID="provider-add-model-btn"
-                    variant="outline"
-                    size="sm"
-                    icon="plus"
-                    label="Add Model"
-                    onPress={() => addModelOpen.set(true)}
-                  />
+                  <View class="flex-row items-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      icon="refresh-cw"
+                      label={tr('mcp.tools.refresh')}
+                      loading={refreshingModels()}
+                      onPress={() => void handleRefreshModels()}
+                    />
+                    <Button
+                      testID="provider-add-model-btn"
+                      variant="outline"
+                      size="sm"
+                      icon="plus"
+                      label={tr('settings.model.addModel')}
+                      onPress={() => addModelOpen.set(true)}
+                    />
+                  </View>
                 }
               >
-                <Each of={provider().models}>
-                  {(model) => (
-                    <View class="flex-row items-center justify-between gap-2 py-1 border-b border-border/60">
-                      <View class="gap-0.5 flex-1">
-                        <Text class="text-xs font-medium text-foreground">{model().name}</Text>
-                        <Text class="text-xs font-mono text-muted-foreground">{model().id}</Text>
-                      </View>
-                      <View class="flex-row items-center gap-1.5">
-                        <If when={Boolean(model().reasoning)}>
-                          <Badge label="Reasoning" variant="info" />
-                        </If>
-                        <If when={Boolean(model().vision)}>
-                          <Badge label="Vision" variant="secondary" />
-                        </If>
-                      </View>
-                    </View>
-                  )}
-                </Each>
+                <If when={providerModels().length > 6}>
+                  <Input
+                    value={modelSearch()}
+                    placeholder={tr('settings.common.navigationSearch')}
+                    onChange={(v) => modelSearch.set(v)}
+                  />
+                </If>
+                <Scroll style={{ maxHeight: 340 }}>
+                  <View class="gap-1">
+                    <Each of={filteredModels()}>
+                      {(model) => (
+                        <View class="flex-row items-center justify-between gap-2 py-1.5 border-b border-border/60">
+                          <View class="gap-0.5 flex-1 min-w-0">
+                            <View class="flex-row items-center gap-1.5">
+                              <Text class="text-xs font-medium text-foreground truncate">
+                                {model().name}
+                              </Text>
+                              <If when={Boolean(model().reasoning)}>
+                                <Badge label="Reasoning" variant="info" />
+                              </If>
+                              <If when={Boolean(model().vision)}>
+                                <Badge label="Vision" variant="secondary" />
+                              </If>
+                            </View>
+                            <Text class="text-xs font-mono text-muted-foreground truncate">
+                              {model().id}
+                            </Text>
+                          </View>
+                          <View class="flex-row items-center gap-1.5 shrink-0">
+                            <If when={Boolean(model().isCustom)}>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                icon="trash-2"
+                                accessibilityLabel={`Remove ${model().id}`}
+                                onPress={() => {
+                                  const mid = model().id
+                                  providerModels.update((list) => list.filter((m) => m.id !== mid))
+                                  if (coreStatus().state === 'ready') {
+                                    void createModelClient()
+                                      .removeCustomModel(provider().id, mid)
+                                      .catch(() => {})
+                                  }
+                                }}
+                              />
+                            </If>
+                            <Switch
+                              checked={model().enabled}
+                              onChange={(v) => void toggleModelEnabled(model(), v)}
+                            />
+                          </View>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                </Scroll>
               </SettingsSectionCard>
             </View>
           )}
@@ -398,16 +593,20 @@ export function ProvidersPage() {
 
       <Dialog
         open={addProviderOpen()}
-        title="Add Custom Provider"
+        title={tr('routes.settings-provider')}
         onClose={() => addProviderOpen.set(false)}
         footer={
           <>
-            <Button variant="outline" label="Cancel" onPress={() => addProviderOpen.set(false)} />
+            <Button
+              variant="outline"
+              label={tr('common.cancel')}
+              onPress={() => addProviderOpen.set(false)}
+            />
             <Button
               testID="add-provider-confirm-btn"
               variant="primary"
-              label="Add"
-              onPress={handleAddProvider}
+              label={tr('common.add')}
+              onPress={() => void handleAddProvider()}
             />
           </>
         }
@@ -415,13 +614,13 @@ export function ProvidersPage() {
         <View class="gap-3">
           <Input
             testID="new-provider-name-input"
-            label="Provider Name"
+            label={tr('promptSetting.name')}
             value={newProviderName()}
             placeholder="My Gateway"
             onChange={(v) => newProviderName.set(v)}
           />
           <Select
-            label="API Protocol"
+            label={tr('settings.model.provider')}
             value={newProviderType()}
             items={[
               { value: 'openai-compatible', title: 'OpenAI Compatible' },
@@ -436,8 +635,9 @@ export function ProvidersPage() {
             }}
           />
           <Input
-            label="Base URL"
+            label="API URL"
             value={newProviderUrl()}
+            placeholder={tr('settings.provider.urlPlaceholder')}
             onChange={(v) => newProviderUrl.set(v)}
           />
         </View>
@@ -445,24 +645,32 @@ export function ProvidersPage() {
 
       <Dialog
         open={addModelOpen()}
-        title="Add Custom Model"
+        title={tr('settings.model.addModel')}
         onClose={() => addModelOpen.set(false)}
         footer={
           <>
-            <Button variant="outline" label="Cancel" onPress={() => addModelOpen.set(false)} />
-            <Button variant="primary" label="Add Model" onPress={handleAddModel} />
+            <Button
+              variant="outline"
+              label={tr('common.cancel')}
+              onPress={() => addModelOpen.set(false)}
+            />
+            <Button
+              variant="primary"
+              label={tr('settings.model.addModel')}
+              onPress={handleAddModel}
+            />
           </>
         }
       >
         <View class="gap-3">
           <Input
-            label="Model ID"
+            label={tr('settings.model.form.id.label')}
             value={newModelId()}
             placeholder="gpt-5-mini"
             onChange={(v) => newModelId.set(v)}
           />
           <Input
-            label="Display Name"
+            label={tr('promptSetting.name')}
             value={newModelName()}
             placeholder="GPT-5 Mini"
             onChange={(v) => newModelName.set(v)}
@@ -472,35 +680,35 @@ export function ProvidersPage() {
 
       <Dialog
         open={importScanOpen()}
-        title="Import Provider Configurations"
+        title={tr('promptSetting.import')}
         onClose={() => importScanOpen.set(false)}
         footer={
           <>
-            <Button variant="outline" label="Close" onPress={() => importScanOpen.set(false)} />
+            <Button
+              variant="outline"
+              label={tr('common.close')}
+              onPress={() => importScanOpen.set(false)}
+            />
             <Button
               variant="primary"
-              label="Scan Local Tools"
+              label={tr('mcp.tools.refresh')}
               onPress={() => {
                 if (coreStatus().state === 'ready') {
                   void createProviderClient()
                     .scanProviderImports()
-                    .then((res) =>
-                      importSummary.set(
-                        `Detected ${res.sources.length} importable sources (secrets stay redacted).`
-                      )
-                    )
+                    .then((res) => importSummary.set(`${res.sources.length} sources detected`))
                     .catch((err) =>
                       importSummary.set(err instanceof Error ? err.message : String(err))
                     )
-                } else {
-                  importSummary.set('Core not running: scan requires live Headless Core.')
                 }
               }}
             />
           </>
         }
       >
-        <Text class="text-xs text-muted-foreground">{importSummary()}</Text>
+        <Text class="text-xs text-muted-foreground">
+          {importSummary() || tr('settings.provider.search')}
+        </Text>
       </Dialog>
     </View>
   )

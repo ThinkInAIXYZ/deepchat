@@ -1,4 +1,4 @@
-import { effect, openUrl, platform, signal, View, type JSX } from 'nsh'
+import { effect, openUrl, platform, signal, Text, View, type JSX } from 'nsh'
 import { coreStatus, createConfigClient } from '../../../api'
 import { Badge, Button, Select, tr } from '../../../ui'
 import {
@@ -11,36 +11,67 @@ export const updaterCardSlot = signal<(() => JSX.Element) | null>(null)
 
 export function AboutPage() {
   const channel = signal<'stable' | 'beta'>('beta')
+  let hydrated = false
 
   effect(() => {
-    if (coreStatus().state !== 'ready') return
-    void createConfigClient()
-      .getUpdateChannel()
-      .then((val) => {
-        if (val === 'stable' || val === 'beta') channel.set(val)
+    const ready = coreStatus().state === 'ready'
+    if (ready && !hydrated) {
+      hydrated = true
+      queueMicrotask(() => {
+        void createConfigClient()
+          .getUpdateChannel()
+          .then((val) => {
+            if (val === 'stable' || val === 'beta') channel.set(val)
+          })
+          .catch(() => {})
       })
-      .catch(() => {})
+    } else if (!ready) {
+      hydrated = false
+    }
   })
 
   return (
     <SettingsPageShell title={tr('settings.about.title')}>
-      <SettingsSectionCard title="DeepChat">
-        <View class="flex-row items-center gap-2">
-          <Badge label="DeepChat 1.2.1-beta.1" variant="info" />
-          <Badge label={platform.os} variant="outline" />
+      <SettingsSectionCard title={tr('about.title')} description={tr('about.description')}>
+        <View class="flex-row items-center gap-2 flex-wrap">
+          <Badge label={`${tr('settings.about.version')} 1.2.1-beta.1`} variant="info" />
+          <Badge label={`${tr('about.deviceInfo.platform')}: ${platform.os}`} variant="outline" />
+        </View>
+        <View class="flex-row items-center gap-2 flex-wrap pt-1">
+          <Button
+            variant="outline"
+            size="sm"
+            icon="globe"
+            label={tr('about.website')}
+            onPress={() => void openUrl('https://deepchatai.cn')}
+          />
+          <Button
+            variant="outline"
+            size="sm"
+            icon="external-link"
+            label={tr('update.releaseNotes')}
+            onPress={() => void openUrl('https://github.com/ThinkInAIXYZ/deepchat/releases')}
+          />
+          <Button
+            variant="outline"
+            size="sm"
+            icon="message-square"
+            label={tr('about.feedbackButton')}
+            onPress={() => void openUrl('https://github.com/ThinkInAIXYZ/deepchat/issues')}
+          />
         </View>
       </SettingsSectionCard>
 
-      <SettingsSectionCard title="Updates">
+      <SettingsSectionCard title={tr('about.updateChannel')}>
         <SettingsFieldRow
-          label="Release Channel"
+          label={tr('about.updateChannel')}
           control={
             <View class="w-40">
               <Select
                 value={channel()}
                 items={[
-                  { value: 'stable', title: 'Stable' },
-                  { value: 'beta', title: 'Beta' }
+                  { value: 'stable', title: tr('about.stableChannel') },
+                  { value: 'beta', title: tr('about.betaChannel') }
                 ]}
                 onChange={(val) => {
                   const next = (val === 'stable' ? 'stable' : 'beta') as 'stable' | 'beta'
@@ -58,15 +89,7 @@ export function AboutPage() {
 
         <If when={updaterCardSlot()}>{(render) => render()()}</If>
         <If when={!updaterCardSlot()}>
-          <View class="flex-row items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              icon="external-link"
-              label="Release Notes"
-              onPress={() => void openUrl('https://github.com/ThinkInAIXYZ/deepchat/releases')}
-            />
-          </View>
+          <Text class="text-xs text-muted-foreground">{tr('update.alreadyUpToDate')}</Text>
         </If>
       </SettingsSectionCard>
     </SettingsPageShell>

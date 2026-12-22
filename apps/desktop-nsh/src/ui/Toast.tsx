@@ -1,4 +1,4 @@
-import { signal, Text, token, View } from 'nsh'
+import { Overlay, signal, Text, token, View } from 'nsh'
 import { Button as BaseButton, Toast as BaseToast, ToastStack } from 'nsh/base'
 import { Icon, type IconName } from './Icon'
 
@@ -73,31 +73,35 @@ function toneColor(tone: ToastTone): string {
 
 export function ToastViewport() {
   return (
-    <ToastStack placement="bottomRight" class="p-4 gap-2">
-      <View class="gap-2">
-        <Each of={toasts()}>
-          {(item) => (
-            <BaseToast class="w-80 rounded-lg border border-border bg-card p-3">
-              <View class="flex-row items-start gap-2.5">
-                <Icon name={toneIcon(item().tone)} size={16} color={toneColor(item().tone)} />
-                <View class="flex-1 gap-0.5">
-                  <Text class="text-sm font-medium text-card-foreground">{item().title}</Text>
-                  <If when={Boolean(item().description)}>
-                    <Text class="text-xs text-muted-foreground">{item().description}</Text>
-                  </If>
-                </View>
-                <BaseButton
-                  accessibilityLabel="Dismiss notification"
-                  onPress={() => dismissToast(item().id)}
-                  class="p-0.5 rounded hover:bg-accent"
-                >
-                  <Icon name="x" size={14} />
-                </BaseButton>
-              </View>
-            </BaseToast>
-          )}
-        </Each>
-      </View>
-    </ToastStack>
+    <If when={toasts().length > 0}>
+      <Overlay class="inset-0 pointer-events-none justify-end items-end p-4">
+        <ToastStack placement="bottomRight" class="gap-2 pointer-events-auto">
+          <View class="gap-2">
+            <Each of={toasts()}>
+              {(item) => (
+                <BaseToast class="w-80 rounded-lg border border-border bg-card p-3">
+                  <View class="flex-row items-start gap-2.5">
+                    <Icon name={toneIcon(item().tone)} size={16} color={toneColor(item().tone)} />
+                    <View class="flex-1 gap-0.5">
+                      <Text class="text-sm font-medium text-card-foreground">{item().title}</Text>
+                      <If when={Boolean(item().description)}>
+                        <Text class="text-xs text-muted-foreground">{item().description}</Text>
+                      </If>
+                    </View>
+                    <BaseButton
+                      accessibilityLabel="Dismiss notification"
+                      onPress={() => dismissToast(item().id)}
+                      class="p-0.5 rounded hover:bg-accent"
+                    >
+                      <Icon name="x" size={14} />
+                    </BaseButton>
+                  </View>
+                </BaseToast>
+              )}
+            </Each>
+          </View>
+        </ToastStack>
+      </Overlay>
+    </If>
   )
 }

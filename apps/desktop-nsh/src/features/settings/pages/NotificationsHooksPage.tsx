@@ -1,21 +1,49 @@
-import { signal, Text, View } from 'nsh'
-import type { HookCommandItem } from '@shared/hooksNotifications'
+import { effect, signal, Text, View } from 'nsh'
+import { Button as BaseButton } from 'nsh/base'
+import type { HookCommandItem, HookEventName } from '@shared/hooksNotifications'
 import { coreStatus, createConfigClient } from '../../../api'
-import { Badge, Button, Dialog, Input, pushToast, Switch } from '../../../ui'
+import { Badge, Button, Dialog, Input, pushToast, Switch, tr } from '../../../ui'
 import { SettingsPageShell, SettingsSectionCard } from '../components/SettingsPrimitives'
+
+const ALL_HOOK_EVENTS: HookEventName[] = [
+  'SessionStart',
+  'UserPromptSubmit',
+  'PreToolUse',
+  'PostToolUse',
+  'PostToolUseFailure',
+  'PermissionRequest',
+  'Stop',
+  'SessionEnd'
+]
 
 export function NotificationsHooksPage() {
   const hooks = signal<HookCommandItem[]>([])
-  const addOpen = signal(false)
+  const dialogOpen = signal(false)
+  const editingId = signal<string | null>(null)
   const draftName = signal('')
   const draftCmd = signal('')
+  const draftEvents = signal<HookEventName[]>(['Stop'])
+  let hydrated = false
 
-  if (coreStatus().state === 'ready') {
-    void createConfigClient()
-      .getHooksNotificationsConfig()
-      .then((cfg) => hooks.set(cfg.hooks))
-      .catch(() => {})
+  const refresh = async () => {
+    if (coreStatus().state !== 'ready') return
+    try {
+      const cfg = await createConfigClient().getHooksNotificationsConfig()
+      hooks.set(cfg.hooks ?? [])
+    } catch {
+      // ignore
+    }
   }
+
+  effect(() => {
+    const ready = coreStatus().state === 'ready'
+    if (ready && !hydrated) {
+      hydrated = true
+      queueMicrotask(() => void refresh())
+    } else if (!ready) {
+      hydrated = false
+    }
+  })
 
   const persistHooks = async (next: HookCommandItem[]) => {
     hooks.set(next)
@@ -26,51 +54,93 @@ export function NotificationsHooksPage() {
     }
   }
 
-  const addHook = () => {
+  const openCreate = () => {
+    editingId.set(null)
+    draftName.set('')
+    draftCmd.set('')
+    draftEvents.set(['Stop'])
+    dialogOpen.set(true)
+  }
+
+  const openEdit = (item: HookCommandItem) => {
+    editingId.set(item.id)
+    draftName.set(item.name)
+    draftCmd.set(item.command)
+    draftEvents.set(item.events.length > 0 ? [...item.events] : ['Stop'])
+    dialogOpen.set(true)
+  }
+
+  const toggleDraftEvent = (ev: HookEventName) => {
+    draftEvents.update((list) =>
+      list.includes(ev) ? (list.length > 1 ? list.filter((e) => e !== ev) : list) : [...list, ev]
+    )
+  }
+
+  const saveHook = () => {
     const name = draftName().trim()
     const command = draftCmd().trim()
     if (!name || !command) return
-    const next: HookCommandItem[] = [
-      ...hooks(),
-      {
-        id: `hook-${Date.now()}`,
-        name,
-        command,
-        enabled: true,
-        events: ['Stop']
-      }
-    ]
-    void persistHooks(next)
-    draftName.set('')
-    draftCmd.set('')
-    addOpen.set(false)
+    const events = draftEvents()
+    const currentId = editingId()
+
+    if (currentId) {
+      const next = hooks().map((h) => (h.id === currentId ? { ...h, name, command, events } : h))
+      void persistHooks(next)
+    } else {
+      const next: HookCommandItem[] = [
+        ...hooks(),
+        {
+          id: `hook-${Date.now()}`,
+          name,
+          command,
+          enabled: true,
+          events
+        }
+      ]
+      void persistHooks(next)
+    }
+
+    dialogOpen.set(false)
+    pushToast({ title: tr('common.save'), description: name, tone: 'success' })
   }
 
   return (
     <SettingsPageShell
-      title="Notifications & Lifecycle Hooks"
-      description="Run local notification scripts when sessions finish, pause for approval, or encounter errors."
+      title={tr('settings.notificationsHooks.title')}
+      description={tr('settings.notificationsHooks.description')}
       action={
         <Button
           variant="primary"
           size="sm"
           icon="plus"
-          label="Add Hook"
-          onPress={() => addOpen.set(true)}
+          label={tr('settings.notificationsHooks.commands.newHook')}
+          onPress={openCreate}
         />
       }
     >
-      <SettingsSectionCard title={`Configured Hooks (${hooks().length})`}>
+      <SettingsSectionCard
+        title={`${tr('settings.notificationsHooks.commands.title')} (${hooks().length})`}
+        description={tr('settings.notificationsHooks.commands.guideDescription')}
+      >
         <If when={hooks().length === 0}>
-          <Text class="text-xs text-muted-foreground">No lifecycle hooks configured.</Text>
+          <Text class="text-xs text-muted-foreground">
+            {tr('settings.notificationsHooks.commands.empty')}
+          </Text>
         </If>
         <Each of={hooks()}>
           {(hook) => (
             <View class="rounded-lg border border-border bg-background p-3 gap-2">
               <View class="flex-row items-center justify-between gap-2">
-                <View class="flex-row items-center gap-2 flex-1">
+                <View class="flex-row items-center gap-1.5 flex-1 min-w-0 flex-wrap">
                   <Text class="text-sm font-medium text-foreground">{hook().name}</Text>
-                  <Badge label={hook().events.join(', ')} variant="outline" />
+                  <Each of={hook().events}>
+                    {(ev) => (
+                      <Badge
+                        label={tr(`settings.notificationsHooks.events.${ev()}`)}
+                        variant="outline"
+                      />
+                    )}
+                  </Each>
                 </View>
                 <Switch
                   checked={hook().enabled}
@@ -87,14 +157,16 @@ export function NotificationsHooksPage() {
                   variant="outline"
                   size="sm"
                   icon="play"
-                  label="Test Hook"
+                  label={tr('settings.data.cloudSync.test')}
                   onPress={() => {
                     if (coreStatus().state === 'ready') {
                       void createConfigClient()
                         .testHookCommand(hook().id)
                         .then((res) =>
                           pushToast({
-                            title: res.success ? 'Hook test passed' : 'Hook test failed',
+                            title: res.success
+                              ? tr('settings.data.cloudSync.testSuccessTitle')
+                              : tr('settings.data.cloudSync.testFailedTitle'),
                             tone: res.success ? 'success' : 'error'
                           })
                         )
@@ -102,10 +174,17 @@ export function NotificationsHooksPage() {
                   }}
                 />
                 <Button
+                  variant="outline"
+                  size="sm"
+                  icon="edit-3"
+                  label={tr('promptSetting.editTitle')}
+                  onPress={() => openEdit(hook())}
+                />
+                <Button
                   variant="ghost"
                   size="sm"
                   icon="trash-2"
-                  label="Remove"
+                  label={tr('settings.mcp.removeServer')}
                   onPress={() => void persistHooks(hooks().filter((h) => h.id !== hook().id))}
                 />
               </View>
@@ -115,24 +194,70 @@ export function NotificationsHooksPage() {
       </SettingsSectionCard>
 
       <Dialog
-        open={addOpen()}
-        title="Add Lifecycle Hook"
-        onClose={() => addOpen.set(false)}
+        open={dialogOpen()}
+        width={520}
+        title={
+          editingId()
+            ? tr('promptSetting.editTitle')
+            : tr('settings.notificationsHooks.commands.newHook')
+        }
+        onClose={() => dialogOpen.set(false)}
         footer={
           <>
-            <Button variant="outline" label="Cancel" onPress={() => addOpen.set(false)} />
-            <Button variant="primary" label="Add" onPress={addHook} />
+            <Button
+              variant="outline"
+              label={tr('common.cancel')}
+              onPress={() => dialogOpen.set(false)}
+            />
+            <Button variant="primary" label={tr('common.save')} onPress={saveHook} />
           </>
         }
       >
         <View class="gap-3">
-          <Input label="Name" value={draftName()} onChange={(v) => draftName.set(v)} />
           <Input
-            label="Command"
+            label={tr('settings.notificationsHooks.commands.name')}
+            value={draftName()}
+            placeholder={tr('settings.notificationsHooks.commands.namePlaceholder')}
+            onChange={(v) => draftName.set(v)}
+          />
+          <Input
+            label={tr('settings.notificationsHooks.commands.commandLabel')}
             value={draftCmd()}
-            placeholder={`osascript -e 'display notification "Done"'`}
+            placeholder={tr('settings.notificationsHooks.commands.commandPlaceholder')}
             onChange={(v) => draftCmd.set(v)}
           />
+          <View class="gap-1.5">
+            <Text class="text-xs font-medium text-foreground">
+              {tr('settings.notificationsHooks.events.title')}
+            </Text>
+            <View class="flex-row flex-wrap gap-1.5">
+              <Each of={ALL_HOOK_EVENTS}>
+                {(ev) => {
+                  const selected = () => draftEvents().includes(ev())
+                  return (
+                    <BaseButton
+                      onPress={() => toggleDraftEvent(ev())}
+                      class={
+                        selected()
+                          ? 'px-2.5 py-1 rounded-md bg-primary'
+                          : 'px-2.5 py-1 rounded-md border border-border bg-card hover:bg-accent'
+                      }
+                    >
+                      <Text
+                        class={
+                          selected()
+                            ? 'text-xs font-medium text-primary-foreground'
+                            : 'text-xs text-foreground'
+                        }
+                      >
+                        {tr(`settings.notificationsHooks.events.${ev()}`)}
+                      </Text>
+                    </BaseButton>
+                  )
+                }}
+              </Each>
+            </View>
+          </View>
         </View>
       </Dialog>
     </SettingsPageShell>

@@ -1,6 +1,6 @@
-import { signal, Text, View } from 'nsh'
+import { effect, signal, Text, View } from 'nsh'
 import { coreStatus, createConfigClient } from '../../../api'
-import { Badge, Button, Input, pushToast } from '../../../ui'
+import { Button, Input, pushToast, tr } from '../../../ui'
 import {
   markSettingsDirty,
   SettingsFieldRow,
@@ -10,83 +10,175 @@ import {
 
 interface ShortcutEntry {
   id: string
-  label: string
-  description: string
+  labelKey: string
   binding: string
 }
 
-const DEFAULT_SHORTCUTS: ShortcutEntry[] = [
+const KNOWN_SHORTCUTS: Array<{ id: string; labelKey: string; defaultBinding: string }> = [
   {
-    id: 'quickSummon',
-    label: 'Summon DeepChat Window',
-    description: 'Global shortcut to focus the main DeepChat window (replaces floating widget).',
-    binding: 'CmdOrCtrl+Shift+D'
+    id: 'NewConversation',
+    labelKey: 'settings.shortcuts.newConversation',
+    defaultBinding: 'CommandOrControl+N'
   },
   {
-    id: 'newChat',
-    label: 'New Chat Session',
-    description: 'Create and focus a fresh conversation.',
-    binding: 'CmdOrCtrl+N'
+    id: 'QuickSearch',
+    labelKey: 'settings.shortcuts.quickSearch',
+    defaultBinding: 'CommandOrControl+K'
   },
   {
-    id: 'commandPalette',
-    label: 'Command Palette',
-    description: 'Open quick navigation and actions.',
-    binding: 'CmdOrCtrl+K'
+    id: 'ToggleSidebar',
+    labelKey: 'settings.shortcuts.toggleSidebar',
+    defaultBinding: 'CommandOrControl+B'
   },
   {
-    id: 'toggleSidebar',
-    label: 'Toggle Sidebar',
-    description: 'Show or collapse the session sidebar.',
-    binding: 'CmdOrCtrl+B'
+    id: 'ToggleWorkspace',
+    labelKey: 'settings.shortcuts.toggleWorkspace',
+    defaultBinding: 'CommandOrControl+\\'
   },
   {
-    id: 'toggleTerminal',
-    label: 'Toggle Native Terminal',
-    description: 'Open or hide the workspace terminal panel.',
-    binding: 'CmdOrCtrl+J'
+    id: 'ToggleTerminal',
+    labelKey: 'settings.shortcuts.toggleTerminal',
+    defaultBinding: 'CommandOrControl+J'
+  },
+  {
+    id: 'GoSettings',
+    labelKey: 'settings.shortcuts.goSettings',
+    defaultBinding: 'CommandOrControl+,'
+  },
+  {
+    id: 'ShowHideWindow',
+    labelKey: 'settings.shortcuts.showHideWindow',
+    defaultBinding: 'CommandOrControl+Shift+D'
+  },
+  { id: 'ZoomIn', labelKey: 'settings.shortcuts.zoomIn', defaultBinding: 'CommandOrControl+=' },
+  { id: 'ZoomOut', labelKey: 'settings.shortcuts.zoomOut', defaultBinding: 'CommandOrControl+-' },
+  {
+    id: 'ZoomReset',
+    labelKey: 'settings.shortcuts.zoomReset',
+    defaultBinding: 'CommandOrControl+0'
+  },
+  {
+    id: 'CleanChatHistory',
+    labelKey: 'settings.shortcuts.cleanHistory',
+    defaultBinding: 'CommandOrControl+L'
+  },
+  {
+    id: 'DeleteConversation',
+    labelKey: 'settings.shortcuts.deleteConversation',
+    defaultBinding: 'CommandOrControl+D'
   }
 ]
 
 export function ShortcutsPage() {
-  const shortcuts = signal<ShortcutEntry[]>(DEFAULT_SHORTCUTS)
+  const shortcuts = signal<ShortcutEntry[]>(
+    KNOWN_SHORTCUTS.map((s) => ({ id: s.id, labelKey: s.labelKey, binding: s.defaultBinding }))
+  )
+  const rawRecord = signal<Record<string, string>>({})
+  const saving = signal(false)
+  let hydrated = false
+
+  const refresh = async () => {
+    if (coreStatus().state !== 'ready') return
+    try {
+      const cfg = await createConfigClient().getShortcutKey()
+      if (cfg && typeof cfg === 'object') {
+        rawRecord.set({ ...cfg })
+        shortcuts.set(
+          KNOWN_SHORTCUTS.map((item) => ({
+            id: item.id,
+            labelKey: item.labelKey,
+            binding: cfg[item.id] ?? item.defaultBinding
+          }))
+        )
+      }
+    } catch {
+      // keep defaults
+    }
+  }
+
+  effect(() => {
+    const ready = coreStatus().state === 'ready'
+    if (ready && !hydrated) {
+      hydrated = true
+      queueMicrotask(() => void refresh())
+    } else if (!ready) {
+      hydrated = false
+    }
+  })
+
+  const handleSave = async () => {
+    saving.set(true)
+    try {
+      const merged: Record<string, string> = { ...rawRecord() }
+      for (const entry of shortcuts()) {
+        merged[entry.id] = entry.binding.trim()
+      }
+      if (coreStatus().state === 'ready') {
+        await createConfigClient().setShortcutKey(merged)
+      }
+      rawRecord.set(merged)
+      markSettingsDirty(false)
+      pushToast({ title: tr('common.save'), tone: 'success', durationMs: 1800 })
+    } catch (err) {
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'error'
+      })
+    } finally {
+      saving.set(false)
+    }
+  }
 
   const handleReset = async () => {
-    shortcuts.set(DEFAULT_SHORTCUTS)
     if (coreStatus().state === 'ready') {
       await createConfigClient()
         .resetShortcutKeys()
         .catch(() => {})
+      await refresh()
+    } else {
+      shortcuts.set(
+        KNOWN_SHORTCUTS.map((s) => ({ id: s.id, labelKey: s.labelKey, binding: s.defaultBinding }))
+      )
     }
     markSettingsDirty(false)
-    pushToast({ title: 'Shortcuts reset to defaults', tone: 'info', durationMs: 2000 })
+    pushToast({ title: tr('settings.display.fontReset'), tone: 'info', durationMs: 2000 })
   }
 
   return (
     <SettingsPageShell
-      title="Keyboard Shortcuts"
-      description="Customize global and in-window keyboard bindings."
+      title={tr('settings.shortcuts.title')}
       action={
-        <Button
-          variant="outline"
-          size="sm"
-          icon="refresh-cw"
-          label="Reset Defaults"
-          onPress={() => void handleReset()}
-        />
+        <View class="flex-row items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            icon="refresh-cw"
+            label={tr('settings.display.fontReset')}
+            onPress={() => void handleReset()}
+          />
+          <Button
+            variant="primary"
+            size="sm"
+            icon="save"
+            label={tr('common.save')}
+            loading={saving()}
+            onPress={() => void handleSave()}
+          />
+        </View>
       }
     >
-      <SettingsSectionCard title="Global & Application Bindings">
+      <SettingsSectionCard title={tr('settings.shortcuts.title')}>
         <Each of={shortcuts()}>
           {(item) => (
             <SettingsFieldRow
-              label={item().label}
-              description={item().description}
+              label={tr(item().labelKey)}
               control={
-                <View class="flex-row items-center gap-2">
-                  <View class="w-44">
+                <View class="flex-row items-center gap-1.5">
+                  <View class="w-48">
                     <Input
                       value={item().binding}
+                      placeholder={tr('settings.shortcuts.pressKeys')}
                       onChange={(val) => {
                         shortcuts.update((list) =>
                           list.map((entry) =>
@@ -97,14 +189,27 @@ export function ShortcutsPage() {
                       }}
                     />
                   </View>
-                  <Badge label="Active" variant="outline" />
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    icon="x"
+                    accessibilityLabel={tr('settings.shortcuts.clearShortcut')}
+                    onPress={() => {
+                      shortcuts.update((list) =>
+                        list.map((entry) =>
+                          entry.id === item().id ? { ...entry, binding: '' } : entry
+                        )
+                      )
+                      markSettingsDirty(true)
+                    }}
+                  />
                 </View>
               }
             />
           )}
         </Each>
         <Text class="text-xs text-muted-foreground">
-          Use CmdOrCtrl, Shift, Alt modifiers (e.g. CmdOrCtrl+Shift+D).
+          {tr('settings.shortcuts.pressEnterToSave')}
         </Text>
       </SettingsSectionCard>
     </SettingsPageShell>

@@ -1,23 +1,36 @@
-import { signal, Text, View } from 'nsh'
-import { coreStatus, createConfigClient, createKnowledgeClient } from '../../../api'
-import { Badge, Button, Dialog, Input, pushToast, Switch } from '../../../ui'
+import { effect, signal, Text, View } from 'nsh'
+import type { BuiltinKnowledgeConfig } from '@shared/types/knowledge'
+import {
+  coreStatus,
+  createConfigClient,
+  createDeviceClient,
+  createKnowledgeClient
+} from '../../../api'
+import { availableModels } from '../../../stores/modelCatalogStore'
+import { Badge, Button, Dialog, Input, pushToast, Select, Switch, tr } from '../../../ui'
 import { SettingsPageShell, SettingsSectionCard } from '../components/SettingsPrimitives'
 
-interface KnowledgeBaseSummary {
+interface KnowledgeFileRow {
   id: string
-  description: string
-  embeddingModel: string
-  enabled: boolean
-  fileCount: number
+  name: string
+  status?: string
+}
+
+interface KnowledgeBaseSummary {
+  config: BuiltinKnowledgeConfig
+  files: KnowledgeFileRow[]
 }
 
 export function KnowledgeBasePage() {
   const bases = signal<KnowledgeBaseSummary[]>([])
   const createOpen = signal(false)
   const draftName = signal('')
-  const draftEmbedding = signal('text-embedding-3-small')
+  const draftEmbedding = signal('')
+  const draftChunkSize = signal('1024')
+  const draftChunkOverlap = signal('128')
   const queryText = signal('')
   const queryMatches = signal<string[]>([])
+  let hydrated = false
 
   const refresh = async () => {
     if (coreStatus().state !== 'ready') return
@@ -28,11 +41,15 @@ export function KnowledgeBasePage() {
       for (const cfg of cfgs) {
         const files = await kbClient.listFiles(cfg.id).catch(() => [])
         next.push({
-          id: cfg.id,
-          description: cfg.description || cfg.id,
-          embeddingModel: `${cfg.embedding.providerId}/${cfg.embedding.modelId}`,
-          enabled: cfg.enabled,
-          fileCount: files.length
+          config: cfg,
+          files: files.map((f) => {
+            const rec = f as unknown as Record<string, unknown>
+            return {
+              id: String(rec.id ?? ''),
+              name: String(rec.name ?? rec.path ?? rec.id ?? ''),
+              status: typeof rec.status === 'string' ? rec.status : undefined
+            }
+          })
         })
       }
       bases.set(next)
@@ -41,87 +58,216 @@ export function KnowledgeBasePage() {
     }
   }
 
-  if (coreStatus().state === 'ready') {
-    void refresh()
+  effect(() => {
+    const ready = coreStatus().state === 'ready'
+    if (ready && !hydrated) {
+      hydrated = true
+      queueMicrotask(() => void refresh())
+    } else if (!ready) {
+      hydrated = false
+    }
+  })
+
+  const embeddingOptions = () =>
+    availableModels().map((m) => ({
+      value: `${m.providerId}::${m.id}`,
+      title: `${m.name} (${m.providerId})`
+    }))
+
+  const persistConfigs = async (configs: BuiltinKnowledgeConfig[]) => {
+    if (coreStatus().state === 'ready') {
+      await createConfigClient().setKnowledgeConfigs(configs)
+      await refresh()
+    }
   }
 
-  const createKb = () => {
+  const createKb = async () => {
     const desc = draftName().trim()
     if (!desc) return
-    bases.update((list) => [
-      ...list,
-      {
-        id: `kb-${Date.now()}`,
-        description: desc,
-        embeddingModel: draftEmbedding(),
-        enabled: true,
-        fileCount: 0
+    const sel = draftEmbedding() || embeddingOptions()[0]?.value || 'openai::text-embedding-3-small'
+    const [providerId, modelId] = sel.split('::')
+    const created: BuiltinKnowledgeConfig = {
+      id: `kb-${Date.now()}`,
+      description: desc,
+      enabled: true,
+      embedding: {
+        providerId: providerId || 'openai',
+        modelId: modelId || 'text-embedding-3-small'
+      },
+      chunkSize: Math.max(128, Number(draftChunkSize()) || 1024),
+      chunkOverlap: Math.max(0, Number(draftChunkOverlap()) || 128)
+    } as BuiltinKnowledgeConfig
+
+    try {
+      if (coreStatus().state === 'ready') {
+        const current = bases().map((b) => b.config)
+        await persistConfigs([...current, created])
+      } else {
+        bases.update((list) => [...list, { config: created, files: [] }])
       }
-    ])
-    draftName.set('')
-    createOpen.set(false)
-    pushToast({ title: `Created knowledge base "${desc}"`, tone: 'success', durationMs: 2000 })
+      draftName.set('')
+      createOpen.set(false)
+      pushToast({
+        title: tr('settings.knowledgeBase.configAdded'),
+        description: desc,
+        tone: 'success'
+      })
+    } catch (error) {
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: error instanceof Error ? error.message : String(error),
+        tone: 'error'
+      })
+    }
+  }
+
+  const addFileToKb = async (kbId: string) => {
+    if (coreStatus().state !== 'ready') return
+    try {
+      const picked = await createDeviceClient().selectFiles()
+      if (!picked.canceled && picked.filePaths.length > 0) {
+        for (const path of picked.filePaths) {
+          await createKnowledgeClient().addFile(kbId, path)
+        }
+        await refresh()
+      }
+    } catch (error) {
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: error instanceof Error ? error.message : String(error),
+        tone: 'error'
+      })
+    }
   }
 
   return (
     <SettingsPageShell
-      title="Knowledge Base"
-      description="Manage built-in and external RAG knowledge bases, file indexing queues, and similarity checks."
+      title={tr('settings.knowledgeBase.title')}
+      description={tr('settings.knowledgeBase.builtInKnowledgeDescription')}
       action={
         <Button
           variant="primary"
           size="sm"
           icon="plus"
-          label="New Knowledge Base"
+          label={tr('settings.knowledgeBase.addKnowledgeBase')}
           onPress={() => createOpen.set(true)}
         />
       }
     >
-      <SettingsSectionCard title={`Knowledge Bases (${bases().length})`}>
+      <SettingsSectionCard
+        title={`${tr('settings.knowledgeBase.builtInKnowledgeTitle')} (${bases().length})`}
+      >
         <If when={bases().length === 0}>
           <Text class="text-xs text-muted-foreground">
-            No knowledge bases configured yet. Click "New Knowledge Base" to index local documents.
+            {tr('settings.knowledgeBase.builtInKnowledgeDescription')}
           </Text>
         </If>
         <Each of={bases()}>
           {(kb) => (
             <View class="rounded-lg border border-border bg-background p-3 gap-2">
               <View class="flex-row items-center justify-between gap-2">
-                <View class="gap-0.5 flex-1">
-                  <Text class="text-sm font-medium text-foreground">{kb().description}</Text>
-                  <View class="flex-row items-center gap-1.5">
-                    <Badge label={kb().embeddingModel} variant="outline" />
-                    <Badge label={`${kb().fileCount} files`} variant="secondary" />
+                <View class="gap-0.5 flex-1 min-w-0">
+                  <Text class="text-sm font-medium text-foreground truncate">
+                    {kb().config.description || kb().config.id}
+                  </Text>
+                  <View class="flex-row items-center gap-1.5 flex-wrap">
+                    <Badge
+                      label={`${kb().config.embedding.providerId}/${kb().config.embedding.modelId}`}
+                      variant="outline"
+                    />
+                    <Badge label={`${kb().files.length} files`} variant="secondary" />
                   </View>
                 </View>
                 <Switch
-                  checked={kb().enabled}
-                  onChange={(v) =>
-                    bases.update((list) =>
-                      list.map((item) => (item.id === kb().id ? { ...item, enabled: v } : item))
+                  checked={kb().config.enabled}
+                  onChange={(enabled) => {
+                    const updated = bases().map((item) =>
+                      item.config.id === kb().config.id ? { ...item.config, enabled } : item.config
                     )
-                  }
+                    bases.update((list) =>
+                      list.map((item) =>
+                        item.config.id === kb().config.id
+                          ? { ...item, config: { ...item.config, enabled } }
+                          : item
+                      )
+                    )
+                    void persistConfigs(updated)
+                  }}
                 />
               </View>
-              <View class="flex-row gap-1.5">
+
+              <If when={kb().files.length > 0}>
+                <View class="gap-1 pt-1 border-t border-border/60">
+                  <Each of={kb().files.slice(0, 8)}>
+                    {(file) => (
+                      <View class="flex-row items-center justify-between gap-2">
+                        <Text class="text-xs text-muted-foreground flex-1 truncate">
+                          {file().name}
+                        </Text>
+                        <View class="flex-row items-center gap-1 shrink-0">
+                          <If when={Boolean(file().status)}>
+                            <Badge label={file().status!} variant="outline" />
+                          </If>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            icon="trash-2"
+                            accessibilityLabel={`Delete ${file().name}`}
+                            onPress={() => {
+                              if (coreStatus().state === 'ready') {
+                                void createKnowledgeClient()
+                                  .deleteFile(kb().config.id, file().id)
+                                  .then(() => refresh())
+                              }
+                            }}
+                          />
+                        </View>
+                      </View>
+                    )}
+                  </Each>
+                </View>
+              </If>
+
+              <View class="flex-row gap-1.5 flex-wrap">
                 <Button
                   variant="outline"
                   size="sm"
-                  label="Pause Queue"
+                  icon="plus"
+                  label={tr('common.add')}
+                  onPress={() => void addFileToKb(kb().config.id)}
+                />
+                <Button
+                  variant="outline"
+                  size="sm"
+                  icon="pause"
+                  label="Pause"
                   onPress={() => {
                     if (coreStatus().state === 'ready') {
-                      void createKnowledgeClient().pauseAllRunningTasks(kb().id)
+                      void createKnowledgeClient().pauseAllRunningTasks(kb().config.id)
                     }
                   }}
                 />
                 <Button
                   variant="ghost"
                   size="sm"
-                  label="Resume Queue"
+                  icon="play"
+                  label="Resume"
                   onPress={() => {
                     if (coreStatus().state === 'ready') {
-                      void createKnowledgeClient().resumeAllPausedTasks(kb().id)
+                      void createKnowledgeClient().resumeAllPausedTasks(kb().config.id)
                     }
+                  }}
+                />
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon="trash-2"
+                  label={tr('settings.mcp.removeServer')}
+                  onPress={() => {
+                    const remaining = bases()
+                      .filter((item) => item.config.id !== kb().config.id)
+                      .map((item) => item.config)
+                    void persistConfigs(remaining)
                   }}
                 />
               </View>
@@ -130,13 +276,12 @@ export function KnowledgeBasePage() {
         </Each>
       </SettingsSectionCard>
 
-      <SettingsSectionCard title="Similarity Search Preview">
+      <SettingsSectionCard title={tr('settings.common.navigationSearch')}>
         <View class="flex-row items-end gap-2">
           <View class="flex-1">
             <Input
-              label="Test Query"
               value={queryText()}
-              placeholder="Search indexed knowledge chunks..."
+              placeholder={tr('settings.knowledgeBase.descriptionPlaceholder')}
               onChange={(v) => queryText.set(v)}
             />
           </View>
@@ -144,14 +289,14 @@ export function KnowledgeBasePage() {
             variant="outline"
             size="md"
             icon="search"
-            label="Query"
+            label={tr('chat.sidebar.search')}
             onPress={() => {
               const target = bases()[0]
               if (target && coreStatus().state === 'ready') {
                 void createKnowledgeClient()
-                  .similarityQuery(target.id, queryText())
+                  .similarityQuery(target.config.id, queryText())
                   .then((hits) =>
-                    queryMatches.set(hits.map((h) => JSON.stringify(h).slice(0, 140)))
+                    queryMatches.set(hits.map((h) => JSON.stringify(h).slice(0, 160)))
                   )
               }
             }}
@@ -164,27 +309,53 @@ export function KnowledgeBasePage() {
 
       <Dialog
         open={createOpen()}
-        title="New Knowledge Base"
+        title={tr('settings.knowledgeBase.addBuiltinKnowledgeConfig')}
         onClose={() => createOpen.set(false)}
         footer={
           <>
-            <Button variant="outline" label="Cancel" onPress={() => createOpen.set(false)} />
-            <Button variant="primary" label="Create" onPress={createKb} />
+            <Button
+              variant="outline"
+              label={tr('common.cancel')}
+              onPress={() => createOpen.set(false)}
+            />
+            <Button
+              variant="primary"
+              label={tr('settings.knowledgeBase.addConfig')}
+              onPress={() => void createKb()}
+            />
           </>
         }
       >
         <View class="gap-3">
           <Input
-            label="Name"
+            label={tr('promptSetting.description')}
             value={draftName()}
-            placeholder="Architecture Docs"
+            placeholder={tr('settings.knowledgeBase.descriptionPlaceholder')}
             onChange={(v) => draftName.set(v)}
           />
-          <Input
-            label="Embedding Model"
+          <Select
+            label={tr('settings.knowledgeBase.embeddingModel')}
             value={draftEmbedding()}
-            onChange={(v) => draftEmbedding.set(v)}
+            items={embeddingOptions()}
+            placeholder={tr('settings.knowledgeBase.selectEmbeddingModel')}
+            onChange={(v) => {
+              if (v) draftEmbedding.set(v)
+            }}
           />
+          <View class="flex-row gap-2">
+            <Input
+              label={tr('settings.knowledgeBase.chunkSize')}
+              value={draftChunkSize()}
+              class="flex-1"
+              onChange={(v) => draftChunkSize.set(v)}
+            />
+            <Input
+              label={tr('settings.knowledgeBase.chunkOverlap')}
+              value={draftChunkOverlap()}
+              class="flex-1"
+              onChange={(v) => draftChunkOverlap.set(v)}
+            />
+          </View>
         </View>
       </Dialog>
     </SettingsPageShell>
