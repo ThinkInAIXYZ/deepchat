@@ -59,23 +59,8 @@ export class DocFileAdapter extends BaseFileAdapter {
   }
 
   private paginateContent(markdown: string): string[] {
-    const headingRegex = /^(# |## )/m
-    const pages = markdown.split(headingRegex)
-
-    if (pages[0].trim() === '') {
-      pages.shift()
-    }
-
-    const result: string[] = []
-    for (let i = 0; i < pages.length; i += 2) {
-      if (i + 1 < pages.length) {
-        result.push(`${pages[i]}${pages[i + 1]}`)
-      } else {
-        result.push(pages[i])
-      }
-    }
-
-    return result.length > 0 ? result : [markdown]
+    const pages = markdown.split(/(?=^(?:# |## ))/m).filter((page) => page.trim() !== '')
+    return pages.length > 0 ? pages : [markdown]
   }
 
   async getContent(): Promise<string | undefined> {

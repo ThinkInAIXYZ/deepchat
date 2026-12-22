@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.2.1-beta.4 (2026-12-22)
+- Added the optional MakersMCP preset to MCP Center for local maker kits. It is listed but disabled by default.
+- Fixed Word document pagination so top-level headings stay with their sections and start on the correct page when introductory text appears first.
+- Fixed text, code, and CSV files encoded as UTF-16 with a byte order mark so knowledge-base indexing and workspace previews read them correctly.
+- MCP 中心新增可选的 MakersMCP 预设，用于本地创作工具套件；默认列出但保持禁用。
+- 修复 Word 文档分页，使正文前有引导文字时，顶层标题仍与所属章节保持在一起并从正确的页面开始。
+- 修复带字节顺序标记的 UTF-16 文本、代码和 CSV 文件读取，确保知识库索引与工作区预览显示正确内容。
+
 ## v1.2.1-beta.3 (2026-12-21)
 - Fixed an upgrade issue where an old cache could hide the default settings for models such as GPT-6.3 Astra. DeepChat now uses the newer model catalog even when offline.
 - Fixed New API Chat and Responses requests when the gateway URL omits `/v1`. DeepChat preserves the configured hostname and proxy path.
