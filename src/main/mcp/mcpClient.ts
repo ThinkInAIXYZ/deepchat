@@ -556,7 +556,9 @@ export class McpClient {
         this.transport = clientTransport
       } else if (this.serverConfig.type === 'stdio') {
         let command = resolveBinding(this.serverConfig.command as string)
-        let args = (this.serverConfig.args as string[]).map(resolveBinding)
+        let args = (
+          Array.isArray(this.serverConfig.args) ? (this.serverConfig.args as string[]) : []
+        ).map(resolveBinding)
 
         command = this.runtimeHelper.expandPath(command)
         args = args.map((arg) => this.runtimeHelper.expandPath(arg))
