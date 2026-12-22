@@ -205,13 +205,14 @@ const renderLine = (line: string): { content: string; isBlockquote: boolean } =>
 
   escaped = escaped.replace(/~~([^~\n]+)~~/g, '<s>$1</s>')
 
-  const linkUrlPattern = new RegExp(
-    `${LINK_URL_PLACEHOLDER_PREFIX}(\\d+)${PLACEHOLDER_SUFFIX}`,
+  // Only the hrefs written above can contain a raw `<`; literal text was escaped.
+  const linkHrefPattern = new RegExp(
+    `<a href="${LINK_URL_PLACEHOLDER_PREFIX}(\\d+)${PLACEHOLDER_SUFFIX}">`,
     'g'
   )
   escaped = escaped.replace(
-    linkUrlPattern,
-    (match, indexValue: string) => linkUrls[Number(indexValue)] ?? match
+    linkHrefPattern,
+    (_match, indexValue: string) => `<a href="${linkUrls[Number(indexValue)]}">`
   )
 
   return { content: escaped, isBlockquote }

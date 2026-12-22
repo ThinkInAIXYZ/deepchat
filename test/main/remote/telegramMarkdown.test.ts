@@ -31,4 +31,11 @@ describe('convertMarkdownToTelegramHtml', () => {
       )
     ).toBe('(<a href="https://en.wikipedia.org/wiki/Python_(programming_language)">Python</a>)')
   })
+
+  it('leaves literal text that looks like a URL placeholder untouched', () => {
+    const literal = '\u2063LU\u20630\u2063'
+    expect(convertMarkdownToTelegramHtml(`${literal} [a ${literal}](https://example.org)`)).toBe(
+      `${literal} <a href="https://example.org">a ${literal}</a>`
+    )
+  })
 })
