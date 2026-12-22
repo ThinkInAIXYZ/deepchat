@@ -615,6 +615,10 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
       <img src="./src/renderer/src/assets/llm-icons/scrokroad.svg" width="50" height="50" alt="Scrokroad Icon"><br/>
       <a href="https://scrokroad.com">Scrokroad</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/beatapi.svg" width="50" height="50" alt="BeatAPI Icon"><br/>
+      <a href="https://beatapi.io">BeatAPI</a>
+    </td>
   </tr>
 
 </table>

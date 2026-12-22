@@ -337,4 +337,24 @@ describe('DEFAULT_PROVIDERS', () => {
       })
     )
   })
+
+  it('includes BeatAPI as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'beatapi',
+        name: 'BeatAPI',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://api.beatapi.io/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://beatapi.io',
+          apiKey: 'https://beatapi.io/dashboard/apikeys',
+          docs: 'https://docs.beatapi.io',
+          models: 'https://beatapi.io/model',
+          defaultBaseUrl: 'https://api.beatapi.io/v1'
+        })
+      })
+    )
+  })
 })

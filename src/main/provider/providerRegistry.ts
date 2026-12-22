@@ -4,6 +4,7 @@ import type { ProviderTransportKind } from './providerEndpoints'
 import {
   AIRUB_BASE_URL,
   ASSETFEED_BASE_URL,
+  BEATAPI_BASE_URL,
   FLUENCE_BASE_URL,
   HEABSY_BASE_URL,
   HOPBASE_BASE_URL,
@@ -937,6 +938,16 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     createDefinition({
       ...OPENAI_BASE,
       defaultBaseUrl: SCROKROAD_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'beatapi',
+    // GET /v1/models is public without Authorization, but rejects empty or invalid Bearer tokens with 401.
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: BEATAPI_BASE_URL,
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
     })
