@@ -78,7 +78,9 @@ const parseCodeFence = (line: string): CodeFence | null => {
   return marker && !(marker.startsWith('`') && info.includes('`')) ? { indent, marker, info } : null
 }
 
-const getIndentWidth = (indent: string): number => indent.replace(/\t/g, '    ').length
+// Width of leading whitespace in columns, with a tab stop every four columns.
+const getIndentWidth = (indent: string): number =>
+  Array.from(indent).reduce((width, char) => width + (char === '\t' ? 4 - (width % 4) : 1), 0)
 
 // Indented four or more columns past the opening fence, a fence is code, not the end of the block.
 const isClosingFence = (line: string, open: CodeFence): boolean => {
@@ -143,8 +145,16 @@ const convertMarkdownTablesToCodeBlocks = (text: string): string => {
 }
 
 // A fence nested in a list item is indented; that indentation is not part of the code.
-const removeFenceIndent = (body: string, indent: string): string =>
-  indent ? body.replace(new RegExp(`^[ \\t]{1,${indent.length}}`, 'gm'), '') : body
+const removeFenceIndent = (line: string, fenceWidth: number): string => {
+  let end = 0
+  let width = 0
+  while (width < fenceWidth && (line[end] === ' ' || line[end] === '\t')) {
+    end += 1
+    width = getIndentWidth(line.slice(0, end))
+  }
+  // A tab can reach past the fence; the rest of it belongs to the code.
+  return ' '.repeat(Math.max(0, width - fenceWidth)) + line.slice(end)
+}
 
 // Reads fences in source order, so a fence inside an open block is always part of its code.
 const extractFencedCodeBlocks = (
@@ -165,18 +175,15 @@ const extractFencedCodeBlocks = (
     }
 
     // Without a closing fence the reply is still streaming and the block runs to the end.
+    const fenceWidth = getIndentWidth(open.indent)
     const body: string[] = []
     while (index < lines.length && !isClosingFence(lines[index] ?? '', open)) {
-      body.push(lines[index] ?? '')
+      body.push(removeFenceIndent(lines[index] ?? '', fenceWidth))
       index += 1
     }
     index += 1
 
-    const blockIndex =
-      store.push({
-        lang: open.info.trim(),
-        body: removeFenceIndent(body.join('\n'), open.indent)
-      }) - 1
+    const blockIndex = store.push({ lang: open.info.trim(), body: body.join('\n') }) - 1
     output.push(`${PLACEHOLDER_PREFIX}${blockIndex}${PLACEHOLDER_SUFFIX}`)
   }
 

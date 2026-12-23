@@ -78,4 +78,24 @@ describe('convertMarkdownToTelegramHtml', () => {
       '<pre><code class="language-python"></code></pre>\n<b>after</b>'
     )
   })
+
+  it.each([
+    ['a tab after a two-space fence', '  ', '  if x:\n\tpass', 'if x:\n  pass'],
+    ['two tabs after a two-space fence', '  ', '\tif x:\n\t\tpass', '  if x:\n  \tpass'],
+    ['spaces after a tab fence', '\t', '    if x:\n        pass', 'if x:\n    pass'],
+    ['a tab after spaces', '   ', '   if x:\n  \t\tpass', 'if x:\n \tpass'],
+    ['tabs after a fence at the line start', '', 'if x:\n\tpass', 'if x:\n\tpass']
+  ])('keeps the nesting of code with %s', (_case, indent, code, body) => {
+    const input = `- Example\n${indent}\`\`\`python\n${code}\n${indent}\`\`\``
+    expect(convertMarkdownToTelegramHtml(input)).toBe(
+      `• Example\n<pre><code class="language-python">${body}</code></pre>`
+    )
+  })
+
+  it('measures tabs in fence indentation at tab stops', () => {
+    const input = '   \t```text\n        ```\n__init__\n    ```\n__after__'
+    expect(convertMarkdownToTelegramHtml(input)).toBe(
+      '<pre><code class="language-text">    ```\n__init__</code></pre>\n<b>after</b>'
+    )
+  })
 })
