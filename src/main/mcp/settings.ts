@@ -547,6 +547,17 @@ const DEFAULT_MCP_SERVERS = {
       customHeaders: {
         Authorization: 'Bearer YOUR_MAGIC_HOUR_API_KEY'
       }
+    },
+    supermemory: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Supermemory MCP: one memory shared across your MCP clients. Sign in with your Supermemory account in the browser (OAuth); no API key needed. Tool calls send data to Supermemory and can read, save or forget information in the spaces you authorize. Setup guide: https://supermemory.ai/docs/supermemory-mcp/setup',
+      icons: '🧠',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://mcp.supermemory.ai/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
