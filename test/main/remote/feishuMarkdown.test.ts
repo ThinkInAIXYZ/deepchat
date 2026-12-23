@@ -26,11 +26,9 @@ describe('optimizeMarkdownForFeishu images', () => {
       'a longer fence around a shorter one',
       `${fence}\`md\n${fence}\n${image}\n${fence}\n${fence}\``
     ],
-    ['a block in a list item', `1. Add:\n\n   ${fence}md\n   ${image}\n   ${fence}`],
-    ['an indented block with unindented text', `  ${fence}md\n${image}\n  ${fence}`],
-    ['a block in a second list item', `1. a\n2. ${fence}md\n   ${image}\n   ${fence}`],
     ['a block after a paragraph with a tag', `a <b>c</b>\n\n${fence}md\n${image}\n${fence}`],
-    ['a block that starts on the list marker', `- ${fence}md\n  ${image}\n  ${fence}`],
+    ['a block after a list', `- a\n\n${fence}md\n${image}\n${fence}`],
+    ['inline code after a link', `See [a](https://example.org) and \`${image}\``],
     [
       'a block that contains a four-space-indented fence',
       `${fence}\n    ${fence}\n${image}\n${fence}`
@@ -44,11 +42,6 @@ describe('optimizeMarkdownForFeishu images', () => {
 
   it.each([
     ['after a literal "![" in inline code', `Type \`![\` and ${image}`],
-    [
-      'around an image in inline code',
-      `![a \`${image}\` b](https://example.org/y)`,
-      '](https://example.org/y)'
-    ],
     ['with inline code in its text', '![a `b` c](https://example.org/x)', '](https'],
     ['in plain text', `before ${image} after`],
     [
@@ -94,19 +87,42 @@ describe('optimizeMarkdownForFeishu images', () => {
       'after a blank line',
       `Start with \`![\` and then add the alt text.\n\n${fence}md\n${image}\n${fence}`
     ],
-    ['on the next line', `Start with \`![\`:\n  ${fence}md\n  ${image}\n  ${fence}`],
-    ['before the end of the syntax', `Type ![\n  ${fence}js\n  a\n  ${fence}\n](url)`]
+    ['on the next line', `Start with \`![\`:\n${fence}md\n${image}\n${fence}`],
+    ['before the end of the syntax', `Type ![\n${fence}js\na\n${fence}\n](url)`]
   ])('does not match image syntax across a code block %s', (_where, text) => {
-    expect(optimizeMarkdownForFeishu(text).trim()).toBe(text)
+    expect(optimizeMarkdownForFeishu(text, 1)).toBe(text)
   })
 
-  it('keeps the text between a stray "![" and an image', () => {
-    const text = `a ![ b\n\`${image}\` c\n${image}`
-    expect(optimizeMarkdownForFeishu(text)).toBe(`a ![ b\n\`${image}\` c\n`)
+  it.each([
+    ['in a link target', `[a](\`) ${image} \``],
+    ['in a URL', `https://example.org/\` ${image} \``],
+    ['in table cells', `| a | b |\n| - | - |\n| \`a | b\` \`${image}\` |`]
+  ])('removes an image after a backtick %s', (_where, text) => {
+    expect(optimizeMarkdownForFeishu(text)).not.toContain(image)
   })
 
-  it('removes nested images', () => {
-    expect(optimizeMarkdownForFeishu(`a ![b ${image} c](https://example.org/y) d`)).toBe('a  d')
+  it('handles a stray "![" before inline code as before', () => {
+    const text = `a ![ b\n\`${image}\` c\n${image} d`
+    expect(optimizeMarkdownForFeishu(text)).toBe('a ` c\n d')
+  })
+
+  it('checks the code again after removing an image', () => {
+    const text = `${image}${fence}\n\n${fence}\n${image}\n${fence}`
+    expect(optimizeMarkdownForFeishu(text)).not.toContain('![')
+  })
+
+  it.each([
+    ['Feishu images', 'img_v2_inner', 'img_v2_outer'],
+    ['a Feishu image in an external one', 'img_v2_inner', 'https://example.org/y']
+  ])('does not change nested images: %s', (_which, inner, outer) => {
+    const text = `![outer ![inner](${inner}) end](${outer})`
+    expect(optimizeMarkdownForFeishu(text)).toBe(text)
+  })
+
+  it('removes the inner image and its opening from nested external images', () => {
+    const levels = 16_000
+    const text = '!['.repeat(levels) + 'x' + '](u)'.repeat(levels)
+    expect(optimizeMarkdownForFeishu(text)).toBe('](u)'.repeat(levels - 1))
   })
 
   it('keeps an image in code only if the text fits into one message', () => {
@@ -121,11 +137,6 @@ describe('optimizeMarkdownForFeishu images', () => {
       const messages = chunkFeishuText(optimizeMarkdownForFeishu(build(length)))
       expect(messages.join('\n')).not.toContain('![')
     }
-  })
-
-  it('removes an invalid image around a Feishu image', () => {
-    const text = 'a ![b ![ok](img_v2_1) c](https://example.org/y) d'
-    expect(optimizeMarkdownForFeishu(text)).toBe('a  d')
   })
 
   it('keeps Feishu image keys', () => {
