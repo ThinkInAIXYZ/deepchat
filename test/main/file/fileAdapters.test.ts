@@ -113,6 +113,21 @@ describe('file adapters', () => {
     expect(content).toContain('| 2 | plain |')
   })
 
+  it('escapes pipes so that a cell stays in its column', async () => {
+    const filePath = await createTempFile(
+      'commands.csv',
+      'Name,Mode a|b,Note\ncount,ps aux | wc -l,daily\nplain,ls,\n'
+    )
+    const adapter = new CsvFileAdapter(filePath, 1024 * 1024)
+
+    const content = await adapter.getLLMContent()
+
+    expect(content).toContain('* **Total Columns:** 3')
+    expect(content).toContain('| Name | Mode a\\|b | Note |\n| --- | --- | --- |')
+    expect(content).toContain('| count | ps aux \\| wc -l | daily |')
+    expect(content).toContain('| plain | ls |  |')
+  })
+
   it('keeps reading TSV rows after a quote that is never closed', async () => {
     const filePath = await createTempFile(
       'people.tsv',
