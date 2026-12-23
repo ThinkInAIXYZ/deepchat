@@ -1,4 +1,8 @@
-const IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g
+import { FEISHU_OUTBOUND_TEXT_LIMIT } from '../../types'
+
+// The text in brackets stops at a blank line, as an image cannot span paragraphs, and at another
+// "![", as only the last one before the target opens the image
+const IMAGE_RE = /!\[(?:(?!\n[^\S\n]*\n|!\[)[^\]])*\]\(([^)\s]+)\)/g
 
 const LIST_MARKER_RE = /^([-+*]|\d{1,9}[.)])( +(?=\S)|$)/
 const THEMATIC_BREAK_RE = /^([-*_])(?: *\1){2,}$/
@@ -9,7 +13,7 @@ const HTML_RE = /^<[a-z/!?]/i
 // HTML blocks that a blank line does not end
 const LONG_HTML_RE = /^<(?:[!?]|(?:pre|script|style|textarea)(?![\w-]))/i
 
-type TextRange = { start: number; end: number }
+type TextRange = { start: number; end: number; isBlock?: boolean }
 
 function startsBlock(content: string): boolean {
   return (
@@ -65,10 +69,13 @@ function findInlineCode(line: string, unpaired: Set<number>): TextRange[] {
   return ranges
 }
 
-// Scans lines in source order. Two cases are read as in CommonMark or, if `isLoose`, the other way:
-// a fence indented less than the list item that holds the open block ends the item and opens a new
-// block (loose: closes the block), and "2." after paragraph text is text (loose: a list item).
-function findCodeRanges(text: string, isLoose: boolean): TextRange[] {
+// Scans lines in source order. The options cover two unclear cases. A fence indented less than the
+// list item that holds the open block closes the block or, as in CommonMark, ends the item and opens
+// a new block. "2." after paragraph text starts a list or, as in CommonMark, is text.
+function findCodeRanges(
+  text: string,
+  options: { outdentedFenceCloses: boolean; anyNumberStartsList: boolean }
+): TextRange[] {
   const ranges: TextRange[] = []
   const listOffsets: number[] = []
   const unpaired = new Set<number>()
@@ -78,7 +85,10 @@ function findCodeRanges(text: string, isLoose: boolean): TextRange[] {
   let nextLineStart = 0
 
   const endFence = (end: number) => {
-    if (fence?.marker.startsWith('`')) ranges.push({ start: fence.start, end })
+    // An opening fence on the last line has no content
+    if (fence?.marker.startsWith('`') && fence.start < end) {
+      ranges.push({ start: fence.start, end, isBlock: true })
+    }
     fence = null
   }
 
@@ -95,7 +105,7 @@ function findCodeRanges(text: string, isLoose: boolean): TextRange[] {
         CLOSING_FENCE_RE.test(content) &&
         content.startsWith(fence.marker) &&
         column - fence.base < 4 &&
-        (isLoose || column >= fence.base)
+        (options.outdentedFenceCloses || column >= fence.base)
       if (isClosing) {
         endFence(lineStart)
         continue
@@ -121,7 +131,7 @@ function findCodeRanges(text: string, isLoose: boolean): TextRange[] {
     }
     let base = listOffsets[listOffsets.length - 1] ?? 0
     const isText =
-      !isLoose &&
+      !options.anyNumberStartsList &&
       isAfterText &&
       listOffsets.length === openItems &&
       /^(?!1[.)] )\d+[.)]/.test(content)
@@ -155,28 +165,64 @@ function findCodeRanges(text: string, isLoose: boolean): TextRange[] {
   return ranges
 }
 
-function removeInvalidImages(text: string, codeRangeSets: TextRange[][]): string {
-  return text.replace(IMAGE_RE, (fullMatch, _alt: string, value: string, offset: number) => {
-    if (value.startsWith('img_')) return fullMatch
-    const end = offset + fullMatch.length
-    const isCode = codeRangeSets.every((ranges) =>
-      ranges.some((range) => offset >= range.start && end <= range.end)
-    )
-    return isCode ? fullMatch : ''
-  })
+// Blanks out code, so that image syntax can neither match in it nor run across it
+function maskCode(text: string, ranges: TextRange[]): string {
+  let masked = ''
+  let end = 0
+  for (const range of ranges) {
+    const filler = range.isBlock ? '\n' : 'x'
+    masked += text.slice(end, range.start) + filler.repeat(range.end - range.start)
+    end = range.end
+  }
+  return masked + text.slice(end)
+}
+
+function removeInvalidImages(text: string, masked: string = text): string {
+  let result = ''
+  let end = 0
+  // Images with a Feishu key stay, unless an invalid image surrounds them
+  const candidates = masked.replace(IMAGE_RE, (image, target: string) =>
+    target.startsWith('img_') ? 'x'.repeat(image.length) : image
+  )
+  for (const match of candidates.matchAll(IMAGE_RE)) {
+    result += text.slice(end, match.index)
+    end = match.index + match[0].length
+  }
+  return result + text.slice(end)
 }
 
 function removeInvalidImagesOutsideCode(text: string): string {
-  return removeInvalidImages(text, [findCodeRanges(text, true), findCodeRanges(text, false)])
+  // Only text that is code in every reading is treated as code
+  const readings = [true, false].flatMap((outdentedFenceCloses) =>
+    [true, false].map((anyNumberStartsList) =>
+      maskCode(text, findCodeRanges(text, { outdentedFenceCloses, anyNumberStartsList }))
+    )
+  )
+  const masked = Array.from({ length: text.length }, (_, index) =>
+    readings.some((reading) => reading[index] === text[index]) ? text[index] : readings[0][index]
+  ).join('')
+  return removeInvalidImages(text, masked)
 }
 
 function stripInvalidImageKeys(text: string): string {
   if (!text.includes('![')) return text
   const result = removeInvalidImagesOutsideCode(text)
-  // Malformed image syntax can take a code delimiter with it. If that moved a kept image out of
-  // code, keep none.
-  const isStable = removeInvalidImagesOutsideCode(result) === result
-  return isStable ? result : removeInvalidImages(text, [[]])
+  // Check the message as it is sent. Text over the limit is split without regard to code blocks, and
+  // trimming it or removing malformed image syntax can move a delimiter. A kept image could then end
+  // up outside code, so keep none.
+  const message = result.trim()
+  const isSafe =
+    message.length <= FEISHU_OUTBOUND_TEXT_LIMIT &&
+    [result, message].every((sent) => removeInvalidImagesOutsideCode(sent) === sent)
+  if (isSafe) return result
+
+  // Removing an image inside another one completes the outer one, so repeat until nothing is left
+  let stripped = text
+  for (let previous = ''; stripped !== previous; ) {
+    previous = stripped
+    stripped = removeInvalidImages(stripped)
+  }
+  return stripped
 }
 
 function optimizeMarkdownStyleCore(text: string, cardVersion = 2): string {
