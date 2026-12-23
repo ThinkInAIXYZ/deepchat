@@ -14,32 +14,65 @@ describe('optimizeMarkdownForFeishu code blocks', () => {
 })
 
 describe('optimizeMarkdownForFeishu images', () => {
-  const image = '![logo](https://example.com/logo.png)'
+  const image = '![x](https://example.org/x)'
+  const fence = '```'
 
-  it('removes images that are not Feishu image keys', () => {
-    expect(optimizeMarkdownForFeishu(`before ${image} after ![ok](img_v2_1)`)).toBe(
-      'before  after ![ok](img_v2_1)'
-    )
+  it.each([
+    ['a fenced block', `${fence}md\n# Readme\n${image}\n${fence}`],
+    ['an unclosed block', `${fence}md\n${image}`],
+    [
+      'a longer fence around a shorter one',
+      `${fence}\`md\n${fence}\n${image}\n${fence}\n${fence}\``
+    ],
+    ['a block in a list item', `1. Add:\n\n   ${fence}md\n   ${image}\n   ${fence}`],
+    ['an indented block with unindented text', `  ${fence}md\n${image}\n  ${fence}`],
+    ['a block that starts on the list marker', `- ${fence}md\n  ${image}\n  ${fence}`],
+    [
+      'a block that contains a four-space-indented fence',
+      `${fence}\n    ${fence}\n${image}\n${fence}`
+    ],
+    ['inline code', `Write \`${image}\` here`],
+    ['inline code with double backticks', `Write \`\`a \` ${image}\`\` here`]
+  ])('keeps image syntax in %s', (_where, text) => {
+    expect(optimizeMarkdownForFeishu(text)).toContain(text)
   })
 
   it.each([
+    ['in plain text', `before ${image} after`],
     [
-      'a closing fence with trailing spaces',
-      `\`\`\`text\nx\n\`\`\`  \n${image}\n\`\`\`text\ny\n\`\`\``
+      'after an indented closing fence',
+      `${fence}md\nx\n  ${fence}\n${image}\n${fence}js\ny\n${fence}`
     ],
-    ['a longer closing fence', `\`\`\`text\nx\n\`\`\`\`\n${image}\n\`\`\`text\ny\n\`\`\``],
-    ['unequal backtick runs', `\`\`oops ${image}\``]
-  ])('removes an image after %s', (_where, text) => {
+    [
+      'after a less indented closing fence',
+      `   ${fence}\nx\n${fence}\n${image}\n${fence}\ny\n${fence}`
+    ],
+    ['after a longer closing fence', `${fence}\nx\n${fence}\`\n${image}\n${fence}\ny\n${fence}`],
+    [
+      'after a closing fence with spaces',
+      `${fence}\nx\n${fence}  \n${image}\n${fence}\ny\n${fence}`
+    ],
+    ['after an empty block', `${fence}\n${fence}\n${image}\n${fence}\ny\n${fence}`],
+    ['after a block that starts on the list marker', `- ${fence}\n  x\n  ${fence}\n\n${image}`],
+    ['after a list item with an unclosed block', `- ${fence}\n  x\n\n${image}`],
+    ['after a line that is not a fence', `${fence}a\`b\n\n${image}\n\n${fence}`],
+    ['between escaped backticks', `\\\`outside ${image} \\\``],
+    ['between unequal backtick runs', `\`\`oops ${image}\``],
+    ['after a stray backtick on the line before', `\` a\n\`\`b \` ${image}\`\``],
+    ['after an outdented fence in a list', `- ${fence}\n  x\n${fence}\n${fence}\n${image}`],
+    ['after a list item continued without indentation', `- a\nb\n  ${fence}\n> ${image}`],
+    ['next to malformed syntax that removes a backtick', `\`![\` ](url) \`${image}\``],
+    ['after inline code that spans lines', `\`a\nb\` ${image} \`c\``]
+  ])('removes an image %s', (_where, text) => {
     expect(optimizeMarkdownForFeishu(text)).not.toContain(image)
   })
 
-  it.each([
-    ['a fenced block', `\`\`\`markdown\n# Readme\n${image}\n\`\`\``],
-    ['a fenced block in a list item', `   \`\`\`markdown\n   ${image}\n   \`\`\``],
-    ['a block that contains an indented fence', `\`\`\`text\n    \`\`\`\n${image}\n\`\`\``],
-    ['inline code with double backticks', `Write \`\`a \` ${image}\`\` here`],
-    ['inline code', `Write \`${image}\` in the readme`]
-  ])('keeps image syntax in %s', (_where, text) => {
-    expect(optimizeMarkdownForFeishu(text)).toContain(text)
+  it('leaves a fenced block inside malformed image syntax unchanged', () => {
+    const text = `Type ![\n\n${fence}js\nconst a = []\n${fence}\n\nthen ](url)`
+    expect(optimizeMarkdownForFeishu(text)).toBe(text)
+  })
+
+  it('keeps Feishu image keys', () => {
+    expect(optimizeMarkdownForFeishu('![ok](img_v2_1)')).toBe('![ok](img_v2_1)')
   })
 })
