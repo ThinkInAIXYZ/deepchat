@@ -125,6 +125,17 @@ describe('optimizeMarkdownForFeishu images', () => {
     expect(optimizeMarkdownForFeishu(text)).toBe('](u)'.repeat(levels - 1))
   })
 
+  it.each([
+    ['"]" in inline code', '![a`]`'],
+    ['no "]"', '!['],
+    ['no end of the target', '![a](']
+  ])('reads a long run of "![" with %s in linear time', (_what, part) => {
+    const text = part.repeat(64_000)
+    const start = performance.now()
+    expect(optimizeMarkdownForFeishu(text)).toBe(text)
+    expect(performance.now() - start).toBeLessThan(1_000)
+  })
+
   it('keeps an image in code only if the text fits into one message', () => {
     const build = (length: number) => {
       const rest = `${fence}md\n\n${image}\n${fence}`

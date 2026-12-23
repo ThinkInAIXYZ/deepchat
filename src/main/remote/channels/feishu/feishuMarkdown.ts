@@ -1,7 +1,5 @@
 import { FEISHU_OUTBOUND_TEXT_LIMIT } from '../../types'
 
-const IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g
-
 // Outside code, these can make a later backtick part of a link, URL, tag or escape.
 const UNCLEAR_INLINE_RE = /[<\\]|\]\(|\]:|:\/\/|www\./
 const SIMPLE_LINK_RE = /\]\([^()\s<\\]*\)/g
@@ -55,18 +53,36 @@ function maskCode(text: string): string {
     .join('\n')
 }
 
-// Returns null if a match runs through code, as after a stray `![`.
+// Removes images without a Feishu key in one forward pass. An image is `![`, the next `]`, `(`, and
+// a target up to the next `)`, without spaces. Returns null if its text runs through code.
 function removeInvalidImages(text: string, masked: string): string | null {
+  const delimiter = /[)\s]|$/g
   let result = ''
+  let kept = 0
   let end = 0
-  for (const match of masked.matchAll(IMAGE_RE)) {
-    if (match[2].startsWith('img_')) continue
-    const start = match.index
-    if (!text.startsWith(match[0], start)) return null
-    result += text.slice(end, start)
-    end = start + match[0].length
+  let targetEnd = -1
+
+  while (true) {
+    const start = masked.indexOf('![', end)
+    const close = start < 0 ? -1 : masked.indexOf(']', start + 2)
+    if (close < 0) return result + text.slice(kept)
+    // Every `![` before this `]` would end here too, so there is no need to go back.
+    end = close + 1
+    if (masked[end] !== '(') continue
+    if (text.slice(start, close) !== masked.slice(start, close)) return null
+
+    const target = end + 1
+    if (targetEnd < target) {
+      delimiter.lastIndex = target
+      targetEnd = delimiter.exec(masked)?.index ?? masked.length
+    }
+    if (targetEnd === target || masked[targetEnd] !== ')') continue
+
+    end = targetEnd + 1
+    if (masked.startsWith('img_', target)) continue
+    result += text.slice(kept, start)
+    kept = end
   }
-  return result + text.slice(end)
 }
 
 function stripInvalidImageKeys(text: string): string {
@@ -77,10 +93,7 @@ function stripInvalidImageKeys(text: string): string {
     result !== null &&
     result.trim().length <= FEISHU_OUTBOUND_TEXT_LIMIT &&
     (result === text || removeInvalidImages(result, maskCode(result)) === result)
-  if (keepsCode) return result
-  return text.replace(IMAGE_RE, (match, _alt, target: string) =>
-    target.startsWith('img_') ? match : ''
-  )
+  return keepsCode ? result : (removeInvalidImages(text, text) ?? text)
 }
 
 function optimizeMarkdownStyleCore(text: string, cardVersion = 2): string {
