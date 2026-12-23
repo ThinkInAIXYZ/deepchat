@@ -721,7 +721,7 @@ function computeTextViewSearchRanges(
 }
 
 export function ThinkBlock(props: { block: ChatMessageBlock }) {
-  const isThinking = () => props.block.status === 'streaming'
+  const isThinking = () => props.block.status === 'streaming' || props.block.status === 'pending'
   const startedStreaming = isThinking()
   const expanded = signal(startedStreaming ? !thinkCollapsePreference() : false)
   const now = signal(Date.now())
@@ -764,7 +764,8 @@ export function ThinkBlock(props: { block: ChatMessageBlock }) {
 
   effect(() => {
     if (!isThinking()) return
-    const timer = setInterval(() => now.set(Date.now()), 1000)
+    queueMicrotask(() => now.set(Date.now()))
+    const timer = setInterval(() => now.set(Date.now()), 500)
     return () => clearInterval(timer)
   })
 
@@ -1362,6 +1363,26 @@ export function MessageBlockRenderer(props: {
   )
 }
 
+function PreOutputThinkingRow(props: { startedAt: number }) {
+  const now = signal(Date.now())
+  effect(() => {
+    const timer = setInterval(() => now.set(Date.now()), 500)
+    return () => clearInterval(timer)
+  })
+  const label = () => {
+    const sec = Math.max(0, Math.floor((now() - props.startedAt) / 1000))
+    return sec === 0
+      ? tr('chat.messages.thinking')
+      : tr('chat.features.thoughtForSecondsLoading', { seconds: sec })
+  }
+  return (
+    <View class="flex-row items-center gap-2">
+      <Spinner size={13} color={token('muted-foreground')} />
+      <Text class="text-xs text-muted-foreground">{label()}</Text>
+    </View>
+  )
+}
+
 export function MessageCard(props: { message: ChatMessageItem }) {
   const editingUser = signal(false)
   const editDraft = signal('')
@@ -1646,12 +1667,7 @@ export function MessageCard(props: { message: ChatMessageItem }) {
               <If when={Boolean(activeMsg().isStreaming)}>
                 <View testID="message-streaming-indicator" class="gap-1 py-0.5">
                   <If when={!hasVisibleAssistantOutput()}>
-                    <View class="flex-row items-center gap-2">
-                      <Spinner size={13} color={token('muted-foreground')} />
-                      <Text class="text-xs text-muted-foreground">
-                        {tr('chat.messages.thinking')}
-                      </Text>
-                    </View>
+                    <PreOutputThinkingRow startedAt={activeMsg().createdAt || Date.now()} />
                   </If>
                   <ActivitySweepBar />
                 </View>

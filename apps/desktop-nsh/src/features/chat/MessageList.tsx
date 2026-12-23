@@ -144,7 +144,8 @@ export function MessageList() {
   effect(() => {
     const sid = activeSessionId()
     const msgs = activeMessages()
-    const tailId = msgs.length > 0 ? msgs[msgs.length - 1].id : null
+    const tail = msgs.length > 0 ? msgs[msgs.length - 1] : null
+    const tailId = tail ? (tail.renderKey ?? tail.id) : null
     if (sid !== lastSessionId) {
       lastSessionId = sid
       lastTailMessageId = tailId
@@ -232,7 +233,7 @@ export function MessageList() {
           }}
           testID="chat-message-list"
           each={activeMessages()}
-          keyExtractor={(item) => item.id}
+          keyExtractor={(item) => item.renderKey ?? item.id}
           initialScrollAtEnd
           maintainVisibleContentPosition={
             autoScrollEnabled()

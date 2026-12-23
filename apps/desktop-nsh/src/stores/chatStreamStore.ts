@@ -95,6 +95,8 @@ export interface ChatMessageBlock {
 
 export interface ChatMessageItem {
   id: string
+  /** Stable UI row key preserved across optimistic -> persisted handoff to prevent list flicker. */
+  renderKey?: string
   sessionId: string
   role: 'user' | 'assistant'
   orderSeq?: number
@@ -236,6 +238,54 @@ function clearStreamingFlagsOnMessages(sessionId: string): void {
 }
 
 const sessionMutationRevisions = new Map<string, number>()
+/** Tracks client-initiated turns awaiting Core's `generating` / `turn/start` ack so pre-turn `idle` echoes never drop the optimistic assistant row. */
+const pendingTurnAckBySession = new Map<string, number>()
+const PENDING_TURN_ACK_TTL_MS = 30_000
+
+function markPendingTurnAck(sessionId: string): void {
+  pendingTurnAckBySession.set(sessionId, Date.now())
+}
+
+function clearPendingTurnAck(sessionId: string): void {
+  pendingTurnAckBySession.delete(sessionId)
+}
+
+function isAwaitingCoreTurnAck(sessionId: string): boolean {
+  const startedAt = pendingTurnAckBySession.get(sessionId)
+  if (startedAt === undefined) return false
+  if (Date.now() - startedAt > PENDING_TURN_ACK_TTL_MS) {
+    pendingTurnAckBySession.delete(sessionId)
+    return false
+  }
+  return true
+}
+
+export function handleSessionStatusEvent(payload: {
+  sessionId: string
+  status: SessionSummary['status']
+}): void {
+  const sid = payload.sessionId
+  if (!sid) return
+  const prev = sessions().find((s) => s.id === sid)
+  const isGenerating = payload.status === 'generating'
+  if (isGenerating) {
+    clearPendingTurnAck(sid)
+  } else if (payload.status === 'idle' && isAwaitingCoreTurnAck(sid)) {
+    // Ignore Core's initial/pre-turn `idle` echo (e.g. DimDesktopProjection's undefined -> idle
+    // on input-representation before turn/start) so the loading assistant card never vanishes.
+    return
+  } else {
+    clearPendingTurnAck(sid)
+  }
+  const nextStatus: SessionSummary['status'] =
+    !isGenerating && payload.status === 'idle' && prev?.isGenerating && sid !== activeSessionId()
+      ? 'completed'
+      : payload.status
+  setSessionGeneratingState(sid, isGenerating, nextStatus)
+  if (!isGenerating) {
+    clearStreamingFlagsOnMessages(sid)
+  }
+}
 
 function getSessionMutationRevision(sessionId: string): number {
   return sessionMutationRevisions.get(sessionId) ?? 0
@@ -830,6 +880,12 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
     }
 
     const isGeneratingSession = restoredSession?.status === 'generating'
+    const prevRenderKeys = new Map<string, string>()
+    for (const existingMsg of messagesBySession()[sessionId] ?? []) {
+      if (existingMsg.renderKey) {
+        prevRenderKeys.set(existingMsg.id, existingMsg.renderKey)
+      }
+    }
     const mapped = sortChatMessages(
       rawMessages.map((raw) => {
         const mappedMsg = mapPersistedMessageRecord(raw, sessionId, {
@@ -837,10 +893,12 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
           modelId: sessionModelId,
           agentId: sessionAgentId
         })
-        if (restoredSession && !isGeneratingSession && mappedMsg.isStreaming) {
-          return { ...mappedMsg, isStreaming: false }
+        const renderKey = prevRenderKeys.get(mappedMsg.id)
+        const withRenderKey = renderKey ? { ...mappedMsg, renderKey } : mappedMsg
+        if (restoredSession && !isGeneratingSession && withRenderKey.isStreaming) {
+          return { ...withRenderKey, isStreaming: false }
         }
-        return mappedMsg
+        return withRenderKey
       })
     )
     messagesBySession.update((map) => ({ ...map, [sessionId]: mapped }))
@@ -1170,6 +1228,7 @@ export async function sendChatMessage(
       if (!hasLiveUser) {
         additions.push({
           id: userId,
+          renderKey: userId,
           sessionId: sessionId!,
           role: 'user',
           orderSeq: baseSeq,
@@ -1198,6 +1257,7 @@ export async function sendChatMessage(
       if (!hasLiveAssistant) {
         additions.push({
           id: assistantId,
+          renderKey: assistantId,
           sessionId: sessionId!,
           role: 'assistant',
           orderSeq: baseSeq + additions.length,
@@ -1216,6 +1276,7 @@ export async function sendChatMessage(
         [sessionId!]: sortChatMessages([...current, ...additions])
       }
     })
+    markPendingTurnAck(sessionId!)
     setSessionGeneratingState(sessionId!, true, 'generating')
   }
 
@@ -1238,6 +1299,7 @@ export async function sendChatMessage(
       return true
     } catch (error) {
       if (!wasAlreadyStreaming) {
+        clearPendingTurnAck(sessionId!)
         updateAssistantMessage(sessionId, assistantId, (msg) => ({
           ...msg,
           isStreaming: false,
@@ -1291,6 +1353,7 @@ export async function sendChatMessage(
   }
 
   // Standalone offline UI test echo (strictly gated on TestApp `offlinePreviewMode`).
+  clearPendingTurnAck(sessionId!)
   const replyText = `Echo (${selectedProviderId()}/${selectedModelId()}): ${trimmed}`
   updateAssistantMessage(sessionId, assistantId, (msg) => ({
     ...msg,
@@ -1329,10 +1392,12 @@ export async function retryAssistantMessage(
 ): Promise<boolean> {
   if (streamingSessionIds()[sessionId] || coreStatus().state !== 'ready') return false
   try {
+    markPendingTurnAck(sessionId)
     setSessionGeneratingState(sessionId, true, 'generating')
     await createSessionClient().retryMessage(sessionId, messageId)
     return true
   } catch (error) {
+    clearPendingTurnAck(sessionId)
     setSessionGeneratingState(sessionId, false, 'error')
     pushToast({
       title: tr('common.error.operationFailed'),
@@ -1428,6 +1493,7 @@ export async function clearSessionMessages(sessionId: string): Promise<boolean> 
 export async function stopActiveGeneration(): Promise<void> {
   const sid = activeSessionId()
   if (!sid) return
+  clearPendingTurnAck(sid)
   bumpSessionMutationRevision(sid)
   setSessionGeneratingState(sid, false, 'idle')
   clearStreamingFlagsOnMessages(sid)
@@ -1551,7 +1617,10 @@ export function subscribeChatStreamEvents(): () => void {
           const hasNewPersistedAssistant = incoming.some(
             (m) => m.role === 'assistant' && !existingIds.has(m.id)
           )
-          // Capture any live blocks on an optimistic assistant before dropping it so there is zero flicker.
+          // Preserve stable renderKey & live blocks when upgrading optimistic rows to persisted IDs so List never flashes.
+          const optimisticUser = hasNewPersistedUser
+            ? current.find((m) => m.role === 'user' && m.id.startsWith(OPTIMISTIC_USER_PREFIX))
+            : undefined
           const optimisticAssistant = hasNewPersistedAssistant
             ? current.find(
                 (m) => m.role === 'assistant' && m.id.startsWith(OPTIMISTIC_ASSISTANT_PREFIX)
@@ -1566,8 +1635,31 @@ export function subscribeChatStreamEvents(): () => void {
           })
           const byId = new Map<string, ChatMessageItem>()
           for (const item of existing) byId.set(item.id, item)
+          let claimedUserKey = false
+          let claimedAssistantKey = false
           for (const item of incoming) {
             const prev = byId.get(item.id)
+            let renderKey = prev?.renderKey
+            if (
+              !renderKey &&
+              !claimedUserKey &&
+              item.role === 'user' &&
+              !existingIds.has(item.id) &&
+              optimisticUser
+            ) {
+              renderKey = optimisticUser.renderKey ?? optimisticUser.id
+              claimedUserKey = true
+            }
+            if (
+              !renderKey &&
+              !claimedAssistantKey &&
+              item.role === 'assistant' &&
+              !existingIds.has(item.id) &&
+              optimisticAssistant
+            ) {
+              renderKey = optimisticAssistant.renderKey ?? optimisticAssistant.id
+              claimedAssistantKey = true
+            }
             const carriedBlocks =
               prev && prev.isStreaming && prev.blocks.length > 0
                 ? prev.blocks
@@ -1580,10 +1672,17 @@ export function subscribeChatStreamEvents(): () => void {
               item.blocks.length === 0 &&
               carriedBlocks
             ) {
-              byId.set(item.id, { ...item, blocks: carriedBlocks })
+              byId.set(item.id, {
+                ...item,
+                ...(renderKey ? { renderKey } : {}),
+                blocks: carriedBlocks
+              })
             } else {
-              byId.set(item.id, item)
+              byId.set(item.id, renderKey ? { ...item, renderKey } : item)
             }
+          }
+          if (incoming.some((m) => m.role === 'assistant' && m.isStreaming)) {
+            clearPendingTurnAck(sid)
           }
           return {
             ...map,
@@ -1595,21 +1694,7 @@ export function subscribeChatStreamEvents(): () => void {
 
     unsubs.push(
       sessionClient.onStatusChanged((payload) => {
-        const sid = payload.sessionId
-        if (!sid) return
-        const prev = sessions().find((s) => s.id === sid)
-        const isGenerating = payload.status === 'generating'
-        const nextStatus: SessionSummary['status'] =
-          !isGenerating &&
-          payload.status === 'idle' &&
-          prev?.isGenerating &&
-          sid !== activeSessionId()
-            ? 'completed'
-            : payload.status
-        setSessionGeneratingState(sid, isGenerating, nextStatus)
-        if (!isGenerating) {
-          clearStreamingFlagsOnMessages(sid)
-        }
+        handleSessionStatusEvent(payload)
       })
     )
 
@@ -1628,6 +1713,7 @@ export function subscribeChatStreamEvents(): () => void {
         ) {
           return
         }
+        clearPendingTurnAck(sid)
         bumpSessionMutationRevision(sid)
         const sessionMeta = sessions().find((s) => s.id === sid)
         const providerId =
@@ -1743,6 +1829,7 @@ export function subscribeChatStreamEvents(): () => void {
             const updated: ChatMessageItem = {
               ...target,
               id: payload.messageId ?? target.id,
+              renderKey: target.renderKey ?? target.id,
               role: 'assistant',
               orderSeq,
               updatedAt: now,
@@ -1781,6 +1868,7 @@ export function subscribeChatStreamEvents(): () => void {
       chatClient.onStreamCompleted((payload) => {
         const sid = payload.sessionId
         if (!sid) return
+        clearPendingTurnAck(sid)
         settleStreamRequest(sid, payload.requestId)
         bumpSessionMutationRevision(sid)
         setSessionGeneratingState(sid, false, sid === activeSessionId() ? 'idle' : 'completed')
@@ -1802,6 +1890,7 @@ export function subscribeChatStreamEvents(): () => void {
       chatClient.onStreamFailed((payload) => {
         const sid = payload.sessionId
         if (!sid) return
+        clearPendingTurnAck(sid)
         settleStreamRequest(sid, payload.requestId)
         bumpSessionMutationRevision(sid)
         setSessionGeneratingState(sid, false, 'error')
