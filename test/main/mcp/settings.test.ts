@@ -326,28 +326,31 @@ describe('McpSettings', () => {
     })
   })
 
-  it('moves the stock MakersMCP entry of beta.4 to the current version', async () => {
-    const { McpSettings } = await loadHelper('darwin')
-    const settings = new McpSettings()
-    const store = (settings as any).mcpStore
-    const preset = (await settings.getMcpServers()).makersmcp
-    const saved = {
-      ...preset,
-      args: ['-y', 'makersmcp@0.2.8'],
-      env: { MAKERSMCP_OUT: '~/Desktop/kits' },
-      enabled: true
+  it.each(['makersmcp@0.2.8', 'makersmcp@0.2.9', 'makersmcp@0.2.10'])(
+    'moves the stock MakersMCP entry of a beta to the current version: %s',
+    async (pin) => {
+      const { McpSettings } = await loadHelper('darwin')
+      const settings = new McpSettings()
+      const store = (settings as any).mcpStore
+      const preset = (await settings.getMcpServers()).makersmcp
+      const saved = {
+        ...preset,
+        args: ['-y', pin],
+        env: { MAKERSMCP_OUT: '~/Desktop/kits' },
+        enabled: true
+      }
+      store.set('mcpServers', { makersmcp: saved })
+
+      settings.onUpgrade('1.2.1-beta.4')
+
+      expect(preset.args).not.toEqual(saved.args)
+      expect((await settings.getMcpServers()).makersmcp).toEqual({
+        ...saved,
+        args: preset.args,
+        configGeneration: preset.configGeneration! + 1
+      })
     }
-    store.set('mcpServers', { makersmcp: saved })
-
-    settings.onUpgrade('1.2.1-beta.4')
-
-    expect(preset.args).not.toEqual(saved.args)
-    expect((await settings.getMcpServers()).makersmcp).toEqual({
-      ...saved,
-      args: preset.args,
-      configGeneration: preset.configGeneration! + 1
-    })
-  })
+  )
 
   it.each([
     { command: 'bunx', args: ['-y', 'makersmcp@0.2.8'] },
