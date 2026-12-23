@@ -547,6 +547,17 @@ const DEFAULT_MCP_SERVERS = {
       customHeaders: {
         Authorization: 'Bearer YOUR_MAGIC_HOUR_API_KEY'
       }
+    },
+    questionpunk: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'QuestionPunk MCP: create and edit surveys and AI-moderated interviews, publish them, and read responses, reports and cross-tabs. Sign in with your QuestionPunk account in the browser (OAuth); no API key needed. Voice interviews, premium AI models, AI persona tests and AI analysis use your QuestionPunk credits. Docs: https://www.questionpunk.com/features/mcp-server',
+      icons: '📋',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://app.questionpunk.com/api/v1'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
