@@ -265,3 +265,66 @@ it('reads native history directly and uses plugin history for legacy subscriptio
   expect(fallbackMethods).toContain('deepchat.storage.history')
   expect(fallbackMethods).not.toContain('deepchat.native_storage.history')
 })
+
+it('attaches for live session.model.progress notices and detaches on close', async () => {
+  const calls: Array<{ method: string; params: JsonValue }> = []
+  class ProgressClient extends EventEmitter {
+    async call<T>(method: string, params: JsonValue = {}): Promise<T> {
+      calls.push({ method, params })
+      if (method === 'deepchat.native_events.subscribe') return { watchId: 'w-1' } as T
+      if (method === 'deepchat.native_storage.history') return { through: 0, events: [] } as T
+      if (method === 'session.attach' || method === 'session.detach') return {} as T
+      return {} as T
+    }
+  }
+  const client = new ProgressClient()
+  const received: Array<{ thinking: string; text: string; thinkingPartId?: string | null }> = []
+  const reader = new DimSessionConnection(
+    client,
+    { sessionId: 'dim-s1', branchId: 'main' },
+    () => {},
+    () => {},
+    0,
+    (progress) => {
+      received.push({
+        thinking: progress.thinking,
+        text: progress.text,
+        thinkingPartId: progress.thinkingPartId
+      })
+    }
+  )
+  await reader.start()
+  client.emit('notification', {
+    method: 'session.model.progress',
+    params: {
+      sessionId: 'dim-s1',
+      branchId: 'main',
+      turnId: 't1',
+      requestId: 'r1',
+      thinkingPartId: 'tp-1',
+      thinkingStartedAt: 1000,
+      thinking: 'Streaming thought...',
+      thinkingOffset: 0,
+      text: '',
+      textOffset: 0
+    }
+  })
+  // Different branch/session must be ignored
+  client.emit('notification', {
+    method: 'session.model.progress',
+    params: {
+      sessionId: 'dim-other',
+      branchId: 'main',
+      turnId: 't2',
+      requestId: 'r2',
+      thinking: 'Other',
+      thinkingOffset: 0,
+      text: '',
+      textOffset: 0
+    }
+  })
+  await reader.close()
+  expect(received).toEqual([{ thinking: 'Streaming thought...', text: '', thinkingPartId: 'tp-1' }])
+  expect(calls.map((c) => c.method)).toContain('session.attach')
+  expect(calls.map((c) => c.method)).toContain('session.detach')
+})

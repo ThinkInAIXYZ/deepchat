@@ -128,6 +128,9 @@ export function createDimAgent(options: DimAgentOptions) {
         console.warn('[dim] Failed to project notification hooks:', error)
       }
     },
+    progress: (id, progress) => {
+      views.applyProgress(id, progress)
+    },
     failed: options.failed
   })
   const installed = (

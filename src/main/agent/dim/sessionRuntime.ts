@@ -6,7 +6,11 @@ import type { DimInputIntent } from '@/session/data/tables/dimInputIntents'
 import { SessionBusyError } from '@/session/turn'
 import type { DimRuntimeSupervisor } from './runtimeSupervisor'
 import { DimConnectionError, DimMethodError } from './pluginClient'
-import { DimSessionConnection, type DimInputReceipt } from './sessionConnection'
+import {
+  DimSessionConnection,
+  type DimInputReceipt,
+  type DimModelProgressNotice
+} from './sessionConnection'
 import { DimProjectionStore } from './projectionStore'
 import type { DimProjection } from './messageProjection'
 
@@ -19,6 +23,7 @@ export interface DimSessionRuntimeOptions {
   closed?(sessionId: string): Promise<void>
   scopeClosed?(sessionId: string): void
   projected(sessionId: string, projection: DimProjection): void
+  progress?(sessionId: string, progress: DimModelProgressNotice): void
   failed(sessionId: string, error: unknown): void
 }
 export interface DimUserMessageReuse {
@@ -395,7 +400,13 @@ export class DimSessionRuntime {
           .catch((error) => this.options.failed(sessionId, error))
         this.options.failed(sessionId, error)
       },
-      binding.cursor
+      binding.cursor,
+      this.options.progress
+        ? (progress) => {
+            if (this.scopes.get(sessionId) !== scope) return
+            this.options.progress?.(sessionId, progress)
+          }
+        : undefined
     )
     try {
       await reader.start()

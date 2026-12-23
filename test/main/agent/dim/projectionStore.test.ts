@@ -550,3 +550,145 @@ it('projects dim compaction start, completed summary, failure, and skipped/cance
   })
   expect(pinnedOnlyMetadata.compactionSummary).toBeUndefined()
 })
+
+it('overlays live model progress for thinking and text without duplication or backward shrinkage', () => {
+  const { binding, projection } = database()
+  const snapshots: Array<{
+    revision: number
+    blocks: Array<{
+      id?: string
+      type: string
+      status: string
+      content?: string
+      timestamp: number
+    }>
+  }> = []
+  const desktop = new DimDesktopProjection({
+    output: {
+      streamSnapshot: (snap) =>
+        snapshots.push({
+          revision: snap.revision,
+          blocks: snap.blocks.map((b) => ({
+            id: b.id,
+            type: b.type,
+            status: b.status,
+            content: b.content,
+            timestamp: b.timestamp
+          }))
+        }),
+      streamCompleted: () => {},
+      streamFailed: () => {},
+      sessionUpdate: () => {},
+      compactionChanged: () => {}
+    },
+    publishEvent: (() => {}) as ConstructorParameters<
+      typeof DimDesktopProjection
+    >[0]['publishEvent'],
+    publishStatus: () => {},
+    completed: () => {}
+  })
+
+  desktop.apply(projection.apply(binding, event(1, 'turn', 'start', { turn_id: 'turn-live' })))
+  expect(snapshots).toHaveLength(1)
+  expect(snapshots[0].blocks).toEqual([])
+
+  // Live thinking progress arrives before any durable step/thinking commits (ADR agent-029)
+  desktop.applyProgress('app', {
+    sessionId: 'native',
+    branchId: 'main',
+    turnId: 'turn-live',
+    requestId: 'req-1',
+    thinkingPartId: 'think-uuid-1',
+    thinkingStartedAt: 10_000,
+    thinking: 'First thought ',
+    thinkingOffset: 0,
+    text: '',
+    textOffset: 0
+  })
+  desktop.applyProgress('app', {
+    sessionId: 'native',
+    branchId: 'main',
+    turnId: 'turn-live',
+    requestId: 'req-1',
+    thinkingPartId: 'think-uuid-1',
+    thinkingStartedAt: 10_000,
+    thinking: 'First thought 🚀 second',
+    thinkingOffset: 0,
+    text: '',
+    textOffset: 0
+  })
+  expect(snapshots.at(-1)?.blocks).toEqual([
+    {
+      id: 'think-uuid-1',
+      type: 'reasoning_content',
+      status: 'loading',
+      content: 'First thought 🚀 second',
+      timestamp: 10_000
+    }
+  ])
+
+  // Durable step/thinking commits with the same part id — zero duplication
+  const thinkCommit = {
+    ...event(2, 'step', 'thinking', {
+      turn_id: 'turn-live',
+      request_id: 'req-1',
+      delta: 'First thought 🚀 second'
+    }),
+    id: 'think-uuid-1',
+    create_at: 10_000
+  }
+  desktop.apply(projection.apply(binding, thinkCommit))
+  expect(snapshots.at(-1)?.blocks).toEqual([
+    {
+      id: 'think-uuid-1',
+      type: 'reasoning_content',
+      status: 'loading',
+      content: 'First thought 🚀 second',
+      timestamp: 10_000
+    }
+  ])
+
+  // Live text progress settles preceding reasoning block immediately and streams text
+  desktop.applyProgress('app', {
+    sessionId: 'native',
+    branchId: 'main',
+    turnId: 'turn-live',
+    requestId: 'req-1',
+    textPartId: 'text-uuid-1',
+    thinking: '',
+    thinkingOffset: 23,
+    text: 'Hello 🌍 world',
+    textOffset: 0
+  })
+  const afterTextProgress = snapshots.at(-1)!
+  expect(afterTextProgress.blocks[0]).toMatchObject({
+    id: 'think-uuid-1',
+    type: 'reasoning_content',
+    status: 'success',
+    content: 'First thought 🚀 second'
+  })
+  expect(afterTextProgress.blocks[1]).toMatchObject({
+    id: 'text-uuid-1',
+    type: 'content',
+    status: 'loading',
+    content: 'Hello 🌍 world'
+  })
+
+  // Partial step/text flush commits prefix ('Hello 🌍 ') while progress still holds full text:
+  // output must stay 'Hello 🌍 world' with zero backward shrinkage or duplication!
+  const textFlush = {
+    ...event(3, 'step', 'text', {
+      turn_id: 'turn-live',
+      request_id: 'req-1',
+      delta: 'Hello 🌍 '
+    }),
+    id: 'text-uuid-1'
+  }
+  desktop.apply(projection.apply(binding, textFlush))
+  expect(snapshots.at(-1)?.blocks[1]?.content).toBe('Hello 🌍 world')
+
+  // Revisions must be strictly increasing across all committed + progress snapshots
+  for (let i = 1; i < snapshots.length; i += 1) {
+    expect(snapshots[i].revision).toBeGreaterThan(snapshots[i - 1].revision)
+  }
+})

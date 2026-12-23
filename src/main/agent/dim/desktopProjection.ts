@@ -12,7 +12,7 @@ import type {
   SessionStatus
 } from '@shared/types/agent-interface'
 import type { DimProjection } from './messageProjection'
-import type { DimEvent } from './sessionConnection'
+import type { DimEvent, DimModelProgressNotice } from './sessionConnection'
 
 interface ProjectionOptions {
   output: DeepChatOutputPort
@@ -23,8 +23,148 @@ interface ProjectionOptions {
   reset?(sessionId: string): void
 }
 
+interface ActiveTurnStreamState {
+  turnId: string
+  messageId: string
+  updatedAt: number
+  committedBlocks: AssistantMessageBlock[]
+  committedTextChars: Map<string, number>
+  committedThinkingChars: Map<string, number>
+  lastRevision: number
+  lastSignature: string | null
+  lastProgress: DimModelProgressNotice | null
+}
+
+function countUnicodeScalars(text: string): number {
+  let count = 0
+  let i = 0
+  while (i < text.length) {
+    const cp = text.codePointAt(i)
+    i += cp !== undefined && cp > 0xffff ? 2 : 1
+    count += 1
+  }
+  return count
+}
+
+function sliceUnicodeScalars(text: string, skipScalars: number): string {
+  if (skipScalars <= 0) return text
+  let skipped = 0
+  let i = 0
+  while (i < text.length && skipped < skipScalars) {
+    const cp = text.codePointAt(i)
+    i += cp !== undefined && cp > 0xffff ? 2 : 1
+    skipped += 1
+  }
+  return text.slice(i)
+}
+
+function overlayModelProgress(
+  state: ActiveTurnStreamState,
+  progress: DimModelProgressNotice | null
+): AssistantMessageBlock[] {
+  const blocks = state.committedBlocks.map((block) => ({ ...block }))
+  if (!progress || !progress.requestId || progress.turnId !== state.turnId) {
+    return blocks
+  }
+  const now = Date.now()
+  const requestId = progress.requestId
+
+  if (progress.thinking.length > 0) {
+    const committed = state.committedThinkingChars.get(requestId) ?? 0
+    if (progress.thinkingOffset <= committed) {
+      const remaining = sliceUnicodeScalars(progress.thinking, committed - progress.thinkingOffset)
+      if (remaining.length > 0) {
+        const partId = progress.thinkingPartId || `progress-thinking:${requestId}`
+        const existingIdx = blocks.findIndex(
+          (b) =>
+            b.type === 'reasoning_content' &&
+            ((progress.thinkingPartId && b.id === progress.thinkingPartId) ||
+              (b.status === 'loading' && b === blocks.at(-1)))
+        )
+        if (existingIdx !== -1) {
+          const prev = blocks[existingIdx]
+          blocks[existingIdx] = {
+            ...prev,
+            content: `${prev.content ?? ''}${remaining}`,
+            status: 'loading',
+            timestamp: progress.thinkingStartedAt ?? prev.timestamp
+          }
+        } else {
+          blocks.push({
+            id: partId,
+            type: 'reasoning_content',
+            content: remaining,
+            status: 'loading',
+            timestamp: progress.thinkingStartedAt ?? now
+          })
+        }
+      }
+    }
+  }
+
+  if (progress.text.length > 0) {
+    const committed = state.committedTextChars.get(requestId) ?? 0
+    if (progress.textOffset <= committed) {
+      const remaining = sliceUnicodeScalars(progress.text, committed - progress.textOffset)
+      if (remaining.length > 0) {
+        if (progress.thinking.length === 0) {
+          for (let i = 0; i < blocks.length; i += 1) {
+            const blk = blocks[i]
+            if (blk.type === 'reasoning_content' && blk.status === 'loading') {
+              blocks[i] = {
+                ...blk,
+                status: 'success',
+                reasoning_time: blk.reasoning_time ?? {
+                  start: blk.timestamp,
+                  end: Math.max(blk.timestamp, now)
+                }
+              }
+            }
+          }
+        }
+        const partId = progress.textPartId || `progress-text:${requestId}`
+        const existingIdx = blocks.findIndex(
+          (b) =>
+            b.type === 'content' &&
+            ((progress.textPartId && b.id === progress.textPartId) ||
+              (b.status === 'loading' && b === blocks.at(-1)))
+        )
+        if (existingIdx !== -1) {
+          const prev = blocks[existingIdx]
+          blocks[existingIdx] = {
+            ...prev,
+            content: `${prev.content ?? ''}${remaining}`,
+            status: 'loading'
+          }
+        } else {
+          blocks.push({
+            id: partId,
+            type: 'content',
+            content: remaining,
+            status: 'loading',
+            timestamp: now
+          })
+        }
+      }
+    }
+  }
+
+  return blocks
+}
+
+function blocksSignature(blocks: readonly AssistantMessageBlock[]): string {
+  return blocks
+    .map(
+      (b) =>
+        `${b.id ?? ''}:${b.type}:${b.status}:${b.content?.length ?? 0}:${b.tool_call?.response?.length ?? 0}`
+    )
+    .join('|')
+}
+
 export class DimDesktopProjection {
   private readonly observedStatus = new Map<string, SessionStatus>()
+  private readonly activeTurns = new Map<string, ActiveTurnStreamState>()
+  private readonly pendingProgressBeforeTurn = new Map<string, DimModelProgressNotice>()
   private readonly startedAt = Date.now()
   constructor(private readonly options: ProjectionOptions) {}
 
@@ -32,7 +172,11 @@ export class DimDesktopProjection {
     const { binding, messages, completed } = projection
     const sessionId = binding.sessionId
     if (projection.event) this.options.committed?.(sessionId, projection.event)
-    if (projection.resetTranscript) this.options.reset?.(sessionId)
+    if (projection.resetTranscript) {
+      this.activeTurns.delete(sessionId)
+      this.pendingProgressBeforeTurn.delete(sessionId)
+      this.options.reset?.(sessionId)
+    }
     const previous = this.observedStatus.get(sessionId)
     this.observedStatus.set(sessionId, binding.status)
     const statusChange =
@@ -74,6 +218,15 @@ export class DimDesktopProjection {
         sessionId,
         version: Date.now()
       })
+
+    const eventKey = projection.event ? `${projection.event.type}/${projection.event.name}` : null
+    const eventRequestId =
+      typeof projection.event?.data.request_id === 'string'
+        ? projection.event.data.request_id
+        : null
+    const eventDelta =
+      typeof projection.event?.data.delta === 'string' ? projection.event.data.delta : ''
+
     for (const message of messages) {
       if (message.role !== 'assistant') continue
       const metadata = JSON.parse(message.metadata) as MessageMetadata
@@ -81,14 +234,64 @@ export class DimDesktopProjection {
       const blocks = JSON.parse(message.content) as AssistantMessageBlock[]
       const requestId = binding.activeTurnId ?? completed?.requestId
       if (!requestId) continue
+
+      let state = this.activeTurns.get(sessionId)
+      if (!state || state.turnId !== requestId || state.messageId !== message.id) {
+        const earlyProgress = this.pendingProgressBeforeTurn.get(sessionId) ?? null
+        const matchingProgress =
+          earlyProgress && earlyProgress.turnId === requestId ? earlyProgress : null
+        if (matchingProgress) this.pendingProgressBeforeTurn.delete(sessionId)
+        state = {
+          turnId: requestId,
+          messageId: message.id,
+          updatedAt: message.updatedAt,
+          committedBlocks: blocks,
+          committedTextChars: new Map(),
+          committedThinkingChars: new Map(),
+          lastRevision: -1,
+          lastSignature: null,
+          lastProgress: matchingProgress
+        }
+        this.activeTurns.set(sessionId, state)
+      } else {
+        state.updatedAt = message.updatedAt
+        state.committedBlocks = blocks
+      }
+
+      if (eventKey === 'step/text' && eventRequestId && eventDelta.length > 0) {
+        state.committedTextChars.set(
+          eventRequestId,
+          (state.committedTextChars.get(eventRequestId) ?? 0) + countUnicodeScalars(eventDelta)
+        )
+      } else if (eventKey === 'step/thinking' && eventRequestId && eventDelta.length > 0) {
+        state.committedThinkingChars.set(
+          eventRequestId,
+          (state.committedThinkingChars.get(eventRequestId) ?? 0) + countUnicodeScalars(eventDelta)
+        )
+      } else if (
+        completed ||
+        eventKey === 'step/model-output-end' ||
+        eventKey === 'step/tool-use-start' ||
+        eventKey === 'step/tool-call'
+      ) {
+        state.lastProgress = null
+      }
+
+      // Preserve any live uncommitted progress tail across committed flushes so text never shrinks.
+      const effectiveBlocks = completed ? blocks : overlayModelProgress(state, state.lastProgress)
+      const dimRevision = metadata.dim?.revision ?? 0
+      const revision = Math.max(dimRevision, state.lastRevision + 1)
+      state.lastRevision = revision
+      state.lastSignature = blocksSignature(effectiveBlocks)
+
       this.options.output.streamSnapshot({
         kind: 'snapshot',
         requestId,
         sessionId,
         messageId: message.id,
         updatedAt: message.updatedAt,
-        revision: metadata.dim?.revision ?? 0,
-        blocks
+        revision,
+        blocks: effectiveBlocks
       })
       this.options.output.sessionUpdate({
         sessionId,
@@ -96,10 +299,10 @@ export class DimDesktopProjection {
         messageId: message.id,
         requestId,
         updatedAt: message.updatedAt,
-        responseMarkdown: buildAssistantResponseMarkdown(blocks),
-        previewMarkdown: buildAssistantPreviewMarkdown(blocks),
-        deliverySegments: buildAssistantDeliverySegments(message.id, blocks),
-        waitingInteraction: extractWaitingInteraction(blocks, message.id)
+        responseMarkdown: buildAssistantResponseMarkdown(effectiveBlocks),
+        previewMarkdown: buildAssistantPreviewMarkdown(effectiveBlocks),
+        deliverySegments: buildAssistantDeliverySegments(message.id, effectiveBlocks),
+        waitingInteraction: extractWaitingInteraction(effectiveBlocks, message.id)
       })
       const usage = {
         inputTokens: metadata.inputTokens ?? 0,
@@ -117,6 +320,8 @@ export class DimDesktopProjection {
         })
     }
     if (completed) {
+      this.activeTurns.delete(sessionId)
+      this.pendingProgressBeforeTurn.delete(sessionId)
       this.options.publishStatus({
         sessionId,
         status: binding.status,
@@ -151,7 +356,46 @@ export class DimDesktopProjection {
     }
   }
 
+  applyProgress(sessionId: string, progress: DimModelProgressNotice): void {
+    const hasOutput = progress.thinking.length > 0 || progress.text.length > 0
+    if (!progress.turnId || !progress.requestId || !hasOutput) {
+      const state = this.activeTurns.get(sessionId)
+      if (state && (!progress.turnId || state.turnId === progress.turnId)) {
+        state.lastProgress = null
+      }
+      if (!progress.turnId) {
+        this.pendingProgressBeforeTurn.delete(sessionId)
+      }
+      return
+    }
+    const state = this.activeTurns.get(sessionId)
+    if (!state || state.turnId !== progress.turnId) {
+      this.pendingProgressBeforeTurn.set(sessionId, progress)
+      return
+    }
+    state.lastProgress = progress
+    const effectiveBlocks = overlayModelProgress(state, progress)
+    const sig = blocksSignature(effectiveBlocks)
+    if (sig === state.lastSignature) return
+    state.lastSignature = sig
+    const revision = state.lastRevision + 1
+    state.lastRevision = revision
+    const updatedAt = Math.max(state.updatedAt, Date.now())
+    state.updatedAt = updatedAt
+    this.options.output.streamSnapshot({
+      kind: 'snapshot',
+      requestId: state.turnId,
+      sessionId,
+      messageId: state.messageId,
+      updatedAt,
+      revision,
+      blocks: effectiveBlocks
+    })
+  }
+
   forget(sessionId: string): void {
     this.observedStatus.delete(sessionId)
+    this.activeTurns.delete(sessionId)
+    this.pendingProgressBeforeTurn.delete(sessionId)
   }
 }

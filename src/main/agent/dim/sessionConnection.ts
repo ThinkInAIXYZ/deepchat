@@ -20,13 +20,26 @@ export interface DimInputReceipt {
   inputId: string
   sequence: number | string
 }
+export interface DimModelProgressNotice {
+  sessionId: string
+  branchId: string
+  turnId: string | null
+  requestId: string | null
+  textPartId?: string | null
+  thinkingPartId?: string | null
+  thinkingStartedAt?: number | null
+  text: string
+  textOffset: number
+  thinking: string
+  thinkingOffset: number
+}
 interface HistoryPage {
   through: number | string
   events: DimEvent[]
 }
 interface Notice {
   method: string
-  params: { watchId: string; event?: DimEvent }
+  params: Record<string, unknown>
 }
 
 export function dimSequence(value: number | string): bigint {
@@ -43,6 +56,72 @@ export function dimSequence(value: number | string): bigint {
 
 const EVENT_NOTIFICATIONS = new Set(['deepchat.native_events.event', 'deepchat.host.event'])
 const GAP_NOTIFICATIONS = new Set(['deepchat.native_events.gap', 'deepchat.host.gap'])
+const MODEL_PROGRESS_NOTIFICATION = 'session.model.progress'
+
+const progressAttachmentRefs = new WeakMap<object, Map<string, number>>()
+
+async function acquireProgressAttachment(
+  client: Pick<DimPluginClient, 'call'>,
+  dimSessionId: string
+): Promise<boolean> {
+  let counts = progressAttachmentRefs.get(client)
+  if (!counts) {
+    counts = new Map()
+    progressAttachmentRefs.set(client, counts)
+  }
+  const existing = counts.get(dimSessionId) ?? 0
+  if (existing > 0) {
+    counts.set(dimSessionId, existing + 1)
+    return true
+  }
+  try {
+    await client.call('session.attach', { sessionId: dimSessionId, display: true })
+    counts.set(dimSessionId, (counts.get(dimSessionId) ?? 0) + 1)
+    return true
+  } catch {
+    // Older hosts or unit test mocks without session.attach continue using committed history only.
+    return false
+  }
+}
+
+async function releaseProgressAttachment(
+  client: Pick<DimPluginClient, 'call'>,
+  dimSessionId: string
+): Promise<void> {
+  const counts = progressAttachmentRefs.get(client)
+  const existing = counts?.get(dimSessionId) ?? 0
+  if (existing <= 0 || !counts) return
+  if (existing > 1) {
+    counts.set(dimSessionId, existing - 1)
+    return
+  }
+  counts.delete(dimSessionId)
+  await client.call('session.detach', { sessionId: dimSessionId }).catch(() => {})
+}
+
+function parseModelProgressNotice(raw: Record<string, unknown>): DimModelProgressNotice | null {
+  if (typeof raw.sessionId !== 'string' || typeof raw.branchId !== 'string') return null
+  if (typeof raw.text !== 'string' || typeof raw.thinking !== 'string') return null
+  const textOffset = Number(raw.textOffset)
+  const thinkingOffset = Number(raw.thinkingOffset)
+  if (!Number.isFinite(textOffset) || !Number.isFinite(thinkingOffset)) return null
+  return {
+    sessionId: raw.sessionId,
+    branchId: raw.branchId,
+    turnId: typeof raw.turnId === 'string' ? raw.turnId : null,
+    requestId: typeof raw.requestId === 'string' ? raw.requestId : null,
+    textPartId: typeof raw.textPartId === 'string' ? raw.textPartId : null,
+    thinkingPartId: typeof raw.thinkingPartId === 'string' ? raw.thinkingPartId : null,
+    thinkingStartedAt:
+      typeof raw.thinkingStartedAt === 'number' && Number.isFinite(raw.thinkingStartedAt)
+        ? raw.thinkingStartedAt
+        : null,
+    text: raw.text,
+    textOffset,
+    thinking: raw.thinking,
+    thinkingOffset
+  }
+}
 
 function isUnknownMethodError(error: unknown): boolean {
   if (!(error instanceof DimMethodError)) return false
@@ -57,6 +136,7 @@ function isUnknownMethodError(error: unknown): boolean {
 
 export class DimSessionConnection {
   private watchId: string | null = null
+  private progressAttached = false
   private subscriptionNamespace: 'deepchat.native_events' | 'deepchat.host' = 'deepchat.host'
   private reading = false
   private started = false
@@ -73,7 +153,8 @@ export class DimSessionConnection {
     readonly ref: DimSessionRef,
     private readonly consume: (event: DimEvent) => void | Promise<void>,
     private readonly failed: (error: unknown) => void,
-    through: number | string = 0
+    through: number | string = 0,
+    private readonly onProgress?: (progress: DimModelProgressNotice) => void
   ) {
     this.through = dimSequence(through)
   }
@@ -83,11 +164,20 @@ export class DimSessionConnection {
   }
 
   private readonly notice = (message: Notice): void => {
-    if (
-      this.stopped ||
-      (!EVENT_NOTIFICATIONS.has(message.method) && !GAP_NOTIFICATIONS.has(message.method))
-    )
+    if (this.stopped) return
+    if (message.method === MODEL_PROGRESS_NOTIFICATION) {
+      if (!this.onProgress || !message.params || typeof message.params !== 'object') return
+      const parsed = parseModelProgressNotice(message.params)
+      if (
+        parsed &&
+        parsed.sessionId === this.ref.sessionId &&
+        parsed.branchId === this.ref.branchId
+      ) {
+        this.onProgress(parsed)
+      }
       return
+    }
+    if (!EVENT_NOTIFICATIONS.has(message.method) && !GAP_NOTIFICATIONS.has(message.method)) return
     if (this.watchId && message.params.watchId !== this.watchId) return
     if (!this.watchId) {
       this.needsCatchup = true
@@ -127,6 +217,9 @@ export class DimSessionConnection {
       const subscription = await this.subscribe()
       this.subscriptionNamespace = subscription.namespace
       this.watchId = subscription.watchId
+      if (this.onProgress) {
+        this.progressAttached = await acquireProgressAttachment(this.client, this.ref.sessionId)
+      }
       do {
         this.needsCatchup = false
         await this.catchUp()
@@ -242,6 +335,10 @@ export class DimSessionConnection {
       await this.client
         .call(`${this.subscriptionNamespace}.unsubscribe`, { watchId })
         .catch(() => {})
+    if (this.progressAttached) {
+      this.progressAttached = false
+      await releaseProgressAttachment(this.client, this.ref.sessionId)
+    }
     await this.work
   }
 
@@ -283,6 +380,10 @@ export class DimSessionConnection {
       void this.client
         .call(`${this.subscriptionNamespace}.unsubscribe`, { watchId })
         .catch(() => {})
+    }
+    if (this.progressAttached) {
+      this.progressAttached = false
+      void releaseProgressAttachment(this.client, this.ref.sessionId)
     }
     this.failed(error)
   }
