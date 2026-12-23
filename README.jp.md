@@ -617,6 +617,10 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
       <img src="./src/renderer/src/assets/llm-icons/beatapi.svg" width="50" height="50" alt="BeatAPI Icon"><br/>
       <a href="https://beatapi.io">BeatAPI</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/gutsverse.svg" width="50" height="50" alt="Guts Verse Icon"><br/>
+      <a href="https://gutsverse.com">Guts Verse</a>
+    </td>
   </tr>
 
 </table>

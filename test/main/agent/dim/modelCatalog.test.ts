@@ -176,6 +176,14 @@ it.each([
     'https://proxy.test/fluence/v1',
     'fixture'
   ],
+  ['gutsverse', 'openai-completions', ' ', 'https://api.gutsverse.com/v1', 'fixture'],
+  [
+    'gutsverse',
+    'openai-completions',
+    'https://proxy.test/gutsverse/v1/',
+    'https://proxy.test/gutsverse/v1',
+    'fixture'
+  ],
   ['heabsy', 'openai-completions', ' ', 'https://api.heabsy.com/v1', 'fixture'],
   [
     'heabsy',

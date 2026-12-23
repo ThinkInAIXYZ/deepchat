@@ -87,6 +87,7 @@ import kunavoIcon from '@/assets/llm-icons/kunavo.svg?url'
 import hopbaseIcon from '@/assets/llm-icons/hopbase.svg?url'
 import scrokroadIcon from '@/assets/llm-icons/scrokroad.svg?url'
 import beatapiIcon from '@/assets/llm-icons/beatapi.svg?url'
+import gutsverseIcon from '@/assets/llm-icons/gutsverse.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
 import genmagicIcon from '@/assets/llm-icons/genmagic.svg?url'
 import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
@@ -284,6 +285,7 @@ export const modelIcons = {
   hopbase: hopbaseIcon,
   scrokroad: scrokroadIcon,
   beatapi: beatapiIcon,
+  gutsverse: gutsverseIcon,
   atlara: atlaraIcon,
   genmagic: genmagicIcon,
   lazu: lazuIcon,
@@ -417,7 +419,8 @@ const monoIconUrls = new Set<string>([
   apimartIcon,
   anonrouterIcon,
   amuxaiIcon,
-  beatapiIcon
+  beatapiIcon,
+  gutsverseIcon
 ])
 
 export const isMonoModelIconUrl = (iconUrl: string): boolean => monoIconUrls.has(iconUrl)

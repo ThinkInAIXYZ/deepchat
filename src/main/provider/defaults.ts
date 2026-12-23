@@ -8,6 +8,7 @@ type ProviderPreset = Pick<LLM_PROVIDER_BASE, 'id' | 'name' | 'baseUrl' | 'model
 export const RUAPI_BASE_URL = 'https://www.ruapi.ai/v1'
 export const AIRUB_BASE_URL = 'https://api.airub.ru/v1'
 export const BEATAPI_BASE_URL = 'https://api.beatapi.io/v1'
+export const GUTSVERSE_BASE_URL = 'https://api.gutsverse.com/v1'
 export const XIUAI_BASE_URL = 'https://router-api.xiu.ai/v1'
 export const FLUENCE_BASE_URL = 'https://api.fluence.cloud/v1'
 export const ASSETFEED_BASE_URL = 'https://api.assetfeed.com/api/v1/models'
@@ -963,6 +964,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://beatapi.io/dashboard/apikeys',
       docs: 'https://docs.beatapi.io',
       models: 'https://beatapi.io/model'
+    }
+  },
+  {
+    id: 'gutsverse',
+    name: 'Guts Verse',
+    baseUrl: GUTSVERSE_BASE_URL,
+    websites: {
+      official: 'https://gutsverse.com',
+      apiKey: 'https://gutsverse.com/console',
+      docs: 'https://gutsverse.com/docs',
+      models: 'https://gutsverse.com/models'
     }
   },
   {

@@ -2060,6 +2060,50 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it.each([
+    ['', 'https://api.gutsverse.com/v1'],
+    ['https://proxy.test/gutsverse/v1/', 'https://proxy.test/gutsverse/v1']
+  ])('checks Guts Verse keys on /key and filters the catalog for %j', async (baseUrl, root) => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'gutsverse')!
+    const config = { ...defaults, baseUrl, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'key-status',
+      keyStatusStrategy: 'gutsverse',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockImplementation(async (url: string) =>
+      url.endsWith('/models')
+        ? Response.json({
+            object: 'list',
+            data: [
+              { id: 'glm-5.3', object: 'model' },
+              { id: 'not-in-preset', object: 'model' }
+            ]
+          })
+        : Response.json({ data: {} })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'glm-5.3', providerId: 'gutsverse' })
+    ])
+    await expect(provider.check()).resolves.toMatchObject({ isOk: true })
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${root}/key`,
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+
+    fetchMock.mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+    await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+  })
+
   it('resolves Inference.net with OpenAI-compatible discovery and a text-generation check', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'inferencenet')!
     expect(defaults).toBeDefined()
