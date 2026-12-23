@@ -1,10 +1,11 @@
-import { UrlScheme } from 'nsh'
+import { UrlScheme, effect } from 'nsh'
 import { Application, Tray, Window, isAvailable } from 'nsh/desktop'
+import { getContextMenuLabels } from '@shared/i18n'
 import { shutdownNshCore } from '../api'
-import { openSettingsSection } from '../stores/app'
+import { currentLocale, openSettingsSection } from '../stores/app'
 import { startNewThread } from '../stores/sessionStore'
 import { pushToast } from '../ui'
-import trayIcon from '../../assets/icons/sparkles.svg'
+import trayIcon from '../../assets/tray-icon.svg'
 import { redactDeepLinkUrl } from './DeepLinkHandler'
 
 export interface DesktopIntegrationOptions {
@@ -15,6 +16,18 @@ export interface DesktopIntegrationOptions {
 function focusOrShowMainWindow(): void {
   const main = Window.get('main')
   if (main) {
+    main.show()
+    main.focus()
+  }
+}
+
+function toggleMainWindowVisibility(): void {
+  const main = Window.get('main')
+  if (!main) return
+  const st = main.state()
+  if (st?.visible && !st.minimized) {
+    main.hide()
+  } else {
     main.show()
     main.focus()
   }
@@ -50,37 +63,45 @@ export function installDesktopIntegration(options: DesktopIntegrationOptions = {
   }
 
   // System Tray (NO floating button or floating chat window in NSH v1!)
+  // Omit `onClick` so primary (left) click opens the same native tray menu as secondary (right) click.
   try {
-    Tray.set({
-      icon: trayIcon,
-      tooltip: 'DeepChat',
-      onClick: () => focusOrShowMainWindow(),
-      menu: [
-        {
-          label: 'Show DeepChat',
-          onSelect: () => focusOrShowMainWindow()
-        },
-        {
-          label: 'New Chat',
-          onSelect: () => {
-            focusOrShowMainWindow()
-            startNewThread()
-          }
-        },
-        {
-          label: 'Settings...',
-          onSelect: () => openSettingsSection('common')
-        },
-        {
-          label: 'Quit DeepChat',
-          onSelect: () => {
-            void shutdownNshCore().finally(() => Application.quit())
-          }
-        }
-      ]
+    effect(() => {
+      const labels = getContextMenuLabels(currentLocale())
+      try {
+        Tray.set({
+          icon: trayIcon,
+          tooltip: 'DeepChat',
+          menu: [
+            {
+              label: labels.showHide,
+              onSelect: () => toggleMainWindowVisibility()
+            },
+            {
+              label: labels.newConversation,
+              onSelect: () => {
+                focusOrShowMainWindow()
+                startNewThread()
+              }
+            },
+            {
+              label: labels.settings,
+              onSelect: () => openSettingsSection('common')
+            },
+            { type: 'separator' },
+            {
+              label: labels.quit,
+              onSelect: () => {
+                void shutdownNshCore().finally(() => Application.quit())
+              }
+            }
+          ]
+        })
+      } catch {
+        // Tray unavailable in headless tests
+      }
     })
   } catch {
-    // Tray unavailable in headless tests
+    // Effect / tray unavailable outside a reactive scope
   }
 
   // Application lifecycle hooks
