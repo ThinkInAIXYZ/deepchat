@@ -26,6 +26,8 @@ describe('optimizeMarkdownForFeishu images', () => {
     ],
     ['a block in a list item', `1. Add:\n\n   ${fence}md\n   ${image}\n   ${fence}`],
     ['an indented block with unindented text', `  ${fence}md\n${image}\n  ${fence}`],
+    ['a block in a second list item', `1. a\n2. ${fence}md\n   ${image}\n   ${fence}`],
+    ['a block after a paragraph with a tag', `a <b>c</b>\n\n${fence}md\n${image}\n${fence}`],
     ['a block that starts on the list marker', `- ${fence}md\n  ${image}\n  ${fence}`],
     [
       'a block that contains a four-space-indented fence',
@@ -61,6 +63,12 @@ describe('optimizeMarkdownForFeishu images', () => {
     ['after a stray backtick on the line before', `\` a\n\`\`b \` ${image}\`\``],
     ['after an outdented fence in a list', `- ${fence}\n  x\n${fence}\n${fence}\n${image}`],
     ['after a list item continued without indentation', `- a\nb\n  ${fence}\n> ${image}`],
+    ['after a backtick in an HTML comment', `a <!-- \` --> ${image} \``],
+    ['after a backtick in an HTML tag', `<a title="\`">x</a> ${image} \``],
+    ['after a fence in an HTML block', `<div>\n  ${fence}\n${image}\n  ${fence}\n</div>`],
+    ['after a fence in an HTML comment', `<!--\n\n${fence}\n-->\n${image}`],
+    ['after a fence behind a non-breaking space', `a\n\n\u00a0${fence}md\n\n${image}\n\n${fence}`],
+    ['after a number that does not start a list', `a\n2. ${fence}md\n   ${image}`],
     ['next to malformed syntax that removes a backtick', `\`![\` ](url) \`${image}\``],
     ['after inline code that spans lines', `\`a\nb\` ${image} \`c\``]
   ])('removes an image %s', (_where, text) => {

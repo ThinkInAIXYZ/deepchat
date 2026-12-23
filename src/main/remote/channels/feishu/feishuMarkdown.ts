@@ -5,6 +5,9 @@ const THEMATIC_BREAK_RE = /^([-*_])(?: *\1){2,}$/
 const OPENING_FENCE_RE = /^(?:(`{3,})[^`]*|(~{3,}).*)$/
 const CLOSING_FENCE_RE = /^(?:`{3,}|~{3,})$/
 const HEADING_RE = /^#{1,6}(?: |$)/
+const HTML_RE = /^<[a-z/!?]/i
+// HTML blocks that a blank line does not end
+const LONG_HTML_RE = /^<(?:[!?]|(?:pre|script|style|textarea)(?![\w-]))/i
 
 type TextRange = { start: number; end: number }
 
@@ -24,12 +27,18 @@ function expandTabs(line: string): string {
 }
 
 // `unpaired` holds the lengths of backtick runs left open earlier in the paragraph. If one may pair
-// with a run on this line, no span on the line is trusted to be code.
+// with a run on this line, no span on the line is trusted to be code. A tag may hold backticks of
+// its own, so nothing after it in the paragraph is trusted either; `unpaired` then holds 0.
 function findInlineCode(line: string, unpaired: Set<number>): TextRange[] {
+  if (unpaired.has(0)) return []
   const isAmbiguous = (line.match(/`+/g) ?? []).some((run) => unpaired.has(run.length))
   const ranges: TextRange[] = []
   let index = 0
   while (index < line.length) {
+    if (HTML_RE.test(line.slice(index, index + 2))) {
+      unpaired.add(0)
+      return ranges
+    }
     if (line[index] !== '`') {
       index += line[index] === '\\' ? 2 : 1
       continue
@@ -56,14 +65,16 @@ function findInlineCode(line: string, unpaired: Set<number>): TextRange[] {
   return ranges
 }
 
-// Scans lines in source order. A fence indented less than the list item that holds the open block
-// either closes that block or, as in CommonMark, ends the item and opens a new block.
-function findCodeRanges(text: string, outdentedFenceCloses: boolean): TextRange[] {
+// Scans lines in source order. Two cases are read as in CommonMark or, if `isLoose`, the other way:
+// a fence indented less than the list item that holds the open block ends the item and opens a new
+// block (loose: closes the block), and "2." after paragraph text is text (loose: a list item).
+function findCodeRanges(text: string, isLoose: boolean): TextRange[] {
   const ranges: TextRange[] = []
   const listOffsets: number[] = []
   const unpaired = new Set<number>()
   let fence: { marker: string; base: number; start: number } | null = null
   let isAfterText = false
+  let isInHtml = false
   let nextLineStart = 0
 
   const endFence = (end: number) => {
@@ -75,8 +86,8 @@ function findCodeRanges(text: string, outdentedFenceCloses: boolean): TextRange[
     const lineStart = nextLineStart
     nextLineStart += line.length + 1
 
-    const expanded = expandTabs(line).trimEnd()
-    let content = expanded.trimStart()
+    const expanded = expandTabs(line).replace(/ *\r?$/, '')
+    let content = expanded.replace(/^ +/, '')
     let column = expanded.length - content.length
 
     if (fence) {
@@ -84,7 +95,7 @@ function findCodeRanges(text: string, outdentedFenceCloses: boolean): TextRange[
         CLOSING_FENCE_RE.test(content) &&
         content.startsWith(fence.marker) &&
         column - fence.base < 4 &&
-        (outdentedFenceCloses || column >= fence.base)
+        (isLoose || column >= fence.base)
       if (isClosing) {
         endFence(lineStart)
         continue
@@ -97,9 +108,11 @@ function findCodeRanges(text: string, outdentedFenceCloses: boolean): TextRange[
     if (!content) {
       unpaired.clear()
       isAfterText = false
+      isInHtml = false
       continue
     }
 
+    const openItems = listOffsets.length
     // A less indented line that only continues a paragraph leaves its list item open
     if (!isAfterText || startsBlock(content)) {
       while (listOffsets.length > 0 && column < listOffsets[listOffsets.length - 1]) {
@@ -107,7 +120,12 @@ function findCodeRanges(text: string, outdentedFenceCloses: boolean): TextRange[
       }
     }
     let base = listOffsets[listOffsets.length - 1] ?? 0
-    while (column - base < 4 && !THEMATIC_BREAK_RE.test(content)) {
+    const isText =
+      !isLoose &&
+      isAfterText &&
+      listOffsets.length === openItems &&
+      /^(?!1[.)] )\d+[.)]/.test(content)
+    while (!isText && column - base < 4 && !THEMATIC_BREAK_RE.test(content)) {
       const [item, marker, gap] = content.match(LIST_MARKER_RE) ?? []
       if (item === undefined) break
       base = column + marker.length + (gap.length > 4 ? 1 : Math.max(gap.length, 1))
@@ -117,6 +135,9 @@ function findCodeRanges(text: string, outdentedFenceCloses: boolean): TextRange[
     }
 
     const opening = column - base < 4 ? content.match(OPENING_FENCE_RE) : null
+    if (HTML_RE.test(content)) isInHtml = true
+    // Fences in an HTML block are not fences, and from there on open and close cannot be told apart
+    if (LONG_HTML_RE.test(content) || (isInHtml && opening)) return ranges
     if (opening) {
       fence = { marker: opening[1] ?? opening[2], base, start: nextLineStart }
       unpaired.clear()
