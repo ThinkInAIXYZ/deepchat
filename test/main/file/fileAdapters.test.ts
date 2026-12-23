@@ -116,14 +116,14 @@ describe('file adapters', () => {
   it('escapes pipes so that a cell stays in its column', async () => {
     const filePath = await createTempFile(
       'commands.csv',
-      'Name,Mode a|b,Note\ncount,ps aux | wc -l,daily\nescaped,a\\|b,C:\\dir\nplain,ls,\n'
+      'Name|Id,Mode a\\|b,Note\ncount,ps aux | wc -l,daily\nescaped,a\\|b,C:\\dir\nplain,ls,\n'
     )
     const adapter = new CsvFileAdapter(filePath, 1024 * 1024)
 
     const content = await adapter.getLLMContent()
 
     expect(content).toContain('* **Total Columns:** 3')
-    expect(content).toContain('| Name | Mode a\\|b | Note |\n| --- | --- | --- |')
+    expect(content).toContain('| Name\\|Id | Mode a\\\\\\|b | Note |\n| --- | --- | --- |')
     expect(content).toContain('| count | ps aux \\| wc -l | daily |')
     expect(content).toContain('| escaped | a\\\\\\|b | C:\\dir |')
     expect(content).toContain('| plain | ls |  |')

@@ -123,7 +123,7 @@ export class CsvFileAdapter extends BaseFileAdapter {
     // A bare pipe inside a cell would start another column. Backslashes right before it are
     // doubled, or some parsers read them as the escape and split the cell after all
     const [headers, ...data] = rows.map((row) =>
-      row.map((cell) => cell.replace(/(\\*)\|/g, '$1$1\\|'))
+      row.map((cell) => cell.replace(/(?<!\\)(\\*)\|/g, '$1$1\\|'))
     )
 
     let markdown = '| ' + headers.join(' | ') + ' |\n'
