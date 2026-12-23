@@ -69,6 +69,7 @@ export class BraveSearchServer {
   private apiKey: string
   private monthlyRequestCount = 0
   private nextRequestAt = 0
+  private lastTurn: Promise<void> = Promise.resolve()
 
   constructor(env?: Record<string, unknown>) {
     const apiKey = String(env?.apiKey ?? '')
@@ -96,27 +97,47 @@ export class BraveSearchServer {
     this.server.connect(transport)
   }
 
-  private async waitForRateLimit(): Promise<void> {
+  // Turns run one at a time, so timers that fire late cannot release several requests at once.
+  private waitForRateLimit(signal: AbortSignal): Promise<void> {
+    const turn = this.lastTurn.then(() => this.takeTurn(signal))
+    // A cancelled turn must not fail the ones queued behind it.
+    this.lastTurn = turn.catch(() => {})
+    return turn
+  }
+
+  private async takeTurn(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
     if (this.monthlyRequestCount >= RATE_LIMIT.perMonth) {
       throw new Error('限速已超出')
     }
-    this.monthlyRequestCount++
 
-    // Reserve the slot before awaiting so concurrent callers queue up.
-    const now = performance.now()
-    const requestAt = Math.max(now, this.nextRequestAt)
-    this.nextRequestAt = requestAt + RATE_LIMIT.intervalMs
-    if (requestAt > now) {
-      await new Promise((resolve) => setTimeout(resolve, requestAt - now))
+    const waitMs = this.nextRequestAt - performance.now()
+    if (waitMs > 0) {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, waitMs)
+        signal.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer)
+            reject(signal.reason)
+          },
+          { once: true }
+        )
+      })
     }
+
+    // Only reached when the caller is about to send its request.
+    this.monthlyRequestCount++
+    this.nextRequestAt = performance.now() + RATE_LIMIT.intervalMs
   }
 
   private async performWebSearch(
     query: string,
-    count: number = 10,
-    offset: number = 0
+    count: number,
+    offset: number,
+    signal: AbortSignal
   ): Promise<CallToolResult['content']> {
-    await this.waitForRateLimit()
+    await this.waitForRateLimit(signal)
 
     try {
       const response = await axios.get('https://api.search.brave.com/res/v1/web/search', {
@@ -129,7 +150,8 @@ export class BraveSearchServer {
           Accept: 'application/json',
           'Accept-Encoding': 'gzip',
           'X-Subscription-Token': this.apiKey
-        }
+        },
+        signal
       })
 
       const data = response.data as BraveWeb
@@ -165,9 +187,10 @@ export class BraveSearchServer {
 
   private async performLocalSearch(
     query: string,
-    count: number = 5
+    count: number,
+    signal: AbortSignal
   ): Promise<CallToolResult['content']> {
-    await this.waitForRateLimit()
+    await this.waitForRateLimit(signal)
 
     try {
       const webResponse = await axios.get('https://api.search.brave.com/res/v1/web/search', {
@@ -181,7 +204,8 @@ export class BraveSearchServer {
           Accept: 'application/json',
           'Accept-Encoding': 'gzip',
           'X-Subscription-Token': this.apiKey
-        }
+        },
+        signal
       })
 
       const webData = webResponse.data as BraveWeb
@@ -191,17 +215,18 @@ export class BraveSearchServer {
           .map((r) => r.id) || []
 
       if (locationIds.length === 0) {
-        return await this.performWebSearch(query, count)
+        return await this.performWebSearch(query, count, 0, signal)
       }
 
-      const [poisData, descriptionsData] = await Promise.all([
-        this.getPoisData(locationIds),
-        this.getDescriptionsData(locationIds)
-      ])
+      const pois = (await this.getPoisData(locationIds, signal)).results ?? []
+      if (pois.length === 0) {
+        return await this.performWebSearch(query, count, 0, signal)
+      }
 
+      const descriptionsData = await this.getDescriptionsData(locationIds, signal)
       const descriptions = new Map(descriptionsData.results?.map((r) => [r.id, r.description]))
 
-      return (poisData.results ?? []).map((poi, index): ContentBlock => {
+      return pois.map((poi, index): ContentBlock => {
         const hours = (poi.opening_hours?.days ?? [])
           .flat()
           .map((day) => `${day.abbr_name} ${day.opens}-${day.closes}`)
@@ -233,8 +258,8 @@ export class BraveSearchServer {
     }
   }
 
-  private async getPoisData(ids: string[]): Promise<BravePoiResponse> {
-    await this.waitForRateLimit()
+  private async getPoisData(ids: string[], signal: AbortSignal): Promise<BravePoiResponse> {
+    await this.waitForRateLimit(signal)
 
     const url = new URL('https://api.search.brave.com/res/v1/local/pois')
     ids.filter(Boolean).forEach((id) => url.searchParams.append('ids', id))
@@ -244,7 +269,8 @@ export class BraveSearchServer {
         Accept: 'application/json',
         'Accept-Encoding': 'gzip',
         'X-Subscription-Token': this.apiKey
-      }
+      },
+      signal
     })
 
     if (response.status !== 200) {
@@ -254,8 +280,11 @@ export class BraveSearchServer {
     return response.data as BravePoiResponse
   }
 
-  private async getDescriptionsData(ids: string[]): Promise<BraveDescriptionResponse> {
-    await this.waitForRateLimit()
+  private async getDescriptionsData(
+    ids: string[],
+    signal: AbortSignal
+  ): Promise<BraveDescriptionResponse> {
+    await this.waitForRateLimit(signal)
 
     const url = new URL('https://api.search.brave.com/res/v1/local/descriptions')
     ids.filter(Boolean).forEach((id) => url.searchParams.append('ids', id))
@@ -265,7 +294,8 @@ export class BraveSearchServer {
         Accept: 'application/json',
         'Accept-Encoding': 'gzip',
         'X-Subscription-Token': this.apiKey
-      }
+      },
+      signal
     })
 
     if (response.status !== 200) {
@@ -315,7 +345,8 @@ export class BraveSearchServer {
       }
     })
 
-    this.server.setRequestHandler('tools/call', async (request): Promise<CallToolResult> => {
+    this.server.setRequestHandler('tools/call', async (request, ctx): Promise<CallToolResult> => {
+      const { signal } = ctx.mcpReq
       try {
         const { name, arguments: args } = request.params
 
@@ -327,7 +358,7 @@ export class BraveSearchServer {
             }
 
             const { query, count, offset } = parsed.data
-            const results = await this.performWebSearch(query, count, offset)
+            const results = await this.performWebSearch(query, count, offset, signal)
 
             const summary: ContentBlock = {
               type: 'text',
@@ -346,7 +377,7 @@ export class BraveSearchServer {
             }
 
             const { query, count } = parsed.data
-            const results = await this.performLocalSearch(query, count)
+            const results = await this.performLocalSearch(query, count, signal)
 
             const firstResult = results[0]
             const isLocalResults =

@@ -26,6 +26,10 @@ async function searchLocal() {
   return await pending
 }
 
+function searchWeb(query: string, signal?: AbortSignal) {
+  return client.callTool({ name: 'brave_web_search', arguments: { query } }, { signal })
+}
+
 function expectSpacedRequests(count: number) {
   expect(requestTimes).toHaveLength(count)
   for (let i = 1; i < count; i++) {
@@ -115,4 +119,64 @@ it('falls back to web search when there are no local results', async () => {
   expect(result.isError, JSON.stringify(result.content)).toBeFalsy()
   expect(result.content[1]).toMatchObject({ resource: { uri: 'https://example.com/' } })
   expectSpacedRequests(2)
+})
+
+it('falls back to web search when the location details are empty', async () => {
+  mockApi({
+    'web/search': [
+      { locations: { results: [{ id: 'poi-1' }] } },
+      { web: { results: [{ title: 'Guide', url: 'https://example.com/', description: 'Pizza' }] } }
+    ],
+    'local/pois': [{ results: null }],
+    'local/descriptions': [{ results: null }]
+  })
+
+  const result = await searchLocal()
+
+  expect(result.isError, JSON.stringify(result.content)).toBeFalsy()
+  expect(result.content[1]).toMatchObject({ resource: { uri: 'https://example.com/' } })
+  expectSpacedRequests(3)
+})
+
+it('reports a failed location lookup without requesting descriptions', async () => {
+  mockApi({
+    'web/search': [{ locations: { results: [{ id: 'poi-1' }] } }],
+    'local/descriptions': [{ results: [] }]
+  })
+
+  const result = await searchLocal()
+
+  expect(result.isError).toBe(true)
+  expectSpacedRequests(2)
+})
+
+it('keeps queued requests spaced when their timers fire late', async () => {
+  mockApi({ 'web/search': [{}, {}, {}] })
+
+  const pending = Promise.all(['a', 'b', 'c'].map((query) => searchWeb(query)))
+  await vi.advanceTimersByTimeAsync(0)
+  // Advancing synchronously fires due timers but holds back their continuations,
+  // like a blocked event loop.
+  vi.advanceTimersByTime(2400)
+  await vi.advanceTimersByTimeAsync(5000)
+  await pending
+
+  expectSpacedRequests(3)
+})
+
+it('skips a queued request that is cancelled', async () => {
+  mockApi({ 'web/search': [{}, {}, {}] })
+  const controller = new AbortController()
+
+  const first = searchWeb('a')
+  const cancelled = expect(searchWeb('b', controller.signal)).rejects.toThrow()
+  const last = searchWeb('c')
+  await vi.advanceTimersByTimeAsync(100)
+  controller.abort()
+  await vi.advanceTimersByTimeAsync(5000)
+  await Promise.all([first, cancelled, last])
+
+  expectSpacedRequests(2)
+  // The last search takes the slot the cancelled one gave up.
+  expect(requestTimes[1] - requestTimes[0]).toBeLessThan(2000)
 })
