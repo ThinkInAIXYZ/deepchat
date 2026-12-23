@@ -101,7 +101,11 @@
                     />
                   </DcButton>
                 </PopoverTrigger>
-                <PopoverContent class="w-[320px] p-0" align="start">
+                <PopoverContent
+                  class="w-[320px] p-0"
+                  align="start"
+                  @open-auto-focus="focusModelSearchOnOpen(embeddingModelSelectRef, $event)"
+                >
                   <div class="flex items-center justify-between border-b px-3 py-2">
                     <div class="text-sm font-medium">
                       {{ t('settings.deepchatAgents.memoryEmbeddingModel') }}
@@ -117,6 +121,7 @@
                     </DcButton>
                   </div>
                   <ModelSelect
+                    ref="embeddingModelSelectRef"
                     :exclude-providers="['acp']"
                     :respect-chat-mode="false"
                     :type="[ModelType.Embedding]"
@@ -180,7 +185,11 @@
                         />
                       </DcButton>
                     </PopoverTrigger>
-                    <PopoverContent class="w-[320px] p-0" align="start">
+                    <PopoverContent
+                      class="w-[320px] p-0"
+                      align="start"
+                      @open-auto-focus="focusModelSearchOnOpen(extractionModelSelectRef, $event)"
+                    >
                       <div class="flex items-center justify-between border-b px-3 py-2">
                         <div class="text-sm font-medium">
                           {{ t('settings.memory.config.extractionModel') }}
@@ -196,6 +205,7 @@
                         </DcButton>
                       </div>
                       <ModelSelect
+                        ref="extractionModelSelectRef"
                         :exclude-providers="['acp']"
                         :respect-chat-mode="false"
                         @update:model="
@@ -360,6 +370,9 @@ const closing = ref(false)
 const failedKeys = ref<ReadonlySet<string>>(new Set())
 const embeddingOpen = ref(false)
 const extractionOpen = ref(false)
+type ModelSelectHandle = { focusSearchInput?: () => boolean }
+const embeddingModelSelectRef = ref<ModelSelectHandle | null>(null)
+const extractionModelSelectRef = ref<ModelSelectHandle | null>(null)
 const advancedOpen = ref(false)
 const originalConfig = ref<DeepChatAgentConfig>({})
 const resolvedConfig = ref<DeepChatAgentConfig | null>(null)
@@ -740,6 +753,12 @@ function submitPatch(key: string, patch: DeepChatAgentConfig): Promise<void> {
 function submitBoolean(key: 'memoryEnabled' | 'personaEvolutionEnabled', value: boolean): void {
   form[key] = value
   void submitPatch(key, { [key]: value })
+}
+
+function focusModelSearchOnOpen(target: ModelSelectHandle | null, event: Event): void {
+  if (target?.focusSearchInput?.()) {
+    event.preventDefault()
+  }
 }
 
 function submitModel(key: 'memoryEmbedding' | 'memoryExtractionModel', value: EditableModel): void {
