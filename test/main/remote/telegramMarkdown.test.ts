@@ -79,6 +79,26 @@ describe('convertMarkdownToTelegramHtml', () => {
     )
   })
 
+  it('renders an opening fence at the end of the text as an empty block', () => {
+    expect(convertMarkdownToTelegramHtml('Run:\n```sh')).toBe(
+      'Run:\n<pre><code class="language-sh"></code></pre>'
+    )
+  })
+
+  it.each(['```', '```sh', '\n```'])(
+    'does not turn a lone opening fence into an empty message',
+    (text) => {
+      expect(convertMarkdownToTelegramHtml(text)).toBe(text)
+    }
+  )
+
+  it('renders YAML in a tab-indented block with its spaces', () => {
+    const input = '- Example\n\t```yaml\n\troot:\n\t    child: true\n\t```'
+    expect(convertMarkdownToTelegramHtml(input)).toBe(
+      '• Example\n<pre><code class="language-yaml">root:\n    child: true</code></pre>'
+    )
+  })
+
   it.each([
     ['a tab after a two-space fence', '  ', '  if x:\n\tpass', 'if x:\n  pass'],
     ['two tabs after a two-space fence', '  ', '\tif x:\n\t\tpass', '  if x:\n      pass'],
@@ -89,6 +109,12 @@ describe('convertMarkdownToTelegramHtml', () => {
       '  ',
       '\tif x:\n\t\tpass\n        done()',
       '  if x:\n      pass\n      done()'
+    ],
+    [
+      'spaces with and without the tab of a tab fence',
+      '\t',
+      '\tif True:\n\t    print(1)\n        print(2)',
+      'if True:\n    print(1)\n    print(2)'
     ],
     ['tabs after a tab fence', '\t', '\tall:\n\t\tmake', 'all:\n\tmake'],
     ['tabs after a fence at the line start', '', 'if x:\n\tpass', 'if x:\n\tpass']

@@ -146,12 +146,18 @@ const convertMarkdownTablesToCodeBlocks = (text: string): string => {
 
 // A fence nested in a list item is indented; that indentation is not part of the code.
 const removeFenceIndent = (line: string, fenceWidth: number): string => {
-  if (fenceWidth === 0) return line
   const indent = line.match(/^[ \t]*/)?.[0] ?? ''
-  const width = Math.max(0, getIndentWidth(indent) - fenceWidth)
-  // Moving a line by whole tab stops leaves its tabs as wide as before; otherwise use spaces.
-  const tabs = fenceWidth % 4 === 0 && indent.includes('\t') ? Math.floor(width / 4) : 0
-  return '\t'.repeat(tabs) + ' '.repeat(width - tabs * 4) + line.slice(indent.length)
+  if (fenceWidth % 4 !== 0 && indent.includes('\t')) {
+    // The line does not move by whole tab stops, so its tabs would change their width.
+    const width = getIndentWidth(indent) - fenceWidth
+    return ' '.repeat(Math.max(0, width)) + line.slice(indent.length)
+  }
+
+  let end = 0
+  for (let width = 0; width < fenceWidth && end < indent.length; end += 1) {
+    width += indent[end] === '\t' ? 4 - (width % 4) : 1
+  }
+  return line.slice(end)
 }
 
 // Reads fences in source order, so a fence inside an open block is always part of its code.
@@ -167,7 +173,9 @@ const extractFencedCodeBlocks = (
     const line = lines[index] ?? ''
     const open = parseCodeFence(line)
     index += 1
-    if (!open || !open.marker.startsWith('`') || index === lines.length) {
+    // On its own, an opening fence would become an empty message, which Telegram rejects.
+    const isWholeText = index === lines.length && !output.some((previous) => previous.trim())
+    if (!open || !open.marker.startsWith('`') || isWholeText) {
       output.push(line)
       continue
     }
