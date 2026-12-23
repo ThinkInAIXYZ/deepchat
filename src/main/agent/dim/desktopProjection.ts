@@ -30,6 +30,7 @@ interface ActiveTurnStreamState {
   committedBlocks: AssistantMessageBlock[]
   committedTextChars: Map<string, number>
   committedThinkingChars: Map<string, number>
+  progressStartedAt: Map<string, number>
   lastRevision: number
   lastSignature: string | null
   lastProgress: DimModelProgressNotice | null
@@ -58,6 +59,29 @@ function sliceUnicodeScalars(text: string, skipScalars: number): string {
   return text.slice(i)
 }
 
+function settleLoadingBlocks(
+  blocks: AssistantMessageBlock[],
+  types: ReadonlyArray<'reasoning_content' | 'content'>,
+  now: number
+): void {
+  for (let i = 0; i < blocks.length; i += 1) {
+    const blk = blocks[i]
+    if (blk.status !== 'loading') continue
+    if (blk.type === 'reasoning_content' && types.includes('reasoning_content')) {
+      blocks[i] = {
+        ...blk,
+        status: 'success',
+        reasoning_time: blk.reasoning_time ?? {
+          start: blk.timestamp,
+          end: Math.max(blk.timestamp, now)
+        }
+      }
+    } else if (blk.type === 'content' && types.includes('content')) {
+      blocks[i] = { ...blk, status: 'success' }
+    }
+  }
+}
+
 function overlayModelProgress(
   state: ActiveTurnStreamState,
   progress: DimModelProgressNotice | null
@@ -75,6 +99,8 @@ function overlayModelProgress(
       const remaining = sliceUnicodeScalars(progress.thinking, committed - progress.thinkingOffset)
       if (remaining.length > 0) {
         const partId = progress.thinkingPartId || `progress-thinking:${requestId}`
+        const startedAt = progress.thinkingStartedAt ?? state.progressStartedAt.get(partId) ?? now
+        state.progressStartedAt.set(partId, startedAt)
         const existingIdx = blocks.findIndex(
           (b) =>
             b.type === 'reasoning_content' &&
@@ -95,7 +121,7 @@ function overlayModelProgress(
             type: 'reasoning_content',
             content: remaining,
             status: 'loading',
-            timestamp: progress.thinkingStartedAt ?? now
+            timestamp: startedAt
           })
         }
       }
@@ -108,19 +134,7 @@ function overlayModelProgress(
       const remaining = sliceUnicodeScalars(progress.text, committed - progress.textOffset)
       if (remaining.length > 0) {
         if (progress.thinking.length === 0) {
-          for (let i = 0; i < blocks.length; i += 1) {
-            const blk = blocks[i]
-            if (blk.type === 'reasoning_content' && blk.status === 'loading') {
-              blocks[i] = {
-                ...blk,
-                status: 'success',
-                reasoning_time: blk.reasoning_time ?? {
-                  start: blk.timestamp,
-                  end: Math.max(blk.timestamp, now)
-                }
-              }
-            }
-          }
+          settleLoadingBlocks(blocks, ['reasoning_content'], now)
         }
         const partId = progress.textPartId || `progress-text:${requestId}`
         const existingIdx = blocks.findIndex(
@@ -149,6 +163,59 @@ function overlayModelProgress(
     }
   }
 
+  const tools = progress.tools ?? []
+  if (tools.length > 0) {
+    const settleTypes: Array<'reasoning_content' | 'content'> = []
+    if (progress.thinking.length === 0) settleTypes.push('reasoning_content')
+    if (progress.text.length === 0) settleTypes.push('content')
+    if (settleTypes.length > 0) settleLoadingBlocks(blocks, settleTypes, now)
+    for (const tool of tools) {
+      const blockId = `${requestId}:${tool.callId}`
+      const alreadyCommitted = blocks.some(
+        (b) =>
+          b.type === 'tool_call' &&
+          (b.id === blockId ||
+            (b.tool_call?.id === tool.callId && b.extra?.dimRequestId === requestId))
+      )
+      if (alreadyCommitted) continue
+      const startedAt = state.progressStartedAt.get(blockId) ?? now
+      state.progressStartedAt.set(blockId, startedAt)
+      blocks.push({
+        id: blockId,
+        type: 'tool_call',
+        status: 'loading',
+        timestamp: startedAt,
+        extra: { dimRequestId: requestId },
+        tool_call: {
+          id: tool.callId,
+          name: tool.name,
+          params: tool.arguments
+        }
+      })
+    }
+  }
+
+  if (progress.retry) {
+    const retryId = `progress-retry:${requestId}:${progress.retry.attempt}`
+    const startedAt = state.progressStartedAt.get(retryId) ?? now
+    state.progressStartedAt.set(retryId, startedAt)
+    blocks.push({
+      id: retryId,
+      type: 'action',
+      action_type: 'rate_limit',
+      status: 'loading',
+      timestamp: startedAt,
+      content: progress.retry.reason ?? '',
+      extra: {
+        retryAttempt: progress.retry.attempt,
+        retryMaxAttempts: progress.retry.maxAttempts,
+        retryAtMs: progress.retry.retryAtMs,
+        ...(progress.retry.kind ? { retryKind: progress.retry.kind } : {}),
+        ...(progress.retry.reason ? { retryReason: progress.retry.reason } : {})
+      }
+    })
+  }
+
   return blocks
 }
 
@@ -156,7 +223,7 @@ function blocksSignature(blocks: readonly AssistantMessageBlock[]): string {
   return blocks
     .map(
       (b) =>
-        `${b.id ?? ''}:${b.type}:${b.status}:${b.content?.length ?? 0}:${b.tool_call?.response?.length ?? 0}`
+        `${b.id ?? ''}:${b.type}:${b.action_type ?? ''}:${b.status}:${b.content?.length ?? 0}:${b.tool_call?.params?.length ?? 0}:${b.tool_call?.response?.length ?? 0}:${b.extra?.retryAttempt ?? ''}:${b.extra?.retryAtMs ?? ''}`
     )
     .join('|')
 }
@@ -248,6 +315,7 @@ export class DimDesktopProjection {
           committedBlocks: blocks,
           committedTextChars: new Map(),
           committedThinkingChars: new Map(),
+          progressStartedAt: new Map(),
           lastRevision: -1,
           lastSignature: null,
           lastProgress: matchingProgress
@@ -271,7 +339,6 @@ export class DimDesktopProjection {
       } else if (
         completed ||
         eventKey === 'step/model-output-end' ||
-        eventKey === 'step/tool-use-start' ||
         eventKey === 'step/tool-call'
       ) {
         state.lastProgress = null
@@ -357,11 +424,40 @@ export class DimDesktopProjection {
   }
 
   applyProgress(sessionId: string, progress: DimModelProgressNotice): void {
-    const hasOutput = progress.thinking.length > 0 || progress.text.length > 0
+    const hasOutput =
+      progress.thinking.length > 0 ||
+      progress.text.length > 0 ||
+      (progress.tools?.length ?? 0) > 0 ||
+      Boolean(progress.retry)
     if (!progress.turnId || !progress.requestId || !hasOutput) {
       const state = this.activeTurns.get(sessionId)
       if (state && (!progress.turnId || state.turnId === progress.turnId)) {
+        const hadRetryOnly =
+          Boolean(state.lastProgress?.retry) &&
+          state.lastProgress!.thinking.length === 0 &&
+          state.lastProgress!.text.length === 0 &&
+          (state.lastProgress!.tools?.length ?? 0) === 0
         state.lastProgress = null
+        if (hadRetryOnly) {
+          const effectiveBlocks = overlayModelProgress(state, null)
+          const sig = blocksSignature(effectiveBlocks)
+          if (sig !== state.lastSignature) {
+            state.lastSignature = sig
+            const revision = state.lastRevision + 1
+            state.lastRevision = revision
+            const updatedAt = Math.max(state.updatedAt, Date.now())
+            state.updatedAt = updatedAt
+            this.options.output.streamSnapshot({
+              kind: 'snapshot',
+              requestId: state.turnId,
+              sessionId,
+              messageId: state.messageId,
+              updatedAt,
+              revision,
+              blocks: effectiveBlocks
+            })
+          }
+        }
       }
       if (!progress.turnId) {
         this.pendingProgressBeforeTurn.delete(sessionId)

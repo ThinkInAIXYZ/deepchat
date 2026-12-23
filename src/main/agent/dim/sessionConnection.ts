@@ -20,6 +20,18 @@ export interface DimInputReceipt {
   inputId: string
   sequence: number | string
 }
+export interface DimModelToolProgress {
+  callId: string
+  name: string
+  arguments: string
+}
+export interface DimModelRetryProgress {
+  attempt: number
+  maxAttempts: number
+  retryAtMs: number
+  kind?: string
+  reason?: string | null
+}
 export interface DimModelProgressNotice {
   sessionId: string
   branchId: string
@@ -32,6 +44,8 @@ export interface DimModelProgressNotice {
   textOffset: number
   thinking: string
   thinkingOffset: number
+  tools?: DimModelToolProgress[]
+  retry?: DimModelRetryProgress | null
 }
 interface HistoryPage {
   through: number | string
@@ -99,12 +113,49 @@ async function releaseProgressAttachment(
   await client.call('session.detach', { sessionId: dimSessionId }).catch(() => {})
 }
 
+function parseModelProgressTools(raw: unknown): DimModelToolProgress[] {
+  if (!Array.isArray(raw)) return []
+  const tools: DimModelToolProgress[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const rec = item as Record<string, unknown>
+    if (typeof rec.callId !== 'string' || !rec.callId || typeof rec.name !== 'string' || !rec.name)
+      continue
+    tools.push({
+      callId: rec.callId,
+      name: rec.name,
+      arguments: typeof rec.arguments === 'string' ? rec.arguments : ''
+    })
+  }
+  return tools
+}
+
+function parseModelProgressRetry(raw: unknown): DimModelRetryProgress | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const rec = raw as Record<string, unknown>
+  const attempt = Number(rec.attempt)
+  const maxAttempts = Number(rec.maxAttempts)
+  const retryAtMs = Number(rec.retryAtMs)
+  if (!Number.isFinite(attempt) || !Number.isFinite(maxAttempts) || !Number.isFinite(retryAtMs)) {
+    return null
+  }
+  return {
+    attempt,
+    maxAttempts,
+    retryAtMs,
+    ...(typeof rec.kind === 'string' && rec.kind ? { kind: rec.kind } : {}),
+    reason: typeof rec.reason === 'string' ? rec.reason : null
+  }
+}
+
 function parseModelProgressNotice(raw: Record<string, unknown>): DimModelProgressNotice | null {
   if (typeof raw.sessionId !== 'string' || typeof raw.branchId !== 'string') return null
   if (typeof raw.text !== 'string' || typeof raw.thinking !== 'string') return null
   const textOffset = Number(raw.textOffset)
   const thinkingOffset = Number(raw.thinkingOffset)
   if (!Number.isFinite(textOffset) || !Number.isFinite(thinkingOffset)) return null
+  const tools = parseModelProgressTools(raw.tools)
+  const retry = parseModelProgressRetry(raw.retry)
   return {
     sessionId: raw.sessionId,
     branchId: raw.branchId,
@@ -119,7 +170,9 @@ function parseModelProgressNotice(raw: Record<string, unknown>): DimModelProgres
     text: raw.text,
     textOffset,
     thinking: raw.thinking,
-    thinkingOffset
+    thinkingOffset,
+    ...(tools.length > 0 ? { tools } : {}),
+    ...(retry ? { retry } : {})
   }
 }
 

@@ -817,7 +817,10 @@ export function ThinkBlock(props: { block: ChatMessageBlock }) {
         reveal
         class="w-full"
         content={
-          <View class="w-full ml-2 pl-3 pt-1 pb-1.5 border-l border-border">
+          <View
+            testID={`think-block-content-${props.block.id}`}
+            class="w-full ml-2 pl-3 pt-1 pb-1.5 border-l border-border"
+          >
             <TextView
               ref={(r) => {
                 tvRef = r
@@ -834,6 +837,7 @@ export function ThinkBlock(props: { block: ChatMessageBlock }) {
         }
       >
         <BaseButton
+          testID={`think-block-toggle-${props.block.id}`}
           onPress={() => {
             manualToggle = true
             const next = !expanded()
@@ -1383,6 +1387,10 @@ export function MessageBlockRenderer(props: {
         </If>
       </If>
 
+      <If when={props.block.type === 'action' && props.block.actionType === 'rate_limit'}>
+        <RetryActionBlock block={props.block} />
+      </If>
+
       <If when={props.block.type === 'image'}>
         <View class="rounded-lg overflow-hidden border border-border self-start my-1">
           <If when={resolveSafeMediaSrc(props.block.mediaUri)}>
@@ -1436,22 +1444,61 @@ export function MessageBlockRenderer(props: {
   )
 }
 
-function PreOutputThinkingRow(props: { startedAt: number }) {
+function RetryActionBlock(props: { block: ChatMessageBlock }) {
   const now = signal(Date.now())
+  const isRunning = () => props.block.status === 'streaming' || props.block.status === 'pending'
+
   effect(() => {
+    if (!isRunning()) return
+    queueMicrotask(() => now.set(Date.now()))
     const timer = setInterval(() => now.set(Date.now()), 500)
     return () => clearInterval(timer)
   })
+
   const label = () => {
-    const sec = Math.max(0, Math.floor((now() - props.startedAt) / 1000))
-    return sec === 0
-      ? tr('chat.messages.thinking')
-      : tr('chat.features.thoughtForSecondsLoading', { seconds: sec })
+    const retry = props.block.retryInfo
+    if (retry && typeof retry.attempt === 'number') {
+      const attemptPart =
+        typeof retry.maxAttempts === 'number' && retry.maxAttempts > 0
+          ? ` (${retry.attempt}/${retry.maxAttempts})`
+          : ` (#${retry.attempt})`
+      const remainingSec =
+        typeof retry.retryAtMs === 'number'
+          ? Math.max(0, Math.ceil((retry.retryAtMs - now()) / 1000))
+          : 0
+      const waitPart =
+        remainingSec > 0 ? ` · ${remainingSec}${tr('chat.messages.rateLimitSeconds')}` : ''
+      const base =
+        retry.kind === 'rate_limit'
+          ? tr('chat.messages.rateLimitTitle')
+          : tr('chat.acpExtensions.retry')
+      return `${base}${attemptPart}${waitPart}`
+    }
+    const start = props.block.timestamp ?? now()
+    const sec = Math.max(0, Math.floor(Math.max(0, now() - start) / 1000))
+    return tr('chat.messages.rateLimitCompactLoading', { seconds: sec })
   }
+
+  const reason = () => (props.block.retryInfo?.reason ?? props.block.content ?? '').trim()
+
   return (
-    <View class="flex-row items-center gap-2">
-      <Spinner size={13} color={token('muted-foreground')} />
+    <View
+      testID={`retry-action-${props.block.id}`}
+      class="flex-row items-center gap-2 py-0.5 self-start"
+      style={{ maxWidth: 680 }}
+    >
+      <If when={isRunning()}>
+        <Spinner size={13} color={token('muted-foreground')} />
+      </If>
+      <If when={!isRunning()}>
+        <Icon name="refresh-cw" size={13} color={token('muted-foreground')} />
+      </If>
       <Text class="text-xs text-muted-foreground">{label()}</Text>
+      <If when={reason().length > 0}>
+        <Text class="text-xs text-muted-foreground truncate" style={{ maxWidth: 320 }}>
+          {reason()}
+        </Text>
+      </If>
     </View>
   )
 }
@@ -1497,22 +1544,6 @@ export function MessageCard(props: { message: ChatMessageItem }) {
     const msg = activeMsg()
     return buildRenderSegments(msg.blocks, msg.updatedAt ?? msg.createdAt, Boolean(msg.isStreaming))
   }
-
-  const hasVisibleAssistantOutput = () =>
-    activeMsg().blocks.some(
-      (b) =>
-        b.type === 'tool_call' ||
-        b.type === 'activity_group' ||
-        b.type === 'action' ||
-        b.type === 'approval' ||
-        b.type === 'question' ||
-        b.type === 'image' ||
-        b.type === 'audio' ||
-        b.type === 'video' ||
-        b.type === 'error' ||
-        b.type === 'guard_stop' ||
-        b.content.trim().length > 0
-    )
 
   const hasPendingInteraction = () => {
     const msg = activeMsg()
@@ -1753,10 +1784,7 @@ export function MessageCard(props: { message: ChatMessageItem }) {
               </Each>
 
               <If when={Boolean(activeMsg().isStreaming) && !hasPendingInteraction()}>
-                <View testID="message-streaming-indicator" class="gap-1 py-0.5">
-                  <If when={!hasVisibleAssistantOutput()}>
-                    <PreOutputThinkingRow startedAt={activeMsg().createdAt || Date.now()} />
-                  </If>
+                <View testID="message-streaming-indicator" class="py-0.5">
                   <ActivitySweepBar />
                 </View>
               </If>

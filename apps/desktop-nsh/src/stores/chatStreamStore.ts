@@ -97,6 +97,13 @@ export interface ChatMessageBlock {
   mcpResult?: PersistedMcpToolResult
   actionType?: 'tool_call_permission' | 'question_request' | 'rate_limit'
   interaction?: ToolInteractionBlockExtra
+  retryInfo?: {
+    attempt?: number
+    maxAttempts?: number
+    retryAtMs?: number
+    kind?: string
+    reason?: string
+  }
   subagentProgress?: string
 }
 
@@ -998,6 +1005,36 @@ function parseJsonRecord(raw: unknown): Record<string, unknown> {
   return {}
 }
 
+function extractRetryInfo(
+  extra?: Record<string, unknown>
+): ChatMessageBlock['retryInfo'] | undefined {
+  if (!extra) return undefined
+  const attempt =
+    typeof extra.retryAttempt === 'number' && Number.isFinite(extra.retryAttempt)
+      ? extra.retryAttempt
+      : undefined
+  const maxAttempts =
+    typeof extra.retryMaxAttempts === 'number' && Number.isFinite(extra.retryMaxAttempts)
+      ? extra.retryMaxAttempts
+      : undefined
+  const retryAtMs =
+    typeof extra.retryAtMs === 'number' && Number.isFinite(extra.retryAtMs)
+      ? extra.retryAtMs
+      : undefined
+  const kind = typeof extra.retryKind === 'string' ? extra.retryKind : undefined
+  const reason = typeof extra.retryReason === 'string' ? extra.retryReason : undefined
+  if (
+    attempt === undefined &&
+    maxAttempts === undefined &&
+    retryAtMs === undefined &&
+    !kind &&
+    !reason
+  ) {
+    return undefined
+  }
+  return { attempt, maxAttempts, retryAtMs, kind, reason }
+}
+
 function normalizeBlockStatus(raw: unknown): ChatMessageBlock['status'] {
   if (raw === 'error') return 'error'
   if (raw === 'rejected' || raw === 'denied') return 'rejected'
@@ -1165,6 +1202,7 @@ function mapPersistedMessageRecord(
             resolvedType === 'approval' || resolvedType === 'question' || rawType === 'action'
               ? extractToolInteractionFields(b)
               : undefined,
+          retryInfo: actionType === 'rate_limit' ? extractRetryInfo(extra) : undefined,
           subagentProgress:
             resolvedType === 'tool_call' &&
             toolCall?.name === 'subagent_orchestrator' &&
@@ -2263,6 +2301,7 @@ export function subscribeChatStreamEvents(): () => void {
               mcpResult: extractMcpToolResult(toolCall),
               actionType,
               interaction,
+              retryInfo: actionType === 'rate_limit' ? extractRetryInfo(extra) : undefined,
               subagentProgress:
                 resolvedType === 'tool_call' &&
                 b.tool_call?.name === 'subagent_orchestrator' &&

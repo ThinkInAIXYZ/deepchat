@@ -692,3 +692,151 @@ it('overlays live model progress for thinking and text without duplication or ba
     expect(snapshots[i].revision).toBeGreaterThan(snapshots[i - 1].revision)
   }
 })
+
+it('overlays live tool call arguments and retry state from session.model.progress without duplicating committed tool_call', () => {
+  const { binding, projection } = database()
+  const snapshots: Array<{
+    revision: number
+    blocks: Array<{
+      id?: string
+      type: string
+      action_type?: string
+      status: string
+      content?: string
+      tool_call?: { id?: string; name?: string; params?: string }
+      extra?: Record<string, unknown>
+    }>
+  }> = []
+  const desktop = new DimDesktopProjection({
+    output: {
+      streamSnapshot: (snapshot) =>
+        snapshots.push({
+          revision: snapshot.revision,
+          blocks: snapshot.blocks.map((b) => ({
+            id: b.id,
+            type: b.type,
+            action_type: b.action_type,
+            status: b.status,
+            content: b.content,
+            tool_call: b.tool_call
+              ? { id: b.tool_call.id, name: b.tool_call.name, params: b.tool_call.params }
+              : undefined,
+            extra: b.extra as Record<string, unknown> | undefined
+          }))
+        }),
+      streamCompleted: () => {},
+      streamFailed: () => {},
+      sessionUpdate: () => {},
+      compactionChanged: () => {}
+    },
+    publishEvent: (() => {}) as ConstructorParameters<
+      typeof DimDesktopProjection
+    >[0]['publishEvent'],
+    publishStatus: () => {},
+    completed: () => {}
+  })
+
+  desktop.apply(projection.apply(binding, event(1, 'turn', 'start', { turn_id: 'turn-tools' })))
+
+  // Retry sleep surfaces immediately and clears when sleep ends
+  desktop.applyProgress('app', {
+    sessionId: 'native',
+    branchId: 'main',
+    turnId: 'turn-tools',
+    requestId: 'req-tools',
+    thinking: '',
+    thinkingOffset: 0,
+    text: '',
+    textOffset: 0,
+    retry: {
+      attempt: 2,
+      maxAttempts: 4,
+      retryAtMs: Date.now() + 3000,
+      kind: 'transient',
+      reason: 'upstream 503'
+    }
+  })
+  expect(snapshots.at(-1)?.blocks).toHaveLength(1)
+  expect(snapshots.at(-1)?.blocks[0]).toMatchObject({
+    type: 'action',
+    action_type: 'rate_limit',
+    status: 'loading',
+    content: 'upstream 503',
+    extra: expect.objectContaining({ retryAttempt: 2, retryMaxAttempts: 4 })
+  })
+
+  desktop.applyProgress('app', {
+    sessionId: 'native',
+    branchId: 'main',
+    turnId: 'turn-tools',
+    requestId: 'req-tools',
+    thinking: '',
+    thinkingOffset: 0,
+    text: '',
+    textOffset: 0,
+    retry: null
+  })
+  expect(snapshots.at(-1)?.blocks).toEqual([])
+
+  // Live tool call arguments stream across step/tool-use-start without waiting for step/tool-call
+  desktop.apply(
+    projection.apply(
+      binding,
+      event(2, 'step', 'tool-use-start', {
+        turn_id: 'turn-tools',
+        request_id: 'req-tools',
+        call_id: 'call-1',
+        name: 'exec'
+      })
+    )
+  )
+  desktop.applyProgress('app', {
+    sessionId: 'native',
+    branchId: 'main',
+    turnId: 'turn-tools',
+    requestId: 'req-tools',
+    thinking: '',
+    thinkingOffset: 0,
+    text: '',
+    textOffset: 0,
+    tools: [{ callId: 'call-1', name: 'exec', arguments: '{"command":"l' }]
+  })
+  desktop.applyProgress('app', {
+    sessionId: 'native',
+    branchId: 'main',
+    turnId: 'turn-tools',
+    requestId: 'req-tools',
+    thinking: '',
+    thinkingOffset: 0,
+    text: '',
+    textOffset: 0,
+    tools: [{ callId: 'call-1', name: 'exec', arguments: '{"command":"ls"}' }]
+  })
+  expect(snapshots.at(-1)?.blocks).toEqual([
+    expect.objectContaining({
+      id: 'req-tools:call-1',
+      type: 'tool_call',
+      status: 'loading',
+      tool_call: { id: 'call-1', name: 'exec', params: '{"command":"ls"}' }
+    })
+  ])
+
+  // Committed step/tool-call replaces the live progress tool block with the same id and zero duplicates
+  desktop.apply(
+    projection.apply(
+      binding,
+      event(3, 'step', 'tool-call', {
+        turn_id: 'turn-tools',
+        request_id: 'req-tools',
+        calls: [{ id: 'call-1', name: 'exec', input: { command: 'ls' } }]
+      })
+    )
+  )
+  expect(snapshots.at(-1)?.blocks).toHaveLength(1)
+  expect(snapshots.at(-1)?.blocks[0]).toMatchObject({
+    id: 'req-tools:call-1',
+    type: 'tool_call',
+    status: 'loading',
+    tool_call: { id: 'call-1', name: 'exec', params: '{"command":"ls"}' }
+  })
+})

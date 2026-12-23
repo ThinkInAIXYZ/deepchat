@@ -278,7 +278,18 @@ it('attaches for live session.model.progress notices and detaches on close', asy
     }
   }
   const client = new ProgressClient()
-  const received: Array<{ thinking: string; text: string; thinkingPartId?: string | null }> = []
+  const received: Array<{
+    thinking: string
+    text: string
+    thinkingPartId?: string | null
+    tools?: Array<{ callId: string; name: string; arguments: string }>
+    retry?: {
+      attempt: number
+      maxAttempts: number
+      retryAtMs: number
+      reason?: string | null
+    } | null
+  }> = []
   const reader = new DimSessionConnection(
     client,
     { sessionId: 'dim-s1', branchId: 'main' },
@@ -289,7 +300,9 @@ it('attaches for live session.model.progress notices and detaches on close', asy
       received.push({
         thinking: progress.thinking,
         text: progress.text,
-        thinkingPartId: progress.thinkingPartId
+        thinkingPartId: progress.thinkingPartId,
+        tools: progress.tools,
+        retry: progress.retry
       })
     }
   )
@@ -306,7 +319,9 @@ it('attaches for live session.model.progress notices and detaches on close', asy
       thinking: 'Streaming thought...',
       thinkingOffset: 0,
       text: '',
-      textOffset: 0
+      textOffset: 0,
+      tools: [{ callId: 'call-1', name: 'exec', arguments: '{"command":"ls"}' }],
+      retry: { attempt: 2, maxAttempts: 4, retryAtMs: 5000, kind: 'transient', reason: '503' }
     }
   })
   // Different branch/session must be ignored
@@ -324,7 +339,15 @@ it('attaches for live session.model.progress notices and detaches on close', asy
     }
   })
   await reader.close()
-  expect(received).toEqual([{ thinking: 'Streaming thought...', text: '', thinkingPartId: 'tp-1' }])
+  expect(received).toEqual([
+    {
+      thinking: 'Streaming thought...',
+      text: '',
+      thinkingPartId: 'tp-1',
+      tools: [{ callId: 'call-1', name: 'exec', arguments: '{"command":"ls"}' }],
+      retry: { attempt: 2, maxAttempts: 4, retryAtMs: 5000, kind: 'transient', reason: '503' }
+    }
+  ])
   expect(calls.map((c) => c.method)).toContain('session.attach')
   expect(calls.map((c) => c.method)).toContain('session.detach')
 })

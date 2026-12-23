@@ -240,3 +240,33 @@ test('keeps user/assistant roles distinct and auto-scrolls to latest across mult
     visible.some((line) => line.includes('Echo (') && line.includes('Turn 6 prompt message'))
   ).toBe(true)
 })
+
+test('shows sweep-only pre-output indicator, expandable live ThinkBlock, and retry status', async () => {
+  await using app = await open('./src/TestApp.tsx', {
+    platform: 'macos',
+    width: 1200,
+    height: 760,
+    storage: { 'deepchat.nsh.test.seedStreamingProgress': '1' }
+  })
+
+  await app.waitUntil(() => app.shows('id:think-block-toggle-think-live-1'))
+  await app.waitUntil(() => app.shows('id:retry-action-retry-1'))
+
+  // Pre-output empty assistant card shows only the sweep indicator, never a fake unexpandable thinking timer
+  expect(
+    app.shows('id:message-assistant-test-sp-assistant-empty >> id:message-streaming-indicator')
+  ).toBe(true)
+  expect(app.shows('id:message-assistant-test-sp-assistant-empty >> text:Thinking')).toBe(false)
+  expect(app.shows('id:message-assistant-test-sp-assistant-empty >> text:正在思考')).toBe(false)
+
+  // Live retry action block renders attempt count and upstream reason
+  const visibleTexts = app.texts()
+  expect(visibleTexts.some((line) => line.includes('(2/4)'))).toBe(true)
+  expect(visibleTexts.some((line) => line.includes('upstream 503'))).toBe(true)
+
+  // Collapsed live ThinkBlock starts collapsed with timer, and expands on click to reveal reasoning text
+  expect(app.shows('id:think-block-content-think-live-1')).toBe(false)
+  await app.press('id:think-block-toggle-think-live-1')
+  await app.waitUntil(() => app.shows('id:think-block-content-think-live-1'))
+  await app.waitUntil(() => app.texts().some((line) => line.includes('Checking workspace files')))
+})
