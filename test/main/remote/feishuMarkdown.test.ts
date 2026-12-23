@@ -23,9 +23,21 @@ describe('optimizeMarkdownForFeishu images', () => {
   })
 
   it.each([
+    [
+      'a closing fence with trailing spaces',
+      `\`\`\`text\nx\n\`\`\`  \n${image}\n\`\`\`text\ny\n\`\`\``
+    ],
+    ['a longer closing fence', `\`\`\`text\nx\n\`\`\`\`\n${image}\n\`\`\`text\ny\n\`\`\``],
+    ['unequal backtick runs', `\`\`oops ${image}\``]
+  ])('removes an image after %s', (_where, text) => {
+    expect(optimizeMarkdownForFeishu(text)).not.toContain(image)
+  })
+
+  it.each([
     ['a fenced block', `\`\`\`markdown\n# Readme\n${image}\n\`\`\``],
     ['a fenced block in a list item', `   \`\`\`markdown\n   ${image}\n   \`\`\``],
     ['a block that contains an indented fence', `\`\`\`text\n    \`\`\`\n${image}\n\`\`\``],
+    ['inline code with double backticks', `Write \`\`a \` ${image}\`\` here`],
     ['inline code', `Write \`${image}\` in the readme`]
   ])('keeps image syntax in %s', (_where, text) => {
     expect(optimizeMarkdownForFeishu(text)).toContain(text)

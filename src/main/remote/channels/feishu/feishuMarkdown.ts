@@ -1,9 +1,9 @@
 // Inline code is matched first so that image syntax inside it is left alone
-const INLINE_CODE_OR_IMAGE_RE = /`[^`\n]+`|!\[[^\]]*\]\(([^)\s]+)\)/g
+const INLINE_CODE_OR_IMAGE_RE = /(?<!`)(`+)(?!`)[^\n]*?[^`\n]\1(?!`)|!\[[^\]]*\]\(([^)\s]+)\)/g
 
 function stripInvalidImageKeys(text: string): string {
   if (!text.includes('![')) return text
-  return text.replace(INLINE_CODE_OR_IMAGE_RE, (fullMatch, imageKey: string | undefined) =>
+  return text.replace(INLINE_CODE_OR_IMAGE_RE, (fullMatch, _ticks, imageKey: string | undefined) =>
     imageKey === undefined || imageKey.startsWith('img_') ? fullMatch : ''
   )
 }
@@ -12,10 +12,13 @@ function optimizeMarkdownStyleCore(text: string, cardVersion = 2): string {
   const MARK = '___CB_'
   const codeBlocks: string[] = []
 
-  let r = text.replace(/(^|\n)([ \t]*)(`{3,})[^\n]*\n[\s\S]*?\n\2\3(?=\n|$)/g, (m, prefix = '') => {
-    const block = m.slice(String(prefix).length)
-    return `${prefix}${MARK}${codeBlocks.push(block) - 1}___`
-  })
+  let r = text.replace(
+    /(^|\n)([ \t]*)(`{3,})[^\n]*\n[\s\S]*?\n\2\3`*[ \t]*(?=\n|$)/g,
+    (m, prefix = '') => {
+      const block = m.slice(String(prefix).length)
+      return `${prefix}${MARK}${codeBlocks.push(block) - 1}___`
+    }
+  )
 
   // Runs while the code blocks are held back, so their content stays as written
   r = stripInvalidImageKeys(r)
