@@ -696,11 +696,11 @@ export function Sidebar() {
               <Text class="text-xs text-muted-foreground">{themeModeLabel()}</Text>
             </BaseButton>
 
-            <View class="flex-row items-center gap-1.5 pt-0.5">
+            <View class="flex-row items-center gap-1">
               <BaseButton
                 testID="toggle-sidebar-btn"
                 onPress={toggleSidebar}
-                class="h-9 flex-1 flex-row items-center gap-2 px-2.5 rounded-lg border border-sidebar-border bg-sidebar hover:bg-sidebar-accent"
+                class="h-8 min-w-0 flex-1 flex-row items-center gap-2.5 px-2 rounded-md hover:bg-sidebar-accent"
               >
                 <Icon name="panel-left-close" size={15} color={token('muted-foreground')} />
                 <Text class="text-sm text-muted-foreground truncate">
@@ -711,7 +711,7 @@ export function Sidebar() {
                 testID="sidebar-settings-btn"
                 accessibilityLabel={tr('routes.settings')}
                 onPress={() => openSettingsSection('overview')}
-                class="h-9 w-9 rounded-lg items-center justify-center hover:bg-sidebar-accent"
+                class="h-8 w-8 rounded-md items-center justify-center hover:bg-sidebar-accent"
               >
                 <Icon name="settings" size={16} color={token('muted-foreground')} />
               </BaseButton>
