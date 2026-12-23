@@ -37,7 +37,7 @@
           v-model="formValues[field.name]"
           :placeholder="field.placeholder || field.description || ''"
           class="h-8 text-xs"
-          @keydown.enter.prevent.stop="handleFieldEnter(index, $event)"
+          @keydown.enter.stop="handleFieldEnter(index, $event)"
         />
       </div>
     </div>
@@ -108,6 +108,8 @@ const canSubmit = computed(() => {
 })
 
 function handleFieldEnter(index: number, event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
   if (parsedFields.value.length === 1 || index === parsedFields.value.length - 1) {
     handleSubmit()
     return
