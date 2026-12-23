@@ -173,9 +173,7 @@ const extractFencedCodeBlocks = (
     const line = lines[index] ?? ''
     const open = parseCodeFence(line)
     index += 1
-    // On its own, an opening fence would become an empty message, which Telegram rejects.
-    const isWholeText = index === lines.length && !output.some((previous) => previous.trim())
-    if (!open || !open.marker.startsWith('`') || isWholeText) {
+    if (!open || !open.marker.startsWith('`')) {
       output.push(line)
       continue
     }
@@ -191,6 +189,13 @@ const extractFencedCodeBlocks = (
 
     const blockIndex = store.push({ lang: open.info.trim(), body: body.join('\n') }) - 1
     output.push(`${PLACEHOLDER_PREFIX}${blockIndex}${PLACEHOLDER_SUFFIX}`)
+  }
+
+  // Empty blocks and nothing else would be an empty message, which Telegram rejects.
+  const hasText = output.some((line) => line.trim() && !line.startsWith(PLACEHOLDER_PREFIX))
+  if (!hasText && store.every((block) => !block.body.trim())) {
+    store.length = 0
+    return text
   }
 
   return output.join('\n')

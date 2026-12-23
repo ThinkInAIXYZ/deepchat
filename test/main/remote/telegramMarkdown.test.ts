@@ -85,8 +85,8 @@ describe('convertMarkdownToTelegramHtml', () => {
     )
   })
 
-  it.each(['```', '```sh', '\n```'])(
-    'does not turn a lone opening fence into an empty message',
+  it.each(['```', '```sh', '\n```', '```\n', '```ts\n', '```\n \n', '```sh\n```', '```\n```\n```'])(
+    'does not turn %j into an empty message',
     (text) => {
       expect(convertMarkdownToTelegramHtml(text)).toBe(text)
     }
