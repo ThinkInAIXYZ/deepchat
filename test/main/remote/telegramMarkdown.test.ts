@@ -81,9 +81,16 @@ describe('convertMarkdownToTelegramHtml', () => {
 
   it.each([
     ['a tab after a two-space fence', '  ', '  if x:\n\tpass', 'if x:\n  pass'],
-    ['two tabs after a two-space fence', '  ', '\tif x:\n\t\tpass', '  if x:\n  \tpass'],
+    ['two tabs after a two-space fence', '  ', '\tif x:\n\t\tpass', '  if x:\n      pass'],
     ['spaces after a tab fence', '\t', '    if x:\n        pass', 'if x:\n    pass'],
-    ['a tab after spaces', '   ', '   if x:\n  \t\tpass', 'if x:\n \tpass'],
+    ['a tab after spaces', '   ', '   if x:\n  \t\tpass', 'if x:\n     pass'],
+    [
+      'tabs and spaces after a two-space fence',
+      '  ',
+      '\tif x:\n\t\tpass\n        done()',
+      '  if x:\n      pass\n      done()'
+    ],
+    ['tabs after a tab fence', '\t', '\tall:\n\t\tmake', 'all:\n\tmake'],
     ['tabs after a fence at the line start', '', 'if x:\n\tpass', 'if x:\n\tpass']
   ])('keeps the nesting of code with %s', (_case, indent, code, body) => {
     const input = `- Example\n${indent}\`\`\`python\n${code}\n${indent}\`\`\``

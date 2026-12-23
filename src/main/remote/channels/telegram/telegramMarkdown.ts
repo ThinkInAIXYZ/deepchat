@@ -146,14 +146,12 @@ const convertMarkdownTablesToCodeBlocks = (text: string): string => {
 
 // A fence nested in a list item is indented; that indentation is not part of the code.
 const removeFenceIndent = (line: string, fenceWidth: number): string => {
-  let end = 0
-  let width = 0
-  while (width < fenceWidth && (line[end] === ' ' || line[end] === '\t')) {
-    end += 1
-    width = getIndentWidth(line.slice(0, end))
-  }
-  // A tab can reach past the fence; the rest of it belongs to the code.
-  return ' '.repeat(Math.max(0, width - fenceWidth)) + line.slice(end)
+  if (fenceWidth === 0) return line
+  const indent = line.match(/^[ \t]*/)?.[0] ?? ''
+  const width = Math.max(0, getIndentWidth(indent) - fenceWidth)
+  // Moving a line by whole tab stops leaves its tabs as wide as before; otherwise use spaces.
+  const tabs = fenceWidth % 4 === 0 && indent.includes('\t') ? Math.floor(width / 4) : 0
+  return '\t'.repeat(tabs) + ' '.repeat(width - tabs * 4) + line.slice(indent.length)
 }
 
 // Reads fences in source order, so a fence inside an open block is always part of its code.
