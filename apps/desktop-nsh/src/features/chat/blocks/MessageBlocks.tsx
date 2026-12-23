@@ -40,6 +40,7 @@ import {
   uiFontScale
 } from '../../../stores/app'
 import {
+  activePendingInteraction,
   activeSearchMatches,
   chatSearchActiveIndex,
   chatSearchQuery,
@@ -73,10 +74,7 @@ import {
   tr,
   type IconName
 } from '../../../ui'
-import {
-  NativeQuestionRequestCard,
-  NativeToolPermissionCard
-} from '../../cli/ToolInteractionBlocks'
+import { formatPermissionDescription } from '../../cli/ToolInteractionBlocks'
 import { openMessageTraceDialog } from '../../inspector/TraceDialog'
 import { McpToolAppEmbed } from '../../mcp/McpAppView'
 import { openMessageMemoryImpact } from '../../settings/components/MessageMemoryImpactDialog'
@@ -1263,21 +1261,73 @@ export function MessageBlockRenderer(props: {
           Boolean(props.sessionId && props.messageId)
         }
       >
-        <NativeToolPermissionCard
-          sessionId={props.sessionId!}
-          messageId={props.messageId!}
-          toolCallId={props.block.toolId ?? props.block.id}
-          toolName={props.block.toolName}
-          toolArgs={props.block.toolArgs}
-          content={props.block.content}
-          status={props.block.status}
-          needsUserAction={props.block.interaction?.needsUserAction}
-          permissionRequestId={
-            props.block.interaction?.permissionRequestId ?? props.block.approvalId
+        <If
+          when={
+            props.block.interaction?.needsUserAction !== false && props.block.status === 'pending'
           }
-          permissionRequestRaw={props.block.interaction?.permissionRequestRaw}
-          canRememberCommand={props.block.interaction?.canRememberCommand}
-        />
+        >
+          <View
+            testID={`inline-permission-pending-${props.block.toolId ?? props.block.id}`}
+            class="flex-row items-center gap-2 rounded-lg border border-warning/60 bg-warning-bg px-3 py-2 self-start"
+            style={{ maxWidth: 680 }}
+          >
+            <Icon name="shield-alert" size={14} color={token('warning')} />
+            <Text class="text-xs font-medium text-foreground">
+              {tr('components.messageBlockPermissionRequest.title')}
+              {props.block.toolName ? `: ${props.block.toolName}` : ''}
+            </Text>
+            <If
+              when={Boolean(
+                formatPermissionDescription(
+                  props.block.content,
+                  props.block.toolName ?? '',
+                  props.block.interaction?.permissionRequestRaw
+                ).trim()
+              )}
+            >
+              <Text class="text-xs text-muted-foreground truncate" style={{ maxWidth: 320 }}>
+                {formatPermissionDescription(
+                  props.block.content,
+                  props.block.toolName ?? '',
+                  props.block.interaction?.permissionRequestRaw
+                )}
+              </Text>
+            </If>
+          </View>
+        </If>
+        <If
+          when={
+            props.block.interaction?.needsUserAction === false || props.block.status !== 'pending'
+          }
+        >
+          <View
+            testID={`inline-permission-resolved-${props.block.toolId ?? props.block.id}`}
+            class="flex-row items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 self-start"
+            style={{ maxWidth: 680 }}
+          >
+            <Icon
+              name={props.block.status === 'success' ? 'shield-check' : 'shield-alert'}
+              size={14}
+              color={props.block.status === 'success' ? token('success') : token('destructive')}
+            />
+            <Text
+              class={
+                props.block.status === 'success'
+                  ? 'text-xs font-medium text-success'
+                  : 'text-xs font-medium text-destructive'
+              }
+            >
+              {props.block.status === 'success'
+                ? tr('components.messageBlockPermissionRequest.granted')
+                : tr('components.messageBlockPermissionRequest.denied')}
+            </Text>
+            <If when={Boolean(props.block.toolName)}>
+              <Text class="text-xs text-muted-foreground truncate" style={{ maxWidth: 260 }}>
+                {props.block.toolName}
+              </Text>
+            </If>
+          </View>
+        </If>
       </If>
 
       <If
@@ -1287,27 +1337,50 @@ export function MessageBlockRenderer(props: {
           Boolean(props.sessionId && props.messageId)
         }
       >
-        <NativeQuestionRequestCard
-          sessionId={props.sessionId!}
-          messageId={props.messageId!}
-          toolCallId={props.block.questionId ?? props.block.toolId ?? props.block.id}
-          content={props.block.content}
-          status={props.block.status}
-          needsUserAction={props.block.interaction?.needsUserAction}
-          questionHeader={props.block.interaction?.questionHeader}
-          questionText={props.block.interaction?.questionText}
-          questionOptions={
-            props.block.interaction?.questionOptionsList ??
-            (props.block.questionOptions ?? []).map((label) => ({ label, rawLabel: label }))
+        <If
+          when={
+            props.block.interaction?.needsUserAction !== false && props.block.status === 'pending'
           }
-          questionMultiple={
-            props.block.interaction?.questionMultiple ?? props.block.questionMultiple
+        >
+          <View
+            testID={`inline-question-pending-${props.block.questionId ?? props.block.toolId ?? props.block.id}`}
+            class="flex-row items-center gap-2 rounded-lg border border-border bg-info-bg px-3 py-2 self-start"
+            style={{ maxWidth: 680 }}
+          >
+            <Icon name="help-circle" size={14} color={token('primary')} />
+            <Text class="text-xs font-medium text-foreground">
+              {props.block.interaction?.questionHeader ||
+                tr('components.messageBlockQuestionRequest.title')}
+            </Text>
+          </View>
+        </If>
+        <If
+          when={
+            props.block.interaction?.needsUserAction === false || props.block.status !== 'pending'
           }
-          questionCustom={props.block.interaction?.questionCustom ?? props.block.questionCustom}
-          isSkillDraft={props.block.interaction?.isSkillDraft}
-          dimQuestionsList={props.block.interaction?.dimQuestionsList}
-          answerText={props.block.interaction?.answerText}
-        />
+        >
+          <View
+            testID={`inline-question-resolved-${props.block.questionId ?? props.block.toolId ?? props.block.id}`}
+            class="rounded-lg border border-border bg-card px-3 py-2 gap-1 self-start"
+            style={{ maxWidth: 680 }}
+          >
+            <If when={Boolean(props.block.interaction?.answerText)}>
+              <View class="flex-row items-center gap-1.5">
+                <Icon name="check" size={13} color={token('muted-foreground')} />
+                <Text class="text-xs font-medium text-muted-foreground">
+                  {tr('components.messageBlockQuestionRequest.answerLabel')}
+                </Text>
+              </View>
+              <Text class="text-xs text-foreground">{props.block.interaction!.answerText}</Text>
+            </If>
+            <If when={!props.block.interaction?.answerText}>
+              <Badge
+                label={tr('components.messageBlockQuestionRequest.rejected')}
+                variant="outline"
+              />
+            </If>
+          </View>
+        </If>
       </If>
 
       <If when={props.block.type === 'image'}>
@@ -1440,6 +1513,21 @@ export function MessageCard(props: { message: ChatMessageItem }) {
         b.type === 'guard_stop' ||
         b.content.trim().length > 0
     )
+
+  const hasPendingInteraction = () => {
+    const msg = activeMsg()
+    const active = activePendingInteraction()
+    if (active && active.messageId === msg.id) return true
+    return msg.blocks.some(
+      (b) =>
+        (b.type === 'approval' ||
+          b.type === 'question' ||
+          (b.type === 'action' &&
+            (b.actionType === 'tool_call_permission' || b.actionType === 'question_request'))) &&
+        b.status === 'pending' &&
+        b.interaction?.needsUserAction !== false
+    )
+  }
 
   const isAcpMessage = () => {
     const msg = activeMsg()
@@ -1664,7 +1752,7 @@ export function MessageCard(props: { message: ChatMessageItem }) {
                 )}
               </Each>
 
-              <If when={Boolean(activeMsg().isStreaming)}>
+              <If when={Boolean(activeMsg().isStreaming) && !hasPendingInteraction()}>
                 <View testID="message-streaming-indicator" class="gap-1 py-0.5">
                   <If when={!hasVisibleAssistantOutput()}>
                     <PreOutputThinkingRow startedAt={activeMsg().createdAt || Date.now()} />

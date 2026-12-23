@@ -1,8 +1,20 @@
-import { signal, Text, token, View } from 'nsh'
-import { dimQuestions, type DimQuestion, type DimQuestionAnswer } from '@shared/dimQuestions'
+import { effect, Scroll, signal, Text, token, View } from 'nsh'
+import {
+  dimQuestions,
+  staleDimInteractionMessages,
+  type DimQuestion,
+  type DimQuestionAnswer
+} from '@shared/dimQuestions'
 import type { ToolInteractionResponse } from '@shared/types/agent-interface'
 import { coreStatus, createChatClient } from '../../api'
 import { Badge, Button, Checkbox, Icon, InlineError, Input, RadioGroup, tr } from '../../ui'
+
+export function isStaleDimInteractionError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  return Object.values(staleDimInteractionMessages).some(
+    (stale) => message === stale || message.endsWith(stale) || message.includes(stale)
+  )
+}
 
 export interface NormalizedQuestionOption {
   label: string
@@ -24,6 +36,7 @@ export interface ToolInteractionBlockExtra {
   questionMultiple?: boolean
   questionCustom?: boolean
   isSkillDraft?: boolean
+  skillDraftPreview?: string
   answerText?: string
 }
 
@@ -135,6 +148,10 @@ export function extractToolInteractionFields(
     questionMultiple: extra.questionMultiple === true,
     questionCustom: extra.questionCustom !== false,
     isSkillDraft: extra.skillDraftAction === 'confirm',
+    skillDraftPreview:
+      typeof extra.skillDraftPreview === 'string' && extra.skillDraftPreview
+        ? extra.skillDraftPreview
+        : undefined,
     answerText: rawAnswerText ? translateMaybeKey(rawAnswerText) : undefined
   }
 }
@@ -200,7 +217,7 @@ export async function dismissNativeQuestionInteraction(input: {
   return Boolean(res?.dismissed)
 }
 
-function formatPermissionDescription(
+export function formatPermissionDescription(
   content: string,
   toolName: string,
   permissionRequestRaw?: string
@@ -249,6 +266,10 @@ export interface NativeToolPermissionCardProps {
   permissionRequestId?: string
   permissionRequestRaw?: string
   canRememberCommand?: boolean
+  embedded?: boolean
+  processing?: boolean
+  onRespond?: (response: Extract<ToolInteractionResponse, { kind: 'permission' }>) => Promise<void>
+  onStale?: () => void
   onSettled?: (granted: boolean) => void
 }
 
@@ -257,10 +278,31 @@ export function NativeToolPermissionCard(props: NativeToolPermissionCardProps) {
   const localDecision = signal<'granted' | 'denied' | null>(null)
   const errorMsg = signal<string | null>(null)
 
+  let lastIdentity = ''
+  effect(() => {
+    const id = `${props.sessionId}:${props.messageId}:${props.toolCallId}:${props.permissionRequestId ?? ''}`
+    if (id === lastIdentity) return
+    lastIdentity = id
+    queueMicrotask(() => {
+      submitting.set(false)
+      localDecision.set(null)
+      errorMsg.set(null)
+    })
+  })
+
+  const isBusy = () => submitting() || Boolean(props.processing)
+
   const isPending = () =>
     localDecision() === null &&
     props.needsUserAction !== false &&
     (props.status === 'pending' || !props.status)
+
+  const descriptionText = () =>
+    formatPermissionDescription(
+      props.content,
+      props.toolName ?? '',
+      props.permissionRequestRaw
+    ).trim()
 
   const formattedArgs = () => {
     const raw = props.toolArgs?.trim() ?? ''
@@ -273,21 +315,34 @@ export function NativeToolPermissionCard(props: NativeToolPermissionCardProps) {
   }
 
   const handleDecision = async (granted: boolean, remember = false) => {
-    if (submitting() || !isPending()) return
+    if (isBusy() || !isPending()) return
     submitting.set(true)
     errorMsg.set(null)
     try {
-      await respondNativeToolPermission({
-        sessionId: props.sessionId,
-        messageId: props.messageId,
-        toolCallId: props.toolCallId,
-        granted,
-        remember: granted && remember,
-        permissionRequestId: props.permissionRequestId
-      })
+      if (props.onRespond) {
+        await props.onRespond({
+          kind: 'permission',
+          granted,
+          ...(granted && remember ? { remember: true as const } : {}),
+          ...(props.permissionRequestId ? { permissionRequestId: props.permissionRequestId } : {})
+        })
+      } else {
+        await respondNativeToolPermission({
+          sessionId: props.sessionId,
+          messageId: props.messageId,
+          toolCallId: props.toolCallId,
+          granted,
+          remember: granted && remember,
+          permissionRequestId: props.permissionRequestId
+        })
+      }
       localDecision.set(granted ? 'granted' : 'denied')
       props.onSettled?.(granted)
     } catch (error) {
+      if (isStaleDimInteractionError(error)) {
+        props.onStale?.()
+        return
+      }
       errorMsg.set(error instanceof Error ? error.message : String(error))
     } finally {
       submitting.set(false)
@@ -297,29 +352,45 @@ export function NativeToolPermissionCard(props: NativeToolPermissionCardProps) {
   return (
     <View
       testID={`native-permission-block-${props.permissionRequestId ?? props.toolCallId}`}
-      class="w-full rounded-lg border border-warning bg-warning-bg p-3 gap-2"
+      class={
+        props.embedded
+          ? 'w-full px-3 pb-3 pt-2 gap-2.5'
+          : 'w-full rounded-lg border border-warning bg-warning-bg p-3 gap-2'
+      }
     >
-      <View class="flex-row items-center gap-2">
-        <Icon name="shield-alert" size={16} color={token('warning')} />
-        <Text class="text-sm font-semibold text-foreground">
-          {tr('components.messageBlockPermissionRequest.title')}
-          {props.toolName ? `: ${props.toolName}` : ''}
-        </Text>
-      </View>
-
-      <Text class="text-xs text-muted-foreground">
-        {formatPermissionDescription(
-          props.content,
-          props.toolName ?? '',
-          props.permissionRequestRaw
-        )}
-      </Text>
-
-      <If when={Boolean(formattedArgs())}>
-        <View class="rounded-md border border-border bg-card p-2">
-          <Text class="text-xs font-mono text-foreground">{formattedArgs()}</Text>
+      <If when={!props.embedded}>
+        <View class="flex-row items-center gap-2">
+          <Icon name="shield-alert" size={16} color={token('warning')} />
+          <Text class="text-sm font-semibold text-foreground">
+            {tr('components.messageBlockPermissionRequest.title')}
+            {props.toolName ? `: ${props.toolName}` : ''}
+          </Text>
         </View>
       </If>
+
+      <If when={Boolean(descriptionText())}>
+        <Text class="text-xs text-muted-foreground">{descriptionText()}</Text>
+      </If>
+
+      <Scroll style={{ maxHeight: props.embedded ? 200 : 240 }}>
+        <View class="gap-2">
+          <If when={Boolean(props.embedded && props.toolName)}>
+            <View class="rounded-md border border-border bg-muted px-2.5 py-1.5 gap-0.5">
+              <Text class="text-xs text-muted-foreground">{tr('toolCall.functionName')}</Text>
+              <Text class="text-xs font-medium text-foreground">{props.toolName}</Text>
+            </View>
+          </If>
+
+          <If when={Boolean(formattedArgs())}>
+            <View class="rounded-md border border-border bg-card px-2.5 py-2 gap-1">
+              <If when={Boolean(props.embedded)}>
+                <Text class="text-xs text-muted-foreground">{tr('toolCall.params')}</Text>
+              </If>
+              <Text class="text-xs font-mono text-foreground">{formattedArgs()}</Text>
+            </View>
+          </If>
+        </View>
+      </Scroll>
 
       <If when={Boolean(errorMsg())}>
         <InlineError message={errorMsg()!} />
@@ -329,11 +400,11 @@ export function NativeToolPermissionCard(props: NativeToolPermissionCardProps) {
         <View class="flex-row flex-wrap gap-2 pt-1">
           <Button
             testID={`native-permission-deny-${props.toolCallId}`}
-            variant="destructive"
+            variant={props.embedded ? 'outline' : 'destructive'}
             size="sm"
             icon="x"
             label={tr('components.messageBlockPermissionRequest.deny')}
-            disabled={submitting()}
+            disabled={isBusy()}
             onPress={() => void handleDecision(false)}
           />
           <Button
@@ -346,7 +417,7 @@ export function NativeToolPermissionCard(props: NativeToolPermissionCardProps) {
                 ? tr('components.messageBlockPermissionRequest.allowOnce')
                 : tr('components.messageBlockPermissionRequest.allow')
             }
-            loading={submitting()}
+            loading={isBusy()}
             onPress={() => void handleDecision(true, false)}
           />
           <If when={Boolean(props.canRememberCommand)}>
@@ -355,7 +426,7 @@ export function NativeToolPermissionCard(props: NativeToolPermissionCardProps) {
               variant="outline"
               size="sm"
               label={tr('components.messageBlockPermissionRequest.allowForSession')}
-              disabled={submitting()}
+              disabled={isBusy()}
               onPress={() => void handleDecision(true, true)}
             />
           </If>
@@ -390,8 +461,14 @@ export interface NativeQuestionRequestCardProps {
   questionMultiple?: boolean
   questionCustom?: boolean
   isSkillDraft?: boolean
+  skillDraftPreview?: string
   dimQuestionsList?: DimQuestion[]
   answerText?: string
+  embedded?: boolean
+  processing?: boolean
+  onRespond?: (response: Exclude<ToolInteractionResponse, { kind: 'permission' }>) => Promise<void>
+  onDismiss?: () => Promise<void>
+  onStale?: () => void
   onSettled?: (answerSummary: string | null) => void
 }
 
@@ -411,6 +488,24 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
     Record<string, { selected: string[]; single: string; custom: string }>
   >({})
 
+  let lastIdentity = ''
+  effect(() => {
+    const id = `${props.sessionId}:${props.messageId}:${props.toolCallId}`
+    if (id === lastIdentity) return
+    lastIdentity = id
+    queueMicrotask(() => {
+      submitting.set(false)
+      localAnswer.set(null)
+      localDismissed.set(false)
+      errorMsg.set(null)
+      singleSelected.set('')
+      multiSelected.set([])
+      customAnswer.set('')
+      batchAnswers.set({})
+    })
+  })
+
+  const isBusy = () => submitting() || Boolean(props.processing)
   const batchList = () => props.dimQuestionsList ?? []
   const hasBatch = () => batchList().length > 0
   const options = () => props.questionOptions ?? []
@@ -446,8 +541,38 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
       return getBatchSelectedFor(q).length > 0 || entry.custom.trim().length > 0
     })
 
+  const submitResponse = async (
+    response: Exclude<ToolInteractionResponse, { kind: 'permission' }>,
+    summary: string
+  ) => {
+    submitting.set(true)
+    errorMsg.set(null)
+    try {
+      if (props.onRespond) {
+        await props.onRespond(response)
+      } else {
+        await respondNativeQuestionInteraction({
+          sessionId: props.sessionId,
+          messageId: props.messageId,
+          toolCallId: props.toolCallId,
+          response
+        })
+      }
+      localAnswer.set(summary)
+      props.onSettled?.(summary)
+    } catch (error) {
+      if (isStaleDimInteractionError(error)) {
+        props.onStale?.()
+        return
+      }
+      errorMsg.set(error instanceof Error ? error.message : String(error))
+    } finally {
+      submitting.set(false)
+    }
+  }
+
   const submitBatch = async () => {
-    if (submitting() || !isPending() || !isBatchComplete()) return
+    if (isBusy() || !isPending() || !isBatchComplete()) return
     const answers: DimQuestionAnswer[] = batchList().map((q) => {
       const entry = getBatchEntry(q.id)
       const trimmedCustom = entry.custom.trim()
@@ -460,27 +585,11 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
     const summary = answers
       .map((a) => [...a.selected, a.custom].filter(Boolean).join(', '))
       .join('\n')
-
-    submitting.set(true)
-    errorMsg.set(null)
-    try {
-      await respondNativeQuestionInteraction({
-        sessionId: props.sessionId,
-        messageId: props.messageId,
-        toolCallId: props.toolCallId,
-        response: { kind: 'question_option', optionLabel: summary, answers }
-      })
-      localAnswer.set(summary)
-      props.onSettled?.(summary)
-    } catch (error) {
-      errorMsg.set(error instanceof Error ? error.message : String(error))
-    } finally {
-      submitting.set(false)
-    }
+    await submitResponse({ kind: 'question_option', optionLabel: summary, answers }, summary)
   }
 
   const submitSingleOrMulti = async () => {
-    if (submitting() || !isPending()) return
+    if (isBusy() || !isPending()) return
     let optionLabel = ''
     if (props.questionMultiple) {
       const picked = options()
@@ -493,59 +602,36 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
       if (!picked) return
       optionLabel = props.isSkillDraft ? picked.rawLabel : picked.label
     }
-
-    submitting.set(true)
-    errorMsg.set(null)
-    try {
-      await respondNativeQuestionInteraction({
-        sessionId: props.sessionId,
-        messageId: props.messageId,
-        toolCallId: props.toolCallId,
-        response: { kind: 'question_option', optionLabel }
-      })
-      localAnswer.set(optionLabel)
-      props.onSettled?.(optionLabel)
-    } catch (error) {
-      errorMsg.set(error instanceof Error ? error.message : String(error))
-    } finally {
-      submitting.set(false)
-    }
+    await submitResponse({ kind: 'question_option', optionLabel }, optionLabel)
   }
 
   const submitCustom = async () => {
     const answerText = customAnswer().trim()
-    if (!answerText || submitting() || !isPending()) return
-    submitting.set(true)
-    errorMsg.set(null)
-    try {
-      await respondNativeQuestionInteraction({
-        sessionId: props.sessionId,
-        messageId: props.messageId,
-        toolCallId: props.toolCallId,
-        response: { kind: 'question_custom', answerText }
-      })
-      localAnswer.set(answerText)
-      props.onSettled?.(answerText)
-    } catch (error) {
-      errorMsg.set(error instanceof Error ? error.message : String(error))
-    } finally {
-      submitting.set(false)
-    }
+    if (!answerText || isBusy() || !isPending()) return
+    await submitResponse({ kind: 'question_custom', answerText }, answerText)
   }
 
   const handleCancel = async () => {
-    if (submitting() || !isPending()) return
+    if (isBusy() || !isPending()) return
     submitting.set(true)
     errorMsg.set(null)
     try {
-      await dismissNativeQuestionInteraction({
-        sessionId: props.sessionId,
-        messageId: props.messageId,
-        toolCallId: props.toolCallId
-      })
+      if (props.onDismiss) {
+        await props.onDismiss()
+      } else {
+        await dismissNativeQuestionInteraction({
+          sessionId: props.sessionId,
+          messageId: props.messageId,
+          toolCallId: props.toolCallId
+        })
+      }
       localDismissed.set(true)
       props.onSettled?.(null)
     } catch (error) {
+      if (isStaleDimInteractionError(error)) {
+        props.onStale?.()
+        return
+      }
       errorMsg.set(error instanceof Error ? error.message : String(error))
     } finally {
       submitting.set(false)
@@ -557,17 +643,31 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
   return (
     <View
       testID={`native-question-block-${props.toolCallId}`}
-      class="w-full rounded-lg border border-border bg-info-bg p-3 gap-3"
+      class={
+        props.embedded
+          ? 'w-full px-3 pb-3 pt-2 gap-3'
+          : 'w-full rounded-lg border border-border bg-info-bg p-3 gap-3'
+      }
     >
-      <View class="flex-row items-center gap-2">
-        <Icon name="help-circle" size={15} color={token('primary')} />
-        <Text class="text-xs font-semibold text-foreground">
-          {props.questionHeader || tr('components.messageBlockQuestionRequest.title')}
-        </Text>
-      </View>
+      <If when={!props.embedded}>
+        <View class="flex-row items-center gap-2">
+          <Icon name="help-circle" size={15} color={token('primary')} />
+          <Text class="text-xs font-semibold text-foreground">
+            {props.questionHeader || tr('components.messageBlockQuestionRequest.title')}
+          </Text>
+        </View>
+      </If>
 
       <If when={!hasBatch()}>
         <Text class="text-sm text-foreground">{props.questionText || props.content}</Text>
+      </If>
+
+      <If when={Boolean(props.isSkillDraft && props.skillDraftPreview)}>
+        <Scroll style={{ maxHeight: 180 }}>
+          <View class="rounded-md border border-border bg-background p-2.5">
+            <Text class="text-xs font-mono text-foreground">{props.skillDraftPreview}</Text>
+          </View>
+        </Scroll>
       </If>
 
       <If when={Boolean(errorMsg())}>
@@ -575,77 +675,79 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
       </If>
 
       <If when={isPending() && hasBatch()}>
-        <View class="gap-4">
-          <Each of={batchList()}>
-            {(q) => (
-              <View class="gap-2">
-                <Text class="text-sm font-medium text-foreground">{q().question}</Text>
-                <If when={q().multiSelect}>
-                  <View class="gap-1.5">
-                    <Each of={q().options}>
-                      {(opt) => (
-                        <Checkbox
-                          checked={getBatchEntry(q().id).selected.includes(opt().label)}
-                          disabled={submitting()}
-                          label={opt().label}
-                          onChange={(checked) => {
-                            const next = new Set(getBatchEntry(q().id).selected)
-                            if (checked) next.add(opt().label)
-                            else next.delete(opt().label)
-                            updateBatchEntry(q().id, { selected: Array.from(next) })
-                          }}
-                        />
-                      )}
-                    </Each>
-                  </View>
-                </If>
-                <If when={!q().multiSelect}>
-                  <RadioGroup
-                    value={getBatchEntry(q().id).single}
-                    options={q().options.map((opt) => ({
-                      value: opt.label,
-                      label: opt.label,
-                      description: opt.description,
-                      disabled: submitting()
-                    }))}
-                    onChange={(val) => updateBatchEntry(q().id, { single: val, custom: '' })}
-                  />
-                </If>
-                <If when={q().allowCustom}>
-                  <Input
-                    value={getBatchEntry(q().id).custom}
-                    readonly={submitting()}
-                    placeholder={tr('components.messageBlockQuestionRequest.customPlaceholder')}
-                    onChange={(val) =>
-                      updateBatchEntry(q().id, {
-                        custom: val,
-                        ...(!q().multiSelect && val.trim() ? { single: '' } : {})
-                      })
-                    }
-                  />
-                </If>
-              </View>
-            )}
-          </Each>
-          <View class="flex-row items-center gap-2">
-            <Button
-              testID={`native-question-submit-${props.toolCallId}`}
-              variant="primary"
-              size="sm"
-              label={tr('common.confirm')}
-              loading={submitting()}
-              disabled={!isBatchComplete()}
-              onPress={() => void submitBatch()}
-            />
-            <Button
-              testID={`native-question-cancel-${props.toolCallId}`}
-              variant="ghost"
-              size="sm"
-              label={tr('common.cancel')}
-              disabled={submitting()}
-              onPress={() => void handleCancel()}
-            />
+        <Scroll style={{ maxHeight: props.embedded ? 280 : 360 }}>
+          <View class="gap-4">
+            <Each of={batchList()}>
+              {(q) => (
+                <View class="gap-2">
+                  <Text class="text-sm font-medium text-foreground">{q().question}</Text>
+                  <If when={q().multiSelect}>
+                    <View class="gap-1.5">
+                      <Each of={q().options}>
+                        {(opt) => (
+                          <Checkbox
+                            checked={getBatchEntry(q().id).selected.includes(opt().label)}
+                            disabled={isBusy()}
+                            label={opt().label}
+                            onChange={(checked) => {
+                              const next = new Set(getBatchEntry(q().id).selected)
+                              if (checked) next.add(opt().label)
+                              else next.delete(opt().label)
+                              updateBatchEntry(q().id, { selected: Array.from(next) })
+                            }}
+                          />
+                        )}
+                      </Each>
+                    </View>
+                  </If>
+                  <If when={!q().multiSelect}>
+                    <RadioGroup
+                      value={getBatchEntry(q().id).single}
+                      options={q().options.map((opt) => ({
+                        value: opt.label,
+                        label: opt.label,
+                        description: opt.description,
+                        disabled: isBusy()
+                      }))}
+                      onChange={(val) => updateBatchEntry(q().id, { single: val, custom: '' })}
+                    />
+                  </If>
+                  <If when={q().allowCustom}>
+                    <Input
+                      value={getBatchEntry(q().id).custom}
+                      readonly={isBusy()}
+                      placeholder={tr('components.messageBlockQuestionRequest.customPlaceholder')}
+                      onChange={(val) =>
+                        updateBatchEntry(q().id, {
+                          custom: val,
+                          ...(!q().multiSelect && val.trim() ? { single: '' } : {})
+                        })
+                      }
+                    />
+                  </If>
+                </View>
+              )}
+            </Each>
           </View>
+        </Scroll>
+        <View class="flex-row items-center gap-2">
+          <Button
+            testID={`native-question-submit-${props.toolCallId}`}
+            variant="primary"
+            size="sm"
+            label={tr('common.confirm')}
+            loading={isBusy()}
+            disabled={!isBatchComplete()}
+            onPress={() => void submitBatch()}
+          />
+          <Button
+            testID={`native-question-cancel-${props.toolCallId}`}
+            variant="ghost"
+            size="sm"
+            label={tr('common.cancel')}
+            disabled={isBusy()}
+            onPress={() => void handleCancel()}
+          />
         </View>
       </If>
 
@@ -657,7 +759,7 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
                 {(opt) => (
                   <Checkbox
                     checked={multiSelected().includes(opt().rawLabel)}
-                    disabled={submitting()}
+                    disabled={isBusy()}
                     label={opt().label}
                     onChange={(checked) => {
                       multiSelected.update((prev) =>
@@ -679,7 +781,7 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
                 value: opt.rawLabel,
                 label: opt.label,
                 description: opt.description,
-                disabled: submitting()
+                disabled: isBusy()
               }))}
               onChange={(val) => singleSelected.set(val)}
             />
@@ -689,7 +791,7 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
             <View class="flex-row items-center gap-2">
               <Input
                 value={customAnswer()}
-                readonly={submitting()}
+                readonly={isBusy()}
                 placeholder={tr('components.messageBlockQuestionRequest.customPlaceholder')}
                 class="flex-1"
                 onChange={(val) => customAnswer.set(val)}
@@ -699,7 +801,7 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
                 variant="outline"
                 size="sm"
                 label={tr('components.messageBlockQuestionRequest.send')}
-                disabled={submitting() || !customAnswer().trim()}
+                disabled={isBusy() || !customAnswer().trim()}
                 onPress={() => void submitCustom()}
               />
             </View>
@@ -712,7 +814,7 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
                 variant="primary"
                 size="sm"
                 label={tr('common.confirm')}
-                loading={submitting()}
+                loading={isBusy()}
                 disabled={props.questionMultiple ? multiSelected().length === 0 : !singleSelected()}
                 onPress={() => void submitSingleOrMulti()}
               />
@@ -722,7 +824,7 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
               variant="ghost"
               size="sm"
               label={tr('common.cancel')}
-              disabled={submitting()}
+              disabled={isBusy()}
               onPress={() => void handleCancel()}
             />
           </View>

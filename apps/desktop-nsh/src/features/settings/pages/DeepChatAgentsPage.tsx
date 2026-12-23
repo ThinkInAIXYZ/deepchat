@@ -12,7 +12,9 @@ import {
   allEnabledModels,
   getModelsForAgentRole,
   isModelCompatibleWithRole,
-  type AgentModelRole
+  normalizePermissionMode,
+  type AgentModelRole,
+  type PermissionModeOption
 } from '../../../stores/modelCatalogStore'
 import { loadProjectsAndAgents, pickWorkspaceFolder } from '../../../stores/projectStore'
 import {
@@ -104,7 +106,7 @@ export function DeepChatAgentsPage() {
   const formImageModel = signal('__none__')
   const formDefaultProjectPath = signal('')
   const formSystemPrompt = signal('')
-  const formPermissionMode = signal<'full_access' | 'default'>('full_access')
+  const formPermissionMode = signal<PermissionModeOption>('full_access')
   const formSubagentEnabled = signal(false)
   const formProactiveCollab = signal(false)
   const formSubagents = signal<DeepChatSubagentSlot[]>(
@@ -249,7 +251,7 @@ export function DeepChatAgentsPage() {
       formImageModel.set(encodeModelSel(cfg?.imageGenerationModel))
       formDefaultProjectPath.set(cfg?.defaultProjectPath ?? '')
       formSystemPrompt.set(cfg?.systemPrompt ?? '')
-      formPermissionMode.set(cfg?.permissionMode === 'default' ? 'default' : 'full_access')
+      formPermissionMode.set(normalizePermissionMode(cfg?.permissionMode))
       formSubagentEnabled.set(Boolean(cfg?.subagentEnabled))
       formProactiveCollab.set(cfg?.defaultOrchestrationPolicy === 'proactive')
       const loadedSlots = Array.isArray(cfg?.subagents)
@@ -758,16 +760,20 @@ export function DeepChatAgentsPage() {
                       value={formPermissionMode()}
                       items={[
                         {
-                          value: 'full_access',
-                          title: tr('settings.deepchatAgents.permissionFullAccess')
-                        },
-                        {
                           value: 'default',
                           title: tr('settings.deepchatAgents.permissionDefault')
+                        },
+                        {
+                          value: 'auto_approve',
+                          title: tr('chat.permissionMode.autoApprove')
+                        },
+                        {
+                          value: 'full_access',
+                          title: tr('settings.deepchatAgents.permissionFullAccess')
                         }
                       ]}
                       onChange={(v) => {
-                        formPermissionMode.set(v === 'default' ? 'default' : 'full_access')
+                        formPermissionMode.set(normalizePermissionMode(v))
                         markSettingsDirty(true)
                       }}
                     />

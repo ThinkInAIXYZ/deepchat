@@ -11,6 +11,7 @@ import { pendingSessionShortcutAction } from '../../shell/shortcutManager'
 import { traceDebugEnabled, uiFontScale } from '../../stores/app'
 import {
   activePendingInputs,
+  activePendingInteraction,
   clearSessionMessages,
   deleteQueuedInputItem,
   moveQueuedInputItem,
@@ -39,6 +40,7 @@ import {
 } from '../../stores/uiLayoutStore'
 import { Badge, Button, ConfirmDialog, Dialog, DropdownMenu, Icon, pushToast, tr } from '../../ui'
 import { ChatComposer } from '../composer/ChatComposer'
+import { ChatInteractionDock } from './ChatInteractionDock'
 import { MessageList } from './MessageList'
 import { MessageSearchBar } from './MessageSearchBar'
 
@@ -487,7 +489,11 @@ export function ChatView() {
         </View>
       </If>
 
-      <ChatComposer maxWidth={780} />
+      <ChatInteractionDock maxWidth={780} />
+
+      <If when={!activePendingInteraction()}>
+        <ChatComposer maxWidth={780} />
+      </If>
 
       <ConfirmDialog
         open={clearConfirmOpen()}

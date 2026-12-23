@@ -2,6 +2,7 @@ import { computed, signal, type JSX } from 'nsh'
 import type {
   MessageFile,
   PendingSessionInputRecord,
+  ToolInteractionResponse,
   UserMessageInlineItem
 } from '@shared/types/agent-interface'
 import type { PersistedMcpToolResult } from '@shared/types/mcp'
@@ -15,6 +16,7 @@ import {
 } from '../api'
 import {
   extractToolInteractionFields,
+  isStaleDimInteractionError,
   type ToolInteractionBlockExtra
 } from '../features/cli/ToolInteractionBlocks'
 import { extractMcpToolResult } from '../features/mcp/McpAppView'
@@ -36,12 +38,16 @@ import {
   ensureAcpComposerState,
   getFirstTurnGenerationSettings,
   hydrateSessionGenerationSettings,
+  hydrateSessionPermissionMode,
   permissionMode,
+  recordSessionPermissionMode,
   resetDraftGenerationOverrides,
+  resetDraftPermissionModeOverride,
   resolveModelDisplayName,
   selectedModelId,
   selectedProviderId,
   selectModel,
+  waitPendingPermissionModeUpdate,
   type AcpConfigOptionItem
 } from './modelCatalogStore'
 import { agents, selectedAgentId, selectedProjectPath } from './projectStore'
@@ -91,6 +97,7 @@ export interface ChatMessageBlock {
   mcpResult?: PersistedMcpToolResult
   actionType?: 'tool_call_permission' | 'question_request' | 'rate_limit'
   interaction?: ToolInteractionBlockExtra
+  subagentProgress?: string
 }
 
 export interface ChatMessageItem {
@@ -154,6 +161,77 @@ export const mermaidCustomRenderer = signal<MermaidRendererFn | null>(null)
 export const infographicCustomRenderer = signal<MermaidRendererFn | null>(null)
 export const htmlRenderSectionRevision = signal<Record<string, number>>({})
 export const selectedVariantByMessageId = signal<Record<string, number>>({})
+const acknowledgedInteractionKeys = signal<Record<string, string>>({})
+const staleInteractionKeys = signal<Record<string, string>>({})
+const inFlightInteractionKeys = signal<Record<string, string>>({})
+
+export interface PendingChatInteraction {
+  key: string
+  sessionId: string
+  displaySessionId: string
+  messageId: string
+  toolCallId: string
+  actionType: 'tool_call_permission' | 'question_request'
+  toolName: string
+  toolArgs: string
+  content: string
+  interaction: ToolInteractionBlockExtra
+  isSubagent?: boolean
+}
+
+interface SubagentProgressPayload {
+  tasks?: Array<{
+    sessionId?: string | null
+    waitingInteraction?: {
+      type: 'permission' | 'question'
+      messageId: string
+      toolCallId: string
+      actionBlock: Record<string, unknown>
+    } | null
+  }>
+}
+
+function parseSubagentProgressPayload(raw?: string): SubagentProgressPayload | null {
+  if (!raw?.trim()) return null
+  try {
+    const parsed = JSON.parse(raw) as SubagentProgressPayload
+    return Array.isArray(parsed?.tasks) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function buildPendingInteractionKey(parts: {
+  sessionId: string
+  messageId: string
+  toolCallId: string
+  requestIdentity?: string
+}): string {
+  return JSON.stringify([
+    parts.sessionId,
+    parts.messageId,
+    parts.toolCallId,
+    parts.requestIdentity ?? null
+  ])
+}
+
+function pruneInteractionKeysForSession(sessionId: string): void {
+  const prune = (map: Record<string, string>) => {
+    let changed = false
+    const next: Record<string, string> = {}
+    for (const [key, ownerSid] of Object.entries(map)) {
+      if (ownerSid === sessionId) {
+        changed = true
+      } else {
+        next[key] = ownerSid
+      }
+    }
+    return changed ? next : map
+  }
+  acknowledgedInteractionKeys.update(prune)
+  staleInteractionKeys.update(prune)
+  inFlightInteractionKeys.update(prune)
+}
 
 export interface ChatSearchMatch {
   messageIndex: number
@@ -215,7 +293,10 @@ function setSessionGeneratingState(
   )
 }
 
-function clearStreamingFlagsOnMessages(sessionId: string): void {
+function clearStreamingFlagsOnMessages(
+  sessionId: string,
+  options?: { cancelPendingInteractions?: boolean }
+): void {
   messagesBySession.update((map) => {
     const list = map[sessionId]
     if (!list || list.length === 0) return map
@@ -226,9 +307,37 @@ function clearStreamingFlagsOnMessages(sessionId: string): void {
         changed = true
         continue
       }
-      if (msg.isStreaming) {
+      let nextBlocks = msg.blocks
+      if (options?.cancelPendingInteractions) {
+        let blocksChanged = false
+        const updatedBlocks = msg.blocks.map((blk) => {
+          const isPendingAction =
+            (blk.type === 'approval' ||
+              blk.type === 'question' ||
+              (blk.type === 'action' &&
+                (blk.actionType === 'tool_call_permission' ||
+                  blk.actionType === 'question_request'))) &&
+            blk.status === 'pending' &&
+            blk.interaction?.needsUserAction !== false
+          if (!isPendingAction) return blk
+          blocksChanged = true
+          return {
+            ...blk,
+            status: 'rejected' as const,
+            interaction: {
+              ...blk.interaction,
+              needsUserAction: false
+            }
+          }
+        })
+        if (blocksChanged) {
+          nextBlocks = updatedBlocks
+          changed = true
+        }
+      }
+      if (msg.isStreaming || nextBlocks !== msg.blocks) {
         changed = true
-        cleaned.push({ ...msg, isStreaming: false })
+        cleaned.push({ ...msg, isStreaming: false, blocks: nextBlocks })
       } else {
         cleaned.push(msg)
       }
@@ -443,6 +552,326 @@ export const activeMessages = computed<ChatMessageItem[]>(() => {
   return groupAssistantVariants(filtered)
 })
 
+export const activePendingInteractions = computed<PendingChatInteraction[]>(() => {
+  const sid = activeSessionId()
+  if (!sid) return []
+  const ack = acknowledgedInteractionKeys()
+  const stale = staleInteractionKeys()
+  const selectedVariants = selectedVariantByMessageId()
+  const list: PendingChatInteraction[] = []
+
+  for (const rawMsg of activeMessages()) {
+    if (rawMsg.role !== 'assistant') continue
+    const variants = rawMsg.variants
+    const variantIdx = variants
+      ? typeof selectedVariants[rawMsg.id] === 'number' &&
+        selectedVariants[rawMsg.id] >= 0 &&
+        selectedVariants[rawMsg.id] < variants.length
+        ? selectedVariants[rawMsg.id]
+        : variants.length - 1
+      : 0
+    const msg = variants ? (variants[variantIdx] ?? rawMsg) : rawMsg
+
+    for (const blk of msg.blocks) {
+      const isPermission =
+        blk.type === 'approval' ||
+        (blk.type === 'action' && blk.actionType === 'tool_call_permission')
+      const isQuestion =
+        blk.type === 'question' || (blk.type === 'action' && blk.actionType === 'question_request')
+      if (!isPermission && !isQuestion) continue
+      if (blk.status !== 'pending' || blk.interaction?.needsUserAction === false) continue
+
+      const actionType: 'tool_call_permission' | 'question_request' = isQuestion
+        ? 'question_request'
+        : 'tool_call_permission'
+      const toolCallId = isQuestion
+        ? (blk.questionId ?? blk.toolId ?? blk.id)
+        : (blk.toolId ?? blk.id)
+      if (!toolCallId) continue
+
+      const interaction: ToolInteractionBlockExtra = blk.interaction ?? {
+        actionType,
+        needsUserAction: true,
+        permissionRequestId: blk.approvalId,
+        questionOptionsList: (blk.questionOptions ?? []).map((label) => ({
+          label,
+          rawLabel: label
+        })),
+        questionMultiple: blk.questionMultiple,
+        questionCustom: blk.questionCustom
+      }
+      const key = buildPendingInteractionKey({
+        sessionId: msg.sessionId,
+        messageId: msg.id,
+        toolCallId,
+        requestIdentity: interaction.dimRequestId ?? interaction.permissionRequestId
+      })
+      if (ack[key] || stale[key]) continue
+
+      list.push({
+        key,
+        sessionId: msg.sessionId,
+        displaySessionId: sid,
+        messageId: msg.id,
+        toolCallId,
+        actionType,
+        toolName: blk.toolName ?? '',
+        toolArgs: blk.toolArgs ?? '',
+        content: blk.content,
+        interaction
+      })
+    }
+
+    for (const blk of msg.blocks) {
+      if (blk.type !== 'tool_call' || blk.toolName !== 'subagent_orchestrator') continue
+      const progress = parseSubagentProgressPayload(blk.subagentProgress)
+      if (!progress?.tasks?.length) continue
+      for (const task of progress.tasks) {
+        const waiting = task.waitingInteraction
+        if (!waiting?.actionBlock || !task.sessionId) continue
+        const rawBlock = waiting.actionBlock
+        const rawToolCall =
+          rawBlock.tool_call &&
+          typeof rawBlock.tool_call === 'object' &&
+          !Array.isArray(rawBlock.tool_call)
+            ? (rawBlock.tool_call as Record<string, unknown>)
+            : undefined
+        const actionType: 'tool_call_permission' | 'question_request' =
+          waiting.type === 'question' ? 'question_request' : 'tool_call_permission'
+        const interaction = extractToolInteractionFields({
+          ...rawBlock,
+          type: 'action',
+          action_type: actionType
+        })
+        const key = buildPendingInteractionKey({
+          sessionId: task.sessionId,
+          messageId: waiting.messageId,
+          toolCallId: waiting.toolCallId,
+          requestIdentity: interaction.dimRequestId ?? interaction.permissionRequestId
+        })
+        if (ack[key] || stale[key]) continue
+        list.push({
+          key,
+          sessionId: task.sessionId,
+          displaySessionId: sid,
+          messageId: waiting.messageId,
+          toolCallId: waiting.toolCallId,
+          actionType,
+          toolName:
+            typeof rawToolCall?.name === 'string' && rawToolCall.name
+              ? rawToolCall.name
+              : (blk.toolName ?? ''),
+          toolArgs: typeof rawToolCall?.params === 'string' ? rawToolCall.params : '',
+          content:
+            actionType === 'question_request' && interaction.questionText
+              ? interaction.questionText
+              : typeof rawBlock.content === 'string'
+                ? rawBlock.content
+                : '',
+          interaction,
+          isSubagent: true
+        })
+      }
+    }
+  }
+
+  return list
+})
+
+export const activePendingInteraction = computed<PendingChatInteraction | null>(
+  () => activePendingInteractions()[0] ?? null
+)
+
+export const isHandlingPendingInteraction = computed<boolean>(() => {
+  const sid = activeSessionId()
+  if (!sid) return false
+  const inFlight = inFlightInteractionKeys()
+  const active = activePendingInteraction()
+  if (active && inFlight[active.key]) return true
+  return Object.values(inFlight).some((ownerSid) => ownerSid === sid)
+})
+
+function settleLocalInteractionBlock(
+  interaction: PendingChatInteraction,
+  patch: { status: 'success' | 'rejected'; answerText?: string }
+): void {
+  if (interaction.isSubagent) return
+  messagesBySession.update((map) => {
+    const list = map[interaction.displaySessionId]
+    if (!list) return map
+    let changed = false
+    const nextList = list.map((msg) => {
+      if (msg.id !== interaction.messageId) return msg
+      let msgChanged = false
+      const nextBlocks = msg.blocks.map((blk) => {
+        const matchId =
+          interaction.actionType === 'question_request'
+            ? (blk.questionId ?? blk.toolId ?? blk.id)
+            : (blk.toolId ?? blk.id)
+        if (matchId !== interaction.toolCallId) return blk
+        const matchesKind =
+          interaction.actionType === 'question_request'
+            ? blk.type === 'question' ||
+              (blk.type === 'action' && blk.actionType === 'question_request')
+            : blk.type === 'approval' ||
+              (blk.type === 'action' && blk.actionType === 'tool_call_permission')
+        if (!matchesKind) return blk
+        msgChanged = true
+        return {
+          ...blk,
+          status: patch.status,
+          interaction: {
+            ...blk.interaction,
+            needsUserAction: false,
+            ...(patch.answerText !== undefined ? { answerText: patch.answerText } : {})
+          }
+        }
+      })
+      if (!msgChanged) return msg
+      changed = true
+      return { ...msg, blocks: nextBlocks }
+    })
+    return changed ? { ...map, [interaction.displaySessionId]: nextList } : map
+  })
+}
+
+export function markPendingInteractionStale(interaction: PendingChatInteraction): void {
+  staleInteractionKeys.update((map) => ({
+    ...map,
+    [interaction.key]: interaction.displaySessionId
+  }))
+  if (coreStatus().state === 'ready' && interaction.displaySessionId === activeSessionId()) {
+    void loadSessionMessages(interaction.displaySessionId)
+  }
+}
+
+export async function respondToPendingInteraction(
+  interaction: PendingChatInteraction,
+  response: ToolInteractionResponse
+): Promise<boolean> {
+  if (inFlightInteractionKeys()[interaction.key]) return false
+  const isNativeQuestion =
+    interaction.actionType === 'question_request' &&
+    typeof interaction.interaction.dimRequestId === 'string'
+
+  inFlightInteractionKeys.update((map) => ({
+    ...map,
+    [interaction.key]: interaction.displaySessionId
+  }))
+  try {
+    if (coreStatus().state === 'ready') {
+      const permissionRequestId = interaction.interaction.permissionRequestId
+      const payloadResponse: ToolInteractionResponse =
+        response.kind === 'permission' && permissionRequestId
+          ? { ...response, permissionRequestId }
+          : response
+      const result = await createChatClient().respondToolInteraction({
+        sessionId: interaction.sessionId,
+        messageId: interaction.messageId,
+        toolCallId: interaction.toolCallId,
+        response: payloadResponse
+      })
+      if (
+        isNativeQuestion ||
+        (interaction.actionType === 'tool_call_permission' &&
+          (result.resumed || result.handledInline))
+      ) {
+        acknowledgedInteractionKeys.update((map) => ({
+          ...map,
+          [interaction.key]: interaction.displaySessionId
+        }))
+      }
+    } else if (offlinePreviewMode()) {
+      acknowledgedInteractionKeys.update((map) => ({
+        ...map,
+        [interaction.key]: interaction.displaySessionId
+      }))
+    } else {
+      throw new Error('Headless Core is unavailable.')
+    }
+
+    const resolvedStatus: 'success' | 'rejected' =
+      response.kind === 'permission'
+        ? response.granted
+          ? 'success'
+          : 'rejected'
+        : response.kind === 'question_other'
+          ? 'rejected'
+          : 'success'
+    const answerText =
+      response.kind === 'question_option'
+        ? response.optionLabel
+        : response.kind === 'question_custom'
+          ? response.answerText
+          : undefined
+    settleLocalInteractionBlock(interaction, { status: resolvedStatus, answerText })
+    return true
+  } catch (error) {
+    if (isStaleDimInteractionError(error)) {
+      markPendingInteractionStale(interaction)
+      return false
+    }
+    throw error
+  } finally {
+    inFlightInteractionKeys.update((map) => {
+      if (!(interaction.key in map)) return map
+      const next = { ...map }
+      delete next[interaction.key]
+      return next
+    })
+    if (
+      coreStatus().state === 'ready' &&
+      !isNativeQuestion &&
+      interaction.displaySessionId === activeSessionId()
+    ) {
+      void loadSessionMessages(interaction.displaySessionId)
+    }
+  }
+}
+
+export async function dismissPendingInteraction(
+  interaction: PendingChatInteraction
+): Promise<boolean> {
+  if (inFlightInteractionKeys()[interaction.key]) return false
+  inFlightInteractionKeys.update((map) => ({
+    ...map,
+    [interaction.key]: interaction.displaySessionId
+  }))
+  try {
+    if (coreStatus().state === 'ready') {
+      await createChatClient().dismissToolInteraction({
+        sessionId: interaction.sessionId,
+        messageId: interaction.messageId,
+        toolCallId: interaction.toolCallId
+      })
+    } else if (!offlinePreviewMode()) {
+      throw new Error('Headless Core is unavailable.')
+    }
+    acknowledgedInteractionKeys.update((map) => ({
+      ...map,
+      [interaction.key]: interaction.displaySessionId
+    }))
+    settleLocalInteractionBlock(interaction, { status: 'rejected' })
+    return true
+  } catch (error) {
+    if (isStaleDimInteractionError(error)) {
+      markPendingInteractionStale(interaction)
+      return false
+    }
+    throw error
+  } finally {
+    inFlightInteractionKeys.update((map) => {
+      if (!(interaction.key in map)) return map
+      const next = { ...map }
+      delete next[interaction.key]
+      return next
+    })
+    if (coreStatus().state === 'ready' && interaction.displaySessionId === activeSessionId()) {
+      void loadSessionMessages(interaction.displaySessionId)
+    }
+  }
+}
+
 export const activeSearchMatches = computed<ChatSearchMatch[]>(() => {
   const q = chatSearchQuery().trim().toLowerCase()
   if (!q) return []
@@ -571,9 +1000,10 @@ function parseJsonRecord(raw: unknown): Record<string, unknown> {
 
 function normalizeBlockStatus(raw: unknown): ChatMessageBlock['status'] {
   if (raw === 'error') return 'error'
-  if (raw === 'rejected') return 'rejected'
+  if (raw === 'rejected' || raw === 'denied') return 'rejected'
   if (raw === 'loading' || raw === 'streaming') return 'streaming'
   if (raw === 'pending') return 'pending'
+  if (raw === 'granted') return 'success'
   return 'success'
 }
 
@@ -734,6 +1164,12 @@ function mapPersistedMessageRecord(
           interaction:
             resolvedType === 'approval' || resolvedType === 'question' || rawType === 'action'
               ? extractToolInteractionFields(b)
+              : undefined,
+          subagentProgress:
+            resolvedType === 'tool_call' &&
+            toolCall?.name === 'subagent_orchestrator' &&
+            typeof extra?.subagentProgress === 'string'
+              ? extra.subagentProgress
               : undefined
         })
       }
@@ -915,6 +1351,7 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
 
     if (sessionId === activeSessionId()) {
       void refreshPendingInputs(sessionId)
+      void hydrateSessionPermissionMode(sessionId)
       const sessionAgent = agents().find((a) => a.id === sessionAgentId)
       if (sessionAgent?.type === 'acp') {
         void ensureAcpComposerState({
@@ -1144,6 +1581,7 @@ export async function sendChatMessage(
       try {
         const draftSid = acpDraftSessionId() || undefined
         const genSettings = getFirstTurnGenerationSettings()
+        const chosenPermissionMode = permissionMode()
         const res = await createSessionClient().create({
           agentId: activeAgentId,
           draftSessionId: draftSid,
@@ -1153,7 +1591,7 @@ export async function sendChatMessage(
           projectDir: selectedProjectPath() ?? undefined,
           providerId: chosenProviderId,
           modelId: chosenModelId,
-          permissionMode: permissionMode(),
+          permissionMode: chosenPermissionMode,
           generationSettings: genSettings
         })
         const created: SessionSummary = {
@@ -1174,6 +1612,8 @@ export async function sendChatMessage(
         createdViaSessionsCreate = true
         acpDraftSessionId.set(null)
         resetDraftGenerationOverrides()
+        recordSessionPermissionMode(created.id, chosenPermissionMode)
+        resetDraftPermissionModeOverride()
       } catch (error) {
         pushToast({
           title: tr('common.error.operationFailed'),
@@ -1290,6 +1730,7 @@ export async function sendChatMessage(
       inlineItems: inlineItems.length > 0 ? inlineItems : undefined
     }
     try {
+      await waitPendingPermissionModeUpdate(sessionId)
       if (wasAlreadyStreaming) {
         await createSessionClient().queuePendingInput(sessionId, payload)
         await refreshPendingInputs(sessionId)
@@ -1482,6 +1923,7 @@ export async function clearSessionMessages(sessionId: string): Promise<boolean> 
     return false
   }
   bumpSessionMutationRevision(sessionId)
+  pruneInteractionKeysForSession(sessionId)
   messagesBySession.update((map) => ({ ...map, [sessionId]: [] }))
   messagePaginationBySession.update((map) => ({
     ...map,
@@ -1495,13 +1937,18 @@ export async function stopActiveGeneration(): Promise<void> {
   if (!sid) return
   clearPendingTurnAck(sid)
   bumpSessionMutationRevision(sid)
+  pruneInteractionKeysForSession(sid)
   setSessionGeneratingState(sid, false, 'idle')
-  clearStreamingFlagsOnMessages(sid)
+  clearStreamingFlagsOnMessages(sid, { cancelPendingInteractions: true })
   if (coreStatus().state === 'ready') {
     try {
       await createChatClient().stopStream({ sessionId: sid })
     } catch (error) {
       console.warn('[ChatStreamStore] stopStream failed:', error)
+    } finally {
+      if (sid === activeSessionId()) {
+        void loadSessionMessages(sid)
+      }
     }
   }
 }
@@ -1815,7 +2262,13 @@ export function subscribeChatStreamEvents(): () => void {
               htmlRender,
               mcpResult: extractMcpToolResult(toolCall),
               actionType,
-              interaction
+              interaction,
+              subagentProgress:
+                resolvedType === 'tool_call' &&
+                b.tool_call?.name === 'subagent_orchestrator' &&
+                typeof extra?.subagentProgress === 'string'
+                  ? extra.subagentProgress
+                  : undefined
             }
           })
 
@@ -1871,6 +2324,7 @@ export function subscribeChatStreamEvents(): () => void {
         clearPendingTurnAck(sid)
         settleStreamRequest(sid, payload.requestId)
         bumpSessionMutationRevision(sid)
+        pruneInteractionKeysForSession(sid)
         setSessionGeneratingState(sid, false, sid === activeSessionId() ? 'idle' : 'completed')
         messagesBySession.update((map) => {
           const list = map[sid] ?? []
@@ -1893,6 +2347,7 @@ export function subscribeChatStreamEvents(): () => void {
         clearPendingTurnAck(sid)
         settleStreamRequest(sid, payload.requestId)
         bumpSessionMutationRevision(sid)
+        pruneInteractionKeysForSession(sid)
         setSessionGeneratingState(sid, false, 'error')
         const errText = payload.error ?? 'Generation failed'
         const sessionMeta = sessions().find((s) => s.id === sid)

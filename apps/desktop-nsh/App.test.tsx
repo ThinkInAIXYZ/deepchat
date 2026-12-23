@@ -179,10 +179,45 @@ test('opens composer model picker, thinking effort, advanced config, and permiss
   await app.keyboard.press('Escape')
   await app.waitUntil(() => !app.shows('id:composer-config-popover'))
 
-  // Permission mode dropdown opens and selects Default
+  // Permission mode dropdown opens and lists all 3 permission modes
   await app.press('id:composer-permission-btn')
   await app.waitUntil(() => app.texts().some((line) => line.includes('Default')))
+  expect(app.texts().some((line) => line.includes('Approve for me'))).toBe(true)
+  expect(app.texts().some((line) => line.includes('Full access'))).toBe(true)
   await app.keyboard.press('Escape')
+})
+
+test('shows sticky ChatInteractionDock for pending tool permissions and resolves denied state cleanly', async () => {
+  await using app = await open('./src/TestApp.tsx', {
+    platform: 'macos',
+    width: 1200,
+    height: 760,
+    storage: { 'deepchat.nsh.test.seedPendingPermission': '1' }
+  })
+
+  // Sticky dock auto-expands, hides composer, pauses thinking sweep, and shows command approval actions
+  await app.waitUntil(() => app.shows('id:chat-interaction-dock-panel'))
+  expect(app.shows('id:chat-composer-input')).toBe(false)
+  expect(app.shows('id:message-streaming-indicator')).toBe(false)
+  expect(app.shows('id:native-permission-deny-appr-ls-1')).toBe(true)
+  expect(app.shows('id:native-permission-allow-appr-ls-1')).toBe(true)
+  expect(app.shows('id:native-permission-remember-appr-ls-1')).toBe(true)
+  expect(app.texts().some((line) => line.includes('exec'))).toBe(true)
+  expect(app.texts().some((line) => line.includes('"command": "ls"'))).toBe(true)
+
+  // Collapse to chip and expand back
+  await app.press('id:chat-interaction-dock-collapse-btn')
+  await app.waitUntil(() => app.shows('id:chat-interaction-dock-chip'))
+  await app.press('id:chat-interaction-dock-expand-btn')
+  await app.waitUntil(() => app.shows('id:chat-interaction-dock-panel'))
+
+  // Denying dismisses dock, restores composer, and renders denied status (never granted)
+  await app.press('id:native-permission-deny-appr-ls-1')
+  await app.waitUntil(() => !app.shows('id:chat-interaction-dock'))
+  await app.waitUntil(() => app.shows('id:chat-composer-input'))
+  await app.waitUntil(() => app.shows('id:inline-permission-resolved-appr-ls-1'))
+  expect(app.texts().some((line) => line.includes('Permission denied'))).toBe(true)
+  expect(app.texts().some((line) => line.includes('Permission granted'))).toBe(false)
 })
 
 test('keeps user/assistant roles distinct and auto-scrolls to latest across multiple turns', async () => {

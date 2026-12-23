@@ -9,6 +9,7 @@ import {
   acpDraftSessionId,
   acpSessionCommands,
   activateNewThreadGenerationSettings,
+  activateNewThreadPermissionMode,
   ensureAcpComposerState
 } from '../../stores/modelCatalogStore'
 import {
@@ -35,6 +36,7 @@ import { ChatComposer } from '../composer/ChatComposer'
  */
 export function NewThreadView() {
   activateNewThreadGenerationSettings()
+  activateNewThreadPermissionMode()
 
   let lastWarmupKey = ''
   effect(() => {

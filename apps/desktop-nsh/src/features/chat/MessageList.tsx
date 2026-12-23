@@ -100,6 +100,7 @@ export function MessageList() {
   let listRef: ListRef | undefined
   let lastSessionId: string | null = null
   let lastTailMessageId: string | null = null
+  let lastTailBlockCount = 0
 
   const activeTurnIndex = signal(0)
   const messagesBelowCount = signal(0)
@@ -140,15 +141,17 @@ export function MessageList() {
     })
   })
 
-  // Auto-scroll when switching sessions or when a new message appends at the tail while following.
+  // Auto-scroll when switching sessions, when a new message appends, or when new blocks append to the streaming tail.
   effect(() => {
     const sid = activeSessionId()
     const msgs = activeMessages()
     const tail = msgs.length > 0 ? msgs[msgs.length - 1] : null
     const tailId = tail ? (tail.renderKey ?? tail.id) : null
+    const tailBlockCount = tail ? tail.blocks.length : 0
     if (sid !== lastSessionId) {
       lastSessionId = sid
       lastTailMessageId = tailId
+      lastTailBlockCount = tailBlockCount
       queueMicrotask(() => {
         messagesBelowCount.set(0)
         activeTurnIndex.set(Math.max(0, msgs.length - 1))
@@ -160,13 +163,23 @@ export function MessageList() {
     }
     if (tailId && tailId !== lastTailMessageId) {
       lastTailMessageId = tailId
+      lastTailBlockCount = tailBlockCount
       if (autoFollow() && autoScrollEnabled()) {
         return scrollToEndSafely(true)
       }
       queueMicrotask(() => {
         messagesBelowCount.update((c) => c + 1)
       })
+      return
     }
+    if (tailId && tailBlockCount > lastTailBlockCount) {
+      lastTailBlockCount = tailBlockCount
+      if (autoFollow() && autoScrollEnabled()) {
+        return scrollToEndSafely(true)
+      }
+      return
+    }
+    lastTailBlockCount = tailBlockCount
     return
   })
 

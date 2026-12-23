@@ -10,6 +10,7 @@ import {
   createProviderClient,
   createSessionClient
 } from '../api'
+import { pushToast, tr } from '../ui'
 
 const ONBOARDING_DISMISSED_KEY = 'deepchat.nsh.onboardingDismissed'
 
@@ -31,7 +32,12 @@ export interface ProviderSummaryItem {
   models: ModelSummary[]
 }
 
-export type PermissionModeOption = 'full_access' | 'default'
+export type PermissionModeOption = 'default' | 'auto_approve' | 'full_access'
+
+export function normalizePermissionMode(mode?: string | null): PermissionModeOption {
+  if (mode === 'default' || mode === 'auto_approve') return mode
+  return 'full_access'
+}
 
 export function isAcpProvider(provider: { id?: string | null; apiType?: string | null }): boolean {
   return provider.id === 'acp' || provider.apiType === 'acp'
@@ -98,6 +104,7 @@ export const selectedProviderId = signal<string>('')
 export const selectedModelId = signal<string>('')
 export const thinkingEffort = signal<ThinkingEffortOption>('medium')
 export const permissionMode = signal<PermissionModeOption>('full_access')
+export const sessionPermissionModeById = signal<Record<string, PermissionModeOption>>({})
 export const temperatureSetting = signal<number>(0.7)
 export const maxTokensSetting = signal<number>(4096)
 export const contextLengthSetting = signal<number>(32768)
@@ -126,6 +133,107 @@ let acpWarmupSeq = 0
 let acpWarmupAgentId: string | null = null
 let generationHydrateSeq = 0
 let activeGenerationOwnerId: string | null = null
+let permissionModeHydrateSeq = 0
+let activePermissionOwnerId: string | null = null
+let defaultAgentPermissionMode: PermissionModeOption = 'full_access'
+let draftPermissionModeOverride: PermissionModeOption | null = null
+const pendingPermissionModeUpdates = new Map<string, Promise<void>>()
+
+export function resetDraftPermissionModeOverride(): void {
+  draftPermissionModeOverride = null
+}
+
+export function activateNewThreadPermissionMode(): void {
+  permissionModeHydrateSeq += 1
+  activePermissionOwnerId = null
+  permissionMode.set(draftPermissionModeOverride ?? defaultAgentPermissionMode)
+}
+
+export function recordSessionPermissionMode(sessionId: string, mode: PermissionModeOption): void {
+  sessionPermissionModeById.update((map) => ({ ...map, [sessionId]: mode }))
+  activePermissionOwnerId = sessionId
+  permissionMode.set(mode)
+}
+
+export async function hydrateSessionPermissionMode(sessionId: string): Promise<void> {
+  const seq = ++permissionModeHydrateSeq
+  activePermissionOwnerId = sessionId
+  const cached = sessionPermissionModeById()[sessionId]
+  if (cached) {
+    permissionMode.set(cached)
+  }
+  if (coreStatus().state !== 'ready') return
+  try {
+    const raw = await createSessionClient().getPermissionMode(sessionId)
+    const normalized = normalizePermissionMode(raw)
+    sessionPermissionModeById.update((map) => ({ ...map, [sessionId]: normalized }))
+    if (seq === permissionModeHydrateSeq && activePermissionOwnerId === sessionId) {
+      permissionMode.set(normalized)
+    }
+  } catch {
+    // keep cached/current mode if session does not expose permissionMode
+  }
+}
+
+export async function setActivePermissionMode(
+  mode: PermissionModeOption,
+  sessionId: string | null
+): Promise<boolean> {
+  const normalized = normalizePermissionMode(mode)
+  const previous = sessionId
+    ? (sessionPermissionModeById()[sessionId] ?? permissionMode())
+    : permissionMode()
+  permissionMode.set(normalized)
+
+  if (!sessionId) {
+    draftPermissionModeOverride = normalized
+    return true
+  }
+
+  activePermissionOwnerId = sessionId
+  sessionPermissionModeById.update((map) => ({ ...map, [sessionId]: normalized }))
+  if (coreStatus().state !== 'ready') return true
+
+  const previousChain = pendingPermissionModeUpdates.get(sessionId) ?? Promise.resolve()
+  let succeeded = true
+  const task = previousChain
+    .catch(() => {})
+    .then(async () => {
+      try {
+        await createSessionClient().setPermissionMode(sessionId, normalized)
+      } catch (error) {
+        succeeded = false
+        sessionPermissionModeById.update((map) => ({ ...map, [sessionId]: previous }))
+        if (activePermissionOwnerId === sessionId) {
+          permissionMode.set(previous)
+        }
+        pushToast({
+          title: tr('common.error.operationFailed'),
+          description: error instanceof Error ? error.message : String(error),
+          tone: 'error',
+          durationMs: 3200
+        })
+      }
+    })
+  pendingPermissionModeUpdates.set(sessionId, task)
+  void task.finally(() => {
+    if (pendingPermissionModeUpdates.get(sessionId) === task) {
+      pendingPermissionModeUpdates.delete(sessionId)
+    }
+  })
+  await task
+  return succeeded
+}
+
+export async function waitPendingPermissionModeUpdate(sessionId: string): Promise<void> {
+  const pending = pendingPermissionModeUpdates.get(sessionId)
+  if (!pending) return
+  try {
+    await pending
+  } catch {
+    // error already handled & toasted in setActivePermissionMode
+  }
+}
 
 export function resetDraftGenerationOverrides(): void {
   draftGenerationOverrides.set({})
@@ -684,8 +792,15 @@ export async function loadModelCatalog(): Promise<void> {
         : undefined
 
     const agentCfg = agentCfgRes
-    if (agentCfg?.permissionMode === 'default' || agentCfg?.permissionMode === 'full_access') {
-      permissionMode.set(agentCfg.permissionMode)
+    if (
+      agentCfg?.permissionMode === 'default' ||
+      agentCfg?.permissionMode === 'auto_approve' ||
+      agentCfg?.permissionMode === 'full_access'
+    ) {
+      defaultAgentPermissionMode = agentCfg.permissionMode
+      if (activePermissionOwnerId === null && draftPermissionModeOverride === null) {
+        permissionMode.set(agentCfg.permissionMode)
+      }
     }
     const agentPreset = agentCfg?.defaultModelPreset as
       | { providerId?: string; modelId?: string }

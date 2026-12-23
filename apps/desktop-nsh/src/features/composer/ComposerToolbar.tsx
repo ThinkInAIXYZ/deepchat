@@ -27,10 +27,12 @@ import {
   selectedProviderId,
   selectModel,
   setAcpComposerOption,
+  setActivePermissionMode,
   setDraftGenerationField,
   systemPromptSetting,
   temperatureSetting,
   thinkingEffort,
+  type PermissionModeOption,
   type ThinkingEffortOption
 } from '../../stores/modelCatalogStore'
 import { openSettingsSection } from '../../stores/app'
@@ -227,14 +229,29 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
     }
   }
 
-  const handleSelectPermissionMode = (mode: 'full_access' | 'default') => {
-    permissionMode.set(mode)
-    const sid = activeSessionId()
-    if (sid && coreStatus().state === 'ready') {
-      void createSessionClient()
-        .setPermissionMode(sid, mode)
-        .catch(() => {})
-    }
+  const handleSelectPermissionMode = (mode: PermissionModeOption) => {
+    void setActivePermissionMode(mode, activeSessionId())
+  }
+
+  const permissionModeLabel = () => {
+    const mode = permissionMode()
+    if (mode === 'default') return tr('chat.permissionMode.default')
+    if (mode === 'auto_approve') return tr('chat.permissionMode.autoApprove')
+    return tr('chat.permissionMode.fullAccess')
+  }
+
+  const permissionModeIcon = () => {
+    const mode = permissionMode()
+    if (mode === 'full_access') return 'shield-alert' as const
+    if (mode === 'auto_approve') return 'shield-check' as const
+    return 'shield' as const
+  }
+
+  const permissionModeIconColor = () => {
+    const mode = permissionMode()
+    if (mode === 'full_access') return token('warning')
+    if (mode === 'auto_approve') return token('foreground')
+    return token('muted-foreground')
   }
 
   const transcribePayload = async (base64: string, mimeType: string, filename: string) => {
@@ -818,35 +835,31 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
           align="end"
           items={[
             {
+              id: 'default',
+              label: tr('chat.permissionMode.default'),
+              icon: permissionMode() === 'default' ? 'check' : 'shield',
+              onSelect: () => handleSelectPermissionMode('default')
+            },
+            {
+              id: 'auto_approve',
+              label: tr('chat.permissionMode.autoApprove'),
+              icon: permissionMode() === 'auto_approve' ? 'check' : 'shield-check',
+              onSelect: () => handleSelectPermissionMode('auto_approve')
+            },
+            {
               id: 'full_access',
               label: tr('chat.permissionMode.fullAccess'),
               icon: permissionMode() === 'full_access' ? 'check' : 'shield-alert',
               onSelect: () => handleSelectPermissionMode('full_access')
-            },
-            {
-              id: 'default',
-              label: tr('chat.permissionMode.default'),
-              icon: permissionMode() === 'default' ? 'check' : 'shield-check',
-              onSelect: () => handleSelectPermissionMode('default')
             }
           ]}
           trigger={
             <View
               testID="composer-permission-btn"
-              accessibilityLabel={
-                permissionMode() === 'full_access'
-                  ? tr('chat.permissionMode.fullAccess')
-                  : tr('chat.permissionMode.default')
-              }
+              accessibilityLabel={permissionModeLabel()}
               class="h-7 w-7 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
             >
-              <Icon
-                name={permissionMode() === 'full_access' ? 'shield-alert' : 'shield-check'}
-                size={15}
-                color={
-                  permissionMode() === 'full_access' ? token('warning') : token('muted-foreground')
-                }
-              />
+              <Icon name={permissionModeIcon()} size={15} color={permissionModeIconColor()} />
             </View>
           }
         />
