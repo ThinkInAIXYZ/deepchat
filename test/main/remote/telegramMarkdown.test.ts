@@ -59,4 +59,23 @@ describe('convertMarkdownToTelegramHtml', () => {
       '• Step\n<pre><code class="language-js">const __a__ = 1</code></pre>'
     )
   })
+
+  it('keeps a complete inner fence while the longer outer fence is unclosed', () => {
+    expect(convertMarkdownToTelegramHtml('````markdown\n```sh\nls\n```')).toBe(
+      '<pre><code class="language-markdown">```sh\nls\n```</code></pre>'
+    )
+  })
+
+  it('does not close a block at a fence indented four spaces deeper', () => {
+    const body = 'foo\n    ```\n__init__\n- list\n> quote\n| a | b |\n| --- | --- |\n| 1 | 2 |'
+    expect(convertMarkdownToTelegramHtml(`\`\`\`text\n${body}\n\`\`\`\nafter`)).toBe(
+      `<pre><code class="language-text">${body.replace('>', '&gt;')}</code></pre>\nafter`
+    )
+  })
+
+  it('ends an empty block at its closing fence', () => {
+    expect(convertMarkdownToTelegramHtml('   ```python\n   ```\n**after**')).toBe(
+      '<pre><code class="language-python"></code></pre>\n<b>after</b>'
+    )
+  })
 })

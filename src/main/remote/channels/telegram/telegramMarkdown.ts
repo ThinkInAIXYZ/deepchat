@@ -71,28 +71,43 @@ const formatMarkdownTableAsText = (rows: string[][]): string => {
     .join('\n')
 }
 
+type CodeFence = { indent: string; marker: string; info: string }
+
+const parseCodeFence = (line: string): CodeFence | null => {
+  const [, indent = '', marker = '', info = ''] = line.match(/^([ \t]*)(`{3,}|~{3,})(.*)$/) ?? []
+  return marker && !(marker.startsWith('`') && info.includes('`')) ? { indent, marker, info } : null
+}
+
+const getIndentWidth = (indent: string): number => indent.replace(/\t/g, '    ').length
+
+// Indented four or more columns past the opening fence, a fence is code, not the end of the block.
+const isClosingFence = (line: string, open: CodeFence): boolean => {
+  const fence = parseCodeFence(line)
+  return (
+    fence !== null &&
+    fence.marker.startsWith(open.marker) &&
+    !fence.info.trim() &&
+    getIndentWidth(fence.indent) - getIndentWidth(open.indent) < 4
+  )
+}
+
 const convertMarkdownTablesToCodeBlocks = (text: string): string => {
   const lines = text.split('\n')
   const output: string[] = []
   let index = 0
-  let fenceMarker: string | null = null
+  let openFence: CodeFence | null = null
 
   while (index < lines.length) {
     const line = lines[index] ?? ''
-    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/)
-    if (fenceMatch) {
-      const marker = fenceMatch[1] ?? ''
-      if (!fenceMarker) {
-        fenceMarker = marker
-      } else if (marker[0] === fenceMarker[0] && marker.length >= fenceMarker.length) {
-        fenceMarker = null
-      }
+    if (openFence) {
+      if (isClosingFence(line, openFence)) openFence = null
       output.push(line)
       index += 1
       continue
     }
 
-    if (fenceMarker) {
+    openFence = parseCodeFence(line)
+    if (openFence) {
       output.push(line)
       index += 1
       continue
@@ -131,28 +146,41 @@ const convertMarkdownTablesToCodeBlocks = (text: string): string => {
 const removeFenceIndent = (body: string, indent: string): string =>
   indent ? body.replace(new RegExp(`^[ \\t]{1,${indent.length}}`, 'gm'), '') : body
 
+// Reads fences in source order, so a fence inside an open block is always part of its code.
 const extractFencedCodeBlocks = (
   text: string,
   store: Array<{ lang: string; body: string }>
 ): string => {
-  const storeBlock = (prefix: string, indent: string, lang: string, body: string): string => {
-    const index = store.push({ lang: lang.trim(), body: removeFenceIndent(body, indent) }) - 1
-    return `${prefix}${PLACEHOLDER_PREFIX}${index}${PLACEHOLDER_SUFFIX}`
+  const lines = text.split('\n')
+  const output: string[] = []
+  let index = 0
+
+  while (index < lines.length) {
+    const line = lines[index] ?? ''
+    const open = parseCodeFence(line)
+    index += 1
+    if (!open || !open.marker.startsWith('`') || index === lines.length) {
+      output.push(line)
+      continue
+    }
+
+    // Without a closing fence the reply is still streaming and the block runs to the end.
+    const body: string[] = []
+    while (index < lines.length && !isClosingFence(lines[index] ?? '', open)) {
+      body.push(lines[index] ?? '')
+      index += 1
+    }
+    index += 1
+
+    const blockIndex =
+      store.push({
+        lang: open.info.trim(),
+        body: removeFenceIndent(body.join('\n'), open.indent)
+      }) - 1
+    output.push(`${PLACEHOLDER_PREFIX}${blockIndex}${PLACEHOLDER_SUFFIX}`)
   }
 
-  let result = text.replace(
-    /(^|\n)([ \t]*)(`{3,})([^\n`]*)\n([\s\S]*?)\n[ \t]*\3`*[ \t]*(?=\n|$)/g,
-    (_match, prefix: string, indent: string, _fence: string, lang: string, body: string) =>
-      storeBlock(prefix, indent, lang, body)
-  )
-
-  const dangling = result.match(/(^|\n)([ \t]*)`{3,}([^\n`]*)\n([\s\S]*)$/)
-  if (dangling) {
-    const [, prefix = '', indent = '', lang = '', body = ''] = dangling
-    result = result.slice(0, dangling.index ?? 0) + storeBlock(prefix, indent, lang, body)
-  }
-
-  return result
+  return output.join('\n')
 }
 
 const extractInlineCode = (text: string, store: string[]): string =>
