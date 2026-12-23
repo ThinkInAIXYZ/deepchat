@@ -339,7 +339,7 @@ const descriptionMissing = computed(
 )
 
 const parseSkillContent = (content: string) => {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/)
+  const match = content.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?/)
   if (!match) {
     return { frontmatter: {} as Record<string, unknown>, body: content.trim() }
   }
