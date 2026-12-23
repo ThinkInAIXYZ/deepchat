@@ -975,26 +975,23 @@ export class WorkspaceService implements WorkspaceServicePort {
     const fileArgs = relativePath ? ['--', relativePath] : []
 
     try {
+      // relativePath is relative to the repository root, so Git must run there: the workspace may
+      // be a subfolder of the repository.
       const [staged, unstaged] = await Promise.all([
-        this.runGitCommand(workspacePath, [
+        this.runGitCommand(repoRoot, [
           ...GIT_CONFIG_ARGS,
           'diff',
           '--cached',
           '--find-renames',
           ...fileArgs
         ]),
-        this.runGitCommand(workspacePath, [
-          ...GIT_CONFIG_ARGS,
-          'diff',
-          '--find-renames',
-          ...fileArgs
-        ])
+        this.runGitCommand(repoRoot, [...GIT_CONFIG_ARGS, 'diff', '--find-renames', ...fileArgs])
       ])
 
       let resolvedUnstaged = unstaged ?? ''
 
       if (relativePath && !staged && !resolvedUnstaged) {
-        const untracked = await this.runGitCommand(workspacePath, [
+        const untracked = await this.runGitCommand(repoRoot, [
           'ls-files',
           '--others',
           '--exclude-standard',
@@ -1003,7 +1000,7 @@ export class WorkspaceService implements WorkspaceServicePort {
         ])
 
         if (untracked && untracked.trim()) {
-          resolvedUnstaged = await this.runGitDiffNoIndex(workspacePath, relativePath)
+          resolvedUnstaged = await this.runGitDiffNoIndex(repoRoot, relativePath)
         }
       }
 
@@ -1020,13 +1017,13 @@ export class WorkspaceService implements WorkspaceServicePort {
     }
   }
 
-  private async runGitDiffNoIndex(workspacePath: string, relativePath: string): Promise<string> {
+  private async runGitDiffNoIndex(repoRoot: string, relativePath: string): Promise<string> {
     try {
       const result = await execFileAsync(
         'git',
         [...GIT_CONFIG_ARGS, 'diff', '--no-index', '--', '/dev/null', relativePath],
         {
-          cwd: workspacePath,
+          cwd: repoRoot,
           windowsHide: true,
           maxBuffer: 8 * 1024 * 1024
         }

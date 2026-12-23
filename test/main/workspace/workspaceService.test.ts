@@ -360,6 +360,30 @@ describe('WorkspaceService git status', () => {
     expect(diff?.unstaged).toContain('+hello')
     expect(diff?.unstaged).toContain('b/文档.md')
   })
+
+  it('diffs files of a workspace that is a subfolder of the repository', async () => {
+    const { execFileSync } =
+      await vi.importActual<typeof import('node:child_process')>('node:child_process')
+    const packagePath = path.join(workspacePath, 'packages', 'app')
+    const trackedPath = path.join(packagePath, 'tracked.txt')
+    const untrackedPath = path.join(packagePath, 'untracked.txt')
+    fs.mkdirSync(packagePath, { recursive: true })
+    fs.writeFileSync(trackedPath, 'staged\n')
+    execFileSync('git', ['add', '--all'], { cwd: workspacePath })
+    fs.writeFileSync(trackedPath, 'unstaged\n')
+    fs.writeFileSync(untrackedPath, 'untracked\n')
+    await service.registerWorkspace(packagePath)
+
+    const state = await service.getGitStatus(packagePath)
+    expect(state?.changes.map((change) => change.path)).toEqual([trackedPath, untrackedPath])
+
+    const tracked = await service.getGitDiff(packagePath, trackedPath)
+    expect(tracked?.staged).toContain('+staged')
+    expect(tracked?.unstaged).toContain('+unstaged')
+
+    const untracked = await service.getGitDiff(packagePath, untrackedPath)
+    expect(untracked?.unstaged).toContain('+untracked')
+  })
 })
 
 describe('WorkspaceService readFilePreview', () => {
