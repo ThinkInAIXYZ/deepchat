@@ -119,7 +119,40 @@ describe('KnowledgeDatabase initialization', () => {
     fs.writeFileSync(`${dbPath}.wal`, 'pre-existing-wal')
 
     await expect(service.create(config)).rejects.toBe(failure)
+    expect(loadDuckDb).toHaveBeenCalledTimes(1)
     expect(fs.readFileSync(`${dbPath}.wal`, 'utf8')).toBe('pre-existing-wal')
     expect(fs.existsSync(dbPath)).toBe(false)
+  })
+
+  it('retries initialization with an orphan WAL without deleting it on failure', async () => {
+    await useRealFileSystem()
+    storageRoot = await mkdtemp(path.join(os.tmpdir(), 'deepchat-knowledge-init-'))
+    const failure = new Error('DuckDB load failed')
+    const create = vi.fn(async (dbPath: string) => {
+      fs.writeFileSync(dbPath, 'initialized-database')
+      return {
+        connect: vi.fn(async () => ({ run: vi.fn(async () => undefined), closeSync: vi.fn() })),
+        closeSync: vi.fn()
+      }
+    })
+    vi.mocked(loadDuckDb)
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValue({
+        DuckDBInstance: { create }
+      } as never)
+    const { service, config } = createService()
+    const dbPath = path.join(storageRoot, 'KnowledgeBase', config.id)
+    fs.writeFileSync(`${dbPath}.wal`, 'orphan-wal')
+
+    await expect(service.create(config)).rejects.toBe(failure)
+    expect(loadDuckDb).toHaveBeenCalledTimes(1)
+    expect(create).not.toHaveBeenCalled()
+    expect(fs.readFileSync(`${dbPath}.wal`, 'utf8')).toBe('orphan-wal')
+
+    await expect(service.create(config)).resolves.toBeUndefined()
+    expect(loadDuckDb).toHaveBeenCalledTimes(2)
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(fs.existsSync(dbPath)).toBe(true)
+    expect(fs.readFileSync(`${dbPath}.wal`, 'utf8')).toBe('orphan-wal')
   })
 })
