@@ -4248,7 +4248,7 @@ export async function createMainProcessControl(dependencies: {
           logger.error('[SyncHost] Failed to start host mode', error)
         }
         try {
-          automaticSync?.start()
+          await automaticSync?.start()
         } catch (error) {
           logger.error('[SyncReplica] Failed to start automatic sync', error)
         }
@@ -4414,7 +4414,7 @@ export async function createMainProcessControl(dependencies: {
       deferredServiceRunner.resume()
       await recoverDimSessions()
       syncReplica?.wake()
-      automaticSync?.start()
+      await automaticSync?.start()
     } catch (error) {
       databaseMaintenanceState = 'failed'
       await stopForCleanup()

@@ -10,11 +10,65 @@ import type { SyncReplicaStore } from '@/sync/replica/store'
 vi.unmock('fs')
 vi.unmock('node:fs')
 
+const preferenceReadControl = vi.hoisted(() => ({
+  gate: null as Promise<void> | null,
+  started: 0
+}))
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      if (String(args[0]).endsWith('automatic.json') && preferenceReadControl.gate) {
+        preferenceReadControl.started += 1
+        await preferenceReadControl.gate
+      }
+      return actual.readFile(...args)
+    }
+  }
+})
+
+function createTrackingAutomatic(directory: string, requestedPaths: string[]): AutomaticSync {
+  const store = {
+    replicaId: 'peer',
+    subscribe: () => () => {},
+    cursor: () => 0,
+    lastStart: () => 0
+  } as unknown as SyncReplicaStore
+  return new AutomaticSync({
+    directory,
+    store,
+    available: () => true,
+    changed: () => {},
+    connection: async () => ({
+      hostUrl: 'https://sync.example.test',
+      hostId: 'host',
+      token: 'token'
+    }),
+    fetch: async (input) => {
+      const url = String(input)
+      requestedPaths.push(new URL(url).pathname)
+      if (url.endsWith('/status'))
+        return Response.json({
+          protocol: 2,
+          hostId: 'host',
+          replicaId: 'host',
+          revision: 0,
+          writable: true
+        })
+      return new Response('offline', { status: 503 })
+    }
+  })
+}
+
 describe('Automatic sync timing contract', () => {
   let automatic: AutomaticSync | undefined
   let directory: string
   afterEach(async () => {
     await automatic?.close()
+    preferenceReadControl.gate = null
+    preferenceReadControl.started = 0
     vi.useRealTimers()
     if (directory) await rm(directory, { recursive: true, force: true })
   })
@@ -173,10 +227,6 @@ describe('Automatic sync timing contract', () => {
       }
     })
 
-    automatic.start()
-    expect(automatic.status().enabled).toBe(false)
-    expect(requestedPaths).toHaveLength(0)
-
     await automatic.loadPreferences()
     expect(automatic.status()).toMatchObject({
       enabled: true,
@@ -185,7 +235,7 @@ describe('Automatic sync timing contract', () => {
     })
     expect(requestedPaths).toHaveLength(0)
 
-    automatic.start()
+    await automatic.start()
     await vi.waitFor(() =>
       expect(requestedPaths).toEqual(
         expect.arrayContaining([
@@ -194,6 +244,72 @@ describe('Automatic sync timing contract', () => {
         ])
       )
     )
+  })
+
+  it('retries an unresolved preference load on start without rereading resolved ones', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'deepchat-sync-reload-'))
+    await writeFile(join(directory, 'automatic.json'), '{broken')
+    const requestedPaths: string[] = []
+    automatic = createTrackingAutomatic(directory, requestedPaths)
+
+    await automatic.loadPreferences()
+    expect(automatic.status()).toMatchObject({ enabled: false, phase: 'failed' })
+
+    await writeFile(
+      join(directory, 'automatic.json'),
+      JSON.stringify({ enabled: true, lastSuccessAt: 123 })
+    )
+    await automatic.start()
+    expect(automatic.status()).toMatchObject({ enabled: true, lastSuccessAt: 123 })
+    await vi.waitFor(() => expect(requestedPaths).toContain('/sync/v2/events'))
+
+    await automatic.pause()
+    await writeFile(join(directory, 'automatic.json'), '{broken-again')
+    await automatic.start()
+    expect(automatic.status()).toMatchObject({ enabled: true, lastSuccessAt: 123 })
+    expect(automatic.status().error).not.toBe('sync.tunnel.error.storageFailed')
+  })
+
+  it('does not let an in-flight preference load override newer setEnabled or pause', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'deepchat-sync-race-'))
+    await writeFile(
+      join(directory, 'automatic.json'),
+      JSON.stringify({ enabled: true, lastSuccessAt: null })
+    )
+    const requestedPaths: string[] = []
+    automatic = createTrackingAutomatic(directory, requestedPaths)
+
+    let releaseGate!: () => void
+    preferenceReadControl.gate = new Promise<void>((resolve) => {
+      releaseGate = resolve
+    })
+    const starting = automatic.start()
+    await vi.waitFor(() => expect(preferenceReadControl.started).toBe(1))
+
+    await automatic.setEnabled(false)
+    releaseGate()
+    await starting
+    expect(automatic.status().enabled).toBe(false)
+    expect(requestedPaths).toHaveLength(0)
+
+    await automatic.close()
+    await writeFile(
+      join(directory, 'automatic.json'),
+      JSON.stringify({ enabled: true, lastSuccessAt: null })
+    )
+    const pausedPaths: string[] = []
+    automatic = createTrackingAutomatic(directory, pausedPaths)
+    preferenceReadControl.gate = new Promise<void>((resolve) => {
+      releaseGate = resolve
+    })
+
+    const pendingStart = automatic.start()
+    await vi.waitFor(() => expect(preferenceReadControl.started).toBe(2))
+    await automatic.pause()
+    releaseGate()
+    await pendingStart
+    expect(automatic.status().enabled).toBe(true)
+    expect(pausedPaths).toHaveLength(0)
   })
 
   it('keeps saved preference visible without subscription transfers until start()', async () => {

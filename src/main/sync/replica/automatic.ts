@@ -42,6 +42,10 @@ export class AutomaticSync {
   private lastChange = 0
   private disposed = false
   private started = false
+  private preferencesLoaded = false
+  private preferenceRevision = 0
+  private pauseRevision = 0
+  private preferencesLoad: Promise<void> | null = null
   private readonly unsubscribe: () => void
   private readonly native: SyncNativeBatches
   private readonly outgoing: SyncBatchFiles
@@ -74,19 +78,43 @@ export class AutomaticSync {
   }
 
   async loadPreferences(): Promise<void> {
+    if (this.preferencesLoad) return this.preferencesLoad
+    const load = this.readPreferences()
+    this.preferencesLoad = load
+    try {
+      await load
+    } finally {
+      if (this.preferencesLoad === load) this.preferencesLoad = null
+    }
+  }
+
+  private async readPreferences(): Promise<void> {
+    const revision = this.preferenceRevision
     try {
       const saved = Saved.parse(
         JSON.parse(await readFile(path.join(this.deps.directory, 'automatic.json'), 'utf8'))
       )
+      this.preferencesLoaded = true
+      if (this.preferenceRevision !== revision) return
       this.state = { ...this.state, ...saved, phase: saved.enabled ? 'waiting' : 'off' }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
-        this.update('failed', 'sync.tunnel.error.storageFailed')
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        this.preferencesLoaded = true
+        if (this.preferenceRevision !== revision) return
+        if (this.state.error === 'sync.tunnel.error.storageFailed') {
+          this.update(this.state.enabled ? 'waiting' : 'off')
+        }
+        return
+      }
+      this.update('failed', 'sync.tunnel.error.storageFailed')
     }
   }
 
-  start(): void {
+  async start(): Promise<void> {
     this.started = true
+    const pauseRevision = this.pauseRevision
+    if (!this.preferencesLoaded) await this.loadPreferences()
+    if (this.disposed || this.pauseRevision !== pauseRevision) return
     if (this.state.enabled) this.connect()
   }
 
@@ -101,6 +129,8 @@ export class AutomaticSync {
       if (info.hostId !== connection.hostId || !info.writable)
         throw new Error('sync.tunnel.error.writeConsentRequired')
     }
+    this.preferenceRevision += 1
+    this.preferencesLoaded = true
     if (!enabled) {
       this.state.enabled = false
       await this.pause()
@@ -524,6 +554,8 @@ export class AutomaticSync {
   }
 
   async pause(): Promise<void> {
+    this.started = false
+    this.pauseRevision += 1
     this.stream?.abort()
     this.transfer?.abort()
     if (this.timer) clearTimeout(this.timer)
