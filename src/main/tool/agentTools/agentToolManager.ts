@@ -371,8 +371,11 @@ export class AgentToolManager {
           'code' in error &&
           typeof (error as Error & { code?: unknown }).code === 'string'
         ) {
-          const code = (error as Error & { code: string }).code
-          const result = createAgentToolErrorResult(name, error.message, { code })
+          const typedError = error as Error & { code: string; details?: unknown }
+          const result = createAgentToolErrorResult(name, typedError.message, {
+            code: typedError.code,
+            ...(typedError.details !== undefined ? { data: typedError.details } : {})
+          })
           const content = JSON.stringify(result)
           return { content, rawData: { content, isError: true, toolResult: result } }
         }

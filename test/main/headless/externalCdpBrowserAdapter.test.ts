@@ -683,8 +683,15 @@ describe('ExternalCdpBrowserAdapter (Electron-free YoBrowser CDP)', () => {
 
       // U09: AgentToolManager marks script throws and rejected promises as isError=true, while null succeeds
       const manager = new AgentToolManager({
-        agentDir: userDataPath,
+        providerSettings: { getModelConfig: vi.fn(), isKnownModel: vi.fn() } as never,
+        agentSettings: { resolveDeepChatAgentConfig: vi.fn().mockResolvedValue({}) } as never,
+        skillSettings: { isEnabled: () => false } as never,
+        desktopSettings: {} as never,
         dependencies: createAgentToolDependencies({
+          resolveConversationSessionInfo: vi.fn().mockResolvedValue({
+            agentType: 'deepchat',
+            sessionKind: 'regular'
+          }),
           browser: {
             getToolDefinitions: () => browser.toolHandler.getToolDefinitions(),
             callTool: (toolName, args, conversationId, runId, beforeMutation, signal) =>
@@ -696,7 +703,7 @@ describe('ExternalCdpBrowserAdapter (Electron-free YoBrowser CDP)', () => {
                 beforeMutation,
                 signal
               )
-          }
+          } as never
         })
       })
       const okNull = await manager.callTool(
@@ -901,5 +908,482 @@ describe('ExternalCdpBrowserAdapter (Electron-free YoBrowser CDP)', () => {
       await adapter2.shutdown()
     },
     30_000
+  )
+
+  it.skipIf(!hasChrome)(
+    'W02/W03/W04/W05 (real Chrome): verifies actual typed text (maxlength/number/beforeinput/selection), same-origin iframe focus, slow reload, and slow back/forward/cache/anchor states',
+    async () => {
+      const userDataPath = fs.mkdtempSync(path.join(os.tmpdir(), 'deepchat-real-cdp-w2w5-'))
+      cleanups.push(async () => {
+        fs.rmSync(userDataPath, { recursive: true, force: true })
+      })
+
+      const counts = new Map<string, number>()
+      const heldResponses = new Map<string, http.ServerResponse[]>()
+      const holdSlow = (key: string, res: http.ServerResponse) => {
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store'
+        })
+        res.write(
+          `<!doctype html><html><head><title>loading</title></head><body>WAIT${' '.repeat(2048)}`
+        )
+        const list = heldResponses.get(key) ?? []
+        list.push(res)
+        heldResponses.set(key, list)
+      }
+
+      const server = http.createServer((req, res) => {
+        const reqPath = (req.url || '/').split('?')[0]
+        const hit = (counts.get(reqPath) ?? 0) + 1
+        counts.set(reqPath, hit)
+
+        if (reqPath === '/w02-plain') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end('<!doctype html><html><body><input id="t" /></body></html>')
+          return
+        }
+        if (reqPath === '/w02-select') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end('<!doctype html><html><body><input id="t" value="hello world" /></body></html>')
+          return
+        }
+        if (reqPath === '/w02-max3') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end('<!doctype html><html><body><input id="t" maxlength="3" /></body></html>')
+          return
+        }
+        if (reqPath === '/w02-number') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end('<!doctype html><html><body><input id="t" type="number" /></body></html>')
+          return
+        }
+        if (reqPath === '/w02-prevent') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><body><input id="t" onbeforeinput="event.preventDefault()" /></body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w02-readonly') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end('<!doctype html><html><body><input id="t" readonly /></body></html>')
+          return
+        }
+        if (reqPath === '/w03-iframe') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><body><p id="outer">OUTER</p><iframe id="f" srcdoc="<input id=inner>"></iframe></body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w03-iframe-ro') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><body><iframe id="f" srcdoc="<input id=inner readonly>"></iframe></body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w04-reload') {
+          if (hit === 1) {
+            res.writeHead(200, {
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'no-store'
+            })
+            res.end(
+              '<!doctype html><html><head><title>First</title></head><body>FIRST</body></html>'
+            )
+          } else {
+            holdSlow('/w04-reload', res)
+          }
+          return
+        }
+        if (reqPath === '/w04-fast') {
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store'
+          })
+          res.end(
+            `<!doctype html><html><head><title>Fast ${hit}</title></head><body>FAST-${hit}</body></html>`
+          )
+          return
+        }
+        if (reqPath === '/w05-back') {
+          if (hit === 1) {
+            res.writeHead(200, {
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'no-store',
+              'Set-Cookie': 'w05=back1; Path=/'
+            })
+            res.end(
+              '<!doctype html><html><head><title>Back1</title></head><body>BACK-INIT</body></html>'
+            )
+          } else {
+            holdSlow('/w05-back', res)
+          }
+          return
+        }
+        if (reqPath === '/w05-fwd') {
+          if (hit === 1) {
+            res.writeHead(200, {
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'no-store',
+              'Set-Cookie': 'w05=fwd1; Path=/'
+            })
+            res.end(
+              '<!doctype html><html><head><title>Fwd1</title></head><body>FWD-INIT</body></html>'
+            )
+          } else {
+            holdSlow('/w05-fwd', res)
+          }
+          return
+        }
+        if (reqPath === '/w05-other') {
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Set-Cookie': `w05=other-${hit}; Path=/`
+          })
+          res.end('<!doctype html><html><head><title>Other</title></head><body>OTHER</body></html>')
+          return
+        }
+        if (reqPath === '/w05-cached') {
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'max-age=60'
+          })
+          res.end(
+            '<!doctype html><html><head><title>Cached</title></head><body>CACHED</body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w05-anchor') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><head><title>Anchor</title></head><body><div id="a">A</div><div id="b">B</div></body></html>'
+          )
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end('<!doctype html><html><body>ok</body></html>')
+      })
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+      const addr = server.address()
+      const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`
+      cleanups.push(async () => {
+        for (const list of heldResponses.values()) {
+          for (const r of list) {
+            try {
+              r.end()
+            } catch {
+              // ignore
+            }
+          }
+        }
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+      })
+
+      const browser = createExternalCdpBrowserAdapter({ userDataPath })
+      cleanups.push(() => browser.shutdown())
+
+      const manager = new AgentToolManager({
+        providerSettings: { getModelConfig: vi.fn(), isKnownModel: vi.fn() } as never,
+        agentSettings: { resolveDeepChatAgentConfig: vi.fn().mockResolvedValue({}) } as never,
+        skillSettings: { isEnabled: () => false } as never,
+        desktopSettings: {} as never,
+        dependencies: createAgentToolDependencies({
+          resolveConversationSessionInfo: vi.fn().mockResolvedValue({
+            agentType: 'deepchat',
+            sessionKind: 'regular'
+          }),
+          browser: {
+            getToolDefinitions: () => browser.toolHandler.getToolDefinitions(),
+            callTool: (toolName, args, conversationId, runId, beforeMutation, signal) =>
+              browser.toolHandler.callTool(
+                toolName,
+                args,
+                conversationId,
+                runId,
+                beforeMutation,
+                signal
+              )
+          } as never
+        })
+      })
+      const dimResolver = createDimDesktopTools({
+        desktop: manager,
+        mcp: {
+          getAllToolDefinitions: vi.fn(async () => []),
+          callTool: vi.fn(async () => ({ content: '', rawData: { content: '' } }))
+        } as never,
+        cacheImage: vi.fn(async () => 'imgcache://mock'),
+        supportsVision: vi.fn(async () => true),
+        selection: vi.fn(async () => ({ agentId: 'deepchat', disabled: [], bridgeServerNames: [] }))
+      })
+      const dimTools = await dimResolver({ sessionId: 'w02-sess' } as never)
+      const dimType = dimTools.find((t) => t.definition.function.name === 'yo_browser_type')!
+      expect(dimType).toBeDefined()
+
+      const evalVal = async (sid: string, expression: string) => {
+        const res = await browser.toolHandler.callTool('yo_browser_evaluate', { expression }, sid)
+        return (JSON.parse(res) as { result?: { value?: unknown } }).result?.value
+      }
+
+      // W02: plain input succeeds with verified full write
+      await browser.loadUrl('w02-sess', `${baseUrl}/w02-plain`)
+      await evalVal('w02-sess', 'document.getElementById("t").focus()')
+      const plainRes = await dimType.execute(
+        {
+          id: 'c1',
+          name: 'yo_browser_type',
+          arguments: { text: 'ABCDEFG' },
+          sessionId: 'w02-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(plainRes.isError).toBeFalsy()
+      expect(JSON.parse(String(plainRes.content))).toMatchObject({
+        typed: 7,
+        requestedLength: 7,
+        status: 'written',
+        verified: true
+      })
+      expect(await evalVal('w02-sess', 'document.getElementById("t").value')).toBe('ABCDEFG')
+
+      // W02: replacing a longer selection reports exact inserted length (not length diff -3)
+      await browser.loadUrl('w02-sess', `${baseUrl}/w02-select`)
+      await evalVal(
+        'w02-sess',
+        '(() => { const el = document.getElementById("t"); el.focus(); el.setSelectionRange(6, 11); })()'
+      )
+      const selRes = await dimType.execute(
+        {
+          id: 'c2',
+          name: 'yo_browser_type',
+          arguments: { text: 'QA' },
+          sessionId: 'w02-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(selRes.isError).toBeFalsy()
+      expect(JSON.parse(String(selRes.content))).toMatchObject({
+        typed: 2,
+        requestedLength: 2,
+        status: 'written',
+        verified: true
+      })
+      expect(await evalVal('w02-sess', 'document.getElementById("t").value')).toBe('hello QA')
+
+      // W02: maxlength=3 flags partial write (isError=true, typed=3 of 7)
+      await browser.loadUrl('w02-sess', `${baseUrl}/w02-max3`)
+      await evalVal('w02-sess', 'document.getElementById("t").focus()')
+      const maxRes = await dimType.execute(
+        {
+          id: 'c3',
+          name: 'yo_browser_type',
+          arguments: { text: 'ABCDEFG' },
+          sessionId: 'w02-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(maxRes.isError).toBe(true)
+      expect(String(maxRes.content)).toMatch(/yobrowser_type_partial|wrote 3 of 7/i)
+      expect(await evalVal('w02-sess', 'document.getElementById("t").value')).toBe('ABC')
+
+      // W02: type=number rejects non-numeric text (isError=true, typed=0) and accepts digits
+      await browser.loadUrl('w02-sess', `${baseUrl}/w02-number`)
+      await evalVal('w02-sess', 'document.getElementById("t").focus()')
+      const numReject = await dimType.execute(
+        {
+          id: 'c4',
+          name: 'yo_browser_type',
+          arguments: { text: 'ABCDEFG' },
+          sessionId: 'w02-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(numReject.isError).toBe(true)
+      expect(String(numReject.content)).toMatch(/yobrowser_type_rejected|wrote 0 of 7/i)
+      expect(await evalVal('w02-sess', 'document.getElementById("t").value')).toBe('')
+
+      // Fresh <input type="number"> accepts valid digits ("E" from "ABCDEFG" leaves badInput buffer dirty)
+      await browser.loadUrl('w02-sess', `${baseUrl}/w02-number`)
+      await evalVal('w02-sess', 'document.getElementById("t").focus()')
+      const numOk = await dimType.execute(
+        {
+          id: 'c5',
+          name: 'yo_browser_type',
+          arguments: { text: '123' },
+          sessionId: 'w02-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(numOk.isError).toBeFalsy()
+      expect(await evalVal('w02-sess', 'document.getElementById("t").value')).toBe('123')
+
+      // W02: onbeforeinput preventDefault flags rejected write (isError=true, typed=0)
+      await browser.loadUrl('w02-sess', `${baseUrl}/w02-prevent`)
+      await evalVal('w02-sess', 'document.getElementById("t").focus()')
+      const prevRes = await dimType.execute(
+        {
+          id: 'c6',
+          name: 'yo_browser_type',
+          arguments: { text: 'ABCDEFG' },
+          sessionId: 'w02-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(prevRes.isError).toBe(true)
+      expect(String(prevRes.content)).toMatch(/yobrowser_type_rejected|wrote 0 of 7/i)
+      expect(await evalVal('w02-sess', 'document.getElementById("t").value')).toBe('')
+
+      // W02: readonly input still fails as non-editable
+      await browser.loadUrl('w02-sess', `${baseUrl}/w02-readonly`)
+      await evalVal('w02-sess', 'document.getElementById("t").focus()')
+      const roRes = await dimType.execute(
+        {
+          id: 'c7',
+          name: 'yo_browser_type',
+          arguments: { text: 'ABCDEFG' },
+          sessionId: 'w02-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(roRes.isError).toBe(true)
+      expect(String(roRes.content)).toMatch(/yobrowser_no_editable_target/i)
+
+      // W03: same-origin iframe focused input succeeds; readonly inside iframe still rejected
+      await browser.loadUrl('w03-sess', `${baseUrl}/w03-iframe`)
+      await evalVal(
+        'w03-sess',
+        'document.getElementById("f").contentDocument.getElementById("inner").focus()'
+      )
+      expect(await evalVal('w03-sess', 'document.activeElement.tagName')).toBe('IFRAME')
+      expect(
+        await evalVal(
+          'w03-sess',
+          'document.getElementById("f").contentDocument.activeElement.tagName'
+        )
+      ).toBe('INPUT')
+      const iframeTyped = JSON.parse(
+        await browser.toolHandler.callTool('yo_browser_type', { text: 'ABC' }, 'w03-sess')
+      ) as { typed: number; status: string }
+      expect(iframeTyped).toMatchObject({ typed: 3, status: 'written' })
+      expect(
+        await evalVal(
+          'w03-sess',
+          'document.getElementById("f").contentDocument.getElementById("inner").value'
+        )
+      ).toBe('ABC')
+      expect(await evalVal('w03-sess', 'document.getElementById("outer").textContent')).toBe(
+        'OUTER'
+      )
+
+      await browser.loadUrl('w03-sess', `${baseUrl}/w03-iframe-ro`)
+      await evalVal(
+        'w03-sess',
+        'document.getElementById("f").contentDocument.getElementById("inner").focus()'
+      )
+      await expect(
+        browser.toolHandler.callTool('yo_browser_type', { text: 'ABC' }, 'w03-sess')
+      ).rejects.toThrow(/No editable element is focused/i)
+
+      // W04: slow reload exceeding timeout stays Loading (NOT ready), then becomes Ready on COMPLETE
+      const w04Init = await browser.loadUrl('w04-sess', `${baseUrl}/w04-reload`)
+      expect(w04Init.page?.status).toBe(BrowserPageStatus.Ready)
+      await browser.reload('w04-sess', 1_000)
+      const w04Mid = await browser.getBrowserStatus('w04-sess')
+      expect(w04Mid.loading).toBe(true)
+      expect(w04Mid.page?.status).toBe(BrowserPageStatus.Loading)
+      expect(await evalVal('w04-sess', 'document.readyState')).toBe('loading')
+
+      heldResponses.get('/w04-reload')?.pop()?.end('<h1>COMPLETE</h1></body></html>')
+      await vi.waitFor(
+        async () => {
+          const done = await browser.getBrowserStatus('w04-sess')
+          expect(done.loading).toBe(false)
+          expect(done.page?.status).toBe(BrowserPageStatus.Ready)
+        },
+        { timeout: 5_000 }
+      )
+      expect(await evalVal('w04-sess', 'document.body.innerText')).toContain('COMPLETE')
+
+      // Normal fast reload completes as Ready
+      await browser.loadUrl('w04-sess', `${baseUrl}/w04-fast`)
+      await browser.reload('w04-sess', 5_000)
+      const w04Fast = await browser.getBrowserStatus('w04-sess')
+      expect(w04Fast.loading).toBe(false)
+      expect(w04Fast.page?.status).toBe(BrowserPageStatus.Ready)
+      expect(w04Fast.page?.title).toBe('Fast 2')
+
+      // W05: goBack to no-store slow page updates URL while staying Loading (NOT 24ms ready), then transitions to Ready
+      await browser.loadUrl('w05-sess', `${baseUrl}/w05-back`)
+      await browser.loadUrl('w05-sess', `${baseUrl}/w05-other`)
+      await browser.goBack('w05-sess', 1_000)
+      expect(counts.get('/w05-back')).toBe(2)
+      const w05BackMid = await browser.getBrowserStatus('w05-sess')
+      expect(w05BackMid.page?.url).toBe(`${baseUrl}/w05-back`)
+      expect(w05BackMid.loading).toBe(true)
+      expect(w05BackMid.page?.status).toBe(BrowserPageStatus.Loading)
+      heldResponses.get('/w05-back')?.pop()?.end('<h1>COMPLETE</h1></body></html>')
+      await vi.waitFor(
+        async () => {
+          const done = await browser.getBrowserStatus('w05-sess')
+          expect(done.loading).toBe(false)
+          expect(done.page?.status).toBe(BrowserPageStatus.Ready)
+        },
+        { timeout: 5_000 }
+      )
+      expect(await evalVal('w05-sess', 'document.body.innerText')).toContain('COMPLETE')
+
+      // W05: goForward to no-store slow page also stays Loading until body completes
+      await browser.loadUrl('w05-fwd-sess', `${baseUrl}/w05-other`)
+      await browser.loadUrl('w05-fwd-sess', `${baseUrl}/w05-fwd`)
+      await browser.goBack('w05-fwd-sess', 5_000)
+      await browser.goForward('w05-fwd-sess', 1_000)
+      const w05FwdMid = await browser.getBrowserStatus('w05-fwd-sess')
+      expect(w05FwdMid.page?.url).toBe(`${baseUrl}/w05-fwd`)
+      expect(w05FwdMid.loading).toBe(true)
+      expect(w05FwdMid.page?.status).toBe(BrowserPageStatus.Loading)
+      heldResponses.get('/w05-fwd')?.pop()?.end('<h1>FWD-DONE</h1></body></html>')
+      await vi.waitFor(
+        async () => {
+          const done = await browser.getBrowserStatus('w05-fwd-sess')
+          expect(done.loading).toBe(false)
+          expect(done.page?.status).toBe(BrowserPageStatus.Ready)
+        },
+        { timeout: 5_000 }
+      )
+
+      // W05: cacheable page back & same-document hash anchor back/forward both finish promptly as Ready
+      await browser.loadUrl('w05-cache-sess', `${baseUrl}/w05-cached`)
+      await browser.loadUrl('w05-cache-sess', `${baseUrl}/w05-other`)
+      await browser.goBack('w05-cache-sess', 5_000)
+      const w05Cached = await browser.getBrowserStatus('w05-cache-sess')
+      expect(w05Cached.page?.url).toBe(`${baseUrl}/w05-cached`)
+      expect(w05Cached.loading).toBe(false)
+      expect(w05Cached.page?.status).toBe(BrowserPageStatus.Ready)
+
+      await browser.loadUrl('w05-anchor-sess', `${baseUrl}/w05-anchor#a`)
+      await browser.loadUrl('w05-anchor-sess', `${baseUrl}/w05-anchor#b`)
+      await browser.goBack('w05-anchor-sess', 5_000)
+      const w05AnchorBack = await browser.getBrowserStatus('w05-anchor-sess')
+      expect(w05AnchorBack.page?.url).toBe(`${baseUrl}/w05-anchor#a`)
+      expect(w05AnchorBack.loading).toBe(false)
+      expect(w05AnchorBack.page?.status).toBe(BrowserPageStatus.Ready)
+      await browser.goForward('w05-anchor-sess', 5_000)
+      const w05AnchorFwd = await browser.getBrowserStatus('w05-anchor-sess')
+      expect(w05AnchorFwd.page?.url).toBe(`${baseUrl}/w05-anchor#b`)
+      expect(w05AnchorFwd.loading).toBe(false)
+      expect(w05AnchorFwd.page?.status).toBe(BrowserPageStatus.Ready)
+    },
+    35_000
   )
 })

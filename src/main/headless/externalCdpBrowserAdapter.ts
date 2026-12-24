@@ -52,7 +52,39 @@ interface NavigationWaiter {
   cleanupAbort?: () => void
   targetUrl?: string
   sawTargetCommit?: boolean
-  resolveOnFrameNavigated?: boolean
+  checkReadyOnFrameNavigated?: boolean
+  resolveOnSameDocument?: boolean
+}
+
+interface TypeTargetSnapshot {
+  editable: boolean
+  crossOriginFrame?: boolean
+  tag: string
+  kind?: 'value' | 'contenteditable'
+  inputType?: string | null
+  value?: string
+  selStart?: number | null
+  selEnd?: number | null
+  badInput?: boolean
+  token?: string
+}
+
+interface TypeAfterSnapshot {
+  connected: boolean
+  value: string
+  selStart: number | null
+  selEnd: number | null
+  badInput: boolean
+  inputFired: boolean
+  beforeInputPrevented: boolean
+}
+
+interface TypeVerificationOutcome {
+  status: 'written' | 'partial' | 'not_written' | 'unverified'
+  typed: number | null
+  requestedLength: number
+  actualText?: string
+  verified: boolean
 }
 
 interface PendingSessionInit {
@@ -397,6 +429,207 @@ function createCdpToolDefinitions(): MCPToolDefinition[] {
   ]
 }
 
+function computeCommonAffixDiff(before: string, after: string): string {
+  const minLen = Math.min(before.length, after.length)
+  let lcp = 0
+  while (lcp < minLen && before.charCodeAt(lcp) === after.charCodeAt(lcp)) {
+    lcp += 1
+  }
+  let lcs = 0
+  while (
+    lcs < minLen - lcp &&
+    before.charCodeAt(before.length - 1 - lcs) === after.charCodeAt(after.length - 1 - lcs)
+  ) {
+    lcs += 1
+  }
+  return after.slice(lcp, after.length - lcs)
+}
+
+function evaluateTypeInsertionOutcome(
+  requestedText: string,
+  before: TypeTargetSnapshot,
+  after: TypeAfterSnapshot | null
+): TypeVerificationOutcome {
+  const expectedText =
+    before.tag === 'TEXTAREA' || before.kind === 'contenteditable'
+      ? requestedText.replace(/\r\n/g, '\n')
+      : requestedText
+  const requestedLength = expectedText.length
+
+  if (requestedLength === 0) {
+    return { status: 'written', typed: 0, requestedLength: 0, actualText: '', verified: true }
+  }
+  if (!after || !after.connected) {
+    return { status: 'unverified', typed: null, requestedLength, verified: false }
+  }
+
+  const beforeValue = before.value ?? ''
+  const afterValue = after.value ?? ''
+
+  if (after.beforeInputPrevented && !after.inputFired) {
+    return {
+      status: 'not_written',
+      typed: 0,
+      requestedLength,
+      actualText: '',
+      verified: true
+    }
+  }
+
+  if (
+    typeof before.selStart === 'number' &&
+    typeof before.selEnd === 'number' &&
+    before.selStart >= 0 &&
+    before.selEnd >= before.selStart &&
+    before.selEnd <= beforeValue.length
+  ) {
+    const prefix = beforeValue.slice(0, before.selStart)
+    const suffix = beforeValue.slice(before.selEnd)
+    const expectedFull = prefix + expectedText + suffix
+
+    if (afterValue === expectedFull) {
+      return {
+        status: 'written',
+        typed: requestedLength,
+        requestedLength,
+        actualText: expectedText,
+        verified: true
+      }
+    }
+    if (afterValue === beforeValue) {
+      return {
+        status: 'not_written',
+        typed: 0,
+        requestedLength,
+        actualText: '',
+        verified: true
+      }
+    }
+    if (
+      afterValue.startsWith(prefix) &&
+      afterValue.endsWith(suffix) &&
+      afterValue.length >= prefix.length + suffix.length
+    ) {
+      const actualInserted = afterValue.slice(prefix.length, afterValue.length - suffix.length)
+      if (actualInserted.length === 0) {
+        return {
+          status: 'not_written',
+          typed: 0,
+          requestedLength,
+          actualText: '',
+          verified: true
+        }
+      }
+      if (actualInserted === expectedText) {
+        return {
+          status: 'written',
+          typed: requestedLength,
+          requestedLength,
+          actualText: actualInserted,
+          verified: true
+        }
+      }
+      if (actualInserted.length < requestedLength) {
+        return {
+          status: 'partial',
+          typed: actualInserted.length,
+          requestedLength,
+          actualText: actualInserted,
+          verified: true
+        }
+      }
+      return {
+        status: 'unverified',
+        typed: null,
+        requestedLength,
+        actualText: actualInserted,
+        verified: false
+      }
+    }
+    const diff = computeCommonAffixDiff(beforeValue, afterValue)
+    if (diff.length > 0 && diff.length < requestedLength) {
+      return {
+        status: 'partial',
+        typed: diff.length,
+        requestedLength,
+        actualText: diff,
+        verified: true
+      }
+    }
+    return {
+      status: 'unverified',
+      typed: null,
+      requestedLength,
+      actualText: diff,
+      verified: false
+    }
+  }
+
+  // Controls that do not expose selectionStart/selectionEnd (e.g. <input type="number">).
+  if (afterValue === beforeValue) {
+    if (!after.inputFired || after.badInput) {
+      return {
+        status: 'not_written',
+        typed: 0,
+        requestedLength,
+        actualText: '',
+        verified: true
+      }
+    }
+    if (afterValue === expectedText) {
+      return {
+        status: 'written',
+        typed: requestedLength,
+        requestedLength,
+        actualText: expectedText,
+        verified: true
+      }
+    }
+    return {
+      status: 'unverified',
+      typed: null,
+      requestedLength,
+      verified: false
+    }
+  }
+
+  const actualInserted = computeCommonAffixDiff(beforeValue, afterValue)
+  if (actualInserted === expectedText || (beforeValue === '' && afterValue === expectedText)) {
+    return {
+      status: 'written',
+      typed: requestedLength,
+      requestedLength,
+      actualText: expectedText,
+      verified: true
+    }
+  }
+  if (actualInserted.length === 0) {
+    return {
+      status: 'not_written',
+      typed: 0,
+      requestedLength,
+      actualText: '',
+      verified: true
+    }
+  }
+  if (actualInserted.length < requestedLength) {
+    return {
+      status: 'partial',
+      typed: actualInserted.length,
+      requestedLength,
+      actualText: actualInserted,
+      verified: true
+    }
+  }
+  return {
+    status: 'unverified',
+    typed: null,
+    requestedLength,
+    actualText: actualInserted,
+    verified: false
+  }
+}
+
 function isChromeErrorUrl(url: string | undefined | null): boolean {
   if (!url) return false
   return url.startsWith('chrome-error://')
@@ -547,40 +780,157 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
           const state = this.requireActivePageSession(conversationId, toolName)
           beforeMutation?.({ text })
 
-          // V01: verify that an editable input / textarea / contentEditable element is focused
-          // before claiming characters were typed into the page.
+          // V01 + W03 + W02: resolve deep active element across ShadowRoot AND same-origin
+          // iframes/frames, verify editability, and snapshot pre-insertion state + listeners.
+          const probeToken = `dc-type-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
           const targetProbe = await this.sendCdpCommandOnState<CdpEvaluateResponse>(
             state,
             'Runtime.evaluate',
             {
               expression: `(() => {
-                let el = document.activeElement;
-                while (el && el.shadowRoot && el.shadowRoot.activeElement) {
-                  el = el.shadowRoot.activeElement;
+                const token = ${JSON.stringify(probeToken)};
+                let doc = document;
+                let el = doc ? doc.activeElement : null;
+                let crossOriginFrame = false;
+                for (let depth = 0; depth < 16 && el; depth++) {
+                  if (el.shadowRoot && el.shadowRoot.activeElement) {
+                    el = el.shadowRoot.activeElement;
+                    continue;
+                  }
+                  const frameTag = (el.tagName || '').toUpperCase();
+                  if (frameTag === 'IFRAME' || frameTag === 'FRAME') {
+                    try {
+                      const innerDoc = el.contentDocument;
+                      if (!innerDoc) {
+                        crossOriginFrame = true;
+                        break;
+                      }
+                      doc = innerDoc;
+                      el = innerDoc.activeElement;
+                      continue;
+                    } catch {
+                      crossOriginFrame = true;
+                      break;
+                    }
+                  }
+                  break;
+                }
+                if (crossOriginFrame) {
+                  return { editable: false, crossOriginFrame: true, tag: 'IFRAME' };
                 }
                 if (!el) return { editable: false, tag: 'NONE' };
                 const tag = (el.tagName || '').toUpperCase();
+                let editable = false;
+                let kind = 'value';
+                let inputType = null;
                 if (tag === 'TEXTAREA') {
-                  return { editable: !el.disabled && !el.readOnly, tag };
-                }
-                if (tag === 'INPUT') {
+                  editable = !el.disabled && !el.readOnly;
+                  kind = 'value';
+                } else if (tag === 'INPUT') {
                   const nonTextTypes = new Set(['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'hidden', 'range', 'color']);
-                  const inputType = String(el.type || 'text').toLowerCase();
-                  return { editable: !el.disabled && !el.readOnly && !nonTextTypes.has(inputType), tag, inputType };
+                  inputType = String(el.type || 'text').toLowerCase();
+                  editable = !el.disabled && !el.readOnly && !nonTextTypes.has(inputType);
+                  kind = 'value';
+                } else if (el.isContentEditable || (doc && doc.designMode === 'on')) {
+                  editable = true;
+                  kind = 'contenteditable';
                 }
-                if (el.isContentEditable || document.designMode === 'on') {
-                  return { editable: true, tag };
+                if (!editable) {
+                  return { editable: false, tag, inputType };
                 }
-                return { editable: false, tag };
+                const readSnapshot = () => {
+                  if (kind === 'value') {
+                    let selStart = null;
+                    let selEnd = null;
+                    try {
+                      if (typeof el.selectionStart === 'number') selStart = el.selectionStart;
+                      if (typeof el.selectionEnd === 'number') selEnd = el.selectionEnd;
+                    } catch {}
+                    return {
+                      value: String(el.value ?? ''),
+                      selStart,
+                      selEnd,
+                      badInput: Boolean(el.validity && el.validity.badInput)
+                    };
+                  }
+                  const value = String(el.textContent ?? '');
+                  let selStart = null;
+                  let selEnd = null;
+                  try {
+                    const win = doc && doc.defaultView;
+                    const sel = win && win.getSelection ? win.getSelection() : null;
+                    if (sel && sel.rangeCount > 0) {
+                      const range = sel.getRangeAt(0);
+                      if (el.contains(range.startContainer) && el.contains(range.endContainer)) {
+                        const rStart = doc.createRange();
+                        rStart.selectNodeContents(el);
+                        rStart.setEnd(range.startContainer, range.startOffset);
+                        selStart = rStart.toString().length;
+                        const rEnd = doc.createRange();
+                        rEnd.selectNodeContents(el);
+                        rEnd.setEnd(range.endContainer, range.endOffset);
+                        selEnd = rEnd.toString().length;
+                      }
+                    }
+                  } catch {}
+                  return { value, selStart, selEnd, badInput: false };
+                };
+                if (globalThis.__dcTypeProbe && typeof globalThis.__dcTypeProbe.cleanup === 'function') {
+                  try { globalThis.__dcTypeProbe.cleanup(); } catch {}
+                }
+                const tracker = {
+                  token,
+                  el,
+                  kind,
+                  inputFired: false,
+                  beforeInputPrevented: false,
+                  readSnapshot,
+                  cleanup: () => {}
+                };
+                const onBeforeInput = (ev) => {
+                  if (ev && ev.defaultPrevented) tracker.beforeInputPrevented = true;
+                };
+                const onInput = () => {
+                  tracker.inputFired = true;
+                };
+                el.addEventListener('beforeinput', onBeforeInput, false);
+                el.addEventListener('input', onInput, false);
+                tracker.cleanup = () => {
+                  el.removeEventListener('beforeinput', onBeforeInput, false);
+                  el.removeEventListener('input', onInput, false);
+                };
+                globalThis.__dcTypeProbe = tracker;
+                const snap = readSnapshot();
+                return {
+                  editable: true,
+                  tag,
+                  kind,
+                  inputType,
+                  value: snap.value,
+                  selStart: snap.selStart,
+                  selEnd: snap.selEnd,
+                  badInput: snap.badInput,
+                  token
+                };
               })()`,
               returnByValue: true
             },
             5_000,
             signal
           )
-          const probeValue = targetProbe?.result?.value as
-            | { editable?: boolean; tag?: string }
-            | undefined
+          const probeValue = targetProbe?.result?.value as TypeTargetSnapshot | undefined
+          if (probeValue?.crossOriginFrame) {
+            throw new ExternalCdpToolError(
+              'yobrowser_type_unverified',
+              'Focused element is inside a cross-origin iframe and cannot be inspected or verified.',
+              {
+                status: 'unverified',
+                typed: null,
+                requestedLength: text.length,
+                targetTag: 'IFRAME'
+              }
+            )
+          }
           if (!probeValue?.editable) {
             throw new ExternalCdpToolError(
               'yobrowser_no_editable_target',
@@ -588,14 +938,97 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
             )
           }
 
-          await this.sendCdpCommandOnState(state, 'Input.insertText', { text }, 20_000, signal)
+          let afterSnapshot: TypeAfterSnapshot | null = null
+          try {
+            await this.sendCdpCommandOnState(state, 'Input.insertText', { text }, 20_000, signal)
+          } finally {
+            const afterRes = await this.sendCdpCommandOnState<CdpEvaluateResponse>(
+              state,
+              'Runtime.evaluate',
+              {
+                expression: `(() => {
+                  const tracker = globalThis.__dcTypeProbe;
+                  if (!tracker || tracker.token !== ${JSON.stringify(probeToken)}) return null;
+                  try { tracker.cleanup(); } catch {}
+                  delete globalThis.__dcTypeProbe;
+                  const connected = Boolean(tracker.el && tracker.el.isConnected);
+                  const snap = connected ? tracker.readSnapshot() : { value: '', selStart: null, selEnd: null, badInput: false };
+                  return {
+                    connected,
+                    value: snap.value,
+                    selStart: snap.selStart,
+                    selEnd: snap.selEnd,
+                    badInput: snap.badInput,
+                    inputFired: Boolean(tracker.inputFired),
+                    beforeInputPrevented: Boolean(tracker.beforeInputPrevented)
+                  };
+                })()`,
+                returnByValue: true
+              },
+              3_000
+            ).catch(() => null)
+            afterSnapshot =
+              (afterRes?.result?.value as TypeAfterSnapshot | null | undefined) ?? null
+          }
+
           if (signal?.aborted) {
             throw createAbortError(signal)
           }
           if (this.sessions.get(conversationId) === state && state.previewMode !== 'stopped') {
             void this.captureAndEmitPreviewFrame(state)
           }
-          return JSON.stringify({ typed: text.length, targetTag: probeValue.tag })
+
+          const outcome = evaluateTypeInsertionOutcome(text, probeValue, afterSnapshot)
+          if (outcome.status === 'partial') {
+            throw new ExternalCdpToolError(
+              'yobrowser_type_partial',
+              `Input truncated: wrote ${outcome.typed} of ${outcome.requestedLength} characters into ${probeValue.tag}.`,
+              {
+                status: outcome.status,
+                typed: outcome.typed,
+                requestedLength: outcome.requestedLength,
+                actualText: outcome.actualText,
+                verified: outcome.verified,
+                targetTag: probeValue.tag
+              }
+            )
+          }
+          if (outcome.status === 'not_written') {
+            throw new ExternalCdpToolError(
+              'yobrowser_type_rejected',
+              `Input rejected: wrote 0 of ${outcome.requestedLength} characters into ${probeValue.tag}.`,
+              {
+                status: outcome.status,
+                typed: 0,
+                requestedLength: outcome.requestedLength,
+                actualText: '',
+                verified: outcome.verified,
+                targetTag: probeValue.tag
+              }
+            )
+          }
+          if (outcome.status === 'unverified') {
+            throw new ExternalCdpToolError(
+              'yobrowser_type_unverified',
+              `Could not verify that ${outcome.requestedLength} characters were written into ${probeValue.tag}.`,
+              {
+                status: outcome.status,
+                typed: null,
+                requestedLength: outcome.requestedLength,
+                actualText: outcome.actualText,
+                verified: false,
+                targetTag: probeValue.tag
+              }
+            )
+          }
+
+          return JSON.stringify({
+            typed: outcome.typed,
+            requestedLength: outcome.requestedLength,
+            status: outcome.status,
+            verified: outcome.verified,
+            targetTag: probeValue.tag
+          })
         }
         default:
           throw new Error(`Unsupported external CDP browser tool: ${toolName}`)
@@ -1115,7 +1548,9 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
     options: {
       navSeq: number
       targetUrl?: string
-      resolveOnFrameNavigated?: boolean
+      requireCommit?: boolean
+      checkReadyOnFrameNavigated?: boolean
+      resolveOnSameDocument?: boolean
       signal?: AbortSignal
     }
   ): Promise<NavigationOutcome> {
@@ -1167,8 +1602,9 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
         timer,
         cleanupAbort,
         targetUrl: options.targetUrl,
-        sawTargetCommit: !options.targetUrl,
-        resolveOnFrameNavigated: options.resolveOnFrameNavigated
+        sawTargetCommit: !(options.targetUrl || options.requireCommit),
+        checkReadyOnFrameNavigated: options.checkReadyOnFrameNavigated,
+        resolveOnSameDocument: options.resolveOnSameDocument
       }
       state.navWaiter = waiterRef
     })
@@ -1465,9 +1901,39 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
         if (state.navWaiter) {
           state.navWaiter.sawTargetCommit = true
         }
+        // W05: publish updated URL immediately on main-frame commit while preserving loading state
+        // until the document actually finishes loading (or BFCache restores a complete document).
+        this.emitStatusChanged(state.sessionId, 'updated', this.toStatus(state.sessionId))
       }
-      if (state.navWaiter?.resolveOnFrameNavigated) {
-        this.settleNavWaiter(state, {})
+      if (state.navWaiter?.checkReadyOnFrameNavigated) {
+        const navType = typeof params.type === 'string' ? params.type : null
+        if (navType === 'BackForwardCacheRestore') {
+          this.settleNavWaiter(state, {})
+        } else if (!navType) {
+          const waiter = state.navWaiter
+          const committedUrl = frame.url
+          void this.sendCdpCommandOnState<CdpEvaluateResponse>(
+            state,
+            'Runtime.evaluate',
+            {
+              expression: '({ readyState: document.readyState, href: location.href })',
+              returnByValue: true
+            },
+            1_500
+          )
+            .then((res) => {
+              const val = res?.result?.value as { readyState?: string; href?: string } | undefined
+              if (
+                state.navWaiter === waiter &&
+                this.sessions.get(state.sessionId) === state &&
+                val?.readyState === 'complete' &&
+                (!committedUrl || val.href === committedUrl)
+              ) {
+                this.settleNavWaiter(state, {})
+              }
+            })
+            .catch(() => {})
+        }
       }
       return
     }
@@ -1478,9 +1944,10 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
       if (url && (!state.mainFrameId || !frameId || frameId === state.mainFrameId)) {
         state.url = url
         state.lastError = null
+        state.loading = false
         state.pageStatus = BrowserPageStatus.Ready
         state.updatedAt = Date.now()
-        if (state.navWaiter?.resolveOnFrameNavigated) {
+        if (state.navWaiter?.resolveOnSameDocument) {
           this.settleNavWaiter(state, {})
         }
         void this.syncNavigationState(state.sessionId)
@@ -1633,12 +2100,13 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
     }
 
     const evalRes = await this.sendCdpCommandOnState<{
-      result?: { value?: string | { title?: string; href?: string } }
+      result?: { value?: string | { title?: string; href?: string; readyState?: string } }
     }>(
       state,
       'Runtime.evaluate',
       {
-        expression: '({ title: document.title || "", href: location.href || "" })',
+        expression:
+          '({ title: document.title || "", href: location.href || "", readyState: document.readyState || "" })',
         returnByValue: true
       },
       3_000
@@ -1662,6 +2130,18 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
         // never inherit the previous site's title.
         if (typeof live.title === 'string') {
           state.title = live.title
+        }
+        // W04/W05: keep loading status truthful to document.readyState when no error occurred.
+        if (live.readyState === 'loading') {
+          state.loading = true
+          state.pageStatus = BrowserPageStatus.Loading
+        } else if (
+          live.readyState === 'complete' &&
+          !state.navWaiter &&
+          state.pageStatus === BrowserPageStatus.Loading
+        ) {
+          state.loading = false
+          state.pageStatus = BrowserPageStatus.Ready
         }
       }
     } else if (historyTitle !== null) {
@@ -2112,7 +2592,74 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
     this.emitStatusChanged(sessionId, 'closed', null)
   }
 
-  private async navigateHistoryByOffset(sessionId: string, delta: -1 | 1): Promise<void> {
+  private async finalizeHistoryOrReloadOutcome(
+    state: CdpSessionState,
+    navSeq: number,
+    outcome: NavigationOutcome
+  ): Promise<void> {
+    if (
+      outcome.superseded ||
+      outcome.aborted ||
+      state.navigationSeq !== navSeq ||
+      this.sessions.get(state.sessionId) !== state
+    ) {
+      return
+    }
+
+    if (outcome.unreachableUrl || outcome.errorText || state.lastError) {
+      state.loading = false
+      state.pageStatus = BrowserPageStatus.Error
+      state.lastError = state.lastError || outcome.errorText || `Failed to load ${state.url}`
+      state.title = state.lastError
+      state.updatedAt = Date.now()
+      await this.syncNavigationState(state.sessionId).catch(() => {})
+      if (state.navigationSeq !== navSeq || this.sessions.get(state.sessionId) !== state) return
+      this.emitStatusChanged(state.sessionId, 'updated', this.toStatus(state.sessionId))
+      return
+    }
+
+    // W04 / W05: verify document.readyState instead of marking slow reloads or slow
+    // no-store history navigations as Ready while the body is still streaming.
+    if (outcome.timedOut) {
+      const readyStateRes = await this.sendCdpCommandOnState<CdpEvaluateResponse>(
+        state,
+        'Runtime.evaluate',
+        { expression: 'document.readyState', returnByValue: true },
+        1_500
+      ).catch(() => null)
+      if (state.navigationSeq !== navSeq || this.sessions.get(state.sessionId) !== state) return
+      const readyState = readyStateRes?.result?.value
+      if (readyState !== 'complete') {
+        state.loading = true
+        state.pageStatus = BrowserPageStatus.Loading
+        await this.syncNavigationState(state.sessionId).catch(() => {})
+        if (state.navigationSeq !== navSeq || this.sessions.get(state.sessionId) !== state) return
+        if (!this.isSessionInErrorState(state)) {
+          state.loading = true
+          state.pageStatus = BrowserPageStatus.Loading
+        }
+        this.emitStatusChanged(state.sessionId, 'updated', this.toStatus(state.sessionId))
+        return
+      }
+    }
+
+    state.loading = false
+    if (!this.isSessionInErrorState(state)) {
+      state.pageStatus = BrowserPageStatus.Ready
+    }
+    await this.syncNavigationState(state.sessionId).catch(() => {})
+    if (state.navigationSeq !== navSeq || this.sessions.get(state.sessionId) !== state) return
+    this.emitStatusChanged(state.sessionId, 'updated', this.toStatus(state.sessionId))
+    if (state.previewMode !== 'stopped') {
+      void this.captureAndEmitPreviewFrame(state)
+    }
+  }
+
+  private async navigateHistoryByOffset(
+    sessionId: string,
+    delta: -1 | 1,
+    timeoutMs?: number
+  ): Promise<void> {
     const state = await this.ensureSession(sessionId)
     const history = await this.sendCdpCommandOnState<CdpNavigationHistoryResult>(
       state,
@@ -2132,63 +2679,54 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
     }
 
     const targetEntry = entries[targetIndex]
+    const effectiveTimeout = Math.min(Math.max(1_000, timeoutMs ?? DEFAULT_NAV_TIMEOUT_MS), 30_000)
     const navSeq = ++state.navigationSeq
     state.loading = true
     state.lastError = null
     state.title = ''
     state.pageStatus = BrowserPageStatus.Loading
-    const navWait = this.beginNavWaiter(state, 5_000, {
+    state.updatedAt = Date.now()
+    this.emitStatusChanged(sessionId, 'updated', this.toStatus(sessionId))
+
+    const navWait = this.beginNavWaiter(state, effectiveTimeout, {
       navSeq,
-      resolveOnFrameNavigated: true
+      requireCommit: true,
+      checkReadyOnFrameNavigated: true,
+      resolveOnSameDocument: true
     })
     await this.sendCdpCommandOnState(state, 'Page.navigateToHistoryEntry', {
       entryId: targetEntry.id
     })
-    await navWait
-    if (state.navigationSeq !== navSeq || this.sessions.get(sessionId) !== state) {
-      return
-    }
-    state.loading = false
-    if (!this.isSessionInErrorState(state)) {
-      state.pageStatus = BrowserPageStatus.Ready
-    }
-    await this.syncNavigationState(sessionId).catch(() => {})
-    this.emitStatusChanged(sessionId, 'updated', this.toStatus(sessionId))
-    if (state.previewMode !== 'stopped') {
-      void this.captureAndEmitPreviewFrame(state)
-    }
+    const outcome = await navWait
+    await this.finalizeHistoryOrReloadOutcome(state, navSeq, outcome)
   }
 
-  async goBack(sessionId: string): Promise<void> {
-    await this.navigateHistoryByOffset(sessionId, -1)
+  async goBack(sessionId: string, timeoutMs?: number): Promise<void> {
+    await this.navigateHistoryByOffset(sessionId, -1, timeoutMs)
   }
 
-  async goForward(sessionId: string): Promise<void> {
-    await this.navigateHistoryByOffset(sessionId, 1)
+  async goForward(sessionId: string, timeoutMs?: number): Promise<void> {
+    await this.navigateHistoryByOffset(sessionId, 1, timeoutMs)
   }
 
-  async reload(sessionId: string): Promise<void> {
+  async reload(sessionId: string, timeoutMs?: number): Promise<void> {
     const state = await this.ensureSession(sessionId)
+    const effectiveTimeout = Math.min(Math.max(1_000, timeoutMs ?? DEFAULT_NAV_TIMEOUT_MS), 30_000)
     const navSeq = ++state.navigationSeq
     state.loading = true
     state.lastError = null
     state.title = ''
     state.pageStatus = BrowserPageStatus.Loading
-    const navWait = this.beginNavWaiter(state, DEFAULT_NAV_TIMEOUT_MS, { navSeq })
-    await this.sendCdpCommandOnState(state, 'Page.reload', {})
-    await navWait
-    if (state.navigationSeq !== navSeq || this.sessions.get(sessionId) !== state) {
-      return
-    }
-    state.loading = false
-    if (!this.isSessionInErrorState(state)) {
-      state.pageStatus = BrowserPageStatus.Ready
-    }
-    await this.syncNavigationState(sessionId).catch(() => {})
+    state.updatedAt = Date.now()
     this.emitStatusChanged(sessionId, 'updated', this.toStatus(sessionId))
-    if (state.previewMode !== 'stopped') {
-      void this.captureAndEmitPreviewFrame(state)
-    }
+
+    const navWait = this.beginNavWaiter(state, effectiveTimeout, {
+      navSeq,
+      requireCommit: true
+    })
+    await this.sendCdpCommandOnState(state, 'Page.reload', {})
+    const outcome = await navWait
+    await this.finalizeHistoryOrReloadOutcome(state, navSeq, outcome)
   }
 
   async getNavigationState(
