@@ -26,7 +26,12 @@ export function resolveWindowsProgram(name: string, env = process.env): string {
     const directory = entry.trim().replace(/^"(.*)"$/, '$1')
     if (!isFullyQualifiedWindowsPath(directory)) continue
     const candidate = path.win32.join(directory, file)
-    if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate
+    try {
+      if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (!['EACCES', 'EPERM', 'ENOTDIR', 'ELOOP'].includes(code ?? '')) throw error
+    }
   }
   throw new Error(`Executable not found on the Windows PATH: ${name}`)
 }

@@ -27,6 +27,17 @@ describe('Windows workspace programs', () => {
     }
   )
 
+  it('continues past an inaccessible PATH directory to a UNC executable', () => {
+    vi.mocked(fs.statSync)
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('Access denied'), { code: 'EACCES' })
+      })
+      .mockReturnValueOnce({ isFile: () => true } as fs.Stats)
+
+    const env = { Path: 'C:\\Restricted;.;\\\\server\\tools' }
+    expect(resolveWindowsProgram('pwsh', env)).toBe('\\\\server\\tools\\pwsh.exe')
+  })
+
   it('uses system shells and rejects relative PATH entries', () => {
     const env = { SystemRoot: 'D:\\Windows', Path: '.;bin;\\tools' }
     expect(resolveWindowsProgram('cmd.exe', env)).toBe('D:\\Windows\\System32\\cmd.exe')
