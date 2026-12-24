@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import fs from 'fs'
+import { describe, expect, it, vi } from 'vitest'
 import { resolveWindowsProgram } from '@/agent/shared/process/spawnGuard'
 
 describe('Windows workspace programs', () => {
@@ -14,6 +15,16 @@ describe('Windows workspace programs', () => {
   it.each(['C:bash.exe', '\\bin\\bash.exe', '.\\bash.exe', '\\\\.\\pipe\\name'])(
     'rejects ambiguous executable paths such as %s',
     (name) => expect(() => resolveWindowsProgram(name, {})).toThrow()
+  )
+
+  it.each(['\\\\server\\tools\\PowerShell', '\\\\server\\tools', '\\\\?\\UNC\\server\\tools'])(
+    'looks up programs in the UNC PATH directory %s',
+    (directory) => {
+      vi.mocked(fs.statSync).mockReturnValueOnce({ isFile: () => true } as fs.Stats)
+      expect(resolveWindowsProgram('pwsh', { Path: '.;C:tools;\\tools;"' + directory + '"' })).toBe(
+        directory + '\\pwsh.exe'
+      )
+    }
   )
 
   it('uses system shells and rejects relative PATH entries', () => {

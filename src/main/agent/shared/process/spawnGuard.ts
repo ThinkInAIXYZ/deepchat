@@ -7,7 +7,7 @@ function isFullyQualifiedWindowsPath(value: string): boolean {
     .replace(/^\\\\\?\\UNC\\/i, '\\\\')
     .replace(/^\\\\\?\\(?=[a-z]:\\)/i, '')
   // A single leading separator is relative to the current drive.
-  return /^[a-z]:\\/i.test(plain) || /^\\\\(?![?.]\\)[^\\]+\\[^\\]+\\/.test(plain)
+  return /^[a-z]:\\/i.test(plain) || /^\\\\(?![?.]\\)[^\\]+\\[^\\]+(?:\\|$)/.test(plain)
 }
 
 // Windows checks the child working directory before PATH for bare executable names.
@@ -24,7 +24,7 @@ export function resolveWindowsProgram(name: string, env = process.env): string {
   const file = name.toLowerCase().endsWith('.exe') ? name : name + '.exe'
   for (const entry of (env.Path || env.PATH || '').split(';')) {
     const directory = entry.trim().replace(/^"(.*)"$/, '$1')
-    if (!/^[a-z]:[\\/]/i.test(directory)) continue
+    if (!isFullyQualifiedWindowsPath(directory)) continue
     const candidate = path.win32.join(directory, file)
     if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate
   }
