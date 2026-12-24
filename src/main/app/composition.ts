@@ -4464,27 +4464,16 @@ export async function createMainProcessControl(dependencies: {
   async function resetApplicationData(
     resetType: 'chat' | 'knowledge' | 'config' | 'all'
   ): Promise<void> {
-    let actionClaim: MainShutdownActionClaim | undefined
-    try {
-      await coordinateApplicationDataReset(resetType, {
-        cliLauncher: cliLauncherService,
-        logger,
-        stop: async () => {
-          actionClaim = await stop('data_reset')
-          if (!actionClaim) throw new Error('Application shutdown is already owned')
-        },
-        resetDataByType: (type) => {
-          if (!actionClaim) throw new Error('Application shutdown claim is unavailable')
-          return actionClaim.run(async () => {
-            if (type === 'chat' || type === 'all') await dimHost.stop()
-            await deviceService.resetDataByType(type)
-          })
-        }
-      })
-    } catch (error) {
-      actionClaim?.abandon()
-      throw error
-    }
+    const locale = resetType === 'config' ? desktopSettings.getLanguage() : undefined
+    await coordinateApplicationDataReset(resetType, {
+      cliLauncher: cliLauncherService,
+      logger,
+      stop: () => stop('data_reset'),
+      resetDataByType: async (type) => {
+        if (type === 'chat' || type === 'all') await dimHost.stop()
+        await deviceService.resetDataByType(type, locale)
+      }
+    })
   }
 
   async function restartApplication(): Promise<void> {

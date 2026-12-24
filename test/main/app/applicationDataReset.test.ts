@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { MainShutdownCoordinator } from '@/app/mainShutdownCoordinator'
 import {
   coordinateApplicationDataReset,
   type ApplicationDataResetDependencies
@@ -20,9 +21,12 @@ function createDependencies(
     removeOwnedLauncher: ReturnType<typeof vi.fn>
   }
   logger: { warn: ReturnType<typeof vi.fn> }
-  stop: ReturnType<typeof vi.fn>
   resetDataByType: ReturnType<typeof vi.fn>
 } {
+  const shutdown = new MainShutdownCoordinator(async () => {}, {
+    started: vi.fn(),
+    terminal: vi.fn()
+  })
   return {
     cliLauncher: {
       getStatus: vi.fn().mockResolvedValue(status),
@@ -33,7 +37,7 @@ function createDependencies(
       })
     },
     logger: { warn: vi.fn() },
-    stop: vi.fn().mockResolvedValue(undefined),
+    stop: () => shutdown.request('data_reset'),
     resetDataByType: vi.fn().mockResolvedValue(undefined)
   }
 }
