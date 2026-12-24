@@ -270,3 +270,54 @@ test('shows sweep-only pre-output indicator, expandable live ThinkBlock, and ret
   await app.waitUntil(() => app.shows('id:think-block-content-think-live-1'))
   await app.waitUntil(() => app.texts().some((line) => line.includes('Checking workspace files')))
 })
+
+test('centers modal ConfirmDialog inside the window and closes it on backdrop press', async () => {
+  await using app = await open('./src/TestApp.tsx', { platform: 'macos', width: 1200, height: 800 })
+
+  await app.press('id:sidebar-new-chat-btn')
+  await app.type('id:chat-composer-input', 'Message to delete')
+  await app.press('id:composer-send-btn')
+  await app.waitUntil(() =>
+    app.texts().some((line) => line.includes('Echo (') && line.includes('Message to delete'))
+  )
+
+  const findFrame = (
+    nodes: ReturnType<typeof app.layoutTree>,
+    targetId: string
+  ): { x: number; y: number; width: number; height: number } | null => {
+    for (const node of nodes) {
+      if (node.testID === targetId) return node.frame
+      const found = findFrame(node.children, targetId)
+      if (found) return found
+    }
+    return null
+  }
+
+  const deleteBtnId = (() => {
+    const walk = (nodes: ReturnType<typeof app.layoutTree>): string | null => {
+      for (const node of nodes) {
+        if (node.testID?.startsWith('assistant-delete-btn-')) return node.testID
+        const found = walk(node.children)
+        if (found) return found
+      }
+      return null
+    }
+    return walk(app.layoutTree())
+  })()
+  expect(deleteBtnId).toBeTruthy()
+
+  await app.press(`id:${deleteBtnId!}`)
+  await app.waitUntil(() => app.shows('id:delete-message-confirm-dialog-card'))
+
+  const cardFrame = findFrame(app.layoutTree(), 'delete-message-confirm-dialog-card')
+  expect(cardFrame).not.toBeNull()
+  // Dialog card must be centered vertically & horizontally in the 1200x800 window (never stuck at top y <= 40)
+  expect(cardFrame!.y).toBeGreaterThan(220)
+  expect(cardFrame!.y + cardFrame!.height).toBeLessThan(580)
+  expect(cardFrame!.x).toBeGreaterThan(300)
+  expect(cardFrame!.x + cardFrame!.width).toBeLessThan(900)
+
+  // Clicking the backdrop outside the centered card closes the dialog cleanly
+  await app.press('id:delete-message-confirm-dialog-backdrop', { position: { x: 40, y: 40 } })
+  await app.waitUntil(() => !app.shows('id:delete-message-confirm-dialog-card'))
+})

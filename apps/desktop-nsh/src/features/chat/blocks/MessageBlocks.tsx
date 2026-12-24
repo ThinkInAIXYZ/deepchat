@@ -1905,9 +1905,10 @@ export function MessageCard(props: { message: ChatMessageItem }) {
 
       <ConfirmDialog
         open={deleteConfirmOpen()}
-        title="Delete This Message?"
-        description="Only this single message will be removed. The rest of the conversation will remain intact."
-        confirmLabel={tr('dialog.delete.confirm')}
+        testID="delete-message-confirm-dialog"
+        title={tr('dialog.deleteMessage.title')}
+        description={tr('dialog.deleteMessage.description')}
+        confirmLabel={tr('dialog.deleteMessage.confirm')}
         cancelLabel={tr('common.cancel')}
         destructive
         loading={deleteBusy()}
