@@ -25,11 +25,16 @@ import { pushToast, tr } from '../ui'
 import {
   activeSessionId,
   clearComposerDraft,
+  consumeNewThreadDraftSession,
   createNewSession,
+  discardNewThreadDraftSession,
   getComposerDraft,
+  getMatchingNewThreadDraftSessionId,
+  newThreadDraftSessionId,
   selectSession,
   sessions,
   updateComposerDraft,
+  waitPendingNewThreadDraftSession,
   type PendingAttachment,
   type SessionSummary
 } from './sessionStore'
@@ -1848,6 +1853,9 @@ export async function sendChatMessage(
               sessionId = targetAcpSessionId
               promotedAcpDraftSessionId = targetAcpSessionId
               clearAcpDraftSession(targetAcpSessionId)
+              if (newThreadDraftSessionId()) {
+                void discardNewThreadDraftSession()
+              }
               resetDraftGenerationOverrides()
               recordSessionPermissionMode(targetAcpSessionId, chosenPermissionMode)
               resetDraftPermissionModeOverride()
@@ -1889,6 +1897,9 @@ export async function sendChatMessage(
               activeSessionId.set(created.id)
               sessionId = created.id
               createdViaSessionsCreate = true
+              if (newThreadDraftSessionId()) {
+                void discardNewThreadDraftSession()
+              }
               resetDraftGenerationOverrides()
               recordSessionPermissionMode(created.id, chosenPermissionMode)
               resetDraftPermissionModeOverride()
@@ -1909,11 +1920,14 @@ export async function sendChatMessage(
           }
         } else {
           try {
+            await waitPendingNewThreadDraftSession()
+            const matchingDraftSessionId = getMatchingNewThreadDraftSessionId(activeAgentId)
             const genSettings = getFirstTurnGenerationSettings()
             const chosenDisabledAgentTools = [...draftDisabledAgentTools()]
             const chosenToolModeOverride = draftToolModeOverride()
             const res = await sessionClient.create({
               agentId: activeAgentId,
+              ...(matchingDraftSessionId ? { draftSessionId: matchingDraftSessionId } : {}),
               message: trimmed,
               files: preparedFiles.length > 0 ? preparedFiles : undefined,
               inlineItems: normalizedInlineItems.length > 0 ? normalizedInlineItems : undefined,
@@ -1939,6 +1953,11 @@ export async function sendChatMessage(
             }
             sessions.update((list) => [created, ...list.filter((s) => s.id !== created.id)])
             activeSessionId.set(created.id)
+            if (matchingDraftSessionId) {
+              consumeNewThreadDraftSession(matchingDraftSessionId)
+            } else if (newThreadDraftSessionId()) {
+              void discardNewThreadDraftSession()
+            }
             sessionId = created.id
             createdViaSessionsCreate = true
             const persistedToolModeOverride =
@@ -1963,10 +1982,17 @@ export async function sendChatMessage(
           }
         }
       } else if (offlinePreviewMode()) {
+        const matchingDraftSessionId = getMatchingNewThreadDraftSessionId(activeAgentId)
         const created = await createNewSession({
+          id: matchingDraftSessionId ?? undefined,
           title: trimmed.slice(0, 36) || 'New Chat'
         })
         if (!created) return false
+        if (matchingDraftSessionId) {
+          consumeNewThreadDraftSession(matchingDraftSessionId)
+        } else if (newThreadDraftSessionId()) {
+          void discardNewThreadDraftSession()
+        }
         sessionId = created.id
       } else {
         return false

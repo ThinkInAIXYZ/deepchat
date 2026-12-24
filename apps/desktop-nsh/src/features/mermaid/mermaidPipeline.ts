@@ -402,11 +402,17 @@ function pickContrastingTextColor(fillCss: string, dark: boolean, fallbackFg: st
   return lum < 0.35 ? '#ffffff' : '#111827'
 }
 
+type FlowArrowHead = 'none' | 'arrow' | 'circle' | 'cross'
+type FlowLineStyle = 'solid' | 'dashed' | 'thick'
+
 interface ParsedEdge {
   from: string
   to: string
   label?: string
   dashed?: boolean
+  lineStyle: FlowLineStyle
+  startArrow: FlowArrowHead
+  endArrow: FlowArrowHead
 }
 
 export function hashMermaidSource(code: string): string {
@@ -521,10 +527,148 @@ function parseNodeToken(raw: string): ParsedNode | null {
 interface MatchedEdgeOp {
   end: number
   label?: string
-  dashed: boolean
+  lineStyle: FlowLineStyle
+  startArrow: FlowArrowHead
+  endArrow: FlowArrowHead
 }
 
-const SIMPLE_EDGE_OP_RE = /(?:-+\.+-+>|-\.+-+|-->>|->>|<-+->|-{2,}>|={2,}>|-{3,}|={3,}|->)/y
+interface InlineEdgeCloseRule {
+  re: RegExp
+  endArrow: FlowArrowHead
+}
+
+interface InlineEdgeSpec {
+  openSeq: string
+  lineStyle: FlowLineStyle
+  startArrow: FlowArrowHead
+  requireWordStartBoundary?: boolean
+  closeRules: InlineEdgeCloseRule[]
+}
+
+const SOLID_INLINE_CLOSE_RULES: InlineEdgeCloseRule[] = [
+  { re: /-{2,}>/y, endArrow: 'arrow' },
+  { re: /-{2,}o(?=\s|\|)/y, endArrow: 'circle' },
+  { re: /-{2,}x(?=\s|\|)/y, endArrow: 'cross' },
+  { re: /-{3,}/y, endArrow: 'none' }
+]
+
+const SOLID_INLINE_STARTED_CLOSE_RULES: InlineEdgeCloseRule[] = [
+  ...SOLID_INLINE_CLOSE_RULES,
+  { re: /-{2,}(?=\s|\|)/y, endArrow: 'none' }
+]
+
+const DASHED_INLINE_CLOSE_RULES: InlineEdgeCloseRule[] = [
+  { re: /\.+-+>/y, endArrow: 'arrow' },
+  { re: /\.+-+o(?=\s|\|)/y, endArrow: 'circle' },
+  { re: /\.+-+x(?=\s|\|)/y, endArrow: 'cross' },
+  { re: /\.+-+/y, endArrow: 'none' }
+]
+
+const THICK_INLINE_CLOSE_RULES: InlineEdgeCloseRule[] = [
+  { re: /={2,}>/y, endArrow: 'arrow' },
+  { re: /={2,}o(?=\s|\|)/y, endArrow: 'circle' },
+  { re: /={2,}x(?=\s|\|)/y, endArrow: 'cross' },
+  { re: /={3,}/y, endArrow: 'none' }
+]
+
+const THICK_INLINE_STARTED_CLOSE_RULES: InlineEdgeCloseRule[] = [
+  ...THICK_INLINE_CLOSE_RULES,
+  { re: /={2,}(?=\s|\|)/y, endArrow: 'none' }
+]
+
+const INLINE_EDGE_SPECS: InlineEdgeSpec[] = [
+  {
+    openSeq: '<--',
+    lineStyle: 'solid',
+    startArrow: 'arrow',
+    closeRules: SOLID_INLINE_STARTED_CLOSE_RULES
+  },
+  {
+    openSeq: '<-.',
+    lineStyle: 'dashed',
+    startArrow: 'arrow',
+    closeRules: DASHED_INLINE_CLOSE_RULES
+  },
+  {
+    openSeq: '<==',
+    lineStyle: 'thick',
+    startArrow: 'arrow',
+    closeRules: THICK_INLINE_STARTED_CLOSE_RULES
+  },
+  {
+    openSeq: 'o--',
+    lineStyle: 'solid',
+    startArrow: 'circle',
+    requireWordStartBoundary: true,
+    closeRules: SOLID_INLINE_STARTED_CLOSE_RULES
+  },
+  {
+    openSeq: 'o-.',
+    lineStyle: 'dashed',
+    startArrow: 'circle',
+    requireWordStartBoundary: true,
+    closeRules: DASHED_INLINE_CLOSE_RULES
+  },
+  {
+    openSeq: 'o==',
+    lineStyle: 'thick',
+    startArrow: 'circle',
+    requireWordStartBoundary: true,
+    closeRules: THICK_INLINE_STARTED_CLOSE_RULES
+  },
+  {
+    openSeq: 'x--',
+    lineStyle: 'solid',
+    startArrow: 'cross',
+    requireWordStartBoundary: true,
+    closeRules: SOLID_INLINE_STARTED_CLOSE_RULES
+  },
+  {
+    openSeq: 'x-.',
+    lineStyle: 'dashed',
+    startArrow: 'cross',
+    requireWordStartBoundary: true,
+    closeRules: DASHED_INLINE_CLOSE_RULES
+  },
+  {
+    openSeq: 'x==',
+    lineStyle: 'thick',
+    startArrow: 'cross',
+    requireWordStartBoundary: true,
+    closeRules: THICK_INLINE_STARTED_CLOSE_RULES
+  },
+  {
+    openSeq: '--',
+    lineStyle: 'solid',
+    startArrow: 'none',
+    closeRules: SOLID_INLINE_CLOSE_RULES
+  },
+  {
+    openSeq: '-.',
+    lineStyle: 'dashed',
+    startArrow: 'none',
+    closeRules: DASHED_INLINE_CLOSE_RULES
+  },
+  {
+    openSeq: '==',
+    lineStyle: 'thick',
+    startArrow: 'none',
+    closeRules: THICK_INLINE_CLOSE_RULES
+  }
+]
+
+const FLOW_DASHED_BODY_RE = /-+(?:\.+-+)+/y
+const FLOW_THICK_BODY_RE = /={2,}/y
+const FLOW_SOLID_BODY_RE = /-{2,}/y
+
+function flowMarkerRef(kind: FlowArrowHead, position: 'start' | 'end'): string {
+  if (kind === 'none') return ''
+  if (kind === 'arrow') return position === 'start' ? 'url(#arr-start)' : 'url(#arr)'
+  if (kind === 'circle') {
+    return position === 'start' ? 'url(#flow-circle-start)' : 'url(#flow-circle-end)'
+  }
+  return position === 'start' ? 'url(#flow-cross-start)' : 'url(#flow-cross-end)'
+}
 
 function splitTopLevelAmpersands(expr: string): string[] {
   const parts: string[] = []
@@ -576,12 +720,12 @@ function splitTopLevelAmpersands(expr: string): string[] {
 function scanInlineEdgeLabel(
   line: string,
   start: number,
-  openSeq: string,
-  closeSeqs: string[],
-  dashed: boolean
+  spec: InlineEdgeSpec,
+  canMatchWordStartHead: boolean
 ): MatchedEdgeOp | null {
-  if (!line.startsWith(openSeq, start)) return null
-  const afterOpen = start + openSeq.length
+  if (spec.requireWordStartBoundary && !canMatchWordStartHead) return null
+  if (!line.startsWith(spec.openSeq, start)) return null
+  const afterOpen = start + spec.openSeq.length
   if (afterOpen >= line.length || !/\s/.test(line[afterOpen])) return null
 
   let quote: '"' | "'" | null = null
@@ -600,14 +744,18 @@ function scanInlineEdgeLabel(
       continue
     }
     if (ch === '[' || ch === '(' || ch === '{') return null
-    for (const closeSeq of closeSeqs) {
-      if (line.startsWith(closeSeq, i)) {
+    for (const rule of spec.closeRules) {
+      rule.re.lastIndex = i
+      const closeMatch = rule.re.exec(line)
+      if (closeMatch) {
         const rawLabel = line.slice(afterOpen, i).trim()
         if (!rawLabel) return null
         return {
-          end: i + closeSeq.length,
+          end: i + closeMatch[0].length,
           label: stripWrappingQuotes(rawLabel),
-          dashed
+          lineStyle: spec.lineStyle,
+          startArrow: spec.startArrow,
+          endArrow: rule.endArrow
         }
       }
     }
@@ -644,29 +792,108 @@ function matchPipeLabelAt(line: string, start: number): { end: number; label: st
   return null
 }
 
-function matchEdgeOperatorAt(line: string, start: number): MatchedEdgeOp | null {
-  const inlineMatch =
-    scanInlineEdgeLabel(line, start, '--', ['-->', '---'], false) ??
-    scanInlineEdgeLabel(line, start, '-.', ['.->', '.-'], true) ??
-    scanInlineEdgeLabel(line, start, '==', ['==>', '==='], false)
+function matchFlowEndHeadAt(
+  line: string,
+  pos: number,
+  allowDoubleArrow: boolean
+): { end: number; endArrow: FlowArrowHead } {
+  if (allowDoubleArrow && line.startsWith('>>', pos)) {
+    return { end: pos + 2, endArrow: 'arrow' }
+  }
+  const ch = line[pos]
+  if (ch === '>') {
+    return { end: pos + 1, endArrow: 'arrow' }
+  }
+  if ((ch === 'o' || ch === 'x') && pos + 1 < line.length && /[\s|]/.test(line[pos + 1])) {
+    return { end: pos + 1, endArrow: ch === 'o' ? 'circle' : 'cross' }
+  }
+  return { end: pos, endArrow: 'none' }
+}
 
-  if (inlineMatch) {
-    const pipe = matchPipeLabelAt(line, inlineMatch.end)
-    if (pipe) {
-      return {
-        end: pipe.end,
-        label: pipe.label || inlineMatch.label,
-        dashed: inlineMatch.dashed
-      }
-    }
-    return inlineMatch
+function matchSimpleEdgeOpAt(
+  line: string,
+  start: number,
+  canMatchWordStartHead: boolean
+): MatchedEdgeOp | null {
+  let startArrow: FlowArrowHead = 'none'
+  let bodyStart = start
+  const first = line[start]
+  if (first === '<') {
+    startArrow = 'arrow'
+    bodyStart = start + 1
+  } else if (canMatchWordStartHead && first === 'o') {
+    startArrow = 'circle'
+    bodyStart = start + 1
+  } else if (canMatchWordStartHead && first === 'x') {
+    startArrow = 'cross'
+    bodyStart = start + 1
   }
 
-  SIMPLE_EDGE_OP_RE.lastIndex = start
-  const opMatch = SIMPLE_EDGE_OP_RE.exec(line)
-  if (!opMatch) return null
-  const opStr = opMatch[0]
-  let end = start + opStr.length
+  FLOW_DASHED_BODY_RE.lastIndex = bodyStart
+  const dashedMatch = FLOW_DASHED_BODY_RE.exec(line)
+  if (dashedMatch) {
+    const { end, endArrow } = matchFlowEndHeadAt(line, bodyStart + dashedMatch[0].length, false)
+    return { end, lineStyle: 'dashed', startArrow, endArrow }
+  }
+
+  FLOW_THICK_BODY_RE.lastIndex = bodyStart
+  const thickMatch = FLOW_THICK_BODY_RE.exec(line)
+  if (thickMatch) {
+    const len = thickMatch[0].length
+    const { end, endArrow } = matchFlowEndHeadAt(line, bodyStart + len, false)
+    if (startArrow !== 'none' || endArrow !== 'none' || len >= 3) {
+      return { end, lineStyle: 'thick', startArrow, endArrow }
+    }
+  }
+
+  FLOW_SOLID_BODY_RE.lastIndex = bodyStart
+  const solidMatch = FLOW_SOLID_BODY_RE.exec(line)
+  if (solidMatch) {
+    const len = solidMatch[0].length
+    const { end, endArrow } = matchFlowEndHeadAt(line, bodyStart + len, true)
+    if (startArrow !== 'none' || endArrow !== 'none' || len >= 3) {
+      return { end, lineStyle: 'solid', startArrow, endArrow }
+    }
+  }
+
+  if (startArrow === 'none') {
+    if (line.startsWith('->>', start)) {
+      return { end: start + 3, lineStyle: 'solid', startArrow: 'none', endArrow: 'arrow' }
+    }
+    if (line.startsWith('->', start)) {
+      return { end: start + 2, lineStyle: 'solid', startArrow: 'none', endArrow: 'arrow' }
+    }
+  }
+
+  return null
+}
+
+function matchEdgeOperatorAt(line: string, start: number, lastIndex: number): MatchedEdgeOp | null {
+  const prefixTrimmed = line.slice(lastIndex, start).trim()
+  const canMatchWordStartHead =
+    prefixTrimmed.length > 0 &&
+    !prefixTrimmed.endsWith('&') &&
+    start > lastIndex &&
+    /[\s\]})]/.test(line[start - 1])
+
+  for (const spec of INLINE_EDGE_SPECS) {
+    const inlineMatch = scanInlineEdgeLabel(line, start, spec, canMatchWordStartHead)
+    if (inlineMatch) {
+      const pipe = matchPipeLabelAt(line, inlineMatch.end)
+      if (pipe) {
+        return {
+          ...inlineMatch,
+          end: pipe.end,
+          label: pipe.label || inlineMatch.label
+        }
+      }
+      return inlineMatch
+    }
+  }
+
+  const simpleMatch = matchSimpleEdgeOpAt(line, start, canMatchWordStartHead)
+  if (!simpleMatch) return null
+  let end = simpleMatch.end
   let label: string | undefined
   const pipe = matchPipeLabelAt(line, end)
   if (pipe) {
@@ -674,20 +901,39 @@ function matchEdgeOperatorAt(line: string, start: number): MatchedEdgeOp | null 
     label = pipe.label
   }
   return {
+    ...simpleMatch,
     end,
-    label,
-    dashed: opStr.includes('-.')
+    label
   }
 }
 
-function splitChainedEdges(
-  line: string
-): Array<{ fromRaw: string; toRaw: string; label?: string; dashed?: boolean }> {
+function splitChainedEdges(line: string): Array<{
+  fromRaw: string
+  toRaw: string
+  label?: string
+  dashed?: boolean
+  lineStyle: FlowLineStyle
+  startArrow: FlowArrowHead
+  endArrow: FlowArrowHead
+}> {
   // Split chained statements like `A --> B --> C`, `A -->|yes| B`, or `A -- yes --> B`
   // while ignoring edge operators and `&` inside quotes or node shape brackets.
-  const results: Array<{ fromRaw: string; toRaw: string; label?: string; dashed?: boolean }> = []
+  const results: Array<{
+    fromRaw: string
+    toRaw: string
+    label?: string
+    dashed?: boolean
+    lineStyle: FlowLineStyle
+    startArrow: FlowArrowHead
+    endArrow: FlowArrowHead
+  }> = []
   const tokens: string[] = []
-  const ops: Array<{ label?: string; dashed?: boolean }> = []
+  const ops: Array<{
+    label?: string
+    lineStyle: FlowLineStyle
+    startArrow: FlowArrowHead
+    endArrow: FlowArrowHead
+  }> = []
 
   let quote: '"' | "'" | null = null
   let bracketDepth = 0
@@ -716,10 +962,15 @@ function splitChainedEdges(
       continue
     }
     if (bracketDepth === 0) {
-      const matched = matchEdgeOperatorAt(line, i)
+      const matched = matchEdgeOperatorAt(line, i, lastIndex)
       if (matched) {
         tokens.push(line.slice(lastIndex, i).trim())
-        ops.push({ label: matched.label, dashed: matched.dashed })
+        ops.push({
+          label: matched.label,
+          lineStyle: matched.lineStyle,
+          startArrow: matched.startArrow,
+          endArrow: matched.endArrow
+        })
         lastIndex = matched.end
         i = matched.end - 1
       }
@@ -734,7 +985,15 @@ function splitChainedEdges(
     const rightGroup = splitTopLevelAmpersands(tokens[i + 1])
     for (const l of leftGroup) {
       for (const r of rightGroup) {
-        results.push({ fromRaw: l, toRaw: r, label: ops[i].label, dashed: ops[i].dashed })
+        results.push({
+          fromRaw: l,
+          toRaw: r,
+          label: ops[i].label,
+          dashed: ops[i].lineStyle === 'dashed',
+          lineStyle: ops[i].lineStyle,
+          startArrow: ops[i].startArrow,
+          endArrow: ops[i].endArrow
+        })
       }
     }
   }
@@ -1860,9 +2119,17 @@ interface SeqMessage {
   dashed: boolean
   arrowStart: SeqArrowHead
   arrowEnd: SeqArrowHead
+  activation?: '+' | '-'
   stepNumber?: number
   wrapped: WrappedLabel
   y: number
+}
+
+interface SeqActivation {
+  actor: string
+  depth: number
+  startY: number
+  endY: number
 }
 
 function parseSeqArrowOperator(op: string): {
@@ -1928,6 +2195,8 @@ type SeqTimelineStep =
   | { type: 'fragment-close'; fragment: SeqFragment }
   | { type: 'message'; messageIndex: number }
   | { type: 'note'; noteIndex: number }
+  | { type: 'activate'; actor: string }
+  | { type: 'deactivate'; actor: string }
 
 const SEQ_DIVIDER_PARENTS: Record<SeqDividerKind, SeqFragmentKind> = {
   else: 'alt',
@@ -1977,6 +2246,16 @@ function renderSequenceSvg(code: string, dark: boolean): MermaidRenderResult {
     return id
   }
 
+  const resolveParticipant = (rawRef: string): string => {
+    const cleaned = stripWrappingQuotes(rawRef)
+    if (!cleaned) return ''
+    if (participants.includes(cleaned)) return cleaned
+    for (const [pid, label] of participantLabels.entries()) {
+      if (label === cleaned) return pid
+    }
+    return addParticipant(cleaned)
+  }
+
   for (const line of rawLines.slice(1)) {
     const directive = line.replace(/;$/, '').trim()
 
@@ -2016,8 +2295,23 @@ function renderSequenceSvg(code: string, dark: boolean): MermaidRenderResult {
       continue
     }
 
+    const activateMatch = directive.match(/^(activate|deactivate)\s+(.+)$/i)
+    if (activateMatch) {
+      const kind = activateMatch[1].toLowerCase() as 'activate' | 'deactivate'
+      const actor = resolveParticipant(activateMatch[2])
+      if (!actor) {
+        unparsedLines += 1
+        continue
+      }
+      for (const activeFrag of fragmentStack) {
+        activeFrag.participantIds.add(actor)
+      }
+      steps.push({ type: kind, actor })
+      continue
+    }
+
     if (
-      /^(?:activate\s+.+|deactivate\s+.+|destroy\s+.+|title\s+.+|accTitle\b.*|accDescr\b.*|link\s+.+|links\s+.+|properties\s+.+)$/i.test(
+      /^(?:destroy\s+.+|title\s+.+|accTitle\b.*|accDescr\b.*|link\s+.+|links\s+.+|properties\s+.+)$/i.test(
         directive
       )
     ) {
@@ -2122,14 +2416,15 @@ function renderSequenceSvg(code: string, dark: boolean): MermaidRenderResult {
       continue
     }
 
-    const msgMatch = line.match(
-      /^(.+?)\s*(<<-->>|<<->>|-->>|->>|--x|-x|--\)|-\)|-->|->)\s*[+-]?\s*([^:]+?)\s*:\s*(.*)$/
+    const msgMatch = directive.match(
+      /^(.+?)\s*(<<-->>|<<->>|-->>|->>|--x|-x|--\)|-\)|-->|->)\s*([+-])?\s*([^:]+?)(?:\s*:\s*(.*))?$/
     )
     if (msgMatch) {
       const from = addParticipant(msgMatch[1])
       const op = msgMatch[2]
-      const to = addParticipant(msgMatch[3])
-      const label = msgMatch[4].trim()
+      const activation = (msgMatch[3] as '+' | '-' | undefined) ?? undefined
+      const to = addParticipant(msgMatch[4])
+      const label = (msgMatch[5] ?? '').trim()
       if (!from || !to) {
         unparsedLines += 1
         continue
@@ -2150,6 +2445,7 @@ function renderSequenceSvg(code: string, dark: boolean): MermaidRenderResult {
         dashed: arrow.dashed,
         arrowStart: arrow.arrowStart,
         arrowEnd: arrow.arrowEnd,
+        activation,
         stepNumber,
         wrapped,
         y: 0
@@ -2183,6 +2479,8 @@ function renderSequenceSvg(code: string, dark: boolean): MermaidRenderResult {
   const bg = dark ? '#18181b' : '#ffffff'
   const fragStroke = dark ? '#60a5fa' : '#3b82f6'
   const fragTagBg = dark ? '#1e3a5f' : '#dbeafe'
+  const actFill = dark ? '#1e3a5f' : '#dbeafe'
+  const actStroke = dark ? '#60a5fa' : '#2563eb'
   const noteFill = dark ? '#332d18' : '#fefce8'
   const noteStroke = dark ? '#a16207' : '#ca8a04'
 
@@ -2262,7 +2560,30 @@ function renderSequenceSvg(code: string, dark: boolean): MermaidRenderResult {
     colX.set(p, padX + idx * colWidth + colWidth / 2)
   })
 
-  // Assign chronological Y coordinates across fragments, messages, and notes
+  // Assign chronological Y coordinates across fragments, messages, notes, and activation intervals
+  const activeStacks = new Map<string, Array<{ actor: string; depth: number; startY: number }>>()
+  const activations: SeqActivation[] = []
+  let lastAnchorY: number | undefined
+
+  const pushActivation = (actor: string, startY: number) => {
+    const stack = activeStacks.get(actor) ?? []
+    stack.push({ actor, depth: stack.length, startY })
+    activeStacks.set(actor, stack)
+  }
+
+  const popActivation = (actor: string, endY: number) => {
+    const stack = activeStacks.get(actor)
+    if (!stack || stack.length === 0) return
+    const open = stack.pop()!
+    const safeEndY = endY > open.startY ? endY : open.startY + 14
+    activations.push({
+      actor: open.actor,
+      depth: open.depth,
+      startY: open.startY,
+      endY: safeEndY
+    })
+  }
+
   let cursorY = topY + partBoxH + 18
   for (let sIdx = 0; sIdx < steps.length; sIdx += 1) {
     const step = steps[sIdx]
@@ -2270,27 +2591,43 @@ function renderSequenceSvg(code: string, dark: boolean): MermaidRenderResult {
       if (sIdx > 0) cursorY += 4
       step.fragment.topY = cursorY
       cursorY += 28
+      lastAnchorY = undefined
     } else if (step.type === 'fragment-divider') {
       const prevSec = step.fragment.sections[step.sectionIndex - 1]
       if (prevSec && !prevSec.hasContent) cursorY += 14
       const dividerY = cursorY + 4
       step.fragment.sections[step.sectionIndex].dividerY = dividerY
       cursorY = dividerY + 26
+      lastAnchorY = undefined
     } else if (step.type === 'fragment-close') {
       const lastSec = step.fragment.sections[step.fragment.sections.length - 1]
       if (lastSec && !lastSec.hasContent) cursorY += 14
       step.fragment.bottomY = cursorY + 4
       cursorY = step.fragment.bottomY + 12
+      lastAnchorY = step.fragment.bottomY
     } else if (step.type === 'message') {
       const m = messages[step.messageIndex]
       if (m.from === m.to) {
         m.y = cursorY + 8
         const loopH = Math.max(20, m.wrapped.lines.length * 14)
         cursorY = m.y + loopH + 14
+        const arrivalY = m.y + 18
+        if (m.activation === '+') {
+          pushActivation(m.to, arrivalY)
+        } else if (m.activation === '-') {
+          popActivation(m.from, arrivalY)
+        }
+        lastAnchorY = arrivalY
       } else {
         const labelOffset = m.wrapped.lines.length > 1 ? 30 : m.stepNumber !== undefined ? 22 : 20
         m.y = cursorY + labelOffset
         cursorY = m.y + 18
+        if (m.activation === '+') {
+          pushActivation(m.to, m.y)
+        } else if (m.activation === '-') {
+          popActivation(m.from, m.y)
+        }
+        lastAnchorY = m.y
       }
     } else if (step.type === 'note') {
       const note = notes[step.noteIndex]
@@ -2298,7 +2635,42 @@ function renderSequenceSvg(code: string, dark: boolean): MermaidRenderResult {
       note.y = cursorY + 6
       note.h = noteH
       cursorY = note.y + noteH + 12
+      lastAnchorY = note.y + noteH
+    } else if (step.type === 'activate') {
+      pushActivation(step.actor, lastAnchorY ?? cursorY)
+    } else if (step.type === 'deactivate') {
+      popActivation(step.actor, lastAnchorY ?? cursorY)
     }
+  }
+
+  // Close any unclosed activations cleanly at the bottom of the message area
+  for (const stack of activeStacks.values()) {
+    while (stack.length > 0) {
+      const open = stack.pop()!
+      const endY = Math.max(open.startY + 16, cursorY - 4)
+      activations.push({
+        actor: open.actor,
+        depth: open.depth,
+        startY: open.startY,
+        endY
+      })
+    }
+  }
+  for (const act of activations) {
+    cursorY = Math.max(cursorY, act.endY + 8)
+  }
+
+  const getActiveDepth = (actor: string, y: number): number | undefined => {
+    let maxDepth: number | undefined
+    for (const act of activations) {
+      if (act.actor !== actor) continue
+      if (act.startY <= y + 0.5 && act.endY >= y - 0.5) {
+        if (maxDepth === undefined || act.depth > maxDepth) {
+          maxDepth = act.depth
+        }
+      }
+    }
+    return maxDepth
   }
 
   // Compute horizontal bounds for notes
@@ -2395,9 +2767,21 @@ function renderSequenceSvg(code: string, dark: boolean): MermaidRenderResult {
   for (const m of messages) {
     if (m.from === m.to) {
       const cx = colX.get(m.from) ?? padX
+      const dOut = getActiveDepth(m.from, m.y)
+      const dIn = getActiveDepth(m.to, m.y + 18)
+      const startOff = dOut !== undefined ? 5 + dOut * 6 : 0
+      const endOff = dIn !== undefined ? 5 + dIn * 6 : 4
+      const selfPad = Math.max(startOff, endOff) + 42
       const badgeExtra = m.stepNumber !== undefined ? seqStepBadgeWidth(m.stepNumber) + 6 : 0
-      globalMaxX = Math.max(globalMaxX, cx + 46 + badgeExtra + Math.ceil(m.wrapped.maxUnits * 6.8))
+      globalMaxX = Math.max(
+        globalMaxX,
+        cx + selfPad + badgeExtra + Math.ceil(m.wrapped.maxUnits * 6.8)
+      )
     }
+  }
+  for (const act of activations) {
+    const cx = colX.get(act.actor) ?? padX
+    globalMaxX = Math.max(globalMaxX, cx + 5 + act.depth * 6 + 6)
   }
   for (const n of notes) {
     globalMinX = Math.min(globalMinX, n.x)
@@ -2503,7 +2887,22 @@ function renderSequenceSvg(code: string, dark: boolean): MermaidRenderResult {
     )
   }
 
-  // 4. Messages & Notes in chronological order
+  // 4. Activation bars (rendered after lifelines/fragments and before message arrows/labels)
+  const sortedActivations = [...activations].sort(
+    (a, b) => a.depth - b.depth || a.startY - b.startY
+  )
+  for (const act of sortedActivations) {
+    const cx = colX.get(act.actor) ?? padX
+    const barW = 10
+    const barX = fmtCoord(cx - barW / 2 + act.depth * 6)
+    const barY = fmtCoord(act.startY)
+    const barH = fmtCoord(Math.max(12, act.endY - act.startY))
+    parts.push(
+      `<rect class="mermaid-seq-activation" data-actor="${escapeXml(act.actor)}" data-depth="${act.depth}" x="${barX}" y="${barY}" width="${barW}" height="${barH}" rx="2" fill="${actFill}" stroke="${actStroke}" stroke-width="1.2" />`
+    )
+  }
+
+  // 5. Messages & Notes in chronological order
   for (const step of steps) {
     if (step.type === 'message') {
       const m = messages[step.messageIndex]
@@ -2522,10 +2921,15 @@ function renderSequenceSvg(code: string, dark: boolean): MermaidRenderResult {
       const stepAttr = m.stepNumber !== undefined ? ` data-step-number="${m.stepNumber}"` : ''
 
       if (x1 === x2) {
-        const selfStartX = x1 + 42
+        const dOut = getActiveDepth(m.from, m.y)
+        const dIn = getActiveDepth(m.to, m.y + 18)
+        const startX = dOut !== undefined ? x1 + 5 + dOut * 6 : x1
+        const endX = dIn !== undefined ? x1 + 5 + dIn * 6 : x1 + 4
+        const loopRightX = Math.max(startX, endX) + 32
+        const selfStartX = loopRightX + 6
         parts.push(
           `<g${stepAttr} data-message-from="${escapeXml(m.from)}" data-message-to="${escapeXml(m.to)}"><title>${escapeXml(m.label)}</title>`,
-          `<path d="M ${fmtCoord(x1)} ${y} H ${fmtCoord(x1 + 36)} V ${fmtCoord(y + 18)} H ${fmtCoord(x1 + 4)}" fill="none" stroke="${muted}" stroke-width="1.4"${dashAttr}${startMarkerAttr}${endMarkerAttr} />`
+          `<path d="M ${fmtCoord(startX)} ${y} H ${fmtCoord(loopRightX)} V ${fmtCoord(y + 18)} H ${fmtCoord(endX)}" fill="none" stroke="${muted}" stroke-width="1.4"${dashAttr}${startMarkerAttr}${endMarkerAttr} />`
         )
         if (m.stepNumber !== undefined) {
           const badgeW = seqStepBadgeWidth(m.stepNumber)
@@ -2547,7 +2951,7 @@ function renderSequenceSvg(code: string, dark: boolean): MermaidRenderResult {
               })
             )
           }
-        } else {
+        } else if (m.label) {
           parts.push(
             renderSvgTextElement({
               x: fmtCoord(selfStartX),
@@ -2561,10 +2965,15 @@ function renderSequenceSvg(code: string, dark: boolean): MermaidRenderResult {
         }
         parts.push('</g>')
       } else {
-        const midX = fmtCoord((x1 + x2) / 2)
+        const dFrom = getActiveDepth(m.from, m.y)
+        const dTo = getActiveDepth(m.to, m.y)
+        const movingRight = x2 > x1
+        const lineX1 = dFrom !== undefined ? x1 + (movingRight ? 5 : -5) + dFrom * 6 : x1
+        const lineX2 = dTo !== undefined ? x2 + (movingRight ? -5 : 5) + dTo * 6 : x2
+        const midX = fmtCoord((lineX1 + lineX2) / 2)
         parts.push(
           `<g${stepAttr} data-message-from="${escapeXml(m.from)}" data-message-to="${escapeXml(m.to)}"><title>${escapeXml(m.label)}</title>`,
-          `<line x1="${fmtCoord(x1)}" y1="${y}" x2="${fmtCoord(x2)}" y2="${y}" stroke="${muted}" stroke-width="1.4"${dashAttr}${startMarkerAttr}${endMarkerAttr} />`
+          `<line x1="${fmtCoord(lineX1)}" y1="${y}" x2="${fmtCoord(lineX2)}" y2="${y}" stroke="${muted}" stroke-width="1.4"${dashAttr}${startMarkerAttr}${endMarkerAttr} />`
         )
         if (m.stepNumber !== undefined) {
           const labelCy = y - (m.wrapped.lines.length > 1 ? 15 : 11)
@@ -2593,7 +3002,7 @@ function renderSequenceSvg(code: string, dark: boolean): MermaidRenderResult {
               `<text x="${fmtCoord(midX)}" y="${fmtCoord(labelCy + 3.4)}" text-anchor="middle" font-family="sans-serif" font-size="10" font-weight="700" fill="#ffffff">${m.stepNumber}</text>`
             )
           }
-        } else {
+        } else if (m.label) {
           parts.push(
             renderSvgTextElement({
               x: midX,
@@ -4481,7 +4890,15 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
         const fromId = upsertNode(pair.fromRaw)
         const toId = upsertNode(pair.toRaw)
         if (fromId && toId) {
-          edges.push({ from: fromId, to: toId, label: pair.label, dashed: pair.dashed })
+          edges.push({
+            from: fromId,
+            to: toId,
+            label: pair.label,
+            dashed: pair.dashed,
+            lineStyle: pair.lineStyle,
+            startArrow: pair.startArrow,
+            endArrow: pair.endArrow
+          })
         }
       }
     } else if (supportedHeader) {
@@ -4815,7 +5232,14 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
 
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
-    `<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${muted}" /></marker></defs>`,
+    '<defs>',
+    `<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="${muted}" /></marker>`,
+    `<marker id="arr-start" viewBox="0 0 10 10" refX="1" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto"><path d="M 10 1 L 0 5 L 10 9 z" fill="${muted}" /></marker>`,
+    `<marker id="flow-circle-end" viewBox="0 0 10 10" refX="8.5" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto"><circle cx="5" cy="5" r="3.2" fill="${bg}" stroke="${muted}" stroke-width="1.5" /></marker>`,
+    `<marker id="flow-circle-start" viewBox="0 0 10 10" refX="1.5" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto"><circle cx="5" cy="5" r="3.2" fill="${bg}" stroke="${muted}" stroke-width="1.5" /></marker>`,
+    `<marker id="flow-cross-end" viewBox="0 0 10 10" refX="8.5" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto"><path d="M 2 2 L 8 8 M 8 2 L 2 8" fill="none" stroke="${muted}" stroke-width="1.6" stroke-linecap="round" /></marker>`,
+    `<marker id="flow-cross-start" viewBox="0 0 10 10" refX="1.5" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto"><path d="M 2 2 L 8 8 M 8 2 L 2 8" fill="none" stroke="${muted}" stroke-width="1.6" stroke-linecap="round" /></marker>`,
+    '</defs>',
     `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="10" fill="${bg}" stroke="${stroke}" />`,
     `<text x="${padX}" y="25" font-family="sans-serif" font-size="11" font-weight="600" fill="${muted}">${escapeXml(header.slice(0, 48))}</text>`
   ]
@@ -4837,9 +5261,14 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
   // Draw ONLY actual parsed edges (never synthetic adjacent edges!)
   for (const re of routed.edges) {
     const edge = edges[re.edgeIndex]
-    const dashAttr = re.dashed ? ' stroke-dasharray="5 3"' : ''
+    const strokeWidth = edge.lineStyle === 'thick' ? '2.6' : '1.4'
+    const dashAttr = edge.lineStyle === 'dashed' ? ' stroke-dasharray="5 3"' : ''
+    const startMarker = flowMarkerRef(edge.startArrow, 'start')
+    const endMarker = flowMarkerRef(edge.endArrow, 'end')
+    const startMarkerAttr = startMarker ? ` marker-start="${startMarker}"` : ''
+    const endMarkerAttr = endMarker ? ` marker-end="${endMarker}"` : ''
     parts.push(
-      `<path data-edge-from="${escapeXml(re.from)}" data-edge-to="${escapeXml(re.to)}" data-edge-routed="${re.routed}" d="${re.d}" fill="none" stroke="${muted}" stroke-width="1.4"${dashAttr} marker-end="url(#arr)" />`
+      `<path data-edge-from="${escapeXml(re.from)}" data-edge-to="${escapeXml(re.to)}" data-edge-routed="${re.routed}" d="${re.d}" fill="none" stroke="${muted}" stroke-width="${strokeWidth}"${dashAttr} data-line-style="${edge.lineStyle}" data-arrow-start="${edge.startArrow}" data-arrow-end="${edge.endArrow}"${startMarkerAttr}${endMarkerAttr} />`
     )
     const wrappedEdge = wrappedEdgeLabels[re.edgeIndex]
     if (edge.label && wrappedEdge && re.labelPos) {

@@ -1,9 +1,28 @@
-import { cleanup, effect, Image, signal, Text, View, WebView } from 'nsh'
+import { cleanup, effect, Image, signal, Storage, Text, View, WebView } from 'nsh'
 import type { BrowserPageStatus, YoBrowserStatus } from '@shared/types/browser'
 import { coreStatus, createBrowserClient, offlinePreviewMode } from '../../../api'
-import { activeSessionId } from '../../../stores/sessionStore'
+import { acpDraftSessionId, ensureAcpComposerState } from '../../../stores/modelCatalogStore'
+import {
+  defaultChatWorkspacePath,
+  selectedAgent,
+  selectedAgentId,
+  selectedProjectPath
+} from '../../../stores/projectStore'
+import {
+  activeSessionId,
+  ensureNewThreadDraftSession,
+  getMatchingNewThreadDraftSessionId
+} from '../../../stores/sessionStore'
 import { Badge, Button, EmptyState, InlineError, Input, pushToast, Tabs, tr } from '../../../ui'
 import { uint8ArrayToBase64 } from '../utils'
+
+const DEFAULT_BROWSER_URL = 'https://nsh.dev'
+const PREVIEW_VIEWPORT_PADDING = 24
+const PREVIEW_HEADER_HEIGHT = 28
+const FALLBACK_PREVIEW_AVAIL_WIDTH = 260
+const FALLBACK_PREVIEW_AVAIL_HEIGHT = 180
+const OFFLINE_SEED_FRAME_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
 
 interface FrameMeta {
   width: number
@@ -11,6 +30,23 @@ interface FrameMeta {
   sequence: number
   runId: string
   timestamp: number
+}
+
+interface MeasuredBox {
+  width: number
+  height: number
+}
+
+function updateMeasuredBox(
+  target: { (): MeasuredBox | null; set: (next: MeasuredBox | null) => void },
+  size: { width: number; height: number }
+): void {
+  const width = Math.floor(size.width)
+  const height = Math.floor(size.height)
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return
+  const prev = target()
+  if (prev && prev.width === width && prev.height === height) return
+  target.set({ width, height })
 }
 
 function formatBrowserError(err: unknown): string {
@@ -92,8 +128,13 @@ function normalizeUrlInput(raw: string): string | null {
 
 export function BrowserPanel() {
   const mode = signal<'cdp' | 'webview'>('cdp')
-  const urlDraft = signal('https://nsh.dev')
-  const activeUrl = signal('https://nsh.dev')
+  const cdpUrlDraft = signal(DEFAULT_BROWSER_URL)
+  const cdpActiveUrl = signal(DEFAULT_BROWSER_URL)
+  const cdpUrlDirty = signal(false)
+  const webviewUrlDraft = signal(DEFAULT_BROWSER_URL)
+  const webviewActiveUrl = signal(DEFAULT_BROWSER_URL)
+  const webviewDisplayedUrl = signal(DEFAULT_BROWSER_URL)
+  const webviewUrlDirty = signal(false)
   const pageTitle = signal<string | null>(null)
   const canGoBack = signal(false)
   const canGoForward = signal(false)
@@ -106,23 +147,75 @@ export function BrowserPanel() {
   const cdpPageStatus = signal<BrowserPageStatus | null>(null)
   const cdpLoadingStatus = signal(false)
   const loading = signal(false)
+  const stageSize = signal<MeasuredBox | null>(null)
+  const previewViewportSize = signal<MeasuredBox | null>(null)
 
   let disposed = false
   let sessionEpoch = 0
   let pauseEpoch = 0
   let lastSessionId: string | null = null
+  let lastCoreState: string | null = null
   let lastRunId: string | null = null
   let lastFrameSequence = -1
+  let capturingSessionId: string | null = null
+  let captureRequestInFlight = false
+  let navigatingSessionId: string | null = null
 
-  const currentBrowserSessionId = () => activeSessionId() ?? 'default'
+  const currentBrowserSessionId = (): string | null => {
+    const activeSid = activeSessionId()
+    if (activeSid) return activeSid
+    const agent = selectedAgent()
+    if (agent.type === 'acp') {
+      return acpDraftSessionId()
+    }
+    return getMatchingNewThreadDraftSessionId(agent.id)
+  }
+
+  const currentUrlDraft = () => (mode() === 'cdp' ? cdpUrlDraft() : webviewUrlDraft())
+
+  const handleUrlDraftChange = (value: string) => {
+    if (mode() === 'cdp') {
+      cdpUrlDraft.set(value)
+      cdpUrlDirty.set(value.trim() !== cdpActiveUrl().trim())
+    } else {
+      webviewUrlDraft.set(value)
+      webviewUrlDirty.set(value.trim() !== webviewDisplayedUrl().trim())
+    }
+  }
 
   const activeError = () =>
     cdpError() ??
     (cdpPageStatus() === 'error'
-      ? tr('common.browser.navigationFailedDescription', { url: activeUrl() })
+      ? tr('common.browser.navigationFailedDescription', { url: cdpActiveUrl() })
       : null)
 
-  const applyStatus = (status: YoBrowserStatus | null) => {
+  const clearCdpFrame = () => {
+    lastRunId = null
+    lastFrameSequence = -1
+    cdpFrameDataUri.set(null)
+    cdpFrameMeta.set(null)
+    previewViewportSize.set(null)
+  }
+
+  const resetCdpSessionState = () => {
+    capturingSessionId = null
+    captureRequestInFlight = false
+    clearCdpFrame()
+    cdpError.set(null)
+    cdpPageStatus.set(null)
+    cdpLoadingStatus.set(false)
+    cdpPaused.set(false)
+    cdpPausePending.set(false)
+    cdpInitialized.set(false)
+    canGoBack.set(false)
+    canGoForward.set(false)
+    pageTitle.set(null)
+    cdpActiveUrl.set(DEFAULT_BROWSER_URL)
+    cdpUrlDraft.set(DEFAULT_BROWSER_URL)
+    cdpUrlDirty.set(false)
+  }
+
+  const applyStatus = (status: YoBrowserStatus | null, options?: { forceSyncDraft?: boolean }) => {
     if (!status) {
       cdpInitialized.set(false)
       canGoBack.set(false)
@@ -137,11 +230,17 @@ export function BrowserPanel() {
     canGoForward.set(Boolean(status.canGoForward))
     cdpPageStatus.set(status.page?.status ?? null)
     cdpLoadingStatus.set(Boolean(status.loading))
-    if (status.page?.url && status.page.url !== 'about:blank') {
-      activeUrl.set(status.page.url)
-      urlDraft.set(status.page.url)
+    const nextUrl = status.page?.url && status.page.url !== 'about:blank' ? status.page.url : null
+    if (nextUrl) {
+      cdpActiveUrl.set(nextUrl)
+      if (options?.forceSyncDraft || !cdpUrlDirty()) {
+        cdpUrlDraft.set(nextUrl)
+        cdpUrlDirty.set(false)
+      }
     }
-    pageTitle.set(status.page?.title ?? null)
+    const rawTitle = typeof status.page?.title === 'string' ? status.page.title.trim() : ''
+    const resolvedTitle = rawTitle && rawTitle !== nextUrl ? rawTitle : null
+    pageTitle.set(resolvedTitle)
   }
 
   const requestPreviewMode = async (
@@ -174,6 +273,54 @@ export function BrowserPanel() {
     }
   }
 
+  const ensureCapturing = async (
+    sid: string,
+    epoch: number,
+    options?: { suppressTransientError?: boolean; force?: boolean }
+  ) => {
+    if (
+      disposed ||
+      coreStatus().state !== 'ready' ||
+      mode() !== 'cdp' ||
+      cdpPaused() ||
+      cdpPausePending() ||
+      epoch !== sessionEpoch ||
+      sid !== currentBrowserSessionId()
+    ) {
+      return
+    }
+    if (!options?.force && (capturingSessionId === sid || captureRequestInFlight)) {
+      return
+    }
+    captureRequestInFlight = true
+    try {
+      const res = await requestPreviewMode(sid, 'capturing', lastRunId ?? undefined)
+      if (disposed || epoch !== sessionEpoch || sid !== currentBrowserSessionId()) {
+        if (res.ok && coreStatus().state === 'ready' && sid !== currentBrowserSessionId()) {
+          void createBrowserClient()
+            .setPreviewMode(sid, 'stopped', undefined)
+            .catch(() => {})
+        }
+        return
+      }
+      if (res.ok) {
+        if (cdpPaused() || mode() !== 'cdp') {
+          capturingSessionId = null
+          void createBrowserClient()
+            .setPreviewMode(sid, 'stopped', lastRunId ?? undefined)
+            .catch(() => {})
+          return
+        }
+        capturingSessionId = sid
+        cdpError.set(null)
+      } else if (res.error && !options?.suppressTransientError) {
+        cdpError.set(res.error)
+      }
+    } finally {
+      captureRequestInFlight = false
+    }
+  }
+
   const hydrateSessionStatus = async (sid: string, epoch: number) => {
     if (coreStatus().state !== 'ready') return
     try {
@@ -187,16 +334,9 @@ export function BrowserPanel() {
         mode() === 'cdp' &&
         !cdpPaused()
       ) {
-        const res = await requestPreviewMode(sid, 'capturing', lastRunId ?? undefined)
-        if (
-          !disposed &&
-          epoch === sessionEpoch &&
-          sid === currentBrowserSessionId() &&
-          !res.ok &&
-          res.error
-        ) {
-          cdpError.set(res.error)
-        }
+        await ensureCapturing(sid, epoch, { suppressTransientError: Boolean(status.loading) })
+      } else if (!status.initialized) {
+        capturingSessionId = null
       }
     } catch (err) {
       if (disposed || epoch !== sessionEpoch || sid !== currentBrowserSessionId()) return
@@ -214,7 +354,7 @@ export function BrowserPanel() {
     unsubPreviewFrame = client.onPreviewFrame((payload) => {
       if (disposed || mode() !== 'cdp') return
       const expectedSid = currentBrowserSessionId()
-      if (payload.sessionId !== expectedSid) return
+      if (!expectedSid || payload.sessionId !== expectedSid) return
       if (cdpPaused()) return
 
       if (lastRunId === payload.runId && payload.sequence <= lastFrameSequence) {
@@ -225,6 +365,7 @@ export function BrowserPanel() {
 
       lastRunId = payload.runId
       lastFrameSequence = payload.sequence
+      capturingSessionId = payload.sessionId
       cdpFrameDataUri.set(dataUri)
       cdpFrameMeta.set({
         width: payload.width,
@@ -239,19 +380,32 @@ export function BrowserPanel() {
 
     unsubStatusChanged = client.onStatusChanged((ev) => {
       if (disposed) return
-      if (ev.sessionId !== currentBrowserSessionId()) return
+      const expectedSid = currentBrowserSessionId()
+      if (!expectedSid || ev.sessionId !== expectedSid) return
       applyStatus(ev.status)
-      if (ev.reason === 'closed') {
-        lastRunId = null
-        lastFrameSequence = -1
-        cdpFrameDataUri.set(null)
-        cdpFrameMeta.set(null)
+      if (ev.reason === 'closed' || !ev.status?.initialized) {
+        capturingSessionId = null
+        clearCdpFrame()
+        return
+      }
+      if (
+        ev.status.initialized &&
+        ev.status.page?.status !== 'error' &&
+        mode() === 'cdp' &&
+        !cdpPaused() &&
+        !cdpPausePending() &&
+        capturingSessionId !== ev.sessionId
+      ) {
+        void ensureCapturing(ev.sessionId, sessionEpoch, {
+          suppressTransientError: Boolean(ev.status.loading)
+        })
       }
     })
 
     unsubActivityChanged = client.onActivityChanged((ev) => {
       if (disposed) return
-      if (ev.sessionId !== currentBrowserSessionId()) return
+      const expectedSid = currentBrowserSessionId()
+      if (!expectedSid || ev.sessionId !== expectedSid) return
       if (ev.phase === 'failed') {
         cdpError.set(
           ev.action === 'navigate'
@@ -264,38 +418,69 @@ export function BrowserPanel() {
     // standalone offline test mode
   }
 
-  // Clear stale frames & stop prior session capture on active session switch (D07)
+  // Standalone offline UI test hook (strictly gated on TestApp `offlinePreviewMode`).
+  if (offlinePreviewMode()) {
+    void Storage.getItem('deepchat.nsh.test.seedBrowserFrame')
+      .then(async (flag) => {
+        if (disposed || flag !== '1' || cdpFrameDataUri()) return
+        if (!currentBrowserSessionId()) {
+          const draftSid = await ensureNewThreadDraftSession(
+            selectedAgentId() || 'deepchat',
+            selectedProjectPath() ?? null
+          )
+          if (disposed) return
+          if (draftSid && lastSessionId === null) {
+            lastSessionId = draftSid
+          }
+        }
+        const seedUrl = 'http://127.0.0.1:4123/page.html'
+        cdpActiveUrl.set(seedUrl)
+        cdpUrlDraft.set(seedUrl)
+        cdpUrlDirty.set(false)
+        pageTitle.set('QA Test Page A')
+        cdpInitialized.set(true)
+        cdpFrameDataUri.set(OFFLINE_SEED_FRAME_PNG)
+        cdpFrameMeta.set({
+          width: 1280,
+          height: 800,
+          sequence: 1,
+          runId: 'offline-seed-run',
+          timestamp: Date.now()
+        })
+      })
+      .catch(() => {})
+  }
+
+  // Clear stale frames & stop prior session capture on active session switch (D07 / U03)
   effect(() => {
     const sid = currentBrowserSessionId()
     const coreState = coreStatus().state
     const prevSid = lastSessionId
-    const sessionChanged = prevSid !== null && prevSid !== sid
+    const prevCoreState = lastCoreState
+    const sidChanged = prevSid !== sid
+    const coreBecameReady = prevCoreState !== 'ready' && coreState === 'ready'
+    const leavingPreviousSession = prevSid !== null && prevSid !== sid
+
     lastSessionId = sid
-    const epoch = ++sessionEpoch
+    lastCoreState = coreState
+
+    if (!sidChanged && !coreBecameReady) {
+      return
+    }
+
+    const epoch = leavingPreviousSession ? ++sessionEpoch : sessionEpoch
 
     queueMicrotask(() => {
       if (disposed || epoch !== sessionEpoch) return
-      if (sessionChanged) {
+      if (leavingPreviousSession) {
         if (prevSid && coreState === 'ready') {
           void createBrowserClient()
             .setPreviewMode(prevSid, 'stopped', lastRunId ?? undefined)
             .catch(() => {})
         }
-        lastRunId = null
-        lastFrameSequence = -1
-        cdpFrameDataUri.set(null)
-        cdpFrameMeta.set(null)
-        cdpError.set(null)
-        cdpPageStatus.set(null)
-        cdpLoadingStatus.set(false)
-        cdpPaused.set(false)
-        cdpPausePending.set(false)
-        cdpInitialized.set(false)
-        canGoBack.set(false)
-        canGoForward.set(false)
-        pageTitle.set(null)
+        resetCdpSessionState()
       }
-      if (coreState === 'ready') {
+      if (sid && coreState === 'ready' && navigatingSessionId !== sid) {
         void hydrateSessionStatus(sid, epoch)
       }
     })
@@ -305,87 +490,147 @@ export function BrowserPanel() {
     disposed = true
     sessionEpoch += 1
     pauseEpoch += 1
-    unsubPreviewFrame()
-    unsubStatusChanged()
-    unsubActivityChanged()
+    capturingSessionId = null
     if (coreStatus().state === 'ready' && lastSessionId) {
       void createBrowserClient()
         .setPreviewMode(lastSessionId, 'stopped', lastRunId ?? undefined)
         .catch(() => {})
     }
+    unsubPreviewFrame()
+    unsubStatusChanged()
+    unsubActivityChanged()
   })
 
   const handleModeChange = (nextMode: 'cdp' | 'webview') => {
     if (nextMode === mode()) return
+    if (mode() === 'webview') {
+      const liveWebviewUrl = webviewDisplayedUrl()
+      if (liveWebviewUrl && liveWebviewUrl !== webviewActiveUrl()) {
+        webviewActiveUrl.set(liveWebviewUrl)
+      }
+    }
+    if (nextMode === 'webview') {
+      stageSize.set(null)
+      previewViewportSize.set(null)
+    }
     mode.set(nextMode)
     if (coreStatus().state !== 'ready') return
     const sid = currentBrowserSessionId()
+    if (!sid) return
     if (nextMode === 'webview') {
+      capturingSessionId = null
       void createBrowserClient()
         .setPreviewMode(sid, 'stopped', lastRunId ?? undefined)
         .catch(() => {})
-    } else if (!cdpPaused() && cdpInitialized() && cdpPageStatus() !== 'error') {
-      void requestPreviewMode(sid, 'capturing', lastRunId ?? undefined).then((res) => {
-        if (!disposed && sid === currentBrowserSessionId() && !res.ok && res.error) {
-          cdpError.set(res.error)
-        }
-      })
+    } else {
+      void hydrateSessionStatus(sid, sessionEpoch)
     }
   }
 
+  const resolveOrCreateBrowserSessionId = async (): Promise<string | null> => {
+    const existing = currentBrowserSessionId()
+    if (existing) return existing
+    const agent = selectedAgent()
+    if (agent.type === 'acp') {
+      await ensureAcpComposerState({
+        agentId: agent.id,
+        projectDir: selectedProjectPath() || defaultChatWorkspacePath() || null,
+        sessionId: null
+      })
+      return acpDraftSessionId()
+    }
+    return await ensureNewThreadDraftSession(
+      selectedAgentId() || 'deepchat',
+      selectedProjectPath() ?? null
+    )
+  }
+
   const navigate = async () => {
-    const target = normalizeUrlInput(urlDraft())
+    const target = normalizeUrlInput(currentUrlDraft())
     if (!target) {
       pushToast({ title: tr('common.browser.invalidUrl'), tone: 'warning' })
       return
     }
-    activeUrl.set(target)
+
+    if (mode() === 'webview') {
+      webviewActiveUrl.set(target)
+      webviewDisplayedUrl.set(target)
+      webviewUrlDraft.set(target)
+      webviewUrlDirty.set(false)
+      return
+    }
+
+    cdpActiveUrl.set(target)
+    cdpUrlDraft.set(target)
+    cdpUrlDirty.set(false)
     cdpError.set(null)
     cdpPageStatus.set(null)
 
-    if (mode() === 'cdp') {
-      if (coreStatus().state !== 'ready') {
-        if (!offlinePreviewMode()) {
-          const msg = tr('common.browser.coreUnavailableCdp')
-          cdpError.set(msg)
-          pushToast({
-            title: tr('common.browser.cdpUnavailable'),
-            description: msg,
-            tone: 'error'
-          })
-        }
-        return
+    if (coreStatus().state !== 'ready') {
+      if (!offlinePreviewMode()) {
+        const msg = tr('common.browser.coreUnavailableCdp')
+        cdpError.set(msg)
+        pushToast({
+          title: tr('common.browser.cdpUnavailable'),
+          description: msg,
+          tone: 'error'
+        })
       }
-      const sid = currentBrowserSessionId()
-      const epoch = sessionEpoch
-      loading.set(true)
-      try {
-        const client = createBrowserClient()
-        const status = await client.loadUrl(sid, target)
-        if (disposed || epoch !== sessionEpoch || sid !== currentBrowserSessionId()) return
-        applyStatus(status)
-        if (status.page?.status === 'error') {
-          return
-        }
-        const desiredMode = cdpPaused() ? 'stopped' : 'capturing'
-        const modeRes = await requestPreviewMode(sid, desiredMode, lastRunId ?? undefined)
-        if (disposed || epoch !== sessionEpoch || sid !== currentBrowserSessionId()) return
-        if (!modeRes.ok && modeRes.error) {
-          cdpError.set(modeRes.error)
-        }
-      } catch (err) {
-        if (disposed || epoch !== sessionEpoch || sid !== currentBrowserSessionId()) return
-        const msg = formatBrowserError(err)
+      return
+    }
+
+    loading.set(true)
+    let sid: string | null = null
+    try {
+      sid = await resolveOrCreateBrowserSessionId()
+      if (disposed) return
+      if (!sid) {
+        const msg = tr('common.error.operationFailed')
         cdpError.set(msg)
         pushToast({
           title: tr('common.browser.navigationFailed'),
           description: msg,
           tone: 'error'
         })
-      } finally {
-        if (!disposed && epoch === sessionEpoch) {
-          loading.set(false)
+        return
+      }
+      if (lastSessionId === null) {
+        lastSessionId = sid
+      }
+      const epoch = sessionEpoch
+      navigatingSessionId = sid
+      const client = createBrowserClient()
+      const status = await client.loadUrl(sid, target)
+      if (disposed || epoch !== sessionEpoch || sid !== currentBrowserSessionId()) return
+      applyStatus(status, { forceSyncDraft: true })
+      if (status.page?.status === 'error') {
+        return
+      }
+      if (cdpPaused()) {
+        capturingSessionId = null
+        const modeRes = await requestPreviewMode(sid, 'stopped', lastRunId ?? undefined)
+        if (disposed || epoch !== sessionEpoch || sid !== currentBrowserSessionId()) return
+        if (!modeRes.ok && modeRes.error) {
+          cdpError.set(modeRes.error)
         }
+      } else {
+        await ensureCapturing(sid, epoch, { force: true })
+      }
+    } catch (err) {
+      if (disposed || (sid && sid !== currentBrowserSessionId())) return
+      const msg = formatBrowserError(err)
+      cdpError.set(msg)
+      pushToast({
+        title: tr('common.browser.navigationFailed'),
+        description: msg,
+        tone: 'error'
+      })
+    } finally {
+      if (sid && navigatingSessionId === sid) {
+        navigatingSessionId = null
+      }
+      if (!disposed) {
+        loading.set(false)
       }
     }
   }
@@ -411,6 +656,11 @@ export function BrowserPanel() {
       return
     }
 
+    if (!sid) {
+      cdpPaused.set(nextPaused)
+      return
+    }
+
     const reqEpoch = ++pauseEpoch
     cdpPausePending.set(true)
     cdpError.set(null)
@@ -431,6 +681,7 @@ export function BrowserPanel() {
         })
         return
       }
+      capturingSessionId = nextPaused ? null : sid
       cdpPaused.set(nextPaused)
     } finally {
       if (!disposed && reqEpoch === pauseEpoch) {
@@ -442,6 +693,7 @@ export function BrowserPanel() {
   const runNavAction = async (action: 'back' | 'forward' | 'reload') => {
     if (coreStatus().state !== 'ready' || loading()) return
     const sid = currentBrowserSessionId()
+    if (!sid) return
     const epoch = sessionEpoch
     loading.set(true)
     cdpError.set(null)
@@ -455,7 +707,7 @@ export function BrowserPanel() {
             ? await client.goForward(sid)
             : await client.reload(sid)
       if (disposed || epoch !== sessionEpoch || sid !== currentBrowserSessionId()) return
-      applyStatus(status)
+      applyStatus(status, { forceSyncDraft: true })
     } catch (err) {
       if (disposed || epoch !== sessionEpoch || sid !== currentBrowserSessionId()) return
       cdpError.set(formatBrowserError(err))
@@ -467,16 +719,36 @@ export function BrowserPanel() {
   }
 
   const previewDimensions = () => {
-    const meta = cdpFrameMeta()
-    if (!meta || meta.width <= 0 || meta.height <= 0) {
-      return { width: 380, height: 260 }
+    const vp = previewViewportSize()
+    const stage = stageSize()
+    let availW = FALLBACK_PREVIEW_AVAIL_WIDTH
+    let availH = FALLBACK_PREVIEW_AVAIL_HEIGHT
+
+    if (vp && stage) {
+      availW = Math.max(1, Math.min(vp.width, stage.width) - PREVIEW_VIEWPORT_PADDING)
+      availH = Math.max(
+        1,
+        Math.min(vp.height, Math.max(1, stage.height - PREVIEW_HEADER_HEIGHT)) -
+          PREVIEW_VIEWPORT_PADDING
+      )
+    } else if (vp) {
+      availW = Math.max(1, vp.width - PREVIEW_VIEWPORT_PADDING)
+      availH = Math.max(1, vp.height - PREVIEW_VIEWPORT_PADDING)
+    } else if (stage) {
+      availW = Math.max(1, stage.width - PREVIEW_VIEWPORT_PADDING)
+      availH = Math.max(1, stage.height - PREVIEW_HEADER_HEIGHT - PREVIEW_VIEWPORT_PADDING)
     }
-    const maxW = 560
-    const maxH = 380
-    const scale = Math.min(maxW / meta.width, maxH / meta.height, 1)
+
+    const meta = cdpFrameMeta()
+    const srcW = meta && meta.width > 0 ? meta.width : 1280
+    const srcH = meta && meta.height > 0 ? meta.height : 800
+    const scale = Math.min(availW / srcW, availH / srcH, 1)
     return {
-      width: Math.max(180, Math.round(meta.width * scale)),
-      height: Math.max(120, Math.round(meta.height * scale))
+      width: Math.max(1, Math.min(availW, Math.floor(srcW * scale))),
+      height: Math.max(1, Math.min(availH, Math.floor(srcH * scale))),
+      maxWidth: '100%' as const,
+      maxHeight: '100%' as const,
+      objectFit: 'contain' as const
     }
   }
 
@@ -494,7 +766,7 @@ export function BrowserPanel() {
   }
 
   return (
-    <View testID="external-browser-panel" class="flex-1 bg-background">
+    <View testID="external-browser-panel" class="flex-1 min-w-0 overflow-hidden bg-background">
       <View class="p-2 border-b border-border bg-card gap-2">
         <View class="flex-row flex-wrap items-center justify-between gap-2">
           <Tabs
@@ -540,9 +812,9 @@ export function BrowserPanel() {
           <View class="flex-1 min-w-0">
             <Input
               testID="browser-url-input"
-              value={urlDraft()}
+              value={currentUrlDraft()}
               placeholder={tr('common.browser.addressPlaceholder')}
-              onChange={(v) => urlDraft.set(v)}
+              onChange={(v) => handleUrlDraftChange(v)}
               onSubmit={() => void navigate()}
             />
           </View>
@@ -573,12 +845,18 @@ export function BrowserPanel() {
       </View>
 
       <If when={mode() === 'cdp'}>
-        <View class="flex-1 bg-background">
+        <View
+          class="flex-1 min-w-0 min-h-0 overflow-hidden bg-background"
+          onLayout={(ev) => updateMeasuredBox(stageSize, ev.bounds.size)}
+        >
           <If when={Boolean(cdpFrameDataUri())}>
-            <View class="flex-1">
+            <View class="flex-1 min-w-0 min-h-0 overflow-hidden">
               <View class="h-7 px-3 border-b border-border bg-card flex-row items-center justify-between gap-2">
-                <Text class="text-xs text-muted-foreground flex-1 truncate">
-                  {pageTitle() || activeUrl()}
+                <Text
+                  testID="browser-cdp-title"
+                  class="text-xs text-muted-foreground flex-1 truncate"
+                >
+                  {pageTitle() || cdpActiveUrl()}
                 </Text>
                 <View class="flex-row items-center gap-1.5">
                   <If when={Boolean(cdpFrameMeta())}>
@@ -589,7 +867,11 @@ export function BrowserPanel() {
                   <Badge label={statusBadge().label} variant={statusBadge().variant} />
                 </View>
               </View>
-              <View class="flex-1 items-center justify-center p-3">
+              <View
+                testID="browser-cdp-preview-viewport"
+                class="flex-1 min-w-0 min-h-0 overflow-hidden items-center justify-center p-3"
+                onLayout={(ev) => updateMeasuredBox(previewViewportSize, ev.bounds.size)}
+              >
                 <Image
                   testID="browser-cdp-frame-image"
                   src={cdpFrameDataUri()!}
@@ -620,7 +902,7 @@ export function BrowserPanel() {
                     : cdpInitialized()
                       ? cdpPaused()
                         ? tr('common.browser.previewPausedDescription')
-                        : tr('common.browser.waitingFramesDescription', { url: activeUrl() })
+                        : tr('common.browser.waitingFramesDescription', { url: cdpActiveUrl() })
                       : tr('common.browser.cdpReadyDescription')
                 }
               />
@@ -630,11 +912,25 @@ export function BrowserPanel() {
       </If>
 
       <If when={mode() === 'webview'}>
-        <View class="flex-1">
+        <View class="flex-1 min-w-0 min-h-0 overflow-hidden">
           <View class="px-3 py-1 bg-muted border-b border-border">
-            <Text class="text-xs text-muted-foreground truncate">{activeUrl()}</Text>
+            <Text testID="browser-webview-url" class="text-xs text-muted-foreground truncate">
+              {webviewDisplayedUrl()}
+            </Text>
           </View>
-          <WebView src={activeUrl()} incognito class="flex-1" />
+          <WebView
+            src={webviewActiveUrl()}
+            incognito
+            onNavigationStateChange={(ev) => {
+              if (ev.url && /^https?:\/\//i.test(ev.url)) {
+                webviewDisplayedUrl.set(ev.url)
+                if (!webviewUrlDirty()) {
+                  webviewUrlDraft.set(ev.url)
+                }
+              }
+            }}
+            class="flex-1"
+          />
         </View>
       </If>
     </View>

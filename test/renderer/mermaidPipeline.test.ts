@@ -1244,3 +1244,482 @@ describe('mermaidPipeline (T11-T14)', () => {
     })
   })
 })
+
+function getFlowEdgeAttrs(svg: string, from: string, to: string): string {
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp(`<path data-edge-from="${esc(from)}" data-edge-to="${esc(to)}"([^>]*)\\/>`)
+  const match = svg.match(re)
+  expect(match, `expected flow edge ${from} -> ${to}`).not.toBeNull()
+  return match![1]
+}
+
+function getAllFlowEdgeAttrs(svg: string, from: string, to: string): string[] {
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp(
+    `<path data-edge-from="${esc(from)}" data-edge-to="${esc(to)}"([^>]*)\\/>`,
+    'g'
+  )
+  const results: string[] = []
+  let match: RegExpExecArray | null
+  while ((match = re.exec(svg)) !== null) {
+    results.push(match[1])
+  }
+  return results
+}
+
+function getActivationBars(svg: string): Array<{
+  actor: string
+  depth: number
+  x: number
+  y: number
+  w: number
+  h: number
+}> {
+  const re =
+    /<rect class="mermaid-seq-activation" data-actor="([^"]+)" data-depth="([^"]+)" x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/g
+  const bars: Array<{
+    actor: string
+    depth: number
+    x: number
+    y: number
+    w: number
+    h: number
+  }> = []
+  let match: RegExpExecArray | null
+  while ((match = re.exec(svg)) !== null) {
+    bars.push({
+      actor: match[1],
+      depth: Number(match[2]),
+      x: Number(match[3]),
+      y: Number(match[4]),
+      w: Number(match[5]),
+      h: Number(match[6])
+    })
+  }
+  return bars
+}
+
+describe('mermaidPipeline (U10, V05, U11)', () => {
+  describe('U10: flowchart bidirectional edges preserve both arrowheads', () => {
+    it('renders both marker-start and marker-end for the U10 repro (A <--> B)', () => {
+      const res = renderMermaidDiagram('flowchart LR\nA <--> B')
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.nodeCount).toBe(2)
+      expect(res.edgeCount).toBe(1)
+      expect(res.notice).toBeUndefined()
+
+      // Markers use universally supported orient="auto" with mirrored start arrow geometry
+      expect(svg).toContain('<marker id="arr"')
+      expect(svg).toContain('<marker id="arr-start"')
+      expect(svg).toContain('orient="auto"')
+
+      const attrs = getFlowEdgeAttrs(svg, 'A', 'B')
+      expect(attrs).toContain('data-line-style="solid"')
+      expect(attrs).toContain('data-arrow-start="arrow"')
+      expect(attrs).toContain('data-arrow-end="arrow"')
+      expect(attrs).toContain('marker-start="url(#arr-start)"')
+      expect(attrs).toContain('marker-end="url(#arr)"')
+    })
+
+    it('supports dashed (<-.->), thick (<==>), circle (o--o), cross (x--x), and labeled bidirectional edges', () => {
+      const res = renderMermaidDiagram(
+        [
+          'flowchart LR',
+          'A <-.-> B',
+          'B <==> C',
+          'C <-->|sync| D',
+          'D <-- duplex --> E',
+          'E <-. pulse .-> F',
+          'F <== heavy ==> G',
+          'G o--o H',
+          'H x--x I'
+        ].join('\n')
+      )
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.nodeCount).toBe(9)
+      expect(res.edgeCount).toBe(8)
+      expect(res.notice).toBeUndefined()
+
+      const ab = getFlowEdgeAttrs(svg, 'A', 'B')
+      expect(ab).toContain('data-line-style="dashed"')
+      expect(ab).toContain('stroke-dasharray="5 3"')
+      expect(ab).toContain('marker-start="url(#arr-start)"')
+      expect(ab).toContain('marker-end="url(#arr)"')
+
+      const bc = getFlowEdgeAttrs(svg, 'B', 'C')
+      expect(bc).toContain('data-line-style="thick"')
+      expect(bc).toContain('stroke-width="2.6"')
+      expect(bc).not.toContain('stroke-dasharray=')
+      expect(bc).toContain('marker-start="url(#arr-start)"')
+      expect(bc).toContain('marker-end="url(#arr)"')
+
+      const cd = getFlowEdgeAttrs(svg, 'C', 'D')
+      expect(cd).toContain('marker-start="url(#arr-start)"')
+      expect(cd).toContain('marker-end="url(#arr)"')
+      expect(svg).toContain('>sync<')
+
+      const de = getFlowEdgeAttrs(svg, 'D', 'E')
+      expect(de).toContain('data-line-style="solid"')
+      expect(de).toContain('marker-start="url(#arr-start)"')
+      expect(de).toContain('marker-end="url(#arr)"')
+      expect(svg).toContain('>duplex<')
+
+      const ef = getFlowEdgeAttrs(svg, 'E', 'F')
+      expect(ef).toContain('data-line-style="dashed"')
+      expect(ef).toContain('stroke-dasharray="5 3"')
+      expect(ef).toContain('marker-start="url(#arr-start)"')
+      expect(ef).toContain('marker-end="url(#arr)"')
+      expect(svg).toContain('>pulse<')
+
+      const fg = getFlowEdgeAttrs(svg, 'F', 'G')
+      expect(fg).toContain('data-line-style="thick"')
+      expect(fg).toContain('stroke-width="2.6"')
+      expect(fg).toContain('marker-start="url(#arr-start)"')
+      expect(fg).toContain('marker-end="url(#arr)"')
+      expect(svg).toContain('>heavy<')
+
+      const gh = getFlowEdgeAttrs(svg, 'G', 'H')
+      expect(gh).toContain('data-arrow-start="circle"')
+      expect(gh).toContain('data-arrow-end="circle"')
+      expect(gh).toContain('marker-start="url(#flow-circle-start)"')
+      expect(gh).toContain('marker-end="url(#flow-circle-end)"')
+
+      const hi = getFlowEdgeAttrs(svg, 'H', 'I')
+      expect(hi).toContain('data-arrow-start="cross"')
+      expect(hi).toContain('data-arrow-end="cross"')
+      expect(hi).toContain('marker-start="url(#flow-cross-start)"')
+      expect(hi).toContain('marker-end="url(#flow-cross-end)"')
+    })
+
+    it('preserves bidirectional arrowheads across TD, RL, and BT layouts and parallel fanned edges', () => {
+      const td = renderMermaidDiagram('flowchart TD\nA <--> B')
+      const tdSvg = decodeSvg(td.dataUri)
+      expect(getRect(tdSvg, 'data-node-id', 'A').y).toBeLessThan(
+        getRect(tdSvg, 'data-node-id', 'B').y
+      )
+      const tdAttrs = getFlowEdgeAttrs(tdSvg, 'A', 'B')
+      expect(tdAttrs).toContain('marker-start="url(#arr-start)"')
+      expect(tdAttrs).toContain('marker-end="url(#arr)"')
+
+      const rl = renderMermaidDiagram('flowchart RL\nA <--> B')
+      const rlSvg = decodeSvg(rl.dataUri)
+      expect(getRect(rlSvg, 'data-node-id', 'A').x).toBeGreaterThan(
+        getRect(rlSvg, 'data-node-id', 'B').x
+      )
+      const rlAttrs = getFlowEdgeAttrs(rlSvg, 'A', 'B')
+      expect(rlAttrs).toContain('marker-start="url(#arr-start)"')
+      expect(rlAttrs).toContain('marker-end="url(#arr)"')
+
+      const bt = renderMermaidDiagram('flowchart BT\nA <--> B')
+      const btSvg = decodeSvg(bt.dataUri)
+      expect(getRect(btSvg, 'data-node-id', 'A').y).toBeGreaterThan(
+        getRect(btSvg, 'data-node-id', 'B').y
+      )
+      const btAttrs = getFlowEdgeAttrs(btSvg, 'A', 'B')
+      expect(btAttrs).toContain('marker-start="url(#arr-start)"')
+      expect(btAttrs).toContain('marker-end="url(#arr)"')
+
+      const parallel = renderMermaidDiagram(
+        ['flowchart LR', 'A -->|fwd| B', 'A <-->|both| B', 'A ---|link| B'].join('\n')
+      )
+      const parallelSvg = decodeSvg(parallel.dataUri)
+      const all = getAllFlowEdgeAttrs(parallelSvg, 'A', 'B')
+      expect(all).toHaveLength(3)
+      expect(all[0]).not.toContain('marker-start=')
+      expect(all[0]).toContain('marker-end="url(#arr)"')
+      expect(all[1]).toContain('marker-start="url(#arr-start)"')
+      expect(all[1]).toContain('marker-end="url(#arr)"')
+      expect(all[2]).not.toContain('marker-start=')
+      expect(all[2]).not.toContain('marker-end=')
+      expect(
+        rectsOverlap(getEdgeLabelRect(parallelSvg, 'fwd'), getEdgeLabelRect(parallelSvg, 'both'))
+      ).toBe(false)
+      expect(
+        rectsOverlap(getEdgeLabelRect(parallelSvg, 'both'), getEdgeLabelRect(parallelSvg, 'link'))
+      ).toBe(false)
+    })
+  })
+
+  describe('V05: flowchart undirected edges emit zero arrowheads while preserving line styles', () => {
+    it('emits zero marker-start and zero marker-end across solid, dashed, and thick undirected edges for the V05 repro', () => {
+      const res = renderMermaidDiagram(['flowchart LR', 'A --- B', 'B -.- C', 'C === D'].join('\n'))
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.nodeCount).toBe(4)
+      expect(res.edgeCount).toBe(3)
+      expect(res.notice).toBeUndefined()
+
+      expect(svg).not.toContain('marker-start=')
+      expect(svg).not.toContain('marker-end=')
+
+      const ab = getFlowEdgeAttrs(svg, 'A', 'B')
+      expect(ab).toContain('data-line-style="solid"')
+      expect(ab).toContain('stroke-width="1.4"')
+      expect(ab).not.toContain('stroke-dasharray=')
+      expect(ab).toContain('data-arrow-start="none"')
+      expect(ab).toContain('data-arrow-end="none"')
+
+      const bc = getFlowEdgeAttrs(svg, 'B', 'C')
+      expect(bc).toContain('data-line-style="dashed"')
+      expect(bc).toContain('stroke-width="1.4"')
+      expect(bc).toContain('stroke-dasharray="5 3"')
+      expect(bc).toContain('data-arrow-start="none"')
+      expect(bc).toContain('data-arrow-end="none"')
+
+      const cd = getFlowEdgeAttrs(svg, 'C', 'D')
+      expect(cd).toContain('data-line-style="thick"')
+      expect(cd).toContain('stroke-width="2.6"')
+      expect(cd).not.toContain('stroke-dasharray=')
+      expect(cd).toContain('data-arrow-start="none"')
+      expect(cd).toContain('data-arrow-end="none"')
+    })
+
+    it('supports labeled undirected edges and extended dash/equal lengths with zero arrowheads', () => {
+      const res = renderMermaidDiagram(
+        [
+          'flowchart LR',
+          'A ---|rel| B',
+          'B -- inline solid --- C',
+          'C -. inline dash .- D',
+          'D == inline thick === E',
+          'E ---- F',
+          'F -..- G',
+          'G ==== H'
+        ].join('\n')
+      )
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.nodeCount).toBe(8)
+      expect(res.edgeCount).toBe(7)
+      expect(res.notice).toBeUndefined()
+      expect(svg).not.toContain('marker-start=')
+      expect(svg).not.toContain('marker-end=')
+
+      expect(svg).toContain('>rel<')
+      expect(svg).toContain('>inline solid<')
+      expect(svg).toContain('>inline dash<')
+      expect(svg).toContain('>inline thick<')
+
+      expect(getFlowEdgeAttrs(svg, 'A', 'B')).toContain('data-line-style="solid"')
+      expect(getFlowEdgeAttrs(svg, 'B', 'C')).toContain('data-line-style="solid"')
+      expect(getFlowEdgeAttrs(svg, 'C', 'D')).toContain('stroke-dasharray="5 3"')
+      expect(getFlowEdgeAttrs(svg, 'D', 'E')).toContain('stroke-width="2.6"')
+      expect(getFlowEdgeAttrs(svg, 'E', 'F')).toContain('data-line-style="solid"')
+      expect(getFlowEdgeAttrs(svg, 'F', 'G')).toContain('stroke-dasharray="5 3"')
+      expect(getFlowEdgeAttrs(svg, 'G', 'H')).toContain('stroke-width="2.6"')
+    })
+
+    it('distinguishes 0-arrow undirected, 1-arrow forward, 1-arrow reverse, and 2-arrow bidirectional edges without corrupting node IDs', () => {
+      const res = renderMermaidDiagram(
+        [
+          'flowchart LR',
+          'A --- B',
+          'B --> C',
+          'C <-- D',
+          'D <--|rev| E',
+          'E <-- back -- F',
+          'F <-.- G',
+          'G <== H',
+          'H <--> I',
+          'Foo-->orange',
+          'o---Bar'
+        ].join('\n')
+      )
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.edgeCount).toBe(10)
+      expect(res.notice).toBeUndefined()
+
+      // 0 arrowheads
+      const ab = getFlowEdgeAttrs(svg, 'A', 'B')
+      expect(ab).not.toContain('marker-start=')
+      expect(ab).not.toContain('marker-end=')
+
+      // 1 forward arrowhead
+      const bc = getFlowEdgeAttrs(svg, 'B', 'C')
+      expect(bc).not.toContain('marker-start=')
+      expect(bc).toContain('marker-end="url(#arr)"')
+
+      // 1 reverse arrowhead (plain, pipe-labeled, inline-labeled, dashed, thick)
+      for (const [from, to, style] of [
+        ['C', 'D', 'solid'],
+        ['D', 'E', 'solid'],
+        ['E', 'F', 'solid'],
+        ['F', 'G', 'dashed'],
+        ['G', 'H', 'thick']
+      ] as const) {
+        const attrs = getFlowEdgeAttrs(svg, from, to)
+        expect(attrs).toContain(`data-line-style="${style}"`)
+        expect(attrs).toContain('data-arrow-start="arrow"')
+        expect(attrs).toContain('data-arrow-end="none"')
+        expect(attrs).toContain('marker-start="url(#arr-start)"')
+        expect(attrs).not.toContain('marker-end=')
+      }
+      expect(svg).toContain('>rev<')
+      expect(svg).toContain('>back<')
+
+      // 2 arrowheads
+      const hi = getFlowEdgeAttrs(svg, 'H', 'I')
+      expect(hi).toContain('marker-start="url(#arr-start)"')
+      expect(hi).toContain('marker-end="url(#arr)"')
+
+      // Node IDs containing o/x are never misread as circle/cross edge markers
+      expect(svg).toContain('data-node-id="Foo"')
+      expect(svg).toContain('data-node-id="orange"')
+      expect(svg).toContain('data-node-id="o"')
+      expect(svg).toContain('data-node-id="Bar"')
+      expect(getFlowEdgeAttrs(svg, 'Foo', 'orange')).toContain('marker-end="url(#arr)"')
+      expect(getFlowEdgeAttrs(svg, 'Foo', 'orange')).not.toContain('marker-start=')
+      expect(getFlowEdgeAttrs(svg, 'o', 'Bar')).not.toContain('marker-start=')
+      expect(getFlowEdgeAttrs(svg, 'o', 'Bar')).not.toContain('marker-end=')
+    })
+  })
+
+  describe('U11: sequenceDiagram activation bars via activate/deactivate and +/- shorthand', () => {
+    it('renders activation bar on B from job to done for the explicit U11 repro', () => {
+      const res = renderMermaidDiagram(
+        ['sequenceDiagram', 'A->>B: job', 'activate B', 'B-->>A: done', 'deactivate B'].join('\n')
+      )
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.nodeCount).toBe(2)
+      expect(res.edgeCount).toBe(2)
+      expect(res.notice).toBeUndefined()
+
+      const bars = getActivationBars(svg)
+      expect(bars).toHaveLength(1)
+      const bar = bars[0]
+      expect(bar.actor).toBe('B')
+      expect(bar.depth).toBe(0)
+      expect(bar.w).toBe(10)
+
+      const partB = getRect(svg, 'data-participant-id', 'B')
+      const lifelineB = partB.x + partB.w / 2
+      expect(bar.x).toBeCloseTo(lifelineB - 5, 1)
+
+      const jobLine = svg.match(
+        /data-message-from="A" data-message-to="B"><title>job<\/title><line x1="([^"]+)" y1="([^"]+)" x2="([^"]+)" y2="([^"]+)"/
+      )
+      const doneLine = svg.match(
+        /data-message-from="B" data-message-to="A"><title>done<\/title><line x1="([^"]+)" y1="([^"]+)" x2="([^"]+)" y2="([^"]+)"/
+      )
+      expect(jobLine).not.toBeNull()
+      expect(doneLine).not.toBeNull()
+
+      const jobY = Number(jobLine![2])
+      const doneY = Number(doneLine![2])
+      expect(bar.y).toBeCloseTo(jobY, 1)
+      expect(bar.y + bar.h).toBeCloseTo(doneY, 1)
+      expect(bar.h).toBeGreaterThan(20)
+
+      // Arrows cleanly meet B's activation bar left edge
+      expect(Number(jobLine![3])).toBeCloseTo(bar.x, 1)
+      expect(Number(doneLine![1])).toBeCloseTo(bar.x, 1)
+
+      // Painted after lifelines and before message arrows
+      expect(svg.indexOf('stroke-dasharray="4 4"')).toBeLessThan(
+        svg.indexOf('class="mermaid-seq-activation"')
+      )
+      expect(svg.indexOf('class="mermaid-seq-activation"')).toBeLessThan(
+        svg.indexOf('data-message-from="A"')
+      )
+    })
+
+    it('renders matching activation bar for +/- arrow shorthand (A->>+B / B-->>-A)', () => {
+      const explicit = renderMermaidDiagram(
+        ['sequenceDiagram', 'A->>B: job', 'activate B', 'B-->>A: done', 'deactivate B'].join('\n')
+      )
+      const shorthand = renderMermaidDiagram(
+        ['sequenceDiagram', 'A->>+B: job', 'B-->>-A: done'].join('\n')
+      )
+
+      expect(shorthand.supported).toBe(true)
+      expect(shorthand.nodeCount).toBe(2)
+      expect(shorthand.edgeCount).toBe(2)
+      expect(shorthand.notice).toBeUndefined()
+
+      const expBars = getActivationBars(decodeSvg(explicit.dataUri))
+      const shortBars = getActivationBars(decodeSvg(shorthand.dataUri))
+      expect(shortBars).toEqual(expBars)
+    })
+
+    it('renders nested activations on the same actor with distinct horizontal depth offsets', () => {
+      const res = renderMermaidDiagram(
+        [
+          'sequenceDiagram',
+          'A->>+B: outer',
+          'C->>+B: inner',
+          'B-->>-C: inner done',
+          'B-->>-A: outer done'
+        ].join('\n')
+      )
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.nodeCount).toBe(3)
+      expect(res.edgeCount).toBe(4)
+      expect(res.notice).toBeUndefined()
+
+      const bars = getActivationBars(svg)
+      expect(bars).toHaveLength(2)
+
+      const outer = bars.find((b) => b.actor === 'B' && b.depth === 0)
+      const inner = bars.find((b) => b.actor === 'B' && b.depth === 1)
+      expect(outer).toBeDefined()
+      expect(inner).toBeDefined()
+
+      // Nested bar is offset horizontally to the right and vertically spans inside the outer bar
+      expect(inner!.x).toBeCloseTo(outer!.x + 6, 1)
+      expect(inner!.y).toBeGreaterThan(outer!.y)
+      expect(inner!.y + inner!.h).toBeLessThan(outer!.y + outer!.h)
+    })
+
+    it('supports cross-participant activation chains (with and without colons), aliases, and unclosed activation fallback', () => {
+      const chain = renderMermaidDiagram(
+        ['sequenceDiagram', 'A->>+B', 'B->>+C', 'C-->>-B', 'B-->>-A'].join('\n')
+      )
+      const chainSvg = decodeSvg(chain.dataUri)
+
+      expect(chain.supported).toBe(true)
+      expect(chain.nodeCount).toBe(3)
+      expect(chain.edgeCount).toBe(4)
+      expect(chain.notice).toBeUndefined()
+
+      const chainBars = getActivationBars(chainSvg)
+      expect(chainBars).toHaveLength(2)
+      const barB = chainBars.find((b) => b.actor === 'B')!
+      const barC = chainBars.find((b) => b.actor === 'C')!
+      expect(barB).toBeDefined()
+      expect(barC).toBeDefined()
+      expect(barC.y).toBeGreaterThan(barB.y)
+      expect(barC.y + barC.h).toBeLessThan(barB.y + barB.h)
+
+      const unclosed = renderMermaidDiagram(
+        [
+          'sequenceDiagram',
+          'participant S as Server',
+          'Client->>S: connect',
+          'activate S',
+          'S->>Worker: dispatch'
+        ].join('\n')
+      )
+      const unclosedSvg = decodeSvg(unclosed.dataUri)
+      expect(unclosed.supported).toBe(true)
+      expect(unclosed.notice).toBeUndefined()
+
+      const unclosedBars = getActivationBars(unclosedSvg)
+      expect(unclosedBars).toHaveLength(1)
+      expect(unclosedBars[0].actor).toBe('S')
+      expect(unclosedBars[0].h).toBeGreaterThanOrEqual(16)
+      expect(unclosedBars[0].y + unclosedBars[0].h).toBeLessThan(unclosed.height)
+    })
+  })
+})

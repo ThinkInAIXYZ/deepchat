@@ -67,10 +67,27 @@ struct ActiveSession {
 impl Drop for ActiveSession {
     fn drop(&mut self) {
         self.running.store(false, Ordering::SeqCst);
+        if let Ok(mut writer) = self.writer.try_lock() {
+            let _ = write_frame(
+                &mut *writer,
+                &json!({ "type": "shutdown", "reason": "nsh-supervisor-drop" }),
+            );
+        }
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut child) = guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
+                let deadline = Instant::now() + Duration::from_secs(2);
+                let mut exited = false;
+                while Instant::now() < deadline {
+                    if let Ok(Some(_)) = child.try_wait() {
+                        exited = true;
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
+                if !exited {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
             }
         }
         #[cfg(unix)]

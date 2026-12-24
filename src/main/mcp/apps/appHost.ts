@@ -38,6 +38,7 @@ import {
 } from '@/htmlRender/document'
 import { resolvePluginToolPolicy } from '@/plugin/toolPolicyStore'
 import type { HostViewKind } from '@shared/hostViews'
+import { isValidMcpSandboxUrl } from '@shared/contracts/routes/mcp.routes'
 
 const MCP_APP_RESOURCE_MIME_TYPE = 'text/html;profile=mcp-app'
 const MAX_APP_HTML_BYTES = 2 * 1024 * 1024
@@ -254,7 +255,7 @@ const resolveHostSandboxUrl = async (instance: McpAppSandboxInstance): Promise<s
       html: buildDoubleSandboxOuterShell(instance.html),
       csp: buildSandboxCspHeader(instance.csp)
     })
-    return registered.url || fallback
+    return registered.url && isValidMcpSandboxUrl(registered.url) ? registered.url : fallback
   } catch {
     return fallback
   }

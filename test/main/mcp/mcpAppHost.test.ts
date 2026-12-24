@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { McpAppHost } from '@/mcp/apps/appHost'
+import {
+  isValidMcpSandboxUrl,
+  mcpAppsPrepareHostViewRoute,
+  mcpAppsPrepareHtmlRenderRoute,
+  mcpAppsPrepareViewRoute
+} from '@shared/contracts/routes/mcp.routes'
 import type { McpAppDescriptor, Tool } from '@shared/types/mcp'
 
 const context = { webContentsId: 7, windowId: 11 }
@@ -253,5 +259,71 @@ describe('MCP App host', () => {
 
     await expect(call).rejects.toThrow('binding changed')
     expect(client.callTool).not.toHaveBeenCalled()
+  })
+
+  it('U01: accepts mcp-app:// and registered loopback NSH sandbox URLs while rejecting external origins', () => {
+    const validLoopback =
+      'http://127.0.0.1:49215/view/instance-1234567890abcdef/0123456789abcdef0123456789abcdef/index.html'
+    const validElectron = 'mcp-app://instance-1234567890abcdef/sandbox.html'
+    const invalidUrls = [
+      'https://evil.example/view/a/0123456789abcdef0123456789abcdef/index.html',
+      'http://example.com/view/a/0123456789abcdef0123456789abcdef/index.html',
+      'http://127.0.0.1:49215/other/index.html',
+      'http://127.0.0.1:49215/view/a/shorttoken/index.html',
+      'http://127.0.0.1:49215/view/a/0123456789abcdef0123456789abcdef/../../etc/passwd',
+      'http://127.0.0.1:49215/view/a/0123456789abcdef0123456789abcdef/index.html?x=1',
+      'http://localhost:49215/view/a/0123456789abcdef0123456789abcdef/index.html',
+      'https://127.0.0.1:49215/view/a/0123456789abcdef0123456789abcdef/index.html',
+      'file:///tmp/index.html',
+      'javascript:alert(1)'
+    ]
+
+    expect(isValidMcpSandboxUrl(validLoopback)).toBe(true)
+    expect(isValidMcpSandboxUrl(validElectron)).toBe(true)
+    for (const bad of invalidUrls) {
+      expect(isValidMcpSandboxUrl(bad), bad).toBe(false)
+    }
+
+    const baseHostView = {
+      instanceId: 'instance-1234567890abcdef',
+      html: '<main>ALPHA-673</main>',
+      sandbox: 'allow-scripts allow-same-origin' as const,
+      expiresAt: Date.now() + 60_000
+    }
+    const baseAppView = {
+      ...baseHostView,
+      tool: {
+        name: 'render_chart',
+        inputSchema: { type: 'object' }
+      }
+    }
+
+    for (const sandboxUrl of [validElectron, validLoopback]) {
+      expect(
+        mcpAppsPrepareHtmlRenderRoute.output.safeParse({ view: { ...baseHostView, sandboxUrl } })
+          .success
+      ).toBe(true)
+      expect(
+        mcpAppsPrepareHostViewRoute.output.safeParse({ view: { ...baseHostView, sandboxUrl } })
+          .success
+      ).toBe(true)
+      expect(
+        mcpAppsPrepareViewRoute.output.safeParse({ view: { ...baseAppView, sandboxUrl } }).success
+      ).toBe(true)
+    }
+
+    for (const sandboxUrl of invalidUrls) {
+      expect(
+        mcpAppsPrepareHtmlRenderRoute.output.safeParse({ view: { ...baseHostView, sandboxUrl } })
+          .success
+      ).toBe(false)
+      expect(
+        mcpAppsPrepareHostViewRoute.output.safeParse({ view: { ...baseHostView, sandboxUrl } })
+          .success
+      ).toBe(false)
+      expect(
+        mcpAppsPrepareViewRoute.output.safeParse({ view: { ...baseAppView, sandboxUrl } }).success
+      ).toBe(false)
+    }
   })
 })

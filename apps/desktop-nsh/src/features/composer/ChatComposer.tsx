@@ -721,19 +721,33 @@ export function ChatComposer(props: ChatComposerProps = {}) {
 
     // 1. Process file:// URIs first (Finder / file manager copy-paste keeps exact local paths).
     for (const [idx, rawUri] of pastedUris.entries()) {
-      const localPath = fileUriToLocalPath(rawUri)
-      if (!localPath || seenLocalPaths.has(localPath)) continue
+      const trimmedUri = rawUri.trim()
+      if (!trimmedUri) continue
+      const localPath = fileUriToLocalPath(trimmedUri)
+      if (!localPath) {
+        pushToast({
+          title: tr('common.error.operationFailed'),
+          description: `${trimmedUri}: ${tr('chat.input.pasteUnsupported')}`,
+          tone: 'warning',
+          durationMs: 4000
+        })
+        continue
+      }
+      if (seenLocalPaths.has(localPath)) continue
       seenLocalPaths.add(localPath)
       const baseName = localPath.split(/[/\\]/).pop() || 'file'
-      seenUriNames.add(baseName.toLowerCase())
       const guessedMime = guessMimeFromName(baseName)
       try {
         if (fileClient) {
           const prepared = await fileClient.prepareFile(localPath)
+          if (!prepared) {
+            throw new Error(tr('chat.input.pasteUnsupported'))
+          }
           const mime = prepared.mimeType || guessedMime
           if (mime.startsWith('image/') && typeof prepared.size === 'number') {
             uriImageSizes.add(prepared.size)
           }
+          seenUriNames.add(baseName.toLowerCase())
           next.push({
             id: `paste-uri-${Date.now()}-${idx}`,
             name: prepared.name || baseName,
@@ -745,6 +759,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
             preparedFile: prepared
           })
         } else {
+          seenUriNames.add(baseName.toLowerCase())
           next.push({
             id: `paste-uri-${Date.now()}-${idx}`,
             name: baseName,
@@ -786,6 +801,15 @@ export function ChatComposer(props: ChatComposerProps = {}) {
       try {
         const buffer = await file.arrayBuffer()
         const bytes = new Uint8Array(buffer)
+        if (file.size > 0 && bytes.byteLength === 0) {
+          pushToast({
+            title: tr('common.error.operationFailed'),
+            description: `${origName}: ${tr('chat.input.pasteUnsupported')}`,
+            tone: 'warning',
+            durationMs: 4000
+          })
+          continue
+        }
         // macOS Finder copy of an image often provides both file:// URI and a generic image.png bitmap
         if (
           isImage &&
@@ -814,6 +838,9 @@ export function ChatComposer(props: ChatComposerProps = {}) {
             })
           }
           const prepared = await fileClient.prepareFile(savedPath, mimeType)
+          if (!prepared) {
+            throw new Error(tr('chat.input.pasteUnsupported'))
+          }
           next.push({
             id: `paste-${Date.now()}-${idx}`,
             name: origName,
@@ -849,7 +876,9 @@ export function ChatComposer(props: ChatComposerProps = {}) {
       }
     }
 
-    addAttachmentsToTargetDraft(next, targetSessionId, targetAgentId)
+    if (next.length > 0) {
+      addAttachmentsToTargetDraft(next, targetSessionId, targetAgentId)
+    }
   }
 
   const wrapperClass = () => (props.inset ? 'w-full' : 'w-full px-6 pb-3 pt-1 items-center')
@@ -871,8 +900,34 @@ export function ChatComposer(props: ChatComposerProps = {}) {
           onFileDrop={(ev) => {
             if (isNewTurnLocked()) return
             const droppedUris = ev.uris ?? []
-            if (droppedUris.length > 0) {
-              void handlePasteEvent([], droppedUris, activeSessionId(), currentAgentId())
+            const droppedFiles: File[] = []
+            for (const entry of ev.files ?? []) {
+              if (entry.status === 'tooLarge') {
+                const sizeLabel =
+                  entry.size >= 1024 * 1024
+                    ? `${(entry.size / 1024 / 1024).toFixed(1)} MB`
+                    : `${Math.max(1, Math.round(entry.size / 1024))} KB`
+                pushToast({
+                  title: tr('common.error.operationFailed'),
+                  description: `${entry.name} (${sizeLabel})`,
+                  tone: 'error',
+                  durationMs: 3600
+                })
+                continue
+              }
+              if (!entry.file) {
+                pushToast({
+                  title: tr('common.error.operationFailed'),
+                  description: `${entry.name}: ${tr('chat.input.pasteUnsupported')}`,
+                  tone: 'warning',
+                  durationMs: 4000
+                })
+                continue
+              }
+              droppedFiles.push(entry.file)
+            }
+            if (droppedFiles.length > 0 || droppedUris.length > 0) {
+              void handlePasteEvent(droppedFiles, droppedUris, activeSessionId(), currentAgentId())
             }
           }}
         >
@@ -937,9 +992,13 @@ export function ChatComposer(props: ChatComposerProps = {}) {
                 const oversizedList = ev.tooLarge ?? []
                 if (oversizedList.length > 0) {
                   for (const oversized of oversizedList) {
+                    const sizeLabel =
+                      oversized.size >= 1024 * 1024
+                        ? `${(oversized.size / 1024 / 1024).toFixed(1)} MB`
+                        : `${Math.max(1, Math.round(oversized.size / 1024))} KB`
                     pushToast({
                       title: tr('common.error.operationFailed'),
-                      description: `${oversized.name} (${Math.round(oversized.size / 1024 / 1024)} MB)`,
+                      description: `${oversized.name} (${sizeLabel})`,
                       tone: 'error',
                       durationMs: 3600
                     })

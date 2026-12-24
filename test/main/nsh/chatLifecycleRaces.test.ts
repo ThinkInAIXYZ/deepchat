@@ -5,6 +5,7 @@ const mockState = vi.hoisted(() => {
   const coreStatusValue = { state: 'ready' as 'ready' | 'stopped', error: null as string | null }
   const offlinePreviewValue = { enabled: false }
   const sessionClient = {
+    createDraftSession: vi.fn(),
     ensureAcpDraftSession: vi.fn(),
     getAcpSessionConfigOptions: vi.fn(),
     getAcpSessionCommands: vi.fn(),
@@ -59,6 +60,11 @@ vi.mock('nsh', () => {
   return {
     signal,
     computed,
+    cleanup: vi.fn(),
+    effect: vi.fn(),
+    Text: () => null,
+    View: () => null,
+    token: (name: string) => name,
     reduceMotion: () => true,
     LayoutAnimation: { configureNext: vi.fn() },
     Storage: {
@@ -67,6 +73,14 @@ vi.mock('nsh', () => {
     }
   }
 })
+
+vi.mock('nsh/base', () => ({
+  Button: () => null
+}))
+
+vi.mock('../../../apps/desktop-nsh/src/stores/app', () => ({
+  openSettingsSection: vi.fn()
+}))
 
 vi.mock('../../../apps/desktop-nsh/src/api', () => ({
   coreStatus: () => mockState.coreStatusValue,
@@ -91,6 +105,17 @@ vi.mock('../../../apps/desktop-nsh/src/api', () => ({
   }),
   createProviderCatalogClient: () => ({ listCatalogs: vi.fn() }),
   createProviderClient: () => ({ getProviderSummaries: vi.fn() }),
+  createMcpClient: () => ({
+    getMcpEnabled: vi.fn(),
+    getMcpServers: vi.fn(),
+    getMcpClients: vi.fn(),
+    getAllToolDefinitions: vi.fn(),
+    onConfigChanged: () => () => {},
+    onServerStatusChanged: () => () => {}
+  }),
+  createPluginClient: () => ({ listPlugins: vi.fn() }),
+  createSkillClient: () => ({ onSessionChanged: () => () => {} }),
+  createToolClient: () => ({ getConfigurableAgentToolDefinitions: vi.fn() }),
   createProjectClient: () => ({
     getSnapshot: vi.fn(),
     pathExists: vi.fn(),
@@ -101,6 +126,10 @@ vi.mock('../../../apps/desktop-nsh/src/api', () => ({
 
 vi.mock('../../../apps/desktop-nsh/src/ui', () => ({
   tr: (key: string) => key,
+  Badge: () => null,
+  Icon: () => null,
+  Spinner: () => null,
+  Switch: () => null,
   pushToast: (toast: { title: string; description?: string; tone?: string }) => {
     mockState.toasts.push(toast)
   }
@@ -163,10 +192,20 @@ import {
   activeSessionId,
   clearComposerDraft,
   composerDraftsByKey,
+  consumeNewThreadDraftSession,
+  discardNewThreadDraftSession,
+  ensureNewThreadDraftSession,
   getComposerDraft,
+  getMatchingNewThreadDraftSessionId,
+  newThreadDraftSessionId,
   sessions,
+  startNewThread,
   updateComposerDraft
 } from '../../../apps/desktop-nsh/src/stores/sessionStore'
+import {
+  AGENT_TOOL_GROUP_ORDER,
+  getAgentToolGroupLabel
+} from '../../../apps/desktop-nsh/src/features/composer/ComposerToolsConfigSection'
 import {
   activeMessages,
   isSubmittingNewTurn,
@@ -207,6 +246,7 @@ beforeEach(() => {
 
   mockState.sessionClient.activate.mockResolvedValue(undefined)
   mockState.sessionClient.deactivate.mockResolvedValue(undefined)
+  mockState.sessionClient.createDraftSession.mockResolvedValue({ sessionId: 'draft-default-1' })
   mockState.sessionClient.discardDraftSession.mockResolvedValue({ discarded: false })
   mockState.sessionClient.listPendingInputs.mockResolvedValue({ items: [] })
   mockState.sessionClient.getAcpSessionConfigOptions.mockResolvedValue({ options: [] })
@@ -242,6 +282,7 @@ beforeEach(() => {
 
   sessions.set([])
   activeSessionId.set(null)
+  consumeNewThreadDraftSession()
   messagesBySession.set({})
   streamingSessionIds.set({})
   composerDraftsByKey.set({})
@@ -1144,5 +1185,129 @@ describe('T07 & T08: NewThread and session disabledAgentTools and toolModeOverri
     ).toBe(false)
     expect(sessionDisabledAgentToolsById()[sid]).toEqual(['html_render_section', 'schedule'])
     expect(mockState.toasts.some((toast) => toast.description?.includes('db locked'))).toBe(true)
+  })
+})
+
+describe('U03: NewThread draft browser session promotion and blank-draft isolation', () => {
+  it('deduplicates concurrent createDraftSession calls, promotes via draftSessionId, and starts next draft clean', async () => {
+    const draftGate = deferred<{ sessionId: string }>()
+    mockState.sessionClient.createDraftSession.mockReturnValueOnce(draftGate.promise)
+
+    const p1 = ensureNewThreadDraftSession('deepchat', '/work')
+    const p2 = ensureNewThreadDraftSession('deepchat', '/work')
+    expect(mockState.sessionClient.createDraftSession).toHaveBeenCalledTimes(1)
+
+    draftGate.resolve({ sessionId: 'draft-browser-1' })
+    expect(await Promise.all([p1, p2])).toEqual(['draft-browser-1', 'draft-browser-1'])
+    expect(newThreadDraftSessionId()).toBe('draft-browser-1')
+    expect(getMatchingNewThreadDraftSessionId('deepchat')).toBe('draft-browser-1')
+
+    mockState.sessionClient.create.mockResolvedValueOnce({
+      session: {
+        id: 'draft-browser-1',
+        title: 'Reply only with QA-rotate',
+        agentId: 'deepchat',
+        projectDir: '/work',
+        providerId: 'minimax',
+        modelId: 'MiniMax-M3',
+        isPinned: false,
+        updatedAt: Date.now()
+      }
+    })
+
+    const sent = await sendChatMessage('Reply only with QA-rotate')
+    expect(sent).toBe(true)
+    expect(mockState.sessionClient.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: 'deepchat',
+        draftSessionId: 'draft-browser-1',
+        message: 'Reply only with QA-rotate'
+      })
+    )
+    // Promoted without discarding the session
+    expect(activeSessionId()).toBe('draft-browser-1')
+    expect(newThreadDraftSessionId()).toBeNull()
+    expect(mockState.sessionClient.discardDraftSession).not.toHaveBeenCalled()
+
+    // Opening a fresh blank draft starts clean with no leftover draft session ID
+    startNewThread()
+    expect(activeSessionId()).toBeNull()
+    expect(newThreadDraftSessionId()).toBeNull()
+    expect(getMatchingNewThreadDraftSessionId('deepchat')).toBeNull()
+  })
+
+  it('discards unsubmitted draft on startNewThread and serializes discard before creating the next draft', async () => {
+    mockState.sessionClient.createDraftSession
+      .mockResolvedValueOnce({ sessionId: 'draft-old' })
+      .mockResolvedValueOnce({ sessionId: 'draft-fresh' })
+    const discardGate = deferred<{ discarded: boolean }>()
+    mockState.sessionClient.discardDraftSession.mockReturnValueOnce(discardGate.promise)
+
+    expect(await ensureNewThreadDraftSession('deepchat', '/work')).toBe('draft-old')
+    expect(newThreadDraftSessionId()).toBe('draft-old')
+
+    startNewThread()
+    expect(newThreadDraftSessionId()).toBeNull()
+    expect(mockState.sessionClient.discardDraftSession).toHaveBeenCalledWith('draft-old')
+
+    // Requesting a new draft while discard is still in flight waits for discard to finish first
+    const nextDraftPromise = ensureNewThreadDraftSession('deepchat', '/work')
+    await Promise.resolve()
+    expect(mockState.sessionClient.createDraftSession).toHaveBeenCalledTimes(1)
+
+    discardGate.resolve({ discarded: true })
+    expect(await nextDraftPromise).toBe('draft-fresh')
+    expect(mockState.sessionClient.createDraftSession).toHaveBeenCalledTimes(2)
+    expect(newThreadDraftSessionId()).toBe('draft-fresh')
+  })
+
+  it('preserves draft on create failure and discards mismatched-agent draft instead of passing it', async () => {
+    mockState.sessionClient.createDraftSession.mockResolvedValueOnce({ sessionId: 'draft-retry' })
+    expect(await ensureNewThreadDraftSession('deepchat', '/work')).toBe('draft-retry')
+
+    mockState.sessionClient.create.mockRejectedValueOnce(new Error('temporary error'))
+    expect(await sendChatMessage('First try')).toBe(false)
+    // Draft stays alive for retry after failed creation
+    expect(newThreadDraftSessionId()).toBe('draft-retry')
+    expect(mockState.sessionClient.discardDraftSession).not.toHaveBeenCalled()
+
+    // Switch to another DeepChat agent -> old draft does not match and must be discarded, not reused
+    agents.update((list) => [
+      ...list,
+      { id: 'deepchat-alt', name: 'Alt', type: 'deepchat', enabled: true }
+    ])
+    selectedAgentId.set('deepchat-alt')
+    expect(getMatchingNewThreadDraftSessionId('deepchat-alt')).toBeNull()
+
+    mockState.sessionClient.create.mockResolvedValueOnce({
+      session: {
+        id: 'alt-session-1',
+        title: 'Alt turn',
+        agentId: 'deepchat-alt',
+        projectDir: '/work',
+        providerId: 'minimax',
+        modelId: 'MiniMax-M3',
+        isPinned: false,
+        updatedAt: Date.now()
+      }
+    })
+    expect(await sendChatMessage('Alt turn')).toBe(true)
+    const createCall = mockState.sessionClient.create.mock.calls[1][0]
+    expect(createCall.draftSessionId).toBeUndefined()
+    expect(mockState.sessionClient.discardDraftSession).toHaveBeenCalledWith('draft-retry')
+    expect(await discardNewThreadDraftSession()).toBe(false)
+  })
+})
+
+describe('U12: External CDP browser tool group label and ordering', () => {
+  it('maps yobrowser-cdp to localized YoBrowser (External CDP) label right after yobrowser', () => {
+    expect(AGENT_TOOL_GROUP_ORDER.indexOf('yobrowser-cdp')).toBe(
+      AGENT_TOOL_GROUP_ORDER.indexOf('yobrowser') + 1
+    )
+    expect(getAgentToolGroupLabel('yobrowser')).toBe('chat.input.tools.groups.yobrowser')
+    expect(getAgentToolGroupLabel('yobrowser-cdp')).toBe(
+      'chat.input.tools.groups.yobrowser (common.browser.modeExternalCdp)'
+    )
+    expect(getAgentToolGroupLabel('yobrowser-cdp')).not.toBe('yobrowser-cdp')
   })
 })

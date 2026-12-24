@@ -468,3 +468,120 @@ test('localizes BrowserPanel toolbar and empty states in zh-CN across CDP and Qu
   await app.waitUntil(() => !app.shows('id:browser-pause-btn'))
   expect(app.texts().some((line) => line.includes('前往'))).toBe(true)
 })
+
+test('constrains CDP preview image inside external-browser-panel without blocking composer send across default, narrow, expand, and restore (U02)', async () => {
+  await using app = await open('./src/TestApp.tsx', {
+    platform: 'macos',
+    width: 1200,
+    height: 800,
+    storage: { 'deepchat.nsh.test.seedBrowserFrame': '1' }
+  })
+
+  await app.press('id:new-thread-workspace-toggle')
+  await app.waitUntil(() => app.shows('id:chat-side-panel'))
+  await app.press('id:chat-side-panel >> text:Browser')
+  await app.waitUntil(() => app.shows('id:browser-cdp-frame-image'))
+
+  const assertFrameInsidePanel = async () => {
+    await app.waitUntil(() => {
+      const panel = app.layout('id:external-browser-panel')
+      const img = app.layout('id:browser-cdp-frame-image')
+      if (!panel || !img) return false
+      return (
+        img.width > 0 &&
+        img.height > 0 &&
+        img.x >= panel.x - 1 &&
+        img.x + img.width <= panel.x + panel.width + 1 &&
+        img.y >= panel.y - 1 &&
+        img.y + img.height <= panel.y + panel.height + 1
+      )
+    })
+
+    const panel = app.layout('id:external-browser-panel')!
+    const img = app.layout('id:browser-cdp-frame-image')!
+    expect(img.x).toBeGreaterThanOrEqual(panel.x - 1)
+    expect(img.x + img.width).toBeLessThanOrEqual(panel.x + panel.width + 1)
+    expect(img.y).toBeGreaterThanOrEqual(panel.y - 1)
+    expect(img.y + img.height).toBeLessThanOrEqual(panel.y + panel.height + 1)
+  }
+
+  // Default 1200x800 layout: frame stays strictly inside panel and clear of composer-send-btn
+  await assertFrameInsidePanel()
+  const panelDefault = app.layout('id:external-browser-panel')!
+  const imgDefault = app.layout('id:browser-cdp-frame-image')!
+  const sendBtn = app.layout('id:composer-send-btn')!
+  expect(imgDefault.x).toBeGreaterThanOrEqual(sendBtn.x + sendBtn.width)
+  expect(imgDefault.width).toBeLessThan(panelDefault.width)
+
+  // Expand to fullscreen -> frame grows inside expanded panel without overflowing
+  await app.press('id:sidepanel-fullscreen-btn')
+  await assertFrameInsidePanel()
+  const expandedPanel = app.layout('id:external-browser-panel')!
+  const expandedImg = app.layout('id:browser-cdp-frame-image')!
+  expect(expandedPanel.width).toBeGreaterThan(panelDefault.width + 100)
+  expect(expandedImg.width).toBeGreaterThan(imgDefault.width)
+
+  // Restore from fullscreen -> frame shrinks back inside default panel
+  await app.press('id:sidepanel-fullscreen-btn')
+  await assertFrameInsidePanel()
+
+  // Narrow window -> frame stays strictly inside narrow panel and clear of composer-send-btn
+  await app.setViewport(880, 620)
+  await assertFrameInsidePanel()
+  const narrowImg = app.layout('id:browser-cdp-frame-image')!
+  const narrowSendBtn = app.layout('id:composer-send-btn')!
+  expect(narrowImg.x).toBeGreaterThanOrEqual(narrowSendBtn.x + narrowSendBtn.width)
+
+  // Composer input and send button remain unobstructed and clickable while CDP preview is open
+  await app.type('id:chat-composer-input', 'Only reply QA-611')
+  await app.press('id:composer-send-btn')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('Only reply QA-611')))
+  await app.waitUntil(() => app.texts().some((line) => line.includes('Echo (')))
+})
+
+test('preserves independent URLs and mid-edit drafts when switching between External CDP and Quick WebView (U05)', async () => {
+  await using app = await open('./src/TestApp.tsx', {
+    platform: 'macos',
+    width: 1200,
+    height: 800,
+    storage: { 'deepchat.nsh.test.seedBrowserFrame': '1' }
+  })
+
+  await app.press('id:new-thread-workspace-toggle')
+  await app.waitUntil(() => app.shows('id:chat-side-panel'))
+  await app.press('id:chat-side-panel >> text:Browser')
+  await app.waitUntil(() => app.shows('id:browser-cdp-frame-image'))
+
+  expect(app.value('id:browser-url-input')).toBe('http://127.0.0.1:4123/page.html')
+  expect(app.texts().some((line) => line.includes('QA Test Page A'))).toBe(true)
+
+  // Switch to Quick WebView, navigate to /other.html
+  await app.press('id:external-browser-panel >> text:Quick WebView')
+  await app.waitUntil(() => app.shows('id:browser-webview-url'))
+  await app.clear('id:browser-url-input')
+  await app.type('id:browser-url-input', 'http://127.0.0.1:4123/other.html')
+  await app.press('id:browser-go-btn')
+  await app.waitUntil(
+    () => app.value('id:browser-url-input') === 'http://127.0.0.1:4123/other.html'
+  )
+  expect(app.texts().some((line) => line.includes('http://127.0.0.1:4123/other.html'))).toBe(true)
+
+  // Switch back to External CDP -> must restore CDP URL (/page.html), NOT WebView URL (/other.html)
+  await app.press('id:external-browser-panel >> text:External CDP')
+  await app.waitUntil(() => app.shows('id:browser-cdp-frame-image'))
+  expect(app.value('id:browser-url-input')).toBe('http://127.0.0.1:4123/page.html')
+  expect(app.texts().some((line) => line.includes('QA Test Page A'))).toBe(true)
+
+  // Mid-edit draft in CDP is preserved independently of WebView's URL and mid-edit draft
+  await app.clear('id:browser-url-input')
+  await app.type('id:browser-url-input', 'https://draft-cdp.example')
+  await app.press('id:external-browser-panel >> text:Quick WebView')
+  await app.waitUntil(() => app.shows('id:browser-webview-url'))
+  expect(app.value('id:browser-url-input')).toBe('http://127.0.0.1:4123/other.html')
+
+  await app.clear('id:browser-url-input')
+  await app.type('id:browser-url-input', 'https://draft-webview.example')
+  await app.press('id:external-browser-panel >> text:External CDP')
+  await app.waitUntil(() => app.shows('id:browser-cdp-frame-image'))
+  expect(app.value('id:browser-url-input')).toBe('https://draft-cdp.example')
+})

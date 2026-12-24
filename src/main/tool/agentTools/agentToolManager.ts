@@ -362,6 +362,20 @@ export class AgentToolManager {
         }
       } catch (error) {
         options.signal?.throwIfAborted()
+        if (error instanceof Error && error.name === 'AbortError') {
+          throw error
+        }
+        if (
+          error instanceof Error &&
+          error.name === 'ExternalCdpToolError' &&
+          'code' in error &&
+          typeof (error as Error & { code?: unknown }).code === 'string'
+        ) {
+          const code = (error as Error & { code: string }).code
+          const result = createAgentToolErrorResult(name, error.message, { code })
+          const content = JSON.stringify(result)
+          return { content, rawData: { content, isError: true, toolResult: result } }
+        }
         if (!isYoBrowserUnavailableError(error)) {
           if (name !== 'load_url' && name !== 'yo_browser_navigate') throw error
           const message = error instanceof Error ? error.message : ''

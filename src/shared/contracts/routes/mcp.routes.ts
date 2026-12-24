@@ -688,9 +688,61 @@ const McpAppServerToolSchema: z.ZodType<Tool> = z.object({
   _meta: BoundedMcpJsonObjectSchema.optional(),
   execution: BoundedMcpJsonObjectSchema.optional()
 })
+const NSH_SANDBOX_VIEW_PATH_RE =
+  /^\/view\/[A-Za-z0-9._-]{1,128}\/[0-9a-f]{32,128}\/[A-Za-z0-9._-]{1,128}$/
+
+export function isValidMcpSandboxUrl(raw: string): boolean {
+  if (!raw || raw.length > 512) {
+    return false
+  }
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i)
+    if (code <= 0x20 || code === 0x7f) {
+      return false
+    }
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    return false
+  }
+  if (parsed.username || parsed.password) {
+    return false
+  }
+  if (parsed.protocol === 'mcp-app:') {
+    if (!parsed.hostname || parsed.pathname.split('/').includes('..')) {
+      return false
+    }
+    return raw.startsWith('mcp-app://')
+  }
+  if (parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1') {
+    const port = Number(parsed.port)
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return false
+    }
+    if (parsed.search || parsed.hash) {
+      return false
+    }
+    if (parsed.pathname.split('/').includes('..')) {
+      return false
+    }
+    return NSH_SANDBOX_VIEW_PATH_RE.test(parsed.pathname)
+  }
+  return false
+}
+
+const McpSandboxUrlSchema = z
+  .string()
+  .max(512)
+  .refine(
+    isValidMcpSandboxUrl,
+    'Sandbox URL must use mcp-app:// or a registered loopback /view/ sandbox origin'
+  )
+
 const McpAppPreparedViewSchema: z.ZodType<McpAppPreparedView> = z.object({
   instanceId: z.string().min(16).max(128),
-  sandboxUrl: z.string().startsWith('mcp-app://').max(512),
+  sandboxUrl: McpSandboxUrlSchema,
   html: z.string().max(2 * 1024 * 1024),
   sandbox: z.literal('allow-scripts allow-same-origin'),
   tool: McpAppServerToolSchema,
@@ -702,7 +754,7 @@ const McpAppPreparedViewSchema: z.ZodType<McpAppPreparedView> = z.object({
 })
 const McpHostPreparedViewSchema: z.ZodType<McpHostPreparedView> = z.object({
   instanceId: z.string().min(16).max(128),
-  sandboxUrl: z.string().startsWith('mcp-app://').max(512),
+  sandboxUrl: McpSandboxUrlSchema,
   html: z.string().max(2 * 1024 * 1024),
   sandbox: z.literal('allow-scripts allow-same-origin'),
   csp: McpAppCspSchema.optional(),

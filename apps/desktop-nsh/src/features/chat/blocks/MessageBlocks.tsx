@@ -394,6 +394,41 @@ function VideoMessageBlock(props: { uri?: string; label?: string }) {
 }
 
 /** Sandboxed interactive html_render preview mounted directly inside tool cards (C18). */
+function isLoopbackSandboxUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    return (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+    )
+  } catch {
+    return false
+  }
+}
+
+function injectHtmlRenderSectionsScript(
+  html: string,
+  sections: Array<{ id: string; html: string }>
+): string {
+  const sectionsJson = JSON.stringify(sections)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')
+  // In a top-level WebView, window.parent === window; postMessage delivers with event.source === parent
+  // so htmlRender's document bootstrap listener accepts dc/html-render/sections cleanly.
+  const sectionScript = `<script>window.postMessage({jsonrpc:'2.0',method:'dc/html-render/sections',params:{sections:${sectionsJson}}},'*');</script>`
+  if (/<\/body>/i.test(html)) {
+    return html.replace(/<\/body>/i, `${sectionScript}</body>`)
+  }
+  if (/<\/html>/i.test(html)) {
+    return html.replace(/<\/html>/i, `${sectionScript}</html>`)
+  }
+  return `${html}${sectionScript}`
+}
+
+const HTML_RENDER_PREPARE_RETRIES = 5
+const HTML_RENDER_PREPARE_RETRY_DELAY_MS = 200
+
 function HtmlRenderToolView(props: {
   sessionId: string
   messageId: string
@@ -408,6 +443,15 @@ function HtmlRenderToolView(props: {
   const errorText = signal<string | null>(null)
   const viewId = `html-render-${props.blockId}-${Math.random().toString(36).slice(2, 6)}`
   let instanceIdToRelease: string | null = null
+  let loadSeq = 0
+  let disposed = false
+
+  const releaseInstance = (instanceId: string | null) => {
+    if (!instanceId || coreStatus().state !== 'ready') return
+    void createMcpClient()
+      .releaseAppView(instanceId)
+      .catch(() => {})
+  }
 
   const decorateHtml = (rawHtml: string): string => {
     const dark = isDarkAppearance()
@@ -415,7 +459,33 @@ function HtmlRenderToolView(props: {
     return rawHtml.replace('<style data-dc-host-vars></style>', hostStyle)
   }
 
+  const prepareViewWithRetry = async (
+    mcpClient: ReturnType<typeof createMcpClient>,
+    seq: number
+  ) => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await mcpClient.prepareHtmlRenderView({
+          conversationId: props.sessionId,
+          messageId: props.messageId,
+          blockId: props.blockId
+        })
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        const retryable = /no longer available/i.test(msg)
+        if (!retryable || attempt >= HTML_RENDER_PREPARE_RETRIES || disposed || seq !== loadSeq) {
+          throw err
+        }
+        await new Promise((resolve) => setTimeout(resolve, HTML_RENDER_PREPARE_RETRY_DELAY_MS))
+        if (disposed || seq !== loadSeq) {
+          throw err
+        }
+      }
+    }
+  }
+
   const loadView = async () => {
+    const seq = ++loadSeq
     if (coreStatus().state !== 'ready') {
       loading.set(false)
       errorText.set('Core runtime is unavailable.')
@@ -425,14 +495,20 @@ function HtmlRenderToolView(props: {
     errorText.set(null)
     try {
       const mcpClient = createMcpClient()
-      const view = await mcpClient.prepareHtmlRenderView({
-        conversationId: props.sessionId,
-        messageId: props.messageId,
-        blockId: props.blockId
-      })
-      if (view && typeof (view as { instanceId?: string }).instanceId === 'string') {
-        instanceIdToRelease = (view as { instanceId: string }).instanceId
+      const view = await prepareViewWithRetry(mcpClient, seq)
+      const nextInstanceId =
+        view && typeof (view as { instanceId?: string }).instanceId === 'string'
+          ? (view as { instanceId: string }).instanceId
+          : null
+      if (disposed || seq !== loadSeq) {
+        releaseInstance(nextInstanceId)
+        return
       }
+      if (instanceIdToRelease && instanceIdToRelease !== nextInstanceId) {
+        releaseInstance(instanceIdToRelease)
+      }
+      instanceIdToRelease = nextInstanceId
+
       let html =
         typeof (view as { html?: string }).html === 'string' ? (view as { html: string }).html : ''
       if (props.panelId) {
@@ -443,9 +519,9 @@ function HtmlRenderToolView(props: {
             blockId: props.blockId
           })
           .catch(() => null)
+        if (disposed || seq !== loadSeq) return
         if (sections && Array.isArray(sections) && sections.length > 0 && html) {
-          const sectionsJson = JSON.stringify(sections).replace(/</g, '\\u003c')
-          html = `${html}<script>window.dispatchEvent(new MessageEvent('message',{data:{jsonrpc:'2.0',method:'dc/html-render/sections',params:{sections:${sectionsJson}}}}));</script>`
+          html = injectHtmlRenderSectionsScript(html, sections)
         }
       }
       if (!html) {
@@ -457,36 +533,44 @@ function HtmlRenderToolView(props: {
         decorateHtml(html),
         "default-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'none'; frame-ancestors 'none'"
       )
-      if (!registered) {
+      if (!registered || !isLoopbackSandboxUrl(registered.url)) {
         errorText.set('Failed to initialize sandbox preview.')
         return
       }
       sandboxOrigin.set(registered.origin)
       sandboxUrl.set(registered.url)
     } catch (err) {
+      if (disposed || seq !== loadSeq) return
       errorText.set(err instanceof Error ? err.message : String(err))
     } finally {
-      loading.set(false)
+      if (!disposed && seq === loadSeq) {
+        loading.set(false)
+      }
     }
   }
 
   effect(() => {
     const rev = props.panelId ? (htmlRenderSectionRevision()[props.panelId] ?? 0) : 0
+    const dark = isDarkAppearance()
     void rev
-    queueMicrotask(() => void loadView())
+    void dark
+    queueMicrotask(() => {
+      if (!disposed) {
+        void loadView()
+      }
+    })
   })
 
   cleanup(() => {
+    disposed = true
+    loadSeq += 1
     try {
       SandboxServer.unregisterView(viewId)
     } catch {
       // ignore
     }
-    if (instanceIdToRelease && coreStatus().state === 'ready') {
-      void createMcpClient()
-        .releaseAppView(instanceIdToRelease)
-        .catch(() => {})
-    }
+    releaseInstance(instanceIdToRelease)
+    instanceIdToRelease = null
   })
 
   const frameHeight = Math.max(120, Math.min(640, props.height ?? 320))

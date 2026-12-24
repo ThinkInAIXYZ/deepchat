@@ -60,6 +60,7 @@ export interface SessionGroupBatch {
 
 export const sessions = signal<SessionSummary[]>([])
 export const activeSessionId = signal<string | null>(null)
+export const newThreadDraftSessionId = signal<string | null>(null)
 export const sessionSearchQuery = signal('')
 export const sessionsLoading = signal(false)
 export const sessionsLoaded = signal(false)
@@ -487,7 +488,145 @@ export function getSessionDraft(sessionId: string | null): string {
   return getComposerDraft(sessionId).text
 }
 
+let newThreadDraftAgentId: string | null = null
+let newThreadDraftEpoch = 0
+let pendingDraftSessionPromise: Promise<string | null> | null = null
+let pendingDraftSessionKey: string | null = null
+let pendingDiscardDraftPromise: Promise<void> | null = null
+let offlineDraftCounter = 0
+
+export function getMatchingNewThreadDraftSessionId(agentId?: string | null): string | null {
+  const draftId = newThreadDraftSessionId()
+  if (!draftId) return null
+  if (agentId && newThreadDraftAgentId && newThreadDraftAgentId !== agentId) {
+    return null
+  }
+  return draftId
+}
+
+export async function waitPendingNewThreadDraftSession(): Promise<void> {
+  const pending = pendingDraftSessionPromise
+  if (pending) {
+    await pending.catch(() => null)
+  }
+}
+
+export async function ensureNewThreadDraftSession(
+  agentId?: string | null,
+  projectDir?: string | null
+): Promise<string | null> {
+  const resolvedAgentId = (agentId ?? selectedAgentId() ?? 'deepchat').trim() || 'deepchat'
+  const resolvedProjectDir = projectDir !== undefined ? projectDir : (selectedProjectPath() ?? null)
+
+  const existing = newThreadDraftSessionId()
+  if (existing && newThreadDraftAgentId === resolvedAgentId) {
+    return existing
+  }
+  if (existing && newThreadDraftAgentId !== resolvedAgentId) {
+    await discardNewThreadDraftSession()
+  }
+
+  const requestKey = `${resolvedAgentId}::${resolvedProjectDir ?? ''}`
+  if (pendingDraftSessionPromise && pendingDraftSessionKey === requestKey) {
+    return await pendingDraftSessionPromise
+  }
+
+  if (coreStatus().state !== 'ready') {
+    if (offlinePreviewMode()) {
+      const localId = `offline-draft-${++offlineDraftCounter}`
+      newThreadDraftAgentId = resolvedAgentId
+      newThreadDraftSessionId.set(localId)
+      return localId
+    }
+    return null
+  }
+
+  const epoch = ++newThreadDraftEpoch
+  let task: Promise<string | null> | null = null
+  task = (async (): Promise<string | null> => {
+    try {
+      if (pendingDiscardDraftPromise) {
+        await pendingDiscardDraftPromise.catch(() => {})
+      }
+      if (epoch !== newThreadDraftEpoch || activeSessionId() !== null) {
+        return null
+      }
+      const res = await createSessionClient().createDraftSession(
+        resolvedAgentId,
+        resolvedProjectDir
+      )
+      const sid = res?.sessionId?.trim()
+      if (!sid) return null
+      if (epoch !== newThreadDraftEpoch || activeSessionId() !== null) {
+        void createSessionClient()
+          .discardDraftSession(sid)
+          .catch(() => {})
+        return null
+      }
+      newThreadDraftAgentId = resolvedAgentId
+      newThreadDraftSessionId.set(sid)
+      return sid
+    } catch (error) {
+      console.warn('[SessionStore] createDraftSession failed:', error)
+      return null
+    } finally {
+      if (pendingDraftSessionPromise === task) {
+        pendingDraftSessionPromise = null
+        pendingDraftSessionKey = null
+      }
+    }
+  })()
+
+  pendingDraftSessionPromise = task
+  pendingDraftSessionKey = requestKey
+  return await task
+}
+
+export function consumeNewThreadDraftSession(expectedSessionId?: string | null): string | null {
+  const current = newThreadDraftSessionId()
+  if (!current) return null
+  if (expectedSessionId && current !== expectedSessionId) return null
+  newThreadDraftEpoch += 1
+  pendingDraftSessionPromise = null
+  pendingDraftSessionKey = null
+  newThreadDraftAgentId = null
+  newThreadDraftSessionId.set(null)
+  return current
+}
+
+export async function discardNewThreadDraftSession(): Promise<boolean> {
+  newThreadDraftEpoch += 1
+  pendingDraftSessionPromise = null
+  pendingDraftSessionKey = null
+  const draftId = newThreadDraftSessionId()
+  newThreadDraftAgentId = null
+  newThreadDraftSessionId.set(null)
+  if (!draftId) return false
+  if (coreStatus().state === 'ready' && !draftId.startsWith('offline-draft-')) {
+    let discarded = false
+    const discardTask = (async () => {
+      try {
+        const res = await createSessionClient().discardDraftSession(draftId)
+        discarded = Boolean(res?.discarded)
+      } catch (error) {
+        console.warn('[SessionStore] discardDraftSession failed:', error)
+      }
+    })()
+    pendingDiscardDraftPromise = discardTask
+    try {
+      await discardTask
+    } finally {
+      if (pendingDiscardDraftPromise === discardTask) {
+        pendingDiscardDraftPromise = null
+      }
+    }
+    return discarded
+  }
+  return true
+}
+
 export function startNewThread(projectDir?: string | null): void {
+  void discardNewThreadDraftSession()
   activeSessionId.set(null)
   if (projectDir !== undefined) {
     selectProject(projectDir)
@@ -717,6 +856,7 @@ export async function showMoreGroupSessions(groupId: string): Promise<void> {
 }
 
 export async function createNewSession(options?: {
+  id?: string
   title?: string
   projectDir?: string | null
   agentId?: string
@@ -762,7 +902,7 @@ export async function createNewSession(options?: {
   }
 
   const local: SessionSummary = {
-    id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: options?.id || `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     title: options?.title ?? 'New Chat',
     agentId,
     projectDir,
@@ -884,6 +1024,7 @@ export async function deleteSession(sessionId: string): Promise<boolean> {
   animateSingleRowMutation()
   sessions.update((list) => list.filter((s) => s.id !== sessionId))
   if (activeSessionId() === sessionId) {
+    void discardNewThreadDraftSession()
     activeSessionId.set(null)
   }
   return true

@@ -551,4 +551,355 @@ describe('ExternalCdpBrowserAdapter (Electron-free YoBrowser CDP)', () => {
     },
     30_000
   )
+
+  it.skipIf(!hasChrome)(
+    'U06/U07/U08/U09/V01/V03/V04/W01 (real Chrome): timeout loading state, superseded nav, untitled reset, evaluate isError, editable guard, external close recovery, abort latency, and dynamic title push',
+    async () => {
+      const userDataPath = fs.mkdtempSync(path.join(os.tmpdir(), 'deepchat-real-cdp-wave2-'))
+      cleanups.push(async () => {
+        fs.rmSync(userDataPath, { recursive: true, force: true })
+      })
+
+      const slowResponses: http.ServerResponse[] = []
+      const server = http.createServer((req, res) => {
+        const reqPath = req.url || '/'
+        if (reqPath.startsWith('/slow')) {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.write(
+            `<!doctype html><html><head><title>loading</title></head><body>WAIT${' '.repeat(2048)}`
+          )
+          slowResponses.push(res)
+          return
+        }
+        if (reqPath === '/redirect-src') {
+          res.writeHead(302, { Location: '/redirect-dest' })
+          res.end()
+          return
+        }
+        if (reqPath === '/empty') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end('<b>untitled</b>')
+          return
+        }
+        if (reqPath === '/readonly') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><head><title>Read Only</title></head><body><p>Static</p></body></html>'
+          )
+          return
+        }
+        if (reqPath === '/editable') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(`<!doctype html><html><head><title>Editable</title></head>
+            <body style="margin:0;padding:0">
+              <input id="inp" style="position:fixed;left:10px;top:10px;width:200px;height:36px" />
+              <div id="ce" contenteditable="true" style="position:fixed;left:10px;top:60px;width:200px;height:36px"></div>
+            </body></html>`)
+          return
+        }
+        if (reqPath === '/dynamic-title') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(`<!doctype html><html><head><title>Initial title</title></head><body>
+            <h1 id="h">Initial title</h1>
+            <script>
+              setTimeout(() => { document.title = 'Second title'; document.getElementById('h').textContent = 'Second title'; }, 350);
+              setTimeout(() => { document.title = 'Final title'; document.getElementById('h').textContent = 'Final title'; }, 750);
+            </script>
+          </body></html>`)
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end(
+          `<!doctype html><html><head><title>Local ${reqPath}</title></head><body>${reqPath}</body></html>`
+        )
+      })
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+      const addr = server.address()
+      const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`
+      cleanups.push(async () => {
+        for (const r of slowResponses) {
+          try {
+            r.end()
+          } catch {
+            // ignore
+          }
+        }
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+      })
+
+      const emitted: Array<{ name: string; payload: unknown }> = []
+      const browser = createExternalCdpBrowserAdapter({
+        userDataPath,
+        previewCaptureIntervalMs: 250,
+        emitEvent: (name, payload) => emitted.push({ name, payload })
+      })
+      cleanups.push(() => browser.shutdown())
+
+      // V01: Brand-new unnavigated session rejects type & click without creating about:blank
+      await expect(
+        browser.toolHandler.callTool('yo_browser_type', { text: 'ONLY-QA' }, 'fresh-type')
+      ).rejects.toThrow(/yo_browser_navigate/i)
+      expect((await browser.getBrowserStatus('fresh-type')).initialized).toBe(false)
+
+      await expect(
+        browser.toolHandler.callTool('yo_browser_click', { x: 45, y: 40 }, 'fresh-click')
+      ).rejects.toThrow(/yo_browser_navigate/i)
+      expect((await browser.getBrowserStatus('fresh-click')).initialized).toBe(false)
+
+      // V01: Read-only page without editable focus rejects type; focused input & contentEditable succeed
+      await browser.loadUrl('v01-sess', `${baseUrl}/readonly`)
+      await expect(
+        browser.toolHandler.callTool('yo_browser_type', { text: 'NOPE' }, 'v01-sess')
+      ).rejects.toThrow(/No editable element is focused/i)
+
+      await browser.loadUrl('v01-sess', `${baseUrl}/editable`)
+      await browser.toolHandler.callTool('yo_browser_click', { x: 40, y: 24 }, 'v01-sess')
+      const typedInput = JSON.parse(
+        await browser.toolHandler.callTool('yo_browser_type', { text: 'QA73' }, 'v01-sess')
+      ) as { typed: number }
+      expect(typedInput.typed).toBe(4)
+      const readInp = JSON.parse(
+        await browser.toolHandler.callTool(
+          'yo_browser_evaluate',
+          { expression: 'document.getElementById("inp").value' },
+          'v01-sess'
+        )
+      ) as { result?: { value?: string } }
+      expect(readInp.result?.value).toBe('QA73')
+
+      await browser.toolHandler.callTool('yo_browser_click', { x: 40, y: 74 }, 'v01-sess')
+      const typedCe = JSON.parse(
+        await browser.toolHandler.callTool('yo_browser_type', { text: 'CE-OK' }, 'v01-sess')
+      ) as { typed: number }
+      expect(typedCe.typed).toBe(5)
+      const readCe = JSON.parse(
+        await browser.toolHandler.callTool(
+          'yo_browser_evaluate',
+          { expression: 'document.getElementById("ce").textContent' },
+          'v01-sess'
+        )
+      ) as { result?: { value?: string } }
+      expect(readCe.result?.value).toBe('CE-OK')
+
+      // U09: AgentToolManager marks script throws and rejected promises as isError=true, while null succeeds
+      const manager = new AgentToolManager({
+        agentDir: userDataPath,
+        dependencies: createAgentToolDependencies({
+          browser: {
+            getToolDefinitions: () => browser.toolHandler.getToolDefinitions(),
+            callTool: (toolName, args, conversationId, runId, beforeMutation, signal) =>
+              browser.toolHandler.callTool(
+                toolName,
+                args,
+                conversationId,
+                runId,
+                beforeMutation,
+                signal
+              )
+          }
+        })
+      })
+      const okNull = await manager.callTool(
+        'yo_browser_evaluate',
+        { expression: 'null' },
+        'v01-sess'
+      )
+      expect(typeof okNull === 'string' ? false : okNull.rawData?.isError).toBeFalsy()
+
+      const errThrow = await manager.callTool(
+        'yo_browser_evaluate',
+        { expression: 'document.querySelector("missing").textContent' },
+        'v01-sess'
+      )
+      expect(typeof errThrow).toBe('object')
+      if (typeof errThrow !== 'string') {
+        expect(errThrow.rawData?.isError).toBe(true)
+        expect(errThrow.content).toMatch(/TypeError|null/i)
+      }
+
+      const errReject = await manager.callTool(
+        'yo_browser_evaluate',
+        { expression: 'Promise.reject(new Error("async boom"))' },
+        'v01-sess'
+      )
+      expect(typeof errReject).toBe('object')
+      if (typeof errReject !== 'string') {
+        expect(errReject.rawData?.isError).toBe(true)
+        expect(errReject.content).toMatch(/async boom/i)
+      }
+
+      // U08: Untitled page clears previous site's title; next titled page restores it
+      const titled = await browser.loadUrl('u08-sess', `${baseUrl}/ok0`)
+      expect(titled.page?.title).toBe('Local /ok0')
+      const untitled = await browser.loadUrl('u08-sess', `${baseUrl}/empty`)
+      expect(untitled.page?.url).toBe(`${baseUrl}/empty`)
+      expect(untitled.page?.title).toBe('')
+      const untitledLater = await browser.getBrowserStatus('u08-sess')
+      expect(untitledLater.page?.title).toBe('')
+      const titledAgain = await browser.loadUrl('u08-sess', `${baseUrl}/ok1`)
+      expect(titledAgain.page?.title).toBe('Local /ok1')
+
+      // U06: Slow page exceeding timeout returns loading=true / status=Loading (NOT ready), then becomes Ready once finished
+      const slowStatus = await browser.loadUrl('u06-sess', `${baseUrl}/slow-u06`, 1_000)
+      expect(slowStatus.loading).toBe(true)
+      expect(slowStatus.page?.status).toBe(BrowserPageStatus.Loading)
+      const slowResp = slowResponses.pop()
+      slowResp?.end('COMPLETE</body></html>')
+      await vi.waitFor(
+        async () => {
+          const st = await browser.getBrowserStatus('u06-sess')
+          expect(st.loading).toBe(false)
+          expect(st.page?.status).toBe(BrowserPageStatus.Ready)
+        },
+        { timeout: 5_000 }
+      )
+      const slowBody = JSON.parse(
+        await browser.toolHandler.callTool(
+          'yo_browser_evaluate',
+          { expression: 'document.body.innerText' },
+          'u06-sess'
+        )
+      ) as { result?: { value?: string } }
+      expect(slowBody.result?.value).toContain('COMPLETE')
+
+      // U07: Concurrent navigation supersedes earlier slow call instead of reporting newer page as success; redirects still succeed
+      const navSlow = browser.loadUrl('u07-sess', `${baseUrl}/slow-u07`, 10_000)
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      const navNew = browser.loadUrl('u07-sess', `${baseUrl}/new0`, 10_000)
+      const [slowSettled, newSettled] = await Promise.allSettled([navSlow, navNew])
+      expect(slowSettled.status).toBe('rejected')
+      if (slowSettled.status === 'rejected') {
+        expect(String(slowSettled.reason)).toMatch(/superseded/i)
+      }
+      expect(newSettled.status).toBe('fulfilled')
+      if (newSettled.status === 'fulfilled') {
+        expect(newSettled.value.page?.url).toBe(`${baseUrl}/new0`)
+        expect(newSettled.value.page?.status).toBe(BrowserPageStatus.Ready)
+      }
+      const redirRes = await browser.loadUrl('u07-sess', `${baseUrl}/redirect-src`)
+      expect(redirRes.page?.url).toBe(`${baseUrl}/redirect-dest`)
+      expect(redirRes.page?.status).toBe(BrowserPageStatus.Ready)
+
+      // V04: Aborting mid-navigation rejects promptly (< 1.5s) and does not break follow-up navigation
+      await browser.loadUrl('v04-sess', `${baseUrl}/initial`)
+      const abortCtrl = new AbortController()
+      const t0 = Date.now()
+      setTimeout(() => abortCtrl.abort(new DOMException('User cancelled', 'AbortError')), 200)
+      await expect(
+        browser.toolHandler.callTool(
+          'yo_browser_navigate',
+          { url: `${baseUrl}/slow-v04` },
+          'v04-sess',
+          undefined,
+          undefined,
+          abortCtrl.signal
+        )
+      ).rejects.toMatchObject({ name: 'AbortError' })
+      expect(Date.now() - t0).toBeLessThan(1_500)
+      const afterAbort = await browser.loadUrl('v04-sess', `${baseUrl}/after-abort`)
+      expect(afterAbort.page?.url).toBe(`${baseUrl}/after-abort`)
+      expect(afterAbort.page?.status).toBe(BrowserPageStatus.Ready)
+
+      // W01: Dynamic document.title changes push browser.status.changed automatically twice without refresh/getStatus
+      await browser.loadUrl('w01-sess', `${baseUrl}/dynamic-title`)
+      await vi.waitFor(
+        () => {
+          const titles = emitted
+            .filter(
+              (e) =>
+                e.name === 'browser.status.changed' &&
+                (e.payload as { sessionId?: string }).sessionId === 'w01-sess'
+            )
+            .map(
+              (e) => (e.payload as { status?: { page?: { title?: string } } }).status?.page?.title
+            )
+          expect(titles).toContain('Second title')
+          expect(titles).toContain('Final title')
+        },
+        { timeout: 5_000 }
+      )
+
+      // V03: External tab close removes session, emits closed, and subsequent loadUrl recovers cleanly
+      const beforeClose = await browser.loadUrl('v03-sess', `${baseUrl}/before-close`)
+      const targetId = beforeClose.page?.id
+      expect(targetId).toBeTruthy()
+      const debugOrigin = (browser as unknown as { debugHttpOrigin: string }).debugHttpOrigin
+      await fetch(`${debugOrigin}/json/close/${encodeURIComponent(targetId!)}`)
+      await vi.waitFor(
+        async () => {
+          const st = await browser.getBrowserStatus('v03-sess')
+          expect(st.initialized).toBe(false)
+          expect(st.page).toBeNull()
+        },
+        { timeout: 4_000 }
+      )
+      expect(
+        emitted.some(
+          (e) =>
+            e.name === 'browser.status.changed' &&
+            (e.payload as { sessionId?: string; reason?: string }).sessionId === 'v03-sess' &&
+            (e.payload as { reason?: string }).reason === 'closed'
+        )
+      ).toBe(true)
+      const afterReopen = await browser.loadUrl('v03-sess', `${baseUrl}/after-close`)
+      expect(afterReopen.initialized).toBe(true)
+      expect(afterReopen.page?.status).toBe(BrowserPageStatus.Ready)
+      expect(afterReopen.page?.url).toBe(`${baseUrl}/after-close`)
+    },
+    35_000
+  )
+
+  it.skipIf(!hasChrome)(
+    'V02/X14 (real Chrome): destroy during cold launch prevents abandoned page registration and reuse of profileDir after shutdown succeeds cleanly',
+    async () => {
+      const userDataPath = fs.mkdtempSync(path.join(os.tmpdir(), 'deepchat-real-cdp-cold-'))
+      cleanups.push(async () => {
+        fs.rmSync(userDataPath, { recursive: true, force: true })
+      })
+
+      const server = http.createServer((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end(
+          `<!doctype html><html><head><title>Page ${req.url}</title></head><body>ok</body></html>`
+        )
+      })
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+      const addr = server.address()
+      const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`
+      cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())))
+
+      // V02: destroy while cold Chrome launch is still in progress
+      const adapter1 = createExternalCdpBrowserAdapter({ userDataPath })
+      cleanups.push(() => adapter1.shutdown())
+      const navPromise = adapter1.toolHandler.callTool(
+        'yo_browser_navigate',
+        { url: `${baseUrl}/abandoned` },
+        'abandoned-sess'
+      )
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      await adapter1.destroySessionBrowser('abandoned-sess')
+      await expect(navPromise).rejects.toThrow(/destroyed|aborted/i)
+
+      // Wait briefly to ensure background Chrome startup never registers the destroyed session
+      await new Promise((resolve) => setTimeout(resolve, 600))
+      const abandonedStatus = await adapter1.getBrowserStatus('abandoned-sess')
+      expect(abandonedStatus.initialized).toBe(false)
+      expect(abandonedStatus.page).toBeNull()
+
+      // Other sessions still work cleanly on the same adapter
+      const healthy = await adapter1.loadUrl('other-sess', `${baseUrl}/healthy`)
+      expect(healthy.page?.status).toBe(BrowserPageStatus.Ready)
+      expect(healthy.page?.title).toBe('Page /healthy')
+
+      // X14: shutdown releases SingletonLock cleanly so a second adapter reusing the exact same userDataPath succeeds
+      await adapter1.shutdown()
+      const adapter2 = createExternalCdpBrowserAdapter({ userDataPath })
+      cleanups.push(() => adapter2.shutdown())
+      const reused = await adapter2.loadUrl('reused-sess', `${baseUrl}/reused`)
+      expect(reused.page?.status).toBe(BrowserPageStatus.Ready)
+      expect(reused.page?.title).toBe('Page /reused')
+      await adapter2.shutdown()
+    },
+    30_000
+  )
 })

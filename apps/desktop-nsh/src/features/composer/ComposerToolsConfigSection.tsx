@@ -56,16 +56,17 @@ interface ServerStatusItem {
 
 const TOOL_MODE_OPTIONS: ToolMode[] = [...AVAILABLE_TOOL_MODES]
 
-const GROUP_ORDER = [
+export const AGENT_TOOL_GROUP_ORDER = [
   'agent-filesystem',
   'agent-core',
   'agent-image-generation',
   'agent-skills',
   'deepchat-settings',
-  'yobrowser'
-]
+  'yobrowser',
+  'yobrowser-cdp'
+] as const
 
-function getGroupLabel(serverName: string): string {
+export function getAgentToolGroupLabel(serverName: string): string {
   switch (serverName) {
     case 'agent-filesystem':
       return tr('chat.input.tools.groups.agentFilesystem')
@@ -79,6 +80,8 @@ function getGroupLabel(serverName: string): string {
       return tr('chat.input.tools.groups.deepchatSettings')
     case 'yobrowser':
       return tr('chat.input.tools.groups.yobrowser')
+    case 'yobrowser-cdp':
+      return `${tr('chat.input.tools.groups.yobrowser')} (${tr('common.browser.modeExternalCdp')})`
     default:
       return serverName
   }
@@ -145,12 +148,16 @@ export function ComposerToolsConfigSection(props: ComposerToolsConfigSectionProp
     return Array.from(groups.entries())
       .map(([name, items]) => ({
         name,
-        label: getGroupLabel(name),
+        label: getAgentToolGroupLabel(name),
         items: [...items].sort((left, right) => left.label.localeCompare(right.label))
       }))
       .sort((left, right) => {
-        const leftIndex = GROUP_ORDER.indexOf(left.name)
-        const rightIndex = GROUP_ORDER.indexOf(right.name)
+        const leftIndex = AGENT_TOOL_GROUP_ORDER.indexOf(
+          left.name as (typeof AGENT_TOOL_GROUP_ORDER)[number]
+        )
+        const rightIndex = AGENT_TOOL_GROUP_ORDER.indexOf(
+          right.name as (typeof AGENT_TOOL_GROUP_ORDER)[number]
+        )
         if (leftIndex >= 0 && rightIndex >= 0) return leftIndex - rightIndex
         if (leftIndex >= 0) return -1
         if (rightIndex >= 0) return 1
