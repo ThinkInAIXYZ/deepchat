@@ -70,7 +70,7 @@ export class AutomaticSync {
     return { ...this.state }
   }
 
-  async start(): Promise<void> {
+  async loadPreferences(): Promise<void> {
     try {
       const saved = Saved.parse(
         JSON.parse(await readFile(path.join(this.deps.directory, 'automatic.json'), 'utf8'))
@@ -80,6 +80,9 @@ export class AutomaticSync {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
         this.update('failed', 'sync.tunnel.error.storageFailed')
     }
+  }
+
+  start(): void {
     if (this.state.enabled) this.connect()
   }
 

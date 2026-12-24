@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
@@ -133,5 +133,66 @@ describe('Automatic sync timing contract', () => {
     const settled = starts.length
     await vi.advanceTimersByTimeAsync(10 * 60_000)
     expect(starts).toHaveLength(settled)
+  })
+
+  it('loads saved preferences separately from starting the connection', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'deepchat-sync-startup-'))
+    await writeFile(
+      join(directory, 'automatic.json'),
+      JSON.stringify({ enabled: true, lastSuccessAt: 123 })
+    )
+    const requestedPaths: string[] = []
+    const store = {
+      replicaId: 'peer',
+      subscribe: () => () => {},
+      cursor: () => 0,
+      lastStart: () => 0
+    } as unknown as SyncReplicaStore
+    automatic = new AutomaticSync({
+      directory,
+      store,
+      available: () => true,
+      changed: () => {},
+      connection: async () => ({
+        hostUrl: 'https://sync.example.test',
+        hostId: 'host',
+        token: 'token'
+      }),
+      fetch: async (input) => {
+        const url = String(input)
+        requestedPaths.push(new URL(url).pathname)
+        if (url.endsWith('/status'))
+          return Response.json({
+            protocol: 2,
+            hostId: 'host',
+            replicaId: 'host',
+            revision: 0,
+            writable: true
+          })
+        return new Response('offline', { status: 503 })
+      }
+    })
+
+    automatic.start()
+    expect(automatic.status().enabled).toBe(false)
+    expect(requestedPaths).toHaveLength(0)
+
+    await automatic.loadPreferences()
+    expect(automatic.status()).toMatchObject({
+      enabled: true,
+      phase: 'waiting',
+      lastSuccessAt: 123
+    })
+    expect(requestedPaths).toHaveLength(0)
+
+    automatic.start()
+    await vi.waitFor(() =>
+      expect(requestedPaths).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/\/status$/),
+          expect.stringMatching(/\/events$/)
+        ])
+      )
+    )
   })
 })

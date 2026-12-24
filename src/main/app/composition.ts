@@ -4248,7 +4248,7 @@ export async function createMainProcessControl(dependencies: {
           logger.error('[SyncHost] Failed to start host mode', error)
         }
         try {
-          await automaticSync?.start()
+          automaticSync?.start()
         } catch (error) {
           logger.error('[SyncReplica] Failed to start automatic sync', error)
         }
@@ -4414,7 +4414,7 @@ export async function createMainProcessControl(dependencies: {
       deferredServiceRunner.resume()
       await recoverDimSessions()
       syncReplica?.wake()
-      await automaticSync?.start()
+      automaticSync?.start()
     } catch (error) {
       databaseMaintenanceState = 'failed'
       await stopForCleanup()
@@ -4587,6 +4587,11 @@ export async function createMainProcessControl(dependencies: {
   }
 
   dependencies.bindControl(control)
+  try {
+    await automaticSync?.loadPreferences()
+  } catch (error) {
+    logger.error('[SyncReplica] Failed to load automatic sync preferences', error)
+  }
   try {
     await commandShellService.migrateWindowsShell()
   } catch (error) {
