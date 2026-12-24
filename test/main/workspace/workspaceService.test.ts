@@ -498,7 +498,7 @@ describe('WorkspaceService readFilePreview', () => {
     fs.rmSync(workspacePath, { recursive: true, force: true })
   })
 
-  it('classifies canonical paths inside the workspace without matching its name', async () => {
+  it.each(['parent', 'child'])('uses the closest root with %s registered first', async (first) => {
     const root = path.join(workspacePath, 'secret-project')
     const ordinary = path.join(root, 'index.html')
     const hidden = path.join(root, 'credentials', 'index.html')
@@ -512,8 +512,10 @@ describe('WorkspaceService readFilePreview', () => {
       content: 'page'
     })
     const service = createWorkspaceService({ prepareFileCompletely })
-    await service.registerWorkspace(root)
+    await service.registerWorkspace(first === 'parent' ? workspacePath : root)
+    await service.registerWorkspace(first === 'parent' ? root : workspacePath)
     const preview = await service.readFilePreview(ordinary)
+    expect(preview?.relativePath).toBe('index.html')
     expect(preview?.content).toBe('page')
     expect(resolveWorkspacePreviewRequest(preview!.previewUrl!)).toBe(fs.realpathSync(ordinary))
     expect(await service.readFilePreview(hidden)).toBeNull()

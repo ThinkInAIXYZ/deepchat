@@ -15,26 +15,29 @@ vi.mock('@api/DeviceClient', () => ({
 }))
 
 describe('WorkspaceSvgPreview', () => {
-  it.each(['', 'xmlns:xlink="http://www.w3.org/1999/xlink"'])(
-    'loads local references as well-formed SVG with root attributes %j',
-    async (namespace) => {
-      const wrapper = mount(WorkspaceSvgPreview, {
-        props: {
-          block: {
-            content: `<svg ${namespace}><path id="p" d="M1 1"/><use xlink:href="#p"/></svg>`,
-            artifact: { type: 'image/svg+xml', title: 'Diagram' }
-          }
+  it.each([
+    '',
+    'xmlns:xlink="http://www.w3.org/1999/xlink"',
+    'aria-label="a > b" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"',
+    "aria-label='a > b xmlns= xmlns:xlink='"
+  ])('loads local references as well-formed SVG with root attributes %j', async (namespace) => {
+    const wrapper = mount(WorkspaceSvgPreview, {
+      props: {
+        block: {
+          content: `<svg ${namespace}><path id="p" d="M1 1"/><use xlink:href="#p"/></svg>`,
+          artifact: { type: 'image/svg+xml', title: 'Diagram' }
         }
-      })
-      await flushPromises()
-      const url = wrapper.get('img').attributes('src')
-      const xml = decodeURIComponent(url.slice(url.indexOf(',') + 1))
-      const doc = new DOMParser().parseFromString(xml, 'image/svg+xml')
-      expect(doc.querySelector('use')?.getAttributeNS('http://www.w3.org/1999/xlink', 'href')).toBe(
-        '#p'
-      )
-    }
-  )
+      }
+    })
+    await flushPromises()
+    const url = wrapper.get('img').attributes('src')
+    const xml = decodeURIComponent(url.slice(url.indexOf(',') + 1))
+    const doc = new DOMParser().parseFromString(xml, 'image/svg+xml')
+    expect(doc.documentElement.namespaceURI).toBe('http://www.w3.org/2000/svg')
+    expect(doc.querySelector('use')?.getAttributeNS('http://www.w3.org/1999/xlink', 'href')).toBe(
+      '#p'
+    )
+  })
 
   it('uses full-height flex classes for sanitized previews', async () => {
     const wrapper = mount(WorkspaceSvgPreview, {

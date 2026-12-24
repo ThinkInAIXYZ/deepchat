@@ -532,10 +532,13 @@ export class WorkspaceService implements WorkspaceServicePort {
   }
 
   private getWorkspaceRootForPath(resolvedPath: string): string | null {
+    let closest: string | null = null
     for (const root of this.allowedPaths.values()) {
-      if (isPathInsideRoot(root, resolvedPath)) return root
+      if ((!closest || root.length > closest.length) && isPathInsideRoot(root, resolvedPath)) {
+        closest = root
+      }
     }
-    return null
+    return closest
   }
 
   private resolveLinkedFilePath(candidatePath: string): string | null {
