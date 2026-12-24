@@ -71,28 +71,45 @@ const formatMarkdownTableAsText = (rows: string[][]): string => {
     .join('\n')
 }
 
+type CodeFence = { indent: string; marker: string; info: string }
+
+const parseCodeFence = (line: string): CodeFence | null => {
+  const [, indent = '', marker = '', info = ''] = line.match(/^([ \t]*)(`{3,}|~{3,})(.*)$/) ?? []
+  return marker && !(marker.startsWith('`') && info.includes('`')) ? { indent, marker, info } : null
+}
+
+// Width of leading whitespace in columns, with a tab stop every four columns.
+const getIndentWidth = (indent: string): number =>
+  Array.from(indent).reduce((width, char) => width + (char === '\t' ? 4 - (width % 4) : 1), 0)
+
+// Indented four or more columns past the opening fence, a fence is code, not the end of the block.
+const isClosingFence = (line: string, open: CodeFence): boolean => {
+  const fence = parseCodeFence(line)
+  return (
+    fence !== null &&
+    fence.marker.startsWith(open.marker) &&
+    !fence.info.trim() &&
+    getIndentWidth(fence.indent) - getIndentWidth(open.indent) < 4
+  )
+}
+
 const convertMarkdownTablesToCodeBlocks = (text: string): string => {
   const lines = text.split('\n')
   const output: string[] = []
   let index = 0
-  let fenceMarker: string | null = null
+  let openFence: CodeFence | null = null
 
   while (index < lines.length) {
     const line = lines[index] ?? ''
-    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/)
-    if (fenceMatch) {
-      const marker = fenceMatch[1] ?? ''
-      if (!fenceMarker) {
-        fenceMarker = marker
-      } else if (marker[0] === fenceMarker[0] && marker.length >= fenceMarker.length) {
-        fenceMarker = null
-      }
+    if (openFence) {
+      if (isClosingFence(line, openFence)) openFence = null
       output.push(line)
       index += 1
       continue
     }
 
-    if (fenceMarker) {
+    openFence = parseCodeFence(line)
+    if (openFence) {
       output.push(line)
       index += 1
       continue
@@ -127,28 +144,61 @@ const convertMarkdownTablesToCodeBlocks = (text: string): string => {
   return output.join('\n')
 }
 
+// A fence nested in a list item is indented; that indentation is not part of the code.
+const removeFenceIndent = (line: string, fenceWidth: number): string => {
+  const indent = line.match(/^[ \t]*/)?.[0] ?? ''
+  if (fenceWidth % 4 !== 0 && indent.includes('\t')) {
+    // The line does not move by whole tab stops, so its tabs would change their width.
+    const width = getIndentWidth(indent) - fenceWidth
+    return ' '.repeat(Math.max(0, width)) + line.slice(indent.length)
+  }
+
+  let end = 0
+  for (let width = 0; width < fenceWidth && end < indent.length; end += 1) {
+    width += indent[end] === '\t' ? 4 - (width % 4) : 1
+  }
+  return line.slice(end)
+}
+
+// Reads fences in source order, so a fence inside an open block is always part of its code.
 const extractFencedCodeBlocks = (
   text: string,
   store: Array<{ lang: string; body: string }>
 ): string => {
-  let result = text.replace(
-    /(^|\n)```([^\n`]*)\n([\s\S]*?)\n```(?=\n|$)/g,
-    (_match, prefix: string, lang: string, body: string) => {
-      const index = store.push({ lang: lang.trim(), body }) - 1
-      return `${prefix}${PLACEHOLDER_PREFIX}${index}${PLACEHOLDER_SUFFIX}`
-    }
-  )
+  const lines = text.split('\n')
+  const output: string[] = []
+  let index = 0
 
-  const dangling = result.match(/(^|\n)```([^\n`]*)\n([\s\S]*)$/)
-  if (dangling) {
-    const [, prefix = '', lang = '', body = ''] = dangling
-    const index = store.push({ lang: lang.trim(), body }) - 1
-    result =
-      result.slice(0, dangling.index ?? 0) +
-      `${prefix}${PLACEHOLDER_PREFIX}${index}${PLACEHOLDER_SUFFIX}`
+  while (index < lines.length) {
+    const line = lines[index] ?? ''
+    const open = parseCodeFence(line)
+    index += 1
+    if (!open || !open.marker.startsWith('`')) {
+      output.push(line)
+      continue
+    }
+
+    // Without a closing fence the reply is still streaming and the block runs to the end.
+    const fenceWidth = getIndentWidth(open.indent)
+    const body: string[] = []
+    while (index < lines.length && !isClosingFence(lines[index] ?? '', open)) {
+      body.push(removeFenceIndent(lines[index] ?? '', fenceWidth))
+      index += 1
+    }
+    index += 1
+
+    const blockIndex = store.push({ lang: open.info.trim(), body: body.join('\n') }) - 1
+    output.push(`${PLACEHOLDER_PREFIX}${blockIndex}${PLACEHOLDER_SUFFIX}`)
   }
 
-  return result
+  // Empty blocks and nothing else would be an empty message, which Telegram rejects.
+  const hasText = output.some((line) => line.trim() && !line.startsWith(PLACEHOLDER_PREFIX))
+  if (!hasText && store.every((block) => !block.body.trim())) {
+    store.length = 0
+    return text
+  }
+
+  return output.join('\n')
 }
 
 const extractInlineCode = (text: string, store: string[]): string =>

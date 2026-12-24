@@ -120,14 +120,17 @@ export class CsvFileAdapter extends BaseFileAdapter {
   private generateTableMarkdown(rows: string[][]): string {
     if (rows.length === 0) return ''
 
-    const headers = rows[0]
-    const data = rows.slice(1)
+    // A bare pipe inside a cell would start another column. Backslashes right before it are
+    // doubled, or some parsers read them as the escape and split the cell after all
+    const [headers, ...data] = rows.map((row) =>
+      row.map((cell) => cell.replace(/(?<!\\)(\\*)\|/g, '$1$1\\|'))
+    )
 
     let markdown = '| ' + headers.join(' | ') + ' |\n'
     markdown += '| ' + headers.map(() => '---').join(' | ') + ' |\n'
 
     data.forEach((row) => {
-      markdown += '| ' + row.map((cell) => cell || '').join(' | ') + ' |\n'
+      markdown += '| ' + row.join(' | ') + ' |\n'
     })
 
     return markdown

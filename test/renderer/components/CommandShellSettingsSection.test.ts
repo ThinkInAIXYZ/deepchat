@@ -352,6 +352,23 @@ describe('CommandShellSettingsSection', () => {
     })
   })
 
+  it('does not save the executable on Enter while an IME composition is active', async () => {
+    const { wrapper, settingsClient } = await setup({ config: { preference: 'git-bash' } })
+    const input = wrapper.get('[data-testid="command-shell-executable"]')
+    await input.setValue('D:\\工具\\bash.exe')
+
+    await input.trigger('keydown', { key: 'Enter', isComposing: true })
+    await input.trigger('keydown', { key: 'Enter', keyCode: 229 })
+    expect(settingsClient.updateCommandShell).not.toHaveBeenCalled()
+
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(settingsClient.updateCommandShell).toHaveBeenCalledExactlyOnceWith({
+      preference: 'git-bash',
+      gitBashExecutableOverride: 'D:\\工具\\bash.exe'
+    })
+  })
+
   it('discards an availability result for a configuration replaced by an event', async () => {
     const availability = createDeferred<GitBashAvailability>()
     const { wrapper, settingsClient, emitCommandShellChanged } = await setup({

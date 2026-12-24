@@ -273,7 +273,11 @@
                     />
                   </DcButton>
                 </PopoverTrigger>
-                <PopoverContent class="w-[320px] p-0" align="start">
+                <PopoverContent
+                  class="w-[320px] p-0"
+                  align="start"
+                  @open-auto-focus="(event) => handleModelPopoverOpenAutoFocus(field.key, event)"
+                >
                   <div class="flex items-center justify-between border-b px-3 py-2">
                     <div class="text-sm font-medium">{{ field.label }}</div>
                     <DcButton
@@ -287,6 +291,7 @@
                     </DcButton>
                   </div>
                   <ModelSelect
+                    :ref="(el) => setModelSelectRef(field.key, el)"
                     :exclude-providers="['acp']"
                     :respect-chat-mode="false"
                     :type="getModelSelectTypes(field.key)"
@@ -1120,6 +1125,20 @@ const assistantOpen = ref(false)
 const judgmentOpen = ref(false)
 const visionOpen = ref(false)
 const imageGenerationOpen = ref(false)
+type ModelSelectHandle = { focusSearchInput?: () => boolean }
+const modelSelectRefs = new Map<ModelKey, ModelSelectHandle>()
+const setModelSelectRef = (key: ModelKey, el: unknown) => {
+  if (el && typeof el === 'object') {
+    modelSelectRefs.set(key, el as ModelSelectHandle)
+    return
+  }
+  modelSelectRefs.delete(key)
+}
+const handleModelPopoverOpenAutoFocus = (key: ModelKey, event: Event) => {
+  if (modelSelectRefs.get(key)?.focusSearchInput?.()) {
+    event.preventDefault()
+  }
+}
 const outputLimitsOpen = ref(false)
 const systemPromptDialogOpen = ref(false)
 const loadingSystemPrompts = ref(false)

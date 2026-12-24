@@ -41,7 +41,8 @@ export class ExcelFileAdapter extends BaseFileAdapter {
       for (let c = range.s.c; c <= range.e.c; c++) {
         const cellAddress = XLSX.utils.encode_cell({ r, c })
         const cell = sheet[cellAddress]
-        row.push(cell ? XLSX.utils.format_cell(cell) : '')
+        // A line break or tab inside a cell would start another row or column
+        row.push(cell ? XLSX.utils.format_cell(cell).replace(/\r?\n|[\r\t]/g, ' ') : '')
       }
       rows.push(row)
     }

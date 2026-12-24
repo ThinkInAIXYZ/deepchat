@@ -8,6 +8,35 @@ type TranslationCollection = Partial<Record<SupportedLocale, TranslationMap>> & 
   'en-US': TranslationMap
 }
 
+export const shellResetTranslations: TranslationCollection = {
+  'en-US': {
+    message: 'Could not reset settings',
+    detail:
+      'DeepChat could not delete exec-shell.json. Close any app using the file and check that you can delete it, then retry.',
+    retry: 'Retry',
+    quit: 'Quit'
+  },
+  'zh-CN': {
+    message: '无法重置配置',
+    detail: '无法删除 exec-shell.json。请关闭占用该文件的程序，确认有删除权限后重试。',
+    retry: '重试',
+    quit: '退出'
+  },
+  'zh-TW': {
+    message: '無法重設設定',
+    detail: '無法刪除 exec-shell.json。請關閉正在使用該檔案的程式，確認有刪除權限後再試一次。',
+    retry: '重試',
+    quit: '退出'
+  },
+  'ar-SA': {
+    message: 'تعذّرت إعادة ضبط الإعدادات',
+    detail:
+      'تعذّر حذف exec-shell.json. أغلِق أي تطبيق يستخدم الملف وتأكد من أن لديك إذنًا بحذفه، ثم أعد المحاولة.',
+    retry: 'إعادة المحاولة',
+    quit: 'إنهاء'
+  }
+}
+
 export const databaseMigrationTranslations: TranslationCollection = {
   'en-US': {
     title: 'Local database encryption is being retired',
