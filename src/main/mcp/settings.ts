@@ -547,6 +547,17 @@ const DEFAULT_MCP_SERVERS = {
       customHeaders: {
         Authorization: 'Bearer YOUR_MAGIC_HOUR_API_KEY'
       }
+    },
+    taskade: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Taskade MCP: read and update projects, tasks, AI agents and automations in your Taskade workspace. Sign in with your Taskade account in the browser (OAuth). No API key needed. Works on every Taskade plan, Free included. Docs: https://www.taskade.com/docs/mcp',
+      icons: '✅',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://www.taskade.com/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
