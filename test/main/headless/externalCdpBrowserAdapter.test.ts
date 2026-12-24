@@ -1816,4 +1816,418 @@ describe('ExternalCdpBrowserAdapter (Electron-free YoBrowser CDP)', () => {
     },
     35_000
   )
+
+  it.skipIf(!hasChrome)(
+    'W10/W11/W12/W13 (real Chrome): guards synchronous oninput reversion, preserves loading across in-flight replaceState, classifies contenteditable NBSP whitespace normalization, and annotates navigate title snapshots',
+    async () => {
+      const userDataPath = fs.mkdtempSync(path.join(os.tmpdir(), 'deepchat-real-cdp-w10w13-'))
+      cleanups.push(async () => {
+        fs.rmSync(userDataPath, { recursive: true, force: true })
+      })
+
+      const slowAssets: http.ServerResponse[] = []
+      const server = http.createServer((req, res) => {
+        const reqPath = (req.url || '/').split('?')[0]
+        if (reqPath === '/w10-num') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><body><input id="t" type="number" min="100" value="123" oninput="if(this.validity.rangeUnderflow)this.value=this.defaultValue" /></body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w10-email') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><body><input id="t" type="email" value="qa@example.com" oninput="if(!this.validity.valid)this.value=this.defaultValue" /></body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w11-links') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(`<!doctype html><html><head><title>Links</title></head>
+            <body style="margin:0;padding:0">
+              <a id="go" href="/w11-article" style="display:block;width:100px;height:60px;background:#2563eb;color:#fff">Go</a>
+            </body></html>`)
+          return
+        }
+        if (reqPath === '/w11-article') {
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store'
+          })
+          res.end(`<!doctype html><html><head><title>Article</title></head><body>
+            <h1>WAIT</h1>
+            <img src="/w11-big.svg?t=${Date.now()}-${Math.random()}" />
+            <script>
+              setTimeout(() => history.replaceState(null, '', '/w11-alias'), 150)
+              window.addEventListener('load', () => { document.body.innerHTML = 'DONE' })
+            </script>
+          </body></html>`)
+          return
+        }
+        if (reqPath === '/w11-big.svg') {
+          res.writeHead(200, {
+            'Content-Type': 'image/svg+xml',
+            'Cache-Control': 'no-store'
+          })
+          slowAssets.push(res)
+          return
+        }
+        if (reqPath === '/w12-ce') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(`<!doctype html><html><body>
+            <div id="rich" contenteditable="true" style="width:300px;height:100px"></div>
+            <div id="prewrap" contenteditable="true" style="width:300px;height:100px;white-space:pre-wrap"></div>
+            <div id="plain" contenteditable="plaintext-only" style="width:300px;height:100px"></div>
+            <textarea id="ta"></textarea>
+          </body></html>`)
+          return
+        }
+        if (reqPath === '/w13-static') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><head><title>Static Title</title></head><body>ok</body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w13-delayed') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(`<!doctype html><html><body>
+            <h1>WAIT</h1>
+            <script>
+              setTimeout(() => {
+                document.title = 'QA TITLE'
+                document.body.innerText = 'DONE'
+              }, 350)
+            </script>
+          </body></html>`)
+          return
+        }
+        if (reqPath === '/w13-untitled') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end('<!doctype html><html><body><b>no title</b></body></html>')
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end('<!doctype html><html><body>ok</body></html>')
+      })
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+      const addr = server.address()
+      const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`
+      cleanups.push(async () => {
+        for (const r of slowAssets) {
+          try {
+            r.end('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>')
+          } catch {
+            // ignore
+          }
+        }
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+      })
+
+      const emitted: Array<{ name: string; payload: unknown }> = []
+      const browser = createExternalCdpBrowserAdapter({
+        userDataPath,
+        previewCaptureIntervalMs: 250,
+        emitEvent: (name, payload) => emitted.push({ name, payload })
+      })
+      cleanups.push(() => browser.shutdown())
+
+      const manager = new AgentToolManager({
+        providerSettings: { getModelConfig: vi.fn(), isKnownModel: vi.fn() } as never,
+        agentSettings: { resolveDeepChatAgentConfig: vi.fn().mockResolvedValue({}) } as never,
+        skillSettings: { isEnabled: () => false } as never,
+        desktopSettings: {} as never,
+        dependencies: createAgentToolDependencies({
+          resolveConversationSessionInfo: vi.fn().mockResolvedValue({
+            agentType: 'deepchat',
+            sessionKind: 'regular'
+          }),
+          browser: {
+            getToolDefinitions: () => browser.toolHandler.getToolDefinitions(),
+            callTool: (toolName, args, conversationId, runId, beforeMutation, signal) =>
+              browser.toolHandler.callTool(
+                toolName,
+                args,
+                conversationId,
+                runId,
+                beforeMutation,
+                signal
+              )
+          } as never
+        })
+      })
+      const dimResolver = createDimDesktopTools({
+        desktop: manager,
+        mcp: {
+          getAllToolDefinitions: vi.fn(async () => []),
+          callTool: vi.fn(async () => ({ content: '', rawData: { content: '' } }))
+        } as never,
+        cacheImage: vi.fn(async () => 'imgcache://mock'),
+        supportsVision: vi.fn(async () => true),
+        selection: vi.fn(async () => ({ agentId: 'deepchat', disabled: [], bridgeServerNames: [] }))
+      })
+      const dimTools = await dimResolver({ sessionId: 'w10-sess' } as never)
+      const dimType = dimTools.find((t) => t.definition.function.name === 'yo_browser_type')!
+
+      const evalVal = async (sid: string, expression: string) => {
+        const res = await browser.toolHandler.callTool('yo_browser_evaluate', { expression }, sid)
+        return (JSON.parse(res) as { result?: { value?: unknown } }).result?.value
+      }
+
+      // W10: synchronously reverted inputs must NOT report written even when input is a substring of old value
+      for (const [pagePath, inputText, expectErr, expectedValue] of [
+        ['/w10-num', '12', true, '123'],
+        ['/w10-num', '42', true, '123'],
+        ['/w10-num', '124', false, '124'],
+        ['/w10-email', 'qa', true, 'qa@example.com'],
+        ['/w10-email', 'te', true, 'qa@example.com'],
+        ['/w10-email', 'te@example.com', false, 'te@example.com']
+      ] as const) {
+        await browser.loadUrl('w10-sess', `${baseUrl}${pagePath}`)
+        await evalVal(
+          'w10-sess',
+          '(() => { const el=document.getElementById("t"); el.focus(); el.select(); })()'
+        )
+        const res = await dimType.execute(
+          {
+            id: `w10-${pagePath}-${inputText}`,
+            name: 'yo_browser_type',
+            arguments: { text: inputText },
+            sessionId: 'w10-sess',
+            turnId: 't1'
+          },
+          new AbortController().signal
+        )
+        expect(Boolean(res.isError), `${pagePath} ${inputText} => ${res.content}`).toBe(expectErr)
+        expect(await evalVal('w10-sess', 'document.getElementById("t").value')).toBe(expectedValue)
+        if (!expectErr) {
+          expect(JSON.parse(String(res.content))).toMatchObject({
+            typed: inputText.length,
+            requestedLength: inputText.length,
+            status: 'written',
+            verified: true
+          })
+        }
+      }
+
+      // W12: rich-text contenteditable NBSP whitespace conversion returns distinct non-error status with raw actualText
+      await browser.loadUrl('w10-sess', `${baseUrl}/w12-ce`)
+      for (const text of ['  1. title\n    2. content', ' Hello', 'Hello ', '  第一行\n  第二行']) {
+        await evalVal(
+          'w10-sess',
+          '(() => { const el=document.getElementById("rich"); el.innerHTML=""; el.focus(); })()'
+        )
+        const r = await dimType.execute(
+          {
+            id: `w12-rich-${text.length}`,
+            name: 'yo_browser_type',
+            arguments: { text },
+            sessionId: 'w10-sess',
+            turnId: 't1'
+          },
+          new AbortController().signal
+        )
+        expect(r.isError, `rich ${JSON.stringify(text)} => ${r.content}`).toBeFalsy()
+        const parsed = JSON.parse(String(r.content)) as {
+          status: string
+          typed: number
+          requestedLength: number
+          verified: boolean
+          whitespaceNormalized?: boolean
+          nbspConvertedCount?: number
+          actualText?: string
+          note?: string
+        }
+        expect(parsed.status).toBe('written_normalized_whitespace')
+        expect(parsed.typed).toBe(text.length)
+        expect(parsed.requestedLength).toBe(text.length)
+        expect(parsed.verified).toBe(true)
+        expect(parsed.whitespaceNormalized).toBe(true)
+        expect(parsed.nbspConvertedCount).toBeGreaterThan(0)
+        expect(parsed.actualText).toContain('\u00a0')
+        expect(parsed.note).toMatch(/U\+00A0/i)
+      }
+
+      // W12 controls: pre-wrap, plaintext-only, and textarea keep exact status === 'written'
+      for (const elId of ['prewrap', 'plain', 'ta'] as const) {
+        const text = '  1. title\n    2. content'
+        await evalVal(
+          'w10-sess',
+          `(() => { const el=document.getElementById(${JSON.stringify(elId)}); if('value' in el) el.value=''; else el.innerHTML=''; el.focus(); })()`
+        )
+        const r = await dimType.execute(
+          {
+            id: `w12-${elId}`,
+            name: 'yo_browser_type',
+            arguments: { text },
+            sessionId: 'w10-sess',
+            turnId: 't1'
+          },
+          new AbortController().signal
+        )
+        expect(r.isError).toBeFalsy()
+        expect(JSON.parse(String(r.content))).toMatchObject({
+          status: 'written',
+          typed: text.length,
+          requestedLength: text.length,
+          verified: true
+        })
+      }
+
+      // W11: history.replaceState during pending <img> subresource updates URL while preserving Loading until load finishes
+      const checkW11 = async (sid: string, trigger: () => Promise<void>) => {
+        await browser.loadUrl(sid, `${baseUrl}/w11-links`)
+        const startIdx = emitted.length
+        const triggerPromise = trigger()
+
+        await vi.waitFor(
+          () => {
+            const aliasEvents = emitted
+              .slice(startIdx)
+              .filter(
+                (e) =>
+                  e.name === 'browser.status.changed' &&
+                  (e.payload as { sessionId?: string }).sessionId === sid
+              )
+              .map(
+                (e) =>
+                  (
+                    e.payload as {
+                      status?: { loading?: boolean; page?: { url?: string; status?: string } }
+                    }
+                  ).status
+              )
+              .filter((s) => s?.page?.url === `${baseUrl}/w11-alias`)
+            expect(aliasEvents.length).toBeGreaterThanOrEqual(1)
+            for (const st of aliasEvents) {
+              expect(st?.loading).toBe(true)
+              expect(st?.page?.status).toBe(BrowserPageStatus.Loading)
+            }
+          },
+          { timeout: 4_000 }
+        )
+
+        // Interactive readyState with pending subresource must still report loading=true
+        const midStatus = await browser.getBrowserStatus(sid)
+        expect(midStatus.page?.url).toBe(`${baseUrl}/w11-alias`)
+        expect(midStatus.loading).toBe(true)
+        expect(midStatus.page?.status).toBe(BrowserPageStatus.Loading)
+        expect(await evalVal(sid, 'document.readyState')).toBe('interactive')
+
+        // Complete pending /w11-big.svg -> transitions cleanly to Ready with DONE body
+        slowAssets
+          .pop()
+          ?.end('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>')
+        await triggerPromise
+
+        await vi.waitFor(
+          () => {
+            const latest = emitted
+              .slice(startIdx)
+              .filter(
+                (e) =>
+                  e.name === 'browser.status.changed' &&
+                  (e.payload as { sessionId?: string }).sessionId === sid
+              )
+              .map(
+                (e) =>
+                  (
+                    e.payload as {
+                      status?: { loading?: boolean; page?: { url?: string; status?: string } }
+                    }
+                  ).status
+              )
+              .pop()
+            expect(latest?.page?.url).toBe(`${baseUrl}/w11-alias`)
+            expect(latest?.loading).toBe(false)
+            expect(latest?.page?.status).toBe(BrowserPageStatus.Ready)
+          },
+          { timeout: 5_000 }
+        )
+        expect(await evalVal(sid, 'document.body.innerText')).toBe('DONE')
+
+        // Control: pure history.replaceState on an already-complete document stays Ready immediately
+        const afterIdx = emitted.length
+        await evalVal(sid, "history.replaceState(null, '', '/w11-done-alias')")
+        await vi.waitFor(
+          () => {
+            const latest = emitted
+              .slice(afterIdx)
+              .filter(
+                (e) =>
+                  e.name === 'browser.status.changed' &&
+                  (e.payload as { sessionId?: string }).sessionId === sid
+              )
+              .map(
+                (e) =>
+                  (
+                    e.payload as {
+                      status?: { loading?: boolean; page?: { url?: string; status?: string } }
+                    }
+                  ).status
+              )
+              .pop()
+            expect(latest?.page?.url).toBe(`${baseUrl}/w11-done-alias`)
+            expect(latest?.loading).toBe(false)
+            expect(latest?.page?.status).toBe(BrowserPageStatus.Ready)
+          },
+          { timeout: 3_000 }
+        )
+      }
+
+      await checkW11('w11-click', async () => {
+        await browser.toolHandler.callTool('yo_browser_click', { x: 26, y: 22 }, 'w11-click')
+      })
+      await checkW11('w11-script', async () => {
+        await evalVal('w11-script', 'document.getElementById("go").click()')
+      })
+      await checkW11('w11-loadurl', async () => {
+        await browser.loadUrl('w11-loadurl', `${baseUrl}/w11-article`, 5_000)
+      })
+
+      // W13: navigate tool description and snapshot payload distinguish static vs empty-at-load-snapshot dynamic titles
+      const navDef = browser.toolHandler
+        .getToolDefinitions()
+        .find((d) => d.function.name === 'yo_browser_navigate')
+      expect(navDef?.function.description).toMatch(/yo_browser_evaluate|document\.title|snapshot/i)
+
+      const staticNav = JSON.parse(
+        await browser.toolHandler.callTool(
+          'yo_browser_navigate',
+          { url: `${baseUrl}/w13-static` },
+          'w13-sess'
+        )
+      ) as { page?: { title?: string }; titleState?: string; note?: string }
+      expect(staticNav.page?.title).toBe('Static Title')
+      expect(staticNav.titleState).toBe('populated')
+      expect(staticNav.note).toBeUndefined()
+
+      const delayedNav = JSON.parse(
+        await browser.toolHandler.callTool(
+          'yo_browser_navigate',
+          { url: `${baseUrl}/w13-delayed` },
+          'w13-sess'
+        )
+      ) as { page?: { title?: string }; titleState?: string; note?: string }
+      expect(delayedNav.page?.title).toBe('')
+      expect(delayedNav.titleState).toBe('empty_at_load_snapshot')
+      expect(delayedNav.note).toMatch(/yo_browser_evaluate/i)
+
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      expect(await evalVal('w13-sess', 'document.title')).toBe('QA TITLE')
+
+      const untitledNav = JSON.parse(
+        await browser.toolHandler.callTool(
+          'yo_browser_navigate',
+          { url: `${baseUrl}/w13-untitled` },
+          'w13-sess'
+        )
+      ) as { page?: { title?: string }; titleState?: string }
+      expect(untitledNav.page?.title).toBe('')
+      expect(untitledNav.titleState).toBe('empty_at_load_snapshot')
+      expect(await evalVal('w13-sess', 'document.title')).toBe('')
+    },
+    35_000
+  )
 })

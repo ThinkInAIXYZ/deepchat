@@ -86,11 +86,12 @@ interface TypeAfterSnapshot {
 }
 
 interface TypeVerificationOutcome {
-  status: 'written' | 'partial' | 'not_written' | 'unverified'
+  status: 'written' | 'written_normalized_whitespace' | 'partial' | 'not_written' | 'unverified'
   typed: number | null
   requestedLength: number
   actualText?: string
   verified: boolean
+  nbspConvertedCount?: number
 }
 
 interface PendingSessionInit {
@@ -357,7 +358,8 @@ function createCdpToolDefinitions(): MCPToolDefinition[] {
       type: 'function',
       function: {
         name: 'yo_browser_navigate',
-        description: 'Navigate the external Chromium CDP browser session to a URL.',
+        description:
+          'Navigate the external Chromium CDP browser session to a URL. Returns a point-in-time snapshot taken when navigation completes; dynamic SPAs or scripts may populate document.title or content asynchronously after load, so if page.title is empty or metadata looks incomplete, re-check with yo_browser_evaluate (e.g. document.title) before concluding the page is untitled.',
         parameters: {
           type: 'object',
           properties: {
@@ -477,6 +479,35 @@ function extractInsertedInputData(
   return out
 }
 
+function countNbspWhitespaceConversions(expected: string, actual: string): number {
+  if (expected.length !== actual.length) return -1
+  let converted = 0
+  for (let i = 0; i < expected.length; i += 1) {
+    const expCode = expected.charCodeAt(i)
+    const actCode = actual.charCodeAt(i)
+    if (expCode === actCode) continue
+    if (expCode === 0x20 && actCode === 0x00a0) {
+      converted += 1
+      continue
+    }
+    return -1
+  }
+  return converted
+}
+
+function matchesWithOptionalNbsp(beforePart: string, afterPart: string): boolean {
+  if (beforePart === afterPart) return true
+  if (beforePart.length !== afterPart.length) return false
+  for (let i = 0; i < beforePart.length; i += 1) {
+    const b = beforePart.charCodeAt(i)
+    const a = afterPart.charCodeAt(i)
+    if (b === a) continue
+    if ((b === 0x20 && a === 0x00a0) || (b === 0x00a0 && a === 0x20)) continue
+    return false
+  }
+  return true
+}
+
 function evaluateTypeInsertionOutcome(
   requestedText: string,
   before: TypeTargetSnapshot,
@@ -541,11 +572,18 @@ function evaluateTypeInsertionOutcome(
       }
     }
 
-    if (
-      afterValue.startsWith(prefix) &&
-      afterValue.endsWith(suffix) &&
-      afterValue.length >= prefix.length + suffix.length
-    ) {
+    const prefixMatches =
+      afterValue.length >= prefix.length + suffix.length &&
+      (afterValue.startsWith(prefix) ||
+        (before.kind === 'contenteditable' &&
+          matchesWithOptionalNbsp(prefix, afterValue.slice(0, prefix.length))))
+    const suffixMatches =
+      afterValue.length >= prefix.length + suffix.length &&
+      (afterValue.endsWith(suffix) ||
+        (before.kind === 'contenteditable' &&
+          matchesWithOptionalNbsp(suffix, afterValue.slice(afterValue.length - suffix.length))))
+
+    if (prefixMatches && suffixMatches) {
       const actualInserted = afterValue.slice(prefix.length, afterValue.length - suffix.length)
       if (afterValue === beforeValue) {
         if (before.selStart === before.selEnd) {
@@ -601,6 +639,21 @@ function evaluateTypeInsertionOutcome(
           verified: true
         }
       }
+      // W12: distinguish Chrome's rich-text contenteditable ASCII space -> NBSP (U+00A0)
+      // preservation from truncation or unreadable output while keeping raw actualText intact.
+      if (before.kind === 'contenteditable') {
+        const nbspConvertedCount = countNbspWhitespaceConversions(expectedText, actualInserted)
+        if (nbspConvertedCount > 0) {
+          return {
+            status: 'written_normalized_whitespace',
+            typed: requestedLength,
+            requestedLength,
+            actualText: actualInserted,
+            verified: true,
+            nbspConvertedCount
+          }
+        }
+      }
       if (actualInserted.length < requestedLength) {
         return {
           status: 'partial',
@@ -637,9 +690,9 @@ function evaluateTypeInsertionOutcome(
     }
   }
 
-  // W06: controls that do not expose selectionStart/selectionEnd (e.g. <input type="email">,
-  // <input type="number">). Combine input event data and DOM value instead of assuming common
-  // prefix/suffix diff equals the written character count during select-all replacements.
+  // W06 / W10: controls that do not expose selectionStart/selectionEnd (e.g. <input type="email">,
+  // <input type="number">). Guard against synchronous oninput reversion before checking substring
+  // containment so reverted values that happen to contain expectedText never report verified write.
   if (after.badInput) {
     if (afterValue === beforeValue || afterValue === '') {
       return {
@@ -652,13 +705,45 @@ function evaluateTypeInsertionOutcome(
     }
   }
 
-  if (!after.inputFired && afterValue === beforeValue) {
+  if (afterValue === beforeValue) {
+    if (!after.inputFired) {
+      return {
+        status: 'not_written',
+        typed: 0,
+        requestedLength,
+        actualText: '',
+        verified: true
+      }
+    }
+    if (afterValue === expectedText) {
+      return {
+        status: 'written',
+        typed: requestedLength,
+        requestedLength,
+        actualText: expectedText,
+        verified: true
+      }
+    }
+    if (
+      insertedData !== null &&
+      insertedData.length > 0 &&
+      insertedData.length < requestedLength &&
+      afterValue === insertedData
+    ) {
+      return {
+        status: 'partial',
+        typed: insertedData.length,
+        requestedLength,
+        actualText: insertedData,
+        verified: true
+      }
+    }
     return {
-      status: 'not_written',
-      typed: 0,
+      status: 'unverified',
+      typed: null,
       requestedLength,
-      actualText: '',
-      verified: true
+      actualText: afterValue,
+      verified: false
     }
   }
 
@@ -690,29 +775,6 @@ function evaluateTypeInsertionOutcome(
       requestedLength,
       actualText: expectedText,
       verified: true
-    }
-  }
-
-  if (afterValue === beforeValue) {
-    if (
-      insertedData !== null &&
-      insertedData.length > 0 &&
-      insertedData.length < requestedLength &&
-      afterValue.includes(insertedData)
-    ) {
-      return {
-        status: 'partial',
-        typed: insertedData.length,
-        requestedLength,
-        actualText: insertedData,
-        verified: true
-      }
-    }
-    return {
-      status: 'unverified',
-      typed: null,
-      requestedLength,
-      verified: false
     }
   }
 
@@ -823,7 +885,17 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
           if (status.loading || status.page?.status === BrowserPageStatus.Loading) {
             throw new Error(`Timed out waiting for dom-ready: ${url}`)
           }
-          return JSON.stringify(status)
+          const hasTitle = Boolean(status.page?.title?.trim())
+          return JSON.stringify({
+            ...status,
+            snapshotAt: Date.now(),
+            titleState: hasTitle ? 'populated' : 'empty_at_load_snapshot',
+            ...(status.page && !hasTitle
+              ? {
+                  note: 'document.title was empty at the initial load snapshot. Client-side scripts may set it asynchronously; re-check with yo_browser_evaluate("document.title") if you need the page title before concluding the page is untitled.'
+                }
+              : {})
+          })
         }
         case 'yo_browser_screenshot': {
           const state = this.requireActivePageSession(conversationId, toolName)
@@ -1230,6 +1302,21 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
                 targetTag: probeValue.tag
               }
             )
+          }
+
+          if (outcome.status === 'written_normalized_whitespace') {
+            const converted = outcome.nbspConvertedCount ?? 0
+            return JSON.stringify({
+              typed: outcome.typed,
+              requestedLength: outcome.requestedLength,
+              status: outcome.status,
+              verified: true,
+              targetTag: probeValue.tag,
+              actualText: outcome.actualText,
+              whitespaceNormalized: true,
+              nbspConvertedCount: converted,
+              note: `All ${outcome.requestedLength} characters were written into ${probeValue.tag}; the browser converted ${converted} ASCII space(s) (U+0020) to non-breaking spaces (U+00A0) in rich-text contenteditable.`
+            })
           }
 
           return JSON.stringify({
@@ -2189,16 +2276,23 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
       const url = typeof params.url === 'string' ? params.url : null
       if (url && (!state.mainFrameId || !frameId || frameId === state.mainFrameId)) {
         state.url = url
+        state.updatedAt = Date.now()
+        // W11: history.replaceState / pushState during an in-flight cross-document load must
+        // update the URL without clearing frameLoading/loading or flipping to Ready prematurely.
+        if (state.frameLoading || (state.loading && !state.navWaiter?.resolveOnSameDocument)) {
+          this.emitStatusChanged(state.sessionId, 'updated', this.toStatus(state.sessionId))
+          return
+        }
         state.lastError = null
         state.frameLoading = false
         state.loading = false
         state.pageStatus = BrowserPageStatus.Ready
-        state.updatedAt = Date.now()
         if (state.navWaiter?.resolveOnSameDocument) {
           this.settleNavWaiter(state, {})
         }
         void this.syncNavigationState(state.sessionId)
           .then(() => {
+            if (this.sessions.get(state.sessionId) !== state) return
             this.emitStatusChanged(state.sessionId, 'updated', this.toStatus(state.sessionId))
             if (state.previewMode !== 'stopped') {
               void this.captureAndEmitPreviewFrame(state)
@@ -2379,9 +2473,12 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
         if (typeof live.title === 'string') {
           state.title = live.title
         }
-        // W04/W05/W09: keep loading status truthful to document.readyState when no error occurred.
-        // Do not flip Loading -> Ready on the prior document's readyState while frameLoading is active.
-        if (live.readyState === 'loading') {
+        // W04/W05/W09/W11: keep loading status truthful to document.readyState and in-flight
+        // resource loading (interactive while subresources like <img> are still loading).
+        if (
+          live.readyState === 'loading' ||
+          (live.readyState === 'interactive' && state.frameLoading)
+        ) {
           state.loading = true
           state.pageStatus = BrowserPageStatus.Loading
         } else if (
