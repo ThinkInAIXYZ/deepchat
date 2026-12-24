@@ -618,6 +618,89 @@ describe('Automatic sync timing contract', () => {
     expect(eventSignals[1]?.aborted).toBe(false)
   })
 
+  it('leaves setEnabled startup to resume start() when maintenance pauses during preflight', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'deepchat-sync-enable-pause-'))
+    vi.useFakeTimers({
+      toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval']
+    })
+    let available = true
+    let releaseStatus!: () => void
+    const statusGate = new Promise<void>((resolve) => {
+      releaseStatus = resolve
+    })
+    let markStatusStarted!: () => void
+    const statusStarted = new Promise<void>((resolve) => {
+      markStatusStarted = resolve
+    })
+    const requestedPaths: string[] = []
+    const eventSignals: Array<AbortSignal | null | undefined> = []
+    let statusCalls = 0
+    const store = {
+      replicaId: 'peer',
+      subscribe: () => () => {},
+      cursor: () => 0,
+      lastStart: () => 0
+    } as unknown as SyncReplicaStore
+    automatic = new AutomaticSync({
+      directory,
+      store,
+      available: () => available,
+      changed: () => {},
+      connection: async () => ({
+        hostUrl: 'https://sync.example.test',
+        hostId: 'host',
+        token: 'token'
+      }),
+      fetch: async (input, options) => {
+        const route = new URL(String(input)).pathname
+        requestedPaths.push(route)
+        if (route.endsWith('/status')) {
+          statusCalls += 1
+          if (statusCalls === 1) {
+            markStatusStarted()
+            await statusGate
+          }
+          return Response.json({
+            protocol: 2,
+            hostId: 'host',
+            replicaId: 'host',
+            revision: 0,
+            writable: true
+          })
+        }
+        if (route.endsWith('/events')) {
+          eventSignals.push(options?.signal)
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                options?.signal?.addEventListener('abort', () => controller.close(), { once: true })
+              }
+            }),
+            { headers: { 'content-type': 'text/event-stream' } }
+          )
+        }
+        return Response.json({ cursor: 0 })
+      }
+    })
+
+    const enabling = automatic.setEnabled(true)
+    await statusStarted
+    available = false
+    await automatic.pause()
+    releaseStatus()
+    await enabling
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(automatic.status().enabled).toBe(true)
+    expect(requestedPaths).toHaveLength(1)
+    expect(eventSignals).toHaveLength(0)
+
+    available = true
+    await automatic.start()
+    await vi.waitFor(() => expect(eventSignals).toHaveLength(1))
+    expect(eventSignals[0]?.aborted).toBe(false)
+  })
+
   it('does not report failure or schedule retry when start overlaps pause of an active exchange', async () => {
     directory = await mkdtemp(join(tmpdir(), 'deepchat-sync-pause-exchange-start-'))
     vi.useFakeTimers({

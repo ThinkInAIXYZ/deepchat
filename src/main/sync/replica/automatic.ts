@@ -123,6 +123,7 @@ export class AutomaticSync {
   }
 
   async setEnabled(enabled: boolean): Promise<void> {
+    const pauseRevision = this.pauseRevision
     if (enabled) {
       if (this.deps.isEncrypted?.()) throw new Error('sync.tunnel.error.unavailable')
       if (!this.deps.available()) throw new Error('sync.tunnel.error.busy')
@@ -143,6 +144,7 @@ export class AutomaticSync {
     await this.save()
     this.update(enabled ? 'waiting' : 'off')
     if (enabled) {
+      if (this.disposed || this.pauseRevision !== pauseRevision) return
       this.started = true
       this.connect()
       this.request(true)
