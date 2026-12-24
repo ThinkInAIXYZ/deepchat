@@ -475,6 +475,93 @@ describe('Automatic sync timing contract', () => {
     expect(starts.length).toBeGreaterThan(0)
   })
 
+  it('does not retry or overwrite status when pause aborts an in-flight exchange', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'deepchat-sync-pause-exchange-'))
+    vi.useFakeTimers({
+      toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval']
+    })
+    vi.setSystemTime(new Date('2026-09-22T00:00:00Z'))
+    let available = true
+    let downloadCalled = false
+    const requestedPaths: string[] = []
+    let lastStart = 0
+    const store = {
+      replicaId: 'peer',
+      subscribe: () => () => {},
+      lastStart: () => lastStart,
+      started: (at: number) => {
+        lastStart = at
+      },
+      cursor: () => 0,
+      revision: () => 0,
+      exportWithStatus: () => ({
+        batch: { protocol: 2, replicaId: 'peer', after: 0, through: 0, units: [] },
+        blocked: false
+      }),
+      apply: async () => true
+    } as unknown as SyncReplicaStore
+    automatic = new AutomaticSync({
+      directory,
+      store,
+      available: () => available,
+      changed: () => {},
+      connection: async () => ({
+        hostUrl: 'https://sync.example.test',
+        hostId: 'host',
+        token: 'token'
+      }),
+      fetch: async (url, options) => {
+        const route = new URL(String(url)).pathname
+        requestedPaths.push(route)
+        if (route.endsWith('/events'))
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                options?.signal?.addEventListener('abort', () => controller.close(), { once: true })
+              }
+            }),
+            { headers: { 'content-type': 'text/event-stream' } }
+          )
+        if (route.endsWith('/status'))
+          return Response.json({
+            protocol: 2,
+            hostId: 'host',
+            replicaId: 'host',
+            revision: 0,
+            writable: true
+          })
+        if (route.endsWith('/cursor')) return Response.json({ cursor: 0 })
+        if (route.endsWith('/download')) {
+          downloadCalled = true
+          return new Promise<Response>((_resolve, reject) => {
+            options?.signal?.addEventListener('abort', () => reject(new Error('aborted')), {
+              once: true
+            })
+          })
+        }
+        return Response.json({})
+      }
+    })
+
+    await automatic.setEnabled(true)
+    for (let tick = 0; tick < 100 && !downloadCalled; tick++) {
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    expect(downloadCalled).toBe(true)
+    expect(automatic.status().phase).toBe('syncing')
+
+    await automatic.pause()
+    expect(automatic.status()).toMatchObject({ enabled: true, phase: 'syncing', error: null })
+
+    available = false
+    requestedPaths.length = 0
+    automatic.request(true)
+    await vi.advanceTimersByTimeAsync(180_000)
+
+    expect(requestedPaths).toHaveLength(0)
+    expect(automatic.status()).toMatchObject({ enabled: true, phase: 'syncing', error: null })
+  })
+
   it('reconnects when start overlaps an unawaited pause of an active stream', async () => {
     directory = await mkdtemp(join(tmpdir(), 'deepchat-sync-pause-start-'))
     await writeFile(

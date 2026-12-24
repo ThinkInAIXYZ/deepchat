@@ -150,7 +150,7 @@ export class AutomaticSync {
   }
 
   request(immediate = false): void {
-    if (!this.state.enabled || this.disposed) return
+    if (!this.state.enabled || !this.started || this.disposed) return
     if (this.deps.isEncrypted?.()) {
       this.update('failed', 'sync.tunnel.error.unavailable')
       return
@@ -177,7 +177,7 @@ export class AutomaticSync {
         this.flushPending = false
         this.task = this.exchange()
           .catch((error) => {
-            if (!this.state.enabled || this.disposed) return
+            if (!this.state.enabled || !this.started || this.disposed) return
             const message = error instanceof Error ? error.message : ''
             this.update(
               message === 'sync.tunnel.error.busy' ? 'busy' : 'failed',
@@ -573,6 +573,10 @@ export class AutomaticSync {
     this.pausing = pausing
     try {
       await pausing
+      if (!this.started && this.transferRetry) {
+        clearTimeout(this.transferRetry)
+        this.transferRetry = null
+      }
     } finally {
       if (this.pausing === pausing) this.pausing = null
     }
