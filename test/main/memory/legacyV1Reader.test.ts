@@ -19,7 +19,12 @@ vi.mock('@/memory/infra/legacyVssLoader', () => ({
   LegacyVssUnavailableError: class LegacyVssUnavailableError extends Error {}
 }))
 
-import { LegacyV1Reader, MigrationAbandonFence } from '@/memory/infra/legacyV1Reader'
+import {
+  LegacyV1MigrationAbandonedError,
+  LegacyV1Reader,
+  MigrationAbandonFence
+} from '@/memory/infra/legacyV1Reader'
+import { LegacyVssUnavailableError } from '@/memory/infra/legacyVssLoader'
 
 function setupReader(responses: Array<Array<Record<string, unknown>>>) {
   const connection = {
@@ -108,5 +113,69 @@ describe('LegacyV1Reader', () => {
     })
     expect(duckDbMocks.create).not.toHaveBeenCalled()
     expect(instance.connect).not.toHaveBeenCalled()
+  })
+
+  it('closes connection and instance when VSS loading fails with a non-recoverable error', async () => {
+    const { connection, instance } = setupReader([])
+    vssMocks.load.mockRejectedValue(new Error('vss load failed'))
+    const fence = new MigrationAbandonFence()
+
+    await expect(LegacyV1Reader.open('/tmp/legacy.duckdb', 2, fence)).rejects.toThrow(
+      'vss load failed'
+    )
+    expect(connection.closeSync).toHaveBeenCalledTimes(1)
+    expect(instance.closeSync).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes connection and instance when fence is abandoned during VSS loading', async () => {
+    const { connection, instance } = setupReader([])
+    const fence = new MigrationAbandonFence()
+    vssMocks.load.mockImplementation(async () => {
+      fence.abandon()
+      throw new LegacyVssUnavailableError('abandoned')
+    })
+
+    await expect(LegacyV1Reader.open('/tmp/legacy.duckdb', 2, fence)).rejects.toBeInstanceOf(
+      LegacyVssUnavailableError
+    )
+    expect(connection.closeSync).toHaveBeenCalledTimes(1)
+    expect(instance.closeSync).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes connection and instance when abandoned after connect before returning reader', async () => {
+    const { connection, instance } = setupReader([])
+    const fence = new MigrationAbandonFence()
+    vssMocks.load.mockImplementation(async () => {
+      fence.abandon()
+    })
+
+    await expect(LegacyV1Reader.open('/tmp/legacy.duckdb', 2, fence)).rejects.toBeInstanceOf(
+      LegacyV1MigrationAbandonedError
+    )
+    expect(connection.closeSync).toHaveBeenCalledTimes(1)
+    expect(instance.closeSync).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes connection and instance when ATTACH fails', async () => {
+    const { connection, instance } = setupReader([])
+    connection.run.mockRejectedValue(new Error('attach failed'))
+    const fence = new MigrationAbandonFence()
+
+    await expect(LegacyV1Reader.open('/tmp/legacy.duckdb', 2, fence)).rejects.toThrow(
+      'attach failed'
+    )
+    expect(connection.closeSync).toHaveBeenCalledTimes(1)
+    expect(instance.closeSync).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes instance when connect fails or is abandoned afterwards', async () => {
+    const { instance } = setupReader([])
+    instance.connect.mockRejectedValue(new Error('connect failed'))
+    const fence = new MigrationAbandonFence()
+
+    await expect(LegacyV1Reader.open('/tmp/legacy.duckdb', 2, fence)).rejects.toThrow(
+      'connect failed'
+    )
+    expect(instance.closeSync).toHaveBeenCalledTimes(1)
   })
 })

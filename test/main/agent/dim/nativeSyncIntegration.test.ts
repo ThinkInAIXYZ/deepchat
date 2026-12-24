@@ -249,6 +249,7 @@ describeIfNativeSqlite('Native device sync', () => {
             )
           })
         automatic = createAutomatic()
+        await automatic.loadPreferences()
         await automatic.start()
         await expect.poll(() => journalFlushFailed, { timeout: 45_000 }).toBe(true)
         await automatic.close()
@@ -263,6 +264,7 @@ describeIfNativeSqlite('Native device sync', () => {
         ).toBeUndefined()
         peer.store.started(0)
         automatic = createAutomatic()
+        await automatic.loadPreferences()
         await automatic.start()
         await expect
           .poll(() => automatic!.status().lastSuccessAt, { timeout: 45_000 })

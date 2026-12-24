@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import fs from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { KnowledgeService } from '@/knowledge'
 import { KnowledgeDatabase } from '@/knowledge/database/knowledgeDatabase'
@@ -14,18 +15,7 @@ vi.mock('@/lib/loadDuckDb', () => ({
 describe('KnowledgeDatabase initialization', () => {
   let storageRoot: string | undefined
 
-  afterEach(async () => {
-    vi.restoreAllMocks()
-    vi.mocked(loadDuckDb).mockReset()
-    if (storageRoot) await rm(storageRoot, { recursive: true, force: true })
-    storageRoot = undefined
-  })
-
-  it('cleans up and propagates a DuckDB load failure without caching the knowledge base', async () => {
-    storageRoot = await mkdtemp(path.join(os.tmpdir(), 'deepchat-knowledge-init-'))
-    const failure = new Error('DuckDB load failed')
-    vi.mocked(loadDuckDb).mockRejectedValue(failure)
-    const closeSpy = vi.spyOn(KnowledgeDatabase.prototype, 'close')
+  function createService() {
     const config: BuiltinKnowledgeConfig = {
       id: 'knowledge-1',
       description: 'Notes',
@@ -41,21 +31,81 @@ describe('KnowledgeDatabase initialization', () => {
         diffKnowledgeConfigs: vi.fn(),
         setKnowledgeConfigs: vi.fn()
       } as never,
-      storageRoot,
+      storageRoot: storageRoot!,
       files: {} as never,
       dialog: {} as never,
       embeddings: {} as never,
       events: { publishFileUpdated: vi.fn(), publishFileProgress: vi.fn() }
     })
+    return { service, config }
+  }
+
+  afterEach(async () => {
+    vi.restoreAllMocks()
+    vi.mocked(loadDuckDb).mockReset()
+    if (storageRoot) await rm(storageRoot, { recursive: true, force: true })
+    storageRoot = undefined
+  })
+
+  it('propagates a DuckDB load failure', async () => {
+    storageRoot = await mkdtemp(path.join(os.tmpdir(), 'deepchat-knowledge-init-'))
+    const failure = new Error('DuckDB load failed')
+    vi.mocked(loadDuckDb).mockRejectedValue(failure)
+    const { service, config } = createService()
 
     await expect(service.create(config)).rejects.toBe(failure)
+  })
 
-    expect(closeSpy).toHaveBeenCalledTimes(1)
-    const state = service as unknown as {
-      knowledgeBases: Map<string, unknown>
-      knowledgeBaseInitializations: Map<string, unknown>
-    }
-    expect(state.knowledgeBases.size).toBe(0)
-    expect(state.knowledgeBaseInitializations.size).toBe(0)
+  async function useRealFileSystem() {
+    const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs')
+    vi.spyOn(fs, 'existsSync').mockImplementation(actualFs.existsSync)
+    vi.spyOn(fs, 'writeFileSync').mockImplementation(actualFs.writeFileSync)
+    vi.spyOn(fs, 'readFileSync').mockImplementation(actualFs.readFileSync)
+    vi.spyOn(fs, 'mkdirSync').mockImplementation(actualFs.mkdirSync)
+    vi.spyOn(fs, 'rmSync').mockImplementation(actualFs.rmSync)
+  }
+
+  it('removes partially written database files after initialization fails so retry re-initializes', async () => {
+    await useRealFileSystem()
+    storageRoot = await mkdtemp(path.join(os.tmpdir(), 'deepchat-knowledge-init-'))
+    const failure = new Error('VSS extension load failed')
+    const run = vi.fn(async (sql: string) => {
+      if (/^(LOAD|INSTALL)\b/i.test(sql.trim())) throw failure
+    })
+    const closeSync = vi.fn()
+    const instanceCloseSync = vi.fn()
+    const create = vi.fn(async (dbPath: string) => {
+      fs.writeFileSync(dbPath, 'partial-database')
+      fs.writeFileSync(`${dbPath}.wal`, 'partial-wal')
+      return {
+        connect: vi.fn(async () => ({ run, closeSync })),
+        closeSync: instanceCloseSync
+      }
+    })
+    vi.mocked(loadDuckDb).mockResolvedValue({ DuckDBInstance: { create } } as never)
+    const { service, config } = createService()
+    const dbPath = path.join(storageRoot, 'KnowledgeBase', config.id)
+
+    await expect(service.create(config)).rejects.toBe(failure)
+    expect(closeSync).toHaveBeenCalledTimes(1)
+    expect(instanceCloseSync).toHaveBeenCalledTimes(1)
+    expect(fs.existsSync(dbPath)).toBe(false)
+    expect(fs.existsSync(`${dbPath}.wal`)).toBe(false)
+
+    run.mockImplementation(async () => undefined)
+    await expect(service.create(config)).resolves.toBeUndefined()
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(fs.existsSync(dbPath)).toBe(true)
+  })
+
+  it('does not delete a pre-existing database when initialize is called on an existing path', async () => {
+    await useRealFileSystem()
+    storageRoot = await mkdtemp(path.join(os.tmpdir(), 'deepchat-knowledge-init-'))
+    const dbPath = path.join(storageRoot, 'existing.duckdb')
+    fs.writeFileSync(dbPath, 'existing-database')
+    const database = new KnowledgeDatabase(dbPath)
+
+    await expect(database.initialize(2)).rejects.toThrow('Database already exists')
+    expect(fs.readFileSync(dbPath, 'utf8')).toBe('existing-database')
   })
 })

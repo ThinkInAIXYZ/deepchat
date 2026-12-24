@@ -60,12 +60,14 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
   }
 
   async initialize(dimensions: number, opts?: KnowledgeIndexOptions): Promise<void> {
+    let removeFilesOnFailure = false
     try {
       logger.info(`[DuckDB] Initializing DuckDB database at ${this.dbPath}`)
       if (fs.existsSync(this.dbPath)) {
         console.error(`[DuckDB] Database ${this.dbPath} already exists`)
         throw new Error('Database already exists, cannot initialize again.')
       }
+      removeFilesOnFailure = true
       logger.info(`[DuckDB] connect to db`)
       await this.create()
       logger.info(`[DuckDB] load vss extension`)
@@ -87,6 +89,15 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
     } catch (error) {
       console.error('[DuckDB] initialization failed:', error)
       await this.close()
+      if (removeFilesOnFailure) {
+        for (const filePath of [this.dbPath, `${this.dbPath}.wal`]) {
+          try {
+            fs.rmSync(filePath, { force: true })
+          } catch (cleanupError) {
+            console.error(`[DuckDB] Failed to remove incomplete file ${filePath}:`, cleanupError)
+          }
+        }
+      }
       throw error
     }
   }
