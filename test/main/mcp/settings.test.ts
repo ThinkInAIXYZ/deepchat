@@ -269,6 +269,23 @@ describe('McpSettings', () => {
     expect(servers.transcriptfetch.customHeaders).toBeUndefined()
   })
 
+  it('adds the disabled FeedMCP preset with an API key placeholder for existing users', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers.feedmcp).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://api.feedmcp.com/mcp',
+      enabled: false,
+      customHeaders: { Authorization: 'Bearer YOUR_FEEDMCP_API_KEY' }
+    })
+  })
+
   it('adds the disabled Taskade preset with browser sign-in for existing users', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()
