@@ -82,6 +82,7 @@ export async function checkVertexCredentials(
       : {})
   }
   const { GoogleAuth } = await import('google-auth-library')
+  signal?.throwIfAborted()
   const token = await abortable(new GoogleAuth(options).getAccessToken(), signal)
   if (!token) throw new Error('Vertex credential is unavailable')
   const response = await fetchWithProviderHeaders(provider, url, {
