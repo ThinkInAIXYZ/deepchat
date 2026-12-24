@@ -106,6 +106,7 @@ export class AutomaticSync {
         }
         return
       }
+      if (this.preferenceRevision !== revision) return
       this.update('failed', 'sync.tunnel.error.storageFailed')
     }
   }

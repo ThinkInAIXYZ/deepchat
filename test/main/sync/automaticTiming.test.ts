@@ -12,6 +12,7 @@ vi.unmock('node:fs')
 
 const preferenceReadControl = vi.hoisted(() => ({
   gate: null as Promise<void> | null,
+  error: null as NodeJS.ErrnoException | null,
   started: 0
 }))
 
@@ -23,6 +24,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       if (String(args[0]).endsWith('automatic.json') && preferenceReadControl.gate) {
         preferenceReadControl.started += 1
         await preferenceReadControl.gate
+        if (preferenceReadControl.error) throw preferenceReadControl.error
       }
       return actual.readFile(...args)
     }
@@ -68,6 +70,7 @@ describe('Automatic sync timing contract', () => {
   afterEach(async () => {
     await automatic?.close()
     preferenceReadControl.gate = null
+    preferenceReadControl.error = null
     preferenceReadControl.started = 0
     vi.useRealTimers()
     if (directory) await rm(directory, { recursive: true, force: true })
@@ -310,6 +313,28 @@ describe('Automatic sync timing contract', () => {
     await pendingStart
     expect(automatic.status().enabled).toBe(true)
     expect(pausedPaths).toHaveLength(0)
+  })
+
+  it('does not let a failed in-flight preference read override newer setEnabled', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'deepchat-sync-race-error-'))
+    const requestedPaths: string[] = []
+    automatic = createTrackingAutomatic(directory, requestedPaths)
+
+    let releaseGate!: () => void
+    preferenceReadControl.gate = new Promise<void>((resolve) => {
+      releaseGate = resolve
+    })
+    preferenceReadControl.error = Object.assign(new Error('I/O error'), { code: 'EIO' })
+
+    const starting = automatic.start()
+    await vi.waitFor(() => expect(preferenceReadControl.started).toBe(1))
+
+    await automatic.setEnabled(false)
+    releaseGate()
+    await starting
+
+    expect(automatic.status()).toMatchObject({ enabled: false, phase: 'off', error: null })
+    expect(requestedPaths).toHaveLength(0)
   })
 
   it('keeps saved preference visible without subscription transfers until start()', async () => {
