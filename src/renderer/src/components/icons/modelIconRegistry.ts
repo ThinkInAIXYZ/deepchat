@@ -355,6 +355,16 @@ export const resolveModelIconKey = (source: string | undefined): ModelIconKey | 
     return exactIconKey
   }
 
+  if (normalizedSource.startsWith('ainestra/')) {
+    const remainder = normalizedSource.slice('ainestra/'.length)
+    const resolved =
+      remainder && !remainder.startsWith('ainestra/')
+        ? (resolveModelIconKey(remainder) ?? 'ainestra')
+        : 'ainestra'
+    iconMatchCache.set(normalizedSource, resolved)
+    return resolved
+  }
+
   const matchedIconKey = ICON_CANDIDATE_KEYS.find((key) =>
     key === 'infer' || key === 'bf16' || key === 'beatapi' || key === 'ainestra'
       ? normalizedSource === key || normalizedSource.startsWith(`${key}/`)

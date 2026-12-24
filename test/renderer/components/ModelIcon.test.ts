@@ -126,20 +126,25 @@ describe('ModelIcon', () => {
     expect(substringModel.get('img').attributes('alt')).toBe('default')
   })
 
-  it('gives Ainestra Cloud its monochrome mark only for exact or ainestra/ prefixed ids', async () => {
+  it('gives Ainestra Cloud its monochrome mark while preserving family icons for ainestra/ prefixed ids', async () => {
     const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
     const ainestraIcon = (await import('@/assets/llm-icons/ainestra.svg?url')).default
+    const openaiIcon = (await import('@/assets/llm-icons/openai.svg?url')).default
     const deepseekIcon = (await import('@/assets/llm-icons/deepseek-color.svg?url')).default
     const claudeIcon = (await import('@/assets/llm-icons/claude-color.svg?url')).default
     const provider = mount(ModelIcon, { props: { modelId: 'ainestra', isDark: true } })
-    const router = mount(ModelIcon, { props: { modelId: 'ainestra/gpt-5.6-sol' } })
+    const customRoute = mount(ModelIcon, { props: { modelId: 'ainestra/custom-route' } })
+    const prefixedGpt = mount(ModelIcon, { props: { modelId: 'ainestra/gpt-5.6-sol' } })
+    const prefixedDeepseek = mount(ModelIcon, { props: { modelId: 'ainestra/deepseek-v4-pro' } })
     const deepseekModel = mount(ModelIcon, { props: { modelId: 'deepseek-v4-pro' } })
     const claudeModel = mount(ModelIcon, { props: { modelId: 'claude-opus-4-8' } })
     const substringModel = mount(ModelIcon, { props: { modelId: 'example-ainestra-model' } })
 
     expect(provider.get('img').attributes('src')).toBe(ainestraIcon)
     expect(provider.get('img').classes()).toContain('invert')
-    expect(router.get('img').attributes('src')).toBe(ainestraIcon)
+    expect(customRoute.get('img').attributes('src')).toBe(ainestraIcon)
+    expect(prefixedGpt.get('img').attributes('src')).toBe(openaiIcon)
+    expect(prefixedDeepseek.get('img').attributes('src')).toBe(deepseekIcon)
     expect(deepseekModel.get('img').attributes('src')).toBe(deepseekIcon)
     expect(claudeModel.get('img').attributes('src')).toBe(claudeIcon)
     expect(substringModel.get('img').attributes('alt')).toBe('default')
