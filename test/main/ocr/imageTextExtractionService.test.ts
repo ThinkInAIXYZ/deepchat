@@ -8,6 +8,7 @@ import {
   type LightOcrRecognitionPort
 } from '../../../src/main/ocr/imageTextExtractionService'
 import { OcrArtifactStore } from '../../../src/main/ocr/ocrArtifactStore'
+import { OcrSourceSnapshotBudget } from '../../../src/main/ocr/ocrSourceSnapshotBudget'
 import type { OcrCacheKeyProvider } from '../../../src/main/ocr/ocrCacheKeyProvider'
 import type {
   LightOcrEngineStatus,
@@ -177,6 +178,62 @@ describe('ImageTextExtractionService', () => {
     rejectSharp(new Error('sharp load failed'))
     expect(await failure).toBeInstanceOf(Error)
     expect(service.hasActiveExtractions()).toBe(false)
+    service.close()
+  })
+
+  it('cancels revision resolution without stopping shared Sharp load for other callers', async () => {
+    let rejectSharp!: (error: unknown) => void
+    const sharpLoad = new Promise((_resolve, reject) => {
+      rejectSharp = reject
+    })
+    loadSharpMock.mockReturnValue(sharpLoad)
+    const snapshotBudget = new OcrSourceSnapshotBudget()
+    const processHost = createProcessHost()
+    const service = new ImageTextExtractionService({
+      processHost,
+      artifactStore,
+      lightOcrVersion: '0.3.4',
+      bundleId: 'bundle-1',
+      snapshotBudget,
+      snapshotReader: async () => ({
+        bytes: Buffer.from('snapshot'),
+        sourceSha256: 'd'.repeat(64)
+      })
+    })
+    const cancelledController = new AbortController()
+    const retainedController = new AbortController()
+    const retainedRemoveListener = vi.spyOn(retainedController.signal, 'removeEventListener')
+    const cancelled = service.extract({
+      filePath: '/cancelled.png',
+      maxFileSize: 1024,
+      backend: 'auto',
+      signal: cancelledController.signal
+    })
+    const retained = service.extract({
+      filePath: '/retained.png',
+      maxFileSize: 1024,
+      backend: 'auto',
+      signal: retainedController.signal
+    })
+    const retainedResult = retained.then(
+      () => null,
+      (error: unknown) => error
+    )
+
+    await vi.waitFor(() => expect(loadSharpMock).toHaveBeenCalled())
+    await vi.waitFor(() => expect(snapshotBudget.getStatus().reservedSnapshots).toBe(2))
+    cancelledController.abort()
+
+    await expect(cancelled).rejects.toMatchObject({ code: 'cancelled' })
+    expect(snapshotBudget.getStatus().reservedSnapshots).toBe(1)
+    expect(service.hasActiveExtractions()).toBe(true)
+    expect(processHost.prepare).not.toHaveBeenCalled()
+
+    rejectSharp(new Error('sharp load failed'))
+    expect(await retainedResult).toBeInstanceOf(Error)
+    expect(snapshotBudget.getStatus().reservedSnapshots).toBe(0)
+    expect(service.hasActiveExtractions()).toBe(false)
+    expect(retainedRemoveListener).toHaveBeenCalledWith('abort', expect.any(Function))
     service.close()
   })
 

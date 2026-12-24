@@ -273,7 +273,7 @@ export class ImageTextExtractionService implements ImageTextExtractionPort {
     this.pendingRevisionResolutions += 1
     let preprocessingRevision: string
     try {
-      preprocessingRevision = await this.resolvePreprocessingRevision()
+      preprocessingRevision = await this.resolvePreprocessingRevision(input.signal)
     } finally {
       this.pendingRevisionResolutions -= 1
     }
@@ -292,9 +292,10 @@ export class ImageTextExtractionService implements ImageTextExtractionPort {
     return this.flights.join(flight, input.signal)
   }
 
-  private async resolvePreprocessingRevision(): Promise<string> {
+  private async resolvePreprocessingRevision(signal?: AbortSignal): Promise<string> {
     if (this.preprocessingRevision) return this.preprocessingRevision
-    this.resolvedPreprocessingRevision ??= await getOcrPreprocessingRevision()
+    const resolved = await raceWithAbort(getOcrPreprocessingRevision(), signal)
+    this.resolvedPreprocessingRevision ??= resolved
     return this.resolvedPreprocessingRevision
   }
 
@@ -639,4 +640,35 @@ function normalizeRuntimeError(error: unknown): Error {
 
 function cancelledError(): ImageTextExtractionError {
   return new ImageTextExtractionError('cancelled', 'OCR extraction was cancelled')
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise
+  return new Promise<T>((resolve, reject) => {
+    let finished = false
+    const finish = () => {
+      if (finished) return
+      finished = true
+      signal.removeEventListener('abort', onAbort)
+    }
+    const onAbort = () => {
+      finish()
+      reject(cancelledError())
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    if (signal.aborted) {
+      onAbort()
+      return
+    }
+    promise.then(
+      (value) => {
+        finish()
+        resolve(value)
+      },
+      (error) => {
+        finish()
+        reject(error)
+      }
+    )
+  })
 }
