@@ -86,7 +86,8 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
       await this.setDatabaseVersion(CURRENT_DB_VERSION)
     } catch (error) {
       console.error('[DuckDB] initialization failed:', error)
-      this.close()
+      await this.close()
+      throw error
     }
   }
 
