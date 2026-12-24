@@ -41,6 +41,7 @@ export class AutomaticSync {
   private flushPending = false
   private lastChange = 0
   private disposed = false
+  private started = false
   private readonly unsubscribe: () => void
   private readonly native: SyncNativeBatches
   private readonly outgoing: SyncBatchFiles
@@ -63,7 +64,9 @@ export class AutomaticSync {
     this.native = new SyncNativeBatches(path.join(deps.directory, 'replica-native'), deps.native)
     this.outgoing = new SyncBatchFiles(path.join(deps.directory, 'outgoing'))
     this.incoming = new SyncBatchFiles(path.join(deps.directory, 'incoming'))
-    this.unsubscribe = deps.store.subscribe(() => this.request())
+    this.unsubscribe = deps.store.subscribe(() => {
+      if (this.started) this.request()
+    })
   }
 
   status(): SyncAutomaticStatus {
@@ -83,6 +86,7 @@ export class AutomaticSync {
   }
 
   start(): void {
+    this.started = true
     if (this.state.enabled) this.connect()
   }
 
@@ -105,6 +109,7 @@ export class AutomaticSync {
     await this.save()
     this.update(enabled ? 'waiting' : 'off')
     if (enabled) {
+      this.started = true
       this.connect()
       this.request(true)
     }

@@ -60,15 +60,20 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
   }
 
   async initialize(dimensions: number, opts?: KnowledgeIndexOptions): Promise<void> {
-    let removeFilesOnFailure = false
+    const walPath = `${this.dbPath}.wal`
+    let filesToRemoveOnFailure: string[] = []
     try {
       logger.info(`[DuckDB] Initializing DuckDB database at ${this.dbPath}`)
       if (fs.existsSync(this.dbPath)) {
         console.error(`[DuckDB] Database ${this.dbPath} already exists`)
         throw new Error('Database already exists, cannot initialize again.')
       }
-      removeFilesOnFailure = true
+      if (fs.existsSync(walPath)) {
+        console.error(`[DuckDB] WAL file ${walPath} already exists`)
+        throw new Error('Database WAL already exists, cannot initialize again.')
+      }
       logger.info(`[DuckDB] connect to db`)
+      filesToRemoveOnFailure = [this.dbPath, walPath].filter((filePath) => !fs.existsSync(filePath))
       await this.create()
       logger.info(`[DuckDB] load vss extension`)
       await this.installAndLoadExtension('vss', async () => {
@@ -89,13 +94,11 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
     } catch (error) {
       console.error('[DuckDB] initialization failed:', error)
       await this.close()
-      if (removeFilesOnFailure) {
-        for (const filePath of [this.dbPath, `${this.dbPath}.wal`]) {
-          try {
-            fs.rmSync(filePath, { force: true })
-          } catch (cleanupError) {
-            console.error(`[DuckDB] Failed to remove incomplete file ${filePath}:`, cleanupError)
-          }
+      for (const filePath of filesToRemoveOnFailure) {
+        try {
+          fs.rmSync(filePath, { force: true })
+        } catch (cleanupError) {
+          console.error(`[DuckDB] Failed to remove incomplete file ${filePath}:`, cleanupError)
         }
       }
       throw error

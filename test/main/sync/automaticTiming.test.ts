@@ -195,4 +195,107 @@ describe('Automatic sync timing contract', () => {
       )
     )
   })
+
+  it('keeps saved preference visible without subscription transfers until start()', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'deepchat-sync-subscription-gate-'))
+    await writeFile(
+      join(directory, 'automatic.json'),
+      JSON.stringify({ enabled: true, lastSuccessAt: null })
+    )
+    vi.useFakeTimers({
+      toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval']
+    })
+    vi.setSystemTime(new Date('2026-09-22T00:00:00Z'))
+    let notifyChange = () => {}
+    const starts: number[] = []
+    const requestedPaths: string[] = []
+    let lastStart = 0
+    const store = {
+      replicaId: 'peer',
+      subscribe: (listener: () => void) => {
+        notifyChange = listener
+        return () => {}
+      },
+      lastStart: () => lastStart,
+      started: (at: number) => {
+        lastStart = at
+        starts.push(at)
+      },
+      cursor: () => 0,
+      revision: () => 0,
+      exportWithStatus: () => ({
+        batch: { protocol: 2, replicaId: 'peer', after: 0, through: 0, units: [] },
+        blocked: false
+      }),
+      apply: async () => true
+    } as unknown as SyncReplicaStore
+    const data = gzipSync(
+      JSON.stringify({ protocol: 2, replicaId: 'host', after: 0, through: 0, units: [] })
+    )
+    const manifest = {
+      id: createHash('sha256').update(data).digest('hex'),
+      size: data.length,
+      parts: 1,
+      through: 0,
+      replicaId: 'host'
+    }
+    automatic = new AutomaticSync({
+      directory,
+      store,
+      available: () => true,
+      changed: () => {},
+      connection: async () => ({
+        hostUrl: 'https://sync.example.test',
+        hostId: 'host',
+        token: 'token'
+      }),
+      fetch: async (url, options) => {
+        const route = new URL(String(url)).pathname
+        requestedPaths.push(route)
+        if (route.endsWith('/events'))
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                const heartbeat = setInterval(
+                  () => controller.enqueue(new TextEncoder().encode(': heartbeat\n\n')),
+                  25_000
+                )
+                options?.signal?.addEventListener(
+                  'abort',
+                  () => {
+                    clearInterval(heartbeat)
+                    controller.close()
+                  },
+                  { once: true }
+                )
+              }
+            }),
+            { headers: { 'content-type': 'text/event-stream' } }
+          )
+        if (route.endsWith('/part')) return new Response(data)
+        return Response.json(
+          route.endsWith('/status')
+            ? { protocol: 2, hostId: 'host', replicaId: 'host', revision: 0, writable: true }
+            : route.endsWith('/cursor')
+              ? { cursor: 0 }
+              : manifest
+        )
+      }
+    })
+
+    await automatic.loadPreferences()
+    expect(automatic.status()).toMatchObject({ enabled: true, phase: 'waiting' })
+
+    notifyChange()
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(automatic.status().enabled).toBe(true)
+    expect(starts).toHaveLength(0)
+    expect(requestedPaths).toHaveLength(0)
+
+    automatic.start()
+    await vi.advanceTimersByTimeAsync(10_000)
+    notifyChange()
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(starts.length).toBeGreaterThan(0)
+  })
 })

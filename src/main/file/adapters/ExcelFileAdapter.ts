@@ -6,9 +6,12 @@ type XlsxModule = typeof import('xlsx')
 let xlsxModulePromise: Promise<XlsxModule> | null = null
 
 function loadXlsx(): Promise<XlsxModule> {
-  xlsxModulePromise ??= import('xlsx').then((module) =>
-    module.default ? { ...module.default, ...module } : module
-  )
+  xlsxModulePromise ??= import('xlsx')
+    .then((module) => (module.default ? { ...module.default, ...module } : module))
+    .catch((error: unknown) => {
+      xlsxModulePromise = null
+      throw error
+    })
   return xlsxModulePromise
 }
 
