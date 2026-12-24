@@ -4,9 +4,11 @@ import path from 'path'
 import { zipSync, strToU8 } from 'fflate'
 import sharp from 'sharp'
 import { afterEach, describe, expect, it } from 'vitest'
+import * as XLSX from 'xlsx'
 import { CodeFileAdapter } from '../../../src/main/file/adapters/CodeFileAdapter'
 import { CsvFileAdapter } from '../../../src/main/file/adapters/CsvFileAdapter'
 import { DocFileAdapter } from '../../../src/main/file/adapters/DocFileAdapter'
+import { ExcelFileAdapter } from '../../../src/main/file/adapters/ExcelFileAdapter'
 import { ImageFileAdapter } from '../../../src/main/file/adapters/ImageFileAdapter'
 import { OpenDocumentFileAdapter } from '../../../src/main/file/adapters/OpenDocumentFileAdapter'
 import { PptFileAdapter } from '../../../src/main/file/adapters/PptFileAdapter'
@@ -127,6 +129,24 @@ describe('file adapters', () => {
     expect(content).toContain('| Ada | "unfinished |')
     expect(content).toContain('| Grace | Engineer |')
     expect(content).toContain('| Alan | two lines |')
+  })
+
+  it('keeps an Excel cell with line breaks or tabs in its row and column', async () => {
+    const workbook = XLSX.utils.book_new()
+    const sheet = XLSX.utils.aoa_to_sheet([
+      ['Name', 'Address', 'City'],
+      ['Ada', '1 Main St\nFloor 2\r\nDoor\t3', 'London'],
+      ...Array.from({ length: 8 }, (_, i) => [`Person ${i + 3}`, `Street ${i + 3}`, 'Paris'])
+    ])
+    XLSX.utils.book_append_sheet(workbook, sheet, 'People')
+    const bytes = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer
+    const adapter = new ExcelFileAdapter(await createTempFile('people.xlsx', bytes), 1024 * 1024)
+
+    const lines = (await adapter.getContent())?.split('\n')
+    expect(lines).toHaveLength(11)
+    expect(lines?.[2]).toBe('Ada\t1 Main St Floor 2 Door 3\tLondon')
+    // The preview holds ten rows, so the last one must still be there
+    expect(await adapter.getLLMContent()).toContain('Person 10\tStreet 10\tParis')
   })
 
   describe('PowerPoint files', () => {
