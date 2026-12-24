@@ -269,6 +269,41 @@ describe('McpSettings', () => {
     expect(servers.transcriptfetch.customHeaders).toBeUndefined()
   })
 
+  it('adds the disabled Taskade preset with browser sign-in for existing users', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers.taskade).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://www.taskade.com/mcp',
+      enabled: false
+    })
+    expect(servers.taskade.customHeaders).toBeUndefined()
+  })
+
+  it('adds the disabled Claude-Mem preset with pinned npx stdio arguments', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers['claude-mem']).toMatchObject({
+      type: 'stdio',
+      command: 'npx',
+      args: ['-y', 'claude-mem@17.18.1', 'mcp'],
+      env: {},
+      enabled: false
+    })
+  })
+
   it('adds the disabled Revenue Scout preset with only read permissions', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()
@@ -306,6 +341,58 @@ describe('McpSettings', () => {
       env: { TAVILY_API_KEY: 'configured' },
       enabled: true
     })
+  })
+
+  it.each(['makersmcp@0.2.8', 'makersmcp@0.2.9', 'makersmcp@0.2.10'])(
+    'moves the stock MakersMCP entry of a beta to the current version: %s',
+    async (pin) => {
+      const { McpSettings } = await loadHelper('darwin')
+      const settings = new McpSettings()
+      const store = (settings as any).mcpStore
+      const preset = (await settings.getMcpServers()).makersmcp
+      const saved = {
+        ...preset,
+        args: ['-y', pin],
+        env: { MAKERSMCP_OUT: '~/Desktop/kits' },
+        enabled: true
+      }
+      store.set('mcpServers', { makersmcp: saved })
+
+      settings.onUpgrade('1.2.1-beta.4')
+
+      expect(preset.args).not.toEqual(saved.args)
+      expect((await settings.getMcpServers()).makersmcp).toEqual({
+        ...saved,
+        args: preset.args,
+        configGeneration: preset.configGeneration! + 1
+      })
+    }
+  )
+
+  it.each([
+    { command: 'bunx', args: ['-y', 'makersmcp@0.2.8'] },
+    { command: 'npx', args: ['-y', 'makersmcp@0.2.7'] },
+    { command: 'npx', args: ['-y', 'makersmcp@0.2.8', '--custom'] }
+  ])('keeps a customized MakersMCP entry on upgrade: $command $args', async (custom) => {
+    const { McpSettings } = await loadHelper('darwin')
+    const settings = new McpSettings()
+    const store = (settings as any).mcpStore
+    const preset = (await settings.getMcpServers()).makersmcp
+    store.set('mcpServers', { makersmcp: { ...preset, ...custom } })
+
+    settings.onUpgrade('1.2.1-beta.4')
+
+    expect((await settings.getMcpServers()).makersmcp).toMatchObject(custom)
+  })
+
+  it('does not bring a removed MakersMCP preset back on upgrade', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const settings = new McpSettings()
+    await settings.removeMcpServer('makersmcp')
+
+    settings.onUpgrade('1.2.1-beta.4')
+
+    expect((await settings.getMcpServers()).makersmcp).toBeUndefined()
   })
 
   it('migrates legacy builtin knowledge configs out of MCP env', async () => {

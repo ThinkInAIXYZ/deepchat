@@ -1,4 +1,5 @@
 import type { CliLauncherReason, CliLauncherStatus } from '@/cli/launcherService'
+import type { MainShutdownActionClaim } from './mainShutdownCoordinator'
 
 export type ApplicationDataResetType = 'chat' | 'knowledge' | 'config' | 'all'
 
@@ -14,7 +15,7 @@ type ApplicationDataResetLogger = Readonly<{
 export type ApplicationDataResetDependencies = Readonly<{
   cliLauncher: CliLauncherResetPort
   logger: ApplicationDataResetLogger
-  stop(): Promise<void>
+  stop(): Promise<MainShutdownActionClaim | undefined>
   resetDataByType(resetType: ApplicationDataResetType): Promise<void>
 }>
 
@@ -72,9 +73,13 @@ export async function coordinateApplicationDataReset(
   resetType: ApplicationDataResetType,
   dependencies: ApplicationDataResetDependencies
 ): Promise<void> {
-  await dependencies.stop()
-  if (resetType === 'all') {
-    await removeOwnedLauncherForReset(dependencies.cliLauncher, dependencies.logger)
-  }
-  await dependencies.resetDataByType(resetType)
+  const claim = await dependencies.stop()
+  if (!claim) throw new Error('Application shutdown is already owned')
+
+  await claim.run(async () => {
+    if (resetType === 'all') {
+      await removeOwnedLauncherForReset(dependencies.cliLauncher, dependencies.logger)
+    }
+    await dependencies.resetDataByType(resetType)
+  })
 }

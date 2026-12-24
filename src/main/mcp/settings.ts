@@ -516,18 +516,55 @@ const DEFAULT_MCP_SERVERS = {
     },
     makersmcp: {
       command: 'npx',
-      args: ['-y', 'makersmcp@0.2.8'],
+      args: ['-y', 'makersmcp@0.2.12'],
       env: { MAKERSMCP_OUT: '~/makersmcp' },
       descriptions:
-        'MakersMCP: free, open source kits for makers, run on this computer with no account or key: easybrandkit, easyfontkit, easyscreenshotkit, launch-film, reframekit, easycaptionkit, musicfit and voiceoverfit, for brand kits, site fonts, screenshots and demo videos, launch films, reframed videos, captions, and music or a voice fitted to a video. Most kits need Chrome, Chromium, Edge or Brave, and the video, music and voice kits ffmpeg 4.4 or newer. Files go to ~/makersmcp, or next to the video a tool changes. The hosted server at https://mcp.makersmcp.com/v1 needs nothing installed, only a free account. Docs: https://makersmcp.com/setup/',
+        'MakersMCP: free, open source kits for makers, run on this computer with no account or key: easybrandkit, easyfontkit, easyscreenshotkit, launch-film, reframekit, easycaptionkit, musicfit, voiceoverfit and easysfxkit, for brand kits, site fonts, screenshots and demo videos, launch films, reframed videos, captions, music or a voice fitted to a video, and sound effects on its moments. Most kits need Chrome, Chromium, Edge or Brave, and the video, music, voice and sound effect kits ffmpeg 4.4 or newer. Files go to ~/makersmcp, or next to the video a tool changes. The hosted server at https://mcp.makersmcp.com/v1 needs nothing installed, only a free account. Docs: https://makersmcp.com/setup/',
       icons: '🧰',
       disable: false,
       type: 'stdio' as MCPServerType
+    },
+    'claude-mem': {
+      command: 'npx',
+      args: ['-y', 'claude-mem@17.18.1', 'mcp'],
+      env: {},
+      descriptions:
+        'Claude-Mem MCP: local-first persistent memory stored on your machine (no cloud account or API key); requires the local worker from npx claude-mem install. Search, browse timeline context, fetch observations and save memories across sessions (search, timeline, get_observations, save_memory). Runs locally via npx. Docs: https://github.com/thedotmack/claude-mem#readme',
+      icons: '🧠',
+      disable: false,
+      type: 'stdio' as MCPServerType
+    },
+    'magic-hour': {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Magic Hour MCP: create and edit images, video and audio, including text to video, image to video, lip sync and voice generation. Requires a Magic Hour API key from https://magichour.ai/developer. Set the Authorization header to Bearer YOUR_MAGIC_HOUR_API_KEY. Creating media uses your Magic Hour credits. Docs: https://docs.magichour.ai/integration/model-context-protocol',
+      icons: '🎬',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://mcp.magichour.ai/?profile=core',
+      customHeaders: {
+        Authorization: 'Bearer YOUR_MAGIC_HOUR_API_KEY'
+      }
+    },
+    taskade: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Taskade MCP: read and update projects, tasks, AI agents and automations in your Taskade workspace. Sign in with your Taskade account in the browser (OAuth). No API key needed. Works on every Taskade plan, Free included. Docs: https://www.taskade.com/docs/mcp',
+      icons: '✅',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://www.taskade.com/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
 }
 const BUILT_IN_SERVER_NAMES = new Set<string>(Object.keys(DEFAULT_MCP_SERVERS.mcpServers))
+// MakersMCP versions that have been the stock preset; an upgrade replaces them.
+const SUPERSEDED_MAKERSMCP_PINS = ['makersmcp@0.2.8', 'makersmcp@0.2.9', 'makersmcp@0.2.10']
 export const SYSTEM_INMEM_MCP_SERVERS: Record<string, MCPServerConfig> = {}
 
 export class McpSettings {
@@ -715,6 +752,21 @@ export class McpSettings {
     }
 
     return servers
+  }
+
+  private updateStockMakersMcpVersion(): void {
+    const servers = this.mcpStore.get<Record<string, MCPServerConfig>>('mcpServers', {})
+    const current = servers.makersmcp
+    const isSupersededStock =
+      current?.command === 'npx' &&
+      SUPERSEDED_MAKERSMCP_PINS.some(
+        (pin) => JSON.stringify(current.args) === JSON.stringify(['-y', pin])
+      )
+    if (!isSupersededStock) return
+
+    const updated = { ...current, args: [...DEFAULT_MCP_SERVERS.mcpServers.makersmcp.args] }
+    servers.makersmcp = { ...updated, ...normalizeMcpServerIdentity(updated, current) }
+    this.mcpStore.set('mcpServers', servers)
   }
 
   private getRemovedBuiltInServers(): string[] {
@@ -1414,6 +1466,12 @@ export class McpSettings {
       )
     } catch (error) {
       console.error('Error occurred while removing deprecated built-in MCP servers:', error)
+    }
+
+    try {
+      this.updateStockMakersMcpVersion()
+    } catch (error) {
+      console.error('Error occurred while updating the stock MakersMCP version:', error)
     }
 
     try {

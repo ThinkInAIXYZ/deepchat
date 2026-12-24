@@ -1008,32 +1008,29 @@ export class WorkspaceService implements WorkspaceServicePort {
     }
 
     const relativePath = filePath ? this.toRelativeWorkspacePath(repoRoot, filePath) : null
-    const fileArgs = relativePath ? ['--', relativePath] : []
+    // relativePath is relative to the repository root, so Git must run there: the workspace may be a
+    // subfolder of the repository. `:(literal)` keeps names like `[id]` from matching siblings.
+    const cwd = relativePath ? repoRoot : workspacePath
+    const fileArgs = relativePath ? ['--', `:(literal)${relativePath}`] : []
 
     try {
       const [staged, unstaged] = await Promise.all([
-        this.runGitCommand(workspacePath, [
-          ...GIT_DIFF_ARGS,
-          '--cached',
-          '--find-renames',
-          ...fileArgs
-        ]),
-        this.runGitCommand(workspacePath, [...GIT_DIFF_ARGS, '--find-renames', ...fileArgs])
+        this.runGitCommand(cwd, [...GIT_DIFF_ARGS, '--cached', '--find-renames', ...fileArgs]),
+        this.runGitCommand(cwd, [...GIT_DIFF_ARGS, '--find-renames', ...fileArgs])
       ])
 
       let resolvedUnstaged = unstaged ?? ''
 
       if (relativePath && !staged && !resolvedUnstaged) {
-        const untracked = await this.runGitCommand(workspacePath, [
+        const untracked = await this.runGitCommand(cwd, [
           'ls-files',
           '--others',
           '--exclude-standard',
-          '--',
-          relativePath
+          ...fileArgs
         ])
 
         if (untracked && untracked.trim()) {
-          resolvedUnstaged = await this.runGitDiffNoIndex(workspacePath, relativePath)
+          resolvedUnstaged = await this.runGitDiffNoIndex(cwd, relativePath)
         }
       }
 
@@ -1050,10 +1047,10 @@ export class WorkspaceService implements WorkspaceServicePort {
     }
   }
 
-  private async runGitDiffNoIndex(workspacePath: string, relativePath: string): Promise<string> {
+  private async runGitDiffNoIndex(repoRoot: string, relativePath: string): Promise<string> {
     try {
       return (
-        (await this.runGitCommand(workspacePath, [
+        (await this.runGitCommand(repoRoot, [
           'diff',
           '--no-index',
           '--no-ext-diff',

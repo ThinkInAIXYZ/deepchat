@@ -576,6 +576,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <a href="https://xiu.ai">XiuAI</a>
     </td>
     <td>
+      <img src="./src/renderer/src/assets/llm-icons/fluence.svg" width="50" height="50" alt="Fluence Icon"><br/>
+      <a href="https://inference.fluence.cloud">Fluence</a>
+    </td>
+    <td>
       <img src="./src/renderer/src/assets/llm-icons/heabsy.svg" width="50" height="50" alt="Heabsy Icon"><br/>
       <a href="https://heabsy.com">Heabsy</a>
     </td>
@@ -614,6 +618,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
     <td>
       <img src="./src/renderer/src/assets/llm-icons/scrokroad.svg" width="50" height="50" alt="Scrokroad Icon"><br/>
       <a href="https://scrokroad.com">Scrokroad</a>
+    </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/beatapi.svg" width="50" height="50" alt="BeatAPI Icon"><br/>
+      <a href="https://beatapi.io">BeatAPI</a>
     </td>
   </tr>
 

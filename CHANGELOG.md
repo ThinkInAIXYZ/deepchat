@@ -1,5 +1,37 @@
 # Changelog
 
+## v1.2.1-beta.5 (2026-12-23)
+- Added Fluence as a built-in OpenAI-compatible provider with API-key authentication and chat model discovery.
+- Added BeatAPI as a built-in OpenAI-compatible provider with API-key authentication and model discovery.
+- Added optional claude-mem and Magic Hour MCP presets. Both are listed but disabled by default.
+- Updated the MakersMCP preset to 0.2.10 with security fixes and migrated stock configurations from earlier preset versions while preserving custom commands.
+- Fixed stdio MCP connections when the server configuration omits `args` or provides a non-array value.
+- Fixed MiniMax adaptive thinking so free M3 gateway models do not enable it, while M4-Highspeed keeps the intended fallback behavior.
+- Fixed the expanded sidebar so the collapse tooltip no longer blocks Settings, and button focus remains stable when tooltips change.
+- Fixed conversation search to treat `%`, `_`, and `\` literally instead of SQL wildcards.
+- Fixed Enter handling during IME composition in Settings search and custom chat answers.
+- Fixed Telegram Markdown links so emphasis and balanced parentheses in URLs do not corrupt the target.
+- Fixed Nowledge Mem connection verification to inspect paginated MCP tool listings before rejecting a valid context tool.
+- 新增 Fluence 内置 OpenAI 兼容服务商，支持 API Key 认证与聊天模型发现。
+- 新增 BeatAPI 内置 OpenAI 兼容服务商，支持 API Key 认证与模型发现。
+- MCP 中心新增可选的 claude-mem 与 Magic Hour 预设；两者默认列出但保持禁用。
+- 将 MakersMCP 预设更新至 0.2.10，包含安全修复，并将早期预设版本的默认配置迁移到新版，同时保留自定义命令。
+- 修复 stdio MCP 服务器配置省略 `args` 或提供非数组值时连接失败的问题。
+- 修复 MiniMax 自适应思考策略：免费 M3 网关模型不再启用该策略，M4-Highspeed 保留预期的回退行为。
+- 修复展开侧边栏时折叠提示遮挡设置按钮的问题，并确保提示变化时按钮焦点保持稳定。
+- 修复会话搜索，使 `%`、`_` 和 `\` 按字面匹配，而不再作为 SQL 通配符。
+- 修复设置搜索与自定义聊天回答在输入法组合期间误处理 Enter 键的问题。
+- 修复 Telegram Markdown 链接，避免强调格式和 URL 中的平衡括号破坏目标地址。
+- 修复 Nowledge Mem 连接验证，检查分页 MCP 工具列表后再判断上下文工具是否可用。
+
+## v1.2.1-beta.4 (2026-12-22)
+- Added the optional MakersMCP preset to MCP Center for local maker kits. It is listed but disabled by default.
+- Fixed Word document pagination so top-level headings stay with their sections and start on the correct page when introductory text appears first.
+- Fixed text, code, and CSV files encoded as UTF-16 with a byte order mark so knowledge-base indexing and workspace previews read them correctly.
+- MCP 中心新增可选的 MakersMCP 预设，用于本地创作工具套件；默认列出但保持禁用。
+- 修复 Word 文档分页，使正文前有引导文字时，顶层标题仍与所属章节保持在一起并从正确的页面开始。
+- 修复带字节顺序标记的 UTF-16 文本、代码和 CSV 文件读取，确保知识库索引与工作区预览显示正确内容。
+
 ## v1.2.1-beta.3 (2026-12-21)
 - Fixed an upgrade issue where an old cache could hide the default settings for models such as GPT-6.3 Astra. DeepChat now uses the newer model catalog even when offline.
 - Fixed New API Chat and Responses requests when the gateway URL omits `/v1`. DeepChat preserves the configured hostname and proxy path.
