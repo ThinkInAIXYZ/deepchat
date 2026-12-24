@@ -817,22 +817,24 @@ export function ThinkBlock(props: { block: ChatMessageBlock }) {
         reveal
         class="w-full"
         content={
-          <View
-            testID={`think-block-content-${props.block.id}`}
-            class="w-full ml-2 pl-3 pt-1 pb-1.5 border-l border-border"
-          >
-            <TextView
-              ref={(r) => {
-                tvRef = r
-              }}
-              markdown={smooth.text()}
-              options={smooth.revealing() ? THINK_STREAMING_MD_OPTIONS : THINK_FINAL_MD_OPTIONS}
-              searchMatches={searchRanges()}
-              currentSearchMatch={currentSearchMatch()}
-              selectable
-              class="text-xs text-muted-foreground"
-              styles={{ root: { fontSize: Math.round(12 * uiFontScale()) } }}
-            />
+          <View class="w-full pl-2">
+            <View
+              testID={`think-block-content-${props.block.id}`}
+              class="w-full pl-3 pt-1 pb-1.5 border-l border-border"
+            >
+              <TextView
+                ref={(r) => {
+                  tvRef = r
+                }}
+                markdown={smooth.text()}
+                options={smooth.revealing() ? THINK_STREAMING_MD_OPTIONS : THINK_FINAL_MD_OPTIONS}
+                searchMatches={searchRanges()}
+                currentSearchMatch={currentSearchMatch()}
+                selectable
+                class="text-xs text-muted-foreground"
+                styles={{ root: { fontSize: Math.round(12 * uiFontScale()) } }}
+              />
+            </View>
           </View>
         }
       >

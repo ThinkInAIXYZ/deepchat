@@ -195,6 +195,21 @@ if (googleOptionsCurrent !== googleOptionsOriginal && googleOptionsCurrent !== g
   throw new Error('Pinned native Google options have unexpected changes')
 if (googleOptionsCurrent !== googleOptionsExpected)
   await writeFile(path.join(directory, googleOptionsFile), googleOptionsExpected)
+const toolCallsFile = 'vendor/aimux/aimux-providers/src/stream/chat_tool_calls.rs'
+const toolCallsOriginal = git(['show', `HEAD:${toolCallsFile}`]) + '\n'
+const toolCallsBefore =
+  '        if id.is_some_and(|id| id != tool_call.id) || name.is_some_and(|n| n != tool_call.name) {'
+if (toolCallsOriginal.split(toolCallsBefore).length !== 2)
+  throw new Error('Native strict tool-call continuation seam changed')
+const toolCallsExpected = toolCallsOriginal.replace(
+  toolCallsBefore,
+  '        if non_blank(id).is_some_and(|id| id != tool_call.id)\n            || non_blank(name).is_some_and(|n| n != tool_call.name)\n        {'
+)
+const toolCallsCurrent = await readFile(path.join(directory, toolCallsFile), 'utf8')
+if (toolCallsCurrent !== toolCallsOriginal && toolCallsCurrent !== toolCallsExpected)
+  throw new Error('Pinned native chat tool-call stream source has unexpected changes')
+if (toolCallsCurrent !== toolCallsExpected)
+  await writeFile(path.join(directory, toolCallsFile), toolCallsExpected)
 const usageFile = 'crates/dim-agent-capabilities/src/context_usage/sources.rs'
 const usageOriginal = git(['show', `HEAD:${usageFile}`]) + '\n'
 const usageRecovery = '(Some(Configuration::Unavailable { .. }), Ok(_)) => {'
@@ -514,6 +529,7 @@ git([
   `:!${promptFile}`,
   `:!${historyFile}`,
   `:!${googleOptionsFile}`,
+  `:!${toolCallsFile}`,
   `:!${usageFile}`,
   `:!${waitFile}`,
   `:!${agentLoopFile}`,
@@ -1188,6 +1204,7 @@ export const nativeSource = {
     { path: promptFile, sha256: digest(promptExpected) },
     { path: historyFile, sha256: digest(historyExpected) },
     { path: googleOptionsFile, sha256: digest(googleOptionsExpected) },
+    { path: toolCallsFile, sha256: digest(toolCallsExpected) },
     { path: usageFile, sha256: digest(usageExpected) },
     { path: cliFile, sha256: digest(cliExpected) },
     ...endpointPatches,

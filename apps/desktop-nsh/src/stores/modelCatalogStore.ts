@@ -47,12 +47,14 @@ export const providerSummaries = signal<ProviderSummaryItem[]>([])
 export const catalogLoading = signal<boolean>(false)
 export const catalogLoaded = signal<boolean>(false)
 
-export type ThinkingEffortOption = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
+export type ThinkingEffortOption = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
 export interface ActiveModelCapabilityBounds {
   loading: boolean
   supportsReasoning: boolean
   effortOptions: ThinkingEffortOption[]
+  defaultReasoningEnabled?: boolean
+  defaultReasoningEffort?: ThinkingEffortOption
   temperatureMode: 'editable' | 'fixed' | 'unsupported'
   fixedTemperature?: number
   maxTokensLimit: number
@@ -88,6 +90,39 @@ export interface GenerationSettingsState {
   contextLength: number
   systemPrompt: string
   thinkingEffort: ThinkingEffortOption
+  hasExplicitReasoningEffort?: boolean
+}
+
+function parseThinkingEffort(raw?: string | null): ThinkingEffortOption | null {
+  if (!raw) return null
+  if (raw === 'none') return 'off'
+  if (
+    raw === 'minimal' ||
+    raw === 'low' ||
+    raw === 'medium' ||
+    raw === 'high' ||
+    raw === 'xhigh' ||
+    raw === 'max'
+  ) {
+    return raw
+  }
+  return null
+}
+
+function resolveDefaultThinkingEffort(caps: ActiveModelCapabilityBounds): ThinkingEffortOption {
+  if (!caps.supportsReasoning) return 'off'
+  if (caps.defaultReasoningEffort && caps.defaultReasoningEffort !== 'off') {
+    return caps.defaultReasoningEffort
+  }
+  if (
+    caps.defaultReasoningEnabled ||
+    (caps.effortOptions.length > 0 && !caps.effortOptions.includes('off'))
+  ) {
+    return caps.effortOptions.includes('medium')
+      ? 'medium'
+      : (caps.effortOptions.find((opt) => opt !== 'off') ?? 'medium')
+  }
+  return 'off'
 }
 
 const DEFAULT_CAPABILITY_BOUNDS: ActiveModelCapabilityBounds = {
@@ -274,15 +309,8 @@ export function activateNewThreadGenerationSettings(): void {
   activeGenerationOwnerId = null
   const draft = draftGenerationOverrides()
   const effort: ThinkingEffortOption =
-    draft.reasoningEffort === 'none'
-      ? 'off'
-      : draft.reasoningEffort === 'minimal' ||
-          draft.reasoningEffort === 'low' ||
-          draft.reasoningEffort === 'medium' ||
-          draft.reasoningEffort === 'high' ||
-          draft.reasoningEffort === 'xhigh'
-        ? draft.reasoningEffort
-        : 'medium'
+    parseThinkingEffort(draft.reasoningEffort) ??
+    resolveDefaultThinkingEffort(activeModelCapabilities())
   applyGenerationStateToSignals({
     temperature: typeof draft.temperature === 'number' ? draft.temperature : 0.7,
     maxTokens: typeof draft.maxTokens === 'number' ? draft.maxTokens : 4096,
@@ -303,22 +331,16 @@ export async function hydrateSessionGenerationSettings(sessionId: string): Promi
   try {
     const raw = await createSessionClient().getSessionGenerationSettings(sessionId)
     if (!raw) return
+    const parsedEffort = parseThinkingEffort(raw.reasoningEffort)
     const effort: ThinkingEffortOption =
-      raw.reasoningEffort === 'none' || !raw.reasoningEffort
-        ? 'off'
-        : raw.reasoningEffort === 'minimal' ||
-            raw.reasoningEffort === 'low' ||
-            raw.reasoningEffort === 'medium' ||
-            raw.reasoningEffort === 'high' ||
-            raw.reasoningEffort === 'xhigh'
-          ? raw.reasoningEffort
-          : 'medium'
+      parsedEffort ?? resolveDefaultThinkingEffort(activeModelCapabilities())
     const mapped: GenerationSettingsState = {
       temperature: typeof raw.temperature === 'number' ? raw.temperature : 0.7,
       maxTokens: typeof raw.maxTokens === 'number' ? raw.maxTokens : 4096,
       contextLength: typeof raw.contextLength === 'number' ? raw.contextLength : 32768,
       systemPrompt: typeof raw.systemPrompt === 'string' ? raw.systemPrompt : '',
-      thinkingEffort: effort
+      thinkingEffort: effort,
+      hasExplicitReasoningEffort: parsedEffort !== null
     }
     sessionGenerationById.update((m) => ({ ...m, [sessionId]: mapped }))
     if (seq === generationHydrateSeq && activeGenerationOwnerId === sessionId) {
@@ -385,6 +407,10 @@ export async function refreshActiveModelCapabilities(
         : supportsReasoning
           ? ['off', 'low', 'medium', 'high']
           : []
+    const defaultReasoningEnabled = Boolean(caps?.reasoningPortrait?.defaultEnabled)
+    const defaultReasoningEffort =
+      parseThinkingEffort(caps?.reasoningEffortDefault ?? caps?.reasoningPortrait?.effort) ??
+      undefined
 
     let temperatureMode: ActiveModelCapabilityBounds['temperatureMode'] = 'editable'
     let fixedTemperature: number | undefined
@@ -406,16 +432,35 @@ export async function refreshActiveModelCapabilities(
       typeof cfg?.contextLength === 'number' && cfg.contextLength > 0 ? cfg.contextLength : 128000
     const speechRecognition = Boolean(cfg?.speechRecognition)
 
-    activeModelCapabilities.set({
+    const nextCaps: ActiveModelCapabilityBounds = {
       loading: false,
       supportsReasoning,
       effortOptions,
+      defaultReasoningEnabled,
+      defaultReasoningEffort,
       temperatureMode,
       fixedTemperature,
       maxTokensLimit,
       contextLengthLimit,
       speechRecognition
-    })
+    }
+    activeModelCapabilities.set(nextCaps)
+    const activeGen = activeGenerationOwnerId
+      ? sessionGenerationById()[activeGenerationOwnerId]
+      : undefined
+    const hasExplicitEffort = activeGenerationOwnerId
+      ? Boolean(activeGen?.hasExplicitReasoningEffort)
+      : Boolean(draftGenerationOverrides().reasoningEffort)
+    if (!hasExplicitEffort) {
+      const resolvedDefault = resolveDefaultThinkingEffort(nextCaps)
+      thinkingEffort.set(resolvedDefault)
+      if (activeGenerationOwnerId && activeGen) {
+        sessionGenerationById.update((map) => ({
+          ...map,
+          [activeGenerationOwnerId!]: { ...activeGen, thinkingEffort: resolvedDefault }
+        }))
+      }
+    }
     if (fixedTemperature !== undefined) {
       temperatureSetting.set(fixedTemperature)
     }

@@ -72,11 +72,12 @@ const ALL_EFFORT_OPTIONS: Array<{
   labelKey: string
 }> = [
   { value: 'off', labelKey: 'settings.model.modelConfig.reasoningEffort.options.none' },
-  { value: 'minimal', labelKey: 'settings.model.modelConfig.reasoningEffort.options.low' },
+  { value: 'minimal', labelKey: 'settings.model.modelConfig.reasoningEffort.options.minimal' },
   { value: 'low', labelKey: 'settings.model.modelConfig.reasoningEffort.options.low' },
   { value: 'medium', labelKey: 'settings.model.modelConfig.reasoningEffort.options.medium' },
   { value: 'high', labelKey: 'settings.model.modelConfig.reasoningEffort.options.high' },
-  { value: 'xhigh', labelKey: 'settings.model.modelConfig.reasoningEffort.options.high' }
+  { value: 'xhigh', labelKey: 'settings.model.modelConfig.reasoningEffort.options.xhigh' },
+  { value: 'max', labelKey: 'settings.model.modelConfig.reasoningEffort.options.max' }
 ]
 
 const VOICE_RECORDER_HTML = `<!doctype html><html><head><meta charset="utf-8"><style>
@@ -218,7 +219,10 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
     const mapped = value === 'off' ? 'none' : value
     const sid = activeSessionId()
     if (sid) {
-      recordSessionGenerationUpdate(sid, { thinkingEffort: value })
+      recordSessionGenerationUpdate(sid, {
+        thinkingEffort: value,
+        hasExplicitReasoningEffort: true
+      })
       if (coreStatus().state === 'ready') {
         void createSessionClient()
           .updateSessionGenerationSettings(sid, { reasoningEffort: mapped })

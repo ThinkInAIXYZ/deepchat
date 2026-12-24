@@ -98,6 +98,7 @@ await writeFile(
     'Allows explicit wait timeouts up to one hour.\n' +
     'Allows cancelling applied-but-unconsumed native inputs by input identity.\n' +
     'Runs Code Mode evaluation on a bounded blocking worker so the host can deliver cancellation.\n' +
+    'Ignores blank tool-call id and name fields on OpenAI-compatible continuation deltas in strict stream mode.\n' +
     'DeepChat adds configuration, auxiliary-model, context and credential-reference plugins.\n' +
     'Execution implementations are supplied by dim. DeepChat additions: Apache-2.0.\n'
 )
