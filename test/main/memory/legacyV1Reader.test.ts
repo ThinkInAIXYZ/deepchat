@@ -2,6 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const duckDbMocks = vi.hoisted(() => ({ create: vi.fn() }))
 const vssMocks = vi.hoisted(() => ({ load: vi.fn() }))
+const loadDuckDbMock = vi.hoisted(() => vi.fn())
+
+vi.mock('@/lib/loadDuckDb', () => ({
+  loadDuckDb: loadDuckDbMock
+}))
 
 vi.mock('@duckdb/node-api', () => ({
   DuckDBInstance: { create: duckDbMocks.create },
@@ -29,6 +34,7 @@ function setupReader(responses: Array<Array<Record<string, unknown>>>) {
     closeSync: vi.fn()
   }
   duckDbMocks.create.mockResolvedValue(instance)
+  loadDuckDbMock.mockResolvedValue({ DuckDBInstance: { create: duckDbMocks.create } })
   return { connection, instance }
 }
 
@@ -36,6 +42,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   duckDbMocks.create.mockReset()
   vssMocks.load.mockReset()
+  loadDuckDbMock.mockReset()
 })
 
 describe('LegacyV1Reader', () => {
@@ -80,5 +87,26 @@ describe('LegacyV1Reader', () => {
     await expect(reader.readPage(null, fence)).rejects.toThrow('invalid legacy v1 embedding')
     await expect(reader.readPage('m1', fence)).rejects.toThrow('not strictly keyset ordered')
     expect(connection.closeSync).not.toHaveBeenCalled()
+  })
+
+  it('does not create a DuckDB instance when abandoned before loadDuckDb resolves', async () => {
+    const { instance } = setupReader([])
+    let resolveImport!: (module: unknown) => void
+    loadDuckDbMock.mockReturnValue(
+      new Promise((resolve) => {
+        resolveImport = resolve
+      })
+    )
+    const fence = new MigrationAbandonFence()
+
+    const opening = LegacyV1Reader.open('/tmp/legacy.duckdb', 2, fence)
+    fence.abandon()
+    resolveImport({ DuckDBInstance: { create: duckDbMocks.create } })
+
+    await expect(opening).rejects.toMatchObject({
+      name: 'LegacyV1MigrationAbandonedError'
+    })
+    expect(duckDbMocks.create).not.toHaveBeenCalled()
+    expect(instance.connect).not.toHaveBeenCalled()
   })
 })

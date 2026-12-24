@@ -72,6 +72,7 @@ export class LegacyV1Reader {
     fence: MigrationAbandonFence
   ): Promise<LegacyV1Reader> {
     const { DuckDBInstance } = await loadDuckDb()
+    fence.assertActive()
     const dbInstance = await DuckDBInstance.create(':memory:')
     fence.markProgress()
     const connection = await dbInstance.connect()
