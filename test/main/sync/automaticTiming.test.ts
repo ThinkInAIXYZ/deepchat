@@ -617,4 +617,87 @@ describe('Automatic sync timing contract', () => {
     expect(eventSignals[0]?.aborted).toBe(true)
     expect(eventSignals[1]?.aborted).toBe(false)
   })
+
+  it('does not report failure or schedule retry when start overlaps pause of an active exchange', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'deepchat-sync-pause-exchange-start-'))
+    vi.useFakeTimers({
+      toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval']
+    })
+    const phases: string[] = []
+    const eventSignals: Array<AbortSignal | null | undefined> = []
+    let downloadCalled = false
+    const store = {
+      replicaId: 'peer',
+      subscribe: () => () => {},
+      cursor: () => 0,
+      lastStart: () => 0,
+      started: () => {},
+      revision: () => 0,
+      exportWithStatus: () => ({
+        batch: { protocol: 2, replicaId: 'peer', after: 0, through: 0, units: [] },
+        blocked: false
+      }),
+      apply: async () => true
+    } as unknown as SyncReplicaStore
+    automatic = new AutomaticSync({
+      directory,
+      store,
+      available: () => true,
+      changed: () => {
+        if (automatic) phases.push(automatic.status().phase)
+      },
+      connection: async () => ({
+        hostUrl: 'https://sync.example.test',
+        hostId: 'host',
+        token: 'token'
+      }),
+      fetch: async (input, options) => {
+        const route = new URL(String(input)).pathname
+        if (route.endsWith('/events')) {
+          eventSignals.push(options?.signal)
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                options?.signal?.addEventListener('abort', () => controller.close(), { once: true })
+              }
+            }),
+            { headers: { 'content-type': 'text/event-stream' } }
+          )
+        }
+        if (route.endsWith('/status'))
+          return Response.json({
+            protocol: 2,
+            hostId: 'host',
+            replicaId: 'host',
+            revision: 0,
+            writable: true
+          })
+        if (route.endsWith('/cursor')) return Response.json({ cursor: 0 })
+        if (route.endsWith('/download')) {
+          downloadCalled = true
+          return new Promise<Response>((_resolve, reject) => {
+            options?.signal?.addEventListener('abort', () => reject(new Error('aborted')), {
+              once: true
+            })
+          })
+        }
+        return Response.json({})
+      }
+    })
+
+    await automatic.setEnabled(true)
+    for (let tick = 0; tick < 100 && !downloadCalled; tick++) {
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    expect(downloadCalled).toBe(true)
+    phases.length = 0
+
+    const pausing = automatic.pause()
+    const starting = automatic.start()
+    await Promise.all([pausing, starting])
+    await vi.waitFor(() => expect(eventSignals).toHaveLength(2))
+
+    expect(phases).not.toContain('failed')
+    expect(automatic.status().error).toBeNull()
+  })
 })

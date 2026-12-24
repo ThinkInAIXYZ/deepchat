@@ -114,11 +114,11 @@ export class AutomaticSync {
   }
 
   async start(): Promise<void> {
-    this.started = true
     const pauseRevision = this.pauseRevision
     if (!this.preferencesLoaded) await this.loadPreferences()
     while (this.pausing) await this.pausing
     if (this.disposed || this.pauseRevision !== pauseRevision) return
+    this.started = true
     if (this.state.enabled) this.connect()
   }
 
