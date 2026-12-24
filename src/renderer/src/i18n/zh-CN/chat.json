@@ -102,7 +102,8 @@
     "fileUploadFailedMore": " 等 {count} 个",
     "unnamedFile": "未命名文件",
     "audioInputUnsupportedTitle": "当前模型不支持音频附件",
-    "audioInputUnsupportedDescription": "模型 {model} 不支持音频输入，已忽略 {count} 个音频附件。"
+    "audioInputUnsupportedDescription": "模型 {model} 不支持音频输入，已忽略 {count} 个音频附件。",
+    "pasteUnsupported": "无法读取剪贴板中的文件内容，请直接拖放文件、从访达复制或点击 + 选择附件。"
   },
   "messageReceipt": {
     "unread": "未读",

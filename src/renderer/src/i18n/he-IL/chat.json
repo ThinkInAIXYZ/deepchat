@@ -102,7 +102,8 @@
     "fileUploadFailedMore": " ועוד {count} נוספים",
     "unnamedFile": "קובץ ללא שם",
     "audioInputUnsupportedTitle": "המודל הנוכחי לא תומך בקבצי אודיו מצורפים",
-    "audioInputUnsupportedDescription": "המודל {model} לא תומך בקלט אודיו. {count} קובץ/י אודיו צורף/ו והתעלמנו מהם."
+    "audioInputUnsupportedDescription": "המודל {model} לא תומך בקלט אודיו. {count} קובץ/י אודיו צורף/ו והתעלמנו מהם.",
+    "pasteUnsupported": "לא ניתן לקרוא את תוכן הקובץ שהודבק. גרור ושחרר את הקובץ, העתק אותו מ-Finder או לחץ על + כדי לצרף."
   },
   "pendingInput": {
     "resume": "המשך תור",

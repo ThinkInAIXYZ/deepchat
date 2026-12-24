@@ -317,7 +317,12 @@ export async function startHeadlessCoreDaemon(
 
     const startupWorkloadCoordinator = new StartupWorkloadCoordinator()
     const startupRunId = startupWorkloadCoordinator.createRun('main')
-    const browserAdapter = createExternalCdpBrowserAdapter({ userDataPath })
+    const browserAdapter = createExternalCdpBrowserAdapter({
+      userDataPath,
+      emitEvent: (name, payload) => {
+        fanout.broadcast('deepchat:event', { name, payload })
+      }
+    })
     let emittedReady = false
     const markRoutesReady = (dispatcher: RouteDispatcher): void => {
       if (emittedReady) {

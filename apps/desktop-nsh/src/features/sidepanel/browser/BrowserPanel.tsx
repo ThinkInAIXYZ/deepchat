@@ -1,8 +1,8 @@
 import { cleanup, effect, Image, signal, Text, View, WebView } from 'nsh'
-import type { YoBrowserStatus } from '@shared/types/browser'
+import type { BrowserPageStatus, YoBrowserStatus } from '@shared/types/browser'
 import { coreStatus, createBrowserClient, offlinePreviewMode } from '../../../api'
 import { activeSessionId } from '../../../stores/sessionStore'
-import { Badge, Button, EmptyState, InlineError, Input, pushToast, Tabs } from '../../../ui'
+import { Badge, Button, EmptyState, InlineError, Input, pushToast, Tabs, tr } from '../../../ui'
 import { uint8ArrayToBase64 } from '../utils'
 
 interface FrameMeta {
@@ -11,6 +11,45 @@ interface FrameMeta {
   sequence: number
   runId: string
   timestamp: number
+}
+
+function formatBrowserError(err: unknown): string {
+  const raw = (err instanceof Error ? err.message : String(err)).trim()
+  if (!raw) return tr('common.error.operationFailed')
+  if (raw.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const summaries = parsed
+          .map((issue) => {
+            if (!issue || typeof issue !== 'object') return null
+            const rec = issue as { path?: unknown; message?: unknown }
+            const msg = typeof rec.message === 'string' ? rec.message.trim() : ''
+            const pathStr = Array.isArray(rec.path) ? rec.path.join('.') : ''
+            if (pathStr && msg) return `${pathStr}: ${msg}`
+            return msg || null
+          })
+          .filter((item): item is string => Boolean(item))
+        if (summaries.length > 0) {
+          return summaries.join('; ')
+        }
+      }
+    } catch {
+      // fall through to raw message
+    }
+  }
+  return raw
+}
+
+function captureModeLabel(mode: 'capturing' | 'rendering' | 'stopped'): string {
+  switch (mode) {
+    case 'capturing':
+      return tr('common.browser.captureModeCapturing')
+    case 'rendering':
+      return tr('common.browser.captureModeRendering')
+    case 'stopped':
+      return tr('common.browser.captureModeStopped')
+  }
 }
 
 function decodePreviewFrameToDataUri(mimeType: string, data: unknown): string | null {
@@ -64,6 +103,8 @@ export function BrowserPanel() {
   const cdpPaused = signal(false)
   const cdpPausePending = signal(false)
   const cdpError = signal<string | null>(null)
+  const cdpPageStatus = signal<BrowserPageStatus | null>(null)
+  const cdpLoadingStatus = signal(false)
   const loading = signal(false)
 
   let disposed = false
@@ -75,17 +116,27 @@ export function BrowserPanel() {
 
   const currentBrowserSessionId = () => activeSessionId() ?? 'default'
 
+  const activeError = () =>
+    cdpError() ??
+    (cdpPageStatus() === 'error'
+      ? tr('common.browser.navigationFailedDescription', { url: activeUrl() })
+      : null)
+
   const applyStatus = (status: YoBrowserStatus | null) => {
     if (!status) {
       cdpInitialized.set(false)
       canGoBack.set(false)
       canGoForward.set(false)
       pageTitle.set(null)
+      cdpPageStatus.set(null)
+      cdpLoadingStatus.set(false)
       return
     }
     cdpInitialized.set(Boolean(status.initialized))
     canGoBack.set(Boolean(status.canGoBack))
     canGoForward.set(Boolean(status.canGoForward))
+    cdpPageStatus.set(status.page?.status ?? null)
+    cdpLoadingStatus.set(Boolean(status.loading))
     if (status.page?.url && status.page.url !== 'about:blank') {
       activeUrl.set(status.page.url)
       urlDraft.set(status.page.url)
@@ -101,7 +152,7 @@ export function BrowserPanel() {
     if (coreStatus().state !== 'ready') {
       return {
         ok: false,
-        error: 'Core runtime is unavailable. Cannot confirm browser capture mode.'
+        error: tr('common.browser.coreUnavailableCapture')
       }
     }
     try {
@@ -109,14 +160,16 @@ export function BrowserPanel() {
       if (!result || result.updated === false) {
         return {
           ok: false,
-          error: `Browser adapter did not confirm switching capture mode to "${targetMode}".`
+          error: tr('common.browser.captureModeUnconfirmed', {
+            mode: captureModeLabel(targetMode)
+          })
         }
       }
       return { ok: true }
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : String(err)
+        error: formatBrowserError(err)
       }
     }
   }
@@ -128,7 +181,12 @@ export function BrowserPanel() {
       const status = await client.getStatus(sid)
       if (disposed || epoch !== sessionEpoch || sid !== currentBrowserSessionId()) return
       applyStatus(status)
-      if (status.initialized && mode() === 'cdp' && !cdpPaused()) {
+      if (
+        status.initialized &&
+        status.page?.status !== 'error' &&
+        mode() === 'cdp' &&
+        !cdpPaused()
+      ) {
         const res = await requestPreviewMode(sid, 'capturing', lastRunId ?? undefined)
         if (
           !disposed &&
@@ -142,7 +200,7 @@ export function BrowserPanel() {
       }
     } catch (err) {
       if (disposed || epoch !== sessionEpoch || sid !== currentBrowserSessionId()) return
-      cdpError.set(err instanceof Error ? err.message : String(err))
+      cdpError.set(formatBrowserError(err))
     }
   }
 
@@ -195,7 +253,11 @@ export function BrowserPanel() {
       if (disposed) return
       if (ev.sessionId !== currentBrowserSessionId()) return
       if (ev.phase === 'failed') {
-        cdpError.set(`Browser ${ev.action} failed.`)
+        cdpError.set(
+          ev.action === 'navigate'
+            ? tr('common.browser.navigationFailed')
+            : tr('common.browser.actionFailed', { action: ev.action })
+        )
       }
     })
   } catch {
@@ -224,6 +286,8 @@ export function BrowserPanel() {
         cdpFrameDataUri.set(null)
         cdpFrameMeta.set(null)
         cdpError.set(null)
+        cdpPageStatus.set(null)
+        cdpLoadingStatus.set(false)
         cdpPaused.set(false)
         cdpPausePending.set(false)
         cdpInitialized.set(false)
@@ -260,7 +324,7 @@ export function BrowserPanel() {
       void createBrowserClient()
         .setPreviewMode(sid, 'stopped', lastRunId ?? undefined)
         .catch(() => {})
-    } else if (!cdpPaused() && cdpInitialized()) {
+    } else if (!cdpPaused() && cdpInitialized() && cdpPageStatus() !== 'error') {
       void requestPreviewMode(sid, 'capturing', lastRunId ?? undefined).then((res) => {
         if (!disposed && sid === currentBrowserSessionId() && !res.ok && res.error) {
           cdpError.set(res.error)
@@ -272,18 +336,23 @@ export function BrowserPanel() {
   const navigate = async () => {
     const target = normalizeUrlInput(urlDraft())
     if (!target) {
-      pushToast({ title: 'Enter a valid http:// or https:// URL', tone: 'warning' })
+      pushToast({ title: tr('common.browser.invalidUrl'), tone: 'warning' })
       return
     }
     activeUrl.set(target)
     cdpError.set(null)
+    cdpPageStatus.set(null)
 
     if (mode() === 'cdp') {
       if (coreStatus().state !== 'ready') {
         if (!offlinePreviewMode()) {
-          const msg = 'Core runtime is unavailable. Start or reconnect Core to use External CDP.'
+          const msg = tr('common.browser.coreUnavailableCdp')
           cdpError.set(msg)
-          pushToast({ title: 'External CDP unavailable', description: msg, tone: 'error' })
+          pushToast({
+            title: tr('common.browser.cdpUnavailable'),
+            description: msg,
+            tone: 'error'
+          })
         }
         return
       }
@@ -295,6 +364,9 @@ export function BrowserPanel() {
         const status = await client.loadUrl(sid, target)
         if (disposed || epoch !== sessionEpoch || sid !== currentBrowserSessionId()) return
         applyStatus(status)
+        if (status.page?.status === 'error') {
+          return
+        }
         const desiredMode = cdpPaused() ? 'stopped' : 'capturing'
         const modeRes = await requestPreviewMode(sid, desiredMode, lastRunId ?? undefined)
         if (disposed || epoch !== sessionEpoch || sid !== currentBrowserSessionId()) return
@@ -303,10 +375,10 @@ export function BrowserPanel() {
         }
       } catch (err) {
         if (disposed || epoch !== sessionEpoch || sid !== currentBrowserSessionId()) return
-        const msg = err instanceof Error ? err.message : String(err)
+        const msg = formatBrowserError(err)
         cdpError.set(msg)
         pushToast({
-          title: 'External CDP navigation failed',
+          title: tr('common.browser.navigationFailed'),
           description: msg,
           tone: 'error'
         })
@@ -329,10 +401,10 @@ export function BrowserPanel() {
         cdpPaused.set(nextPaused)
         return
       }
-      const msg = 'Core runtime is unavailable. Capture state was not changed.'
+      const msg = tr('common.browser.coreUnavailablePause')
       cdpError.set(msg)
       pushToast({
-        title: nextPaused ? 'Failed to pause capture' : 'Failed to resume capture',
+        title: nextPaused ? tr('common.browser.pauseFailed') : tr('common.browser.resumeFailed'),
         description: msg,
         tone: 'error'
       })
@@ -346,10 +418,14 @@ export function BrowserPanel() {
       const res = await requestPreviewMode(sid, targetMode, lastRunId ?? undefined)
       if (disposed || reqEpoch !== pauseEpoch || sid !== currentBrowserSessionId()) return
       if (!res.ok) {
-        const msg = res.error ?? `Failed to switch browser capture to ${targetMode}.`
+        const msg =
+          res.error ??
+          tr('common.browser.captureModeUnconfirmed', {
+            mode: captureModeLabel(targetMode)
+          })
         cdpError.set(msg)
         pushToast({
-          title: nextPaused ? 'Failed to pause capture' : 'Failed to resume capture',
+          title: nextPaused ? tr('common.browser.pauseFailed') : tr('common.browser.resumeFailed'),
           description: msg,
           tone: 'error'
         })
@@ -369,6 +445,7 @@ export function BrowserPanel() {
     const epoch = sessionEpoch
     loading.set(true)
     cdpError.set(null)
+    cdpPageStatus.set(null)
     try {
       const client = createBrowserClient()
       const status =
@@ -381,7 +458,7 @@ export function BrowserPanel() {
       applyStatus(status)
     } catch (err) {
       if (disposed || epoch !== sessionEpoch || sid !== currentBrowserSessionId()) return
-      cdpError.set(err instanceof Error ? err.message : String(err))
+      cdpError.set(formatBrowserError(err))
     } finally {
       if (!disposed && epoch === sessionEpoch) {
         loading.set(false)
@@ -403,19 +480,32 @@ export function BrowserPanel() {
     }
   }
 
+  const statusBadge = () => {
+    if (Boolean(activeError()) || cdpPageStatus() === 'error') {
+      return { label: tr('common.browser.statusError'), variant: 'destructive' as const }
+    }
+    if (cdpPaused()) {
+      return { label: tr('common.browser.statusPaused'), variant: 'warning' as const }
+    }
+    if (loading() || cdpLoadingStatus() || cdpPageStatus() === 'loading') {
+      return { label: tr('common.browser.statusLoading'), variant: 'outline' as const }
+    }
+    return { label: tr('common.browser.statusLive'), variant: 'info' as const }
+  }
+
   return (
     <View testID="external-browser-panel" class="flex-1 bg-background">
       <View class="p-2 border-b border-border bg-card gap-2">
-        <View class="flex-row items-center justify-between gap-2">
+        <View class="flex-row flex-wrap items-center justify-between gap-2">
           <Tabs
             value={mode()}
             onChange={(id) => handleModeChange(id as 'cdp' | 'webview')}
             items={[
-              { id: 'cdp', label: 'External CDP', icon: 'globe' },
-              { id: 'webview', label: 'Quick WebView', icon: 'eye' }
+              { id: 'cdp', label: tr('common.browser.modeExternalCdp'), icon: 'globe' },
+              { id: 'webview', label: tr('common.browser.modeQuickWebView'), icon: 'eye' }
             ]}
           />
-          <Badge label="Zero Bundled Chromium" variant="outline" />
+          <Badge label={tr('common.browser.zeroBundledChromium')} variant="outline" />
         </View>
 
         <View class="flex-row items-center gap-1.5">
@@ -425,7 +515,7 @@ export function BrowserPanel() {
                 variant="ghost"
                 size="icon"
                 icon="arrow-left"
-                accessibilityLabel="Back"
+                accessibilityLabel={tr('common.browser.back')}
                 disabled={!canGoBack() || loading()}
                 onPress={() => void runNavAction('back')}
               />
@@ -433,7 +523,7 @@ export function BrowserPanel() {
                 variant="ghost"
                 size="icon"
                 icon="arrow-right"
-                accessibilityLabel="Forward"
+                accessibilityLabel={tr('common.browser.forward')}
                 disabled={!canGoForward() || loading()}
                 onPress={() => void runNavAction('forward')}
               />
@@ -441,17 +531,17 @@ export function BrowserPanel() {
                 variant="ghost"
                 size="icon"
                 icon="refresh-cw"
-                accessibilityLabel="Reload"
+                accessibilityLabel={tr('common.browser.reload')}
                 disabled={!cdpInitialized() || loading()}
                 onPress={() => void runNavAction('reload')}
               />
             </View>
           </If>
-          <View class="flex-1">
+          <View class="flex-1 min-w-0">
             <Input
               testID="browser-url-input"
               value={urlDraft()}
-              placeholder="https://example.com"
+              placeholder={tr('common.browser.addressPlaceholder')}
               onChange={(v) => urlDraft.set(v)}
               onSubmit={() => void navigate()}
             />
@@ -460,7 +550,7 @@ export function BrowserPanel() {
             testID="browser-go-btn"
             variant="primary"
             size="sm"
-            label="Go"
+            label={tr('common.browser.go')}
             loading={loading()}
             onPress={() => void navigate()}
           />
@@ -470,15 +560,15 @@ export function BrowserPanel() {
               variant={cdpPaused() ? 'secondary' : 'outline'}
               size="sm"
               icon={cdpPaused() ? 'play' : 'pause'}
-              label={cdpPaused() ? 'Resume' : 'Pause'}
+              label={cdpPaused() ? tr('common.browser.resume') : tr('common.browser.pause')}
               loading={cdpPausePending()}
               onPress={() => void togglePause()}
             />
           </If>
         </View>
 
-        <If when={mode() === 'cdp' && Boolean(cdpError())}>
-          <InlineError message={cdpError()!} />
+        <If when={mode() === 'cdp' && Boolean(cdpFrameDataUri()) && Boolean(activeError())}>
+          <InlineError message={activeError()!} />
         </If>
       </View>
 
@@ -496,10 +586,7 @@ export function BrowserPanel() {
                       {`${cdpFrameMeta()!.width}×${cdpFrameMeta()!.height}`}
                     </Text>
                   </If>
-                  <Badge
-                    label={cdpPaused() ? 'Paused' : 'Live'}
-                    variant={cdpPaused() ? 'warning' : 'info'}
-                  />
+                  <Badge label={statusBadge().label} variant={statusBadge().variant} />
                 </View>
               </View>
               <View class="flex-1 items-center justify-center p-3">
@@ -515,22 +602,26 @@ export function BrowserPanel() {
           <If when={!cdpFrameDataUri()}>
             <View class="flex-1 items-center justify-center p-4">
               <EmptyState
-                icon={cdpError() ? 'alert-triangle' : 'globe'}
+                icon={activeError() ? 'alert-triangle' : 'globe'}
                 title={
-                  cdpError()
-                    ? 'External CDP Connection Issue'
-                    : cdpInitialized()
-                      ? 'Waiting for Browser Preview Frames'
-                      : 'External Chrome / Edge CDP Ready'
-                }
-                description={
-                  cdpError()
-                    ? cdpError()!
+                  activeError()
+                    ? cdpPageStatus() === 'error' && !cdpError()
+                      ? tr('common.browser.navigationFailed')
+                      : tr('common.browser.cdpIssueTitle')
                     : cdpInitialized()
                       ? cdpPaused()
-                        ? 'Preview capture is paused. Press Resume to continue streaming frames.'
-                        : `Connected to ${activeUrl()}. Waiting for the next preview frame from Core.`
-                      : 'Agent browser automation connects over standard CDP to your installed Chrome/Edge with an isolated user-data-dir.'
+                        ? tr('common.browser.previewPausedTitle')
+                        : tr('common.browser.waitingFramesTitle')
+                      : tr('common.browser.cdpReadyTitle')
+                }
+                description={
+                  activeError()
+                    ? activeError()!
+                    : cdpInitialized()
+                      ? cdpPaused()
+                        ? tr('common.browser.previewPausedDescription')
+                        : tr('common.browser.waitingFramesDescription', { url: activeUrl() })
+                      : tr('common.browser.cdpReadyDescription')
                 }
               />
             </View>

@@ -102,7 +102,8 @@
     "fileUploadFailedMore": " e mais {count} arquivos",
     "unnamedFile": "arquivo sem nome",
     "audioInputUnsupportedTitle": "O modelo atual não oferece suporte a anexos de áudio",
-    "audioInputUnsupportedDescription": "O modelo {model} não oferece suporte a entrada de áudio. {count} anexo(s) de áudio foram ignorados."
+    "audioInputUnsupportedDescription": "O modelo {model} não oferece suporte a entrada de áudio. {count} anexo(s) de áudio foram ignorados.",
+    "pasteUnsupported": "Não foi possível ler o conteúdo do arquivo colado. Arraste e solte o arquivo, copie-o pelo Finder ou clique em + para anexar."
   },
   "pendingInput": {
     "resume": "Retomar fila",

@@ -11,6 +11,11 @@ const mockState = vi.hoisted(() => {
     setAcpSessionConfigOption: vi.fn(),
     getPermissionMode: vi.fn(),
     setPermissionMode: vi.fn(),
+    setSessionToolMode: vi.fn(),
+    getSessionDisabledAgentTools: vi.fn(),
+    updateSessionDisabledAgentTools: vi.fn(),
+    getLightweightByIds: vi.fn(),
+    getActive: vi.fn(),
     activate: vi.fn(),
     deactivate: vi.fn(),
     create: vi.fn(),
@@ -118,15 +123,34 @@ import {
   acpDraftSessionId,
   acpSessionCommands,
   activateNewThreadPermissionMode,
+  activeDisabledAgentTools,
+  activeModelCapabilities,
+  activeModelDefaultToolMode,
+  activeSessionToolModeOverride,
+  activeToolModeOverride,
   cancelAcpWarmup,
+  draftDisabledAgentTools,
+  draftToolModeOverride,
   ensureAcpComposerState,
+  hydrateSessionDisabledAgentTools,
   hydrateSessionPermissionMode,
+  hydrateSessionToolMode,
   permissionMode,
+  resetDraftDisabledAgentTools,
   resetDraftPermissionModeOverride,
+  resetDraftToolModeOverride,
+  resolvedActiveToolMode,
   selectedModelId,
   selectedProviderId,
+  sessionDisabledAgentToolsById,
   sessionPermissionModeById,
+  sessionToolModeOverrideById,
+  setActiveAgentToolGroupEnabled,
+  setActiveDisabledAgentTools,
   setActivePermissionMode,
+  setActiveToolMode,
+  toggleActiveAgentTool,
+  toolModeError,
   type PermissionModeOption
 } from '../../../apps/desktop-nsh/src/stores/modelCatalogStore'
 import {
@@ -146,6 +170,7 @@ import {
 import {
   activeMessages,
   isSubmittingNewTurn,
+  loadSessionMessages,
   mapPersistedMessageRecord,
   mergeRestoredComposerDraft,
   messagesBySession,
@@ -187,6 +212,22 @@ beforeEach(() => {
   mockState.sessionClient.getAcpSessionConfigOptions.mockResolvedValue({ options: [] })
   mockState.sessionClient.getAcpSessionCommands.mockResolvedValue([])
   mockState.sessionClient.setPermissionMode.mockResolvedValue(undefined)
+  mockState.sessionClient.setSessionToolMode.mockImplementation(
+    async (sessionId: string, override: 'agent' | 'code' | 'minimal' | null) => ({
+      id: sessionId,
+      toolModeOverride: override
+    })
+  )
+  mockState.sessionClient.getSessionDisabledAgentTools.mockResolvedValue([
+    'html_render',
+    'html_render_section',
+    'schedule'
+  ])
+  mockState.sessionClient.updateSessionDisabledAgentTools.mockImplementation(
+    async (_sessionId: string, disabledAgentTools: string[]) => disabledAgentTools
+  )
+  mockState.sessionClient.getLightweightByIds.mockResolvedValue([])
+  mockState.sessionClient.getActive.mockResolvedValue({ session: null })
   mockState.chatClient.sendMessage.mockResolvedValue({ messageId: 'm-1' })
 
   agents.set([
@@ -210,6 +251,21 @@ beforeEach(() => {
   sessionPermissionModeById.set({})
   activateNewThreadPermissionMode()
   permissionMode.set('full_access')
+  sessionToolModeOverrideById.set({})
+  resetDraftToolModeOverride()
+  activeSessionToolModeOverride.set(null)
+  toolModeError.set(null)
+  sessionDisabledAgentToolsById.set({})
+  resetDraftDisabledAgentTools()
+  activeModelCapabilities.set({
+    loading: false,
+    supportsReasoning: true,
+    effortOptions: ['off', 'low', 'medium', 'high'],
+    temperatureMode: 'editable',
+    maxTokensLimit: 32768,
+    contextLengthLimit: 128000,
+    speechRecognition: false
+  })
 })
 
 describe('R01: ACP first-turn send with and without warmed draft', () => {
@@ -890,5 +946,203 @@ describe('S01: NewThread submission preserves post-snapshot input and clears cle
 
     expect(await sendChatMessage('Normal message', [], [])).toBe(true)
     expect(getComposerDraft(null, 'deepchat').text).toBe('')
+  })
+})
+
+describe('T07 & T08: NewThread and session disabledAgentTools and toolModeOverride', () => {
+  it('passes NewThread disabledAgentTools and toolModeOverride to sessions.create and resets drafts after creation', async () => {
+    expect(draftDisabledAgentTools()).toEqual(['html_render', 'html_render_section', 'schedule'])
+    expect(draftToolModeOverride()).toBeNull()
+    expect(activeModelDefaultToolMode()).toBe('agent')
+    expect(resolvedActiveToolMode()).toBe('agent')
+
+    // Enable default-disabled html_render and disable default-enabled web_search
+    await toggleActiveAgentTool('html_render', null)
+    await toggleActiveAgentTool('web_search', null)
+    await setActiveToolMode('code', null)
+
+    expect(draftDisabledAgentTools()).toEqual(['html_render_section', 'schedule', 'web_search'])
+    expect(activeDisabledAgentTools()).toEqual(['html_render_section', 'schedule', 'web_search'])
+    expect(draftToolModeOverride()).toBe('code')
+    expect(resolvedActiveToolMode()).toBe('code')
+
+    mockState.sessionClient.create.mockResolvedValueOnce({
+      session: {
+        id: 'sess-t07-t08',
+        title: 'Configured turn',
+        agentId: 'deepchat',
+        projectDir: '/work',
+        providerId: 'minimax',
+        modelId: 'MiniMax-M3',
+        toolModeOverride: 'code',
+        isPinned: false,
+        updatedAt: Date.now()
+      }
+    })
+
+    expect(await sendChatMessage('Configured turn')).toBe(true)
+    expect(mockState.sessionClient.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        disabledAgentTools: ['html_render_section', 'schedule', 'web_search'],
+        toolModeOverride: 'code'
+      })
+    )
+
+    // Created session retains chosen values immediately
+    expect(activeSessionId()).toBe('sess-t07-t08')
+    expect(sessionDisabledAgentToolsById()['sess-t07-t08']).toEqual([
+      'html_render_section',
+      'schedule',
+      'web_search'
+    ])
+    expect(sessionToolModeOverrideById()['sess-t07-t08']).toBe('code')
+    expect(activeToolModeOverride()).toBe('code')
+
+    // NewThread draft resets cleanly to defaults
+    expect(draftDisabledAgentTools()).toEqual(['html_render', 'html_render_section', 'schedule'])
+    expect(draftToolModeOverride()).toBeNull()
+  })
+
+  it('supports NewThread group toggle and model default toolMode resolution', async () => {
+    activeModelCapabilities.update((prev) => ({ ...prev, defaultToolMode: 'minimal' }))
+    expect(activeModelDefaultToolMode()).toBe('minimal')
+    expect(resolvedActiveToolMode()).toBe('minimal')
+
+    await setActiveToolMode('code', null)
+    expect(resolvedActiveToolMode()).toBe('code')
+    await setActiveToolMode(null, null)
+    expect(draftToolModeOverride()).toBeNull()
+    expect(resolvedActiveToolMode()).toBe('minimal')
+
+    // Enable whole html_render group, then disable it again
+    await setActiveAgentToolGroupEnabled(['html_render', 'html_render_section'], true, null)
+    expect(draftDisabledAgentTools()).toEqual(['schedule'])
+    await setActiveAgentToolGroupEnabled(['html_render', 'html_render_section'], false, null)
+    expect(draftDisabledAgentTools()).toEqual(['html_render', 'html_render_section', 'schedule'])
+  })
+
+  it('persists existing session setActiveToolMode and rolls back cleanly on failure', async () => {
+    const sid = 'sess-tool-mode'
+    activeSessionId.set(sid)
+
+    expect(await setActiveToolMode('code', sid)).toBe(true)
+    expect(mockState.sessionClient.setSessionToolMode).toHaveBeenCalledWith(sid, 'code')
+    expect(sessionToolModeOverrideById()[sid]).toBe('code')
+    expect(activeSessionToolModeOverride()).toBe('code')
+    expect(activeToolModeOverride()).toBe('code')
+
+    mockState.sessionClient.setSessionToolMode.mockRejectedValueOnce(new Error('session busy'))
+    expect(await setActiveToolMode('minimal', sid)).toBe(false)
+    expect(sessionToolModeOverrideById()[sid]).toBe('code')
+    expect(activeSessionToolModeOverride()).toBe('code')
+    expect(toolModeError()).toBe('chat.input.toolMode.updateFailed')
+    expect(mockState.toasts.some((toast) => toast.tone === 'error')).toBe(true)
+
+    // Reverting to model default succeeds and clears error
+    expect(await setActiveToolMode(null, sid)).toBe(true)
+    expect(mockState.sessionClient.setSessionToolMode).toHaveBeenLastCalledWith(sid, null)
+    expect(sessionToolModeOverrideById()[sid]).toBeNull()
+    expect(toolModeError()).toBeNull()
+  })
+
+  it('hydrates existing session toolModeOverride and disabledAgentTools and ignores stale restore after newer write', async () => {
+    const sid = 'sess-hydrate-tools'
+    sessions.set([
+      {
+        id: sid,
+        title: 'Existing',
+        agentId: 'deepchat',
+        projectDir: '/work',
+        providerId: 'minimax',
+        modelId: 'MiniMax-M3',
+        isPinned: false,
+        updatedAt: Date.now(),
+        status: 'idle'
+      }
+    ])
+    activeSessionId.set(sid)
+
+    const restoreGate = deferred<{
+      session: {
+        providerId: string
+        modelId: string
+        status: string
+        toolModeOverride: 'agent'
+      }
+      messages: []
+      nextCursor: null
+      hasMore: false
+    }>()
+    mockState.sessionClient.restore.mockReturnValueOnce(restoreGate.promise)
+    mockState.sessionClient.getSessionGenerationSettings.mockResolvedValueOnce(null)
+    mockState.sessionClient.getPermissionMode.mockResolvedValueOnce('full_access')
+    mockState.sessionClient.getSessionDisabledAgentTools.mockResolvedValueOnce([
+      'cronjob',
+      'html_render'
+    ])
+
+    const loadPromise = loadSessionMessages(sid)
+    // Newer user write finishes before restore resolves
+    expect(await setActiveToolMode('code', sid)).toBe(true)
+
+    restoreGate.resolve({
+      session: {
+        providerId: 'minimax',
+        modelId: 'MiniMax-M3',
+        status: 'idle',
+        toolModeOverride: 'agent'
+      },
+      messages: [],
+      nextCursor: null,
+      hasMore: false
+    })
+    await loadPromise
+    await Promise.resolve()
+
+    // Stale restore must not overwrite newer toolModeOverride write
+    expect(sessionToolModeOverrideById()[sid]).toBe('code')
+    // Disabled agent tools hydrate and normalize legacy 'cronjob' -> 'schedule'
+    expect(sessionDisabledAgentToolsById()[sid]).toEqual(['html_render', 'schedule'])
+
+    // Direct hydrateSessionToolMode reads lightweight session record when no write raced
+    const sid2 = 'sess-hydrate-lightweight'
+    mockState.sessionClient.getLightweightByIds.mockResolvedValueOnce([
+      { id: sid2, toolModeOverride: 'minimal' }
+    ])
+    await hydrateSessionToolMode(sid2)
+    expect(sessionToolModeOverrideById()[sid2]).toBe('minimal')
+  })
+
+  it('persists existing session setActiveDisabledAgentTools and rolls back on failure', async () => {
+    const sid = 'sess-disabled-tools'
+    activeSessionId.set(sid)
+    mockState.sessionClient.getSessionDisabledAgentTools.mockResolvedValueOnce([
+      'html_render',
+      'html_render_section',
+      'schedule'
+    ])
+    expect(await hydrateSessionDisabledAgentTools(sid)).toEqual([
+      'html_render',
+      'html_render_section',
+      'schedule'
+    ])
+
+    // Enable html_render
+    expect(await toggleActiveAgentTool('html_render', sid)).toBe(true)
+    expect(mockState.sessionClient.updateSessionDisabledAgentTools).toHaveBeenCalledWith(sid, [
+      'html_render_section',
+      'schedule'
+    ])
+    expect(activeDisabledAgentTools()).toEqual(['html_render_section', 'schedule'])
+
+    // Failed write rolls back to last confirmed state
+    mockState.sessionClient.updateSessionDisabledAgentTools.mockRejectedValueOnce(
+      new Error('db locked')
+    )
+    expect(
+      await setActiveDisabledAgentTools(['exec', 'html_render_section', 'schedule'], sid)
+    ).toBe(false)
+    expect(sessionDisabledAgentToolsById()[sid]).toEqual(['html_render_section', 'schedule'])
+    expect(mockState.toasts.some((toast) => toast.description?.includes('db locked'))).toBe(true)
   })
 })

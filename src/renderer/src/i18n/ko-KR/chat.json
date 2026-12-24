@@ -102,7 +102,8 @@
     "fileUploadFailedMore": " 외 {count}개",
     "unnamedFile": "이름 없는 파일",
     "audioInputUnsupportedTitle": "현재 모델은 오디오 첨부를 지원하지 않습니다",
-    "audioInputUnsupportedDescription": "모델 {model}은 오디오 입력을 지원하지 않습니다. 오디오 첨부 {count}개를 무시했습니다."
+    "audioInputUnsupportedDescription": "모델 {model}은 오디오 입력을 지원하지 않습니다. 오디오 첨부 {count}개를 무시했습니다.",
+    "pasteUnsupported": "붙여넣은 파일 내용을 읽을 수 없습니다. 파일을 드래그 앤 드롭하거나 Finder에서 복사하거나 +를 클릭해 첨부하세요."
   },
   "pendingInput": {
     "resume": "대기열 재개",

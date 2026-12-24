@@ -102,7 +102,8 @@
     "fileUploadFailedMore": " e altri {count}",
     "unnamedFile": "file senza nome",
     "audioInputUnsupportedTitle": "Il modello corrente non supporta allegati audio",
-    "audioInputUnsupportedDescription": "Il modello {model} non supporta input audio. {count} allegati audio ignorati."
+    "audioInputUnsupportedDescription": "Il modello {model} non supporta input audio. {count} allegati audio ignorati.",
+    "pasteUnsupported": "Impossibile leggere il contenuto del file incollato. Trascina il file, copialo dal Finder oppure fai clic su + per allegarlo."
   },
   "pendingInput": {
     "resume": "Riprendi coda",

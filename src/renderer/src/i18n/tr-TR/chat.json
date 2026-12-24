@@ -102,7 +102,8 @@
     "fileUploadFailedMore": "ve {count} daha",
     "unnamedFile": "adsız dosya",
     "audioInputUnsupportedTitle": "Mevcut model ses eklerini desteklemiyor",
-    "audioInputUnsupportedDescription": "{model} modeli ses girişini desteklemez. {count} ses ekleri yoksayıldı."
+    "audioInputUnsupportedDescription": "{model} modeli ses girişini desteklemez. {count} ses ekleri yoksayıldı.",
+    "pasteUnsupported": "Yapıştırılan dosyanın içeriği okunamadı. Dosyayı sürükleyip bırakın, Finder’dan kopyalayın veya eklemek için + simgesine tıklayın."
   },
   "pendingInput": {
     "resume": "Kuyruğu sürdür",

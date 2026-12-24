@@ -102,7 +102,8 @@
     "fileUploadFailedMore": " 等 {count} 個",
     "unnamedFile": "未命名檔案",
     "audioInputUnsupportedTitle": "目前模型不支援音訊附件",
-    "audioInputUnsupportedDescription": "模型 {model} 不支援音訊輸入，已忽略 {count} 個音訊附件。"
+    "audioInputUnsupportedDescription": "模型 {model} 不支援音訊輸入，已忽略 {count} 個音訊附件。",
+    "pasteUnsupported": "無法讀取剪貼簿中的檔案內容，請直接拖放檔案、從 Finder 複製或點擊 + 選擇附件。"
   },
   "pendingInput": {
     "resume": "繼續佇列",

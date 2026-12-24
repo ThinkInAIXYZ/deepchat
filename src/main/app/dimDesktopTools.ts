@@ -53,7 +53,10 @@ export function createDimDesktopTools(options: DesktopToolsOptions) {
           signal,
           commitDispatch: () => signal.throwIfAborted()
         })
-        if (call.name === 'cdp_send' && (typeof result === 'string' || !result.rawData?.isError)) {
+        if (
+          (call.name === 'cdp_send' || call.name === 'yo_browser_screenshot') &&
+          (typeof result === 'string' || !result.rawData?.isError)
+        ) {
           const screenshot = extractScreenshotPreview(
             call.name,
             JSON.stringify(call.arguments),

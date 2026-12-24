@@ -110,7 +110,8 @@
     "fileUploadFailedMore": " og {count} flere",
     "unnamedFile": "unavngiven fil",
     "audioInputUnsupportedTitle": "Den aktuelle model understøtter ikke lydvedhæftninger",
-    "audioInputUnsupportedDescription": "Modellen {model} understøtter ikke lydinput. {count} lydvedhæftning(er) blev ignoreret."
+    "audioInputUnsupportedDescription": "Modellen {model} understøtter ikke lydinput. {count} lydvedhæftning(er) blev ignoreret.",
+    "pasteUnsupported": "Kunne ikke læse indholdet af den indsatte fil. Træk og slip filen, kopiér den fra Finder, eller klik på + for at vedhæfte."
   },
   "pendingInput": {
     "resume": "Fortsæt kø",

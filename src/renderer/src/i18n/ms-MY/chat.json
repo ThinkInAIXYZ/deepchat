@@ -102,7 +102,8 @@
     "fileUploadFailedMore": "Tunggu {count}",
     "unnamedFile": "fail tanpa nama",
     "audioInputUnsupportedTitle": "Model semasa tidak menyokong lampiran audio",
-    "audioInputUnsupportedDescription": "Model {model} tidak menyokong input audio, lampiran audio {count} telah diabaikan."
+    "audioInputUnsupportedDescription": "Model {model} tidak menyokong input audio, lampiran audio {count} telah diabaikan.",
+    "pasteUnsupported": "Tidak dapat membaca kandungan fail yang ditampal. Seret dan lepas fail, salin daripada Finder, atau klik + untuk melampirkan."
   },
   "pendingInput": {
     "resume": "Sambung baris gilir",

@@ -102,7 +102,8 @@
     "fileUploadFailedMore": " و {count} مورد دیگر",
     "unnamedFile": "فایل بدون نام",
     "audioInputUnsupportedTitle": "مدل فعلی از پیوست صوتی پشتیبانی نمی‌کند",
-    "audioInputUnsupportedDescription": "مدل {model} از ورودی صوتی پشتیبانی نمی‌کند. {count} پیوست صوتی نادیده گرفته شد."
+    "audioInputUnsupportedDescription": "مدل {model} از ورودی صوتی پشتیبانی نمی‌کند. {count} پیوست صوتی نادیده گرفته شد.",
+    "pasteUnsupported": "خواندن محتوای فایل چسبانده‌شده ممکن نشد. فایل را بکشید و رها کنید، از Finder کپی کنید یا برای پیوست روی + کلیک کنید."
   },
   "pendingInput": {
     "resume": "ادامه صف",

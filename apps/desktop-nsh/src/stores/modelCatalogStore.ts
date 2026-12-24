@@ -1,5 +1,13 @@
 import { computed, signal, Storage } from 'nsh'
+import { DEFAULT_DISABLED_AGENT_TOOLS } from '@shared/agentTools'
+import { dimDisabledTools } from '@shared/lib/nativeToolPreferences'
 import { ModelType } from '@shared/model'
+import {
+  normalizeToolModeOverride,
+  resolveToolMode,
+  type ToolMode,
+  type ToolModeOverride
+} from '@shared/toolMode'
 import type { SessionGenerationSettings } from '@shared/types/agent-interface'
 import {
   coreStatus,
@@ -57,6 +65,7 @@ export interface ActiveModelCapabilityBounds {
   effortOptions: ThinkingEffortOption[]
   defaultReasoningEnabled?: boolean
   defaultReasoningEffort?: ThinkingEffortOption
+  defaultToolMode?: ToolMode
   temperatureMode: 'editable' | 'fixed' | 'unsupported'
   fixedTemperature?: number
   maxTokensLimit: number
@@ -137,11 +146,45 @@ const DEFAULT_CAPABILITY_BOUNDS: ActiveModelCapabilityBounds = {
   speechRecognition: false
 }
 
+export function normalizeDisabledAgentToolNames(
+  toolNames: readonly string[] | null | undefined
+): string[] {
+  if (!Array.isArray(toolNames)) {
+    return []
+  }
+
+  return dimDisabledTools(
+    Array.from(
+      new Set(
+        toolNames
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.trim())
+          .filter(Boolean)
+      )
+    ).sort((left, right) => left.localeCompare(right))
+  )
+}
+
+const DEFAULT_NORMALIZED_DISABLED_AGENT_TOOLS = normalizeDisabledAgentToolNames([
+  ...DEFAULT_DISABLED_AGENT_TOOLS
+])
+let defaultAgentDisabledTools: string[] = [...DEFAULT_NORMALIZED_DISABLED_AGENT_TOOLS]
+
 export const selectedProviderId = signal<string>('')
 export const selectedModelId = signal<string>('')
 export const thinkingEffort = signal<ThinkingEffortOption>('medium')
 export const permissionMode = signal<PermissionModeOption>('full_access')
 export const sessionPermissionModeById = signal<Record<string, PermissionModeOption>>({})
+export const draftToolModeOverride = signal<ToolModeOverride>(null)
+export const sessionToolModeOverrideById = signal<Record<string, ToolModeOverride>>({})
+export const activeSessionToolModeOverride = signal<ToolModeOverride>(null)
+export const toolModeSaving = signal<boolean>(false)
+export const toolModeError = signal<string | null>(null)
+export const draftDisabledAgentTools = signal<string[]>([
+  ...DEFAULT_NORMALIZED_DISABLED_AGENT_TOOLS
+])
+export const sessionDisabledAgentToolsById = signal<Record<string, string[]>>({})
+export const pendingDisabledAgentToolsById = signal<Record<string, string[]>>({})
 export const temperatureSetting = signal<number>(0.7)
 export const maxTokensSetting = signal<number>(4096)
 export const contextLengthSetting = signal<number>(32768)
@@ -150,6 +193,29 @@ export const draftGenerationOverrides = signal<Partial<SessionGenerationSettings
 export const sessionGenerationById = signal<Record<string, GenerationSettingsState>>({})
 export const activeModelCapabilities =
   signal<ActiveModelCapabilityBounds>(DEFAULT_CAPABILITY_BOUNDS)
+
+export const activeModelDefaultToolMode = computed<ToolMode>(
+  () => resolveToolMode(null, activeModelCapabilities().defaultToolMode).mode
+)
+export const activeToolModeOverride = computed<ToolModeOverride>(() => {
+  const sid = activeSessionId()
+  if (!sid) return draftToolModeOverride()
+  const map = sessionToolModeOverrideById()
+  return Object.prototype.hasOwnProperty.call(map, sid) ? map[sid] : null
+})
+export const resolvedActiveToolMode = computed<ToolMode>(
+  () => resolveToolMode(activeToolModeOverride(), activeModelDefaultToolMode()).mode
+)
+export const activeDisabledAgentTools = computed<string[]>(() => {
+  const sid = activeSessionId()
+  if (!sid) return draftDisabledAgentTools()
+  const map = sessionDisabledAgentToolsById()
+  return Object.prototype.hasOwnProperty.call(map, sid) ? map[sid] : defaultAgentDisabledTools
+})
+export const activePendingDisabledAgentTools = computed<string[]>(() => {
+  const sid = activeSessionId()
+  return sid ? (pendingDisabledAgentToolsById()[sid] ?? []) : []
+})
 
 export const acpDraftSessionId = signal<string | null>(null)
 export const acpConfigLoading = signal<boolean>(false)
@@ -184,6 +250,503 @@ const pendingPermissionModeUpdates = new Map<string, Promise<void>>()
 const permissionModeVersionBySession = new Map<string, number>()
 const permissionModeWriteSeqBySession = new Map<string, number>()
 const confirmedPermissionModeBySession = new Map<string, PermissionModeOption>()
+
+let toolModeHydrateSeq = 0
+let activeToolModeOwnerId: string | null = null
+let defaultAgentToolModeOverride: ToolModeOverride = null
+let draftToolModeTouched = false
+const pendingToolModeUpdates = new Map<string, Promise<void>>()
+const toolModeVersionBySession = new Map<string, number>()
+const toolModeWriteSeqBySession = new Map<string, number>()
+const confirmedToolModeBySession = new Map<string, ToolModeOverride>()
+
+let draftDisabledAgentToolsTouched = false
+const pendingDisabledToolsUpdates = new Map<string, Promise<void>>()
+const disabledToolsVersionBySession = new Map<string, number>()
+const disabledToolsWriteSeqBySession = new Map<string, number>()
+const confirmedDisabledToolsBySession = new Map<string, string[]>()
+const pendingDisabledToolCountsBySession = new Map<string, Map<string, number>>()
+
+function bumpSessionToolModeVersion(sessionId: string): number {
+  const next = (toolModeVersionBySession.get(sessionId) ?? 0) + 1
+  toolModeVersionBySession.set(sessionId, next)
+  return next
+}
+
+function bumpSessionToolModeWriteSeq(sessionId: string): number {
+  const next = (toolModeWriteSeqBySession.get(sessionId) ?? 0) + 1
+  toolModeWriteSeqBySession.set(sessionId, next)
+  return next
+}
+
+export function getSessionToolModeWriteSeq(sessionId: string): number {
+  return toolModeWriteSeqBySession.get(sessionId) ?? 0
+}
+
+export function resetDraftToolModeOverride(): void {
+  draftToolModeTouched = false
+  draftToolModeOverride.set(defaultAgentToolModeOverride)
+  if (activeSessionId() === null) {
+    activeToolModeOwnerId = null
+    activeSessionToolModeOverride.set(defaultAgentToolModeOverride)
+    toolModeError.set(null)
+  }
+}
+
+export function activateNewThreadToolMode(): void {
+  toolModeHydrateSeq += 1
+  activeToolModeOwnerId = null
+  toolModeError.set(null)
+  activeSessionToolModeOverride.set(draftToolModeOverride())
+}
+
+export function recordSessionToolModeOverride(sessionId: string, override: ToolModeOverride): void {
+  const normalized = normalizeToolModeOverride(override)
+  toolModeHydrateSeq += 1
+  bumpSessionToolModeVersion(sessionId)
+  bumpSessionToolModeWriteSeq(sessionId)
+  confirmedToolModeBySession.set(sessionId, normalized)
+  sessionToolModeOverrideById.update((map) => ({ ...map, [sessionId]: normalized }))
+  activeToolModeOwnerId = sessionId
+  activeSessionToolModeOverride.set(normalized)
+  toolModeError.set(null)
+}
+
+export async function hydrateSessionToolMode(
+  sessionId: string,
+  options?: { knownOverride?: ToolModeOverride; writeSeqAtStart?: number }
+): Promise<void> {
+  const globalSeq = ++toolModeHydrateSeq
+  const sessionVersion = bumpSessionToolModeVersion(sessionId)
+  const writeSeqAtStart = options?.writeSeqAtStart ?? toolModeWriteSeqBySession.get(sessionId) ?? 0
+  activeToolModeOwnerId = sessionId
+  toolModeError.set(null)
+  const cachedMap = sessionToolModeOverrideById()
+  activeSessionToolModeOverride.set(
+    Object.prototype.hasOwnProperty.call(cachedMap, sessionId) ? cachedMap[sessionId] : null
+  )
+
+  if (options?.knownOverride !== undefined) {
+    if (
+      (toolModeWriteSeqBySession.get(sessionId) ?? 0) !== writeSeqAtStart ||
+      pendingToolModeUpdates.has(sessionId)
+    ) {
+      return
+    }
+    const normalized = normalizeToolModeOverride(options.knownOverride)
+    confirmedToolModeBySession.set(sessionId, normalized)
+    sessionToolModeOverrideById.update((map) => ({ ...map, [sessionId]: normalized }))
+    if (globalSeq === toolModeHydrateSeq && activeToolModeOwnerId === sessionId) {
+      activeSessionToolModeOverride.set(normalized)
+    }
+    return
+  }
+
+  if (coreStatus().state !== 'ready') return
+  try {
+    const pendingWrite = pendingToolModeUpdates.get(sessionId)
+    if (pendingWrite) {
+      await pendingWrite.catch(() => {})
+      if (
+        toolModeVersionBySession.get(sessionId) !== sessionVersion ||
+        (toolModeWriteSeqBySession.get(sessionId) ?? 0) !== writeSeqAtStart
+      ) {
+        return
+      }
+    }
+    const client = createSessionClient()
+    let rawOverride: ToolModeOverride | undefined
+    if (typeof client.getLightweightByIds === 'function') {
+      const items = await client.getLightweightByIds([sessionId]).catch(() => [])
+      const match = Array.isArray(items) ? items.find((item) => item.id === sessionId) : undefined
+      if (match && 'toolModeOverride' in match) {
+        rawOverride = normalizeToolModeOverride(match.toolModeOverride)
+      }
+    }
+    if (rawOverride === undefined && typeof client.getActive === 'function') {
+      const activeRes = await client.getActive().catch(() => null)
+      if (activeRes?.session?.id === sessionId && 'toolModeOverride' in activeRes.session) {
+        rawOverride = normalizeToolModeOverride(activeRes.session.toolModeOverride)
+      }
+    }
+    if (
+      rawOverride === undefined ||
+      toolModeVersionBySession.get(sessionId) !== sessionVersion ||
+      (toolModeWriteSeqBySession.get(sessionId) ?? 0) !== writeSeqAtStart
+    ) {
+      return
+    }
+    confirmedToolModeBySession.set(sessionId, rawOverride)
+    sessionToolModeOverrideById.update((map) => ({ ...map, [sessionId]: rawOverride! }))
+    if (globalSeq === toolModeHydrateSeq && activeToolModeOwnerId === sessionId) {
+      activeSessionToolModeOverride.set(rawOverride)
+    }
+  } catch {
+    // keep cached/current override if session does not expose toolModeOverride
+  }
+}
+
+export async function setActiveToolMode(
+  mode: ToolModeOverride,
+  sessionId: string | null
+): Promise<boolean> {
+  const normalized = normalizeToolModeOverride(mode)
+  toolModeHydrateSeq += 1
+  toolModeError.set(null)
+
+  if (!sessionId) {
+    draftToolModeTouched = true
+    activeToolModeOwnerId = null
+    draftToolModeOverride.set(normalized)
+    activeSessionToolModeOverride.set(normalized)
+    return true
+  }
+
+  const cachedMap = sessionToolModeOverrideById()
+  if (
+    !confirmedToolModeBySession.has(sessionId) ||
+    !Object.prototype.hasOwnProperty.call(cachedMap, sessionId)
+  ) {
+    const baseline = Object.prototype.hasOwnProperty.call(cachedMap, sessionId)
+      ? cachedMap[sessionId]
+      : null
+    confirmedToolModeBySession.set(sessionId, baseline)
+  }
+
+  bumpSessionToolModeVersion(sessionId)
+  const writeSeq = bumpSessionToolModeWriteSeq(sessionId)
+  activeToolModeOwnerId = sessionId
+  sessionToolModeOverrideById.update((map) => ({ ...map, [sessionId]: normalized }))
+  activeSessionToolModeOverride.set(normalized)
+
+  if (coreStatus().state !== 'ready') {
+    confirmedToolModeBySession.set(sessionId, normalized)
+    return true
+  }
+
+  const previousChain = pendingToolModeUpdates.get(sessionId) ?? Promise.resolve()
+  let succeeded = true
+  toolModeSaving.set(true)
+  const task = previousChain
+    .catch(() => {})
+    .then(async () => {
+      try {
+        const updatedSession = await createSessionClient().setSessionToolMode(sessionId, normalized)
+        const confirmed =
+          updatedSession && 'toolModeOverride' in updatedSession
+            ? normalizeToolModeOverride(updatedSession.toolModeOverride)
+            : normalized
+        confirmedToolModeBySession.set(sessionId, confirmed)
+        if (toolModeWriteSeqBySession.get(sessionId) === writeSeq) {
+          sessionToolModeOverrideById.update((map) => ({ ...map, [sessionId]: confirmed }))
+          if (activeToolModeOwnerId === sessionId) {
+            activeSessionToolModeOverride.set(confirmed)
+          }
+        }
+      } catch (error) {
+        succeeded = false
+        if (toolModeWriteSeqBySession.get(sessionId) === writeSeq) {
+          const rollbackMode = confirmedToolModeBySession.get(sessionId) ?? null
+          sessionToolModeOverrideById.update((map) => ({ ...map, [sessionId]: rollbackMode }))
+          if (activeToolModeOwnerId === sessionId) {
+            activeSessionToolModeOverride.set(rollbackMode)
+            toolModeError.set(tr('chat.input.toolMode.updateFailed'))
+          }
+        }
+        pushToast({
+          title: tr('chat.input.toolMode.updateFailed'),
+          description: error instanceof Error ? error.message : String(error),
+          tone: 'error',
+          durationMs: 3200
+        })
+      } finally {
+        if (toolModeWriteSeqBySession.get(sessionId) === writeSeq) {
+          toolModeSaving.set(false)
+        }
+      }
+    })
+  pendingToolModeUpdates.set(sessionId, task)
+  void task.finally(() => {
+    if (pendingToolModeUpdates.get(sessionId) === task) {
+      pendingToolModeUpdates.delete(sessionId)
+    }
+  })
+  await task
+  return succeeded
+}
+
+export async function waitPendingToolModeUpdate(sessionId: string): Promise<void> {
+  const pending = pendingToolModeUpdates.get(sessionId)
+  if (!pending) return
+  try {
+    await pending
+  } catch {
+    // error already handled in setActiveToolMode
+  }
+}
+
+function bumpSessionDisabledToolsVersion(sessionId: string): number {
+  const next = (disabledToolsVersionBySession.get(sessionId) ?? 0) + 1
+  disabledToolsVersionBySession.set(sessionId, next)
+  return next
+}
+
+function bumpSessionDisabledToolsWriteSeq(sessionId: string): number {
+  const next = (disabledToolsWriteSeqBySession.get(sessionId) ?? 0) + 1
+  disabledToolsWriteSeqBySession.set(sessionId, next)
+  return next
+}
+
+function adjustSessionPendingDisabledTools(
+  sessionId: string,
+  toolNames: readonly string[],
+  delta: 1 | -1
+): void {
+  const normalized = normalizeDisabledAgentToolNames(toolNames)
+  if (normalized.length === 0) return
+  let counts = pendingDisabledToolCountsBySession.get(sessionId)
+  if (!counts) {
+    if (delta < 0) return
+    counts = new Map<string, number>()
+    pendingDisabledToolCountsBySession.set(sessionId, counts)
+  }
+  for (const name of normalized) {
+    const nextCount = (counts.get(name) ?? 0) + delta
+    if (nextCount > 0) {
+      counts.set(name, nextCount)
+    } else {
+      counts.delete(name)
+    }
+  }
+  const activeNames = Array.from(counts.keys()).sort((left, right) => left.localeCompare(right))
+  if (activeNames.length === 0) {
+    pendingDisabledToolCountsBySession.delete(sessionId)
+    pendingDisabledAgentToolsById.update((map) => {
+      if (!Object.prototype.hasOwnProperty.call(map, sessionId)) return map
+      const next = { ...map }
+      delete next[sessionId]
+      return next
+    })
+  } else {
+    pendingDisabledAgentToolsById.update((map) => ({ ...map, [sessionId]: activeNames }))
+  }
+}
+
+export function resetDraftDisabledAgentTools(): void {
+  draftDisabledAgentToolsTouched = false
+  draftDisabledAgentTools.set([...defaultAgentDisabledTools])
+}
+
+export function recordSessionDisabledAgentTools(
+  sessionId: string,
+  disabledTools: readonly string[]
+): void {
+  const normalized = normalizeDisabledAgentToolNames(disabledTools)
+  bumpSessionDisabledToolsVersion(sessionId)
+  bumpSessionDisabledToolsWriteSeq(sessionId)
+  confirmedDisabledToolsBySession.set(sessionId, normalized)
+  sessionDisabledAgentToolsById.update((map) => ({ ...map, [sessionId]: normalized }))
+}
+
+export async function hydrateSessionDisabledAgentTools(sessionId: string): Promise<string[]> {
+  const sessionVersion = bumpSessionDisabledToolsVersion(sessionId)
+  const writeSeqAtStart = disabledToolsWriteSeqBySession.get(sessionId) ?? 0
+  const cachedMap = sessionDisabledAgentToolsById()
+  const fallback = Object.prototype.hasOwnProperty.call(cachedMap, sessionId)
+    ? cachedMap[sessionId]
+    : [...defaultAgentDisabledTools]
+  if (coreStatus().state !== 'ready') return fallback
+  try {
+    const pendingWrite = pendingDisabledToolsUpdates.get(sessionId)
+    if (pendingWrite) {
+      await pendingWrite.catch(() => {})
+      if (
+        disabledToolsVersionBySession.get(sessionId) !== sessionVersion ||
+        (disabledToolsWriteSeqBySession.get(sessionId) ?? 0) !== writeSeqAtStart
+      ) {
+        return sessionDisabledAgentToolsById()[sessionId] ?? fallback
+      }
+    }
+    const client = createSessionClient()
+    if (typeof client.getSessionDisabledAgentTools !== 'function') {
+      return fallback
+    }
+    const raw = await client.getSessionDisabledAgentTools(sessionId)
+    if (
+      disabledToolsVersionBySession.get(sessionId) !== sessionVersion ||
+      (disabledToolsWriteSeqBySession.get(sessionId) ?? 0) !== writeSeqAtStart
+    ) {
+      return sessionDisabledAgentToolsById()[sessionId] ?? fallback
+    }
+    const normalized = normalizeDisabledAgentToolNames(raw)
+    confirmedDisabledToolsBySession.set(sessionId, normalized)
+    sessionDisabledAgentToolsById.update((map) => ({ ...map, [sessionId]: normalized }))
+    return normalized
+  } catch {
+    return sessionDisabledAgentToolsById()[sessionId] ?? fallback
+  }
+}
+
+export async function setActiveDisabledAgentTools(
+  disabledTools: readonly string[],
+  sessionId: string | null,
+  affectedToolNames?: readonly string[]
+): Promise<boolean> {
+  const nextList = normalizeDisabledAgentToolNames(disabledTools)
+
+  if (!sessionId) {
+    draftDisabledAgentToolsTouched = true
+    draftDisabledAgentTools.set(nextList)
+    return true
+  }
+
+  const cachedMap = sessionDisabledAgentToolsById()
+  const currentList = Object.prototype.hasOwnProperty.call(cachedMap, sessionId)
+    ? cachedMap[sessionId]
+    : [...defaultAgentDisabledTools]
+  if (
+    !confirmedDisabledToolsBySession.has(sessionId) ||
+    !Object.prototype.hasOwnProperty.call(cachedMap, sessionId)
+  ) {
+    confirmedDisabledToolsBySession.set(sessionId, [...currentList])
+  }
+
+  const affected =
+    affectedToolNames && affectedToolNames.length > 0
+      ? [...affectedToolNames]
+      : Array.from(
+          new Set([
+            ...currentList.filter((name) => !nextList.includes(name)),
+            ...nextList.filter((name) => !currentList.includes(name))
+          ])
+        )
+
+  bumpSessionDisabledToolsVersion(sessionId)
+  const writeSeq = bumpSessionDisabledToolsWriteSeq(sessionId)
+  sessionDisabledAgentToolsById.update((map) => ({ ...map, [sessionId]: nextList }))
+
+  if (coreStatus().state !== 'ready') {
+    confirmedDisabledToolsBySession.set(sessionId, nextList)
+    return true
+  }
+
+  adjustSessionPendingDisabledTools(sessionId, affected, 1)
+  const previousChain = pendingDisabledToolsUpdates.get(sessionId) ?? Promise.resolve()
+  let succeeded = true
+  const task = previousChain
+    .catch(() => {})
+    .then(async () => {
+      try {
+        const persisted = await createSessionClient().updateSessionDisabledAgentTools(
+          sessionId,
+          nextList
+        )
+        const confirmed = normalizeDisabledAgentToolNames(
+          Array.isArray(persisted) ? persisted : nextList
+        )
+        confirmedDisabledToolsBySession.set(sessionId, confirmed)
+        if (disabledToolsWriteSeqBySession.get(sessionId) === writeSeq) {
+          sessionDisabledAgentToolsById.update((map) => ({ ...map, [sessionId]: confirmed }))
+        }
+      } catch (error) {
+        succeeded = false
+        if (disabledToolsWriteSeqBySession.get(sessionId) === writeSeq) {
+          const rollbackList = confirmedDisabledToolsBySession.get(sessionId) ?? [
+            ...defaultAgentDisabledTools
+          ]
+          sessionDisabledAgentToolsById.update((map) => ({
+            ...map,
+            [sessionId]: [...rollbackList]
+          }))
+        }
+        pushToast({
+          title: tr('common.error.operationFailed'),
+          description: error instanceof Error ? error.message : String(error),
+          tone: 'error',
+          durationMs: 3200
+        })
+      } finally {
+        adjustSessionPendingDisabledTools(sessionId, affected, -1)
+      }
+    })
+  pendingDisabledToolsUpdates.set(sessionId, task)
+  void task.finally(() => {
+    if (pendingDisabledToolsUpdates.get(sessionId) === task) {
+      pendingDisabledToolsUpdates.delete(sessionId)
+    }
+  })
+  await task
+  return succeeded
+}
+
+export async function toggleActiveAgentTool(
+  toolName: string,
+  sessionId: string | null
+): Promise<boolean> {
+  const normalizedTarget = normalizeDisabledAgentToolNames([toolName])[0]
+  if (!normalizedTarget) return false
+  const current = sessionId
+    ? (sessionDisabledAgentToolsById()[sessionId] ?? defaultAgentDisabledTools)
+    : draftDisabledAgentTools()
+  const nextSet = new Set(current)
+  if (nextSet.has(normalizedTarget)) {
+    nextSet.delete(normalizedTarget)
+  } else {
+    nextSet.add(normalizedTarget)
+  }
+  return await setActiveDisabledAgentTools(Array.from(nextSet), sessionId, [normalizedTarget])
+}
+
+export async function setActiveAgentToolGroupEnabled(
+  toolNames: readonly string[],
+  enabled: boolean,
+  sessionId: string | null
+): Promise<boolean> {
+  const groupTools = normalizeDisabledAgentToolNames(toolNames)
+  if (groupTools.length === 0) return true
+  const current = sessionId
+    ? (sessionDisabledAgentToolsById()[sessionId] ?? defaultAgentDisabledTools)
+    : draftDisabledAgentTools()
+  const nextSet = new Set(current)
+  for (const name of groupTools) {
+    if (enabled) {
+      nextSet.delete(name)
+    } else {
+      nextSet.add(name)
+    }
+  }
+  const nextList = normalizeDisabledAgentToolNames(Array.from(nextSet))
+  if (nextList.join('\n') === normalizeDisabledAgentToolNames(current).join('\n')) {
+    return true
+  }
+  return await setActiveDisabledAgentTools(nextList, sessionId, groupTools)
+}
+
+export async function waitPendingDisabledAgentToolsUpdate(sessionId: string): Promise<void> {
+  const pending = pendingDisabledToolsUpdates.get(sessionId)
+  if (!pending) return
+  try {
+    await pending
+  } catch {
+    // error already handled in setActiveDisabledAgentTools
+  }
+}
+
+export async function waitPendingSessionConfigUpdates(sessionId: string): Promise<void> {
+  const pending: Array<Promise<void>> = []
+  const perm = pendingPermissionModeUpdates.get(sessionId)
+  if (perm) pending.push(perm)
+  const toolMode = pendingToolModeUpdates.get(sessionId)
+  if (toolMode) pending.push(toolMode)
+  const disabledTools = pendingDisabledToolsUpdates.get(sessionId)
+  if (disabledTools) pending.push(disabledTools)
+  if (pending.length === 0) return
+  try {
+    await Promise.all(pending)
+  } catch {
+    // errors already handled in individual setters
+  }
+}
 
 function bumpSessionPermissionVersion(sessionId: string): number {
   const next = (permissionModeVersionBySession.get(sessionId) ?? 0) + 1
@@ -377,6 +940,7 @@ export function applyGenerationStateToSignals(state: Partial<GenerationSettingsS
 export function activateNewThreadGenerationSettings(): void {
   generationHydrateSeq += 1
   activeGenerationOwnerId = null
+  activateNewThreadToolMode()
   const draft = draftGenerationOverrides()
   const effort: ThinkingEffortOption =
     parseThinkingEffort(draft.reasoningEffort) ??
@@ -481,6 +1045,7 @@ export async function refreshActiveModelCapabilities(
     const defaultReasoningEffort =
       parseThinkingEffort(caps?.reasoningEffortDefault ?? caps?.reasoningPortrait?.effort) ??
       undefined
+    const defaultToolMode = normalizeToolModeOverride(caps?.defaultToolMode) ?? undefined
 
     let temperatureMode: ActiveModelCapabilityBounds['temperatureMode'] = 'editable'
     let fixedTemperature: number | undefined
@@ -508,6 +1073,7 @@ export async function refreshActiveModelCapabilities(
       effortOptions,
       defaultReasoningEnabled,
       defaultReasoningEffort,
+      defaultToolMode,
       temperatureMode,
       fixedTemperature,
       maxTokensLimit,
@@ -999,6 +1565,21 @@ export async function loadModelCatalog(): Promise<void> {
       defaultAgentPermissionMode = agentCfg.permissionMode
       if (activePermissionOwnerId === null && draftPermissionModeOverride === null) {
         permissionMode.set(agentCfg.permissionMode)
+      }
+    }
+    if (Array.isArray(agentCfg?.disabledAgentTools)) {
+      defaultAgentDisabledTools = normalizeDisabledAgentToolNames(agentCfg.disabledAgentTools)
+      if (!draftDisabledAgentToolsTouched) {
+        draftDisabledAgentTools.set([...defaultAgentDisabledTools])
+      }
+    }
+    if (agentCfg && 'defaultToolMode' in agentCfg) {
+      defaultAgentToolModeOverride = normalizeToolModeOverride(agentCfg.defaultToolMode)
+      if (!draftToolModeTouched) {
+        draftToolModeOverride.set(defaultAgentToolModeOverride)
+        if (activeSessionId() === null) {
+          activeSessionToolModeOverride.set(defaultAgentToolModeOverride)
+        }
       }
     }
     const agentPreset = agentCfg?.defaultModelPreset as

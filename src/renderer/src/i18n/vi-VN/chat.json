@@ -102,7 +102,8 @@
     "fileUploadFailedMore": " và {count} khác",
     "unnamedFile": "tập tin không tên",
     "audioInputUnsupportedTitle": "Model hiện tại không hỗ trợ tệp đính kèm âm thanh",
-    "audioInputUnsupportedDescription": "Model {model} không hỗ trợ đầu vào âm thanh. Đã bỏ qua (các) tệp đính kèm âm thanh {count}."
+    "audioInputUnsupportedDescription": "Model {model} không hỗ trợ đầu vào âm thanh. Đã bỏ qua (các) tệp đính kèm âm thanh {count}.",
+    "pasteUnsupported": "Không thể đọc nội dung tệp đã dán. Hãy kéo và thả tệp, sao chép từ Finder hoặc nhấp vào + để đính kèm."
   },
   "pendingInput": {
     "resume": "Tiếp tục hàng đợi",

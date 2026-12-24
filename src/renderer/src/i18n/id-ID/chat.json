@@ -102,7 +102,8 @@
     "fileUploadFailedMore": " Tunggu {count}",
     "unnamedFile": "file tanpa nama",
     "audioInputUnsupportedTitle": "Model saat ini tidak mendukung lampiran audio",
-    "audioInputUnsupportedDescription": "Model {model} tidak mendukung input audio, lampiran audio {count} telah diabaikan."
+    "audioInputUnsupportedDescription": "Model {model} tidak mendukung input audio, lampiran audio {count} telah diabaikan.",
+    "pasteUnsupported": "Tidak dapat membaca konten file yang ditempel. Seret dan lepas file, salin dari Finder, atau klik + untuk melampirkan."
   },
   "pendingInput": {
     "resume": "Lanjutkan antrean",

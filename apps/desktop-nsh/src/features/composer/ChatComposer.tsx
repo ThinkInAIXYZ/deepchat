@@ -970,9 +970,9 @@ export function ChatComposer(props: ChatComposerProps = {}) {
                   // Surface explicit feedback when host delivers no readable payload for a paste gesture (R06)
                   pushToast({
                     title: tr('common.error.operationFailed'),
-                    description: tr('chat.input.fileSelect'),
+                    description: tr('chat.input.pasteUnsupported'),
                     tone: 'warning',
-                    durationMs: 3200
+                    durationMs: 4000
                   })
                 }
               }}

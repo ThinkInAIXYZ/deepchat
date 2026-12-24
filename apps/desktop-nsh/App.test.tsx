@@ -336,3 +336,135 @@ test('pastes file URIs without polluting composer text and preserves genuine pas
   await app.paste('id:chat-composer-input', { text: ' + more' })
   await app.waitUntil(() => app.value('id:chat-composer-input') === 'Keep user caption + more')
 })
+
+test('renders bottom-right Toast notifications within viewport bounds on default and narrow windows (T10)', async () => {
+  await using app = await open('./src/TestApp.tsx', {
+    platform: 'macos',
+    width: 1200,
+    height: 800
+  })
+
+  const assertToastWithinViewport = async (expectedWidth: number, expectedHeight: number) => {
+    await app.paste('id:chat-composer-input', {})
+    await app.waitUntil(() => app.shows('id:toast-viewport-card'))
+    await app.waitUntil(() => app.shows('label:Dismiss notification'))
+
+    const viewportFrame = app.layout('id:toast-viewport')
+    const cardFrame = app.layout('id:toast-viewport-card')
+    const dismissFrame = app.layout('label:Dismiss notification')
+    expect(viewportFrame).not.toBeNull()
+    expect(cardFrame).not.toBeNull()
+    expect(dismissFrame).not.toBeNull()
+
+    const boundsWidth = viewportFrame!.width
+    const boundsHeight = viewportFrame!.height
+    expect(boundsWidth).toBeLessThanOrEqual(expectedWidth + 4)
+    expect(boundsHeight).toBeLessThanOrEqual(expectedHeight + 4)
+
+    // Toast card must stay completely inside the viewport with bottom-right margin (never clipped off right edge)
+    expect(cardFrame!.width).toBeGreaterThan(200)
+    expect(cardFrame!.width).toBeLessThanOrEqual(324)
+    expect(cardFrame!.height).toBeGreaterThan(36)
+    expect(cardFrame!.x).toBeGreaterThanOrEqual(0)
+    expect(cardFrame!.y).toBeGreaterThanOrEqual(0)
+    expect(cardFrame!.x + cardFrame!.width).toBeLessThanOrEqual(boundsWidth)
+    expect(cardFrame!.y + cardFrame!.height).toBeLessThanOrEqual(boundsHeight)
+    // Positioned in bottom-right quadrant with clean inset from right/bottom edges
+    expect(cardFrame!.x).toBeGreaterThan(boundsWidth / 2 - 40)
+    expect(cardFrame!.y).toBeGreaterThan(boundsHeight / 2)
+    expect(boundsWidth - (cardFrame!.x + cardFrame!.width)).toBeGreaterThanOrEqual(8)
+
+    // Dismiss button must also sit fully inside both the toast card and the window
+    expect(dismissFrame!.x).toBeGreaterThanOrEqual(cardFrame!.x)
+    expect(dismissFrame!.x + dismissFrame!.width).toBeLessThanOrEqual(
+      cardFrame!.x + cardFrame!.width
+    )
+    expect(dismissFrame!.x + dismissFrame!.width).toBeLessThanOrEqual(boundsWidth)
+    expect(dismissFrame!.y).toBeGreaterThanOrEqual(cardFrame!.y)
+    expect(dismissFrame!.y + dismissFrame!.height).toBeLessThanOrEqual(boundsHeight)
+
+    // Trigger a second toast to verify stacked toasts stay inside viewport bounds
+    await app.paste('id:chat-composer-input', {})
+    await app.waitUntil(() => app.layout('id:toast-viewport-card >> nth=1') !== null)
+    const stackedCard0 = app.layout('id:toast-viewport-card >> nth=0')
+    const stackedCard1 = app.layout('id:toast-viewport-card >> nth=1')
+    expect(stackedCard0).not.toBeNull()
+    expect(stackedCard1).not.toBeNull()
+    for (const frame of [stackedCard0!, stackedCard1!]) {
+      expect(frame.x).toBeGreaterThanOrEqual(0)
+      expect(frame.y).toBeGreaterThanOrEqual(0)
+      expect(frame.x + frame.width).toBeLessThanOrEqual(boundsWidth)
+      expect(frame.y + frame.height).toBeLessThanOrEqual(boundsHeight)
+    }
+
+    // Pressing Dismiss notification closes stacked toasts cleanly
+    await app.press('label:Dismiss notification >> nth=1')
+    await app.waitUntil(() => app.layout('id:toast-viewport-card >> nth=1') === null)
+    await app.press('label:Dismiss notification')
+    await app.waitUntil(() => !app.shows('id:toast-viewport-card'))
+  }
+
+  // Default 1200x800 desktop window
+  await assertToastWithinViewport(1200, 800)
+
+  // Narrowed window (AppShell main window minSize is 880x600 on macOS AppKit)
+  await app.setViewport(880, 620)
+  await assertToastWithinViewport(880, 620)
+})
+
+test('localizes BrowserPanel toolbar and empty states in zh-CN across CDP and Quick WebView modes (T15)', async () => {
+  await using app = await open('./src/TestApp.tsx', {
+    platform: 'macos',
+    width: 1280,
+    height: 820
+  })
+
+  // Switch runtime locale to Simplified Chinese via Settings -> General
+  await app.press('id:sidebar-settings-btn')
+  await app.waitUntil(() => app.windowIds().includes('settings'))
+  await app.waitUntil(() => app.shows('id:settings-window-root'))
+  await app.press('id:settings-nav-common')
+  await app.waitUntil(() => app.shows('id:settings-locale-select'))
+  await app.press('id:settings-locale-select')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('Deutsch (de-DE)')))
+  await app.scroll('text:Deutsch (de-DE)', 600)
+  await app.waitUntil(() => app.texts().some((line) => line.includes('简体中文 (zh-CN)')))
+  await app.press('text:简体中文 (zh-CN)')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('语言')))
+  await app.press('text:返回对话')
+  await app.waitUntil(() => !app.windowIds().includes('settings'))
+
+  await app.press('id:new-thread-workspace-toggle')
+  await app.waitUntil(() => app.shows('id:chat-side-panel'))
+  await app.press('id:chat-side-panel >> text:浏览器')
+  await app.waitUntil(() => app.shows('id:external-browser-panel'))
+
+  const cdpTexts = app.texts()
+  expect(cdpTexts.some((line) => line.includes('外部 CDP'))).toBe(true)
+  expect(cdpTexts.some((line) => line.includes('快速 WebView'))).toBe(true)
+  expect(cdpTexts.some((line) => line.includes('零内置 Chromium'))).toBe(true)
+  expect(cdpTexts.some((line) => line.includes('前往'))).toBe(true)
+  expect(cdpTexts.some((line) => line.includes('暂停'))).toBe(true)
+  expect(cdpTexts.some((line) => line.includes('外部 Chrome / Edge CDP 已就绪'))).toBe(true)
+  expect(cdpTexts.some((line) => line.includes('Zero Bundled Chromium'))).toBe(false)
+  expect(cdpTexts.some((line) => line.includes('External Chrome / Edge CDP Ready'))).toBe(false)
+
+  // Pause toggles to localized Resume
+  await app.press('id:browser-pause-btn')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('恢复')))
+
+  // Invalid URL surfaces localized Toast notification
+  await app.clear('id:browser-url-input')
+  await app.type('id:browser-url-input', 'invalid-url')
+  await app.press('id:browser-go-btn')
+  await app.waitUntil(() =>
+    app.texts().some((line) => line.includes('请输入有效的 http:// 或 https:// 网址'))
+  )
+  await app.press('label:Dismiss notification')
+  await app.waitUntil(() => !app.shows('id:toast-viewport-card'))
+
+  // Switch to Quick WebView mode and verify localized toolbar
+  await app.press('id:external-browser-panel >> text:快速 WebView')
+  await app.waitUntil(() => !app.shows('id:browser-pause-btn'))
+  expect(app.texts().some((line) => line.includes('前往'))).toBe(true)
+})

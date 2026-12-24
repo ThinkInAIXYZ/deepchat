@@ -102,7 +102,8 @@
     "fileUploadFailedMore": " et {count} de plus",
     "unnamedFile": "fichier sans nom",
     "audioInputUnsupportedTitle": "Le modèle actuel ne prend pas en charge les pièces jointes audio",
-    "audioInputUnsupportedDescription": "Le modèle {model} ne prend pas en charge l'entrée audio. {count} pièce(s) jointe(s) audio ont été ignorées."
+    "audioInputUnsupportedDescription": "Le modèle {model} ne prend pas en charge l'entrée audio. {count} pièce(s) jointe(s) audio ont été ignorées.",
+    "pasteUnsupported": "Impossible de lire le contenu du fichier collé. Glissez-déposez le fichier, copiez-le depuis le Finder ou cliquez sur + pour le joindre."
   },
   "pendingInput": {
     "resume": "Reprendre la file",

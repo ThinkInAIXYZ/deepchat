@@ -348,7 +348,7 @@ export class AgentToolManager {
         return { content, rawData: { content, isError: true, toolResult } }
       }
     }
-    if (YO_BROWSER_TOOL_NAMES.includes(name as (typeof YO_BROWSER_TOOL_NAMES)[number])) {
+    if (this.isBrowserToolName(name)) {
       try {
         return {
           content: await this.options.dependencies.browser.callTool(
@@ -363,7 +363,7 @@ export class AgentToolManager {
       } catch (error) {
         options.signal?.throwIfAborted()
         if (!isYoBrowserUnavailableError(error)) {
-          if (name !== 'load_url') throw error
+          if (name !== 'load_url' && name !== 'yo_browser_navigate') throw error
           const message = error instanceof Error ? error.message : ''
           const detail = /\b(?:net::)?ERR_[A-Z_]+\b/.exec(message)?.[0]
           const reason = detail
@@ -422,6 +422,15 @@ export class AgentToolManager {
       result = await this.settings.open(args, sessionId, active, beforeMutation)
     else throw new Error(`Unknown desktop tool: ${name}`)
     return { content: JSON.stringify(result) }
+  }
+
+  private isBrowserToolName(name: string): boolean {
+    if (YO_BROWSER_TOOL_NAMES.includes(name as (typeof YO_BROWSER_TOOL_NAMES)[number])) {
+      return true
+    }
+    return this.options.dependencies.browser
+      .getToolDefinitions()
+      .some((definition) => definition.function.name === name)
   }
 
   private buildSkillManageToolResult(result: SkillManageResult): Record<string, unknown> {

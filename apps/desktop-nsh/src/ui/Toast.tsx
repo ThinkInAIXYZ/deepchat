@@ -12,7 +12,16 @@ export interface ToastMessage {
 }
 
 const toasts = signal<ToastMessage[]>([])
+const toastTimers = new Map<string, ReturnType<typeof setTimeout>>()
 let nextToastSeq = 1
+
+function clearToastTimer(id: string): void {
+  const timer = toastTimers.get(id)
+  if (timer !== undefined) {
+    clearTimeout(timer)
+    toastTimers.delete(id)
+  }
+}
 
 export function pushToast(options: {
   title: string
@@ -27,19 +36,31 @@ export function pushToast(options: {
     description: options.description,
     tone: options.tone ?? 'default'
   }
-  toasts.update((list) => [...list.slice(-4), item])
+  toasts.update((list) => {
+    const evicted = list.length >= 5 ? list.slice(0, list.length - 4) : []
+    for (const old of evicted) {
+      clearToastTimer(old.id)
+    }
+    return [...list.slice(-4), item]
+  })
   const duration = options.durationMs ?? 3500
   if (duration > 0) {
-    setTimeout(() => dismissToast(id), duration)
+    const timer = setTimeout(() => dismissToast(id), duration)
+    toastTimers.set(id, timer)
   }
   return id
 }
 
 export function dismissToast(id: string): void {
+  clearToastTimer(id)
   toasts.update((list) => list.filter((item) => item.id !== id))
 }
 
 export function clearToasts(): void {
+  for (const timer of toastTimers.values()) {
+    clearTimeout(timer)
+  }
+  toastTimers.clear()
   toasts.set([])
 }
 
@@ -74,36 +95,54 @@ function toneColor(tone: ToastTone): string {
 export function ToastViewport() {
   return (
     <If when={toasts().length > 0}>
-      <Overlay class="inset-0 pointer-events-none justify-end items-end p-4">
-        <ToastStack placement="bottomRight" class="gap-2 pointer-events-auto">
-          <View class="gap-2">
-            <Each of={toasts()}>
-              {(item) => (
-                <BaseToast
-                  class="w-80 rounded-lg border border-border bg-card p-3 transition-[opacity,transform] duration-200 ease-out"
-                  startingClass="opacity-0 translate-y-2"
-                  endingClass="opacity-0 translate-y-1"
-                >
-                  <View class="flex-row items-start gap-2.5">
+      <Overlay
+        testID="toast-viewport"
+        class="inset-0 pointer-events-none justify-end items-end p-4"
+      >
+        <ToastStack
+          testID="toast-stack"
+          placement="bottomRight"
+          class="w-80 max-w-full pointer-events-auto"
+          onCancel={() => {
+            const latest = toasts().at(-1)
+            if (latest) dismissToast(latest.id)
+          }}
+        >
+          <Each of={toasts()}>
+            {(item) => (
+              <BaseToast
+                testID="toast-viewport-card"
+                accessibilityLabel={
+                  item().description ? `${item().title}. ${item().description}` : item().title
+                }
+                transitionStatus="present"
+                onDismissRequest={() => dismissToast(item().id)}
+                class="w-full rounded-lg border border-border bg-card p-3 shadow-md transition-[opacity,transform] duration-200 ease-out"
+                startingClass="opacity-0 translate-y-2"
+                endingClass="opacity-0 translate-y-1"
+              >
+                <View class="flex-row items-start gap-2.5">
+                  <View class="shrink-0 pt-0.5">
                     <Icon name={toneIcon(item().tone)} size={16} color={toneColor(item().tone)} />
-                    <View class="flex-1 gap-0.5">
-                      <Text class="text-sm font-medium text-card-foreground">{item().title}</Text>
-                      <If when={Boolean(item().description)}>
-                        <Text class="text-xs text-muted-foreground">{item().description}</Text>
-                      </If>
-                    </View>
-                    <BaseButton
-                      accessibilityLabel="Dismiss notification"
-                      onPress={() => dismissToast(item().id)}
-                      class="p-0.5 rounded hover:bg-accent"
-                    >
-                      <Icon name="x" size={14} />
-                    </BaseButton>
                   </View>
-                </BaseToast>
-              )}
-            </Each>
-          </View>
+                  <View class="flex-1 min-w-0 gap-0.5">
+                    <Text class="text-sm font-medium text-card-foreground">{item().title}</Text>
+                    <If when={Boolean(item().description)}>
+                      <Text class="text-xs text-muted-foreground">{item().description}</Text>
+                    </If>
+                  </View>
+                  <BaseButton
+                    testID="toast-dismiss-btn"
+                    accessibilityLabel="Dismiss notification"
+                    onPress={() => dismissToast(item().id)}
+                    class="shrink-0 p-0.5 rounded hover:bg-accent"
+                  >
+                    <Icon name="x" size={14} />
+                  </BaseButton>
+                </View>
+              </BaseToast>
+            )}
+          </Each>
         </ToastStack>
       </Overlay>
     </If>

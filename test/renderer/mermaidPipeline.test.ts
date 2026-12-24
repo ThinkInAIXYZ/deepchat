@@ -832,3 +832,415 @@ describe('mermaidPipeline (S05-S08)', () => {
     })
   })
 })
+
+function getAllEdgePaths(
+  svg: string,
+  from: string,
+  to: string
+): Array<{ d: string; routed: string }> {
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp(
+    `<path data-edge-from="${esc(from)}" data-edge-to="${esc(to)}" data-edge-routed="([^"]+)" d="([^"]+)"`,
+    'g'
+  )
+  const results: Array<{ d: string; routed: string }> = []
+  let match: RegExpExecArray | null
+  while ((match = re.exec(svg)) !== null) {
+    results.push({ routed: match[1], d: match[2] })
+  }
+  return results
+}
+
+function getEdgeLabelRect(svg: string, label: string) {
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp(
+    `<g data-edge-label-from="[^"]+" data-edge-label-to="[^"]+"><title>${esc(label)}</title><rect x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"`
+  )
+  const match = svg.match(re)
+  expect(match, `expected edge label rect for "${label}"`).not.toBeNull()
+  return {
+    x: Number(match![1]),
+    y: Number(match![2]),
+    w: Number(match![3]),
+    h: Number(match![4])
+  }
+}
+
+function rectsOverlap(
+  a: { x: number; y: number; w: number; h: number },
+  b: { x: number; y: number; w: number; h: number }
+): boolean {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+}
+
+function getNodeStyling(svg: string, nodeId: string) {
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp(
+    `<g data-node-id="${esc(nodeId)}"><title>[^<]*</title><(rect|polygon)([^>]*)\\/>\\s*<text([^>]*)>`
+  )
+  const match = svg.match(re)
+  expect(match, `expected node element for "${nodeId}"`).not.toBeNull()
+  const shapeAttrs = match![2]
+  const textAttrs = match![3]
+  const attr = (attrs: string, name: string) => attrs.match(new RegExp(`${name}="([^"]+)"`))?.[1]
+  return {
+    tag: match![1],
+    fill: attr(shapeAttrs, 'fill'),
+    stroke: attr(shapeAttrs, 'stroke'),
+    strokeWidth: attr(shapeAttrs, 'stroke-width'),
+    strokeDasharray: attr(shapeAttrs, 'stroke-dasharray'),
+    textFill: attr(textAttrs, 'fill')
+  }
+}
+
+describe('mermaidPipeline (T11-T14)', () => {
+  describe('T11: parallel same-direction edges & labels do not overlap', () => {
+    it('fans parallel curves and label boxes vertically apart in flowchart LR with zero overlap', () => {
+      const res = renderMermaidDiagram(
+        ['flowchart LR', 'A -->|active| B', 'A -->|paused| B'].join('\n')
+      )
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.nodeCount).toBe(2)
+      expect(res.edgeCount).toBe(2)
+      expect(res.notice).toBeUndefined()
+
+      const paths = getAllEdgePaths(svg, 'A', 'B')
+      expect(paths).toHaveLength(2)
+      expect(paths[0].d).not.toBe(paths[1].d)
+
+      const pts0 = sampleSvgPathPoints(paths[0].d)
+      const pts1 = sampleSvgPathPoints(paths[1].d)
+      const mid0 = pts0[Math.floor(pts0.length / 2)]
+      const mid1 = pts1[Math.floor(pts1.length / 2)]
+      expect(Math.abs(mid1.y - mid0.y)).toBeGreaterThanOrEqual(34)
+
+      const activeRect = getEdgeLabelRect(svg, 'active')
+      const pausedRect = getEdgeLabelRect(svg, 'paused')
+      expect(rectsOverlap(activeRect, pausedRect)).toBe(false)
+
+      // Each label rect is centered at the midpoint/apex of its own fanned curve
+      expect(activeRect.x + activeRect.w / 2).toBeCloseTo(mid0.x, 1)
+      expect(activeRect.y + activeRect.h / 2).toBeCloseTo(mid0.y, 1)
+      expect(pausedRect.x + pausedRect.w / 2).toBeCloseTo(mid1.x, 1)
+      expect(pausedRect.y + pausedRect.h / 2).toBeCloseTo(mid1.y, 1)
+
+      // Zero clipping against SVG viewBox
+      for (const r of [activeRect, pausedRect]) {
+        expect(r.x).toBeGreaterThanOrEqual(0)
+        expect(r.y).toBeGreaterThanOrEqual(36)
+        expect(r.x + r.w).toBeLessThanOrEqual(res.width)
+        expect(r.y + r.h).toBeLessThanOrEqual(res.height)
+      }
+    })
+
+    it('fans parallel curves and label boxes horizontally apart in flowchart TD with zero overlap', () => {
+      const res = renderMermaidDiagram(
+        ['flowchart TD', 'A -->|active| B', 'A -->|paused| B'].join('\n')
+      )
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.nodeCount).toBe(2)
+      expect(res.edgeCount).toBe(2)
+      expect(res.notice).toBeUndefined()
+
+      const paths = getAllEdgePaths(svg, 'A', 'B')
+      expect(paths).toHaveLength(2)
+      expect(paths[0].d).not.toBe(paths[1].d)
+
+      const pts0 = sampleSvgPathPoints(paths[0].d)
+      const pts1 = sampleSvgPathPoints(paths[1].d)
+      const mid0 = pts0[Math.floor(pts0.length / 2)]
+      const mid1 = pts1[Math.floor(pts1.length / 2)]
+      expect(Math.abs(mid1.x - mid0.x)).toBeGreaterThanOrEqual(50)
+
+      const activeRect = getEdgeLabelRect(svg, 'active')
+      const pausedRect = getEdgeLabelRect(svg, 'paused')
+      expect(rectsOverlap(activeRect, pausedRect)).toBe(false)
+
+      expect(activeRect.x + activeRect.w / 2).toBeCloseTo(mid0.x, 1)
+      expect(activeRect.y + activeRect.h / 2).toBeCloseTo(mid0.y, 1)
+      expect(pausedRect.x + pausedRect.w / 2).toBeCloseTo(mid1.x, 1)
+      expect(pausedRect.y + pausedRect.h / 2).toBeCloseTo(mid1.y, 1)
+
+      for (const r of [activeRect, pausedRect]) {
+        expect(r.x).toBeGreaterThanOrEqual(0)
+        expect(r.y).toBeGreaterThanOrEqual(36)
+        expect(r.x + r.w).toBeLessThanOrEqual(res.width)
+        expect(r.y + r.h).toBeLessThanOrEqual(res.height)
+      }
+    })
+
+    it('expands viewBox and prevents overlaps across 3+ wide parallel labels and bidirectional back-edges', () => {
+      const tdRes = renderMermaidDiagram(
+        [
+          'flowchart TD',
+          'A -->|waiting for review| B',
+          'A -->|in progress now| B',
+          'A -->|paused indefinitely| B'
+        ].join('\n')
+      )
+      const tdSvg = decodeSvg(tdRes.dataUri)
+      const tdRects = [
+        getEdgeLabelRect(tdSvg, 'waiting for review'),
+        getEdgeLabelRect(tdSvg, 'in progress now'),
+        getEdgeLabelRect(tdSvg, 'paused indefinitely')
+      ]
+      for (let i = 0; i < tdRects.length; i += 1) {
+        expect(tdRects[i].x).toBeGreaterThanOrEqual(0)
+        expect(tdRects[i].x + tdRects[i].w).toBeLessThanOrEqual(tdRes.width)
+        for (let j = i + 1; j < tdRects.length; j += 1) {
+          expect(rectsOverlap(tdRects[i], tdRects[j])).toBe(false)
+        }
+      }
+
+      const bidirRes = renderMermaidDiagram(
+        ['flowchart LR', 'A -->|req| B', 'A -->|retry| B', 'B -->|res| A'].join('\n')
+      )
+      const bidirSvg = decodeSvg(bidirRes.dataUri)
+      const bidirRects = [
+        getEdgeLabelRect(bidirSvg, 'req'),
+        getEdgeLabelRect(bidirSvg, 'retry'),
+        getEdgeLabelRect(bidirSvg, 'res')
+      ]
+      for (let i = 0; i < bidirRects.length; i += 1) {
+        expect(bidirRects[i].y).toBeGreaterThanOrEqual(36)
+        expect(bidirRects[i].y + bidirRects[i].h).toBeLessThanOrEqual(bidirRes.height)
+        for (let j = i + 1; j < bidirRects.length; j += 1) {
+          expect(rectsOverlap(bidirRects[i], bidirRects[j])).toBe(false)
+        }
+      }
+    })
+  })
+
+  describe('T12: sequenceDiagram cross-ended (-x/--x) and async/open (-)/--)) arrows', () => {
+    it('renders distinct #seq-cross marker on -x and #seq-arrow on ->> for the T12 repro', () => {
+      const res = renderMermaidDiagram(
+        ['sequenceDiagram', 'A-xB: Failed', 'A->>B: Retry'].join('\n')
+      )
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.nodeCount).toBe(2)
+      expect(res.edgeCount).toBe(2)
+      expect(res.notice).toBeUndefined()
+
+      expect(svg).toContain('<marker id="seq-arrow"')
+      expect(svg).toContain('<marker id="seq-cross"')
+      expect(svg).toContain('<marker id="seq-open"')
+
+      const failedLine = svg.match(
+        /data-message-from="A" data-message-to="B"><title>Failed<\/title><line([^>]*)\/>/
+      )
+      const retryLine = svg.match(
+        /data-message-from="A" data-message-to="B"><title>Retry<\/title><line([^>]*)\/>/
+      )
+      expect(failedLine).not.toBeNull()
+      expect(retryLine).not.toBeNull()
+
+      expect(failedLine![1]).toContain('data-arrow-end="cross"')
+      expect(failedLine![1]).toContain('marker-end="url(#seq-cross)"')
+      expect(failedLine![1]).not.toContain('url(#seq-arrow)')
+
+      expect(retryLine![1]).toContain('data-arrow-end="arrow"')
+      expect(retryLine![1]).toContain('marker-end="url(#seq-arrow)"')
+      expect(retryLine![1]).not.toContain('url(#seq-cross)')
+    })
+
+    it('supports --x, -), --), bidirectional <<-->>, and self-messages with cross ends', () => {
+      const res = renderMermaidDiagram(
+        [
+          'sequenceDiagram',
+          'A--xB: DashedFail',
+          'A-)B: AsyncSend',
+          'B--)A: AsyncReply',
+          'A<<-->>B: Sync',
+          'A-xA: SelfFail'
+        ].join('\n')
+      )
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.edgeCount).toBe(5)
+      expect(res.notice).toBeUndefined()
+
+      const dashedFail = svg.match(/<title>DashedFail<\/title><line([^>]*)\/>/)
+      expect(dashedFail?.[1]).toContain('stroke-dasharray="5 3"')
+      expect(dashedFail?.[1]).toContain('data-arrow-end="cross"')
+      expect(dashedFail?.[1]).toContain('marker-end="url(#seq-cross)"')
+
+      const asyncSend = svg.match(/<title>AsyncSend<\/title><line([^>]*)\/>/)
+      expect(asyncSend?.[1]).toContain('data-arrow-end="open"')
+      expect(asyncSend?.[1]).toContain('marker-end="url(#seq-open)"')
+
+      const asyncReply = svg.match(/<title>AsyncReply<\/title><line([^>]*)\/>/)
+      expect(asyncReply?.[1]).toContain('stroke-dasharray="5 3"')
+      expect(asyncReply?.[1]).toContain('data-arrow-end="open"')
+      expect(asyncReply?.[1]).toContain('marker-end="url(#seq-open)"')
+
+      const sync = svg.match(/<title>Sync<\/title><line([^>]*)\/>/)
+      expect(sync?.[1]).toContain('marker-start="url(#seq-arrow)"')
+      expect(sync?.[1]).toContain('marker-end="url(#seq-arrow)"')
+
+      const selfFail = svg.match(/<title>SelfFail<\/title><path([^>]*)\/>/)
+      expect(selfFail?.[1]).toContain('data-arrow-end="cross"')
+      expect(selfFail?.[1]).toContain('marker-end="url(#seq-cross)"')
+    })
+  })
+
+  describe('T13: sequenceDiagram autonumber directive', () => {
+    it('renders chronological step numbers 1 and 2 cleanly between lifelines for the T13 repro', () => {
+      const res = renderMermaidDiagram(
+        ['sequenceDiagram', 'autonumber', 'A->>B: Send', 'B-->>A: Reply'].join('\n')
+      )
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.nodeCount).toBe(2)
+      expect(res.edgeCount).toBe(2)
+      expect(res.notice).toBeUndefined()
+
+      expect(svg).toContain('data-step-number="1" data-message-from="A" data-message-to="B"')
+      expect(svg).toContain('data-step-number="2" data-message-from="B" data-message-to="A"')
+      expect(svg).toContain('data-step-badge="1"')
+      expect(svg).toContain('data-step-badge="2"')
+      expect(svg).toContain('>1</text>')
+      expect(svg).toContain('>2</text>')
+      expect(svg).toContain('>Send<')
+      expect(svg).toContain('>Reply<')
+
+      const partA = getRect(svg, 'data-participant-id', 'A')
+      const partB = getRect(svg, 'data-participant-id', 'B')
+      const lifelineA = partA.x + partA.w / 2
+      const lifelineB = partB.x + partB.w / 2
+
+      const badge1 = svg.match(
+        /<rect data-step-badge="1" x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/
+      )!
+      const sendLineY = Number(svg.match(/<title>Send<\/title><line[^>]*y1="([^"]+)"/)?.[1])
+      expect(Number(badge1[1])).toBeGreaterThan(lifelineA)
+      expect(Number(badge1[1]) + Number(badge1[3])).toBeLessThan(lifelineB)
+      expect(Number(badge1[2]) + Number(badge1[4])).toBeLessThan(sendLineY)
+    })
+
+    it('omits step numbers when autonumber is not specified and supports custom start, step, and off', () => {
+      const plain = renderMermaidDiagram(
+        ['sequenceDiagram', 'A->>B: Send', 'B-->>A: Reply'].join('\n')
+      )
+      const plainSvg = decodeSvg(plain.dataUri)
+      expect(plainSvg).not.toContain('data-step-number=')
+      expect(plainSvg).not.toContain('data-step-badge=')
+
+      const custom = renderMermaidDiagram(
+        [
+          'sequenceDiagram',
+          'autonumber 10 5',
+          'A->>B: First',
+          'autonumber off',
+          'B-->>A: Silent',
+          'autonumber',
+          'A->>A: SelfStep'
+        ].join('\n')
+      )
+      const customSvg = decodeSvg(custom.dataUri)
+      expect(custom.supported).toBe(true)
+      expect(custom.notice).toBeUndefined()
+      expect(customSvg).toContain('data-step-number="10" data-message-from="A" data-message-to="B"')
+      expect(customSvg).toContain('>10</text>')
+      expect(customSvg).toContain(
+        '<g data-message-from="B" data-message-to="A"><title>Silent</title>'
+      )
+      expect(customSvg).toContain('data-step-number="15" data-message-from="A" data-message-to="A"')
+      expect(customSvg).toContain('>15</text>')
+    })
+  })
+
+  describe('T14: flowchart style, classDef, and class color annotations', () => {
+    it('applies distinct fills and readable contrasting text colors for the T14 repro', () => {
+      const res = renderMermaidDiagram(
+        ['flowchart LR', 'A --> B', 'style A fill:#f00', 'style B fill:#00f'].join('\n')
+      )
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.nodeCount).toBe(2)
+      expect(res.edgeCount).toBe(1)
+      expect(res.notice).toBeUndefined()
+
+      const styleA = getNodeStyling(svg, 'A')
+      const styleB = getNodeStyling(svg, 'B')
+      expect(styleA.fill).toBe('#f00')
+      expect(styleB.fill).toBe('#00f')
+      expect(styleA.fill).not.toBe(styleB.fill)
+      expect(styleA.textFill).toBe('#ffffff')
+      expect(styleB.textFill).toBe('#ffffff')
+    })
+
+    it('supports light-fill auto contrast, explicit color, classDef/class/::: shorthand, and diamond nodes', () => {
+      const res = renderMermaidDiagram(
+        [
+          'flowchart LR',
+          'A:::warn --> B{Check}',
+          'B --> C',
+          'classDef warn fill:#ff0,stroke:#333,stroke-width:2px,stroke-dasharray:5 5',
+          'class B warn',
+          'style B fill:#e0f2fe',
+          'style C fill:rgb(0, 0, 128),color:#fde047,stroke:hsl(120, 100%, 25%)'
+        ].join('\n')
+      )
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.nodeCount).toBe(3)
+      expect(res.edgeCount).toBe(2)
+
+      const styleA = getNodeStyling(svg, 'A')
+      expect(styleA.fill).toBe('#ff0')
+      expect(styleA.stroke).toBe('#333')
+      expect(styleA.strokeWidth).toBe('2px')
+      expect(styleA.strokeDasharray).toBe('5 5')
+      expect(styleA.textFill).toBe('#111827')
+
+      // Inline style overrides classDef fill while keeping classDef stroke/dash on diamond node
+      const styleB = getNodeStyling(svg, 'B')
+      expect(styleB.tag).toBe('polygon')
+      expect(styleB.fill).toBe('#e0f2fe')
+      expect(styleB.stroke).toBe('#333')
+      expect(styleB.strokeWidth).toBe('2px')
+      expect(styleB.textFill).toBe('#111827')
+
+      const styleC = getNodeStyling(svg, 'C')
+      expect(styleC.fill).toBe('rgb(0, 0, 128)')
+      expect(styleC.stroke).toBe('hsl(120, 100%, 25%)')
+      expect(styleC.textFill).toBe('#fde047')
+    })
+
+    it('rejects unsafe CSS/SVG attribute injection values via strict allowlist sanitization', () => {
+      const res = renderMermaidDiagram(
+        [
+          'flowchart LR',
+          'A --> B',
+          'style A fill:url(https://evil.example/x),stroke:expression(alert(1)),color:javascript:alert(1),stroke-width:99px,stroke-dasharray:bad',
+          'style B fill:#f00" onload="alert(1)'
+        ].join('\n')
+      )
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(svg).not.toContain('evil.example')
+      expect(svg).not.toContain('expression(')
+      expect(svg).not.toContain('javascript:')
+      expect(svg).not.toContain('onload=')
+
+      const styleA = getNodeStyling(svg, 'A')
+      const styleB = getNodeStyling(svg, 'B')
+      expect(styleA.fill).toBe('#f4f4f5')
+      expect(styleA.stroke).toBe('#2563eb')
+      expect(styleA.strokeWidth).toBe('1.4')
+      expect(styleA.strokeDasharray).toBeUndefined()
+      expect(styleB.fill).toBe('#f4f4f5')
+    })
+  })
+})

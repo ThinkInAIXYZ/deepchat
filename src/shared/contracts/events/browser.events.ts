@@ -73,6 +73,37 @@ export const browserActivityChangedEvent = defineEventContract({
   })
 })
 
+const PreviewFrameDataSchema = z.preprocess(
+  (value) => {
+    if (value instanceof Uint8Array) return value
+    if (typeof value === 'string') {
+      const b64 = value.includes(',') ? value.slice(value.indexOf(',') + 1) : value
+      if (typeof Buffer !== 'undefined') {
+        return new Uint8Array(Buffer.from(b64, 'base64'))
+      }
+      const binary = atob(b64)
+      const bytes = new Uint8Array(binary.length)
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i)
+      }
+      return bytes
+    }
+    if (Array.isArray(value)) {
+      return Uint8Array.from(value as number[])
+    }
+    if (
+      value &&
+      typeof value === 'object' &&
+      'data' in value &&
+      Array.isArray((value as { data: unknown }).data)
+    ) {
+      return Uint8Array.from((value as { data: number[] }).data)
+    }
+    return value
+  },
+  z.custom<Uint8Array>((value) => value instanceof Uint8Array && value.byteLength <= 512 * 1024)
+)
+
 export const browserPreviewFrameEvent = defineEventContract({
   name: 'browser.preview.frame',
   payload: z.object({
@@ -82,9 +113,7 @@ export const browserPreviewFrameEvent = defineEventContract({
     width: z.number().int().positive().max(1920),
     height: z.number().int().positive().max(1200),
     mimeType: z.literal('image/jpeg'),
-    data: z.custom<Uint8Array>(
-      (value) => value instanceof Uint8Array && value.byteLength <= 512 * 1024
-    ),
+    data: PreviewFrameDataSchema,
     timestamp: TimestampMsSchema
   })
 })

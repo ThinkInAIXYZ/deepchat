@@ -1,4 +1,5 @@
 import { computed, signal, type JSX } from 'nsh'
+import { normalizeToolModeOverride, type ToolModeOverride } from '@shared/toolMode'
 import type {
   MessageFile,
   PendingSessionInputRecord,
@@ -38,20 +39,29 @@ import {
   acpSessionCommands,
   cancelAcpWarmup,
   clearAcpDraftSession,
+  draftDisabledAgentTools,
+  draftToolModeOverride,
   ensureAcpComposerState,
   getFirstTurnGenerationSettings,
   getMatchingAcpDraftSession,
+  getSessionToolModeWriteSeq,
+  hydrateSessionDisabledAgentTools,
   hydrateSessionGenerationSettings,
   hydrateSessionPermissionMode,
+  hydrateSessionToolMode,
   permissionMode,
+  recordSessionDisabledAgentTools,
   recordSessionPermissionMode,
+  recordSessionToolModeOverride,
+  resetDraftDisabledAgentTools,
   resetDraftGenerationOverrides,
   resetDraftPermissionModeOverride,
+  resetDraftToolModeOverride,
   resolveModelDisplayName,
   selectedModelId,
   selectedProviderId,
   selectModel,
-  waitPendingPermissionModeUpdate,
+  waitPendingSessionConfigUpdates,
   type AcpConfigOptionItem
 } from './modelCatalogStore'
 import {
@@ -1378,6 +1388,7 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
   }
   try {
     const client = createSessionClient()
+    const toolModeWriteSeqBeforeRestore = getSessionToolModeWriteSeq(sessionId)
     let rawMessages: RawMessageLike[] = []
     let nextCursor: { orderSeq: number; id: string } | null = null
     let hasMore = false
@@ -1385,6 +1396,7 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
       providerId?: string | null
       modelId?: string | null
       status?: string
+      toolModeOverride?: ToolModeOverride
     } | null = null
 
     try {
@@ -1495,6 +1507,14 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
       } else {
         cancelAcpWarmup()
         void hydrateSessionGenerationSettings(sessionId)
+        void hydrateSessionToolMode(sessionId, {
+          knownOverride:
+            restoredSession && 'toolModeOverride' in restoredSession
+              ? restoredSession.toolModeOverride
+              : undefined,
+          writeSeqAtStart: toolModeWriteSeqBeforeRestore
+        })
+        void hydrateSessionDisabledAgentTools(sessionId)
       }
     }
   } catch (error) {
@@ -1890,6 +1910,8 @@ export async function sendChatMessage(
         } else {
           try {
             const genSettings = getFirstTurnGenerationSettings()
+            const chosenDisabledAgentTools = [...draftDisabledAgentTools()]
+            const chosenToolModeOverride = draftToolModeOverride()
             const res = await sessionClient.create({
               agentId: activeAgentId,
               message: trimmed,
@@ -1899,6 +1921,8 @@ export async function sendChatMessage(
               providerId: chosenProviderId,
               modelId: chosenModelId,
               permissionMode: chosenPermissionMode,
+              disabledAgentTools: chosenDisabledAgentTools,
+              toolModeOverride: chosenToolModeOverride,
               generationSettings: genSettings
             })
             const created: SessionSummary = {
@@ -1917,7 +1941,15 @@ export async function sendChatMessage(
             activeSessionId.set(created.id)
             sessionId = created.id
             createdViaSessionsCreate = true
+            const persistedToolModeOverride =
+              res.session && 'toolModeOverride' in res.session
+                ? normalizeToolModeOverride(res.session.toolModeOverride)
+                : chosenToolModeOverride
+            recordSessionToolModeOverride(created.id, persistedToolModeOverride)
+            recordSessionDisabledAgentTools(created.id, chosenDisabledAgentTools)
             resetDraftGenerationOverrides()
+            resetDraftToolModeOverride()
+            resetDraftDisabledAgentTools()
             recordSessionPermissionMode(created.id, chosenPermissionMode)
             resetDraftPermissionModeOverride()
           } catch (error) {
@@ -2082,7 +2114,7 @@ export async function sendChatMessage(
         inlineItems: normalizedInlineItems.length > 0 ? normalizedInlineItems : undefined
       }
       try {
-        await waitPendingPermissionModeUpdate(sessionId)
+        await waitPendingSessionConfigUpdates(sessionId)
         if (wasAlreadyStreaming) {
           await createSessionClient().queuePendingInput(sessionId, payload)
           await refreshPendingInputs(sessionId)

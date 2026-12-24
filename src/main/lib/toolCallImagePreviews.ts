@@ -156,7 +156,34 @@ export function extractScreenshotPreview(
   toolArgs: string | undefined,
   content: string | MCPContentItem[]
 ): ImagePreviewInput | null {
-  if (toolName !== 'cdp_send' || typeof content !== 'string') {
+  if (typeof content !== 'string') {
+    return null
+  }
+
+  if (toolName === 'yo_browser_screenshot') {
+    const parsedContent = parseJsonRecord(content)
+    const rawData =
+      typeof parsedContent?.dataBase64 === 'string'
+        ? parsedContent.dataBase64.trim()
+        : typeof parsedContent?.data === 'string'
+          ? parsedContent.data.trim()
+          : ''
+    if (!rawData) {
+      return null
+    }
+    const mimeType =
+      typeof parsedContent?.mimeType === 'string' && parsedContent.mimeType.startsWith('image/')
+        ? parsedContent.mimeType
+        : 'image/png'
+    return {
+      data: normalizeImagePayload(rawData, mimeType),
+      mimeType,
+      title: 'yo_browser_screenshot',
+      source: 'screenshot'
+    }
+  }
+
+  if (toolName !== 'cdp_send') {
     return null
   }
 

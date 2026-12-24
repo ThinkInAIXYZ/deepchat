@@ -59,6 +59,7 @@ import {
   TextArea,
   tr
 } from '../../ui'
+import { ComposerToolsConfigSection } from './ComposerToolsConfigSection'
 
 export interface ComposerToolbarProps {
   canSend: boolean
@@ -738,94 +739,115 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
               </View>
             }
           >
-            <View testID="composer-config-popover" class="w-72 p-1 gap-3">
-              <Text class="text-xs font-semibold text-popover-foreground">
-                {tr('chat.advancedSettings.title')}
-              </Text>
+            <View testID="composer-config-popover" class="w-80 p-1 gap-2">
+              <View class="flex-row items-center justify-between gap-2 pb-1 border-b border-border">
+                <Text class="text-xs font-semibold text-popover-foreground">
+                  {tr('chat.advancedSettings.title')}
+                </Text>
+                <BaseButton
+                  accessibilityLabel={tr('chat.input.mcp.openSettings')}
+                  onPress={() => {
+                    configOpen.set(false)
+                    openSettingsSection('mcp')
+                  }}
+                  class="h-6 w-6 rounded-md items-center justify-center hover:bg-accent"
+                >
+                  <Icon name="settings" size={13} color={token('muted-foreground')} />
+                </BaseButton>
+              </View>
 
-              <If when={activeModelCapabilities().temperatureMode !== 'unsupported'}>
-                <View class="gap-1">
+              <Scroll style={{ maxHeight: 420 }}>
+                <View class="gap-3 pr-1">
+                  <If when={activeModelCapabilities().temperatureMode !== 'unsupported'}>
+                    <View class="gap-1">
+                      <Slider
+                        label={tr('chat.advancedSettings.temperature')}
+                        showValue
+                        disabled={activeModelCapabilities().temperatureMode === 'fixed'}
+                        value={Math.round(
+                          (activeModelCapabilities().temperatureMode === 'fixed'
+                            ? (activeModelCapabilities().fixedTemperature ?? temperatureSetting())
+                            : temperatureSetting()) * 100
+                        )}
+                        min={0}
+                        max={200}
+                        step={5}
+                        formatValue={(v) => (v / 100).toFixed(2).replace(/0$/, '')}
+                        onChange={(v) => {
+                          if (activeModelCapabilities().temperatureMode === 'fixed') return
+                          const next = Math.round(v) / 100
+                          temperatureSetting.set(next)
+                          const sid = activeSessionId()
+                          if (sid) {
+                            recordSessionGenerationUpdate(sid, { temperature: next })
+                            if (coreStatus().state === 'ready') {
+                              void createSessionClient()
+                                .updateSessionGenerationSettings(sid, { temperature: next })
+                                .catch(() => {})
+                            }
+                          } else {
+                            setDraftGenerationField('temperature', next)
+                          }
+                        }}
+                      />
+                      <If when={activeModelCapabilities().temperatureMode === 'fixed'}>
+                        <Text class="text-xs text-muted-foreground">
+                          Fixed by model policy ({activeModelCapabilities().fixedTemperature})
+                        </Text>
+                      </If>
+                    </View>
+                  </If>
+
                   <Slider
-                    label={tr('chat.advancedSettings.temperature')}
+                    label={tr('chat.advancedSettings.maxTokens')}
                     showValue
-                    disabled={activeModelCapabilities().temperatureMode === 'fixed'}
-                    value={Math.round(
-                      (activeModelCapabilities().temperatureMode === 'fixed'
-                        ? (activeModelCapabilities().fixedTemperature ?? temperatureSetting())
-                        : temperatureSetting()) * 100
-                    )}
-                    min={0}
-                    max={200}
-                    step={5}
-                    formatValue={(v) => (v / 100).toFixed(2).replace(/0$/, '')}
-                    onChange={(v) => {
-                      if (activeModelCapabilities().temperatureMode === 'fixed') return
-                      const next = Math.round(v) / 100
-                      temperatureSetting.set(next)
+                    value={maxTokensSliderSpec().value}
+                    min={maxTokensSliderSpec().min}
+                    max={maxTokensSliderSpec().max}
+                    step={maxTokensSliderSpec().step}
+                    onChange={(rawVal) => {
+                      const spec = maxTokensSliderSpec()
+                      const v = Math.max(spec.min, Math.min(spec.max, Math.round(rawVal)))
+                      maxTokensSetting.set(v)
                       const sid = activeSessionId()
                       if (sid) {
-                        recordSessionGenerationUpdate(sid, { temperature: next })
+                        recordSessionGenerationUpdate(sid, { maxTokens: v })
                         if (coreStatus().state === 'ready') {
                           void createSessionClient()
-                            .updateSessionGenerationSettings(sid, { temperature: next })
+                            .updateSessionGenerationSettings(sid, { maxTokens: v })
                             .catch(() => {})
                         }
                       } else {
-                        setDraftGenerationField('temperature', next)
+                        setDraftGenerationField('maxTokens', v)
                       }
                     }}
                   />
-                  <If when={activeModelCapabilities().temperatureMode === 'fixed'}>
-                    <Text class="text-xs text-muted-foreground">
-                      Fixed by model policy ({activeModelCapabilities().fixedTemperature})
-                    </Text>
-                  </If>
-                </View>
-              </If>
+                  <TextArea
+                    label={tr('chat.advancedSettings.systemPrompt')}
+                    value={systemPromptSetting()}
+                    minHeight={64}
+                    onChange={(v) => {
+                      systemPromptSetting.set(v)
+                      const sid = activeSessionId()
+                      if (sid) {
+                        recordSessionGenerationUpdate(sid, { systemPrompt: v })
+                        if (coreStatus().state === 'ready') {
+                          void createSessionClient()
+                            .updateSessionGenerationSettings(sid, { systemPrompt: v })
+                            .catch(() => {})
+                        }
+                      } else {
+                        setDraftGenerationField('systemPrompt', v)
+                      }
+                    }}
+                  />
 
-              <Slider
-                label={tr('chat.advancedSettings.maxTokens')}
-                showValue
-                value={maxTokensSliderSpec().value}
-                min={maxTokensSliderSpec().min}
-                max={maxTokensSliderSpec().max}
-                step={maxTokensSliderSpec().step}
-                onChange={(rawVal) => {
-                  const spec = maxTokensSliderSpec()
-                  const v = Math.max(spec.min, Math.min(spec.max, Math.round(rawVal)))
-                  maxTokensSetting.set(v)
-                  const sid = activeSessionId()
-                  if (sid) {
-                    recordSessionGenerationUpdate(sid, { maxTokens: v })
-                    if (coreStatus().state === 'ready') {
-                      void createSessionClient()
-                        .updateSessionGenerationSettings(sid, { maxTokens: v })
-                        .catch(() => {})
-                    }
-                  } else {
-                    setDraftGenerationField('maxTokens', v)
-                  }
-                }}
-              />
-              <TextArea
-                label={tr('chat.advancedSettings.systemPrompt')}
-                value={systemPromptSetting()}
-                minHeight={64}
-                onChange={(v) => {
-                  systemPromptSetting.set(v)
-                  const sid = activeSessionId()
-                  if (sid) {
-                    recordSessionGenerationUpdate(sid, { systemPrompt: v })
-                    if (coreStatus().state === 'ready') {
-                      void createSessionClient()
-                        .updateSessionGenerationSettings(sid, { systemPrompt: v })
-                        .catch(() => {})
-                    }
-                  } else {
-                    setDraftGenerationField('systemPrompt', v)
-                  }
-                }}
-              />
+                  <ComposerToolsConfigSection
+                    open={configOpen()}
+                    onClosePopover={() => configOpen.set(false)}
+                  />
+                </View>
+              </Scroll>
             </View>
           </Popover>
         </If>

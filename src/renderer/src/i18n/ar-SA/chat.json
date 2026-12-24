@@ -102,7 +102,8 @@
     "fileUploadFailedMore": " وملفات إضافية، العدد: {count}",
     "unnamedFile": "ملف بدون اسم",
     "audioInputUnsupportedTitle": "النموذج الحالي لا يدعم مرفقات الصوت.",
-    "audioInputUnsupportedDescription": "لا يدعم النموذج {model} إدخال الصوت. تم تجاهل مرفقات الصوت، العدد: {count}."
+    "audioInputUnsupportedDescription": "لا يدعم النموذج {model} إدخال الصوت. تم تجاهل مرفقات الصوت، العدد: {count}.",
+    "pasteUnsupported": "تعذر قراءة محتوى الملف الملصق. اسحب الملف وأفلته، أو انسخه من Finder، أو انقر على + لإرفاقه."
   },
   "messageReceipt": {
     "unread": "غير مقروءة",
