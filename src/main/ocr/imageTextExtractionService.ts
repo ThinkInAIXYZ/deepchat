@@ -132,6 +132,7 @@ export class ImageTextExtractionService implements ImageTextExtractionPort {
   private readonly snapshotReader: typeof readImmutableImageSnapshot
   private readonly preprocessor: typeof preprocessImageForOcr
   private readonly flights: OcrExtractionFlights<ImageTextExtractionResult>
+  private pendingRevisionResolutions = 0
   private closed = false
 
   constructor(private readonly options: ImageTextExtractionServiceOptions) {
@@ -261,7 +262,7 @@ export class ImageTextExtractionService implements ImageTextExtractionPort {
   }
 
   hasActiveExtractions(): boolean {
-    return this.flights.size > 0
+    return this.pendingRevisionResolutions > 0 || this.flights.size > 0
   }
 
   private async extractSnapshot(
@@ -269,7 +270,13 @@ export class ImageTextExtractionService implements ImageTextExtractionPort {
     input: ImageTextExtractionInput
   ): Promise<ImageTextExtractionResult> {
     if (input.signal?.aborted) return Promise.reject(cancelledError())
-    const preprocessingRevision = await this.resolvePreprocessingRevision()
+    this.pendingRevisionResolutions += 1
+    let preprocessingRevision: string
+    try {
+      preprocessingRevision = await this.resolvePreprocessingRevision()
+    } finally {
+      this.pendingRevisionResolutions -= 1
+    }
     const flightKey = [
       snapshot.sourceSha256,
       this.lightOcrVersion,
