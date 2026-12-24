@@ -36,47 +36,40 @@ interface BraveWeb {
 
 interface BraveLocation {
   id: string
-  name: string
-  address: {
-    streetAddress?: string
-    addressLocality?: string
-    addressRegion?: string
-    postalCode?: string
-  }
-  coordinates?: {
-    latitude: number
-    longitude: number
-  }
-  phone?: string
+  title: string
+  postal_address?: { displayAddress: string } | null
+  contact?: { telephone?: string | null } | null
   rating?: {
     ratingValue?: number
-    ratingCount?: number
-  }
-  openingHours?: string[]
-  priceRange?: string
+    reviewCount?: number | null
+  } | null
+  opening_hours?: {
+    // One entry per day; a day can have more than one opening period.
+    days?: Array<Array<{ abbr_name: string; opens: string; closes: string }>> | null
+  } | null
+  price_range?: string | null
 }
 
 interface BravePoiResponse {
-  results: BraveLocation[]
+  results?: BraveLocation[] | null
 }
 
-interface BraveDescription {
-  descriptions: { [id: string]: string }
+interface BraveDescriptionResponse {
+  results?: Array<{ id: string; description?: string | null }> | null
 }
 
 const RATE_LIMIT = {
-  perSecond: 1,
+  // 1 request per second, plus a margin for network jitter.
+  intervalMs: 1100,
   perMonth: 15000
 }
 
 export class BraveSearchServer {
   private server: Server
   private apiKey: string
-  private requestCount = {
-    second: 0,
-    month: 0,
-    lastReset: Date.now()
-  }
+  private monthlyRequestCount = 0
+  private nextRequestAt = 0
+  private lastTurn: Promise<void> = Promise.resolve()
 
   constructor(env?: Record<string, unknown>) {
     const apiKey = String(env?.apiKey ?? '')
@@ -104,28 +97,47 @@ export class BraveSearchServer {
     this.server.connect(transport)
   }
 
-  private checkRateLimit() {
-    const now = Date.now()
-    if (now - this.requestCount.lastReset > 1000) {
-      this.requestCount.second = 0
-      this.requestCount.lastReset = now
-    }
-    if (
-      this.requestCount.second >= RATE_LIMIT.perSecond ||
-      this.requestCount.month >= RATE_LIMIT.perMonth
-    ) {
+  // Turns run one at a time, so timers that fire late cannot release several requests at once.
+  private waitForRateLimit(signal: AbortSignal): Promise<void> {
+    const turn = this.lastTurn.then(() => this.takeTurn(signal))
+    // A cancelled turn must not fail the ones queued behind it.
+    this.lastTurn = turn.catch(() => {})
+    return turn
+  }
+
+  private async takeTurn(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    if (this.monthlyRequestCount >= RATE_LIMIT.perMonth) {
       throw new Error('限速已超出')
     }
-    this.requestCount.second++
-    this.requestCount.month++
+
+    const waitMs = this.nextRequestAt - performance.now()
+    if (waitMs > 0) {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, waitMs)
+        signal.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer)
+            reject(signal.reason)
+          },
+          { once: true }
+        )
+      })
+    }
+
+    // Only reached when the caller is about to send its request.
+    this.monthlyRequestCount++
+    this.nextRequestAt = performance.now() + RATE_LIMIT.intervalMs
   }
 
   private async performWebSearch(
     query: string,
-    count: number = 10,
-    offset: number = 0
+    count: number,
+    offset: number,
+    signal: AbortSignal
   ): Promise<CallToolResult['content']> {
-    this.checkRateLimit()
+    await this.waitForRateLimit(signal)
 
     try {
       const response = await axios.get('https://api.search.brave.com/res/v1/web/search', {
@@ -138,7 +150,8 @@ export class BraveSearchServer {
           Accept: 'application/json',
           'Accept-Encoding': 'gzip',
           'X-Subscription-Token': this.apiKey
-        }
+        },
+        signal
       })
 
       const data = response.data as BraveWeb
@@ -174,9 +187,10 @@ export class BraveSearchServer {
 
   private async performLocalSearch(
     query: string,
-    count: number = 5
+    count: number,
+    signal: AbortSignal
   ): Promise<CallToolResult['content']> {
-    this.checkRateLimit()
+    await this.waitForRateLimit(signal)
 
     try {
       const webResponse = await axios.get('https://api.search.brave.com/res/v1/web/search', {
@@ -190,7 +204,8 @@ export class BraveSearchServer {
           Accept: 'application/json',
           'Accept-Encoding': 'gzip',
           'X-Subscription-Token': this.apiKey
-        }
+        },
+        signal
       })
 
       const webData = webResponse.data as BraveWeb
@@ -200,33 +215,31 @@ export class BraveSearchServer {
           .map((r) => r.id) || []
 
       if (locationIds.length === 0) {
-        return await this.performWebSearch(query, count)
+        return await this.performWebSearch(query, count, 0, signal)
       }
 
-      const [poisData, descriptionsData] = await Promise.all([
-        this.getPoisData(locationIds),
-        this.getDescriptionsData(locationIds)
-      ])
+      const pois = (await this.getPoisData(locationIds, signal)).results ?? []
+      if (pois.length === 0) {
+        return await this.performWebSearch(query, count, 0, signal)
+      }
 
-      return poisData.results.map((poi, index): ContentBlock => {
-        const address =
-          [
-            poi.address?.streetAddress ?? '',
-            poi.address?.addressLocality ?? '',
-            poi.address?.addressRegion ?? '',
-            poi.address?.postalCode ?? ''
-          ]
-            .filter((part) => part !== '')
-            .join(', ') || 'N/A'
+      const descriptionsData = await this.getDescriptionsData(locationIds, signal)
+      const descriptions = new Map(descriptionsData.results?.map((r) => [r.id, r.description]))
+
+      return pois.map((poi, index): ContentBlock => {
+        const hours = (poi.opening_hours?.days ?? [])
+          .flat()
+          .map((day) => `${day.abbr_name} ${day.opens}-${day.closes}`)
+          .join(', ')
 
         const blobContent = {
-          title: poi.name,
-          address: address,
-          phone: poi.phone || 'N/A',
-          rating: `${poi.rating?.ratingValue ?? 'N/A'} (${poi.rating?.ratingCount ?? 0} reviews)`,
-          priceRange: poi.priceRange || 'N/A',
-          hours: (poi.openingHours || []).join(', ') || 'N/A',
-          description: descriptionsData.descriptions[poi.id] || 'No description available',
+          title: poi.title,
+          address: poi.postal_address?.displayAddress || 'N/A',
+          phone: poi.contact?.telephone || 'N/A',
+          rating: `${poi.rating?.ratingValue ?? 'N/A'} (${poi.rating?.reviewCount ?? 0} reviews)`,
+          priceRange: poi.price_range || 'N/A',
+          hours: hours || 'N/A',
+          description: descriptions.get(poi.id) || 'No description available',
           rank: index + 1
         }
 
@@ -245,8 +258,8 @@ export class BraveSearchServer {
     }
   }
 
-  private async getPoisData(ids: string[]): Promise<BravePoiResponse> {
-    this.checkRateLimit()
+  private async getPoisData(ids: string[], signal: AbortSignal): Promise<BravePoiResponse> {
+    await this.waitForRateLimit(signal)
 
     const url = new URL('https://api.search.brave.com/res/v1/local/pois')
     ids.filter(Boolean).forEach((id) => url.searchParams.append('ids', id))
@@ -256,7 +269,8 @@ export class BraveSearchServer {
         Accept: 'application/json',
         'Accept-Encoding': 'gzip',
         'X-Subscription-Token': this.apiKey
-      }
+      },
+      signal
     })
 
     if (response.status !== 200) {
@@ -266,8 +280,11 @@ export class BraveSearchServer {
     return response.data as BravePoiResponse
   }
 
-  private async getDescriptionsData(ids: string[]): Promise<BraveDescription> {
-    this.checkRateLimit()
+  private async getDescriptionsData(
+    ids: string[],
+    signal: AbortSignal
+  ): Promise<BraveDescriptionResponse> {
+    await this.waitForRateLimit(signal)
 
     const url = new URL('https://api.search.brave.com/res/v1/local/descriptions')
     ids.filter(Boolean).forEach((id) => url.searchParams.append('ids', id))
@@ -277,14 +294,15 @@ export class BraveSearchServer {
         Accept: 'application/json',
         'Accept-Encoding': 'gzip',
         'X-Subscription-Token': this.apiKey
-      }
+      },
+      signal
     })
 
     if (response.status !== 200) {
       throw new Error(`Brave API错误: ${response.status} ${response.statusText}`)
     }
 
-    return response.data as BraveDescription
+    return response.data as BraveDescriptionResponse
   }
 
   private setupRequestHandlers(): void {
@@ -327,7 +345,8 @@ export class BraveSearchServer {
       }
     })
 
-    this.server.setRequestHandler('tools/call', async (request): Promise<CallToolResult> => {
+    this.server.setRequestHandler('tools/call', async (request, ctx): Promise<CallToolResult> => {
+      const { signal } = ctx.mcpReq
       try {
         const { name, arguments: args } = request.params
 
@@ -339,7 +358,7 @@ export class BraveSearchServer {
             }
 
             const { query, count, offset } = parsed.data
-            const results = await this.performWebSearch(query, count, offset)
+            const results = await this.performWebSearch(query, count, offset, signal)
 
             const summary: ContentBlock = {
               type: 'text',
@@ -358,7 +377,7 @@ export class BraveSearchServer {
             }
 
             const { query, count } = parsed.data
-            const results = await this.performLocalSearch(query, count)
+            const results = await this.performLocalSearch(query, count, signal)
 
             const firstResult = results[0]
             const isLocalResults =
