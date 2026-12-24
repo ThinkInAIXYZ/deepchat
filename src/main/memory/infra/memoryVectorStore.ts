@@ -166,6 +166,7 @@ export class MemoryVectorStore implements IMemoryVectorStore {
     perfObserver?: MemoryPerfObserver
   ): Promise<MemoryVectorStore> {
     assertMemoryVectorDimensions(dimensions)
+    await loadDuckDb()
     fs.mkdirSync(path.dirname(paths.current), { recursive: true })
     let recoveryFilesRemoved = false
 

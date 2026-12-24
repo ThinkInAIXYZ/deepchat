@@ -151,6 +151,41 @@ describe('VectorStoreManager open failures', () => {
     expect(resetVectorStore).not.toHaveBeenCalled()
     await manager.closeAllStores()
   })
+
+  it('propagates load failures without persisting a quarantine marker', async () => {
+    const embedding = { providerId: 'p', modelId: 'm' }
+    const policy = {
+      resolveAgentConfig: () =>
+        ({ memoryEnabled: true, memoryEmbedding: embedding }) as DeepChatAgentConfig
+    }
+    const ctx = new MemoryRuntimeContext({
+      policy,
+      providerControl: { abortAgent: vi.fn(), abortAll: vi.fn() }
+    })
+    const markVectorStoreQuarantined = vi.fn()
+    const loadError = new Error('Cannot find module @duckdb/node-api')
+    const createVectorStore = vi.fn(async () => {
+      throw loadError
+    })
+    const manager = new VectorStoreManager({
+      ctx,
+      policy,
+      repository: {} as MemoryEmbeddingRepositoryPort,
+      vectorStoreFactory: {
+        createVectorStore,
+        resetVectorStore: async () => undefined,
+        markVectorStoreQuarantined
+      }
+    })
+
+    await expect(manager.withStoreLease('agent', embedding, 4, async () => undefined)).rejects.toBe(
+      loadError
+    )
+    expect(markVectorStoreQuarantined).not.toHaveBeenCalled()
+    expect(manager.isQuarantined('agent')).toBe(false)
+    expect(manager.getRecallHealth('agent')).toBe('available')
+    await manager.closeAllStores()
+  })
 })
 
 describe('VectorStoreManager runtime fatal failures', () => {
