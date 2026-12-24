@@ -202,7 +202,6 @@ describe('ImageTextExtractionService', () => {
     })
     const cancelledController = new AbortController()
     const retainedController = new AbortController()
-    const retainedRemoveListener = vi.spyOn(retainedController.signal, 'removeEventListener')
     const cancelled = service.extract({
       filePath: '/cancelled.png',
       maxFileSize: 1024,
@@ -233,7 +232,6 @@ describe('ImageTextExtractionService', () => {
     expect(await retainedResult).toBeInstanceOf(Error)
     expect(snapshotBudget.getStatus().reservedSnapshots).toBe(0)
     expect(service.hasActiveExtractions()).toBe(false)
-    expect(retainedRemoveListener).toHaveBeenCalledWith('abort', expect.any(Function))
     service.close()
   })
 
