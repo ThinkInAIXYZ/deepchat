@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, type Component } from 'vue'
+import { defineComponent, ref, type Component } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { ModelType } from '../../../src/shared/model'
 
@@ -152,7 +152,18 @@ vi.mock('@/components/ModelSelect.vue', () => ({
       visionOnly: { type: Boolean, default: false }
     },
     emits: ['update:model'],
-    template: '<div data-testid="model-select-stub"></div>'
+    setup(_props, { expose }) {
+      const inputRef = ref<HTMLInputElement | null>(null)
+      const focusSearchInput = () => {
+        if (!inputRef.value) return false
+        inputRef.value.focus()
+        return true
+      }
+      expose({ focusSearchInput })
+      return { inputRef }
+    },
+    template:
+      '<div data-testid="model-select-stub"><input ref="inputRef" data-testid="model-search-input-stub" /></div>'
   })
 }))
 
@@ -167,7 +178,8 @@ const selectStubs = () => ({
 async function mountAgentForm(
   configService: unknown,
   modelStore: unknown,
-  extraStubs: Record<string, Component | boolean>
+  extraStubs: Record<string, Component | boolean>,
+  options: { attachTo?: Element } = {}
 ) {
   vi.doMock('@api/ConfigClient', () => ({
     createConfigClient: () => configService
@@ -190,6 +202,7 @@ async function mountAgentForm(
     await import('../../../src/renderer/settings/components/DeepChatAgentsSettings.vue')
   ).default
   const wrapper = mount(DeepChatAgentsSettings, {
+    attachTo: options.attachTo,
     global: {
       stubs: {
         DcButton: ButtonStub,
@@ -1147,5 +1160,73 @@ describe('DeepChatAgentsSettings', () => {
     ])
     expect(payload.config).not.toHaveProperty('defaultModelPreset')
     expect(payload.config).not.toHaveProperty('assistantModel')
+  })
+
+  it('focuses the model search input instead of the clear button on popover open', async () => {
+    vi.resetModules()
+
+    const existingAgent = {
+      id: 'deepchat',
+      type: 'deepchat',
+      name: 'DeepChat',
+      enabled: true,
+      protected: true,
+      description: 'Default agent',
+      avatar: null,
+      config: {
+        defaultModelPreset: {
+          providerId: 'openai',
+          modelId: 'gpt-4.1'
+        }
+      }
+    }
+
+    const configService = {
+      listAgents: vi.fn().mockResolvedValue([existingAgent]),
+      getSystemPrompts: vi.fn().mockResolvedValue([]),
+      updateDeepChatAgent: vi.fn().mockResolvedValue(existingAgent),
+      createDeepChatAgent: vi.fn().mockResolvedValue({ id: 'deepchat-new' }),
+      deleteDeepChatAgent: vi
+        .fn()
+        .mockResolvedValue({ removed: true, cleanupPendingRestart: false })
+    }
+    bindClientMocks(
+      {
+        getRecentProjects: vi.fn().mockResolvedValue([]),
+        selectDirectory: vi.fn().mockResolvedValue(null)
+      },
+      {
+        getConfigurableAgentToolDefinitions: vi.fn().mockResolvedValue([])
+      }
+    )
+    const modelStore = {
+      allProviderModels: [
+        {
+          providerId: 'openai',
+          models: [{ id: 'gpt-4.1', name: 'GPT-4.1' }]
+        }
+      ],
+      findModelByIdOrName: vi.fn(() => null)
+    }
+
+    const wrapper = await mountAgentForm(configService, modelStore, selectStubs(), {
+      attachTo: document.body
+    })
+
+    const popovers = wrapper.findAllComponents({ name: 'PopoverContent' })
+    const chatPopover = popovers[0]
+    expect(chatPopover.text()).toContain('common.clear')
+
+    const openAutoFocusEvent = new CustomEvent('focusScope.autoFocusOnMount', {
+      cancelable: true
+    })
+    chatPopover.vm.$emit('openAutoFocus', openAutoFocusEvent)
+    await flushPromises()
+
+    expect(openAutoFocusEvent.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(
+      chatPopover.get('[data-testid="model-search-input-stub"]').element
+    )
+    wrapper.unmount()
   })
 })

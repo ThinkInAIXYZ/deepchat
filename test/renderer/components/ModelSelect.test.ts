@@ -7,6 +7,7 @@ const setup = async (
   options: {
     currentMode?: 'agent' | 'acp agent'
     props?: Record<string, unknown>
+    attachTo?: Element
   } = {}
 ) => {
   vi.resetModules()
@@ -90,6 +91,7 @@ const setup = async (
   const ModelSelect = (await import('@/components/ModelSelect.vue')).default
 
   return mount(ModelSelect, {
+    attachTo: options.attachTo,
     props: {
       type: [ModelType.Chat],
       ...options.props
@@ -144,5 +146,15 @@ describe('ModelSelect', () => {
     const judgmentPicker = await setup({ props: { type: [ModelType.Judgment] } })
     expect(judgmentPicker.text()).toContain('jev-1.13.0')
     expect(judgmentPicker.text()).not.toContain('deepseek-r1:1.5b')
+  })
+
+  it('focuses the search input via focusSearchInput', async () => {
+    const wrapper = await setup({ attachTo: document.body })
+    const vm = wrapper.vm as unknown as { focusSearchInput: () => boolean }
+
+    expect(vm.focusSearchInput()).toBe(true)
+    expect(document.activeElement).toBe(wrapper.get('input').element)
+
+    wrapper.unmount()
   })
 })

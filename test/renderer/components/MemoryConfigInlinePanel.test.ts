@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent } from 'vue'
+import { defineComponent, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import type { DeepChatAgentConfig } from '../../../src/shared/types/agent-interface'
 
@@ -32,8 +32,18 @@ const InputStub = defineComponent({
 const ModelSelectStub = defineComponent({
   name: 'ModelSelect',
   emits: ['update:model'],
+  setup(_props, { expose }) {
+    const searchTargetRef = ref<HTMLElement | null>(null)
+    const focusSearchInput = () => {
+      if (!searchTargetRef.value) return false
+      searchTargetRef.value.focus()
+      return true
+    }
+    expose({ focusSearchInput })
+    return { searchTargetRef }
+  },
   template:
-    '<button type="button" data-testid="model-select" @click="$emit(\'update:model\', { id: \'embedding-model\' }, \'provider-a\')" />'
+    '<div><div ref="searchTargetRef" tabindex="-1" data-testid="model-search-input-stub" /><button type="button" data-testid="model-select" @click="$emit(\'update:model\', { id: \'embedding-model\' }, \'provider-a\')" /></div>'
 })
 
 const stubs = {
@@ -62,7 +72,11 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-async function setup(config: DeepChatAgentConfig = {}, resolved: DeepChatAgentConfig = {}) {
+async function setup(
+  config: DeepChatAgentConfig = {},
+  resolved: DeepChatAgentConfig = {},
+  options: { attachTo?: Element } = {}
+) {
   vi.resetModules()
   const updateDeepChatAgent = vi.fn().mockResolvedValue({ id: 'deepchat' })
   const configClient = {
@@ -94,6 +108,7 @@ async function setup(config: DeepChatAgentConfig = {}, resolved: DeepChatAgentCo
     await import('../../../src/renderer/settings/components/MemoryConfigInlinePanel.vue')
   ).default
   const wrapper = mount(MemoryConfigInlinePanel, {
+    attachTo: options.attachTo,
     props: { open: true, agentId: 'deepchat' },
     global: { stubs }
   })
@@ -329,6 +344,36 @@ describe('MemoryConfigInlinePanel', () => {
     expect(updateDeepChatAgent.mock.calls[1][0]).toBe('agent-a')
     expect(updateDeepChatAgent.mock.calls[1][1].config).toEqual({ memoryEmbedding: null })
     expect(wrapper.emitted('saved')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('focuses the model search input instead of the clear button on memory model popovers', async () => {
+    const { wrapper } = await setup(
+      {
+        memoryEmbedding: { providerId: 'openai', modelId: 'text-embedding-3-small' },
+        memoryExtractionModel: { providerId: 'openai', modelId: 'gpt-4.1-mini' }
+      },
+      { memoryEnabled: true },
+      { attachTo: document.body }
+    )
+
+    const popovers = wrapper.findAllComponents({ name: 'PopoverContent' })
+    expect(popovers).toHaveLength(2)
+
+    for (const popover of popovers) {
+      expect(popover.text()).toContain('common.clear')
+      const openAutoFocusEvent = new CustomEvent('focusScope.autoFocusOnMount', {
+        cancelable: true
+      })
+      popover.vm.$emit('openAutoFocus', openAutoFocusEvent)
+      await flushPromises()
+
+      expect(openAutoFocusEvent.defaultPrevented).toBe(true)
+      expect(document.activeElement).toBe(
+        popover.get('[data-testid="model-search-input-stub"]').element
+      )
+    }
+
     wrapper.unmount()
   })
 })

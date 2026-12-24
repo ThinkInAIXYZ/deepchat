@@ -1,6 +1,7 @@
 <template>
   <div class="space-y-2 p-2" :dir="langStore.dir">
     <Input
+      ref="searchInputRef"
       v-model="keyword"
       :aria-label="t('model.search.placeholder')"
       class="w-full text-sm"
@@ -69,6 +70,7 @@ import { useChatMode } from '@/components/chat-input/composables/useChatMode'
 
 const { t } = useI18n()
 const keyword = ref('')
+const searchInputRef = ref<InstanceType<typeof Input> | null>(null)
 const providerStore = useProviderStore()
 const modelStore = useModelStore()
 const themeStore = useThemeStore()
@@ -174,4 +176,17 @@ const isSelected = (providerId: string, modelId: string) => {
 const handleModelSelect = (providerId: string, model: RENDERER_MODEL_META) => {
   emit('update:model', model, providerId)
 }
+
+const focusSearchInput = (): boolean => {
+  const el = searchInputRef.value?.$el
+  if (!(el instanceof HTMLElement)) {
+    return false
+  }
+  el.focus({ preventScroll: true })
+  return true
+}
+
+defineExpose({
+  focusSearchInput
+})
 </script>
