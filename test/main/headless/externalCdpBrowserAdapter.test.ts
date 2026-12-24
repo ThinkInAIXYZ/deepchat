@@ -1386,4 +1386,434 @@ describe('ExternalCdpBrowserAdapter (Electron-free YoBrowser CDP)', () => {
     },
     35_000
   )
+
+  it.skipIf(!hasChrome)(
+    'W06/W07/W08/W09 (real Chrome): select-all email/number replacement, multiline contenteditable, same-value maxlength truncation, and link/script slow navigation status events',
+    async () => {
+      const userDataPath = fs.mkdtempSync(path.join(os.tmpdir(), 'deepchat-real-cdp-w6w9-'))
+      cleanups.push(async () => {
+        fs.rmSync(userDataPath, { recursive: true, force: true })
+      })
+
+      const slowArticles: http.ServerResponse[] = []
+      const server = http.createServer((req, res) => {
+        const reqPath = (req.url || '/').split('?')[0]
+        if (reqPath === '/w06-email') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><body><input id="t" type="email" value="a@example.com" /></body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w06-email-max') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><body><input id="t" type="email" maxlength="5" value="a@b.c" /></body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w06-number') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><body><input id="t" type="number" value="1234" /></body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w07-ce') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(`<!doctype html><html><body>
+            <div id="rich" contenteditable="true"></div>
+            <div id="plain" contenteditable="plaintext-only"></div>
+            <div id="paras" contenteditable="true"><p>Para1</p><p>Para2</p></div>
+            <div id="blocked" contenteditable="true"></div>
+            <script>
+              document.getElementById("blocked").addEventListener("input", (e) => {
+                const el = e.currentTarget
+                if (el.innerText.length > 5) el.textContent = el.innerText.slice(0, 5)
+              })
+            </script>
+            <textarea id="ta"></textarea>
+          </body></html>`)
+          return
+        }
+        if (reqPath === '/w08-max3') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><body><input id="t" value="ABC" maxlength="3" /></body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w09-links') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(`<!doctype html><html><head><title>Links</title></head>
+            <body style="margin:0;padding:0">
+              <a id="go" href="/w09-article" style="display:block;width:100px;height:60px;background:#2563eb;color:#fff">Go</a>
+            </body></html>`)
+          return
+        }
+        if (reqPath === '/w09-article') {
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store'
+          })
+          res.write(
+            `<!doctype html><html><head><title>Article</title></head><body><h1>WAIT</h1>${' '.repeat(2048)}`
+          )
+          slowArticles.push(res)
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end('<!doctype html><html><body>ok</body></html>')
+      })
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+      const addr = server.address()
+      const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`
+      cleanups.push(async () => {
+        for (const r of slowArticles) {
+          try {
+            r.end()
+          } catch {
+            // ignore
+          }
+        }
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+      })
+
+      const emitted: Array<{ name: string; payload: unknown }> = []
+      const browser = createExternalCdpBrowserAdapter({
+        userDataPath,
+        previewCaptureIntervalMs: 250,
+        emitEvent: (name, payload) => emitted.push({ name, payload })
+      })
+      cleanups.push(() => browser.shutdown())
+
+      const manager = new AgentToolManager({
+        providerSettings: { getModelConfig: vi.fn(), isKnownModel: vi.fn() } as never,
+        agentSettings: { resolveDeepChatAgentConfig: vi.fn().mockResolvedValue({}) } as never,
+        skillSettings: { isEnabled: () => false } as never,
+        desktopSettings: {} as never,
+        dependencies: createAgentToolDependencies({
+          resolveConversationSessionInfo: vi.fn().mockResolvedValue({
+            agentType: 'deepchat',
+            sessionKind: 'regular'
+          }),
+          browser: {
+            getToolDefinitions: () => browser.toolHandler.getToolDefinitions(),
+            callTool: (toolName, args, conversationId, runId, beforeMutation, signal) =>
+              browser.toolHandler.callTool(
+                toolName,
+                args,
+                conversationId,
+                runId,
+                beforeMutation,
+                signal
+              )
+          } as never
+        })
+      })
+      const dimResolver = createDimDesktopTools({
+        desktop: manager,
+        mcp: {
+          getAllToolDefinitions: vi.fn(async () => []),
+          callTool: vi.fn(async () => ({ content: '', rawData: { content: '' } }))
+        } as never,
+        cacheImage: vi.fn(async () => 'imgcache://mock'),
+        supportsVision: vi.fn(async () => true),
+        selection: vi.fn(async () => ({ agentId: 'deepchat', disabled: [], bridgeServerNames: [] }))
+      })
+      const dimTools = await dimResolver({ sessionId: 'w68-sess' } as never)
+      const dimType = dimTools.find((t) => t.definition.function.name === 'yo_browser_type')!
+
+      const evalVal = async (sid: string, expression: string) => {
+        const res = await browser.toolHandler.callTool('yo_browser_evaluate', { expression }, sid)
+        return (JSON.parse(res) as { result?: { value?: unknown } }).result?.value
+      }
+
+      // W06: select-all replacement on <input type="email"> and <input type="number"> succeeds as full write
+      await browser.loadUrl('w68-sess', `${baseUrl}/w06-email`)
+      await evalVal(
+        'w68-sess',
+        '(() => { const el=document.getElementById("t"); el.focus(); el.select(); })()'
+      )
+      const emailRes = await dimType.execute(
+        {
+          id: 'w6-1',
+          name: 'yo_browser_type',
+          arguments: { text: 'b@example.com' },
+          sessionId: 'w68-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(emailRes.isError).toBeFalsy()
+      expect(JSON.parse(String(emailRes.content))).toMatchObject({
+        typed: 13,
+        requestedLength: 13,
+        status: 'written',
+        verified: true
+      })
+      expect(await evalVal('w68-sess', 'document.getElementById("t").value')).toBe('b@example.com')
+
+      await browser.loadUrl('w68-sess', `${baseUrl}/w06-number`)
+      await evalVal(
+        'w68-sess',
+        '(() => { const el=document.getElementById("t"); el.focus(); el.select(); })()'
+      )
+      const numRes = await dimType.execute(
+        {
+          id: 'w6-2',
+          name: 'yo_browser_type',
+          arguments: { text: '1235' },
+          sessionId: 'w68-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(numRes.isError).toBeFalsy()
+      expect(JSON.parse(String(numRes.content))).toMatchObject({
+        typed: 4,
+        requestedLength: 4,
+        status: 'written',
+        verified: true
+      })
+      expect(await evalVal('w68-sess', 'document.getElementById("t").value')).toBe('1235')
+
+      // W06 control: maxlength-truncated select-all on email still reports partial
+      await browser.loadUrl('w68-sess', `${baseUrl}/w06-email-max`)
+      await evalVal(
+        'w68-sess',
+        '(() => { const el=document.getElementById("t"); el.focus(); el.select(); })()'
+      )
+      const emailTrunc = await dimType.execute(
+        {
+          id: 'w6-3',
+          name: 'yo_browser_type',
+          arguments: { text: 'x@y.zz' },
+          sessionId: 'w68-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(emailTrunc.isError).toBe(true)
+      expect(String(emailTrunc.content)).toMatch(/yobrowser_type_partial|wrote 5 of 6/i)
+
+      // W07: multiline contenteditable (EN, ZH, blank lines, plaintext-only, existing paragraphs, textarea) all succeed; blocked newline fails
+      await browser.loadUrl('w68-sess', `${baseUrl}/w07-ce`)
+      for (const [id, text] of [
+        ['rich', 'Line1\nLine2'],
+        ['rich', '验收\n浏览器'],
+        ['rich', 'Line1\n\nLine2'],
+        ['plain', 'Line1\nLine2'],
+        ['ta', 'Line1\nLine2']
+      ] as const) {
+        await evalVal(
+          'w68-sess',
+          `(() => { const el=document.getElementById(${JSON.stringify(id)}); if('value' in el) el.value=''; else el.innerHTML=''; el.focus(); })()`
+        )
+        const r = await dimType.execute(
+          {
+            id: `w7-${id}`,
+            name: 'yo_browser_type',
+            arguments: { text },
+            sessionId: 'w68-sess',
+            turnId: 't1'
+          },
+          new AbortController().signal
+        )
+        expect(r.isError, `${id} ${JSON.stringify(text)} => ${r.content}`).toBeFalsy()
+        expect(JSON.parse(String(r.content))).toMatchObject({
+          typed: text.length,
+          requestedLength: text.length,
+          status: 'written',
+          verified: true
+        })
+      }
+
+      // W07: existing paragraphs append multiline
+      await evalVal(
+        'w68-sess',
+        `(() => {
+          const el=document.getElementById("paras");
+          const p2=el.querySelectorAll("p")[1];
+          const range=document.createRange();
+          range.selectNodeContents(p2);
+          range.collapse(false);
+          const sel=window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+          el.focus();
+        })()`
+      )
+      const paraRes = await dimType.execute(
+        {
+          id: 'w7-para',
+          name: 'yo_browser_type',
+          arguments: { text: ' extra\nLine3' },
+          sessionId: 'w68-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(paraRes.isError).toBeFalsy()
+      expect(JSON.parse(String(paraRes.content))).toMatchObject({
+        typed: 12,
+        requestedLength: 12,
+        status: 'written',
+        verified: true
+      })
+
+      // W07 control: editor actively blocking newlines still reports partial write
+      await evalVal('w68-sess', 'document.getElementById("blocked").focus()')
+      const blockedCe = await dimType.execute(
+        {
+          id: 'w7-blocked',
+          name: 'yo_browser_type',
+          arguments: { text: 'Line1\nLine2' },
+          sessionId: 'w68-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(blockedCe.isError).toBe(true)
+      expect(String(blockedCe.content)).toMatch(/yobrowser_type_partial|wrote 5 of 11/i)
+
+      // W08: maxlength=3 select-all "ABC" + type "ABCDE" reports partial (3/5, actualText="ABC") rather than not_written (0/5)
+      await browser.loadUrl('w68-sess', `${baseUrl}/w08-max3`)
+      await evalVal(
+        'w68-sess',
+        '(() => { const el=document.getElementById("t"); el.focus(); el.setSelectionRange(0, 3); })()'
+      )
+      const sameValTrunc = await dimType.execute(
+        {
+          id: 'w8-1',
+          name: 'yo_browser_type',
+          arguments: { text: 'ABCDE' },
+          sessionId: 'w68-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(sameValTrunc.isError).toBe(true)
+      expect(String(sameValTrunc.content)).toMatch(/yobrowser_type_partial/i)
+      expect(String(sameValTrunc.content)).toMatch(/wrote 3 of 5/i)
+      expect(String(sameValTrunc.content)).toContain('"actualText":"ABC"')
+
+      // W08 control: caret at end of already-full maxlength=3 input still reports not_written (0/3)
+      await browser.loadUrl('w68-sess', `${baseUrl}/w08-max3`)
+      await evalVal(
+        'w68-sess',
+        '(() => { const el=document.getElementById("t"); el.focus(); el.setSelectionRange(3, 3); })()'
+      )
+      const fullRej = await dimType.execute(
+        {
+          id: 'w8-2',
+          name: 'yo_browser_type',
+          arguments: { text: '123' },
+          sessionId: 'w68-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(fullRej.isError).toBe(true)
+      expect(String(fullRej.content)).toMatch(/yobrowser_type_rejected|wrote 0 of 3/i)
+
+      // W09: clicking link via yo_browser_click (and via page script) to slow /w09-article emits loading=true/status=loading (NEVER ready) until DONE completes
+      const checkW09Trigger = async (sid: string, trigger: () => Promise<void>) => {
+        await browser.loadUrl(sid, `${baseUrl}/w09-links`)
+        await browser.setPreviewMode(sid, 'capturing', 1, `run-${sid}`)
+        const startIdx = emitted.length
+        await trigger()
+
+        await vi.waitFor(
+          () => {
+            const evs = emitted
+              .slice(startIdx)
+              .filter(
+                (e) =>
+                  e.name === 'browser.status.changed' &&
+                  (e.payload as { sessionId?: string }).sessionId === sid
+              )
+              .map(
+                (e) =>
+                  (
+                    e.payload as {
+                      status?: { loading?: boolean; page?: { url?: string; status?: string } }
+                    }
+                  ).status
+              )
+            const articleEvents = evs.filter((s) => s?.page?.url === `${baseUrl}/w09-article`)
+            expect(articleEvents.length).toBeGreaterThanOrEqual(1)
+            for (const st of articleEvents) {
+              expect(st?.loading).toBe(true)
+              expect(st?.page?.status).toBe(BrowserPageStatus.Loading)
+            }
+          },
+          { timeout: 4_000 }
+        )
+
+        // Even after waiting > 400ms while streaming WAIT with preview capture active, NO ready event has fired for /w09-article
+        await new Promise((resolve) => setTimeout(resolve, 450))
+        const midArticleEvents = emitted
+          .slice(startIdx)
+          .filter(
+            (e) =>
+              e.name === 'browser.status.changed' &&
+              (e.payload as { sessionId?: string }).sessionId === sid
+          )
+          .map(
+            (e) =>
+              (
+                e.payload as {
+                  status?: { loading?: boolean; page?: { url?: string; status?: string } }
+                }
+              ).status
+          )
+          .filter((s) => s?.page?.url === `${baseUrl}/w09-article`)
+        expect(midArticleEvents.some((s) => s?.page?.status === BrowserPageStatus.Ready)).toBe(
+          false
+        )
+        expect(midArticleEvents[midArticleEvents.length - 1]?.loading).toBe(true)
+
+        // Finish streaming response -> transitions cleanly via event to Ready with title "Article"
+        slowArticles.pop()?.end('<h2>DONE</h2></body></html>')
+        await vi.waitFor(
+          () => {
+            const latest = emitted
+              .slice(startIdx)
+              .filter(
+                (e) =>
+                  e.name === 'browser.status.changed' &&
+                  (e.payload as { sessionId?: string }).sessionId === sid
+              )
+              .map(
+                (e) =>
+                  (
+                    e.payload as {
+                      status?: {
+                        loading?: boolean
+                        page?: { url?: string; title?: string; status?: string }
+                      }
+                    }
+                  ).status
+              )
+              .pop()
+            expect(latest?.page?.url).toBe(`${baseUrl}/w09-article`)
+            expect(latest?.loading).toBe(false)
+            expect(latest?.page?.status).toBe(BrowserPageStatus.Ready)
+            expect(latest?.page?.title).toBe('Article')
+          },
+          { timeout: 5_000 }
+        )
+        await browser.setPreviewMode(sid, 'stopped', 1, `run-${sid}`)
+      }
+
+      await checkW09Trigger('w09-click', async () => {
+        await browser.toolHandler.callTool('yo_browser_click', { x: 26, y: 22 }, 'w09-click')
+      })
+      await checkW09Trigger('w09-script', async () => {
+        await evalVal('w09-script', 'document.getElementById("go").click()')
+      })
+    },
+    35_000
+  )
 })
