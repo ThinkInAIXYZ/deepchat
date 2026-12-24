@@ -273,6 +273,41 @@ describe('Automatic sync timing contract', () => {
     expect(automatic.status().error).not.toBe('sync.tunnel.error.storageFailed')
   })
 
+  it('clears storageFailed and notifies changed when preferences recover disabled', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'deepchat-sync-reload-off-'))
+    await writeFile(join(directory, 'automatic.json'), '{broken')
+    const store = {
+      replicaId: 'peer',
+      subscribe: () => () => {},
+      cursor: () => 0,
+      lastStart: () => 0
+    } as unknown as SyncReplicaStore
+    const changed = vi.fn()
+    automatic = new AutomaticSync({
+      directory,
+      store,
+      available: () => true,
+      changed,
+      connection: async () => null
+    })
+
+    await automatic.loadPreferences()
+    expect(automatic.status()).toMatchObject({
+      enabled: false,
+      phase: 'failed',
+      error: 'sync.tunnel.error.storageFailed'
+    })
+    changed.mockClear()
+
+    await writeFile(
+      join(directory, 'automatic.json'),
+      JSON.stringify({ enabled: false, lastSuccessAt: null })
+    )
+    await automatic.start()
+    expect(automatic.status()).toMatchObject({ enabled: false, phase: 'off', error: null })
+    expect(changed).toHaveBeenCalledTimes(1)
+  })
+
   it('does not let an in-flight preference load override newer setEnabled or pause', async () => {
     directory = await mkdtemp(join(tmpdir(), 'deepchat-sync-race-'))
     await writeFile(

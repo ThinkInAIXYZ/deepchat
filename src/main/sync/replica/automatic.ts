@@ -96,7 +96,8 @@ export class AutomaticSync {
       )
       this.preferencesLoaded = true
       if (this.preferenceRevision !== revision) return
-      this.state = { ...this.state, ...saved, phase: saved.enabled ? 'waiting' : 'off' }
+      this.state = { ...this.state, ...saved }
+      this.update(saved.enabled ? 'waiting' : 'off')
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         this.preferencesLoaded = true
