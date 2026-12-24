@@ -1,4 +1,5 @@
 import logger from '@shared/logger'
+import { getBestMatchTranslation, shellResetTranslations } from '@shared/i18n'
 import type { DeviceInfo, DeviceServicePort, DiskInfo, MemoryInfo } from '@shared/types/device'
 import os from 'os'
 import { exec } from 'child_process'
@@ -170,7 +171,10 @@ export class DeviceService implements DeviceServicePort {
     })
   }
 
-  async resetDataByType(resetType: 'chat' | 'knowledge' | 'config' | 'all'): Promise<void> {
+  async resetDataByType(
+    resetType: 'chat' | 'knowledge' | 'config' | 'all',
+    locale?: string
+  ): Promise<void> {
     try {
       const userDataPath = app.getPath('userData')
       const dimPath = path.join(userDataPath, 'dim')
@@ -244,6 +248,20 @@ export class DeviceService implements DeviceServicePort {
 
         case 'config': {
           logger.info('Resetting configuration files')
+          // The settings window is gone. Retry the required file before touching other settings.
+          for (;;) {
+            try {
+              if (isDimDirectory() && fs.lstatSync(shellPath, { throwIfNoEntry: false })) {
+                fs.unlinkSync(shellPath)
+              }
+              break
+            } catch (error) {
+              if (await this.shouldRetryShellReset(locale)) continue
+              app.exit(1)
+              throw error
+            }
+          }
+
           const configFiles = [
             path.join(userDataPath, 'app-settings.json'),
             path.join(userDataPath, 'mcp-settings.json'),
@@ -267,10 +285,6 @@ export class DeviceService implements DeviceServicePort {
             console.warn('Failed to remove provider_models directory:', error)
           }
 
-          // Don't restart with the previous shell if its preference couldn't be removed.
-          if (isDimDirectory() && fs.lstatSync(shellPath, { throwIfNoEntry: false })) {
-            fs.unlinkSync(shellPath)
-          }
           break
         }
 
@@ -289,6 +303,24 @@ export class DeviceService implements DeviceServicePort {
     } catch (error) {
       console.error('resetDataByType failed:', error)
       throw error
+    }
+  }
+
+  private async shouldRetryShellReset(locale?: string): Promise<boolean> {
+    try {
+      const labels = getBestMatchTranslation(locale ?? app.getLocale(), shellResetTranslations)
+      const { response } = await dialog.showMessageBox({
+        type: 'error',
+        message: labels.message,
+        detail: labels.detail,
+        buttons: [labels.retry, labels.quit],
+        defaultId: 0,
+        cancelId: 1
+      })
+      return response === 0
+    } catch (error) {
+      console.error('Failed to show shell reset dialog:', error)
+      return false
     }
   }
 
