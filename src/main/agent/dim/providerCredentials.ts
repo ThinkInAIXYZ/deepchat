@@ -30,11 +30,11 @@ export class DimProviderCredentials {
   private readonly copilot = new Map<string, { identity: string; value: CopilotTokenResponse }>()
   private readonly aws = new Map<
     string,
-    { identity: string; resolve: ReturnType<typeof fromNodeProviderChain> }
+    { identity: string; ready: Promise<ReturnType<typeof fromNodeProviderChain>> }
   >()
   private readonly vertex = new Map<
     string,
-    { identity: string; auth: Pick<GoogleAuth, 'getAccessToken'> }
+    { identity: string; ready: Promise<Pick<GoogleAuth, 'getAccessToken'>> }
   >()
 
   constructor(private readonly options: CredentialOptions = {}) {}
@@ -139,11 +139,17 @@ export class DimProviderCredentials {
           ? { credentials: { client_email: email, private_key: privateKey } }
           : {})
       }
-      const auth = this.options.vertexAuth?.(options) ?? (await createGoogleAuth(options))
-      cached = { identity, auth }
-      this.vertex.set(provider.id, cached)
+      const entry = {
+        identity,
+        ready: Promise.resolve(this.options.vertexAuth?.(options) ?? createGoogleAuth(options))
+      }
+      cached = entry
+      this.vertex.set(provider.id, entry)
+      entry.ready.catch(() => {
+        if (this.vertex.get(provider.id) === entry) this.vertex.delete(provider.id)
+      })
     }
-    const token = await cached.auth.getAccessToken()
+    const token = await (await cached.ready).getAccessToken()
     if (!token) throw new Error('Vertex credential is unavailable')
     return token
   }
@@ -191,17 +197,23 @@ export class DimProviderCredentials {
     const identity = JSON.stringify([profile, region])
     let cached = this.aws.get(provider.id)
     if (!cached || cached.identity !== identity) {
-      const awsChain = this.options.awsChain ?? (await loadAwsChain())
-      cached = {
+      const entry = {
         identity,
-        resolve: awsChain({
-          ...(profile ? { profile } : {}),
-          clientConfig: { region }
-        })
+        ready: (async () => {
+          const awsChain = this.options.awsChain ?? (await loadAwsChain())
+          return awsChain({
+            ...(profile ? { profile } : {}),
+            clientConfig: { region }
+          })
+        })()
       }
-      this.aws.set(provider.id, cached)
+      cached = entry
+      this.aws.set(provider.id, entry)
+      entry.ready.catch(() => {
+        if (this.aws.get(provider.id) === entry) this.aws.delete(provider.id)
+      })
     }
-    const value = await cached.resolve()
+    const value = await (await cached.ready)()
     if (!value.accessKeyId || !value.secretAccessKey) throw new Error('Invalid AWS credential')
     return {
       accessKeyId: value.accessKeyId,
