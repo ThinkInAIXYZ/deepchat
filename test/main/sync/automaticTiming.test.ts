@@ -474,4 +474,60 @@ describe('Automatic sync timing contract', () => {
     await vi.advanceTimersByTimeAsync(120_000)
     expect(starts.length).toBeGreaterThan(0)
   })
+
+  it('reconnects when start overlaps an unawaited pause of an active stream', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'deepchat-sync-pause-start-'))
+    await writeFile(
+      join(directory, 'automatic.json'),
+      JSON.stringify({ enabled: true, lastSuccessAt: null })
+    )
+    const eventSignals: Array<AbortSignal | null | undefined> = []
+    const store = {
+      replicaId: 'peer',
+      subscribe: () => () => {},
+      cursor: () => 0,
+      lastStart: () => 0
+    } as unknown as SyncReplicaStore
+    automatic = new AutomaticSync({
+      directory,
+      store,
+      available: () => true,
+      changed: () => {},
+      connection: async () => ({
+        hostUrl: 'https://sync.example.test',
+        hostId: 'host',
+        token: 'token'
+      }),
+      fetch: async (input, options) => {
+        if (new URL(String(input)).pathname.endsWith('/status'))
+          return Response.json({
+            protocol: 2,
+            hostId: 'host',
+            replicaId: 'host',
+            revision: 0,
+            writable: true
+          })
+        eventSignals.push(options?.signal)
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              options?.signal?.addEventListener('abort', () => controller.close(), { once: true })
+            }
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        )
+      }
+    })
+
+    await automatic.start()
+    await vi.waitFor(() => expect(eventSignals).toHaveLength(1))
+
+    const pausing = automatic.pause()
+    const starting = automatic.start()
+    await vi.waitFor(() => expect(eventSignals).toHaveLength(2))
+    await Promise.all([pausing, starting])
+
+    expect(eventSignals[0]?.aborted).toBe(true)
+    expect(eventSignals[1]?.aborted).toBe(false)
+  })
 })

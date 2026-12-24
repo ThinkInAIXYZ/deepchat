@@ -45,6 +45,7 @@ export class AutomaticSync {
   private preferencesLoaded = false
   private preferenceRevision = 0
   private pauseRevision = 0
+  private pausing: Promise<void> | null = null
   private preferencesLoad: Promise<void> | null = null
   private readonly unsubscribe: () => void
   private readonly native: SyncNativeBatches
@@ -116,6 +117,7 @@ export class AutomaticSync {
     this.started = true
     const pauseRevision = this.pauseRevision
     if (!this.preferencesLoaded) await this.loadPreferences()
+    while (this.pausing) await this.pausing
     if (this.disposed || this.pauseRevision !== pauseRevision) return
     if (this.state.enabled) this.connect()
   }
@@ -221,7 +223,7 @@ export class AutomaticSync {
   }
 
   private connect(): void {
-    if (this.stream || this.disposed || !this.state.enabled) return
+    if (this.stream || this.disposed || !this.started || !this.state.enabled) return
     if (this.deps.isEncrypted?.()) {
       this.update('failed', 'sync.tunnel.error.unavailable')
       return
@@ -240,7 +242,7 @@ export class AutomaticSync {
       })
       .finally(() => {
         if (this.stream === controller) this.stream = null
-        if (!this.disposed && this.state.enabled && !controller.signal.aborted) {
+        if (!this.disposed && this.started && this.state.enabled && !controller.signal.aborted) {
           this.retry = setTimeout(
             () => {
               this.retry = null
@@ -567,8 +569,13 @@ export class AutomaticSync {
     this.timer = this.retry = null
     this.firstPending = 0
     this.flushPending = false
-    await this.task
-    await this.listening
+    const pausing = Promise.all([this.task, this.listening]).then(() => undefined)
+    this.pausing = pausing
+    try {
+      await pausing
+    } finally {
+      if (this.pausing === pausing) this.pausing = null
+    }
   }
 
   async close(): Promise<void> {
