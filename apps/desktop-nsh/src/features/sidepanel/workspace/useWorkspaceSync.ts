@@ -978,10 +978,30 @@ export async function openWorkspaceFile(
       client.readFilePreview(filePath),
       root ? client.getGitDiff(root, filePath).catch(() => null) : Promise.resolve(null)
     ])
+    const resolvedViewMode =
+      preferredMode ??
+      (preview &&
+      (preview.kind === 'markdown' ||
+        preview.kind === 'html' ||
+        preview.kind === 'pdf' ||
+        preview.kind === 'svg' ||
+        preview.kind === 'image')
+        ? 'preview'
+        : preview?.kind === 'text'
+          ? 'code'
+          : initialMode)
     updateSessionState(sessionKey, (prev) => ({
       ...prev,
       openTabs: prev.openTabs.map((t) =>
-        t.path === filePath ? { ...t, preview, diff, loading: false } : t
+        t.path === filePath
+          ? {
+              ...t,
+              preview,
+              diff,
+              loading: false,
+              viewMode: t.viewMode === initialMode ? resolvedViewMode : t.viewMode
+            }
+          : t
       )
     }))
   } catch (error) {

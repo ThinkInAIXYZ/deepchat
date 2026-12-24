@@ -3452,7 +3452,23 @@
       },
       "directiveTopicValue": "Tópico: {topic}",
       "directiveDeleteTitle": "Excluir esta diretriz?",
-      "directiveDeleteDescription": "A diretriz deixará de ser aplicada imediatamente. Você poderá criá-la novamente depois."
+      "directiveDeleteDescription": "A diretriz deixará de ser aplicada imediatamente. Você poderá criá-la novamente depois.",
+      "rebuildVectorIndex": "Reconstruir índice vetorial",
+      "reindexStarted": "Reindexação de memória iniciada",
+      "vectorStatusLine": "Vetor: {status}",
+      "degradeLine": "Degradação: {reason}",
+      "degradeReasons": {
+        "none": "Nenhuma",
+        "embedding_unavailable": "Embedding indisponível",
+        "queue_backpressure": "Contrapressão da fila",
+        "vector_rebuilding": "Reconstruindo índice vetorial"
+      },
+      "coreRuntimeUnavailable": "O runtime principal está indisponível.",
+      "memoryCountUnavailable": "Contagem de memórias indisponível (falha ao carregar o status)",
+      "directiveTopicRequired": "Um tópico é obrigatório para diretivas de supressão de tópico.",
+      "directiveRejected": "Diretiva rejeitada: {reason}",
+      "directiveActionRejected": "Ação na diretiva rejeitada: {reason}",
+      "directiveDeleteAction": "Excluir diretiva"
     }
   },
   "pluginsHub": {
@@ -3607,6 +3623,14 @@
     "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
     "apiKey": "API key (optional)",
     "replaceTitle": "Change connection?",
-    "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time."
+    "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+    "unavailable": "Indisponível",
+    "serverUrlRequired": "A URL do servidor é obrigatória.",
+    "savedConnection": "Conexão salva: {url}",
+    "apiKeySaved": "Chave de API salva",
+    "noApiKey": "Sem chave de API",
+    "verifiedAt": "Verificada: {time}",
+    "destinationChangedHint": "A URL de destino foi alterada — a chave de API existente não será reutilizada automaticamente. Informe as credenciais do novo servidor, se necessário.",
+    "testSaveDraftFirst": "{action} (Salve o rascunho primeiro)"
   }
 }

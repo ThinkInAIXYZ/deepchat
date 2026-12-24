@@ -3470,7 +3470,23 @@
         "memory-persona-rollback": "回滚人格",
         "memory-persona-anchor": "更新人格锚点",
         "memory-reindex": "重建记忆索引"
-      }
+      },
+      "rebuildVectorIndex": "重建向量索引",
+      "reindexStarted": "已开始重建记忆索引",
+      "vectorStatusLine": "向量：{status}",
+      "degradeLine": "降级：{reason}",
+      "degradeReasons": {
+        "none": "无",
+        "embedding_unavailable": "嵌入服务不可用",
+        "queue_backpressure": "队列背压",
+        "vector_rebuilding": "向量重建中"
+      },
+      "coreRuntimeUnavailable": "核心运行时不可用。",
+      "memoryCountUnavailable": "无法获取记忆数量（状态加载失败）",
+      "directiveTopicRequired": "屏蔽主题指令必须填写主题。",
+      "directiveRejected": "指令被拒绝：{reason}",
+      "directiveActionRejected": "指令操作被拒绝：{reason}",
+      "directiveDeleteAction": "删除指令"
     }
   },
   "debug": {
@@ -3607,6 +3623,14 @@
     "clearConfirm": "停用插件并清除连接及为旧地址保留的密钥？Mem 中的记忆和其他工具的连接配置会保留。",
     "apiKey": "API 密钥（可选）",
     "replaceTitle": "更换连接地址？",
-    "summary": "跨 AI 工具保存对话、决策和智能体发现，让记忆持续积累。"
+    "summary": "跨 AI 工具保存对话、决策和智能体发现，让记忆持续积累。",
+    "unavailable": "不可用",
+    "serverUrlRequired": "请填写服务器地址。",
+    "savedConnection": "已保存连接：{url}",
+    "apiKeySaved": "已保存 API 密钥",
+    "noApiKey": "未设置 API 密钥",
+    "verifiedAt": "已验证：{time}",
+    "destinationChangedHint": "目标地址已变更，不会自动复用原有 API 密钥。如新服务器需要认证，请重新输入密钥。",
+    "testSaveDraftFirst": "{action}（请先保存草稿）"
   }
 }

@@ -38,6 +38,9 @@
     "svgSanitizationFailed": "SVG-indholdet bestod ikke sikkerhedsgodkendelsen"
   },
   "chat": {
+    "acp": {
+      "checkConfig": "Tjek ACP-konfiguration"
+    },
     "acpExtensions": {
       "active": "Active",
       "answerFailed": "The answer could not be submitted. Check the form and try again.",
@@ -243,6 +246,26 @@
       "failedTitle": "Komprimering mislykkedes",
       "noopDescription": "Der er endnu ingen ny samtalehistorik at komprimere.",
       "noopTitle": "Ingen kontekst at komprimere"
+    },
+    "composer": {
+      "commands": {
+        "acpFallback": "ACP-sessionskommando",
+        "clear": "Ryd beskeder i den aktuelle samtale",
+        "compact": "Opsummer tidligere ture for at komprimere samtalekonteksten",
+        "new": "Start en ny samtaletråd"
+      },
+      "mentions": {
+        "session": "Søg og referér til en tidligere samtale",
+        "skill": "Kald en tilknyttet agent-færdighed",
+        "workspace": "Referér til den aktive arbejdsmappe"
+      },
+      "suggestionKind": {
+        "command": "Kommando",
+        "file": "Fil",
+        "mention": "Omtale",
+        "session": "Session",
+        "skill": "Færdighed"
+      }
     },
     "contextOccupancy": {
       "details": "%{used} af %{capacity} tokens",
@@ -3546,18 +3569,28 @@
         "conflictSectionTitle": "Hukommelseskonflikter (%{count})",
         "contentLabel": "Indhold",
         "contentPlaceholder": "Skriv, hvad denne agent skal huske.",
+        "coreRuntimeUnavailable": "Kerne-runtime er ikke tilgængelig.",
         "createdAt": "Oprettet %{date}",
         "dangerZoneDescription": "Permanente destruktive handlinger for denne agent.",
         "dangerZoneTitle": "Farezone",
+        "degradeLine": "Forringelse: %{reason}",
+        "degradeReasons": {
+          "embedding_unavailable": "Embedding utilgængelig",
+          "none": "Ingen",
+          "queue_backpressure": "Kø-modtryk",
+          "vector_rebuilding": "Genopbygger vektorindeks"
+        },
         "detailTitle": "Hukommelsesdetaljer",
         "diagnosticsDescription": "Her vises kun handlingsklar behandlingstilstand.",
         "diagnosticsTitle": "Diagnostik",
+        "directiveActionRejected": "Direktivhandling afvist: %{reason}",
         "directiveCapacityDescription": "Hver agent kan have op til %{max} aktive direktiver. Slet et aktivt direktiv, før du tilføjer eller godkender et nyt.",
         "directiveCapacityTitle": "Grænsen for aktive direktiver er nået",
         "directiveContentLabel": "Instruktion",
         "directiveCreateAction": "Aktivér direktiv",
         "directiveCreateDescription": "Manuelle direktiver bliver aktive med det samme. Modelforslag forbliver kladder, indtil du godkender dem.",
         "directiveCreateTitle": "Opret et fast direktiv",
+        "directiveDeleteAction": "Slet direktiv",
         "directiveDeleteDescription": "Direktivet stopper med at gælde med det samme. Du kan oprette det igen senere.",
         "directiveDeleteTitle": "Slet dette direktiv?",
         "directiveDraftBadge": "%{count} direktivkladder",
@@ -3574,6 +3607,7 @@
         "directiveLength": "Instruktion %{content}/%{contentMax} · Emne %{topic}/%{topicMax}",
         "directiveListDescription": "%{active} aktive · %{draft} afventer godkendelse",
         "directiveListTitle": "Gemte direktiver",
+        "directiveRejected": "Direktiv afvist: %{reason}",
         "directiveRuntimeDisabled": "Inaktiv, mens hukommelse er slået fra",
         "directiveRuntimeEnabled": "Anvendes under kørsel",
         "directiveSource": {
@@ -3590,6 +3624,7 @@
         "directiveSuppressPlaceholder": "Forklar, hvordan agenten skal håndtere dette emne.",
         "directiveTopicLabel": "Matchet emne",
         "directiveTopicPlaceholder": "Præcist emne eller udtryk, der skal undertrykkes fra genkaldt hukommelse",
+        "directiveTopicRequired": "Et emne er påkrævet for direktiver om emneundertrykkelse.",
         "directiveTopicTooBroad": "Emner med CJK-tegn skal have mindst %{min} synlige tegn for ikke at skjule uvedkommende hukommelse.",
         "directiveTopicValue": "Emne: %{topic}",
         "disabledDescription": "Slå hukommelse til, før du tilføjer nye rækker for denne agent.",
@@ -3632,6 +3667,7 @@
         "loadMore": "Indlæs flere",
         "maintenanceFailures": "Vedligeholdelsesfejl",
         "memoryCount": "%{active} aktive · %{archived} arkiverede",
+        "memoryCountUnavailable": "Hukommelsesantal ikke tilgængeligt (kunne ikke indlæse status)",
         "personaDraftBadge": "%{count} personprofilkladder",
         "personaDraftSectionTitle": "Personprofilkladder (%{count})",
         "pipelineTitle": "Indlejring og livscyklus",
@@ -3639,12 +3675,14 @@
         "providerPressure": "Udbyderbelastning",
         "providerPressureSummary": "Hastighedsgrænse %{rateLimited} · Kapacitet %{capacityRejected} · Deadline %{deadline} · Afbrudt %{aborted} · Sen afslutning %{lateSettled}",
         "providerQueued": "Udbyderanmodninger i kø",
+        "rebuildVectorIndex": "Genopbyg vektorindeks",
         "recallP50": "Genkaldelse p50 (ms)",
         "recallP95": "Genkaldelse p95 (ms)",
         "recentFailuresTitle": "Seneste fejl",
         "refresh": "Opdater",
         "reindexIncomplete": "Genopbygningen af vektorindekset blev ikke fuldført: %{reason}. Hukommelsesindholdet er ikke gået tabt; søgning med nøgleord bruges i øjeblikket.",
         "reindexInternalReason": "Den lokale embedding-pipeline kunne ikke fuldføre genopbygningen.",
+        "reindexStarted": "Genindeksering af hukommelse startet",
         "relatedMemoryUnavailable": "Relateret hukommelse er ikke tilgængelig",
         "relativeWeightsHint": "Vægte er relative; højere værdier påvirker rangeringen mere.",
         "resourceHighWater": "Maksimum for processen: %{stores} lagre, %{leases} lejemål",
@@ -3661,7 +3699,8 @@
         "tabPersona": "Personprofil",
         "unsavedDescription": "Gem eller kassér de aktuelle ændringer, før du skifter række.",
         "unsavedTitle": "Ikke-gemte ændringer",
-        "vectorResources": "Åbne vektorlagre"
+        "vectorResources": "Åbne vektorlagre",
+        "vectorStatusLine": "Vektor: %{status}"
       },
       "tabConfig": "Konfiguration",
       "tabManage": "Administrer"
@@ -4024,9 +4063,11 @@
     "nowledgePlugin": {
       "activationFailed": "Connection saved, but plugin activation failed. The plugin is inactive; enable it again before using MCP.",
       "apiKey": "API key (optional)",
+      "apiKeySaved": "API-nøgle gemt",
       "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
       "clearConnections": "Clear connection",
       "description": "Connect to Nowledge Mem using your server address.",
+      "destinationChangedHint": "Destinations-URL er ændret — den eksisterende API-nøgle genbruges ikke automatisk. Indtast legitimationsoplysninger til den nye server, hvis det kræves.",
       "enterKey": "Leave blank if your server does not require a key",
       "import": "Load configuration",
       "importReady": "Existing configuration loaded. Verify and save to finish importing.",
@@ -4034,19 +4075,25 @@
       "legacy": "Existing configuration",
       "legacyHint": "Verify and save after loading. Existing MCP entries are retained; disable the old entry after checking the plugin.",
       "loadFailed": "Could not load Nowledge Mem configuration.",
+      "noApiKey": "Ingen API-nøgle",
       "openSettings": "Nowledge Mem → Open plugin settings",
       "replace": "API, MCP and conversation exports will use this address. Credentials for the previous address will be retained.",
       "replaceTitle": "Change connection?",
       "saveFailed": "Could not save the Nowledge Mem connection.",
+      "savedConnection": "Gemt forbindelse: %{url}",
       "savedKey": "Saved; leave blank to keep for the same destination",
       "selectTarget": "Verify a connection in Plugins > Nowledge Mem first.",
       "sendConfirm": "Send the conversation “%{title}” to %{url}?",
       "sendSession": "Send to Nowledge Mem",
       "sent": "Conversation saved to Nowledge Mem",
       "serverUrl": "Server URL",
+      "serverUrlRequired": "Server-URL er påkrævet.",
       "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+      "testSaveDraftFirst": "%{action} (Gem kladde først)",
       "title": "Nowledge Mem",
+      "unavailable": "Ikke tilgængelig",
       "verified": "Connection verified and saved.",
+      "verifiedAt": "Bekræftet: %{time}",
       "verifySave": "Verify and save",
       "verifying": "Verifying…"
     },

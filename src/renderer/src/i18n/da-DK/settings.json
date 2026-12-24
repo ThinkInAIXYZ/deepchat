@@ -3452,7 +3452,23 @@
       },
       "directiveTopicValue": "Emne: {topic}",
       "directiveDeleteTitle": "Slet dette direktiv?",
-      "directiveDeleteDescription": "Direktivet stopper med at gælde med det samme. Du kan oprette det igen senere."
+      "directiveDeleteDescription": "Direktivet stopper med at gælde med det samme. Du kan oprette det igen senere.",
+      "rebuildVectorIndex": "Genopbyg vektorindeks",
+      "reindexStarted": "Genindeksering af hukommelse startet",
+      "vectorStatusLine": "Vektor: {status}",
+      "degradeLine": "Forringelse: {reason}",
+      "degradeReasons": {
+        "none": "Ingen",
+        "embedding_unavailable": "Embedding utilgængelig",
+        "queue_backpressure": "Kø-modtryk",
+        "vector_rebuilding": "Genopbygger vektorindeks"
+      },
+      "coreRuntimeUnavailable": "Kerne-runtime er ikke tilgængelig.",
+      "memoryCountUnavailable": "Hukommelsesantal ikke tilgængeligt (kunne ikke indlæse status)",
+      "directiveTopicRequired": "Et emne er påkrævet for direktiver om emneundertrykkelse.",
+      "directiveRejected": "Direktiv afvist: {reason}",
+      "directiveActionRejected": "Direktivhandling afvist: {reason}",
+      "directiveDeleteAction": "Slet direktiv"
     }
   },
   "pluginsHub": {
@@ -3607,6 +3623,14 @@
     "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
     "apiKey": "API key (optional)",
     "replaceTitle": "Change connection?",
-    "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time."
+    "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+    "unavailable": "Ikke tilgængelig",
+    "serverUrlRequired": "Server-URL er påkrævet.",
+    "savedConnection": "Gemt forbindelse: {url}",
+    "apiKeySaved": "API-nøgle gemt",
+    "noApiKey": "Ingen API-nøgle",
+    "verifiedAt": "Bekræftet: {time}",
+    "destinationChangedHint": "Destinations-URL er ændret — den eksisterende API-nøgle genbruges ikke automatisk. Indtast legitimationsoplysninger til den nye server, hvis det kræves.",
+    "testSaveDraftFirst": "{action} (Gem kladde først)"
   }
 }

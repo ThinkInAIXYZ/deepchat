@@ -1,7 +1,10 @@
 {
   "sessionReference": {
     "copy": "复制会话引用",
-    "groups": { "session": "会话", "file": "文件" },
+    "groups": {
+      "session": "会话",
+      "file": "文件"
+    },
     "open": "打开 {title}",
     "unavailableTitle": "会话引用不可用",
     "unavailableDescription": "该会话已删除、重置或不再可用。",
@@ -741,6 +744,29 @@
     "workdirMissing": {
       "title": "找不到工作目录",
       "description": "文件夹可能已被移动或删除，请重新选择。"
+    }
+  },
+  "acp": {
+    "checkConfig": "检查 ACP 配置"
+  },
+  "composer": {
+    "commands": {
+      "compact": "总结较早轮次以压缩会话上下文",
+      "new": "开启新的对话会话",
+      "clear": "清空当前会话中的消息",
+      "acpFallback": "ACP 会话命令"
+    },
+    "mentions": {
+      "workspace": "引用当前工作区目录",
+      "session": "搜索并引用之前的会话",
+      "skill": "调用已绑定的智能体技能"
+    },
+    "suggestionKind": {
+      "file": "文件",
+      "skill": "技能",
+      "session": "会话",
+      "command": "命令",
+      "mention": "引用"
     }
   }
 }

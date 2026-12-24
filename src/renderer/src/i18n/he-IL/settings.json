@@ -3452,7 +3452,23 @@
       },
       "directiveTopicValue": "נושא: {topic}",
       "directiveDeleteTitle": "למחוק את ההנחיה הזו?",
-      "directiveDeleteDescription": "ההנחיה תפסיק לחול מיד. תוכלו ליצור אותה שוב מאוחר יותר."
+      "directiveDeleteDescription": "ההנחיה תפסיק לחול מיד. תוכלו ליצור אותה שוב מאוחר יותר.",
+      "rebuildVectorIndex": "בנה מחדש אינדקס וקטורים",
+      "reindexStarted": "החלה בנייה מחדש של אינדקס הזיכרון",
+      "vectorStatusLine": "וקטור: {status}",
+      "degradeLine": "ירידת ביצועים: {reason}",
+      "degradeReasons": {
+        "none": "ללא",
+        "embedding_unavailable": "הטמעה אינה זמינה",
+        "queue_backpressure": "עומס בתור",
+        "vector_rebuilding": "בונה מחדש וקטורים"
+      },
+      "coreRuntimeUnavailable": "סביבת ההרצה המרכזית אינה זמינה.",
+      "memoryCountUnavailable": "ספירת הזיכרונות אינה זמינה (טעינת המצב נכשלה)",
+      "directiveTopicRequired": "נדרש נושא עבור הנחיות להשתקת נושא.",
+      "directiveRejected": "ההנחיה נדחתה: {reason}",
+      "directiveActionRejected": "פעולת ההנחיה נדחתה: {reason}",
+      "directiveDeleteAction": "מחק הנחיה"
     }
   },
   "pluginsHub": {
@@ -3607,6 +3623,14 @@
     "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
     "apiKey": "API key (optional)",
     "replaceTitle": "Change connection?",
-    "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time."
+    "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+    "unavailable": "לא זמין",
+    "serverUrlRequired": "נדרשת כתובת URL של השרת.",
+    "savedConnection": "חיבור שמור: {url}",
+    "apiKeySaved": "מפתח API נשמר",
+    "noApiKey": "אין מפתח API",
+    "verifiedAt": "אומת: {time}",
+    "destinationChangedHint": "כתובת היעד השתנתה — מפתח ה-API הקיים לא ישמש מחדש באופן אוטומטי. הזן פרטי התחברות לשרת החדש במידת הצורך.",
+    "testSaveDraftFirst": "{action} (שמור טיוטה תחילה)"
   }
 }

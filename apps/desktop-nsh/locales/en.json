@@ -38,6 +38,9 @@
     "svgSanitizationFailed": "SVG content failed security validation"
   },
   "chat": {
+    "acp": {
+      "checkConfig": "Check ACP Config"
+    },
     "acpExtensions": {
       "active": "Active",
       "answerFailed": "The answer could not be submitted. Check the form and try again.",
@@ -243,6 +246,26 @@
       "failedTitle": "Compaction failed",
       "noopDescription": "There is no new conversation history to compact yet.",
       "noopTitle": "No context to compact"
+    },
+    "composer": {
+      "commands": {
+        "acpFallback": "ACP session command",
+        "clear": "Clear messages in the current conversation",
+        "compact": "Summarize earlier turns to compact conversation context",
+        "new": "Start a new conversation thread"
+      },
+      "mentions": {
+        "session": "Search and reference a previous conversation",
+        "skill": "Invoke a bound agent skill",
+        "workspace": "Reference active workspace directory"
+      },
+      "suggestionKind": {
+        "command": "Command",
+        "file": "File",
+        "mention": "Mention",
+        "session": "Session",
+        "skill": "Skill"
+      }
     },
     "contextOccupancy": {
       "details": "%{used} of %{capacity} tokens",
@@ -3546,18 +3569,28 @@
         "conflictSectionTitle": "Memory conflicts (%{count})",
         "contentLabel": "Content",
         "contentPlaceholder": "Write what this agent should remember.",
+        "coreRuntimeUnavailable": "Core runtime is unavailable.",
         "createdAt": "Created %{date}",
         "dangerZoneDescription": "Permanent destructive actions for this agent.",
         "dangerZoneTitle": "Danger zone",
+        "degradeLine": "Degrade: %{reason}",
+        "degradeReasons": {
+          "embedding_unavailable": "Embedding unavailable",
+          "none": "None",
+          "queue_backpressure": "Queue backpressure",
+          "vector_rebuilding": "Vector rebuilding"
+        },
         "detailTitle": "Memory details",
         "diagnosticsDescription": "Only actionable pipeline state is shown here.",
         "diagnosticsTitle": "Diagnostics",
+        "directiveActionRejected": "Directive action rejected: %{reason}",
         "directiveCapacityDescription": "Each agent can have up to %{max} active directives. Delete an active directive before adding or approving another.",
         "directiveCapacityTitle": "Active directive limit reached",
         "directiveContentLabel": "Instruction",
         "directiveCreateAction": "Activate directive",
         "directiveCreateDescription": "Manual directives become active immediately. Model suggestions remain drafts until you approve them.",
         "directiveCreateTitle": "Create a standing directive",
+        "directiveDeleteAction": "Delete directive",
         "directiveDeleteDescription": "The directive will stop applying immediately. You can create it again later.",
         "directiveDeleteTitle": "Delete this directive?",
         "directiveDraftBadge": "%{count} directive drafts",
@@ -3574,6 +3607,7 @@
         "directiveLength": "Instruction %{content}/%{contentMax} · Topic %{topic}/%{topicMax}",
         "directiveListDescription": "%{active} active · %{draft} awaiting approval",
         "directiveListTitle": "Saved directives",
+        "directiveRejected": "Directive rejected: %{reason}",
         "directiveRuntimeDisabled": "Inactive while memory is off",
         "directiveRuntimeEnabled": "Applied at runtime",
         "directiveSource": {
@@ -3590,6 +3624,7 @@
         "directiveSuppressPlaceholder": "Explain how the agent should handle this topic.",
         "directiveTopicLabel": "Matched topic",
         "directiveTopicPlaceholder": "Exact topic or phrase to suppress from recalled memory",
+        "directiveTopicRequired": "A topic is required for suppress-topic directives.",
         "directiveTopicTooBroad": "Topics containing CJK characters need at least %{min} visible characters to avoid suppressing unrelated memories.",
         "directiveTopicValue": "Topic: %{topic}",
         "disabledDescription": "Turn memory on before adding new rows for this agent.",
@@ -3632,6 +3667,7 @@
         "loadMore": "Load more",
         "maintenanceFailures": "Maintenance failures",
         "memoryCount": "%{active} active · %{archived} archived",
+        "memoryCountUnavailable": "Memory counts unavailable (failed to load status)",
         "personaDraftBadge": "%{count} persona drafts",
         "personaDraftSectionTitle": "Persona drafts (%{count})",
         "pipelineTitle": "Embedding and lifecycle",
@@ -3639,12 +3675,14 @@
         "providerPressure": "Provider pressure",
         "providerPressureSummary": "Rate limit %{rateLimited} · Capacity %{capacityRejected} · Deadline %{deadline} · Aborted %{aborted} · Late settle %{lateSettled}",
         "providerQueued": "Provider requests queued",
+        "rebuildVectorIndex": "Rebuild Vector Index",
         "recallP50": "Recall p50 (ms)",
         "recallP95": "Recall p95 (ms)",
         "recentFailuresTitle": "Recent failures",
         "refresh": "Refresh",
         "reindexIncomplete": "Vector index rebuild did not finish: %{reason}. Memory content was not lost; keyword recall is currently active.",
         "reindexInternalReason": "The local embedding pipeline could not complete the rebuild.",
+        "reindexStarted": "Memory reindex started",
         "relatedMemoryUnavailable": "Related claim unavailable",
         "relativeWeightsHint": "Weights are relative; higher values contribute more to ranking.",
         "resourceHighWater": "Process high-water: %{stores} stores, %{leases} leases",
@@ -3661,7 +3699,8 @@
         "tabPersona": "Persona",
         "unsavedDescription": "Save or discard the current edits before switching rows.",
         "unsavedTitle": "Unsaved changes",
-        "vectorResources": "Open vector stores"
+        "vectorResources": "Open vector stores",
+        "vectorStatusLine": "Vector: %{status}"
       },
       "tabConfig": "Configuration",
       "tabManage": "Manage"
@@ -4024,9 +4063,11 @@
     "nowledgePlugin": {
       "activationFailed": "Connection saved, but plugin activation failed. The plugin is inactive; enable it again before using MCP.",
       "apiKey": "API key (optional)",
+      "apiKeySaved": "API key saved",
       "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
       "clearConnections": "Clear connection",
       "description": "Connect to Nowledge Mem using your server address.",
+      "destinationChangedHint": "Destination URL changed — existing API key will not be reused automatically. Enter credentials for the new server if required.",
       "enterKey": "Leave blank if your server does not require a key",
       "import": "Load configuration",
       "importReady": "Existing configuration loaded. Verify and save to finish importing.",
@@ -4034,19 +4075,25 @@
       "legacy": "Existing configuration",
       "legacyHint": "Verify and save after loading. Existing MCP entries are retained; disable the old entry after checking the plugin.",
       "loadFailed": "Could not load Nowledge Mem configuration.",
+      "noApiKey": "No API key",
       "openSettings": "Nowledge Mem → Open plugin settings",
       "replace": "API, MCP and conversation exports will use this address. Credentials for the previous address will be retained.",
       "replaceTitle": "Change connection?",
       "saveFailed": "Could not save the Nowledge Mem connection.",
+      "savedConnection": "Saved connection: %{url}",
       "savedKey": "Saved; leave blank to keep for the same destination",
       "selectTarget": "Verify a connection in Plugins > Nowledge Mem first.",
       "sendConfirm": "Send the conversation “%{title}” to %{url}?",
       "sendSession": "Send to Nowledge Mem",
       "sent": "Conversation saved to Nowledge Mem",
       "serverUrl": "Server URL",
+      "serverUrlRequired": "Server URL is required.",
       "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+      "testSaveDraftFirst": "%{action} (Save draft first)",
       "title": "Nowledge Mem",
+      "unavailable": "Unavailable",
       "verified": "Connection verified and saved.",
+      "verifiedAt": "Verified: %{time}",
       "verifySave": "Verify and save",
       "verifying": "Verifying…"
     },

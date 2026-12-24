@@ -1,7 +1,10 @@
 {
   "sessionReference": {
     "copy": "Copia riferimento alla conversazione",
-    "groups": { "session": "Sessioni", "file": "File" },
+    "groups": {
+      "session": "Sessioni",
+      "file": "File"
+    },
     "open": "Apri {title}",
     "unavailableTitle": "Riferimento alla sessione non disponibile",
     "unavailableDescription": "Questa sessione è stata eliminata, reimpostata o non è più disponibile.",
@@ -741,6 +744,29 @@
     "workdirMissing": {
       "title": "Cartella di lavoro non trovata",
       "description": "La cartella potrebbe essere stata spostata o eliminata. Scegline un'altra."
+    }
+  },
+  "acp": {
+    "checkConfig": "Verifica configurazione ACP"
+  },
+  "composer": {
+    "commands": {
+      "compact": "Riassumi i turni precedenti per compattare il contesto della conversazione",
+      "new": "Avvia una nuova conversazione",
+      "clear": "Cancella i messaggi nella conversazione corrente",
+      "acpFallback": "Comando di sessione ACP"
+    },
+    "mentions": {
+      "workspace": "Fai riferimento alla directory dello spazio di lavoro attivo",
+      "session": "Cerca e cita una conversazione precedente",
+      "skill": "Richiama una skill associata all’agente"
+    },
+    "suggestionKind": {
+      "file": "File",
+      "skill": "Skill",
+      "session": "Sessione",
+      "command": "Comando",
+      "mention": "Menzione"
     }
   }
 }

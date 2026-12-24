@@ -38,6 +38,9 @@
     "svgSanitizationFailed": "تعذّر التحقق من أمان محتوى SVG."
   },
   "chat": {
+    "acp": {
+      "checkConfig": "التحقق من إعدادات ACP"
+    },
     "acpExtensions": {
       "active": "نشط",
       "answerFailed": "تعذّر إرسال الإجابة. تحقّق من النموذج وأعد المحاولة.",
@@ -243,6 +246,26 @@
       "failedTitle": "تعذّر ضغط السياق",
       "noopDescription": "لا يوجد سجل محادثة جديد لضغطه حتى الآن.",
       "noopTitle": "لا يوجد سياق لضغطه"
+    },
+    "composer": {
+      "commands": {
+        "acpFallback": "أمر جلسة ACP",
+        "clear": "مسح الرسائل في المحادثة الحالية",
+        "compact": "تلخيص الأدوار السابقة لضغط سياق المحادثة",
+        "new": "بدء سلسلة محادثة جديدة"
+      },
+      "mentions": {
+        "session": "البحث عن محادثة سابقة والإشارة إليها",
+        "skill": "استدعاء مهارة وكيل مرتبطة",
+        "workspace": "الإشارة إلى دليل مساحة العمل النشطة"
+      },
+      "suggestionKind": {
+        "command": "أمر",
+        "file": "ملف",
+        "mention": "إشارة",
+        "session": "جلسة",
+        "skill": "مهارة"
+      }
     },
     "contextOccupancy": {
       "details": "الرموز: %{used} من %{capacity}",
@@ -3546,18 +3569,28 @@
         "conflictSectionTitle": "تعارضات الذاكرة (%{count})",
         "contentLabel": "المحتوى",
         "contentPlaceholder": "اكتب ما ينبغي أن يتذكره هذا الوكيل.",
+        "coreRuntimeUnavailable": "بيئة التشغيل الأساسية غير متاحة.",
         "createdAt": "تاريخ الإنشاء: %{date}",
         "dangerZoneDescription": "إجراءات تدميرية دائمة لهذا الوكيل.",
         "dangerZoneTitle": "منطقة الخطر",
+        "degradeLine": "التراجع: %{reason}",
+        "degradeReasons": {
+          "embedding_unavailable": "خدمة التضمين غير متاحة",
+          "none": "لا يوجد",
+          "queue_backpressure": "ضغط قائمة الانتظار",
+          "vector_rebuilding": "جارٍ إعادة بناء المتجهات"
+        },
         "detailTitle": "تفاصيل الذاكرة",
         "diagnosticsDescription": "لا يُعرض هنا إلا الحالات التي تتطلب إجراءً في خط المعالجة.",
         "diagnosticsTitle": "التشخيص",
+        "directiveActionRejected": "تم رفض إجراء التوجيه: %{reason}",
         "directiveCapacityDescription": "الحد الأقصى للتوجيهات النشطة لكل وكيل: %{max}. احذف توجيهًا نشطًا قبل إضافة توجيه آخر أو الموافقة عليه.",
         "directiveCapacityTitle": "تم بلوغ الحد الأقصى للتوجيهات النشطة",
         "directiveContentLabel": "التعليمات",
         "directiveCreateAction": "تنشيط التوجيه",
         "directiveCreateDescription": "تصبح التوجيهات اليدوية نشطة فورًا. تبقى اقتراحات النموذج مسودات حتى توافق عليها.",
         "directiveCreateTitle": "إنشاء توجيه دائم",
+        "directiveDeleteAction": "حذف التوجيه",
         "directiveDeleteDescription": "سيتوقف التوجيه عن التطبيق فورًا. يمكنك إنشاؤه مرة أخرى لاحقًا.",
         "directiveDeleteTitle": "هل تريد حذف هذا التوجيه؟",
         "directiveDraftBadge": "مسودات التوجيهات: %{count}",
@@ -3574,6 +3607,7 @@
         "directiveLength": "التعليمات %{content}/%{contentMax} · الموضوع %{topic}/%{topicMax}",
         "directiveListDescription": "نشطة: %{active} · بانتظار الموافقة: %{draft}",
         "directiveListTitle": "التوجيهات المحفوظة",
+        "directiveRejected": "تم رفض التوجيه: %{reason}",
         "directiveRuntimeDisabled": "غير نشط مع تعطيل الذاكرة",
         "directiveRuntimeEnabled": "تُطبَّق أثناء التشغيل",
         "directiveSource": {
@@ -3590,6 +3624,7 @@
         "directiveSuppressPlaceholder": "اشرح كيف ينبغي للوكيل التعامل مع هذا الموضوع.",
         "directiveTopicLabel": "الموضوع المطابق",
         "directiveTopicPlaceholder": "الموضوع أو العبارة الدقيقة التي تُكتم من الذكريات المسترجعة",
+        "directiveTopicRequired": "يلزم إدخال موضوع لتوجيهات إخفاء الموضوع.",
         "directiveTopicTooBroad": "الموضوعات التي تحتوي على حروف CJK تحتاج إلى حد أدنى للأحرف المرئية قدره %{min} لتجنّب كتم ذكريات غير ذات صلة.",
         "directiveTopicValue": "الموضوع: %{topic}",
         "disabledDescription": "فعّل الذاكرة قبل إضافة ذكريات جديدة لهذا الوكيل.",
@@ -3632,6 +3667,7 @@
         "loadMore": "عرض المزيد",
         "maintenanceFailures": "حالات فشل الصيانة",
         "memoryCount": "نشطة: %{active} · مؤرشفة: %{archived}",
+        "memoryCountUnavailable": "عدد الذكريات غير متاح (فشل تحميل الحالة)",
         "personaDraftBadge": "مسودات الشخصية: %{count}",
         "personaDraftSectionTitle": "مسودات الشخصية (%{count})",
         "pipelineTitle": "التضمين ودورة الحياة",
@@ -3639,12 +3675,14 @@
         "providerPressure": "ضغط المزوّد",
         "providerPressureSummary": "حدّ المعدل: %{rateLimited} · السعة: %{capacityRejected} · المهلة: %{deadline} · الإلغاء: %{aborted} · تسوية متأخرة: %{lateSettled}",
         "providerQueued": "طلبات المزوّد في الطابور",
+        "rebuildVectorIndex": "إعادة بناء فهرس المتجهات",
         "recallP50": "زمن الاسترجاع p50 (ms)",
         "recallP95": "زمن الاسترجاع p95 (ms)",
         "recentFailuresTitle": "أحدث حالات الفشل",
         "refresh": "تحديث",
         "reindexIncomplete": "لم تكتمل إعادة بناء فهرس المتجهات: %{reason}. لم يُفقد محتوى الذاكرة، والاسترجاع بالكلمات المفتاحية مفعّل حاليًا.",
         "reindexInternalReason": "تعذّر على خط معالجة التضمين المحلي إكمال إعادة البناء.",
+        "reindexStarted": "بدأت إعادة فهرسة الذاكرة",
         "relatedMemoryUnavailable": "الادعاء ذو الصلة غير متاح",
         "relativeWeightsHint": "الأوزان نسبية؛ كلما ارتفعت القيمة زادت مساهمتها في الترتيب.",
         "resourceHighWater": "أعلى مستوى للعملية — المخازن: %{stores}، التخصيصات: %{leases}",
@@ -3661,7 +3699,8 @@
         "tabPersona": "الشخصية",
         "unsavedDescription": "احفظ التعديلات الحالية أو تجاهلها قبل الانتقال إلى ذكرى أخرى.",
         "unsavedTitle": "تغييرات غير محفوظة",
-        "vectorResources": "مخازن المتجهات المفتوحة"
+        "vectorResources": "مخازن المتجهات المفتوحة",
+        "vectorStatusLine": "المتجهات: %{status}"
       },
       "tabConfig": "التهيئة",
       "tabManage": "إدارة"
@@ -4024,9 +4063,11 @@
     "nowledgePlugin": {
       "activationFailed": "تم حفظ الاتصال، لكن تعذّر تنشيط الإضافة. الإضافة غير نشطة؛ فعّلها مرة أخرى قبل استخدام MCP.",
       "apiKey": "مفتاح API (اختياري)",
+      "apiKeySaved": "تم حفظ مفتاح API",
       "clearConfirm": "هل تريد تعطيل الإضافة وحذف الاتصال المحفوظ والمفاتيح المحتفظ بها للعناوين السابقة؟ ستُحفظ الذكريات في Mem واتصالات الأدوات الأخرى.",
       "clearConnections": "مسح الاتصال",
       "description": "اتصل بـ Nowledge Mem باستخدام عنوان الخادم.",
+      "destinationChangedHint": "تم تغيير عنوان URL الوجهة — لن يُعاد استخدام مفتاح API الحالي تلقائيًا. أدخل بيانات الاعتماد للخادم الجديد عند الحاجة.",
       "enterKey": "اترك الحقل فارغًا إذا كان خادمك لا يتطلب مفتاحًا.",
       "import": "تحميل التهيئة",
       "importReady": "تم تحميل التهيئة الحالية. تحقّق واحفظ لإكمال الاستيراد.",
@@ -4034,19 +4075,25 @@
       "legacy": "التهيئة الحالية",
       "legacyHint": "تحقّق واحفظ بعد التحميل. تبقى المدخلات الحالية لـ MCP، وعطّل المدخل القديم بعد فحص الإضافة.",
       "loadFailed": "تعذّر تحميل تهيئة Nowledge Mem.",
+      "noApiKey": "لا يوجد مفتاح API",
       "openSettings": "Nowledge Mem ← فتح إعدادات الإضافة",
       "replace": "ستستخدم واجهة API و MCP وتصدير المحادثات هذا العنوان. ستُحفظ بيانات الاعتماد الخاصة بالعنوان السابق.",
       "replaceTitle": "هل تريد تغيير الاتصال؟",
       "saveFailed": "تعذّر حفظ اتصال Nowledge Mem.",
+      "savedConnection": "الاتصال المحفوظ: %{url}",
       "savedKey": "محفوظ؛ اترك الحقل فارغًا للإبقاء عليه للوجهة نفسها.",
       "selectTarget": "تحقّق من الاتصال في الإضافات ← Nowledge Mem أولًا.",
       "sendConfirm": "هل تريد إرسال المحادثة «%{title}» إلى %{url}؟",
       "sendSession": "إرسال إلى Nowledge Mem",
       "sent": "تم حفظ المحادثة في Nowledge Mem.",
       "serverUrl": "عنوان URL للخادم",
+      "serverUrlRequired": "عنوان URL للخادم مطلوب.",
       "summary": "نقل المحادثات والقرارات واكتشافات الوكلاء بين أدوات الذكاء الاصطناعي، مع ذاكرة تنمو مع الوقت.",
+      "testSaveDraftFirst": "%{action} (احفظ المسودة أولًا)",
       "title": "Nowledge Mem",
+      "unavailable": "غير متاح",
       "verified": "تم التحقق من الاتصال وحفظه.",
+      "verifiedAt": "تم التحقق: %{time}",
       "verifySave": "التحقق والحفظ",
       "verifying": "جارٍ التحقق…"
     },

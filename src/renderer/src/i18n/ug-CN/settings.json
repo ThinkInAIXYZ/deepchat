@@ -3470,7 +3470,23 @@
         "memory-persona-rollback": "شەخسىيەتنى قايتۇرۇش",
         "memory-persona-anchor": "شەخسىيەت يەلپىنەك نۇقتىسىنى يېڭىلاش",
         "memory-reindex": "خاتىرە ئىندېكسىنى قايتا قۇرۇش"
-      }
+      },
+      "rebuildVectorIndex": "ۋېكتور ئىندېكسىنى قايتا قۇرۇش",
+      "reindexStarted": "خاتىرە ئىندېكسىنى قايتا قۇرۇش باشلاندى",
+      "vectorStatusLine": "ۋېكتور: {status}",
+      "degradeLine": "تۆۋەنلەش: {reason}",
+      "degradeReasons": {
+        "none": "يوق",
+        "embedding_unavailable": "سىڭدۈرۈش مۇلازىمىتى ئىشلىتىشكە بولمايدۇ",
+        "queue_backpressure": "ئۆچرەت بېسىمى",
+        "vector_rebuilding": "ۋېكتور قايتا قۇرۇلۇۋاتىدۇ"
+      },
+      "coreRuntimeUnavailable": "يادرولۇق ئىجرا مۇھىتى ئىشلىتىشكە بولمايدۇ.",
+      "memoryCountUnavailable": "خاتىرە سانىنى ئوقۇغىلى بولمىدى (ھالەت يۈكلەنمىدى)",
+      "directiveTopicRequired": "تېمىنى يوشۇرۇش بۇيرۇقى ئۈچۈن تېما كىرگۈزۈش شەرت.",
+      "directiveRejected": "بۇيرۇق رەت قىلىندى: {reason}",
+      "directiveActionRejected": "بۇيرۇق مەشغۇلاتى رەت قىلىندى: {reason}",
+      "directiveDeleteAction": "بۇيرۇقنى ئۆچۈرۈش"
     }
   },
   "debug": {
@@ -3607,6 +3623,14 @@
     "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
     "apiKey": "API key (optional)",
     "replaceTitle": "Change connection?",
-    "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time."
+    "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+    "unavailable": "ئىشلىتىشكە بولمايدۇ",
+    "serverUrlRequired": "مۇلازىمېتىر ئادرېسىنى كىرگۈزۈڭ.",
+    "savedConnection": "ساقلانغان ئۇلىنىش: {url}",
+    "apiKeySaved": "API ئاچقۇچى ساقلاندى",
+    "noApiKey": "API ئاچقۇچى يوق",
+    "verifiedAt": "دەلىللەندى: {time}",
+    "destinationChangedHint": "نىشان ئادرېسى ئۆزگەردى — ئەسلىدىكى API ئاچقۇچى ئاپتوماتىك قايتا ئىشلىتىلمەيدۇ. يېڭى مۇلازىمېتىر ئۈچۈن كېرەكلىك بولسا دەلىللەش ئۇچۇرىنى كىرگۈزۈڭ.",
+    "testSaveDraftFirst": "{action} (ئاۋۋال قارالمىنى ساقلاڭ)"
   }
 }

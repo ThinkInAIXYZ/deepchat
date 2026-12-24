@@ -18,6 +18,25 @@ function iconForKind(kind: ComposerChipKind): IconName {
   }
 }
 
+function labelForKind(kind: ComposerChipKind): string {
+  switch (kind) {
+    case 'file':
+      return tr('chat.composer.suggestionKind.file')
+    case 'skill':
+      return tr('chat.composer.suggestionKind.skill')
+    case 'session':
+      return tr('chat.composer.suggestionKind.session')
+    case 'command':
+      return tr('chat.composer.suggestionKind.command')
+    case 'mention':
+      return tr('chat.composer.suggestionKind.mention')
+  }
+}
+
+function detailText(item: ComposerSuggestionItem): string | undefined {
+  return item.detailKey ? tr(item.detailKey) : item.detail
+}
+
 export interface SuggestionPopoverProps {
   items: ComposerSuggestionItem[]
   highlightedIndex: number
@@ -53,11 +72,13 @@ export function SuggestionPopover(props: SuggestionPopoverProps) {
                 <Text class="text-sm font-medium text-popover-foreground truncate">
                   {item().label}
                 </Text>
-                <If when={Boolean(item().detail)}>
-                  <Text class="text-xs text-muted-foreground flex-1 truncate">{item().detail}</Text>
+                <If when={Boolean(detailText(item()))}>
+                  <Text class="text-xs text-muted-foreground flex-1 truncate">
+                    {detailText(item())}
+                  </Text>
                 </If>
               </View>
-              <Badge label={item().kind} variant="outline" />
+              <Badge label={labelForKind(item().kind)} variant="outline" />
             </BaseButton>
           )}
         </Each>

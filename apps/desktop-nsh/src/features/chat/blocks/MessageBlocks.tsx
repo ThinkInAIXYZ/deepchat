@@ -1436,7 +1436,7 @@ export function MessageBlockRenderer(props: {
                 variant="ghost"
                 size="sm"
                 icon="settings"
-                label="Check ACP Config"
+                label={tr('chat.acp.checkConfig')}
                 onPress={() => openSettingsSection('acp')}
               />
             </If>
@@ -1808,7 +1808,7 @@ export function MessageCard(props: { message: ChatMessageItem }) {
                         variant="ghost"
                         size="sm"
                         icon="settings"
-                        label="Check ACP Config"
+                        label={tr('chat.acp.checkConfig')}
                         onPress={() => openSettingsSection('acp')}
                       />
                     </If>

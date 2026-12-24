@@ -1,7 +1,10 @@
 {
   "sessionReference": {
     "copy": "セッション参照をコピー",
-    "groups": { "session": "セッション", "file": "ファイル" },
+    "groups": {
+      "session": "セッション",
+      "file": "ファイル"
+    },
     "open": "{title} を開く",
     "unavailableTitle": "セッション参照を利用できません",
     "unavailableDescription": "このセッションは削除、リセットされたか、利用できなくなりました。",
@@ -741,6 +744,29 @@
     "workdirMissing": {
       "title": "作業ディレクトリが見つかりません",
       "description": "フォルダーが移動または削除された可能性があります。別のフォルダーを選択してください。"
+    }
+  },
+  "acp": {
+    "checkConfig": "ACP 設定を確認"
+  },
+  "composer": {
+    "commands": {
+      "compact": "以前のやり取りを要約して会話コンテキストを圧縮します",
+      "new": "新しい会話スレッドを開始します",
+      "clear": "現在の会話のメッセージをクリアします",
+      "acpFallback": "ACP セッションコマンド"
+    },
+    "mentions": {
+      "workspace": "現在のワークスペースディレクトリを参照",
+      "session": "以前の会話を検索して参照",
+      "skill": "紐付けられたエージェントスキルを呼び出す"
+    },
+    "suggestionKind": {
+      "file": "ファイル",
+      "skill": "スキル",
+      "session": "セッション",
+      "command": "コマンド",
+      "mention": "メンション"
     }
   }
 }

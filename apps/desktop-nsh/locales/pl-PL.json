@@ -38,6 +38,9 @@
     "svgSanitizationFailed": "Treść SVG nie przeszła weryfikacji bezpieczeństwa"
   },
   "chat": {
+    "acp": {
+      "checkConfig": "Sprawdź konfigurację ACP"
+    },
     "acpExtensions": {
       "active": "Active",
       "answerFailed": "The answer could not be submitted. Check the form and try again.",
@@ -243,6 +246,26 @@
       "failedTitle": "Zagęszczanie nie powiodło się",
       "noopDescription": "Nie ma jeszcze nowej historii konwersacji, którą można by skompaktować.",
       "noopTitle": "Brak kontekstu do kompaktowania"
+    },
+    "composer": {
+      "commands": {
+        "acpFallback": "Polecenie sesji ACP",
+        "clear": "Wyczyść wiadomości w bieżącej rozmowie",
+        "compact": "Podsumuj wcześniejsze tury, aby skompresować kontekst rozmowy",
+        "new": "Rozpocznij nowy wątek rozmowy"
+      },
+      "mentions": {
+        "session": "Wyszukaj i odwołaj się do poprzedniej rozmowy",
+        "skill": "Wywołaj przypisaną umiejętność agenta",
+        "workspace": "Odwołaj się do aktywnego katalogu obszaru roboczego"
+      },
+      "suggestionKind": {
+        "command": "Polecenie",
+        "file": "Plik",
+        "mention": "Wzmianka",
+        "session": "Sesja",
+        "skill": "Umiejętność"
+      }
     },
     "contextOccupancy": {
       "details": "%{used} z %{capacity} tokenów",
@@ -3546,18 +3569,28 @@
         "conflictSectionTitle": "Konflikty pamięci (%{count})",
         "contentLabel": "Treść",
         "contentPlaceholder": "Napisz, co ten agent powinien zapamiętać.",
+        "coreRuntimeUnavailable": "Główne środowisko uruchomieniowe jest niedostępne.",
         "createdAt": "Utworzono %{date}",
         "dangerZoneDescription": "Trwałe destrukcyjne działania dla tego agenta.",
         "dangerZoneTitle": "Strefa zagrożenia",
+        "degradeLine": "Degradacja: %{reason}",
+        "degradeReasons": {
+          "embedding_unavailable": "Embedding niedostępny",
+          "none": "Brak",
+          "queue_backpressure": "Przeciążenie kolejki",
+          "vector_rebuilding": "Przebudowa wektorów"
+        },
         "detailTitle": "Szczegóły pamięci",
         "diagnosticsDescription": "Tutaj pokazywany jest tylko stan potoku wymagający działania.",
         "diagnosticsTitle": "Diagnostyka",
+        "directiveActionRejected": "Akcja dyrektywy odrzucona: %{reason}",
         "directiveCapacityDescription": "Każdy agent może mieć do %{max} aktywnych dyrektyw. Usuń aktywną dyrektywę przed dodaniem lub zatwierdzeniem kolejnej.",
         "directiveCapacityTitle": "Osiągnięto limit aktywnych dyrektyw",
         "directiveContentLabel": "Instrukcja",
         "directiveCreateAction": "Aktywuj dyrektywę",
         "directiveCreateDescription": "Ręczne dyrektywy stają się aktywne natychmiast. Sugestie modelu pozostają szkicami do czasu ich zatwierdzenia.",
         "directiveCreateTitle": "Utwórz stałą dyrektywę",
+        "directiveDeleteAction": "Usuń dyrektywę",
         "directiveDeleteDescription": "Dyrektywa natychmiast przestanie obowiązywać. Możesz utworzyć ją ponownie później.",
         "directiveDeleteTitle": "Usunąć tę dyrektywę?",
         "directiveDraftBadge": "%{count} szkiców dyrektyw",
@@ -3574,6 +3607,7 @@
         "directiveLength": "Instrukcja %{content}/%{contentMax} · Temat %{topic}/%{topicMax}",
         "directiveListDescription": "%{active} aktywnych · %{draft} oczekuje na zatwierdzenie",
         "directiveListTitle": "Zapisane dyrektywy",
+        "directiveRejected": "Dyrektywa odrzucona: %{reason}",
         "directiveRuntimeDisabled": "Nieaktywna, gdy pamięć jest wyłączona",
         "directiveRuntimeEnabled": "Stosowana podczas działania",
         "directiveSource": {
@@ -3590,6 +3624,7 @@
         "directiveSuppressPlaceholder": "Wyjaśnij, jak agent ma postępować z tym tematem.",
         "directiveTopicLabel": "Pasujący temat",
         "directiveTopicPlaceholder": "Dokładny temat lub fraza do ukrycia w przywołanej pamięci",
+        "directiveTopicRequired": "Dla dyrektyw ukrywania tematu wymagany jest temat.",
         "directiveTopicTooBroad": "Tematy zawierające znaki CJK muszą mieć co najmniej %{min} widoczne znaki, aby nie ukrywać niepowiązanych wspomnień.",
         "directiveTopicValue": "Temat: %{topic}",
         "disabledDescription": "Włącz pamięć, zanim dodasz nowe wpisy dla tego agenta.",
@@ -3632,6 +3667,7 @@
         "loadMore": "Wczytaj więcej",
         "maintenanceFailures": "Błędy konserwacji",
         "memoryCount": "%{active} aktywne · %{archived} zarchiwizowane",
+        "memoryCountUnavailable": "Liczba wpisów pamięci niedostępna (nie udało się załadować stanu)",
         "personaDraftBadge": "%{count} szkiców profilu",
         "personaDraftSectionTitle": "Szkice profilu (%{count})",
         "pipelineTitle": "Osadzanie i cykl życia",
@@ -3639,12 +3675,14 @@
         "providerPressure": "Obciążenie dostawcy",
         "providerPressureSummary": "Limit szybkości %{rateLimited} · Pojemność %{capacityRejected} · Przekroczony termin %{deadline} · Przerwane %{aborted} · Późne zakończenie %{lateSettled}",
         "providerQueued": "Żądania dostawcy w kolejce",
+        "rebuildVectorIndex": "Przebuduj indeks wektorowy",
         "recallP50": "Przywołanie p50 (ms)",
         "recallP95": "Przywołanie p95 (ms)",
         "recentFailuresTitle": "Ostatnie błędy",
         "refresh": "Odśwież",
         "reindexIncomplete": "Przebudowa indeksu wektorowego nie została ukończona: %{reason}. Zawartość pamięci nie została utracona; obecnie używane jest wyszukiwanie według słów kluczowych.",
         "reindexInternalReason": "Lokalny potok osadzania nie mógł ukończyć przebudowy.",
+        "reindexStarted": "Rozpoczęto ponowne indeksowanie pamięci",
         "relatedMemoryUnavailable": "Powiązana pamięć jest niedostępna",
         "relativeWeightsHint": "Wagi są względne; wyższe wartości mocniej wpływają na ranking.",
         "resourceHighWater": "Szczyt procesu: %{stores} magazynów, %{leases} dzierżaw",
@@ -3661,7 +3699,8 @@
         "tabPersona": "Profil",
         "unsavedDescription": "Zapisz albo odrzuć bieżące zmiany przed zmianą wiersza.",
         "unsavedTitle": "Niezapisane zmiany",
-        "vectorResources": "Otwarte magazyny wektorowe"
+        "vectorResources": "Otwarte magazyny wektorowe",
+        "vectorStatusLine": "Wektor: %{status}"
       },
       "tabConfig": "Konfiguracja",
       "tabManage": "Zarządzaj"
@@ -4024,9 +4063,11 @@
     "nowledgePlugin": {
       "activationFailed": "Connection saved, but plugin activation failed. The plugin is inactive; enable it again before using MCP.",
       "apiKey": "API key (optional)",
+      "apiKeySaved": "Klucz API zapisany",
       "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
       "clearConnections": "Clear connection",
       "description": "Connect to Nowledge Mem using your server address.",
+      "destinationChangedHint": "Docelowy adres URL został zmieniony — istniejący klucz API nie zostanie użyty ponownie automatycznie. Wprowadź dane uwierzytelniające nowego serwera, jeśli są wymagane.",
       "enterKey": "Leave blank if your server does not require a key",
       "import": "Load configuration",
       "importReady": "Existing configuration loaded. Verify and save to finish importing.",
@@ -4034,19 +4075,25 @@
       "legacy": "Existing configuration",
       "legacyHint": "Verify and save after loading. Existing MCP entries are retained; disable the old entry after checking the plugin.",
       "loadFailed": "Could not load Nowledge Mem configuration.",
+      "noApiKey": "Brak klucza API",
       "openSettings": "Nowledge Mem → Open plugin settings",
       "replace": "API, MCP and conversation exports will use this address. Credentials for the previous address will be retained.",
       "replaceTitle": "Change connection?",
       "saveFailed": "Could not save the Nowledge Mem connection.",
+      "savedConnection": "Zapisane połączenie: %{url}",
       "savedKey": "Saved; leave blank to keep for the same destination",
       "selectTarget": "Verify a connection in Plugins > Nowledge Mem first.",
       "sendConfirm": "Send the conversation “%{title}” to %{url}?",
       "sendSession": "Send to Nowledge Mem",
       "sent": "Conversation saved to Nowledge Mem",
       "serverUrl": "Server URL",
+      "serverUrlRequired": "Adres URL serwera jest wymagany.",
       "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+      "testSaveDraftFirst": "%{action} (Najpierw zapisz szkic)",
       "title": "Nowledge Mem",
+      "unavailable": "Niedostępne",
       "verified": "Connection verified and saved.",
+      "verifiedAt": "Zweryfikowano: %{time}",
       "verifySave": "Verify and save",
       "verifying": "Verifying…"
     },

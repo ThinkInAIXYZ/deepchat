@@ -38,6 +38,9 @@
     "svgSanitizationFailed": "Nội dung SVG không xác thực được bảo mật"
   },
   "chat": {
+    "acp": {
+      "checkConfig": "Kiểm tra cấu hình ACP"
+    },
     "acpExtensions": {
       "active": "Active",
       "answerFailed": "The answer could not be submitted. Check the form and try again.",
@@ -243,6 +246,26 @@
       "failedTitle": "Nén không thành công",
       "noopDescription": "Chưa có lịch sử hội thoại mới nào để nén.",
       "noopTitle": "Không có ngữ cảnh để nén"
+    },
+    "composer": {
+      "commands": {
+        "acpFallback": "Lệnh phiên ACP",
+        "clear": "Xóa các tin nhắn trong cuộc hội thoại hiện tại",
+        "compact": "Tóm tắt các lượt trước để nén ngữ cảnh hội thoại",
+        "new": "Bắt đầu một luồng hội thoại mới"
+      },
+      "mentions": {
+        "session": "Tìm kiếm và tham chiếu một cuộc hội thoại trước đó",
+        "skill": "Gọi kỹ năng tác nhân đã gắn kết",
+        "workspace": "Tham chiếu thư mục không gian làm việc hiện tại"
+      },
+      "suggestionKind": {
+        "command": "Lệnh",
+        "file": "Tệp",
+        "mention": "Nhắc đến",
+        "session": "Phiên",
+        "skill": "Kỹ năng"
+      }
     },
     "contextOccupancy": {
       "details": "%{used} trên %{capacity} token",
@@ -3546,18 +3569,28 @@
         "conflictSectionTitle": "Xung đột bộ nhớ (%{count})",
         "contentLabel": "Nội dung",
         "contentPlaceholder": "Viết điều tác nhân này nên ghi nhớ.",
+        "coreRuntimeUnavailable": "Môi trường chạy lõi không khả dụng.",
         "createdAt": "Đã tạo %{date}",
         "dangerZoneDescription": "Các thao tác phá hủy vĩnh viễn cho tác nhân này.",
         "dangerZoneTitle": "Vùng nguy hiểm",
+        "degradeLine": "Giảm cấp: %{reason}",
+        "degradeReasons": {
+          "embedding_unavailable": "Embedding không khả dụng",
+          "none": "Không có",
+          "queue_backpressure": "Áp lực ngược hàng đợi",
+          "vector_rebuilding": "Đang xây dựng lại vector"
+        },
         "detailTitle": "Chi tiết bộ nhớ",
         "diagnosticsDescription": "Chỉ trạng thái quy trình có thể xử lý mới được hiển thị ở đây.",
         "diagnosticsTitle": "Chẩn đoán",
+        "directiveActionRejected": "Thao tác chỉ thị bị từ chối: %{reason}",
         "directiveCapacityDescription": "Mỗi tác nhân có thể có tối đa %{max} chỉ dẫn hoạt động. Hãy xóa một chỉ dẫn hoạt động trước khi thêm hoặc phê duyệt chỉ dẫn khác.",
         "directiveCapacityTitle": "Đã đạt giới hạn chỉ dẫn hoạt động",
         "directiveContentLabel": "Hướng dẫn",
         "directiveCreateAction": "Kích hoạt chỉ dẫn",
         "directiveCreateDescription": "Chỉ dẫn thủ công có hiệu lực ngay lập tức. Đề xuất của mô hình vẫn là bản nháp cho đến khi bạn phê duyệt.",
         "directiveCreateTitle": "Tạo chỉ dẫn thường trực",
+        "directiveDeleteAction": "Xóa chỉ thị",
         "directiveDeleteDescription": "Chỉ dẫn sẽ ngừng áp dụng ngay lập tức. Bạn có thể tạo lại sau.",
         "directiveDeleteTitle": "Xóa chỉ dẫn này?",
         "directiveDraftBadge": "%{count} bản nháp chỉ dẫn",
@@ -3574,6 +3607,7 @@
         "directiveLength": "Hướng dẫn %{content}/%{contentMax} · Chủ đề %{topic}/%{topicMax}",
         "directiveListDescription": "%{active} đang hoạt động · %{draft} chờ phê duyệt",
         "directiveListTitle": "Chỉ dẫn đã lưu",
+        "directiveRejected": "Chỉ thị bị từ chối: %{reason}",
         "directiveRuntimeDisabled": "Không hoạt động khi bộ nhớ tắt",
         "directiveRuntimeEnabled": "Được áp dụng khi chạy",
         "directiveSource": {
@@ -3590,6 +3624,7 @@
         "directiveSuppressPlaceholder": "Giải thích cách tác nhân nên xử lý chủ đề này.",
         "directiveTopicLabel": "Chủ đề khớp",
         "directiveTopicPlaceholder": "Chủ đề hoặc cụm từ chính xác cần ẩn khỏi bộ nhớ được truy hồi",
+        "directiveTopicRequired": "Cần nhập chủ đề cho chỉ thị ẩn chủ đề.",
         "directiveTopicTooBroad": "Chủ đề chứa ký tự CJK cần ít nhất %{min} ký tự hiển thị để không ẩn các bộ nhớ không liên quan.",
         "directiveTopicValue": "Chủ đề: %{topic}",
         "disabledDescription": "Bật bộ nhớ trước khi thêm hàng mới cho tác nhân này.",
@@ -3632,6 +3667,7 @@
         "loadMore": "Tải thêm",
         "maintenanceFailures": "Lỗi bảo trì",
         "memoryCount": "%{active} đang dùng · %{archived} đã lưu trữ",
+        "memoryCountUnavailable": "Không thể lấy số lượng bộ nhớ (tải trạng thái thất bại)",
         "personaDraftBadge": "%{count} bản nháp chân dung",
         "personaDraftSectionTitle": "Bản nháp chân dung (%{count})",
         "pipelineTitle": "Nhúng và vòng đời",
@@ -3639,12 +3675,14 @@
         "providerPressure": "Tải nhà cung cấp",
         "providerPressureSummary": "Giới hạn tốc độ %{rateLimited} · Dung lượng %{capacityRejected} · Quá hạn %{deadline} · Đã hủy %{aborted} · Hoàn tất muộn %{lateSettled}",
         "providerQueued": "Yêu cầu nhà cung cấp đang chờ",
+        "rebuildVectorIndex": "Xây dựng lại chỉ mục vector",
         "recallP50": "Truy hồi p50 (ms)",
         "recallP95": "Truy hồi p95 (ms)",
         "recentFailuresTitle": "Lỗi gần đây",
         "refresh": "Làm mới",
         "reindexIncomplete": "Quá trình xây dựng lại chỉ mục vectơ chưa hoàn tất: %{reason}. Nội dung bộ nhớ không bị mất; hiện hệ thống đang sử dụng truy xuất theo từ khóa.",
         "reindexInternalReason": "Quy trình embedding cục bộ không thể hoàn tất việc xây dựng lại.",
+        "reindexStarted": "Đã bắt đầu lập chỉ mục lại bộ nhớ",
         "relatedMemoryUnavailable": "Bộ nhớ liên quan không khả dụng",
         "relativeWeightsHint": "Trọng số là tương đối; giá trị cao hơn ảnh hưởng nhiều hơn đến xếp hạng.",
         "resourceHighWater": "Đỉnh tiến trình: %{stores} kho, %{leases} lượt thuê",
@@ -3661,7 +3699,8 @@
         "tabPersona": "Chân dung",
         "unsavedDescription": "Lưu hoặc bỏ các chỉnh sửa hiện tại trước khi đổi hàng.",
         "unsavedTitle": "Thay đổi chưa lưu",
-        "vectorResources": "Kho vector đang mở"
+        "vectorResources": "Kho vector đang mở",
+        "vectorStatusLine": "Vector: %{status}"
       },
       "tabConfig": "Cấu hình",
       "tabManage": "Quản lý"
@@ -4024,9 +4063,11 @@
     "nowledgePlugin": {
       "activationFailed": "Connection saved, but plugin activation failed. The plugin is inactive; enable it again before using MCP.",
       "apiKey": "API key (optional)",
+      "apiKeySaved": "Đã lưu khóa API",
       "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
       "clearConnections": "Clear connection",
       "description": "Connect to Nowledge Mem using your server address.",
+      "destinationChangedHint": "URL đích đã thay đổi — khóa API hiện tại sẽ không được tự động dùng lại. Hãy nhập thông tin xác thực cho máy chủ mới nếu cần.",
       "enterKey": "Leave blank if your server does not require a key",
       "import": "Load configuration",
       "importReady": "Existing configuration loaded. Verify and save to finish importing.",
@@ -4034,19 +4075,25 @@
       "legacy": "Existing configuration",
       "legacyHint": "Verify and save after loading. Existing MCP entries are retained; disable the old entry after checking the plugin.",
       "loadFailed": "Could not load Nowledge Mem configuration.",
+      "noApiKey": "Chưa có khóa API",
       "openSettings": "Nowledge Mem → Open plugin settings",
       "replace": "API, MCP and conversation exports will use this address. Credentials for the previous address will be retained.",
       "replaceTitle": "Change connection?",
       "saveFailed": "Could not save the Nowledge Mem connection.",
+      "savedConnection": "Kết nối đã lưu: %{url}",
       "savedKey": "Saved; leave blank to keep for the same destination",
       "selectTarget": "Verify a connection in Plugins > Nowledge Mem first.",
       "sendConfirm": "Send the conversation “%{title}” to %{url}?",
       "sendSession": "Send to Nowledge Mem",
       "sent": "Conversation saved to Nowledge Mem",
       "serverUrl": "Server URL",
+      "serverUrlRequired": "Cần nhập URL máy chủ.",
       "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+      "testSaveDraftFirst": "%{action} (Hãy lưu bản nháp trước)",
       "title": "Nowledge Mem",
+      "unavailable": "Không khả dụng",
       "verified": "Connection verified and saved.",
+      "verifiedAt": "Đã xác minh: %{time}",
       "verifySave": "Verify and save",
       "verifying": "Verifying…"
     },

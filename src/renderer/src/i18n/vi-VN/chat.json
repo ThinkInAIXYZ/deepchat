@@ -1,7 +1,10 @@
 {
   "sessionReference": {
     "copy": "Sao chép tham chiếu cuộc trò chuyện",
-    "groups": { "session": "Phiên", "file": "Tệp" },
+    "groups": {
+      "session": "Phiên",
+      "file": "Tệp"
+    },
     "open": "Mở {title}",
     "unavailableTitle": "Tham chiếu phiên không khả dụng",
     "unavailableDescription": "Phiên này đã bị xóa, đặt lại hoặc không còn khả dụng.",
@@ -741,6 +744,29 @@
     "workdirMissing": {
       "title": "Không tìm thấy thư mục làm việc",
       "description": "Thư mục có thể đã bị di chuyển hoặc xóa. Hãy chọn thư mục khác."
+    }
+  },
+  "acp": {
+    "checkConfig": "Kiểm tra cấu hình ACP"
+  },
+  "composer": {
+    "commands": {
+      "compact": "Tóm tắt các lượt trước để nén ngữ cảnh hội thoại",
+      "new": "Bắt đầu một luồng hội thoại mới",
+      "clear": "Xóa các tin nhắn trong cuộc hội thoại hiện tại",
+      "acpFallback": "Lệnh phiên ACP"
+    },
+    "mentions": {
+      "workspace": "Tham chiếu thư mục không gian làm việc hiện tại",
+      "session": "Tìm kiếm và tham chiếu một cuộc hội thoại trước đó",
+      "skill": "Gọi kỹ năng tác nhân đã gắn kết"
+    },
+    "suggestionKind": {
+      "file": "Tệp",
+      "skill": "Kỹ năng",
+      "session": "Phiên",
+      "command": "Lệnh",
+      "mention": "Nhắc đến"
     }
   }
 }

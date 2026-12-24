@@ -38,6 +38,9 @@
     "svgSanitizationFailed": "El contenido SVG no superó la validación de seguridad"
   },
   "chat": {
+    "acp": {
+      "checkConfig": "Comprobar configuración de ACP"
+    },
     "acpExtensions": {
       "active": "Active",
       "answerFailed": "The answer could not be submitted. Check the form and try again.",
@@ -243,6 +246,26 @@
       "failedTitle": "La compactación ha fallado",
       "noopDescription": "Aún no hay historial de conversación nuevo que compactar.",
       "noopTitle": "Sin contexto para compactar"
+    },
+    "composer": {
+      "commands": {
+        "acpFallback": "Comando de sesión ACP",
+        "clear": "Borrar los mensajes de la conversación actual",
+        "compact": "Resumir turnos anteriores para compactar el contexto de la conversación",
+        "new": "Iniciar un nuevo hilo de conversación"
+      },
+      "mentions": {
+        "session": "Buscar y referenciar una conversación anterior",
+        "skill": "Invocar una habilidad vinculada del agente",
+        "workspace": "Referenciar el directorio del espacio de trabajo activo"
+      },
+      "suggestionKind": {
+        "command": "Comando",
+        "file": "Archivo",
+        "mention": "Mención",
+        "session": "Sesión",
+        "skill": "Habilidad"
+      }
     },
     "contextOccupancy": {
       "details": "%{used} de %{capacity} tokens",
@@ -3546,18 +3569,28 @@
         "conflictSectionTitle": "Conflictos de memoria (%{count})",
         "contentLabel": "Contenido",
         "contentPlaceholder": "Escribe lo que este agente debe recordar.",
+        "coreRuntimeUnavailable": "El entorno de ejecución principal no está disponible.",
         "createdAt": "Creada %{date}",
         "dangerZoneDescription": "Acciones destructivas permanentes para este agente.",
         "dangerZoneTitle": "Zona de peligro",
+        "degradeLine": "Degradación: %{reason}",
+        "degradeReasons": {
+          "embedding_unavailable": "Embedding no disponible",
+          "none": "Ninguna",
+          "queue_backpressure": "Contrapresión de la cola",
+          "vector_rebuilding": "Reconstruyendo índice vectorial"
+        },
         "detailTitle": "Detalles de memoria",
         "diagnosticsDescription": "Aquí solo se muestra el estado accionable de la canalización.",
         "diagnosticsTitle": "Diagnóstico",
+        "directiveActionRejected": "Acción de directiva rechazada: %{reason}",
         "directiveCapacityDescription": "Cada agente puede tener hasta %{max} directivas activas. Elimina una directiva activa antes de añadir o aprobar otra.",
         "directiveCapacityTitle": "Se alcanzó el límite de directivas activas",
         "directiveContentLabel": "Instrucción",
         "directiveCreateAction": "Activar directiva",
         "directiveCreateDescription": "Las directivas manuales se activan inmediatamente. Las sugerencias del modelo permanecen como borradores hasta que las apruebes.",
         "directiveCreateTitle": "Crear una directiva permanente",
+        "directiveDeleteAction": "Eliminar directiva",
         "directiveDeleteDescription": "La directiva dejará de aplicarse inmediatamente. Puedes volver a crearla más adelante.",
         "directiveDeleteTitle": "¿Eliminar esta directiva?",
         "directiveDraftBadge": "%{count} borradores de directiva",
@@ -3574,6 +3607,7 @@
         "directiveLength": "Instrucción %{content}/%{contentMax} · Tema %{topic}/%{topicMax}",
         "directiveListDescription": "%{active} activas · %{draft} pendientes de aprobación",
         "directiveListTitle": "Directivas guardadas",
+        "directiveRejected": "Directiva rechazada: %{reason}",
         "directiveRuntimeDisabled": "Inactiva mientras la memoria esté desactivada",
         "directiveRuntimeEnabled": "Se aplica durante la ejecución",
         "directiveSource": {
@@ -3590,6 +3624,7 @@
         "directiveSuppressPlaceholder": "Explica cómo debe tratar este tema el agente.",
         "directiveTopicLabel": "Tema coincidente",
         "directiveTopicPlaceholder": "Tema o frase exactos que se excluirán de la memoria recuperada",
+        "directiveTopicRequired": "Se requiere un tema para las directivas de supresión de tema.",
         "directiveTopicTooBroad": "Los temas con caracteres CJK necesitan al menos %{min} caracteres visibles para no ocultar recuerdos no relacionados.",
         "directiveTopicValue": "Tema: %{topic}",
         "disabledDescription": "Activa la memoria antes de añadir nuevas filas para este agente.",
@@ -3632,6 +3667,7 @@
         "loadMore": "Cargar más",
         "maintenanceFailures": "Fallos de mantenimiento",
         "memoryCount": "%{active} activas · %{archived} archivadas",
+        "memoryCountUnavailable": "Recuento de memorias no disponible (error al cargar el estado)",
         "personaDraftBadge": "%{count} borradores de perfil",
         "personaDraftSectionTitle": "Borradores de perfil (%{count})",
         "pipelineTitle": "Incrustación y ciclo de vida",
@@ -3639,12 +3675,14 @@
         "providerPressure": "Presión del proveedor",
         "providerPressureSummary": "Límite de tasa %{rateLimited} · Capacidad %{capacityRejected} · Plazo %{deadline} · Abortadas %{aborted} · Finalización tardía %{lateSettled}",
         "providerQueued": "Solicitudes del proveedor en cola",
+        "rebuildVectorIndex": "Reconstruir índice vectorial",
         "recallP50": "Recuperación p50 (ms)",
         "recallP95": "Recuperación p95 (ms)",
         "recentFailuresTitle": "Fallos recientes",
         "refresh": "Actualizar",
         "reindexIncomplete": "La reconstrucción del índice vectorial no se completó: %{reason}. No se perdió contenido de la memoria; actualmente se usa la recuperación por palabras clave.",
         "reindexInternalReason": "La canalización local de embeddings no pudo completar la reconstrucción.",
+        "reindexStarted": "Se inició la reindexación de la memoria",
         "relatedMemoryUnavailable": "Memoria relacionada no disponible",
         "relativeWeightsHint": "Los pesos son relativos; los valores más altos influyen más en la ordenación.",
         "resourceHighWater": "Máximo del proceso: %{stores} almacenes, %{leases} concesiones",
@@ -3661,7 +3699,8 @@
         "tabPersona": "Perfil",
         "unsavedDescription": "Guarda o descarta los cambios actuales antes de cambiar de fila.",
         "unsavedTitle": "Cambios sin guardar",
-        "vectorResources": "Almacenes vectoriales abiertos"
+        "vectorResources": "Almacenes vectoriales abiertos",
+        "vectorStatusLine": "Vector: %{status}"
       },
       "tabConfig": "Configuración",
       "tabManage": "Gestionar"
@@ -4024,9 +4063,11 @@
     "nowledgePlugin": {
       "activationFailed": "Connection saved, but plugin activation failed. The plugin is inactive; enable it again before using MCP.",
       "apiKey": "API key (optional)",
+      "apiKeySaved": "Clave de API guardada",
       "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
       "clearConnections": "Clear connection",
       "description": "Connect to Nowledge Mem using your server address.",
+      "destinationChangedHint": "La URL de destino ha cambiado: la clave de API existente no se reutilizará automáticamente. Introduce las credenciales del nuevo servidor si es necesario.",
       "enterKey": "Leave blank if your server does not require a key",
       "import": "Load configuration",
       "importReady": "Existing configuration loaded. Verify and save to finish importing.",
@@ -4034,19 +4075,25 @@
       "legacy": "Existing configuration",
       "legacyHint": "Verify and save after loading. Existing MCP entries are retained; disable the old entry after checking the plugin.",
       "loadFailed": "Could not load Nowledge Mem configuration.",
+      "noApiKey": "Sin clave de API",
       "openSettings": "Nowledge Mem → Open plugin settings",
       "replace": "API, MCP and conversation exports will use this address. Credentials for the previous address will be retained.",
       "replaceTitle": "Change connection?",
       "saveFailed": "Could not save the Nowledge Mem connection.",
+      "savedConnection": "Conexión guardada: %{url}",
       "savedKey": "Saved; leave blank to keep for the same destination",
       "selectTarget": "Verify a connection in Plugins > Nowledge Mem first.",
       "sendConfirm": "Send the conversation “%{title}” to %{url}?",
       "sendSession": "Send to Nowledge Mem",
       "sent": "Conversation saved to Nowledge Mem",
       "serverUrl": "Server URL",
+      "serverUrlRequired": "La URL del servidor es obligatoria.",
       "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+      "testSaveDraftFirst": "%{action} (Guarda el borrador primero)",
       "title": "Nowledge Mem",
+      "unavailable": "No disponible",
       "verified": "Connection verified and saved.",
+      "verifiedAt": "Verificada: %{time}",
       "verifySave": "Verify and save",
       "verifying": "Verifying…"
     },

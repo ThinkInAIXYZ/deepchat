@@ -238,16 +238,11 @@ export class HeadlessHostCallbackClient {
     }
   }
 
-  createPreviewOriginPort(baseOrigin?: string): PreviewOriginPort | undefined {
-    const normalizedBase = baseOrigin?.replace(/\/+$/, '')
+  createPreviewOriginPort(_baseOrigin?: string): PreviewOriginPort | undefined {
     return {
-      resolveWorkspacePreviewUrl: (rootId: string, relativePath: string) => {
-        const cleanPath = relativePath.replace(/^\/+/, '')
-        if (normalizedBase) {
-          return `${normalizedBase}/workspace/${encodeURIComponent(rootId)}/${cleanPath}`
-        }
-        return `workspace-preview://${encodeURIComponent(rootId)}/${cleanPath}`
-      },
+      // SandboxHttpServer only serves token-authenticated /view/<viewId>/<token>/... routes.
+      // Never fabricate unauthenticated /workspace/... URLs on the sandbox origin (R19 / S03).
+      resolveWorkspacePreviewUrl: () => null,
       registerSandboxView: async (params) => {
         if (!this.hasHostClient('sandbox_http')) {
           throw new Error('Host sandbox HTTP service is not connected')

@@ -1,7 +1,10 @@
 {
   "sessionReference": {
     "copy": "Oturum referansını kopyala",
-    "groups": { "session": "Oturumlar", "file": "Dosyalar" },
+    "groups": {
+      "session": "Oturumlar",
+      "file": "Dosyalar"
+    },
     "open": "{title} öğesini aç",
     "unavailableTitle": "Oturum başvurusu kullanılamıyor",
     "unavailableDescription": "Bu oturum silindi, sıfırlandı veya artık kullanılamıyor.",
@@ -741,6 +744,29 @@
     "workdirMissing": {
       "title": "Çalışma dizini bulunamadı",
       "description": "Klasör taşınmış veya silinmiş olabilir. Başka bir klasör seçin."
+    }
+  },
+  "acp": {
+    "checkConfig": "ACP Yapılandırmasını Kontrol Et"
+  },
+  "composer": {
+    "commands": {
+      "compact": "Sohbet bağlamını sıkıştırmak için önceki turları özetle",
+      "new": "Yeni bir sohbet dizisi başlat",
+      "clear": "Geçerli sohbetteki mesajları temizle",
+      "acpFallback": "ACP oturum komutu"
+    },
+    "mentions": {
+      "workspace": "Etkin çalışma alanı dizinine referans ver",
+      "session": "Önceki bir sohbeti ara ve referans ver",
+      "skill": "Bağlı bir ajan becerisini çağır"
+    },
+    "suggestionKind": {
+      "file": "Dosya",
+      "skill": "Beceri",
+      "session": "Oturum",
+      "command": "Komut",
+      "mention": "Bahsetme"
     }
   }
 }

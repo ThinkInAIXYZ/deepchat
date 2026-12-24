@@ -38,6 +38,9 @@
     "svgSanitizationFailed": "SVG内容未通过安全验证"
   },
   "chat": {
+    "acp": {
+      "checkConfig": "检查 ACP 配置"
+    },
     "acpExtensions": {
       "active": "执行中",
       "answerFailed": "答案未能提交，请检查表单后重试。",
@@ -243,6 +246,26 @@
       "failedTitle": "压缩失败",
       "noopDescription": "当前还没有新的对话历史需要压缩。",
       "noopTitle": "没有可压缩的上下文"
+    },
+    "composer": {
+      "commands": {
+        "acpFallback": "ACP 会话命令",
+        "clear": "清空当前会话中的消息",
+        "compact": "总结较早轮次以压缩会话上下文",
+        "new": "开启新的对话会话"
+      },
+      "mentions": {
+        "session": "搜索并引用之前的会话",
+        "skill": "调用已绑定的智能体技能",
+        "workspace": "引用当前工作区目录"
+      },
+      "suggestionKind": {
+        "command": "命令",
+        "file": "文件",
+        "mention": "引用",
+        "session": "会话",
+        "skill": "技能"
+      }
     },
     "contextOccupancy": {
       "details": "已用 %{used} / %{capacity} tokens",
@@ -3546,18 +3569,28 @@
         "conflictSectionTitle": "记忆冲突（%{count}）",
         "contentLabel": "内容",
         "contentPlaceholder": "写下这个智能体应该记住的内容。",
+        "coreRuntimeUnavailable": "核心运行时不可用。",
         "createdAt": "创建于 %{date}",
         "dangerZoneDescription": "此智能体的永久破坏性操作集中在这里。",
         "dangerZoneTitle": "危险区",
+        "degradeLine": "降级：%{reason}",
+        "degradeReasons": {
+          "embedding_unavailable": "嵌入服务不可用",
+          "none": "无",
+          "queue_backpressure": "队列背压",
+          "vector_rebuilding": "向量重建中"
+        },
         "detailTitle": "记忆详情",
         "diagnosticsDescription": "这里只保留可行动的管线状态。",
         "diagnosticsTitle": "诊断",
+        "directiveActionRejected": "指令操作被拒绝：%{reason}",
         "directiveCapacityDescription": "每个智能体最多可有 %{max} 条生效指令。请先删除一条生效指令，再新增或批准其他指令。",
         "directiveCapacityTitle": "已达到生效指令上限",
         "directiveContentLabel": "指令内容",
         "directiveCreateAction": "启用指令",
         "directiveCreateDescription": "手动创建的指令会立即生效；模型建议始终保持草稿状态，直到你明确批准。",
         "directiveCreateTitle": "创建常驻指令",
+        "directiveDeleteAction": "删除指令",
         "directiveDeleteDescription": "该指令会立即停止生效，之后仍可重新创建。",
         "directiveDeleteTitle": "删除此指令？",
         "directiveDraftBadge": "%{count} 个指令草稿",
@@ -3574,6 +3607,7 @@
         "directiveLength": "指令 %{content}/%{contentMax} · 主题 %{topic}/%{topicMax}",
         "directiveListDescription": "%{active} 个生效中 · %{draft} 个待批准",
         "directiveListTitle": "已保存指令",
+        "directiveRejected": "指令被拒绝：%{reason}",
         "directiveRuntimeDisabled": "记忆关闭时不生效",
         "directiveRuntimeEnabled": "运行时生效",
         "directiveSource": {
@@ -3590,6 +3624,7 @@
         "directiveSuppressPlaceholder": "说明智能体应如何处理该主题。",
         "directiveTopicLabel": "匹配主题",
         "directiveTopicPlaceholder": "要从召回记忆中屏蔽的准确主题或短语",
+        "directiveTopicRequired": "屏蔽主题指令必须填写主题。",
         "directiveTopicTooBroad": "含中日韩字符的主题至少需要 %{min} 个可见字符，以免误屏蔽无关记忆。",
         "directiveTopicValue": "主题：%{topic}",
         "disabledDescription": "为此智能体开启记忆后才能新增内容。",
@@ -3632,6 +3667,7 @@
         "loadMore": "加载更多",
         "maintenanceFailures": "维护失败",
         "memoryCount": "%{active} 条可用 · %{archived} 条已归档",
+        "memoryCountUnavailable": "无法获取记忆数量（状态加载失败）",
         "personaDraftBadge": "%{count} 个人格草稿",
         "personaDraftSectionTitle": "人格草稿（%{count}）",
         "pipelineTitle": "嵌入与生命周期",
@@ -3639,12 +3675,14 @@
         "providerPressure": "Provider 压力",
         "providerPressureSummary": "速率限制 %{rateLimited} · 容量拒绝 %{capacityRejected} · 超时 %{deadline} · 已中止 %{aborted} · 延迟完成 %{lateSettled}",
         "providerQueued": "Provider 排队请求",
+        "rebuildVectorIndex": "重建向量索引",
         "recallP50": "召回 p50（毫秒）",
         "recallP95": "召回 p95（毫秒）",
         "recentFailuresTitle": "最近失败",
         "refresh": "刷新",
         "reindexIncomplete": "向量索引重建未完成：%{reason}。记忆内容未丢失，当前使用关键词召回。",
         "reindexInternalReason": "本地向量处理流程未能完成本次重建。",
+        "reindexStarted": "已开始重建记忆索引",
         "relatedMemoryUnavailable": "相关记忆不可用",
         "relativeWeightsHint": "权重是相对值；值越高，对排序影响越大。",
         "resourceHighWater": "进程峰值：%{stores} 个向量库，%{leases} 个租约",
@@ -3661,7 +3699,8 @@
         "tabPersona": "人格",
         "unsavedDescription": "切换记忆前请先保存或丢弃当前修改。",
         "unsavedTitle": "有未保存修改",
-        "vectorResources": "已打开向量库"
+        "vectorResources": "已打开向量库",
+        "vectorStatusLine": "向量：%{status}"
       },
       "tabConfig": "配置",
       "tabManage": "管理"
@@ -4024,9 +4063,11 @@
     "nowledgePlugin": {
       "activationFailed": "连接已保存，但插件激活失败。插件已停用，请重新启用后再使用 MCP。",
       "apiKey": "API 密钥（可选）",
+      "apiKeySaved": "已保存 API 密钥",
       "clearConfirm": "停用插件并清除连接及为旧地址保留的密钥？Mem 中的记忆和其他工具的连接配置会保留。",
       "clearConnections": "清除连接",
       "description": "填写 Nowledge Mem 服务器地址即可连接。",
+      "destinationChangedHint": "目标地址已变更，不会自动复用原有 API 密钥。如新服务器需要认证，请重新输入密钥。",
       "enterKey": "服务器无需密钥时可留空",
       "import": "载入配置",
       "importReady": "已载入已有配置，验证保存后完成导入。",
@@ -4034,19 +4075,25 @@
       "legacy": "已有配置",
       "legacyHint": "载入后需验证保存。已有 MCP 不会自动删除，请确认新连接后停用旧条目。",
       "loadFailed": "无法读取 Nowledge Mem 配置。",
+      "noApiKey": "未设置 API 密钥",
       "openSettings": "Nowledge Mem → 前往插件配置",
       "replace": "API、MCP 和会话导出将使用新地址，原地址的密钥会保留。",
       "replaceTitle": "更换连接地址？",
       "saveFailed": "无法保存 Nowledge Mem 连接。",
+      "savedConnection": "已保存连接：%{url}",
       "savedKey": "已保存；留空保留，仅用于相同地址",
       "selectTarget": "请先在插件 > Nowledge Mem 中验证连接。",
       "sendConfirm": "将会话“%{title}”发送到 %{url}？",
       "sendSession": "发送到 Nowledge Mem",
       "sent": "会话已保存到 Nowledge Mem",
       "serverUrl": "服务器地址",
+      "serverUrlRequired": "请填写服务器地址。",
       "summary": "跨 AI 工具保存对话、决策和智能体发现，让记忆持续积累。",
+      "testSaveDraftFirst": "%{action}（请先保存草稿）",
       "title": "Nowledge Mem",
+      "unavailable": "不可用",
       "verified": "连接已验证并保存。",
+      "verifiedAt": "已验证：%{time}",
       "verifySave": "验证并保存",
       "verifying": "正在验证…"
     },

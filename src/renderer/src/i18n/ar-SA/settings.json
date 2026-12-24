@@ -3470,7 +3470,23 @@
         "memory-persona-rollback": "تم التراجع عن الشخصية",
         "memory-persona-anchor": "تم تحديث مرساة الشخصية",
         "memory-reindex": "تمت إعادة فهرسة الذاكرة"
-      }
+      },
+      "rebuildVectorIndex": "إعادة بناء فهرس المتجهات",
+      "reindexStarted": "بدأت إعادة فهرسة الذاكرة",
+      "vectorStatusLine": "المتجهات: {status}",
+      "degradeLine": "التراجع: {reason}",
+      "degradeReasons": {
+        "none": "لا يوجد",
+        "embedding_unavailable": "خدمة التضمين غير متاحة",
+        "queue_backpressure": "ضغط قائمة الانتظار",
+        "vector_rebuilding": "جارٍ إعادة بناء المتجهات"
+      },
+      "coreRuntimeUnavailable": "بيئة التشغيل الأساسية غير متاحة.",
+      "memoryCountUnavailable": "عدد الذكريات غير متاح (فشل تحميل الحالة)",
+      "directiveTopicRequired": "يلزم إدخال موضوع لتوجيهات إخفاء الموضوع.",
+      "directiveRejected": "تم رفض التوجيه: {reason}",
+      "directiveActionRejected": "تم رفض إجراء التوجيه: {reason}",
+      "directiveDeleteAction": "حذف التوجيه"
     }
   },
   "debug": {
@@ -3607,6 +3623,14 @@
     "clearConfirm": "هل تريد تعطيل الإضافة وحذف الاتصال المحفوظ والمفاتيح المحتفظ بها للعناوين السابقة؟ ستُحفظ الذكريات في Mem واتصالات الأدوات الأخرى.",
     "apiKey": "مفتاح API (اختياري)",
     "replaceTitle": "هل تريد تغيير الاتصال؟",
-    "summary": "نقل المحادثات والقرارات واكتشافات الوكلاء بين أدوات الذكاء الاصطناعي، مع ذاكرة تنمو مع الوقت."
+    "summary": "نقل المحادثات والقرارات واكتشافات الوكلاء بين أدوات الذكاء الاصطناعي، مع ذاكرة تنمو مع الوقت.",
+    "unavailable": "غير متاح",
+    "serverUrlRequired": "عنوان URL للخادم مطلوب.",
+    "savedConnection": "الاتصال المحفوظ: {url}",
+    "apiKeySaved": "تم حفظ مفتاح API",
+    "noApiKey": "لا يوجد مفتاح API",
+    "verifiedAt": "تم التحقق: {time}",
+    "destinationChangedHint": "تم تغيير عنوان URL الوجهة — لن يُعاد استخدام مفتاح API الحالي تلقائيًا. أدخل بيانات الاعتماد للخادم الجديد عند الحاجة.",
+    "testSaveDraftFirst": "{action} (احفظ المسودة أولًا)"
   }
 }

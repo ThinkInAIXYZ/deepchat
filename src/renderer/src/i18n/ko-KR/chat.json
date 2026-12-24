@@ -1,7 +1,10 @@
 {
   "sessionReference": {
     "copy": "세션 참조 복사",
-    "groups": { "session": "세션", "file": "파일" },
+    "groups": {
+      "session": "세션",
+      "file": "파일"
+    },
     "open": "{title} 열기",
     "unavailableTitle": "세션 참조를 사용할 수 없음",
     "unavailableDescription": "이 세션은 삭제 또는 초기화되었거나 더 이상 사용할 수 없습니다.",
@@ -741,6 +744,29 @@
     "workdirMissing": {
       "title": "작업 디렉터리를 찾을 수 없음",
       "description": "폴더가 이동되었거나 삭제되었을 수 있습니다. 다른 폴더를 선택하세요."
+    }
+  },
+  "acp": {
+    "checkConfig": "ACP 설정 확인"
+  },
+  "composer": {
+    "commands": {
+      "compact": "이전 대화를 요약하여 컨텍스트를 압축합니다",
+      "new": "새 대화 스레드를 시작합니다",
+      "clear": "현재 대화의 메시지를 비웁니다",
+      "acpFallback": "ACP 세션 명령"
+    },
+    "mentions": {
+      "workspace": "활성 워크스페이스 디렉터리 참조",
+      "session": "이전 대화를 검색하여 참조",
+      "skill": "연결된 에이전트 스킬 호출"
+    },
+    "suggestionKind": {
+      "file": "파일",
+      "skill": "스킬",
+      "session": "세션",
+      "command": "명령",
+      "mention": "멘션"
     }
   }
 }

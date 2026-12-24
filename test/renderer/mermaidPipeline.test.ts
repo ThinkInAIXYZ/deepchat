@@ -303,3 +303,532 @@ describe('mermaidPipeline (R11-R15)', () => {
     })
   })
 })
+
+function sampleSvgPathPoints(d: string): Array<{ x: number; y: number }> {
+  const tokens = d.match(/[MLQC]|-?\d+(?:\.\d+)?/g) ?? []
+  const pts: Array<{ x: number; y: number }> = []
+  let i = 0
+  let cx = 0
+  let cy = 0
+
+  while (i < tokens.length) {
+    const cmd = tokens[i]
+    i += 1
+    if (cmd === 'M') {
+      cx = Number(tokens[i])
+      cy = Number(tokens[i + 1])
+      i += 2
+      pts.push({ x: cx, y: cy })
+    } else if (cmd === 'L') {
+      const nx = Number(tokens[i])
+      const ny = Number(tokens[i + 1])
+      i += 2
+      const steps = 16
+      for (let s = 1; s <= steps; s += 1) {
+        const t = s / steps
+        pts.push({ x: cx + (nx - cx) * t, y: cy + (ny - cy) * t })
+      }
+      cx = nx
+      cy = ny
+    } else if (cmd === 'Q') {
+      const qx = Number(tokens[i])
+      const qy = Number(tokens[i + 1])
+      const nx = Number(tokens[i + 2])
+      const ny = Number(tokens[i + 3])
+      i += 4
+      const steps = 16
+      for (let s = 1; s <= steps; s += 1) {
+        const t = s / steps
+        const mt = 1 - t
+        pts.push({
+          x: mt * mt * cx + 2 * mt * t * qx + t * t * nx,
+          y: mt * mt * cy + 2 * mt * t * qy + t * t * ny
+        })
+      }
+      cx = nx
+      cy = ny
+    } else if (cmd === 'C') {
+      const x1 = Number(tokens[i])
+      const y1 = Number(tokens[i + 1])
+      const x2 = Number(tokens[i + 2])
+      const y2 = Number(tokens[i + 3])
+      const nx = Number(tokens[i + 4])
+      const ny = Number(tokens[i + 5])
+      i += 6
+      const steps = 16
+      for (let s = 1; s <= steps; s += 1) {
+        const t = s / steps
+        const mt = 1 - t
+        pts.push({
+          x: mt * mt * mt * cx + 3 * mt * mt * t * x1 + 3 * mt * t * t * x2 + t * t * t * nx,
+          y: mt * mt * mt * cy + 3 * mt * mt * t * y1 + 3 * mt * t * t * y2 + t * t * t * ny
+        })
+      }
+      cx = nx
+      cy = ny
+    }
+  }
+  return pts
+}
+
+function getEdgePath(svg: string, from: string, to: string): { d: string; routed: string } {
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp(
+    `<path data-edge-from="${esc(from)}" data-edge-to="${esc(to)}" data-edge-routed="([^"]+)" d="([^"]+)"`
+  )
+  const match = svg.match(re)
+  expect(match, `expected edge path ${from} -> ${to}`).not.toBeNull()
+  return { routed: match![1], d: match![2] }
+}
+
+describe('mermaidPipeline (S05-S08)', () => {
+  describe('S05: sequenceDiagram conditional fragments', () => {
+    it('renders alt/else container, header tag, branch labels, and dashed divider for the S05 repro', () => {
+      const res = renderMermaidDiagram(
+        [
+          'sequenceDiagram',
+          'alt Accepted',
+          'A->>B: Proceed',
+          'else Rejected',
+          'B-->>A: Stop',
+          'end'
+        ].join('\n')
+      )
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.nodeCount).toBe(2)
+      expect(res.edgeCount).toBe(2)
+      expect(res.notice).toBeUndefined()
+
+      expect(svg).toContain('data-fragment-kind="alt"')
+      expect(svg).toContain('>alt<')
+      expect(svg).toContain('>[Accepted]<')
+      expect(svg).toContain('data-fragment-divider="else"')
+      expect(svg).toContain('>[Rejected]<')
+      expect(svg).toContain('>Proceed<')
+      expect(svg).toContain('>Stop<')
+
+      const fragMatch = svg.match(
+        /<g data-fragment-id="frag_0" data-fragment-kind="alt"><title>[^<]*<\/title><rect x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/
+      )
+      expect(fragMatch).not.toBeNull()
+      const frag = {
+        x: Number(fragMatch![1]),
+        y: Number(fragMatch![2]),
+        w: Number(fragMatch![3]),
+        h: Number(fragMatch![4])
+      }
+
+      const acceptedY = Number(svg.match(/y="([^"]+)"[^>]*>\[Accepted\]</)?.[1])
+      const proceedY = Number(
+        svg.match(
+          /data-message-from="A" data-message-to="B"><title>Proceed<\/title><line[^>]*y1="([^"]+)"/
+        )?.[1]
+      )
+      const dividerY = Number(svg.match(/data-fragment-divider="else"[^>]*y1="([^"]+)"/)?.[1])
+      const rejectedY = Number(svg.match(/y="([^"]+)"[^>]*>\[Rejected\]</)?.[1])
+      const stopY = Number(
+        svg.match(
+          /data-message-from="B" data-message-to="A"><title>Stop<\/title><line[^>]*y1="([^"]+)"/
+        )?.[1]
+      )
+
+      // Strict non-overlapping top-to-bottom order inside the alt container
+      expect(frag.y).toBeLessThan(acceptedY)
+      expect(acceptedY + 12).toBeLessThan(proceedY)
+      expect(proceedY).toBeLessThan(dividerY)
+      expect(dividerY).toBeLessThan(rejectedY)
+      expect(rejectedY + 12).toBeLessThan(stopY)
+      expect(stopY).toBeLessThan(frag.y + frag.h)
+      expect(frag.x).toBeGreaterThanOrEqual(0)
+      expect(frag.x + frag.w).toBeLessThanOrEqual(res.width)
+      expect(frag.y + frag.h).toBeLessThanOrEqual(res.height)
+    })
+
+    it('supports nested fragments and par/and, critical/option, opt, break, rect blocks', () => {
+      const res = renderMermaidDiagram(
+        [
+          'sequenceDiagram',
+          'loop Retry',
+          '  alt Ok',
+          '    A->>B: Go',
+          '  else Fail',
+          '    B-->>A: Backoff',
+          '  end',
+          'end',
+          'par Notify',
+          '  A->>B: Email',
+          'and',
+          '  A->>C: SMS',
+          'end',
+          'critical Charge',
+          '  A->>B: Pay',
+          'option Timeout',
+          '  B-->>A: Retry',
+          'end',
+          'opt Audit',
+          '  A->>C: Log',
+          'end'
+        ].join('\n')
+      )
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.nodeCount).toBe(3)
+      expect(res.edgeCount).toBe(7)
+      expect(res.notice).toBeUndefined()
+      expect(svg).toContain('data-fragment-kind="loop"')
+      expect(svg).toContain('data-fragment-kind="alt"')
+      expect(svg).toContain('data-fragment-kind="par"')
+      expect(svg).toContain('data-fragment-divider="and"')
+      expect(svg).toContain('data-fragment-kind="critical"')
+      expect(svg).toContain('data-fragment-divider="option"')
+      expect(svg).toContain('data-fragment-kind="opt"')
+
+      const loopRect = svg.match(
+        /data-fragment-id="frag_0" data-fragment-kind="loop"><title>[^<]*<\/title><rect x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/
+      )!
+      const altRect = svg.match(
+        /data-fragment-id="frag_1" data-fragment-kind="alt"><title>[^<]*<\/title><rect x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/
+      )!
+      expect(Number(altRect[1])).toBeGreaterThan(Number(loopRect[1]))
+      expect(Number(altRect[2])).toBeGreaterThan(Number(loopRect[2]))
+      expect(Number(altRect[1]) + Number(altRect[3])).toBeLessThan(
+        Number(loopRect[1]) + Number(loopRect[3])
+      )
+      expect(Number(altRect[2]) + Number(altRect[4])).toBeLessThan(
+        Number(loopRect[2]) + Number(loopRect[4])
+      )
+    })
+
+    it('returns supported=false with explicit notice on unclosed, mismatched, or empty fragments', () => {
+      const unclosed = renderMermaidDiagram('sequenceDiagram\nalt Accepted\nA->>B: Proceed')
+      expect(unclosed.supported).toBe(false)
+      expect(unclosed.notice).toBeTruthy()
+
+      const orphanElse = renderMermaidDiagram('sequenceDiagram\nelse Nope\nA->>B: Proceed')
+      expect(orphanElse.supported).toBe(false)
+      expect(orphanElse.notice).toBeTruthy()
+
+      const emptyFrag = renderMermaidDiagram('sequenceDiagram\nalt Empty\nend')
+      expect(emptyFrag.supported).toBe(false)
+      expect(emptyFrag.notice).toBeTruthy()
+    })
+  })
+
+  describe('S06: sequenceDiagram Notes', () => {
+    it('renders Note over A,B in chronological Y order spanning both lifelines for the S06 repro', () => {
+      const res = renderMermaidDiagram(
+        [
+          'sequenceDiagram',
+          'A->>B: Send',
+          'Note over A,B: Confirm identity',
+          'B->>A: Received'
+        ].join('\n')
+      )
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.nodeCount).toBe(2)
+      expect(res.edgeCount).toBe(2)
+      expect(res.notice).toBeUndefined()
+      expect(svg).toContain('data-note-placement="over" data-note-targets="A,B"')
+      expect(svg).toContain('>Confirm identity<')
+
+      const partA = getRect(svg, 'data-participant-id', 'A')
+      const partB = getRect(svg, 'data-participant-id', 'B')
+      const lifelineA = partA.x + partA.w / 2
+      const lifelineB = partB.x + partB.w / 2
+
+      const noteMatch = svg.match(
+        /data-note-placement="over" data-note-targets="A,B"><title>Confirm identity<\/title><rect x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/
+      )
+      expect(noteMatch).not.toBeNull()
+      const note = {
+        x: Number(noteMatch![1]),
+        y: Number(noteMatch![2]),
+        w: Number(noteMatch![3]),
+        h: Number(noteMatch![4])
+      }
+
+      const sendY = Number(
+        svg.match(
+          /data-message-from="A" data-message-to="B"><title>Send<\/title><line[^>]*y1="([^"]+)"/
+        )?.[1]
+      )
+      const receivedY = Number(
+        svg.match(
+          /data-message-from="B" data-message-to="A"><title>Received<\/title><line[^>]*y1="([^"]+)"/
+        )?.[1]
+      )
+
+      // Chronologically between Send and Received
+      expect(note.y).toBeGreaterThan(sendY)
+      expect(note.y + note.h).toBeLessThan(receivedY)
+
+      // Spans cleanly across participant A and B lifelines
+      expect(note.x).toBeLessThan(lifelineA)
+      expect(note.x + note.w).toBeGreaterThan(lifelineB)
+    })
+
+    it('supports left/right/single-over notes, auto-registration, <br/> line breaks, and notes inside fragments without clipping', () => {
+      const res = renderMermaidDiagram(
+        [
+          'sequenceDiagram',
+          'Note left of A: Before first',
+          'alt Verified',
+          '  A->>B: Handshake',
+          '  Note over A,B: Line 1<br/>Line 2',
+          'end',
+          'Note right of B: After B',
+          'Note over C: Auto registered'
+        ].join('\n')
+      )
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.nodeCount).toBe(3)
+      expect(res.edgeCount).toBe(1)
+      expect(svg).toContain('data-participant-id="C"')
+      expect(svg).toContain('>Line 1</tspan>')
+      expect(svg).toContain('>Line 2</tspan>')
+
+      const leftNoteMatch = svg.match(
+        /data-note-placement="left" data-note-targets="A"><title>Before first<\/title><rect x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/
+      )!
+      const rightNoteMatch = svg.match(
+        /data-note-placement="right" data-note-targets="B"><title>After B<\/title><rect x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/
+      )!
+      const overNoteMatch = svg.match(
+        /data-note-placement="over" data-note-targets="A,B"><title>Line 1&lt;br\/&gt;Line 2<\/title><rect x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/
+      )!
+      const fragMatch = svg.match(
+        /data-fragment-id="frag_0" data-fragment-kind="alt"><title>[^<]*<\/title><rect x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/
+      )!
+
+      // Left-of-first and right-of-last notes are never clipped
+      expect(Number(leftNoteMatch[1])).toBeGreaterThanOrEqual(2)
+      expect(Number(rightNoteMatch[1]) + Number(rightNoteMatch[3])).toBeLessThanOrEqual(
+        res.width - 2
+      )
+
+      // Note inside alt fragment sits strictly inside fragment bounding box
+      expect(Number(overNoteMatch[1])).toBeGreaterThan(Number(fragMatch[1]))
+      expect(Number(overNoteMatch[2])).toBeGreaterThan(Number(fragMatch[2]))
+      expect(Number(overNoteMatch[1]) + Number(overNoteMatch[3])).toBeLessThan(
+        Number(fragMatch[1]) + Number(fragMatch[3])
+      )
+      expect(Number(overNoteMatch[2]) + Number(overNoteMatch[4])).toBeLessThan(
+        Number(fragMatch[2]) + Number(fragMatch[4])
+      )
+    })
+  })
+
+  describe('S07: dedicated stateDiagram / stateDiagram-v2 parser & renderer', () => {
+    it('separates start and end pseudo-states and parses transition labels cleanly for the S07 repro', () => {
+      const res = renderMermaidDiagram(
+        ['stateDiagram-v2', '[*] --> A', 'A --> B: pass', 'A --> C: fail', 'B --> [*]'].join('\n')
+      )
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.nodeCount).toBe(5)
+      expect(res.edgeCount).toBe(4)
+      expect(res.notice).toBeUndefined()
+
+      // Distinct start (filled circle) and end (bull's-eye double circle) pseudo-states
+      const startMatch = svg.match(
+        /<g data-state-id="([^"]+)" data-state-kind="start"><title>Start<\/title><circle cx="([^"]+)" cy="([^"]+)"/
+      )
+      const endMatch = svg.match(
+        /<g data-state-id="([^"]+)" data-state-kind="end"><title>End<\/title><circle cx="([^"]+)" cy="([^"]+)"[^>]*\/><circle /
+      )
+      expect(startMatch).not.toBeNull()
+      expect(endMatch).not.toBeNull()
+      expect(startMatch![1]).not.toBe(endMatch![1])
+      expect(Number(startMatch![3])).toBeLessThan(Number(endMatch![3]))
+
+      // Exact state nodes and zero bogus "B: pass" / "C: fail" states
+      expect(svg).toContain('data-state-id="A" data-state-kind="state"')
+      expect(svg).toContain('data-state-id="B" data-state-kind="state"')
+      expect(svg).toContain('data-state-id="C" data-state-kind="state"')
+      expect(svg).not.toContain('B: pass')
+      expect(svg).not.toContain('C: fail')
+
+      // Exact reachability edges and transition labels
+      expect(svg).toContain(`data-transition-from="${startMatch![1]}" data-transition-to="A"`)
+      expect(svg).toContain('data-transition-from="A" data-transition-to="B"')
+      expect(svg).toContain('data-transition-from="A" data-transition-to="C"')
+      expect(svg).toContain(`data-transition-from="B" data-transition-to="${endMatch![1]}"`)
+      expect(svg).toContain('>pass<')
+      expect(svg).toContain('>fail<')
+    })
+
+    it('supports aliases, descriptions, direction LR, composite states, notes, and explicit fallback on invalid syntax', () => {
+      const res = renderMermaidDiagram(
+        [
+          'stateDiagram',
+          'direction LR',
+          'state "Idle State" as Idle',
+          'Idle : waiting for job',
+          'state Active {',
+          '  [*] --> Running',
+          '  Running --> [*]',
+          '}',
+          '[*] --> Idle',
+          'Idle --> Active : start',
+          'Active --> [*]',
+          'note right of Idle : ready'
+        ].join('\n')
+      )
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.notice).toBeUndefined()
+      expect(svg).toContain('>Idle State<')
+      expect(svg).toContain('>waiting for job<')
+      expect(svg).toContain('data-state-composite="Active"')
+      expect(svg).toContain('data-state-note="Idle"')
+      expect(svg).toContain('>ready<')
+      expect(svg).toContain('>start<')
+
+      const bad = renderMermaidDiagram('stateDiagram-v2\n@@@ invalid syntax')
+      expect(bad.supported).toBe(false)
+      expect(bad.notice).toBeTruthy()
+
+      const unclosed = renderMermaidDiagram('stateDiagram-v2\nstate Active {\n[*] --> Running')
+      expect(unclosed.supported).toBe(false)
+      expect(unclosed.notice).toBeTruthy()
+    })
+  })
+
+  describe('S08: flowchart back-edge and skip-edge outside-gutter routing', () => {
+    it('routes C-->A strictly outside node B bounding box in flowchart TD without clipping', () => {
+      const res = renderMermaidDiagram(['flowchart TD', 'A-->B', 'B-->C', 'C-->A'].join('\n'))
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.nodeCount).toBe(3)
+      expect(res.edgeCount).toBe(3)
+      expect(res.notice).toBeUndefined()
+
+      const a = getRect(svg, 'data-node-id', 'A')
+      const b = getRect(svg, 'data-node-id', 'B')
+      const c = getRect(svg, 'data-node-id', 'C')
+
+      const ab = getEdgePath(svg, 'A', 'B')
+      const bc = getEdgePath(svg, 'B', 'C')
+      const ca = getEdgePath(svg, 'C', 'A')
+
+      expect(ab.routed).toBe('direct')
+      expect(bc.routed).toBe('direct')
+      expect(ca.routed).toBe('gutter')
+
+      const pts = sampleSvgPathPoints(ca.d)
+      expect(pts.length).toBeGreaterThan(10)
+
+      // Starts at C's right port and enters A's right port
+      expect(pts[0].x).toBeCloseTo(c.x + c.w, 1)
+      expect(pts[pts.length - 1].x).toBeCloseTo(a.x + a.w, 1)
+
+      // Every sampled point on C-->A stays strictly outside node B's bounding box and inside viewBox
+      for (const pt of pts) {
+        const insideB =
+          pt.x >= b.x - 2 && pt.x <= b.x + b.w + 2 && pt.y >= b.y - 2 && pt.y <= b.y + b.h + 2
+        expect(insideB, `point (${pt.x}, ${pt.y}) collided with B`).toBe(false)
+        expect(pt.x).toBeGreaterThanOrEqual(0)
+        expect(pt.x).toBeLessThanOrEqual(res.width)
+        expect(pt.y).toBeGreaterThanOrEqual(0)
+        expect(pt.y).toBeLessThanOrEqual(res.height)
+      }
+      // Reaches clearly into the right gutter beyond B's right edge
+      expect(Math.max(...pts.map((p) => p.x))).toBeGreaterThan(b.x + b.w + 20)
+    })
+
+    it('routes C-->A strictly outside node B bounding box in flowchart LR without clipping', () => {
+      const res = renderMermaidDiagram(['flowchart LR', 'A-->B', 'B-->C', 'C-->A'].join('\n'))
+      const svg = decodeSvg(res.dataUri)
+
+      expect(res.supported).toBe(true)
+      expect(res.nodeCount).toBe(3)
+      expect(res.edgeCount).toBe(3)
+
+      const a = getRect(svg, 'data-node-id', 'A')
+      const b = getRect(svg, 'data-node-id', 'B')
+      const c = getRect(svg, 'data-node-id', 'C')
+
+      expect(getEdgePath(svg, 'A', 'B').routed).toBe('direct')
+      expect(getEdgePath(svg, 'B', 'C').routed).toBe('direct')
+      const ca = getEdgePath(svg, 'C', 'A')
+      expect(ca.routed).toBe('gutter')
+
+      const pts = sampleSvgPathPoints(ca.d)
+      expect(pts[0].y).toBeCloseTo(c.y + c.h, 1)
+      expect(pts[pts.length - 1].y).toBeCloseTo(a.y + a.h, 1)
+
+      for (const pt of pts) {
+        const insideB =
+          pt.x >= b.x - 2 && pt.x <= b.x + b.w + 2 && pt.y >= b.y - 2 && pt.y <= b.y + b.h + 2
+        expect(insideB, `point (${pt.x}, ${pt.y}) collided with B`).toBe(false)
+        expect(pt.x).toBeGreaterThanOrEqual(0)
+        expect(pt.x).toBeLessThanOrEqual(res.width)
+        expect(pt.y).toBeGreaterThanOrEqual(0)
+        expect(pt.y).toBeLessThanOrEqual(res.height)
+      }
+      // Reaches clearly into the bottom gutter below B's bottom edge
+      expect(Math.max(...pts.map((p) => p.y))).toBeGreaterThan(b.y + b.h + 20)
+    })
+
+    it('routes occluded skip-layer edges and progressive multi-back-edge lanes cleanly with expanded viewBox', () => {
+      const skipRes = renderMermaidDiagram(
+        ['flowchart TD', 'A-->B', 'B-->C', 'A-->|skip|C'].join('\n')
+      )
+      const skipSvg = decodeSvg(skipRes.dataUri)
+      const skipB = getRect(skipSvg, 'data-node-id', 'B')
+      const ac = getEdgePath(skipSvg, 'A', 'C')
+      expect(ac.routed).toBe('gutter')
+      for (const pt of sampleSvgPathPoints(ac.d)) {
+        const insideB =
+          pt.x >= skipB.x - 2 &&
+          pt.x <= skipB.x + skipB.w + 2 &&
+          pt.y >= skipB.y - 2 &&
+          pt.y <= skipB.y + skipB.h + 2
+        expect(insideB).toBe(false)
+      }
+
+      const multiRes = renderMermaidDiagram(
+        [
+          'flowchart TD',
+          'Start-->A',
+          'A-->B',
+          'B-->C',
+          'C-->|retry all|A',
+          'C-->|retry b|B',
+          'C-->End'
+        ].join('\n')
+      )
+      const multiSvg = decodeSvg(multiRes.dataUri)
+      const startBox = getRect(multiSvg, 'data-node-id', 'Start')
+      const aBox = getRect(multiSvg, 'data-node-id', 'A')
+      const bBox = getRect(multiSvg, 'data-node-id', 'B')
+      const cBox = getRect(multiSvg, 'data-node-id', 'C')
+      const endBox = getRect(multiSvg, 'data-node-id', 'End')
+
+      // Cycle-safe topological ordering keeps Start -> A -> B -> C -> End top-to-bottom
+      expect(startBox.y).toBeLessThan(aBox.y)
+      expect(aBox.y).toBeLessThan(bBox.y)
+      expect(bBox.y).toBeLessThan(cBox.y)
+      expect(cBox.y).toBeLessThan(endBox.y)
+
+      // Progressive distinct lanes for C-->B (inner) and C-->A (outer)
+      const cbPts = sampleSvgPathPoints(getEdgePath(multiSvg, 'C', 'B').d)
+      const caPts = sampleSvgPathPoints(getEdgePath(multiSvg, 'C', 'A').d)
+      const cbMaxX = Math.max(...cbPts.map((p) => p.x))
+      const caMaxX = Math.max(...caPts.map((p) => p.x))
+      expect(cbMaxX).toBeGreaterThan(bBox.x + bBox.w)
+      expect(caMaxX).toBeGreaterThan(cbMaxX + 20)
+      expect(caMaxX).toBeLessThan(multiRes.width)
+    })
+  })
+})

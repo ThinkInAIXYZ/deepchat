@@ -38,6 +38,9 @@
     "svgSanitizationFailed": "Содержание SVG не удалась проверка безопасности"
   },
   "chat": {
+    "acp": {
+      "checkConfig": "Проверить настройки ACP"
+    },
     "acpExtensions": {
       "active": "Active",
       "answerFailed": "The answer could not be submitted. Check the form and try again.",
@@ -243,6 +246,26 @@
       "failedTitle": "Не удалось сжать контекст",
       "noopDescription": "Пока нет новой истории разговора для сжатия.",
       "noopTitle": "Нет контекста для сжатия"
+    },
+    "composer": {
+      "commands": {
+        "acpFallback": "Команда сессии ACP",
+        "clear": "Очистить сообщения в текущем диалоге",
+        "compact": "Сжать контекст диалога, обобщив предыдущие сообщения",
+        "new": "Начать новую ветку диалога"
+      },
+      "mentions": {
+        "session": "Найти и сослаться на предыдущий диалог",
+        "skill": "Вызвать привязанный навык агента",
+        "workspace": "Сослаться на активный каталог рабочей области"
+      },
+      "suggestionKind": {
+        "command": "Команда",
+        "file": "Файл",
+        "mention": "Упоминание",
+        "session": "Сессия",
+        "skill": "Навык"
+      }
     },
     "contextOccupancy": {
       "details": "%{used} из %{capacity} токенов",
@@ -3546,18 +3569,28 @@
         "conflictSectionTitle": "Конфликты памяти (%{count})",
         "contentLabel": "Содержимое",
         "contentPlaceholder": "Напишите, что этот агент должен запомнить.",
+        "coreRuntimeUnavailable": "Основная среда выполнения недоступна.",
         "createdAt": "Создано %{date}",
         "dangerZoneDescription": "Необратимые разрушительные действия для этого агента.",
         "dangerZoneTitle": "Опасная зона",
+        "degradeLine": "Деградация: %{reason}",
+        "degradeReasons": {
+          "embedding_unavailable": "Эмбеддинги недоступны",
+          "none": "Нет",
+          "queue_backpressure": "Перегрузка очереди",
+          "vector_rebuilding": "Перестроение векторов"
+        },
         "detailTitle": "Сведения о памяти",
         "diagnosticsDescription": "Здесь показано только состояние конвейера, требующее действий.",
         "diagnosticsTitle": "Диагностика",
+        "directiveActionRejected": "Действие над директивой отклонено: %{reason}",
         "directiveCapacityDescription": "У каждого агента может быть до %{max} активных директив. Удалите активную директиву, прежде чем добавлять или подтверждать новую.",
         "directiveCapacityTitle": "Достигнут лимит активных директив",
         "directiveContentLabel": "Инструкция",
         "directiveCreateAction": "Активировать директиву",
         "directiveCreateDescription": "Директивы, созданные вручную, активируются сразу. Предложения модели остаются черновиками до вашего подтверждения.",
         "directiveCreateTitle": "Создать постоянную директиву",
+        "directiveDeleteAction": "Удалить директиву",
         "directiveDeleteDescription": "Директива немедленно перестанет применяться. Позже её можно создать снова.",
         "directiveDeleteTitle": "Удалить эту директиву?",
         "directiveDraftBadge": "Черновиков директив: %{count}",
@@ -3574,6 +3607,7 @@
         "directiveLength": "Инструкция %{content}/%{contentMax} · Тема %{topic}/%{topicMax}",
         "directiveListDescription": "%{active} активных · %{draft} ожидают подтверждения",
         "directiveListTitle": "Сохранённые директивы",
+        "directiveRejected": "Директива отклонена: %{reason}",
         "directiveRuntimeDisabled": "Неактивна, пока память отключена",
         "directiveRuntimeEnabled": "Применяется во время выполнения",
         "directiveSource": {
@@ -3590,6 +3624,7 @@
         "directiveSuppressPlaceholder": "Опишите, как агент должен обращаться с этой темой.",
         "directiveTopicLabel": "Совпавшая тема",
         "directiveTopicPlaceholder": "Точная тема или фраза, которую нужно скрыть из извлечённой памяти",
+        "directiveTopicRequired": "Для директив скрытия темы требуется указать тему.",
         "directiveTopicTooBroad": "Темы с символами CJK должны содержать не менее %{min} видимых символов, чтобы не скрывать несвязанные воспоминания.",
         "directiveTopicValue": "Тема: %{topic}",
         "disabledDescription": "Включите память перед добавлением новых записей для этого агента.",
@@ -3632,6 +3667,7 @@
         "loadMore": "Загрузить ещё",
         "maintenanceFailures": "Сбои обслуживания",
         "memoryCount": "%{active} активных · %{archived} в архиве",
+        "memoryCountUnavailable": "Количество записей памяти недоступно (не удалось загрузить статус)",
         "personaDraftBadge": "%{count} черновиков персоны",
         "personaDraftSectionTitle": "Черновики персоны (%{count})",
         "pipelineTitle": "Эмбеддинги и жизненный цикл",
@@ -3639,12 +3675,14 @@
         "providerPressure": "Нагрузка на провайдера",
         "providerPressureSummary": "Ограничение частоты %{rateLimited} · Ёмкость %{capacityRejected} · Истечение срока %{deadline} · Отменено %{aborted} · Позднее завершение %{lateSettled}",
         "providerQueued": "Запросы к провайдеру в очереди",
+        "rebuildVectorIndex": "Перестроить векторный индекс",
         "recallP50": "Извлечение p50 (ms)",
         "recallP95": "Извлечение p95 (ms)",
         "recentFailuresTitle": "Недавние ошибки",
         "refresh": "Обновить",
         "reindexIncomplete": "Перестроение векторного индекса не завершено: %{reason}. Содержимое памяти не потеряно; сейчас используется поиск по ключевым словам.",
         "reindexInternalReason": "Локальному конвейеру эмбеддингов не удалось завершить перестроение.",
+        "reindexStarted": "Переиндексация памяти запущена",
         "relatedMemoryUnavailable": "Связанное воспоминание недоступно",
         "relativeWeightsHint": "Веса относительные; более высокие значения сильнее влияют на ранжирование.",
         "resourceHighWater": "Пик процесса: хранилищ — %{stores}, аренд — %{leases}",
@@ -3661,7 +3699,8 @@
         "tabPersona": "Персона",
         "unsavedDescription": "Сохраните или отмените текущие правки перед переключением строки.",
         "unsavedTitle": "Несохраненные изменения",
-        "vectorResources": "Открытые векторные хранилища"
+        "vectorResources": "Открытые векторные хранилища",
+        "vectorStatusLine": "Вектор: %{status}"
       },
       "tabConfig": "Настройка",
       "tabManage": "Управление"
@@ -4024,9 +4063,11 @@
     "nowledgePlugin": {
       "activationFailed": "Connection saved, but plugin activation failed. The plugin is inactive; enable it again before using MCP.",
       "apiKey": "API key (optional)",
+      "apiKeySaved": "API-ключ сохранён",
       "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
       "clearConnections": "Clear connection",
       "description": "Connect to Nowledge Mem using your server address.",
+      "destinationChangedHint": "URL назначения изменён — существующий API-ключ не будет использован повторно автоматически. При необходимости введите учётные данные для нового сервера.",
       "enterKey": "Leave blank if your server does not require a key",
       "import": "Load configuration",
       "importReady": "Existing configuration loaded. Verify and save to finish importing.",
@@ -4034,19 +4075,25 @@
       "legacy": "Existing configuration",
       "legacyHint": "Verify and save after loading. Existing MCP entries are retained; disable the old entry after checking the plugin.",
       "loadFailed": "Could not load Nowledge Mem configuration.",
+      "noApiKey": "Без API-ключа",
       "openSettings": "Nowledge Mem → Open plugin settings",
       "replace": "API, MCP and conversation exports will use this address. Credentials for the previous address will be retained.",
       "replaceTitle": "Change connection?",
       "saveFailed": "Could not save the Nowledge Mem connection.",
+      "savedConnection": "Сохранённое подключение: %{url}",
       "savedKey": "Saved; leave blank to keep for the same destination",
       "selectTarget": "Verify a connection in Plugins > Nowledge Mem first.",
       "sendConfirm": "Send the conversation “%{title}” to %{url}?",
       "sendSession": "Send to Nowledge Mem",
       "sent": "Conversation saved to Nowledge Mem",
       "serverUrl": "Server URL",
+      "serverUrlRequired": "Требуется указать URL сервера.",
       "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+      "testSaveDraftFirst": "%{action} (Сначала сохраните черновик)",
       "title": "Nowledge Mem",
+      "unavailable": "Недоступно",
       "verified": "Connection verified and saved.",
+      "verifiedAt": "Проверено: %{time}",
       "verifySave": "Verify and save",
       "verifying": "Verifying…"
     },

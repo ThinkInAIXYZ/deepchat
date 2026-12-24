@@ -1,4 +1,4 @@
-import { computed, effect, keymap, Picker, signal, View } from 'nsh'
+import { computed, effect, keymap, Picker, signal, View, type InputRef } from 'nsh'
 import { Input as BaseInput } from 'nsh/base'
 import type { UserMessageInlineItem } from '@shared/types/agent-interface'
 import {
@@ -110,6 +110,45 @@ function guessMimeFromName(name: string): string {
   }
 }
 
+function isPastedTextOnlyFilePaths(
+  pasteText: string,
+  pastedUris: string[],
+  pastedFiles: File[]
+): boolean {
+  const trimmed = pasteText.trim()
+  if (!trimmed) return true
+  if (pastedUris.length === 0 && pastedFiles.length === 0) return false
+
+  const fileTokens = new Set<string>()
+  for (const rawUri of pastedUris) {
+    const cleanUri = rawUri.trim()
+    if (cleanUri) fileTokens.add(cleanUri)
+    const localPath = fileUriToLocalPath(cleanUri)
+    if (localPath) {
+      fileTokens.add(localPath)
+      const base = localPath.split(/[/\\]/).pop()
+      if (base) fileTokens.add(base)
+    }
+  }
+  for (const file of pastedFiles) {
+    const name = file.name?.trim()
+    if (name) fileTokens.add(name)
+  }
+
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  if (lines.length === 0) return true
+
+  return lines.every((line) => {
+    if (fileTokens.has(line)) return true
+    const decoded = fileUriToLocalPath(line)
+    if (decoded && fileTokens.has(decoded)) return true
+    return false
+  })
+}
+
 const registeredMentionWorkspaces = new Set<string>()
 
 /**
@@ -127,9 +166,11 @@ export function ChatComposer(props: ChatComposerProps = {}) {
   let suggestionQuerySeq = 0
   let lastHandledNavKey = ''
   let lastHandledNavAt = 0
+  let composerInputRef: InputRef | null = null
 
   const currentAgentId = () => activeSession()?.agentId ?? selectedAgentId() ?? 'deepchat'
   const currentProjectDir = () => activeSession()?.projectDir ?? selectedProjectPath() ?? null
+  const isNewTurnLocked = () => !activeSessionId() && isSubmittingNewTurn()
   const draft = () => getComposerDraft(activeSessionId(), currentAgentId())
   const text = () => draft().text
   const attachments = () => draft().attachments
@@ -341,6 +382,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
   }
 
   const updateText = (next: string) => {
+    if (isNewTurnLocked()) return
     updateComposerDraft(activeSessionId(), (prev) => ({ ...prev, text: next }), currentAgentId())
     const trig = detectComposerTrigger(next)
     if (trig) {
@@ -824,11 +866,21 @@ export function ChatComposer(props: ChatComposerProps = {}) {
           onSelect={(item) => void applySuggestion(item)}
         />
 
-        <View class="rounded-2xl border border-input/70 bg-card overflow-hidden">
+        <View
+          class="rounded-2xl border border-input/70 bg-card overflow-hidden"
+          onFileDrop={(ev) => {
+            if (isNewTurnLocked()) return
+            const droppedUris = ev.uris ?? []
+            if (droppedUris.length > 0) {
+              void handlePasteEvent([], droppedUris, activeSessionId(), currentAgentId())
+            }
+          }}
+        >
           <AttachmentShelf
             attachments={attachments()}
             inlineItems={inlineItems()}
-            onRemove={(id) =>
+            onRemove={(id) => {
+              if (isNewTurnLocked()) return
               updateComposerDraft(
                 activeSessionId(),
                 (prev) => ({
@@ -837,8 +889,9 @@ export function ChatComposer(props: ChatComposerProps = {}) {
                 }),
                 currentAgentId()
               )
-            }
-            onRemoveInlineItem={(idx) =>
+            }}
+            onRemoveInlineItem={(idx) => {
+              if (isNewTurnLocked()) return
               updateComposerDraft(
                 activeSessionId(),
                 (prev) => ({
@@ -847,7 +900,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
                 }),
                 currentAgentId()
               )
-            }
+            }}
           />
 
           <View
@@ -856,27 +909,34 @@ export function ChatComposer(props: ChatComposerProps = {}) {
             style={{ minHeight: 62, maxHeight: 180 }}
           >
             <BaseInput
+              ref={(r) => {
+                composerInputRef = r
+              }}
               testID="chat-composer-input"
               multiline
+              readonly={isNewTurnLocked()}
+              pasteBehavior="report"
               value={text()}
               placeholder={tr('chat.input.placeholder')}
               submitBehavior="submit"
-              class="flex-1 text-sm text-foreground"
+              class={`flex-1 text-sm text-foreground${isNewTurnLocked() ? ' opacity-60' : ''}`}
               style={{ fontSize: Math.round(14 * uiFontScale()) }}
               onChange={(ev) => updateText(ev.value)}
               onCompositionChange={(ev) => isComposing.set(ev.composing)}
               onKeyDown={(ev) => {
-                if (!hasOpenSuggestions() || isComposing()) return
+                if (!hasOpenSuggestions() || isComposing() || isNewTurnLocked()) return
                 if (ev.key === 'ArrowDown') handleSuggestionKeyAction('down')
                 else if (ev.key === 'ArrowUp') handleSuggestionKeyAction('up')
                 else if (ev.key === 'Tab') handleSuggestionKeyAction('accept')
                 else if (ev.key === 'Escape') handleSuggestionKeyAction('dismiss')
               }}
               onPaste={(ev) => {
+                if (isNewTurnLocked()) return
                 const targetSid = activeSessionId()
                 const targetAid = currentAgentId()
-                if (ev.tooLarge && ev.tooLarge.length > 0) {
-                  for (const oversized of ev.tooLarge) {
+                const oversizedList = ev.tooLarge ?? []
+                if (oversizedList.length > 0) {
+                  for (const oversized of oversizedList) {
                     pushToast({
                       title: tr('common.error.operationFailed'),
                       description: `${oversized.name} (${Math.round(oversized.size / 1024 / 1024)} MB)`,
@@ -889,6 +949,31 @@ export function ChatComposer(props: ChatComposerProps = {}) {
                 const pastedUris = ev.uris ?? []
                 if (pastedFiles.length > 0 || pastedUris.length > 0) {
                   void handlePasteEvent(pastedFiles, pastedUris, targetSid, targetAid)
+                }
+
+                // With pasteBehavior="report", insert genuine user text via InputRef.insertText
+                // while suppressing macOS synthetic file path / URI text on file pastes (S02).
+                const pasteText = ev.text ?? ''
+                if (pasteText && !isPastedTextOnlyFilePaths(pasteText, pastedUris, pastedFiles)) {
+                  if (composerInputRef) {
+                    composerInputRef.insertText(pasteText)
+                  } else {
+                    updateText(`${text()}${pasteText}`)
+                  }
+                } else if (
+                  !pasteText &&
+                  !ev.html &&
+                  pastedFiles.length === 0 &&
+                  pastedUris.length === 0 &&
+                  oversizedList.length === 0
+                ) {
+                  // Surface explicit feedback when host delivers no readable payload for a paste gesture (R06)
+                  pushToast({
+                    title: tr('common.error.operationFailed'),
+                    description: tr('chat.input.fileSelect'),
+                    tone: 'warning',
+                    durationMs: 3200
+                  })
                 }
               }}
               onSubmit={() => {
@@ -904,8 +989,11 @@ export function ChatComposer(props: ChatComposerProps = {}) {
               Boolean(text().trim() || attachments().length > 0) &&
               !(isSubmittingNewTurn() && !activeSessionId())
             }
-            onAttachFile={() => void handleAttachFiles()}
+            onAttachFile={() => {
+              if (!isNewTurnLocked()) void handleAttachFiles()
+            }}
             onInsertVoiceTranscript={(transcript) => {
+              if (isNewTurnLocked()) return
               const cur = text()
               updateText(cur ? `${cur} ${transcript}` : transcript)
             }}

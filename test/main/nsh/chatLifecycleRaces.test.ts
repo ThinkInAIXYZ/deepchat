@@ -841,3 +841,54 @@ describe('R07: Interrupted assistant error messages without explicit error block
     expect(shouldRenderAssistantErrorFallback(pendingMsg)).toBe(false)
   })
 })
+
+describe('S01: NewThread submission preserves post-snapshot input and clears cleanly on normal submit', () => {
+  it('retains extra text appended during slow session creation instead of wiping the whole draft', async () => {
+    const createGate = deferred<{ session: { id: string; title: string; agentId: string } }>()
+    mockState.sessionClient.create.mockReturnValue(createGate.promise)
+
+    updateComposerDraft(
+      null,
+      () => ({
+        text: 'Reply only PINE-292. No tools.',
+        attachments: [],
+        inlineItems: []
+      }),
+      'deepchat'
+    )
+
+    const sendPromise = sendChatMessage('Reply only PINE-292. No tools.', [], [])
+    expect(isSubmittingNewTurn()).toBe(true)
+
+    // Simulate extra text appended while sessions.create is still pending
+    updateComposerDraft(null, (prev) => ({ ...prev, text: `${prev.text} UNSENT-921` }), 'deepchat')
+
+    createGate.resolve({
+      session: { id: 'sess-s01', title: 'PINE-292', agentId: 'deepchat' }
+    })
+    expect(await sendPromise).toBe(true)
+    expect(isSubmittingNewTurn()).toBe(false)
+
+    // Sent message contains only the original snapshot; appended tail stays in the new-thread draft
+    expect(mockState.sessionClient.create).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Reply only PINE-292. No tools.' })
+    )
+    expect(getComposerDraft(null, 'deepchat').text).toBe('UNSENT-921')
+    clearComposerDraft(null, 'deepchat')
+  })
+
+  it('clears the new-thread draft cleanly when nothing was appended after submit', async () => {
+    mockState.sessionClient.create.mockResolvedValue({
+      session: { id: 'sess-s01-clean', title: 'Clean', agentId: 'deepchat' }
+    })
+
+    updateComposerDraft(
+      null,
+      () => ({ text: 'Normal message', attachments: [], inlineItems: [] }),
+      'deepchat'
+    )
+
+    expect(await sendChatMessage('Normal message', [], [])).toBe(true)
+    expect(getComposerDraft(null, 'deepchat').text).toBe('')
+  })
+})

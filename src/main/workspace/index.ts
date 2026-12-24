@@ -549,15 +549,19 @@ export class WorkspaceService implements WorkspaceServicePort {
       return 'markdown'
     }
 
-    if (mimeType === 'text/html' || mimeType === 'application/xhtml+xml') {
+    if (
+      mimeType === 'text/html' ||
+      mimeType === 'application/xhtml+xml' ||
+      ['.html', '.htm', '.xhtml'].includes(extension)
+    ) {
       return 'html'
     }
 
-    if (mimeType === 'application/pdf') {
+    if (mimeType === 'application/pdf' || extension === '.pdf') {
       return 'pdf'
     }
 
-    if (mimeType === 'image/svg+xml') {
+    if (mimeType === 'image/svg+xml' || extension === '.svg') {
       return 'svg'
     }
 
@@ -872,6 +876,18 @@ export class WorkspaceService implements WorkspaceServicePort {
       const workspaceRoot = this.getWorkspaceRootForPath(normalizedPreparedPath)
       if (!workspaceRoot && !this.allowedExactPaths.has(normalizedPreparedPath)) return null
       const kind = this.resolvePreviewKind(preparedFile.mimeType, normalizedPreparedPath)
+      let previewContent =
+        kind === 'image' ? (preparedFile.thumbnail ?? '') : (preparedFile.content ?? '')
+      if (kind === 'svg' && !previewContent) {
+        try {
+          const stat = await fs.promises.stat(normalizedPreparedPath)
+          if (stat.size <= 2 * 1024 * 1024) {
+            previewContent = await fs.promises.readFile(normalizedPreparedPath, 'utf-8')
+          }
+        } catch {
+          // leave empty if unreadable
+        }
+      }
 
       return {
         path: normalizedPreparedPath,
@@ -881,7 +897,7 @@ export class WorkspaceService implements WorkspaceServicePort {
         name: preparedFile.name,
         mimeType: preparedFile.mimeType,
         kind,
-        content: kind === 'image' ? (preparedFile.thumbnail ?? '') : (preparedFile.content ?? ''),
+        content: previewContent,
         previewUrl: this.resolvePreviewUrl(workspaceRoot, normalizedPreparedPath, kind),
         thumbnail: preparedFile.thumbnail,
         language: this.inferLanguage(normalizedPreparedPath, kind),

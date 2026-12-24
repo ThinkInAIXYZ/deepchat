@@ -3452,7 +3452,23 @@
       },
       "directiveTopicValue": "Sujet : {topic}",
       "directiveDeleteTitle": "Supprimer cette directive ?",
-      "directiveDeleteDescription": "La directive cessera de s’appliquer immédiatement. Vous pourrez la recréer plus tard."
+      "directiveDeleteDescription": "La directive cessera de s’appliquer immédiatement. Vous pourrez la recréer plus tard.",
+      "rebuildVectorIndex": "Reconstruire l'index vectoriel",
+      "reindexStarted": "Réindexation de la mémoire démarrée",
+      "vectorStatusLine": "Vecteur : {status}",
+      "degradeLine": "Dégradation : {reason}",
+      "degradeReasons": {
+        "none": "Aucune",
+        "embedding_unavailable": "Embedding indisponible",
+        "queue_backpressure": "Contre-pression de la file d'attente",
+        "vector_rebuilding": "Reconstruction vectorielle"
+      },
+      "coreRuntimeUnavailable": "Le moteur d'exécution principal est indisponible.",
+      "memoryCountUnavailable": "Nombre de souvenirs indisponible (échec du chargement du statut)",
+      "directiveTopicRequired": "Un sujet est requis pour les directives de masquage de sujet.",
+      "directiveRejected": "Directive rejetée : {reason}",
+      "directiveActionRejected": "Action sur la directive rejetée : {reason}",
+      "directiveDeleteAction": "Supprimer la directive"
     }
   },
   "pluginsHub": {
@@ -3607,6 +3623,14 @@
     "clearConfirm": "Désactiver le plugin et supprimer la connexion enregistrée ainsi que les clés conservées pour les adresses précédentes ? Les souvenirs dans Mem et les connexions des autres outils seront conservés.",
     "apiKey": "Clé API (facultatif)",
     "replaceTitle": "Modifier la connexion ?",
-    "summary": "Conservez conversations, décisions et découvertes des agents entre outils d'IA, avec une mémoire qui grandit au fil du temps."
+    "summary": "Conservez conversations, décisions et découvertes des agents entre outils d'IA, avec une mémoire qui grandit au fil du temps.",
+    "unavailable": "Indisponible",
+    "serverUrlRequired": "L'URL du serveur est requise.",
+    "savedConnection": "Connexion enregistrée : {url}",
+    "apiKeySaved": "Clé API enregistrée",
+    "noApiKey": "Aucune clé API",
+    "verifiedAt": "Vérifiée : {time}",
+    "destinationChangedHint": "L'URL de destination a changé : la clé API existante ne sera pas réutilisée automatiquement. Saisissez les identifiants du nouveau serveur si nécessaire.",
+    "testSaveDraftFirst": "{action} (Enregistrez le brouillon d’abord)"
   }
 }

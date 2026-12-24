@@ -1,7 +1,10 @@
 {
   "sessionReference": {
     "copy": "Kopiuj odwołanie do sesji",
-    "groups": { "session": "Sesje", "file": "Pliki" },
+    "groups": {
+      "session": "Sesje",
+      "file": "Pliki"
+    },
     "open": "Otwórz {title}",
     "unavailableTitle": "Odwołanie do sesji jest niedostępne",
     "unavailableDescription": "Ta sesja została usunięta, zresetowana lub nie jest już dostępna.",
@@ -741,6 +744,29 @@
     "workdirMissing": {
       "title": "Nie znaleziono katalogu roboczego",
       "description": "Folder mógł zostać przeniesiony lub usunięty. Wybierz inny."
+    }
+  },
+  "acp": {
+    "checkConfig": "Sprawdź konfigurację ACP"
+  },
+  "composer": {
+    "commands": {
+      "compact": "Podsumuj wcześniejsze tury, aby skompresować kontekst rozmowy",
+      "new": "Rozpocznij nowy wątek rozmowy",
+      "clear": "Wyczyść wiadomości w bieżącej rozmowie",
+      "acpFallback": "Polecenie sesji ACP"
+    },
+    "mentions": {
+      "workspace": "Odwołaj się do aktywnego katalogu obszaru roboczego",
+      "session": "Wyszukaj i odwołaj się do poprzedniej rozmowy",
+      "skill": "Wywołaj przypisaną umiejętność agenta"
+    },
+    "suggestionKind": {
+      "file": "Plik",
+      "skill": "Umiejętność",
+      "session": "Sesja",
+      "command": "Polecenie",
+      "mention": "Wzmianka"
     }
   }
 }

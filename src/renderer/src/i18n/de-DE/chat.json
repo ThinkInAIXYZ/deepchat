@@ -1,7 +1,10 @@
 {
   "sessionReference": {
     "copy": "Sitzungsreferenz kopieren",
-    "groups": { "session": "Sitzungen", "file": "Dateien" },
+    "groups": {
+      "session": "Sitzungen",
+      "file": "Dateien"
+    },
     "open": "{title} öffnen",
     "unavailableTitle": "Sitzungsreferenz nicht verfügbar",
     "unavailableDescription": "Diese Sitzung wurde gelöscht, zurückgesetzt oder ist nicht mehr verfügbar.",
@@ -741,6 +744,29 @@
     "workdirMissing": {
       "title": "Arbeitsverzeichnis nicht gefunden",
       "description": "Der Ordner wurde möglicherweise verschoben oder gelöscht. Wählen Sie einen anderen."
+    }
+  },
+  "acp": {
+    "checkConfig": "ACP-Konfiguration prüfen"
+  },
+  "composer": {
+    "commands": {
+      "compact": "Frühere Schritte zusammenfassen, um den Gesprächskontext zu komprimieren",
+      "new": "Einen neuen Gesprächsverlauf starten",
+      "clear": "Nachrichten im aktuellen Gespräch löschen",
+      "acpFallback": "ACP-Sitzungsbefehl"
+    },
+    "mentions": {
+      "workspace": "Aktives Arbeitsbereichsverzeichnis referenzieren",
+      "session": "Ein früheres Gespräch suchen und referenzieren",
+      "skill": "Einen gebundenen Agent-Skill aufrufen"
+    },
+    "suggestionKind": {
+      "file": "Datei",
+      "skill": "Skill",
+      "session": "Sitzung",
+      "command": "Befehl",
+      "mention": "Erwähnung"
     }
   }
 }

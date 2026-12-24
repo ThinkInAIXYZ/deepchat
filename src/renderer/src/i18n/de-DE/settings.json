@@ -3452,7 +3452,23 @@
       },
       "directiveTopicValue": "Thema: {topic}",
       "directiveDeleteTitle": "Diese Anweisung löschen?",
-      "directiveDeleteDescription": "Die Anweisung gilt sofort nicht mehr. Du kannst sie später erneut erstellen."
+      "directiveDeleteDescription": "Die Anweisung gilt sofort nicht mehr. Du kannst sie später erneut erstellen.",
+      "rebuildVectorIndex": "Vektorindex neu aufbauen",
+      "reindexStarted": "Neuindizierung des Speichers gestartet",
+      "vectorStatusLine": "Vektor: {status}",
+      "degradeLine": "Einschränkung: {reason}",
+      "degradeReasons": {
+        "none": "Keine",
+        "embedding_unavailable": "Embedding nicht verfügbar",
+        "queue_backpressure": "Warteschlangen-Rückstau",
+        "vector_rebuilding": "Vektorindex wird neu aufgebaut"
+      },
+      "coreRuntimeUnavailable": "Die Kernlaufzeit ist nicht verfügbar.",
+      "memoryCountUnavailable": "Speicheranzahl nicht verfügbar (Status konnte nicht geladen werden)",
+      "directiveTopicRequired": "Für Themen-Unterdrückungsanweisungen ist ein Thema erforderlich.",
+      "directiveRejected": "Anweisung abgelehnt: {reason}",
+      "directiveActionRejected": "Anweisungsaktion abgelehnt: {reason}",
+      "directiveDeleteAction": "Anweisung löschen"
     }
   },
   "pluginsHub": {
@@ -3607,6 +3623,14 @@
     "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
     "apiKey": "API key (optional)",
     "replaceTitle": "Change connection?",
-    "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time."
+    "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+    "unavailable": "Nicht verfügbar",
+    "serverUrlRequired": "Server-URL ist erforderlich.",
+    "savedConnection": "Gespeicherte Verbindung: {url}",
+    "apiKeySaved": "API-Schlüssel gespeichert",
+    "noApiKey": "Kein API-Schlüssel",
+    "verifiedAt": "Verifiziert: {time}",
+    "destinationChangedHint": "Die Ziel-URL wurde geändert — der vorhandene API-Schlüssel wird nicht automatisch wiederverwendet. Geben Sie bei Bedarf Anmeldedaten für den neuen Server ein.",
+    "testSaveDraftFirst": "{action} (Entwurf zuerst speichern)"
   }
 }

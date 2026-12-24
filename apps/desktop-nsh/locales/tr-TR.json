@@ -38,6 +38,9 @@
     "svgSanitizationFailed": "SVG içeriği güvenlik doğrulamasında başarısız oldu"
   },
   "chat": {
+    "acp": {
+      "checkConfig": "ACP Yapılandırmasını Kontrol Et"
+    },
     "acpExtensions": {
       "active": "Active",
       "answerFailed": "The answer could not be submitted. Check the form and try again.",
@@ -243,6 +246,26 @@
       "failedTitle": "Sıkıştırma başarısız oldu",
       "noopDescription": "Henüz sıkıştırılacak yeni bir konuşma geçmişi yok.",
       "noopTitle": "Sıkıştırılacak bağlam yok"
+    },
+    "composer": {
+      "commands": {
+        "acpFallback": "ACP oturum komutu",
+        "clear": "Geçerli sohbetteki mesajları temizle",
+        "compact": "Sohbet bağlamını sıkıştırmak için önceki turları özetle",
+        "new": "Yeni bir sohbet dizisi başlat"
+      },
+      "mentions": {
+        "session": "Önceki bir sohbeti ara ve referans ver",
+        "skill": "Bağlı bir ajan becerisini çağır",
+        "workspace": "Etkin çalışma alanı dizinine referans ver"
+      },
+      "suggestionKind": {
+        "command": "Komut",
+        "file": "Dosya",
+        "mention": "Bahsetme",
+        "session": "Oturum",
+        "skill": "Beceri"
+      }
     },
     "contextOccupancy": {
       "details": "%{capacity} tokenın %{used} kadarı",
@@ -3546,18 +3569,28 @@
         "conflictSectionTitle": "Bellek çakışmaları (%{count})",
         "contentLabel": "İçerik",
         "contentPlaceholder": "Bu ajanın hatırlaması gereken şeyi yazın.",
+        "coreRuntimeUnavailable": "Çekirdek çalışma zamanı kullanılamıyor.",
         "createdAt": "%{date} tarihinde oluşturuldu",
         "dangerZoneDescription": "Bu ajan için kalıcı yıkıcı işlemler.",
         "dangerZoneTitle": "Tehlikeli bölge",
+        "degradeLine": "Düşüm: %{reason}",
+        "degradeReasons": {
+          "embedding_unavailable": "Gömme hizmeti kullanılamıyor",
+          "none": "Yok",
+          "queue_backpressure": "Kuyruk geri basıncı",
+          "vector_rebuilding": "Vektör yeniden oluşturuluyor"
+        },
         "detailTitle": "Bellek ayrıntıları",
         "diagnosticsDescription": "Burada yalnızca işlem yapılabilir işlem hattı durumu gösterilir.",
         "diagnosticsTitle": "Tanılama",
+        "directiveActionRejected": "Yönerge işlemi reddedildi: %{reason}",
         "directiveCapacityDescription": "Her ajanın en fazla %{max} etkin yönergesi olabilir. Yeni bir yönerge eklemeden veya onaylamadan önce etkin bir yönergeyi silin.",
         "directiveCapacityTitle": "Etkin yönerge sınırına ulaşıldı",
         "directiveContentLabel": "Talimat",
         "directiveCreateAction": "Yönergeyi etkinleştir",
         "directiveCreateDescription": "Elle oluşturulan yönergeler hemen etkinleşir. Model önerileri siz onaylayana kadar taslak olarak kalır.",
         "directiveCreateTitle": "Kalıcı yönerge oluştur",
+        "directiveDeleteAction": "Yönergeyi sil",
         "directiveDeleteDescription": "Yönerge hemen uygulanmayı bırakır. Daha sonra yeniden oluşturabilirsiniz.",
         "directiveDeleteTitle": "Bu yönerge silinsin mi?",
         "directiveDraftBadge": "%{count} yönerge taslağı",
@@ -3574,6 +3607,7 @@
         "directiveLength": "Talimat %{content}/%{contentMax} · Konu %{topic}/%{topicMax}",
         "directiveListDescription": "%{active} etkin · %{draft} onay bekliyor",
         "directiveListTitle": "Kaydedilmiş yönergeler",
+        "directiveRejected": "Yönerge reddedildi: %{reason}",
         "directiveRuntimeDisabled": "Bellek kapalıyken etkin değil",
         "directiveRuntimeEnabled": "Çalışma zamanında uygulanır",
         "directiveSource": {
@@ -3590,6 +3624,7 @@
         "directiveSuppressPlaceholder": "Ajanın bu konuyu nasıl ele alması gerektiğini açıklayın.",
         "directiveTopicLabel": "Eşleşen konu",
         "directiveTopicPlaceholder": "Geri çağrılan bellekten bastırılacak tam konu veya ifade",
+        "directiveTopicRequired": "Konu gizleme yönergeleri için bir konu gereklidir.",
         "directiveTopicTooBroad": "CJK karakterleri içeren konuların ilgisiz anıları bastırmaması için en az %{min} görünür karakter içermesi gerekir.",
         "directiveTopicValue": "Konu: %{topic}",
         "disabledDescription": "Bu ajan için yeni satırlar eklemeden önce belleği açın.",
@@ -3632,6 +3667,7 @@
         "loadMore": "Daha fazla yükle",
         "maintenanceFailures": "Bakım hataları",
         "memoryCount": "%{active} etkin · %{archived} arşivlendi",
+        "memoryCountUnavailable": "Bellek sayıları kullanılamıyor (durum yüklenemedi)",
         "personaDraftBadge": "%{count} kişilik taslağı",
         "personaDraftSectionTitle": "Kişilik taslakları (%{count})",
         "pipelineTitle": "Gömme ve yaşam döngüsü",
@@ -3639,12 +3675,14 @@
         "providerPressure": "Sağlayıcı yükü",
         "providerPressureSummary": "Hız sınırı %{rateLimited} · Kapasite %{capacityRejected} · Zaman aşımı %{deadline} · İptal %{aborted} · Geç tamamlanma %{lateSettled}",
         "providerQueued": "Kuyruktaki sağlayıcı istekleri",
+        "rebuildVectorIndex": "Vektör Dizinini Yeniden Oluştur",
         "recallP50": "Geri çağırma p50 (ms)",
         "recallP95": "Geri çağırma p95 (ms)",
         "recentFailuresTitle": "Son hatalar",
         "refresh": "Yenile",
         "reindexIncomplete": "Vektör dizini yeniden oluşturulamadı: %{reason}. Bellek içeriği kaybolmadı; şu anda anahtar kelimeyle geri çağırma kullanılıyor.",
         "reindexInternalReason": "Yerel gömme işlem hattı yeniden oluşturmayı tamamlayamadı.",
+        "reindexStarted": "Bellek yeniden dizinleme başlatıldı",
         "relatedMemoryUnavailable": "İlgili bellek kullanılamıyor",
         "relativeWeightsHint": "Ağırlıklar görecelidir; daha yüksek değerler sıralamayı daha fazla etkiler.",
         "resourceHighWater": "Süreç tepe noktası: %{stores} depo, %{leases} kiralama",
@@ -3661,7 +3699,8 @@
         "tabPersona": "Kişilik",
         "unsavedDescription": "Satır değiştirmeden önce mevcut düzenlemeleri kaydedin veya atın.",
         "unsavedTitle": "Kaydedilmemiş değişiklikler",
-        "vectorResources": "Açık vektör depoları"
+        "vectorResources": "Açık vektör depoları",
+        "vectorStatusLine": "Vektör: %{status}"
       },
       "tabConfig": "Yapılandırma",
       "tabManage": "Yönet"
@@ -4024,9 +4063,11 @@
     "nowledgePlugin": {
       "activationFailed": "Connection saved, but plugin activation failed. The plugin is inactive; enable it again before using MCP.",
       "apiKey": "API key (optional)",
+      "apiKeySaved": "API anahtarı kayıtlı",
       "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
       "clearConnections": "Clear connection",
       "description": "Connect to Nowledge Mem using your server address.",
+      "destinationChangedHint": "Hedef URL değişti — mevcut API anahtarı otomatik olarak yeniden kullanılmayacak. Gerekirse yeni sunucu için kimlik bilgilerini girin.",
       "enterKey": "Leave blank if your server does not require a key",
       "import": "Load configuration",
       "importReady": "Existing configuration loaded. Verify and save to finish importing.",
@@ -4034,19 +4075,25 @@
       "legacy": "Existing configuration",
       "legacyHint": "Verify and save after loading. Existing MCP entries are retained; disable the old entry after checking the plugin.",
       "loadFailed": "Could not load Nowledge Mem configuration.",
+      "noApiKey": "API anahtarı yok",
       "openSettings": "Nowledge Mem → Open plugin settings",
       "replace": "API, MCP and conversation exports will use this address. Credentials for the previous address will be retained.",
       "replaceTitle": "Change connection?",
       "saveFailed": "Could not save the Nowledge Mem connection.",
+      "savedConnection": "Kayıtlı bağlantı: %{url}",
       "savedKey": "Saved; leave blank to keep for the same destination",
       "selectTarget": "Verify a connection in Plugins > Nowledge Mem first.",
       "sendConfirm": "Send the conversation “%{title}” to %{url}?",
       "sendSession": "Send to Nowledge Mem",
       "sent": "Conversation saved to Nowledge Mem",
       "serverUrl": "Server URL",
+      "serverUrlRequired": "Sunucu URL’si gereklidir.",
       "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+      "testSaveDraftFirst": "%{action} (Önce taslağı kaydedin)",
       "title": "Nowledge Mem",
+      "unavailable": "Kullanılamıyor",
       "verified": "Connection verified and saved.",
+      "verifiedAt": "Doğrulandı: %{time}",
       "verifySave": "Verify and save",
       "verifying": "Verifying…"
     },

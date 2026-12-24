@@ -117,8 +117,8 @@ export function WorkspacePanel() {
     <View class="flex-1 bg-background">
       <View class="px-3 py-2 border-b border-border bg-card gap-2">
         <View class="flex-row items-center justify-between gap-2">
-          <View class="flex-row items-center gap-1.5 flex-1">
-            <Text class="text-xs font-semibold text-foreground truncate">
+          <View class="flex-row items-center gap-1.5 flex-1 min-w-0 overflow-hidden">
+            <Text class="text-xs font-semibold text-foreground truncate flex-1">
               {activeSessionWorkspacePath() ??
                 (offlinePreviewMode() ? '/workspace' : tr('chat.workspace.title'))}
             </Text>
@@ -126,7 +126,7 @@ export function WorkspacePanel() {
               {(branch) => <Badge label={branch()} variant="outline" />}
             </If>
           </View>
-          <View class="flex-row items-center gap-1">
+          <View class="flex-row items-center gap-1 shrink-0">
             <Button
               variant="ghost"
               size="icon"

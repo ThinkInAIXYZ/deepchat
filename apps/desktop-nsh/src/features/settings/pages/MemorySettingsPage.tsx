@@ -72,39 +72,92 @@ function healthStatusLabel(status: ContentFreeMemoryHealth['status']): string {
   }
 }
 
+function degradeReasonLabel(reason: ContentFreeMemoryHealth['degradeReason']): string {
+  switch (reason) {
+    case 'none':
+      return tr('settings.memory.redesign.degradeReasons.none')
+    case 'embedding_unavailable':
+      return tr('settings.memory.redesign.degradeReasons.embedding_unavailable')
+    case 'queue_backpressure':
+      return tr('settings.memory.redesign.degradeReasons.queue_backpressure')
+    case 'vector_rebuilding':
+      return tr('settings.memory.redesign.degradeReasons.vector_rebuilding')
+  }
+}
+
+function directiveStatusLabel(status: MemoryDirectiveItem['status']): string {
+  switch (status) {
+    case 'active':
+      return tr('settings.memory.redesign.directiveStatus.active')
+    case 'draft':
+      return tr('settings.memory.redesign.directiveStatus.draft')
+    case 'rejected':
+      return tr('settings.memory.redesign.directiveStatus.rejected')
+    default:
+      return status
+  }
+}
+
+function directiveRejectionReasonLabel(reason: string): string {
+  switch (reason) {
+    case 'capacity':
+      return tr('settings.memory.redesign.directiveCapacityTitle')
+    case 'unavailable':
+      return tr('settings.deepchatAgents.memoryManager.commandRejected.unavailable')
+    case 'not-found':
+      return tr('settings.deepchatAgents.memoryManager.commandRejected.notFound')
+    case 'invalid-state':
+      return tr('settings.deepchatAgents.memoryManager.commandRejected.invalidState')
+    case 'conflict':
+      return tr('settings.deepchatAgents.memoryManager.commandRejected.conflict')
+    case 'stale':
+      return tr('settings.deepchatAgents.memoryManager.commandRejected.stale')
+    case 'anchored':
+      return tr('settings.deepchatAgents.memoryManager.commandRejected.anchored')
+    default:
+      return reason
+  }
+}
+
 function vectorStatusBadge(h: ContentFreeMemoryHealth): {
   label: string
   variant: 'outline' | 'secondary' | 'success' | 'warning' | 'destructive'
 } {
+  const formatVector = (status: string) =>
+    tr('settings.memory.redesign.vectorStatusLine', { status })
   switch (h.vectorStatus) {
     case 'disabled':
       return {
-        label: `Vector: ${tr('settings.acp.disabledBadge')}`,
+        label: formatVector(tr('settings.acp.disabledBadge')),
         variant: 'outline'
       }
     case 'failed':
       return {
-        label: `Vector: ${tr('settings.deepchatAgents.memoryManager.health.failed')} (${h.warmupFailed ?? 0})`,
+        label: formatVector(
+          `${tr('settings.deepchatAgents.memoryManager.health.failed')} (${h.warmupFailed ?? 0})`
+        ),
         variant: 'destructive'
       }
     case 'ready':
       return {
-        label: `Vector: ${tr('settings.acp.auth.status.succeeded')}`,
+        label: formatVector(tr('settings.acp.auth.status.succeeded')),
         variant: 'success'
       }
     case 'idle_empty':
       return {
-        label: `Vector: ${tr('settings.ocr.processStates.idle')} (${tr('settings.memory.redesign.emptyTitle')})`,
+        label: formatVector(
+          `${tr('settings.ocr.processStates.idle')} (${tr('settings.memory.redesign.emptyTitle')})`
+        ),
         variant: 'secondary'
       }
     case 'uninitialized':
       return {
-        label: `Vector: ${tr('settings.cronJobs.detail.neverRun')}`,
+        label: formatVector(tr('settings.cronJobs.detail.neverRun')),
         variant: 'warning'
       }
     default:
       return {
-        label: `Vector: ${tr('chat.acpExtensions.unknown')}`,
+        label: formatVector(tr('chat.acpExtensions.unknown')),
         variant: 'outline'
       }
   }
@@ -334,7 +387,7 @@ export function MemorySettingsPage() {
       } else {
         pushToast({
           title: tr('common.error.operationFailed'),
-          description: 'Core runtime is unavailable.',
+          description: tr('settings.memory.redesign.coreRuntimeUnavailable'),
           tone: 'error'
         })
       }
@@ -362,11 +415,11 @@ export function MemorySettingsPage() {
     const topic = newDirectiveTopic().trim()
     if (!content || directiveBusy()) return
     if (kind === 'suppress_topic' && !topic) {
-      directiveError.set('Topic is required for suppress_topic directives.')
+      directiveError.set(tr('settings.memory.redesign.directiveTopicRequired'))
       return
     }
     if (coreStatus().state !== 'ready') {
-      directiveError.set('Core runtime is unavailable.')
+      directiveError.set(tr('settings.memory.redesign.coreRuntimeUnavailable'))
       return
     }
     directiveBusy.set(true)
@@ -378,7 +431,11 @@ export function MemorySettingsPage() {
           : { kind: 'instruction' as const, content }
       const res = await createMemoryClient().createDirective(agentId(), payload)
       if (res.action === 'rejected') {
-        directiveError.set(`Directive rejected: ${res.reason}`)
+        directiveError.set(
+          tr('settings.memory.redesign.directiveRejected', {
+            reason: directiveRejectionReasonLabel(res.reason)
+          })
+        )
         return
       }
       newDirectiveText.set('')
@@ -407,7 +464,11 @@ export function MemorySettingsPage() {
             ? await client.rejectDirective(agentId(), directiveId)
             : await client.deleteDirective(agentId(), directiveId)
       if (res.action === 'rejected') {
-        directiveError.set(`Directive action rejected: ${res.reason}`)
+        directiveError.set(
+          tr('settings.memory.redesign.directiveActionRejected', {
+            reason: directiveRejectionReasonLabel(res.reason)
+          })
+        )
       }
       await refreshMemory(agentId())
     } catch (error) {
@@ -436,11 +497,11 @@ export function MemorySettingsPage() {
     if (nowledgeBusy()) return
     const baseUrl = nowledgeDraftUrl().trim()
     if (!baseUrl) {
-      nowledgeActionError.set('Server URL is required.')
+      nowledgeActionError.set(tr('settings.nowledgePlugin.serverUrlRequired'))
       return
     }
     if (coreStatus().state !== 'ready') {
-      nowledgeActionError.set('Core runtime is unavailable.')
+      nowledgeActionError.set(tr('settings.memory.redesign.coreRuntimeUnavailable'))
       return
     }
     // I11: Changing destination must prompt explicitly and NEVER silently reuse old credentials
@@ -488,7 +549,7 @@ export function MemorySettingsPage() {
   const clearNowledgeConnections = async () => {
     if (nowledgeBusy()) return
     if (coreStatus().state !== 'ready') {
-      nowledgeActionError.set('Core runtime is unavailable.')
+      nowledgeActionError.set(tr('settings.memory.redesign.coreRuntimeUnavailable'))
       return
     }
     nowledgeBusy.set(true)
@@ -559,7 +620,7 @@ export function MemorySettingsPage() {
 
   const memoryCountSummary = () => {
     if (statusError()) {
-      return 'Memory counts unavailable (failed to load status)'
+      return tr('settings.memory.redesign.memoryCountUnavailable')
     }
     const st = memoryStatus()
     if (!st) {
@@ -625,13 +686,28 @@ export function MemorySettingsPage() {
         />
         <View class="flex-row items-center gap-2 flex-wrap">
           <If when={personaDraftCount() > 0}>
-            <Badge label={`Persona drafts: ${personaDraftCount()}`} variant="warning" />
+            <Badge
+              label={tr('settings.memory.redesign.personaDraftBadge', {
+                count: personaDraftCount()
+              })}
+              variant="warning"
+            />
           </If>
           <If when={conflictCount() > 0}>
-            <Badge label={`Conflicts: ${conflictCount()}`} variant="destructive" />
+            <Badge
+              label={tr('settings.memory.redesign.conflictBadge', {
+                count: conflictCount()
+              })}
+              variant="destructive"
+            />
           </If>
           <If when={directiveDraftCount() > 0}>
-            <Badge label={`Directive drafts: ${directiveDraftCount()}`} variant="info" />
+            <Badge
+              label={tr('settings.memory.redesign.directiveDraftBadge', {
+                count: directiveDraftCount()
+              })}
+              variant="info"
+            />
           </If>
         </View>
         <View class="flex-row items-center gap-2 flex-wrap">
@@ -639,13 +715,17 @@ export function MemorySettingsPage() {
             variant="outline"
             size="sm"
             icon="refresh-cw"
-            label="Rebuild Vector Index"
+            label={tr('settings.memory.redesign.rebuildVectorIndex')}
             onPress={() => {
               if (coreStatus().state !== 'ready') return
               void createMemoryClient()
                 .reindex(agentId())
                 .then(() =>
-                  pushToast({ title: 'Memory reindex started', tone: 'info', durationMs: 2000 })
+                  pushToast({
+                    title: tr('settings.memory.redesign.reindexStarted'),
+                    tone: 'info',
+                    durationMs: 2000
+                  })
                 )
                 .catch((err) =>
                   pushToast({
@@ -682,7 +762,12 @@ export function MemorySettingsPage() {
                 status: healthStatusLabel(health().status)
               })}
             />
-            <Badge label={`Degrade: ${health().degradeReason}`} variant="outline" />
+            <Badge
+              label={tr('settings.memory.redesign.degradeLine', {
+                reason: degradeReasonLabel(health().degradeReason)
+              })}
+              variant="outline"
+            />
             <Badge
               label={vectorStatusBadge(health()).label}
               variant={vectorStatusBadge(health()).variant}
@@ -807,7 +892,7 @@ export function MemorySettingsPage() {
                 <View class="w-40">
                   <Input
                     value={newDirectiveTopic()}
-                    placeholder="Topic"
+                    placeholder={tr('settings.memory.redesign.directiveTopicLabel')}
                     onChange={(v) => newDirectiveTopic.set(v)}
                   />
                 </View>
@@ -829,7 +914,9 @@ export function MemorySettingsPage() {
               />
             </View>
             <If when={directives().length === 0}>
-              <Text class="text-xs text-muted-foreground">No directives configured.</Text>
+              <Text class="text-xs text-muted-foreground">
+                {tr('settings.memory.redesign.directiveEmptyTitle')}
+              </Text>
             </If>
             <Each of={directives()}>
               {(dir) => (
@@ -842,11 +929,16 @@ export function MemorySettingsPage() {
                         variant="outline"
                       />
                       <Badge
-                        label={dir().status}
+                        label={directiveStatusLabel(dir().status)}
                         variant={dir().status === 'draft' ? 'warning' : 'secondary'}
                       />
                       <If when={Boolean(dir().topic)}>
-                        <Badge label={`Topic: ${dir().topic}`} variant="outline" />
+                        <Badge
+                          label={tr('settings.memory.redesign.directiveTopicValue', {
+                            topic: dir().topic!
+                          })}
+                          variant="outline"
+                        />
                       </If>
                     </View>
                   </View>
@@ -872,7 +964,7 @@ export function MemorySettingsPage() {
                       size="icon"
                       icon="trash-2"
                       disabled={directiveBusy()}
-                      accessibilityLabel="Delete directive"
+                      accessibilityLabel={tr('settings.memory.redesign.directiveDeleteAction')}
                       onPress={() => void reviewDirective(dir().id, 'delete')}
                     />
                   </View>
@@ -900,7 +992,7 @@ export function MemorySettingsPage() {
             }
             label={
               nowledgeLoadError()
-                ? 'Unavailable'
+                ? tr('settings.nowledgePlugin.unavailable')
                 : savedNowledgeConnection()
                   ? tr('common.enabled')
                   : tr('common.disabled')
@@ -928,16 +1020,24 @@ export function MemorySettingsPage() {
           <View class="rounded-md border border-border bg-background p-2.5 gap-1">
             <View class="flex-row items-center justify-between gap-2">
               <Text class="text-xs font-medium text-foreground">
-                Saved connection: {savedNowledgeConnection()!.baseUrl}
+                {tr('settings.nowledgePlugin.savedConnection', {
+                  url: savedNowledgeConnection()!.baseUrl
+                })}
               </Text>
               <Badge
-                label={savedNowledgeConnection()!.hasApiKey ? 'API Key saved' : 'No API Key'}
+                label={
+                  savedNowledgeConnection()!.hasApiKey
+                    ? tr('settings.nowledgePlugin.apiKeySaved')
+                    : tr('settings.nowledgePlugin.noApiKey')
+                }
                 variant="outline"
               />
             </View>
             <If when={Boolean(savedNowledgeConnection()!.verifiedAt)}>
               <Text class="text-xs text-muted-foreground">
-                Verified: {new Date(savedNowledgeConnection()!.verifiedAt).toLocaleString()}
+                {tr('settings.nowledgePlugin.verifiedAt', {
+                  time: new Date(savedNowledgeConnection()!.verifiedAt).toLocaleString()
+                })}
               </Text>
             </If>
           </View>
@@ -967,7 +1067,7 @@ export function MemorySettingsPage() {
             }
             description={
               nowledgeDestinationChanged()
-                ? 'Destination URL changed — existing API key will not be reused automatically. Enter credentials for the new server if required.'
+                ? tr('settings.nowledgePlugin.destinationChangedHint')
                 : undefined
             }
             onChange={(v) => {
@@ -1014,7 +1114,9 @@ export function MemorySettingsPage() {
               disabled={nowledgeBusy() || nowledgeDraftDirty()}
               label={
                 nowledgeDraftDirty()
-                  ? `${tr('settings.data.cloudSync.test')} (Save draft first)`
+                  ? tr('settings.nowledgePlugin.testSaveDraftFirst', {
+                      action: tr('settings.data.cloudSync.test')
+                    })
                   : tr('settings.data.cloudSync.test')
               }
               onPress={() => void testSavedNowledgeConnection()}

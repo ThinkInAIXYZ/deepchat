@@ -635,4 +635,39 @@ describe('WorkspaceService writeFile, readFileBase64, and JSON preview schema', 
     expect(parsed.metadata.fileModified).toBeInstanceOf(Date)
     expect(parsed.metadata.fileCreated.toISOString()).toBe('2026-12-24T01:00:00.000Z')
   })
+
+  it('classifies .html and .htm files as html even when CodeFileAdapter reports text/code (S04)', async () => {
+    const htmlPath = path.join(workspacePath, 'page.html')
+    const htmPath = path.join(workspacePath, 'page.htm')
+    const svgPath = path.join(workspacePath, 'art.svg')
+    fs.writeFileSync(htmlPath, '<!doctype html><html><body><h1>QA HTML 7281</h1></body></html>')
+    fs.writeFileSync(htmPath, '<!doctype html><html><body><h1>QA HTM 7281</h1></body></html>')
+    fs.writeFileSync(svgPath, '<svg width="320" height="150"><rect fill="green"/></svg>')
+
+    const prepareFileCompletely = vi.fn(async (targetPath: string) => ({
+      path: targetPath,
+      name: path.basename(targetPath),
+      mimeType: targetPath.endsWith('.svg') ? 'image/svg+xml' : 'text/code',
+      content: targetPath.endsWith('.svg') ? '' : fs.readFileSync(targetPath, 'utf-8'),
+      thumbnail: '',
+      metadata: {
+        fileName: path.basename(targetPath),
+        fileSize: fs.statSync(targetPath).size,
+        fileCreated: new Date('2026-01-01T00:00:00Z'),
+        fileModified: new Date('2026-01-01T00:00:00Z')
+      }
+    }))
+
+    const service = createWorkspaceService({ prepareFileCompletely } as any)
+    await service.registerWorkspace(workspacePath)
+
+    const htmlPreview = await service.readFilePreview(htmlPath)
+    const htmPreview = await service.readFilePreview(htmPath)
+    const svgPreview = await service.readFilePreview(svgPath)
+
+    expect(htmlPreview?.kind).toBe('html')
+    expect(htmPreview?.kind).toBe('html')
+    expect(svgPreview?.kind).toBe('svg')
+    expect(svgPreview?.content).toContain('<svg')
+  })
 })

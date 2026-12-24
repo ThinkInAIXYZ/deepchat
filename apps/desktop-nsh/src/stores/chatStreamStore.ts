@@ -25,6 +25,7 @@ import {
   activeSessionId,
   clearComposerDraft,
   createNewSession,
+  getComposerDraft,
   selectSession,
   sessions,
   updateComposerDraft,
@@ -1765,6 +1766,8 @@ export async function sendChatMessage(
   }
 
   const leadingWhitespace = text.length - text.trimStart().length
+  const submittedAttachmentIds = new Set(attachments.map((att) => att.id))
+  const submittedInlineCount = inlineItems.length
   const normalizedInlineItems: UserMessageInlineItem[] =
     inlineItems.length > 0
       ? inlineItems.map((item) => ({
@@ -1939,10 +1942,52 @@ export async function sendChatMessage(
     }
 
     requestScrollToBottom()
-    if (startedFromNewThread) {
-      clearComposerDraft(null, activeAgentId)
+    const targetDraftSessionId = startedFromNewThread ? null : sessionId
+    const latestDraft = getComposerDraft(targetDraftSessionId, activeAgentId)
+    const submittedRawText = text
+    const hasPostSnapshotText =
+      Boolean(latestDraft.text) &&
+      latestDraft.text !== submittedRawText &&
+      latestDraft.text.trim() !== trimmed
+    const remainingAttachments = latestDraft.attachments.filter(
+      (att) => !submittedAttachmentIds.has(att.id)
+    )
+    const remainingInlineItems = latestDraft.inlineItems.slice(submittedInlineCount)
+
+    if (
+      !hasPostSnapshotText &&
+      remainingAttachments.length === 0 &&
+      remainingInlineItems.length === 0
+    ) {
+      clearComposerDraft(targetDraftSessionId, activeAgentId)
     } else {
-      clearComposerDraft(sessionId, activeAgentId)
+      let nextText = latestDraft.text
+      let shiftDelta = 0
+      if (submittedRawText && latestDraft.text.startsWith(submittedRawText)) {
+        nextText = latestDraft.text.slice(submittedRawText.length)
+        shiftDelta = submittedRawText.length
+      } else if (trimmed && latestDraft.text.startsWith(trimmed)) {
+        nextText = latestDraft.text.slice(trimmed.length)
+        shiftDelta = trimmed.length
+      } else if (!hasPostSnapshotText) {
+        nextText = ''
+        shiftDelta = latestDraft.text.length
+      }
+      const trimmedLeading = nextText.length - nextText.trimStart().length
+      const finalText = nextText.trimStart()
+      const totalShift = shiftDelta + trimmedLeading
+      updateComposerDraft(
+        targetDraftSessionId,
+        () => ({
+          text: finalText,
+          attachments: remainingAttachments,
+          inlineItems: remainingInlineItems.map((item) => ({
+            ...item,
+            offset: Math.max(0, Math.min(finalText.length, item.offset - totalShift))
+          }))
+        }),
+        activeAgentId
+      )
     }
     bumpSessionMutationRevision(sessionId)
 

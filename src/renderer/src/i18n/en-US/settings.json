@@ -3470,7 +3470,23 @@
         "memory-persona-rollback": "Rolled back persona",
         "memory-persona-anchor": "Updated persona anchor",
         "memory-reindex": "Reindexed memory"
-      }
+      },
+      "rebuildVectorIndex": "Rebuild Vector Index",
+      "reindexStarted": "Memory reindex started",
+      "vectorStatusLine": "Vector: {status}",
+      "degradeLine": "Degrade: {reason}",
+      "degradeReasons": {
+        "none": "None",
+        "embedding_unavailable": "Embedding unavailable",
+        "queue_backpressure": "Queue backpressure",
+        "vector_rebuilding": "Vector rebuilding"
+      },
+      "coreRuntimeUnavailable": "Core runtime is unavailable.",
+      "memoryCountUnavailable": "Memory counts unavailable (failed to load status)",
+      "directiveTopicRequired": "A topic is required for suppress-topic directives.",
+      "directiveRejected": "Directive rejected: {reason}",
+      "directiveActionRejected": "Directive action rejected: {reason}",
+      "directiveDeleteAction": "Delete directive"
     }
   },
   "debug": {
@@ -3607,6 +3623,14 @@
     "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
     "apiKey": "API key (optional)",
     "replaceTitle": "Change connection?",
-    "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time."
+    "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+    "unavailable": "Unavailable",
+    "serverUrlRequired": "Server URL is required.",
+    "savedConnection": "Saved connection: {url}",
+    "apiKeySaved": "API key saved",
+    "noApiKey": "No API key",
+    "verifiedAt": "Verified: {time}",
+    "destinationChangedHint": "Destination URL changed — existing API key will not be reused automatically. Enter credentials for the new server if required.",
+    "testSaveDraftFirst": "{action} (Save draft first)"
   }
 }

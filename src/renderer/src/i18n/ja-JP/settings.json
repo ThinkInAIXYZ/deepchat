@@ -3452,7 +3452,23 @@
       },
       "directiveTopicValue": "トピック：{topic}",
       "directiveDeleteTitle": "このディレクティブを削除しますか？",
-      "directiveDeleteDescription": "ディレクティブはすぐに適用されなくなります。後から再作成できます。"
+      "directiveDeleteDescription": "ディレクティブはすぐに適用されなくなります。後から再作成できます。",
+      "rebuildVectorIndex": "ベクトルインデックスを再構築",
+      "reindexStarted": "メモリの再インデックスを開始しました",
+      "vectorStatusLine": "ベクトル: {status}",
+      "degradeLine": "縮退: {reason}",
+      "degradeReasons": {
+        "none": "なし",
+        "embedding_unavailable": "埋め込み利用不可",
+        "queue_backpressure": "キューのバックプレッシャー",
+        "vector_rebuilding": "ベクトル再構築中"
+      },
+      "coreRuntimeUnavailable": "コアランタイムを利用できません。",
+      "memoryCountUnavailable": "メモリ件数を取得できません（状態の読み込みに失敗しました）",
+      "directiveTopicRequired": "トピック抑制ディレクティブにはトピックが必要です。",
+      "directiveRejected": "ディレクティブが拒否されました: {reason}",
+      "directiveActionRejected": "ディレクティブ操作が拒否されました: {reason}",
+      "directiveDeleteAction": "ディレクティブを削除"
     }
   },
   "pluginsHub": {
@@ -3607,6 +3623,14 @@
     "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
     "apiKey": "API key (optional)",
     "replaceTitle": "Change connection?",
-    "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time."
+    "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+    "unavailable": "利用不可",
+    "serverUrlRequired": "サーバー URL は必須です。",
+    "savedConnection": "保存済みの接続: {url}",
+    "apiKeySaved": "API キー保存済み",
+    "noApiKey": "API キーなし",
+    "verifiedAt": "確認日時: {time}",
+    "destinationChangedHint": "接続先 URL が変更されました。既存の API キーは自動的に再利用されません。新しいサーバーで認証が必要な場合は認証情報を入力してください。",
+    "testSaveDraftFirst": "{action}（先に下書きを保存してください）"
   }
 }

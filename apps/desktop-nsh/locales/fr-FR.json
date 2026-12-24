@@ -38,6 +38,9 @@
     "svgSanitizationFailed": "SVG Contenu Échec Vérification de sécurité"
   },
   "chat": {
+    "acp": {
+      "checkConfig": "Vérifier la configuration ACP"
+    },
     "acpExtensions": {
       "active": "Active",
       "answerFailed": "La réponse n'a pas pu être envoyée. Vérifiez le formulaire et réessayez.",
@@ -243,6 +246,26 @@
       "failedTitle": "Échec de la compaction",
       "noopDescription": "Il n'y a pas encore de nouvel historique de conversation à compacter.",
       "noopTitle": "Aucun contexte à compacter"
+    },
+    "composer": {
+      "commands": {
+        "acpFallback": "Commande de session ACP",
+        "clear": "Effacer les messages de la conversation actuelle",
+        "compact": "Résumer les échanges précédents pour compacter le contexte de conversation",
+        "new": "Démarrer un nouveau fil de conversation"
+      },
+      "mentions": {
+        "session": "Rechercher et référencer une conversation précédente",
+        "skill": "Invoquer une compétence liée à l’agent",
+        "workspace": "Référencer le répertoire de travail actif"
+      },
+      "suggestionKind": {
+        "command": "Commande",
+        "file": "Fichier",
+        "mention": "Mention",
+        "session": "Session",
+        "skill": "Compétence"
+      }
     },
     "contextOccupancy": {
       "details": "%{used} sur %{capacity} jetons",
@@ -3546,18 +3569,28 @@
         "conflictSectionTitle": "Conflits de mémoire (%{count})",
         "contentLabel": "Contenu",
         "contentPlaceholder": "Écrivez ce que cet agent doit mémoriser.",
+        "coreRuntimeUnavailable": "Le moteur d'exécution principal est indisponible.",
         "createdAt": "Créée %{date}",
         "dangerZoneDescription": "Actions destructives permanentes pour cet agent.",
         "dangerZoneTitle": "Zone de danger",
+        "degradeLine": "Dégradation : %{reason}",
+        "degradeReasons": {
+          "embedding_unavailable": "Embedding indisponible",
+          "none": "Aucune",
+          "queue_backpressure": "Contre-pression de la file d'attente",
+          "vector_rebuilding": "Reconstruction vectorielle"
+        },
         "detailTitle": "Détails de la mémoire",
         "diagnosticsDescription": "Seul l’état exploitable de la chaîne de traitement est affiché ici.",
         "diagnosticsTitle": "Diagnostic",
+        "directiveActionRejected": "Action sur la directive rejetée : %{reason}",
         "directiveCapacityDescription": "Chaque agent peut avoir jusqu’à %{max} directives actives. Supprimez une directive active avant d’en ajouter ou d’en approuver une autre.",
         "directiveCapacityTitle": "Limite de directives actives atteinte",
         "directiveContentLabel": "Instruction",
         "directiveCreateAction": "Activer la directive",
         "directiveCreateDescription": "Les directives manuelles deviennent actives immédiatement. Les suggestions du modèle restent des brouillons jusqu’à leur approbation.",
         "directiveCreateTitle": "Créer une directive permanente",
+        "directiveDeleteAction": "Supprimer la directive",
         "directiveDeleteDescription": "La directive cessera de s’appliquer immédiatement. Vous pourrez la recréer plus tard.",
         "directiveDeleteTitle": "Supprimer cette directive ?",
         "directiveDraftBadge": "%{count} brouillons de directive",
@@ -3574,6 +3607,7 @@
         "directiveLength": "Instruction %{content}/%{contentMax} · Sujet %{topic}/%{topicMax}",
         "directiveListDescription": "%{active} actives · %{draft} en attente d’approbation",
         "directiveListTitle": "Directives enregistrées",
+        "directiveRejected": "Directive rejetée : %{reason}",
         "directiveRuntimeDisabled": "Inactive lorsque la mémoire est désactivée",
         "directiveRuntimeEnabled": "Appliquée à l’exécution",
         "directiveSource": {
@@ -3590,6 +3624,7 @@
         "directiveSuppressPlaceholder": "Expliquez comment l’agent doit traiter ce sujet.",
         "directiveTopicLabel": "Sujet correspondant",
         "directiveTopicPlaceholder": "Sujet ou expression exacte à masquer dans la mémoire rappelée",
+        "directiveTopicRequired": "Un sujet est requis pour les directives de masquage de sujet.",
         "directiveTopicTooBroad": "Les sujets contenant des caractères CJK doivent comporter au moins %{min} caractères visibles pour ne pas masquer des souvenirs sans rapport.",
         "directiveTopicValue": "Sujet : %{topic}",
         "disabledDescription": "Activez la mémoire avant d’ajouter de nouvelles entrées pour cet agent.",
@@ -3632,6 +3667,7 @@
         "loadMore": "Charger plus",
         "maintenanceFailures": "Échecs de maintenance",
         "memoryCount": "%{active} actives · %{archived} archivées",
+        "memoryCountUnavailable": "Nombre de souvenirs indisponible (échec du chargement du statut)",
         "personaDraftBadge": "%{count} brouillons de profil",
         "personaDraftSectionTitle": "Brouillons de profil (%{count})",
         "pipelineTitle": "Plongement et cycle de vie",
@@ -3639,12 +3675,14 @@
         "providerPressure": "Pression du fournisseur",
         "providerPressureSummary": "Limite de débit %{rateLimited} · Capacité %{capacityRejected} · Délai dépassé %{deadline} · Annulées %{aborted} · Résolution tardive %{lateSettled}",
         "providerQueued": "Requêtes fournisseur en attente",
+        "rebuildVectorIndex": "Reconstruire l'index vectoriel",
         "recallP50": "Rappel p50 (ms)",
         "recallP95": "Rappel p95 (ms)",
         "recentFailuresTitle": "Échecs récents",
         "refresh": "Actualiser",
         "reindexIncomplete": "La reconstruction de l’index vectoriel n’a pas abouti : %{reason}. Aucun contenu de mémoire n’a été perdu ; la recherche par mots-clés est actuellement utilisée.",
         "reindexInternalReason": "Le pipeline local d’embeddings n’a pas pu terminer la reconstruction.",
+        "reindexStarted": "Réindexation de la mémoire démarrée",
         "relatedMemoryUnavailable": "Mémoire associée indisponible",
         "relativeWeightsHint": "Les pondérations sont relatives ; les valeurs plus élevées influencent davantage le classement.",
         "resourceHighWater": "Pic du processus : %{stores} stockages, %{leases} locations",
@@ -3661,7 +3699,8 @@
         "tabPersona": "Profil",
         "unsavedDescription": "Enregistrez ou annulez les modifications en cours avant de changer de ligne.",
         "unsavedTitle": "Modifications non enregistrées",
-        "vectorResources": "Stockages vectoriels ouverts"
+        "vectorResources": "Stockages vectoriels ouverts",
+        "vectorStatusLine": "Vecteur : %{status}"
       },
       "tabConfig": "Configuration",
       "tabManage": "Gérer"
@@ -4024,9 +4063,11 @@
     "nowledgePlugin": {
       "activationFailed": "Connexion enregistrée, mais l'activation du plugin a échoué. Le plugin est inactif ; réactivez-le avant d'utiliser MCP.",
       "apiKey": "Clé API (facultatif)",
+      "apiKeySaved": "Clé API enregistrée",
       "clearConfirm": "Désactiver le plugin et supprimer la connexion enregistrée ainsi que les clés conservées pour les adresses précédentes ? Les souvenirs dans Mem et les connexions des autres outils seront conservés.",
       "clearConnections": "Effacer la connexion",
       "description": "Connectez-vous à Nowledge Mem à l'aide de l'adresse de votre serveur.",
+      "destinationChangedHint": "L'URL de destination a changé : la clé API existante ne sera pas réutilisée automatiquement. Saisissez les identifiants du nouveau serveur si nécessaire.",
       "enterKey": "Laissez vide si votre serveur n'exige pas de clé",
       "import": "Charger la configuration",
       "importReady": "Configuration existante chargée. Vérifiez et enregistrez pour terminer l'importation.",
@@ -4034,19 +4075,25 @@
       "legacy": "Configuration existante",
       "legacyHint": "Vérifiez et enregistrez après le chargement. Les entrées MCP existantes sont conservées ; désactivez l'ancienne entrée après avoir vérifié le plugin.",
       "loadFailed": "Impossible de charger la configuration Nowledge Mem.",
+      "noApiKey": "Aucune clé API",
       "openSettings": "Nowledge Mem → Ouvrir les paramètres du plugin",
       "replace": "Les exports API, MCP et de conversation utiliseront cette adresse. Les identifiants de l'adresse précédente seront conservés.",
       "replaceTitle": "Modifier la connexion ?",
       "saveFailed": "Impossible d'enregistrer la connexion Nowledge Mem.",
+      "savedConnection": "Connexion enregistrée : %{url}",
       "savedKey": "Enregistré ; laissez vide pour conserver la même destination",
       "selectTarget": "Vérifiez d'abord une connexion dans Plugins > Nowledge Mem.",
       "sendConfirm": "Envoyer la conversation « %{title} » vers %{url} ?",
       "sendSession": "Envoyer vers Nowledge Mem",
       "sent": "Conversation enregistrée dans Nowledge Mem",
       "serverUrl": "URL du serveur",
+      "serverUrlRequired": "L'URL du serveur est requise.",
       "summary": "Conservez conversations, décisions et découvertes des agents entre outils d'IA, avec une mémoire qui grandit au fil du temps.",
+      "testSaveDraftFirst": "%{action} (Enregistrez le brouillon d’abord)",
       "title": "Nowledge Mem",
+      "unavailable": "Indisponible",
       "verified": "Connexion vérifiée et enregistrée.",
+      "verifiedAt": "Vérifiée : %{time}",
       "verifySave": "Vérifier et enregistrer",
       "verifying": "Vérification..."
     },

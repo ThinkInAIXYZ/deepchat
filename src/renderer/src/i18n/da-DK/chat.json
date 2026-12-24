@@ -1,7 +1,10 @@
 {
   "sessionReference": {
     "copy": "Kopiér sessionsreference",
-    "groups": { "session": "Sessioner", "file": "Filer" },
+    "groups": {
+      "session": "Sessioner",
+      "file": "Filer"
+    },
     "open": "Åbn {title}",
     "unavailableTitle": "Sessionsreference er ikke tilgængelig",
     "unavailableDescription": "Sessionen er slettet, nulstillet eller ikke længere tilgængelig.",
@@ -741,6 +744,29 @@
     "workdirMissing": {
       "title": "Arbejdsmappen blev ikke fundet",
       "description": "Mappen er muligvis flyttet eller slettet. Vælg en anden."
+    }
+  },
+  "acp": {
+    "checkConfig": "Tjek ACP-konfiguration"
+  },
+  "composer": {
+    "commands": {
+      "compact": "Opsummer tidligere ture for at komprimere samtalekonteksten",
+      "new": "Start en ny samtaletråd",
+      "clear": "Ryd beskeder i den aktuelle samtale",
+      "acpFallback": "ACP-sessionskommando"
+    },
+    "mentions": {
+      "workspace": "Referér til den aktive arbejdsmappe",
+      "session": "Søg og referér til en tidligere samtale",
+      "skill": "Kald en tilknyttet agent-færdighed"
+    },
+    "suggestionKind": {
+      "file": "Fil",
+      "skill": "Færdighed",
+      "session": "Session",
+      "command": "Kommando",
+      "mention": "Omtale"
     }
   }
 }

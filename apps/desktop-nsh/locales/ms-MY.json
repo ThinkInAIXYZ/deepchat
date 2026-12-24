@@ -38,6 +38,9 @@
     "svgSanitizationFailed": "Kandungan SVG gagal pengesahan keselamatan"
   },
   "chat": {
+    "acp": {
+      "checkConfig": "Semak Konfigurasi ACP"
+    },
     "acpExtensions": {
       "active": "Active",
       "answerFailed": "The answer could not be submitted. Check the form and try again.",
@@ -243,6 +246,26 @@
       "failedTitle": "Mampatan gagal",
       "noopDescription": "Pada masa ini tiada sejarah perbualan baharu untuk dimampatkan.",
       "noopTitle": "Tiada konteks boleh mampat"
+    },
+    "composer": {
+      "commands": {
+        "acpFallback": "Perintah sesi ACP",
+        "clear": "Kosongkan mesej dalam perbualan semasa",
+        "compact": "Ringkaskan giliran terdahulu untuk memampatkan konteks perbualan",
+        "new": "Mulakan urutan perbualan baharu"
+      },
+      "mentions": {
+        "session": "Cari dan rujuk perbualan terdahulu",
+        "skill": "Panggil kemahiran ejen yang dipautkan",
+        "workspace": "Rujuk direktori ruang kerja aktif"
+      },
+      "suggestionKind": {
+        "command": "Perintah",
+        "file": "Fail",
+        "mention": "Sebutan",
+        "session": "Sesi",
+        "skill": "Kemahiran"
+      }
     },
     "contextOccupancy": {
       "details": "%{used} daripada %{capacity} token",
@@ -3546,18 +3569,28 @@
         "conflictSectionTitle": "Konflik memori (%{count})",
         "contentLabel": "Kandungan",
         "contentPlaceholder": "Tulis perkara yang patut diingati oleh ejen ini.",
+        "coreRuntimeUnavailable": "Masa jalan teras tidak tersedia.",
         "createdAt": "Dicipta %{date}",
         "dangerZoneDescription": "Tindakan pemusnah kekal untuk ejen ini.",
         "dangerZoneTitle": "Zon bahaya",
+        "degradeLine": "Penurunan: %{reason}",
+        "degradeReasons": {
+          "embedding_unavailable": "Pembenaman tidak tersedia",
+          "none": "Tiada",
+          "queue_backpressure": "Tekanan balik giliran",
+          "vector_rebuilding": "Membina semula vektor"
+        },
         "detailTitle": "Butiran memori",
         "diagnosticsDescription": "Hanya keadaan saluran yang boleh diambil tindakan dipaparkan di sini.",
         "diagnosticsTitle": "Diagnostik",
+        "directiveActionRejected": "Tindakan arahan ditolak: %{reason}",
         "directiveCapacityDescription": "Setiap ejen boleh mempunyai sehingga %{max} arahan aktif. Padam arahan aktif sebelum menambah atau meluluskan arahan lain.",
         "directiveCapacityTitle": "Had arahan aktif telah dicapai",
         "directiveContentLabel": "Arahan",
         "directiveCreateAction": "Aktifkan arahan",
         "directiveCreateDescription": "Arahan manual menjadi aktif serta-merta. Cadangan model kekal sebagai draf sehingga anda meluluskannya.",
         "directiveCreateTitle": "Cipta arahan tetap",
+        "directiveDeleteAction": "Padam arahan",
         "directiveDeleteDescription": "Arahan ini akan berhenti digunakan serta-merta. Anda boleh menciptanya semula kemudian.",
         "directiveDeleteTitle": "Padam arahan ini?",
         "directiveDraftBadge": "%{count} draf arahan",
@@ -3574,6 +3607,7 @@
         "directiveLength": "Arahan %{content}/%{contentMax} · Topik %{topic}/%{topicMax}",
         "directiveListDescription": "%{active} aktif · %{draft} menunggu kelulusan",
         "directiveListTitle": "Arahan tersimpan",
+        "directiveRejected": "Arahan ditolak: %{reason}",
         "directiveRuntimeDisabled": "Tidak aktif apabila memori dimatikan",
         "directiveRuntimeEnabled": "Digunakan semasa runtime",
         "directiveSource": {
@@ -3590,6 +3624,7 @@
         "directiveSuppressPlaceholder": "Terangkan cara ejen harus mengendalikan topik ini.",
         "directiveTopicLabel": "Topik sepadan",
         "directiveTopicPlaceholder": "Topik atau frasa tepat untuk disekat daripada memori yang diingat semula",
+        "directiveTopicRequired": "Topik diperlukan untuk arahan penyekatan topik.",
         "directiveTopicTooBroad": "Topik yang mengandungi aksara CJK memerlukan sekurang-kurangnya %{min} aksara yang kelihatan agar memori tidak berkaitan tidak disekat.",
         "directiveTopicValue": "Topik: %{topic}",
         "disabledDescription": "Hidupkan memori sebelum menambah baris baharu untuk ejen ini.",
@@ -3632,6 +3667,7 @@
         "loadMore": "Muat lagi",
         "maintenanceFailures": "Kegagalan penyelenggaraan",
         "memoryCount": "%{active} aktif · %{archived} diarkibkan",
+        "memoryCountUnavailable": "Bilangan memori tidak tersedia (gagal memuatkan status)",
         "personaDraftBadge": "%{count} draf profil",
         "personaDraftSectionTitle": "Draf profil (%{count})",
         "pipelineTitle": "Pembenaman dan kitar hayat",
@@ -3639,12 +3675,14 @@
         "providerPressure": "Tekanan penyedia",
         "providerPressureSummary": "Had kadar %{rateLimited} · Kapasiti %{capacityRejected} · Tamat tempoh %{deadline} · Dibatalkan %{aborted} · Selesai lewat %{lateSettled}",
         "providerQueued": "Permintaan penyedia dalam baris gilir",
+        "rebuildVectorIndex": "Bina Semula Indeks Vektor",
         "recallP50": "Panggilan semula p50 (ms)",
         "recallP95": "Panggilan semula p95 (ms)",
         "recentFailuresTitle": "Kegagalan terkini",
         "refresh": "Segar semula",
         "reindexIncomplete": "Pembinaan semula indeks vektor tidak selesai: %{reason}. Kandungan memori tidak hilang; pengambilan berasaskan kata kunci sedang digunakan.",
         "reindexInternalReason": "Saluran pemprosesan pembenaman setempat tidak dapat menyelesaikan pembinaan semula.",
+        "reindexStarted": "Pengindeksan semula memori dimulakan",
         "relatedMemoryUnavailable": "Memori berkaitan tidak tersedia",
         "relativeWeightsHint": "Wajaran adalah relatif; nilai lebih tinggi lebih mempengaruhi kedudukan.",
         "resourceHighWater": "Puncak proses: %{stores} storan, %{leases} pajakan",
@@ -3661,7 +3699,8 @@
         "tabPersona": "Profil",
         "unsavedDescription": "Simpan atau buang suntingan semasa sebelum menukar baris.",
         "unsavedTitle": "Perubahan belum disimpan",
-        "vectorResources": "Storan vektor terbuka"
+        "vectorResources": "Storan vektor terbuka",
+        "vectorStatusLine": "Vektor: %{status}"
       },
       "tabConfig": "Konfigurasi",
       "tabManage": "Urus"
@@ -4024,9 +4063,11 @@
     "nowledgePlugin": {
       "activationFailed": "Connection saved, but plugin activation failed. The plugin is inactive; enable it again before using MCP.",
       "apiKey": "API key (optional)",
+      "apiKeySaved": "Kunci API disimpan",
       "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
       "clearConnections": "Clear connection",
       "description": "Connect to Nowledge Mem using your server address.",
+      "destinationChangedHint": "URL destinasi telah berubah — kunci API sedia ada tidak akan digunakan semula secara automatik. Masukkan kelayakan untuk pelayan baharu jika diperlukan.",
       "enterKey": "Leave blank if your server does not require a key",
       "import": "Load configuration",
       "importReady": "Existing configuration loaded. Verify and save to finish importing.",
@@ -4034,19 +4075,25 @@
       "legacy": "Existing configuration",
       "legacyHint": "Verify and save after loading. Existing MCP entries are retained; disable the old entry after checking the plugin.",
       "loadFailed": "Could not load Nowledge Mem configuration.",
+      "noApiKey": "Tiada kunci API",
       "openSettings": "Nowledge Mem → Open plugin settings",
       "replace": "API, MCP and conversation exports will use this address. Credentials for the previous address will be retained.",
       "replaceTitle": "Change connection?",
       "saveFailed": "Could not save the Nowledge Mem connection.",
+      "savedConnection": "Sambungan disimpan: %{url}",
       "savedKey": "Saved; leave blank to keep for the same destination",
       "selectTarget": "Verify a connection in Plugins > Nowledge Mem first.",
       "sendConfirm": "Send the conversation “%{title}” to %{url}?",
       "sendSession": "Send to Nowledge Mem",
       "sent": "Conversation saved to Nowledge Mem",
       "serverUrl": "Server URL",
+      "serverUrlRequired": "URL pelayan diperlukan.",
       "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+      "testSaveDraftFirst": "%{action} (Simpan draf dahulu)",
       "title": "Nowledge Mem",
+      "unavailable": "Tidak tersedia",
       "verified": "Connection verified and saved.",
+      "verifiedAt": "Disahkan: %{time}",
       "verifySave": "Verify and save",
       "verifying": "Verifying…"
     },

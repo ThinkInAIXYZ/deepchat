@@ -38,6 +38,9 @@
     "svgSanitizationFailed": "SVG ᠦᠨ ᠠᠭᠤᠯᠭ᠎ᠠ ᠠᠶᠤᠯ ᠦᠭᠡᠶ ᠶᠢᠨ ᠰᠢᠯᠭᠠᠨ ᠪᠠᠶᠢᠴᠠᠭᠠᠯᠲᠠ ᠳᠤ ᠬᠢᠷᠢ ᠲᠡᠩᠴᠡᠭᠰᠡᠨ ᠦᠭᠡᠶ"
   },
   "chat": {
+    "acp": {
+      "checkConfig": "ACP ᠲᠣᠬᠢᠷᠠᠭᠤᠯᠭ᠎ᠠ ᠶᠢ ᠰᠢᠯᠭᠠᠬᠤ"
+    },
     "acpExtensions": {
       "active": "Active",
       "answerFailed": "The answer could not be submitted. Check the form and try again.",
@@ -243,6 +246,26 @@
       "failedTitle": "ᠶᠢᠨ ᠬᠡᠮᠵᠢᠶ᠎ᠡ ᠠᠪᠬᠤ ᠳᠤ ᠬᠦᠷᠦᠭ᠍ᠰᠡᠨ ᠦᠭᠡᠢ",
       "noopDescription": "ᠣᠳᠣᠬᠠᠨ ᠳᠤ ᠪᠠᠭᠠᠰᠬᠠᠬᠤ ᠱᠠᠭᠠᠷᠳᠠᠯᠭ᠎ᠠ ᠲᠠᠢ ᠰᠢᠨ᠎ᠡ ᠶᠠᠷᠢᠯᠴᠠᠭ᠎ᠠ ᠶᠢᠨ ᠲᠡᠦᠬᠡ ᠪᠠᠶᠢᠬᠤ ᠦᠭᠡᠶ ᠃",
       "noopTitle": "ᠪᠠᠭᠠᠰᠬᠠᠵᠤ ᠪᠣᠯᠬᠤ ᠬᠠᠮ ᠰᠡᠳᠦᠪ ᠪᠠᠶᠢᠬᠤ ᠦᠭᠡᠶ"
+    },
+    "composer": {
+      "commands": {
+        "acpFallback": "ACP ᠶᠠᠷᠢᠯᠴᠠᠭᠠᠨ ᠤ ᠲᠤᠰᠢᠶᠠᠯ",
+        "clear": "ᠣᠳᠣ ᠶᠢᠨ ᠶᠠᠷᠢᠯᠴᠠᠭᠠᠨ ᠤ ᠮᠡᠳᠡᠭᠡᠯᠡᠯ ᠢ ᠴᠡᠪᠡᠷᠯᠡᠬᠦ",
+        "compact": "ᠡᠮᠦᠨᠡᠬᠢ ᠶᠠᠷᠢᠯᠴᠠᠭ᠎ᠠ ᠶᠢ ᠬᠤᠷᠢᠶᠠᠩᠭᠤᠶᠢᠯᠠᠵᠤ ᠠᠭᠤᠯᠭ᠎ᠠ ᠶᠢ ᠪᠠᠭᠠᠰᠬᠠᠬᠤ",
+        "new": "ᠰᠢᠨ᠎ᠡ ᠶᠠᠷᠢᠯᠴᠠᠭ᠎ᠠ ᠡᠬᠢᠯᠡᠭᠦᠯᠬᠦ"
+      },
+      "mentions": {
+        "session": "ᠡᠮᠦᠨᠡᠬᠢ ᠶᠠᠷᠢᠯᠴᠠᠭ᠎ᠠ ᠶᠢ ᠬᠠᠶᠢᠵᠤ ᠡᠰᠢ ᠲᠠᠲᠠᠬᠤ",
+        "skill": "ᠬᠣᠯᠪᠣᠭᠳᠠᠭᠰᠠᠨ ᠣᠶᠤᠨᠲᠤ ᠲᠤᠰᠠᠯᠠᠭᠴᠢ ᠶᠢᠨ ᠮᠡᠷᠭᠡᠵᠢᠯ ᠢ ᠳᠠᠭᠤᠳᠠᠬᠤ",
+        "workspace": "ᠣᠳᠣ ᠶᠢᠨ ᠠᠵᠢᠯ ᠤᠨ ᠣᠷᠣᠨ ᠵᠠᠶ ᠶᠢᠨ ᠬᠠᠪᠲᠠᠰᠤ ᠶᠢ ᠡᠰᠢ ᠲᠠᠲᠠᠬᠤ"
+      },
+      "suggestionKind": {
+        "command": "ᠲᠤᠰᠢᠶᠠᠯ",
+        "file": "ᠹᠠᠶᠢᠯ",
+        "mention": "ᠡᠰᠢᠯᠡᠯ",
+        "session": "ᠶᠠᠷᠢᠯᠴᠠᠭ᠎ᠠ",
+        "skill": "ᠮᠡᠷᠭᠡᠵᠢᠯ"
+      }
     },
     "contextOccupancy": {
       "details": "%{used} / %{capacity} tokens ᠬᠡᠷᠡᠭᠯᠡᠪᠡ",
@@ -3546,18 +3569,28 @@
         "conflictSectionTitle": "ᠶᠢᠨ ᠮᠠᠷᠭᠤᠯᠳᠤᠭᠠᠨ ᠤ ᠮᠥᠷᠭᠥᠯᠳᠦᠭᠡ （ %{count}",
         "contentLabel": "ᠠᠭᠤᠯᠭ᠎ᠠ",
         "contentPlaceholder": "ᠡᠨᠡ ᠲᠥᠯᠥᠭᠡᠯᠡᠭ᠍ᠴᠢ ᠶᠠᠮᠠᠷ ᠵᠦᠢᠯ ᠢ ᠴᠡᠭᠡᠵᠢᠯᠡᠪᠡᠯ ᠵᠣᠬᠢᠨ᠎ᠠ ᠃",
+        "coreRuntimeUnavailable": "ᠭᠣᠣᠯ ᠠᠵᠢᠯᠯᠠᠭᠠᠨ ᠤ ᠣᠷᠴᠢᠨ ᠬᠡᠷᠡᠭᠯᠡᠬᠦ ᠪᠣᠯᠤᠮᠵᠢᠭᠦᠢ.",
         "createdAt": "ᠳᠤ %{date}",
         "dangerZoneDescription": "ᠶᠢᠨ ᠡᠭᠦᠷᠢᠳᠡ ᠶᠢᠨ ᠡᠪᠳᠡᠯᠡᠭᠡ ᠶᠢᠨ ᠠᠵᠢᠯᠯᠠᠭ᠎ᠠ ᠡᠨᠳᠡ ᠲᠥᠪᠯᠡᠷᠡᠵᠦ ᠪᠠᠶᠢᠨ᠎ᠠ ᠃",
         "dangerZoneTitle": "ᠠᠶᠤᠯ ᠲᠠᠶ ᠣᠷᠣᠨ",
+        "degradeLine": "ᠪᠤᠭᠤᠷᠠᠯᠲᠠ᠄ %{reason}",
+        "degradeReasons": {
+          "embedding_unavailable": "ᠰᠢᠩᠭᠡᠭᠡᠬᠦ ᠦᠢᠯᠡᠴᠢᠯᠡᠭᠡ ᠦᠭᠡᠢ",
+          "none": "ᠦᠭᠡᠢ",
+          "queue_backpressure": "ᠳᠠᠷᠠᠭᠠᠯᠠᠯ ᠤᠨ ᠳᠠᠷᠤᠯᠲᠠ",
+          "vector_rebuilding": "ᠸᠧᠲ᠋ᠣᠷ ᠳᠠᠬᠢᠨ ᠪᠠᠶᠢᠭᠤᠯᠵᠤ ᠪᠠᠶᠢᠨ᠎ᠠ"
+        },
         "detailTitle": "ᠶᠢᠨ ᠨᠠᠷᠢᠨ ᠵᠦᠢᠯᠡᠰ",
         "diagnosticsDescription": "ᠡᠨᠳᠡ ᠵᠥᠪᠬᠡᠨ ᠠᠷᠭ᠎ᠠ ᠬᠡᠮᠵᠢᠶ᠎ᠡ ᠠᠪᠴᠤ ᠪᠣᠯᠬᠤ ᠪᠣᠯᠪᠠᠰᠤᠷᠠᠭᠤᠯᠬᠤ ᠳᠠᠮᠵᠢᠯᠭ᠎ᠠ ᠶᠢᠨ ᠪᠠᠶᠢᠳᠠᠯ ᠢ ᠦᠯᠡᠳᠡᠭᠡᠨ᠎ᠡ ᠃",
         "diagnosticsTitle": "ᠣᠨᠣᠰᠢᠯᠠᠯᠲᠠ",
+        "directiveActionRejected": "ᠵᠢᠭᠠᠪᠤᠷᠢ ᠶᠢᠨ ᠦᠢᠯᠡᠳᠦᠯ ᠲᠠᠲᠠᠭᠠᠯᠵᠠᠭᠳᠠᠯ᠎ᠠ᠄ %{reason}",
         "directiveCapacityDescription": "ᠨᠢᠭᠡᠪᠦᠷᠢ ᠶᠢᠨ ᠣᠷᠣᠯᠠᠭᠴᠢ ᠨᠢᠭᠡᠪᠦᠷᠢ ᠠᠯᠢ ᠣᠯᠠᠨ %{max} ᠢᠳᠡᠪᠬᠢᠲᠡᠢ ᠵᠢᠭᠠᠪᠤᠷᠢ ᠭᠠᠷᠭᠠᠵᠤ ᠪᠣᠯᠣᠨ᠎ᠠ ᠃ ᠨᠢᠭᠡ ᠵᠦᠢᠯ ᠦᠨ ᠢᠳᠡᠪᠬᠢᠲᠡᠢ ᠶᠢᠨ ᠵᠠᠷᠯᠢᠭ ᠢ ᠬᠠᠰᠤᠭᠠᠳ ᠂ ᠨᠥᠭᠥᠭᠡ ᠵᠠᠷᠯᠢᠭ ᠢ ᠨᠡᠮᠡᠬᠦ ᠪᠤᠶᠤ ᠵᠥᠪᠰᠢᠶᠡᠷᠡᠵᠦ ᠵᠥᠪᠰᠢᠶᠡᠷᠡᠭᠡᠷᠡᠢ ᠃",
         "directiveCapacityTitle": "ᠢᠶᠠᠷ ᠡᠬᠢᠯᠡᠭᠦᠯᠬᠦ ᠬᠢᠵᠠᠭᠠᠷᠯᠠᠬᠤ ᠬᠢᠵᠠᠭᠠᠷ  ᠢ ᠪᠡᠶᠡᠯᠡᠭᠦᠯᠦᠭᠰᠡᠨ",
         "directiveContentLabel": "ᠵᠢᠯᠣᠭᠣᠳᠬᠤ ᠠᠭᠤᠯᠭ᠎ᠠ",
         "directiveCreateAction": "ᠢ ᠨᠣᠴᠣᠭᠠᠬᠤ",
         "directiveCreateDescription": "ᠭᠠᠷ ᠢᠶᠠᠷ ᠵᠣᠬᠢᠶᠠᠭᠰᠠᠨ ᠵᠢᠭᠠᠯᠲᠠ ᠳᠠᠷᠤᠢ ᠬᠦᠴᠦᠨ ᠲᠠᠢ ᠪᠣᠯᠣᠨ᠎ᠠ ᠃ ᠬᠡᠪ ᠲᠥᠰᠥᠯ ᠦᠨ ᠰᠠᠨᠠᠭᠤᠯᠭ᠎ᠠ ᠨᠢ ᠲᠠᠨ ᠤ ᠲᠣᠳᠣᠷᠬᠠᠢ ᠵᠥᠪᠰᠢᠶᠡᠷᠡᠬᠦ ᠡᠴᠡ ᠡᠮᠦᠨ᠎ᠡ ᠪᠣᠯ ᠡᠬᠡ ᠨᠤᠤᠷᠠᠭ ᠤᠨ ᠬᠤᠪᠢ ᠪᠠᠷ ᠪᠠᠶᠢᠯᠭᠠᠨ᠎ᠠ ᠃",
         "directiveCreateTitle": "ᠳᠠᠭᠠᠭᠠᠮᠠᠭᠠᠶ ᠵᠢᠭᠠᠪᠤᠷᠢ",
+        "directiveDeleteAction": "ᠵᠢᠭᠠᠪᠤᠷᠢ ᠬᠠᠰᠤᠬᠤ",
         "directiveDeleteDescription": "ᠡᠨᠡ ᠵᠢᠭᠠᠪᠤᠷᠢ ᠳᠠᠷᠤᠢ ᠬᠦᠴᠦᠨ ᠲᠡᠢ ᠪᠣᠯᠬᠤ ᠪᠠᠨ ᠵᠣᠭᠰᠣᠨ᠎ᠠ ᠂ ᠰᠡᠭᠦᠯᠡᠷ ᠨᠢ ᠳᠠᠬᠢᠨ ᠵᠣᠬᠢᠶᠠᠨ ᠪᠣᠯᠣᠨ᠎ᠠ ᠃",
         "directiveDeleteTitle": "ᠡᠨᠡ ᠵᠢᠭᠠᠪᠤᠷᠢ ᠶᠢ ᠬᠠᠰᠤᠬᠤ ᠤᠤ ?",
         "directiveDraftBadge": "%{count} ᠶᠢᠨ ᠡᠬᠡ ᠨᠤᠤᠷᠠᠭ ᠢ",
@@ -3574,6 +3607,7 @@
         "directiveLength": "ᠵᠢᠭᠠᠪᠤᠷᠢ %{content}/%{contentMax} · ᠰᠡᠳᠦᠪ %{topic}/%{topicMax}",
         "directiveListDescription": "%{active} ᠠᠵᠢᠯᠯᠠᠭ᠎ᠠ ᠶᠢ ᠬᠦᠯᠢᠶᠡᠵᠦ ᠪᠠᠶᠢᠨ᠎ᠠ · %{draft} ᠢ ᠬᠦᠯᠢᠶᠡᠵᠦ ᠪᠠᠶᠢᠨ᠎ᠠ",
         "directiveListTitle": "ᠢ ᠠᠷᠪᠢᠯᠠᠬᠤ",
+        "directiveRejected": "ᠵᠢᠭᠠᠪᠤᠷᠢ ᠲᠠᠲᠠᠭᠠᠯᠵᠠᠭᠳᠠᠯ᠎ᠠ᠄ %{reason}",
         "directiveRuntimeDisabled": "ᠴᠡᠭᠡᠵᠢᠯᠡᠬᠦ ᠦᠭᠡᠢ ᠦᠶ᠎ᠡ ᠳᠦ ᠦᠢᠯᠡᠳᠦᠯ ᠦᠭᠡᠢ",
         "directiveRuntimeEnabled": "ᠳᠤ ᠬᠦᠴᠦᠨ ᠲᠡᠢ",
         "directiveSource": {
@@ -3590,6 +3624,7 @@
         "directiveSuppressPlaceholder": "ᠣᠷᠣᠯᠠᠭᠴᠢ ᠡᠨᠡ ᠰᠡᠳᠦᠪ ᠢ ᠶᠠᠭᠠᠬᠢᠵᠤ ᠰᠢᠶᠢᠳᠪᠦᠷᠢᠯᠡᠬᠦ ᠶᠣᠰᠣᠲᠠᠢ ᠭᠡᠳᠡᠭ᠍ ᠢ ᠲᠠᠢ᠌ᠯᠪᠤᠷᠢᠯᠠᠨ᠎ᠠ ᠃",
         "directiveTopicLabel": "ᠳᠤ ᠲᠣᠬᠢᠷᠠᠭᠰᠠᠨ ᠰᠡᠳᠦᠪ",
         "directiveTopicPlaceholder": "ᠡᠷᠭᠢᠴᠡᠭᠦᠯᠦᠭᠰᠡᠨ ᠦ ᠳᠣᠲᠣᠷ᠎ᠠ ᠠᠴᠠ ᠠᠷᠢᠯᠭᠠᠬᠤ ᠪᠣᠳᠠᠲᠠᠢ ᠰᠡᠳᠦᠪ ᠪᠤᠶᠤ ᠬᠡᠯᠡᠰ",
+        "directiveTopicRequired": "ᠰᠡᠳᠦᠪ ᠪᠥᠭ᠍ᠯᠡᠬᠦ ᠵᠢᠭᠠᠪᠤᠷᠢ ᠳᠤ ᠰᠡᠳᠦᠪ ᠪᠢᠴᠢᠬᠦ ᠱᠠᠭᠠᠷᠳᠠᠯᠭᠠᠲᠠᠢ.",
         "directiveTopicTooBroad": "ᠲᠦᠷᠦᠯ ᠦᠭᠡ ᠬᠡᠯᠡ ᠂ ᠶᠠᠫᠤᠨ ᠪᠤᠶᠤ ᠰᠣᠯᠣᠩᠭᠣᠰ ᠦᠰᠦᠭ ᠪᠢᠴᠢᠭ᠌ ᠲᠡᠢ ᠂ ᠦᠵᠡᠬᠦ %{min} ᠦᠰᠦᠭ ᠲᠠᠯᠪᠢᠬᠤ ᠴᠢᠬᠤᠯᠠ ᠲᠠᠢ ᠪᠠᠶᠢᠵᠤ ᠂ ᠬᠣᠯᠪᠣᠭ᠎ᠠ ᠦᠭᠡᠢ ᠰᠠᠨᠠᠭᠠᠨ ᠳᠤ ᠦᠭᠡᠢ ᠪᠡᠷ ᠬᠣᠷᠢᠭᠳᠠᠨ᠎ᠠ ᠃",
         "directiveTopicValue": "ᠰᠡᠳᠦᠪ᠄ %{topic}",
         "disabledDescription": "ᠰᠢᠨ᠎ᠡ ᠠᠭᠤᠯᠭ᠎ᠠ ᠶᠢ ᠨᠡᠮᠡᠬᠦ ᠡᠴᠡ ᠡᠮᠦᠨ᠎ᠡ ᠡᠨᠡ ᠣᠷᠣᠯᠠᠭᠴᠢ ᠳᠤ ᠡᠷᠬᠡᠪᠰᠢ ᠬᠠᠳᠠᠭᠠᠯᠠᠭᠳᠠᠨ᠎ᠠ ᠃",
@@ -3632,6 +3667,7 @@
         "loadMore": "ᠶᠢ ᠨᠡᠮᠡᠬᠦ",
         "maintenanceFailures": "ᠰᠡᠯᠪᠢᠨ ᠵᠠᠰᠠᠵᠤ ᠴᠢᠳᠠᠭᠰᠠᠨ ᠦᠭᠡᠢ",
         "memoryCount": "%{active} ᠳᠤ ᠬᠡᠷᠡᠭᠯᠡᠨ᠎ᠡ · %{archived} ᠳᠤ ᠣᠷᠣᠬᠤ ᠳᠤ ᠣᠷᠣᠭᠤᠯᠤᠨ᠎ᠠ",
+        "memoryCountUnavailable": "ᠣᠶᠤᠨ ᠰᠠᠨᠠᠮᠵᠢ ᠶᠢᠨ ᠲᠣᠭ᠎ᠠ ᠶᠢ ᠠᠪᠴᠤ ᠴᠢᠳᠠᠭᠰᠠᠩᠭᠦᠢ",
         "personaDraftBadge": "%{count} ᠶᠢᠨ ᠲᠣᠪᠴᠢᠯᠠᠯ",
         "personaDraftSectionTitle": "ᠬᠥᠮᠦᠨ ᠦ ᠬᠦᠴᠦᠨ ᠦ ᠡᠬᠡ ᠨᠤᠤᠷᠠᠭ（ %{count}",
         "pipelineTitle": "ᠰᠢᠩᠭᠡᠭᠡᠬᠦ ᠪᠠ ᠠᠮᠢ ᠠᠬᠤᠢ ᠶᠢᠨ ᠦᠶᠡᠰᠯᠡᠯ",
@@ -3639,12 +3675,14 @@
         "providerPressure": "Provider ᠳᠠᠷᠤᠯᠲᠠ",
         "providerPressureSummary": "ᠨᠣᠷᠮ᠎ᠠ ᠶᠢᠨ ᠬᠢᠵᠠᠭᠠᠷᠯᠠᠯ %{rateLimited} · ᠦᠢᠯᠡᠳᠪᠦᠷᠢᠯᠡᠬᠦ ᠴᠢᠳᠠᠪᠤᠷᠢ %{capacityRejected} ᠴᠠᠭ ᠤᠨ ᠬᠢᠵᠠᠭᠠᠷᠯᠠᠯ %{deadline} · ᠬᠦᠴᠦᠨ ᠦᠭᠡᠶ ᠪᠣᠯᠭᠠᠭᠰᠠᠨ %{aborted} · ᠪᠡᠶᠡᠯᠡᠭᠦᠯᠦᠭᠰᠡᠨ %{lateSettled} ᠬᠣᠶᠢᠰᠢᠯᠠᠭᠤᠯᠤᠨ",
         "providerQueued": "Provider ᠳᠤ ᠣᠷᠣᠭᠰᠠᠨ ᠭᠤᠶᠤᠴᠢᠯᠠᠯ ᠢ",
+        "rebuildVectorIndex": "ᠸᠧᠲ᠋ᠣᠷ ᠤᠨ ᠵᠢᠭᠠᠯᠲᠠ ᠶᠢ ᠳᠠᠬᠢᠨ ᠪᠠᠶᠢᠭᠤᠯᠬᠤ",
         "recallP50": "ᠳᠠᠬᠢᠨ ᠳᠠᠭᠤᠳᠠᠬᠤ p50 (ms)",
         "recallP95": "ᠳᠠᠬᠢᠨ ᠳᠠᠭᠤᠳᠠᠬᠤ p95 (ms)",
         "recentFailuresTitle": "ᠶᠢᠨ ᠢᠯᠠᠭᠳᠠᠯ",
         "refresh": "ᠰᠢᠨ᠎ᠡ ᠪᠡᠷ",
         "reindexIncomplete": "ᠤᠨ ᠢᠯᠡᠳᠬᠡᠭᠴᠢ ᠶᠢ ᠳᠠᠬᠢᠨ ᠪᠠᠶᠢᠭᠤᠯᠬᠤ ᠠᠵᠢᠯ ᠢ %{reason}᠃ ᠴᠡᠭᠡᠵᠢ ᠶᠢᠨ ᠠᠭᠤᠯᠭ᠎ᠠ ᠭᠡᠭᠡᠭ᠍ᠳᠡᠭᠡᠳᠦᠶ ᠂ ᠣᠳᠣᠬᠠᠨ ᠳᠠᠭᠠᠨ ᠬᠣᠨᠣᠭ ᠢᠶᠠᠨ ᠪᠤᠴᠠᠭᠠᠵᠤ ᠪᠠᠶᠢᠨ᠎ᠠ ᠃",
         "reindexInternalReason": "ᠶᠢᠨ ᠵᠠᠭᠤᠴᠢ ᠠᠮᠢᠳᠤ ᠪᠣᠳᠠᠰ ᠢ ᠰᠢᠶᠳᠪᠦᠷᠢᠯᠡᠬᠦ ᠨᠢ ᠡᠨᠡ ᠤᠳᠠᠭᠠᠨ ᠤ ᠳᠠᠬᠢᠨ ᠪᠠᠶᠢᠭᠤᠯᠤᠯᠲᠠ ᠶᠢ ᠪᠡᠶᠡᠯᠡᠭᠦᠯᠦᠭᠰᠡᠨ ᠦᠭᠡᠶ ᠃",
+        "reindexStarted": "ᠣᠶᠤᠨ ᠰᠠᠨᠠᠮᠵᠢ ᠶᠢᠨ ᠵᠢᠭᠠᠯᠲᠠ ᠶᠢ ᠳᠠᠬᠢᠨ ᠪᠠᠶᠢᠭᠤᠯᠵᠤ ᠡᠬᠢᠯᠡᠯ᠎ᠡ",
         "relatedMemoryUnavailable": "ᠬᠣᠯᠪᠣᠭ᠎ᠠ ᠲᠠᠢ ᠴᠡᠭᠡᠵᠢ ᠶᠢ ᠠᠰᠢᠭᠯᠠᠬᠤ ᠪᠣᠯᠤᠮᠵᠢ ᠦᠭᠡᠢ",
         "relativeWeightsHint": "ᠬᠦᠨᠳᠦ ᠨᠢ ᠬᠠᠷᠢᠴᠠᠩᠭ᠋ᠣᠢ ᠃ ᠥᠷᠲᠡᠭ ᠨᠢ ᠬᠡᠳᠦᠢ ᠥᠨᠳᠥᠷ ᠪᠣᠯ ᠢᠯᠭᠠᠬᠤ ᠳᠤ ᠨᠥᠯᠥᠭᠡ ᠲᠡᠳᠦᠢ ᠪᠣᠯᠣᠨ᠎ᠠ ᠃",
         "resourceHighWater": "ᠲᠡᠷᠰ ᠦᠨ ᠣᠷᠭᠢᠯ ᠄ %{stores} ᠸᠧᠲ᠋ᠡᠭᠦᠷ ᠦᠨ %{leases} ᠶᠢᠨ ᠬᠥᠭᠡᠷᠭᠡ ᠂ ᠲᠦᠷᠢᠶᠡᠰᠦᠯᠡᠬᠦ",
@@ -3661,7 +3699,8 @@
         "tabPersona": "ᠵᠠᠩ ᠴᠢᠨᠠᠷ",
         "unsavedDescription": "ᠰᠣᠯᠢᠬᠤ ᠠᠴᠠ ᠪᠠᠨ ᠡᠮᠦᠨ᠎ᠡ ᠣᠳᠣ ᠶᠢᠨ ᠬᠤᠪᠢᠷᠠᠯᠲᠠ ᠪᠠᠨ ᠬᠠᠳᠠᠭᠠᠯᠠᠬᠤ ᠪᠤᠶᠤ ᠬᠠᠶᠠᠭᠠᠷᠠᠢ ᠃",
         "unsavedTitle": "ᠶᠢᠨ ᠠᠷᠭ᠎ᠠ ᠦᠭᠡᠢ ᠬᠤᠪᠢᠷᠠᠭᠤᠯᠬᠤ",
-        "vectorResources": "ᠶᠢᠨ ᠸᠧᠲ᠋ᠣᠷ ᠤᠨ ᠬᠥᠮᠥᠷᠭᠡ ᠨᠡᠭᠡᠭᠡᠭᠰᠡᠨ"
+        "vectorResources": "ᠶᠢᠨ ᠸᠧᠲ᠋ᠣᠷ ᠤᠨ ᠬᠥᠮᠥᠷᠭᠡ ᠨᠡᠭᠡᠭᠡᠭᠰᠡᠨ",
+        "vectorStatusLine": "ᠸᠧᠲ᠋ᠣᠷ᠄ %{status}"
       },
       "tabConfig": "ᠲᠣᠬᠢᠷᠠᠭᠤᠯᠭ᠎ᠠ",
       "tabManage": "ᠬᠠᠮᠢᠶᠠᠷᠤᠯᠲᠠ"
@@ -4024,9 +4063,11 @@
     "nowledgePlugin": {
       "activationFailed": "Connection saved, but plugin activation failed. The plugin is inactive; enable it again before using MCP.",
       "apiKey": "API key (optional)",
+      "apiKeySaved": "API ᠲᠦᠯᠬᠢᠭᠦᠷ ᠬᠠᠳᠠᠭᠠᠯᠠᠭᠳᠠᠯ᠎ᠠ",
       "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
       "clearConnections": "Clear connection",
       "description": "Connect to Nowledge Mem using your server address.",
+      "destinationChangedHint": "ᠵᠣᠷᠢᠯᠲᠠ ᠶᠢᠨ ᠬᠠᠶᠢᠭ ᠥᠭᠡᠷᠡᠴᠢᠯᠡᠭᠳᠡᠭᠰᠡᠨ ᠲᠤᠯᠠ ᠬᠠᠭᠤᠴᠢᠨ API ᠲᠦᠯᠬᠢᠭᠦᠷ ᠠᠸᠲ᠋ᠣᠮᠠᠲ᠋ ᠢᠶᠠᠷ ᠬᠡᠷᠡᠭᠯᠡᠭᠳᠡᠬᠦ ᠦᠭᠡᠢ. ᠰᠢᠨ᠎ᠡ ᠰᠧᠷᠸᠧᠷ ᠲᠤ ᠱᠠᠭᠠᠷᠳᠠᠯᠭᠠᠲᠠᠢ ᠪᠣᠯ ᠲᠦᠯᠬᠢᠭᠦᠷ ᠢᠶᠡᠨ ᠣᠷᠣᠭᠤᠯᠤᠭᠠᠷᠠᠢ.",
       "enterKey": "Leave blank if your server does not require a key",
       "import": "Load configuration",
       "importReady": "Existing configuration loaded. Verify and save to finish importing.",
@@ -4034,19 +4075,25 @@
       "legacy": "Existing configuration",
       "legacyHint": "Verify and save after loading. Existing MCP entries are retained; disable the old entry after checking the plugin.",
       "loadFailed": "Could not load Nowledge Mem configuration.",
+      "noApiKey": "API ᠲᠦᠯᠬᠢᠭᠦᠷ ᠦᠭᠡᠢ",
       "openSettings": "Nowledge Mem → Open plugin settings",
       "replace": "API, MCP and conversation exports will use this address. Credentials for the previous address will be retained.",
       "replaceTitle": "Change connection?",
       "saveFailed": "Could not save the Nowledge Mem connection.",
+      "savedConnection": "ᠬᠠᠳᠠᠭᠠᠯᠠᠭᠰᠠᠨ ᠬᠣᠯᠪᠣᠯᠲᠠ᠄ %{url}",
       "savedKey": "Saved; leave blank to keep for the same destination",
       "selectTarget": "Verify a connection in Plugins > Nowledge Mem first.",
       "sendConfirm": "Send the conversation “%{title}” to %{url}?",
       "sendSession": "Send to Nowledge Mem",
       "sent": "Conversation saved to Nowledge Mem",
       "serverUrl": "Server URL",
+      "serverUrlRequired": "ᠰᠧᠷᠸᠧᠷ ᠤᠨ ᠬᠠᠶᠢᠭ ᠪᠢᠴᠢᠬᠦ ᠱᠠᠭᠠᠷᠳᠠᠯᠭᠠᠲᠠᠢ.",
       "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+      "testSaveDraftFirst": "%{action} (ᠡᠬᠢᠯᠡᠭᠡᠳ ᠨᠣᠣᠷᠠᠭ ᠢ ᠬᠠᠳᠠᠭᠠᠯᠠᠭᠠᠷᠠᠢ)",
       "title": "Nowledge Mem",
+      "unavailable": "ᠦᠭᠡᠢ",
       "verified": "Connection verified and saved.",
+      "verifiedAt": "ᠪᠠᠲᠤᠯᠠᠭᠳᠠᠭᠰᠠᠨ᠄ %{time}",
       "verifySave": "Verify and save",
       "verifying": "Verifying…"
     },

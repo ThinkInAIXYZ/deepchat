@@ -359,47 +359,100 @@ function assignTopologicalLayers(
   edges: Array<{ from: string; to: string }>
 ): { layerById: Map<string, number>; maxLayer: number } {
   const inDegree = new Map<string, number>()
-  const outgoing = new Map<string, string[]>()
+  const outgoing = new Map<string, Array<{ to: string; idx: number }>>()
   for (const id of nodeOrder) {
     inDegree.set(id, 0)
     outgoing.set(id, [])
   }
-  for (const e of edges) {
-    if (e.from === e.to) continue
-    if (!outgoing.has(e.from) || !inDegree.has(e.to)) continue
-    outgoing.get(e.from)?.push(e.to)
+  edges.forEach((e, idx) => {
+    if (e.from === e.to) return
+    if (!outgoing.has(e.from) || !inDegree.has(e.to)) return
+    outgoing.get(e.from)?.push({ to: e.to, idx })
     inDegree.set(e.to, (inDegree.get(e.to) ?? 0) + 1)
+  })
+
+  // Break cycles via DFS back-edge detection (starting from root nodes first) so longest-path
+  // layering never gets scrambled when a cycle exists inside a larger graph.
+  const backEdgeIndices = new Set<number>()
+  const visitState = new Map<string, 0 | 1 | 2>()
+  for (const id of nodeOrder) visitState.set(id, 0)
+
+  const dfs = (startId: string) => {
+    const stack: Array<{ id: string; nextIdx: number }> = [{ id: startId, nextIdx: 0 }]
+    visitState.set(startId, 1)
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1]
+      const adj = outgoing.get(top.id) ?? []
+      if (top.nextIdx >= adj.length) {
+        visitState.set(top.id, 2)
+        stack.pop()
+        continue
+      }
+      const edge = adj[top.nextIdx]
+      top.nextIdx += 1
+      const state = visitState.get(edge.to) ?? 0
+      if (state === 1) {
+        backEdgeIndices.add(edge.idx)
+      } else if (state === 0) {
+        visitState.set(edge.to, 1)
+        stack.push({ id: edge.to, nextIdx: 0 })
+      }
+    }
   }
+
+  for (const id of nodeOrder) {
+    if ((inDegree.get(id) ?? 0) === 0 && visitState.get(id) === 0) {
+      dfs(id)
+    }
+  }
+  for (const id of nodeOrder) {
+    if (visitState.get(id) === 0) {
+      dfs(id)
+    }
+  }
+
+  // Longest-path topological layering on the acyclic edge subset
+  const dagInDegree = new Map<string, number>()
+  const dagOutgoing = new Map<string, string[]>()
+  for (const id of nodeOrder) {
+    dagInDegree.set(id, 0)
+    dagOutgoing.set(id, [])
+  }
+  edges.forEach((e, idx) => {
+    if (e.from === e.to || backEdgeIndices.has(idx)) return
+    if (!dagOutgoing.has(e.from) || !dagInDegree.has(e.to)) return
+    dagOutgoing.get(e.from)?.push(e.to)
+    dagInDegree.set(e.to, (dagInDegree.get(e.to) ?? 0) + 1)
+  })
 
   const layerById = new Map<string, number>()
   const queue: string[] = []
   for (const id of nodeOrder) {
-    if ((inDegree.get(id) ?? 0) === 0) {
+    if ((dagInDegree.get(id) ?? 0) === 0) {
       layerById.set(id, 0)
       queue.push(id)
     }
   }
-  if (queue.length === 0 && nodeOrder.length > 0) {
-    layerById.set(nodeOrder[0], 0)
-    queue.push(nodeOrder[0])
-  }
 
-  const visited = new Set<string>()
-  const maxLayerCap = Math.max(1, nodeOrder.length)
-  while (queue.length > 0) {
-    const cur = queue.shift()!
+  let head = 0
+  while (head < queue.length) {
+    const cur = queue[head]
+    head += 1
     const curLayer = layerById.get(cur) ?? 0
-    if (visited.has(cur) && curLayer >= maxLayerCap) continue
-    visited.add(cur)
-    for (const next of outgoing.get(cur) ?? []) {
-      const prevLayer = layerById.get(next)
-      const candidate = Math.min(maxLayerCap, curLayer + 1)
-      if (prevLayer === undefined || (candidate > prevLayer && candidate < nodeOrder.length)) {
+    for (const next of dagOutgoing.get(cur) ?? []) {
+      const candidate = curLayer + 1
+      const prev = layerById.get(next)
+      if (prev === undefined || candidate > prev) {
         layerById.set(next, candidate)
+      }
+      const rem = (dagInDegree.get(next) ?? 1) - 1
+      dagInDegree.set(next, rem)
+      if (rem === 0) {
         queue.push(next)
       }
     }
   }
+
   for (const id of nodeOrder) {
     if (!layerById.has(id)) layerById.set(id, 0)
   }
@@ -546,6 +599,49 @@ function wrapLabelLines(raw: string, maxUnitsPerLine: number, maxLines: number):
   return { lines, maxUnits, truncated }
 }
 
+function wrapMultilineLabel(raw: string, maxUnitsPerLine: number, maxLines: number): WrappedLabel {
+  const segments = raw
+    .split(/<br\s*\/?>|\r?\n/gi)
+    .map((seg) => seg.trim())
+    .filter((seg, idx, arr) => seg.length > 0 || arr.length === 1)
+
+  if (segments.length <= 1) {
+    return wrapLabelLines(segments[0] ?? raw, maxUnitsPerLine, maxLines)
+  }
+
+  const allLines: string[] = []
+  let truncated = false
+  for (let i = 0; i < segments.length; i += 1) {
+    const remaining = maxLines - allLines.length
+    if (remaining <= 0) {
+      truncated = true
+      if (allLines.length > 0) {
+        const lastIdx = allLines.length - 1
+        allLines[lastIdx] = truncateToVisualUnits(
+          `${allLines[lastIdx]} ${segments[i]}`,
+          maxUnitsPerLine
+        )
+      }
+      break
+    }
+    const isLastSegment = i === segments.length - 1
+    const wrapped = wrapLabelLines(segments[i], maxUnitsPerLine, remaining)
+    allLines.push(...wrapped.lines)
+    if (wrapped.truncated) truncated = true
+    if (!isLastSegment && allLines.length >= maxLines) {
+      truncated = true
+      const lastIdx = allLines.length - 1
+      if (!allLines[lastIdx].endsWith('…')) {
+        allLines[lastIdx] = truncateToVisualUnits(`${allLines[lastIdx]} …`, maxUnitsPerLine)
+      }
+      break
+    }
+  }
+
+  const maxUnits = allLines.reduce((acc, line) => Math.max(acc, measureVisualUnits(line)), 0)
+  return { lines: allLines.length > 0 ? allLines : [''], maxUnits, truncated }
+}
+
 function renderSvgTextElement(opts: {
   x: number
   cy: number
@@ -629,47 +725,755 @@ function splitMermaidStatements(code: string): string[] {
   return statements
 }
 
-function renderSequenceSvg(lines: string[], dark: boolean): MermaidRenderResult {
+interface NodeRect {
+  x: number
+  y: number
+  w: number
+  h: number
+  cx: number
+  cy: number
+}
+
+interface RoutedGraphEdge {
+  edgeIndex: number
+  from: string
+  to: string
+  d: string
+  dashed: boolean
+  routed: 'direct' | 'gutter' | 'self'
+  labelPos?: { x: number; y: number; w: number; h: number }
+}
+
+function fmtCoord(value: number): number {
+  return Math.round(value * 10) / 10
+}
+
+function evalCubic(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const mt = 1 - t
+  return mt * mt * mt * p0 + 3 * mt * mt * t * p1 + 3 * mt * t * t * p2 + t * t * t * p3
+}
+
+function buildRoundedOrthogonalPath(
+  points: Array<{ x: number; y: number }>,
+  maxRadius = 14
+): string {
+  // Collapse consecutive duplicate points
+  const cleaned: Array<{ x: number; y: number }> = []
+  for (const pt of points) {
+    const prev = cleaned[cleaned.length - 1]
+    if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) > 0.5) {
+      cleaned.push(pt)
+    }
+  }
+  if (cleaned.length < 2) return ''
+  if (cleaned.length === 2) {
+    return `M ${fmtCoord(cleaned[0].x)} ${fmtCoord(cleaned[0].y)} L ${fmtCoord(cleaned[1].x)} ${fmtCoord(cleaned[1].y)}`
+  }
+
+  const segs: string[] = [`M ${fmtCoord(cleaned[0].x)} ${fmtCoord(cleaned[0].y)}`]
+  for (let i = 1; i < cleaned.length - 1; i += 1) {
+    const prev = cleaned[i - 1]
+    const curr = cleaned[i]
+    const next = cleaned[i + 1]
+    const vx1 = prev.x - curr.x
+    const vy1 = prev.y - curr.y
+    const vx2 = next.x - curr.x
+    const vy2 = next.y - curr.y
+    const d1 = Math.hypot(vx1, vy1)
+    const d2 = Math.hypot(vx2, vy2)
+    if (d1 < 0.5 || d2 < 0.5) {
+      segs.push(`L ${fmtCoord(curr.x)} ${fmtCoord(curr.y)}`)
+      continue
+    }
+    const r = Math.min(maxRadius, d1 * 0.45, d2 * 0.45)
+    const ax = curr.x + (vx1 / d1) * r
+    const ay = curr.y + (vy1 / d1) * r
+    const bx = curr.x + (vx2 / d2) * r
+    const by = curr.y + (vy2 / d2) * r
+    segs.push(
+      `L ${fmtCoord(ax)} ${fmtCoord(ay)} Q ${fmtCoord(curr.x)} ${fmtCoord(curr.y)} ${fmtCoord(bx)} ${fmtCoord(by)}`
+    )
+  }
+  const last = cleaned[cleaned.length - 1]
+  segs.push(`L ${fmtCoord(last.x)} ${fmtCoord(last.y)}`)
+  return segs.join(' ')
+}
+
+function computeRoutedGraphEdges(opts: {
+  nodes: Map<string, NodeRect>
+  edges: Array<{ from: string; to: string; label?: string; dashed?: boolean }>
+  wrappedEdgeLabels: Array<WrappedLabel | null>
+  layerById: Map<string, number>
+  isHorizontal: boolean
+  gapPrimary: number
+  extraBounds?: { maxX: number; maxY: number }
+  obstacleIds?: Set<string>
+}): { edges: RoutedGraphEdge[]; maxX: number; maxY: number } {
+  const {
+    nodes,
+    edges,
+    wrappedEdgeLabels,
+    layerById,
+    isHorizontal,
+    gapPrimary,
+    extraBounds,
+    obstacleIds
+  } = opts
+  let baseGutterX = extraBounds?.maxX ?? 0
+  let baseGutterY = extraBounds?.maxY ?? 0
+  for (const rect of nodes.values()) {
+    baseGutterX = Math.max(baseGutterX, rect.x + rect.w)
+    baseGutterY = Math.max(baseGutterY, rect.y + rect.h)
+  }
+
+  let maxX = baseGutterX
+  let maxY = baseGutterY
+
+  const pillSizes = edges.map((edge, idx) => {
+    const wrapped = wrappedEdgeLabels[idx]
+    if (!edge.label || !wrapped) return null
+    return {
+      w: Math.max(32, Math.ceil(wrapped.maxUnits * 6.4 + 14)),
+      h: Math.max(18, 6 + wrapped.lines.length * 13)
+    }
+  })
+
+  const cubicIntersectsOtherNode = (
+    fromId: string,
+    toId: string,
+    x0: number,
+    y0: number,
+    cx1: number,
+    cy1: number,
+    cx2: number,
+    cy2: number,
+    x3: number,
+    y3: number
+  ): boolean => {
+    const margin = 6
+    const samples = 32
+    for (let i = 1; i < samples; i += 1) {
+      const t = i / samples
+      const px = evalCubic(x0, cx1, cx2, x3, t)
+      const py = evalCubic(y0, cy1, cy2, y3, t)
+      for (const [id, rect] of nodes.entries()) {
+        if (id === fromId || id === toId) continue
+        if (obstacleIds && !obstacleIds.has(id)) continue
+        if (
+          px >= rect.x - margin &&
+          px <= rect.x + rect.w + margin &&
+          py >= rect.y - margin &&
+          py <= rect.y + rect.h + margin
+        ) {
+          return true
+        }
+      }
+    }
+    return false
+  }
+
+  const routedByIndex = new Map<number, RoutedGraphEdge>()
+  const gutterQueue: Array<{ idx: number; span: number }> = []
+
+  edges.forEach((edge, idx) => {
+    const a = nodes.get(edge.from)
+    const b = nodes.get(edge.to)
+    if (!a || !b) return
+    const pill = pillSizes[idx]
+
+    if (edge.from === edge.to) {
+      const lx = a.x + a.w
+      const ly = a.cy
+      const ctrlX = lx + 30
+      const d = `M ${fmtCoord(lx)} ${fmtCoord(ly - 6)} C ${fmtCoord(ctrlX)} ${fmtCoord(ly - 20)}, ${fmtCoord(ctrlX)} ${fmtCoord(ly + 20)}, ${fmtCoord(lx)} ${fmtCoord(ly + 6)}`
+      let labelPos: RoutedGraphEdge['labelPos']
+      if (pill) {
+        const labelX = lx + 26 + pill.w / 2
+        labelPos = { x: fmtCoord(labelX), y: fmtCoord(ly), w: pill.w, h: pill.h }
+        maxX = Math.max(maxX, labelX + pill.w / 2)
+      }
+      maxX = Math.max(maxX, ctrlX)
+      maxY = Math.max(maxY, ly + 20)
+      routedByIndex.set(idx, {
+        edgeIndex: idx,
+        from: edge.from,
+        to: edge.to,
+        d,
+        dashed: Boolean(edge.dashed),
+        routed: 'self',
+        labelPos
+      })
+      return
+    }
+
+    const fromLayer = layerById.get(edge.from) ?? 0
+    const toLayer = layerById.get(edge.to) ?? 0
+
+    let x1 = a.cx
+    let y1 = a.cy
+    let x2 = b.cx
+    let y2 = b.cy
+    if (isHorizontal) {
+      if (b.cx >= a.cx) {
+        x1 = a.x + a.w
+        x2 = b.x
+      } else {
+        x1 = a.x
+        x2 = b.x + b.w
+      }
+    } else {
+      if (b.cy >= a.cy) {
+        y1 = a.y + a.h
+        y2 = b.y
+      } else {
+        y1 = a.y
+        y2 = b.y + b.h
+      }
+    }
+
+    const midX = (x1 + x2) / 2
+    const midY = (y1 + y2) / 2
+    const cx1 = isHorizontal ? midX : x1
+    const cy1 = isHorizontal ? y1 : midY
+    const cx2 = isHorizontal ? midX : x2
+    const cy2 = isHorizontal ? y2 : midY
+
+    const isBackOrSameLayer = toLayer <= fromLayer
+    const isOccludedSkipEdge =
+      Math.abs(toLayer - fromLayer) > 1 &&
+      cubicIntersectsOtherNode(edge.from, edge.to, x1, y1, cx1, cy1, cx2, cy2, x2, y2)
+
+    if (isBackOrSameLayer || isOccludedSkipEdge) {
+      gutterQueue.push({ idx, span: Math.abs(toLayer - fromLayer) })
+      return
+    }
+
+    const d = `M ${fmtCoord(x1)} ${fmtCoord(y1)} C ${fmtCoord(cx1)} ${fmtCoord(cy1)}, ${fmtCoord(cx2)} ${fmtCoord(cy2)}, ${fmtCoord(x2)} ${fmtCoord(y2)}`
+    const labelPos = pill
+      ? { x: fmtCoord(midX), y: fmtCoord(midY), w: pill.w, h: pill.h }
+      : undefined
+    routedByIndex.set(idx, {
+      edgeIndex: idx,
+      from: edge.from,
+      to: edge.to,
+      d,
+      dashed: Boolean(edge.dashed),
+      routed: 'direct',
+      labelPos
+    })
+  })
+
+  // Shorter-span gutter edges get inner lanes; longer-span edges get outer lanes to avoid crossings.
+  gutterQueue.sort((lhs, rhs) => lhs.span - rhs.span || lhs.idx - rhs.idx)
+
+  const exitTotals = new Map<string, number>()
+  const entryTotals = new Map<string, number>()
+  for (const item of gutterQueue) {
+    const e = edges[item.idx]
+    exitTotals.set(e.from, (exitTotals.get(e.from) ?? 0) + 1)
+    entryTotals.set(e.to, (entryTotals.get(e.to) ?? 0) + 1)
+  }
+  const exitUsed = new Map<string, number>()
+  const entryUsed = new Map<string, number>()
+
+  const nextPortOffset = (
+    nodeId: string,
+    sideSpan: number,
+    totals: Map<string, number>,
+    used: Map<string, number>
+  ): number => {
+    const total = totals.get(nodeId) ?? 1
+    const seq = used.get(nodeId) ?? 0
+    used.set(nodeId, seq + 1)
+    if (total <= 1 || sideSpan < 26) return 0
+    const maxSpread = Math.min(10, sideSpan * 0.25)
+    return ((seq / (total - 1)) * 2 - 1) * maxSpread
+  }
+
+  const horizontalSegBlocked = (
+    fromId: string,
+    toId: string,
+    segX1: number,
+    segX2: number,
+    segY: number
+  ): boolean => {
+    const lo = Math.min(segX1, segX2) + 1
+    const hi = Math.max(segX1, segX2) - 1
+    for (const [id, rect] of nodes.entries()) {
+      if (id === fromId || id === toId) continue
+      if (obstacleIds && !obstacleIds.has(id)) continue
+      if (
+        rect.x < hi &&
+        rect.x + rect.w > lo &&
+        segY >= rect.y - 4 &&
+        segY <= rect.y + rect.h + 4
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
+  const verticalSegBlocked = (
+    fromId: string,
+    toId: string,
+    segX: number,
+    segY1: number,
+    segY2: number
+  ): boolean => {
+    const lo = Math.min(segY1, segY2) + 1
+    const hi = Math.max(segY1, segY2) - 1
+    for (const [id, rect] of nodes.entries()) {
+      if (id === fromId || id === toId) continue
+      if (obstacleIds && !obstacleIds.has(id)) continue
+      if (
+        rect.y < hi &&
+        rect.y + rect.h > lo &&
+        segX >= rect.x - 4 &&
+        segX <= rect.x + rect.w + 4
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
+  let prevLaneEdge = isHorizontal ? baseGutterY : baseGutterX
+  const laneGap = 24
+
+  for (const item of gutterQueue) {
+    const edge = edges[item.idx]
+    const a = nodes.get(edge.from)
+    const b = nodes.get(edge.to)
+    if (!a || !b) continue
+    const pill = pillSizes[item.idx]
+
+    if (!isHorizontal) {
+      const halfPill = pill ? pill.w / 2 : 0
+      const gutterX = Math.max(
+        prevLaneEdge + laneGap + halfPill,
+        baseGutterX + Math.max(34, halfPill + 14)
+      )
+      prevLaneEdge = gutterX + halfPill
+
+      const exitOff = nextPortOffset(edge.from, a.h, exitTotals, exitUsed)
+      const entryOff = nextPortOffset(edge.to, b.h, entryTotals, entryUsed)
+      const startX = a.x + a.w
+      const startY = a.cy + exitOff
+      const endX = b.x + b.w
+      const endY = b.cy + entryOff
+
+      const exitBlocked = horizontalSegBlocked(edge.from, edge.to, startX, gutterX, startY)
+      const entryBlocked = horizontalSegBlocked(edge.from, edge.to, gutterX, endX, endY)
+
+      const pts: Array<{ x: number; y: number }> = []
+      let gutterStartY = startY
+      let gutterEndY = endY
+
+      if (exitBlocked) {
+        const exitGapY = a.y + a.h + Math.min(18, Math.max(10, gapPrimary * 0.36))
+        pts.push({ x: a.cx, y: a.y + a.h }, { x: a.cx, y: exitGapY }, { x: gutterX, y: exitGapY })
+        gutterStartY = exitGapY
+        maxY = Math.max(maxY, exitGapY + 6)
+      } else {
+        pts.push({ x: startX, y: startY }, { x: gutterX, y: startY })
+      }
+
+      if (entryBlocked) {
+        const entryGapY = b.y + b.h + Math.min(18, Math.max(10, gapPrimary * 0.36))
+        pts.push({ x: gutterX, y: entryGapY }, { x: b.cx, y: entryGapY }, { x: b.cx, y: b.y + b.h })
+        gutterEndY = entryGapY
+        maxY = Math.max(maxY, entryGapY + 6)
+      } else if (!exitBlocked && Math.abs(endY - startY) < 4) {
+        // Same-row nodes with no vertical delta: dip below the row and return cleanly
+        const dipY = Math.max(a.y + a.h, b.y + b.h) + 22
+        pts.length = 0
+        pts.push(
+          { x: a.cx, y: a.y + a.h },
+          { x: a.cx, y: dipY },
+          { x: b.cx, y: dipY },
+          { x: b.cx, y: b.y + b.h }
+        )
+        gutterStartY = dipY
+        gutterEndY = dipY
+        maxY = Math.max(maxY, dipY + (pill ? pill.h / 2 : 6))
+      } else {
+        pts.push({ x: gutterX, y: endY }, { x: endX, y: endY })
+      }
+
+      const d = buildRoundedOrthogonalPath(pts, 14)
+      let labelPos: RoutedGraphEdge['labelPos']
+      if (pill) {
+        const labelX = Math.abs(gutterEndY - gutterStartY) < 4 ? (a.cx + b.cx) / 2 : gutterX
+        const labelY = (gutterStartY + gutterEndY) / 2
+        labelPos = { x: fmtCoord(labelX), y: fmtCoord(labelY), w: pill.w, h: pill.h }
+        maxX = Math.max(maxX, labelX + pill.w / 2)
+        maxY = Math.max(maxY, labelY + pill.h / 2)
+      }
+      maxX = Math.max(maxX, gutterX + 8)
+      routedByIndex.set(item.idx, {
+        edgeIndex: item.idx,
+        from: edge.from,
+        to: edge.to,
+        d,
+        dashed: Boolean(edge.dashed),
+        routed: 'gutter',
+        labelPos
+      })
+    } else {
+      const halfPill = pill ? pill.h / 2 : 0
+      const gutterY = Math.max(
+        prevLaneEdge + laneGap + halfPill,
+        baseGutterY + Math.max(34, halfPill + 14)
+      )
+      prevLaneEdge = gutterY + halfPill
+
+      const exitOff = nextPortOffset(edge.from, a.w, exitTotals, exitUsed)
+      const entryOff = nextPortOffset(edge.to, b.w, entryTotals, entryUsed)
+      const startX = a.cx + exitOff
+      const startY = a.y + a.h
+      const endX = b.cx + entryOff
+      const endY = b.y + b.h
+
+      const exitBlocked = verticalSegBlocked(edge.from, edge.to, startX, startY, gutterY)
+      const entryBlocked = verticalSegBlocked(edge.from, edge.to, endX, gutterY, endY)
+
+      const pts: Array<{ x: number; y: number }> = []
+      let gutterStartX = startX
+      let gutterEndX = endX
+
+      if (exitBlocked) {
+        const exitGapX = a.x + a.w + Math.min(18, Math.max(10, gapPrimary * 0.36))
+        pts.push({ x: a.x + a.w, y: a.cy }, { x: exitGapX, y: a.cy }, { x: exitGapX, y: gutterY })
+        gutterStartX = exitGapX
+        maxX = Math.max(maxX, exitGapX + 6)
+      } else {
+        pts.push({ x: startX, y: startY }, { x: startX, y: gutterY })
+      }
+
+      if (entryBlocked) {
+        const entryGapX = b.x + b.w + Math.min(18, Math.max(10, gapPrimary * 0.36))
+        pts.push({ x: entryGapX, y: gutterY }, { x: entryGapX, y: b.cy }, { x: b.x + b.w, y: b.cy })
+        gutterEndX = entryGapX
+        maxX = Math.max(maxX, entryGapX + 6)
+      } else if (!exitBlocked && Math.abs(endX - startX) < 4) {
+        const dipX = Math.max(a.x + a.w, b.x + b.w) + 22
+        pts.length = 0
+        pts.push(
+          { x: a.x + a.w, y: a.cy },
+          { x: dipX, y: a.cy },
+          { x: dipX, y: b.cy },
+          { x: b.x + b.w, y: b.cy }
+        )
+        gutterStartX = dipX
+        gutterEndX = dipX
+        maxX = Math.max(maxX, dipX + (pill ? pill.w / 2 : 6))
+      } else {
+        pts.push({ x: endX, y: gutterY }, { x: endX, y: endY })
+      }
+
+      const d = buildRoundedOrthogonalPath(pts, 14)
+      let labelPos: RoutedGraphEdge['labelPos']
+      if (pill) {
+        const labelX = (gutterStartX + gutterEndX) / 2
+        const labelY = Math.abs(gutterEndX - gutterStartX) < 4 ? (a.cy + b.cy) / 2 : gutterY
+        labelPos = { x: fmtCoord(labelX), y: fmtCoord(labelY), w: pill.w, h: pill.h }
+        maxX = Math.max(maxX, labelX + pill.w / 2)
+        maxY = Math.max(maxY, labelY + pill.h / 2)
+      }
+      maxY = Math.max(maxY, gutterY + 8)
+      routedByIndex.set(item.idx, {
+        edgeIndex: item.idx,
+        from: edge.from,
+        to: edge.to,
+        d,
+        dashed: Boolean(edge.dashed),
+        routed: 'gutter',
+        labelPos
+      })
+    }
+  }
+
+  const ordered: RoutedGraphEdge[] = []
+  for (let i = 0; i < edges.length; i += 1) {
+    const item = routedByIndex.get(i)
+    if (item) ordered.push(item)
+  }
+  return { edges: ordered, maxX, maxY }
+}
+
+type SeqFragmentKind = 'alt' | 'opt' | 'loop' | 'par' | 'critical' | 'break' | 'rect'
+type SeqDividerKind = 'else' | 'and' | 'option'
+
+interface SeqFragmentSection {
+  dividerKeyword?: SeqDividerKind
+  label: string
+  dividerY: number
+  hasContent: boolean
+}
+
+interface SeqFragment {
+  id: string
+  kind: SeqFragmentKind
+  depth: number
+  parentId?: string
+  childIds: string[]
+  sections: SeqFragmentSection[]
+  participantIds: Set<string>
+  messageIndices: number[]
+  noteIndices: number[]
+  rectColor?: string
+  topY: number
+  bottomY: number
+  x: number
+  w: number
+}
+
+interface SeqMessage {
+  from: string
+  to: string
+  label: string
+  dashed: boolean
+  wrapped: WrappedLabel
+  y: number
+}
+
+interface SeqNote {
+  placement: 'left' | 'right' | 'over'
+  targets: string[]
+  rawText: string
+  wrapped: WrappedLabel
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+type SeqTimelineStep =
+  | { type: 'fragment-open'; fragment: SeqFragment }
+  | { type: 'fragment-divider'; fragment: SeqFragment; sectionIndex: number }
+  | { type: 'fragment-close'; fragment: SeqFragment }
+  | { type: 'message'; messageIndex: number }
+  | { type: 'note'; noteIndex: number }
+
+const SEQ_DIVIDER_PARENTS: Record<SeqDividerKind, SeqFragmentKind> = {
+  else: 'alt',
+  and: 'par',
+  option: 'critical'
+}
+
+const SEQ_RECT_COLOR_RE =
+  /^(?:rgba?\(\s*[^)]+\s*\)|hsla?\(\s*[^)]+\s*\)|#[0-9a-f]{3,8}|(?:red|blue|green|yellow|orange|purple|pink|gray|grey|cyan|teal|lavender|lightblue|lightgreen|lightyellow))$/i
+
+function renderSequenceSvg(code: string, dark: boolean): MermaidRenderResult {
+  const rawLines = code
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith('%%'))
+
   const participants: string[] = []
   const participantLabels = new Map<string, string>()
-  const messages: Array<{ from: string; to: string; label: string; dashed: boolean }> = []
-  const addParticipant = (rawId: string, rawLabel?: string) => {
+  const messages: SeqMessage[] = []
+  const notes: SeqNote[] = []
+  const fragments: SeqFragment[] = []
+  const fragmentById = new Map<string, SeqFragment>()
+  const fragmentStack: SeqFragment[] = []
+  const steps: SeqTimelineStep[] = []
+  let boxDepth = 0
+  let structuralError: string | undefined
+  let unparsedLines = 0
+  let hasTruncatedLabel = false
+
+  const addParticipant = (rawId: string, rawLabel?: string): string => {
     const id = stripWrappingQuotes(rawId)
-    if (!id) return
+    if (!id) return ''
     if (!participants.includes(id)) participants.push(id)
     if (rawLabel !== undefined) {
       const label = stripWrappingQuotes(rawLabel)
       if (label) {
         participantLabels.set(id, label)
-        return
+        return id
       }
     }
     if (!participantLabels.has(id)) {
       participantLabels.set(id, id)
     }
+    return id
   }
 
-  for (const line of lines.slice(1)) {
-    const partAliasMatch = line.match(/^(?:participant|actor)\s+(.+?)\s+as\s+(.+)$/i)
+  for (const line of rawLines.slice(1)) {
+    const directive = line.replace(/;$/, '').trim()
+
+    if (/^box(?:\s+.*)?$/i.test(directive)) {
+      boxDepth += 1
+      continue
+    }
+    if (boxDepth > 0 && /^end$/i.test(directive)) {
+      boxDepth -= 1
+      continue
+    }
+
+    const partAliasMatch = directive.match(
+      /^(?:create\s+)?(?:participant|actor)\s+(.+?)\s+as\s+(.+)$/i
+    )
     if (partAliasMatch) {
       addParticipant(partAliasMatch[1], partAliasMatch[2])
       continue
     }
-    const partPlainMatch = line.match(/^(?:participant|actor)\s+(.+)$/i)
+    const partPlainMatch = directive.match(/^(?:create\s+)?(?:participant|actor)\s+(.+)$/i)
     if (partPlainMatch) {
       addParticipant(partPlainMatch[1])
       continue
     }
-    const msgMatch = line.match(/^(.+?)\s*(-->>|->>|-->|->)\s*[+-]?\s*([^:]+?)\s*:\s*(.*)$/)
-    if (msgMatch) {
-      const from = stripWrappingQuotes(msgMatch[1])
-      const op = msgMatch[2]
-      const to = stripWrappingQuotes(msgMatch[3])
-      const label = msgMatch[4].trim()
-      addParticipant(from)
-      addParticipant(to)
-      messages.push({ from, to, label, dashed: op.startsWith('--') })
+
+    if (
+      /^(?:autonumber|activate\s+.+|deactivate\s+.+|destroy\s+.+|title\s+.+|accTitle\b.*|accDescr\b.*|link\s+.+|links\s+.+|properties\s+.+)$/i.test(
+        directive
+      )
+    ) {
+      continue
     }
+
+    const fragOpenMatch = directive.match(/^(alt|opt|loop|par|critical|break|rect)(?:\s+(.*))?$/i)
+    if (fragOpenMatch) {
+      const kind = fragOpenMatch[1].toLowerCase() as SeqFragmentKind
+      const rawArg = (fragOpenMatch[2] ?? '').trim()
+      const rectColor = kind === 'rect' && SEQ_RECT_COLOR_RE.test(rawArg) ? rawArg : undefined
+      const label = rectColor ? '' : rawArg
+      const parent = fragmentStack[fragmentStack.length - 1]
+      const frag: SeqFragment = {
+        id: `frag_${fragments.length}`,
+        kind,
+        depth: fragmentStack.length,
+        parentId: parent?.id,
+        childIds: [],
+        sections: [{ label, dividerY: 0, hasContent: false }],
+        participantIds: new Set<string>(),
+        messageIndices: [],
+        noteIndices: [],
+        rectColor,
+        topY: 0,
+        bottomY: 0,
+        x: 0,
+        w: 0
+      }
+      if (parent) {
+        parent.childIds.push(frag.id)
+        const parentSec = parent.sections[parent.sections.length - 1]
+        if (parentSec) parentSec.hasContent = true
+      }
+      fragments.push(frag)
+      fragmentById.set(frag.id, frag)
+      fragmentStack.push(frag)
+      steps.push({ type: 'fragment-open', fragment: frag })
+      continue
+    }
+
+    const fragDividerMatch = directive.match(/^(else|and|option)(?:\s+(.*))?$/i)
+    if (fragDividerMatch) {
+      const dividerKeyword = fragDividerMatch[1].toLowerCase() as SeqDividerKind
+      const label = (fragDividerMatch[2] ?? '').trim()
+      const top = fragmentStack[fragmentStack.length - 1]
+      if (!top || top.kind !== SEQ_DIVIDER_PARENTS[dividerKeyword]) {
+        structuralError = `Unexpected "${dividerKeyword}" clause outside matching "${SEQ_DIVIDER_PARENTS[dividerKeyword]}" block.`
+        break
+      }
+      const sectionIndex = top.sections.length
+      top.sections.push({ dividerKeyword, label, dividerY: 0, hasContent: false })
+      steps.push({ type: 'fragment-divider', fragment: top, sectionIndex })
+      continue
+    }
+
+    if (/^end$/i.test(directive)) {
+      const closed = fragmentStack.pop()
+      if (!closed) {
+        structuralError = 'Unmatched "end" in sequenceDiagram.'
+        break
+      }
+      steps.push({ type: 'fragment-close', fragment: closed })
+      continue
+    }
+
+    const noteMatch = line.match(/^note\s+(left\s+of|right\s+of|over)\s+([^:]+?)\s*:\s*(.*)$/i)
+    if (noteMatch) {
+      const placementRaw = noteMatch[1].toLowerCase().replace(/\s+/g, ' ')
+      const placement: SeqNote['placement'] =
+        placementRaw === 'left of' ? 'left' : placementRaw === 'right of' ? 'right' : 'over'
+      const targets = noteMatch[2]
+        .split(',')
+        .map((t) => addParticipant(t))
+        .filter((t) => t.length > 0)
+      if (targets.length === 0) {
+        unparsedLines += 1
+        continue
+      }
+      const rawText = noteMatch[3].trim()
+      const maxNoteUnits = placement === 'over' && targets.length > 1 ? 42 : 26
+      const wrapped = wrapMultilineLabel(rawText, maxNoteUnits, 6)
+      if (wrapped.truncated) hasTruncatedLabel = true
+      const noteIndex = notes.length
+      notes.push({
+        placement,
+        targets,
+        rawText,
+        wrapped,
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0
+      })
+      for (const activeFrag of fragmentStack) {
+        activeFrag.noteIndices.push(noteIndex)
+        for (const t of targets) activeFrag.participantIds.add(t)
+        const sec = activeFrag.sections[activeFrag.sections.length - 1]
+        if (sec) sec.hasContent = true
+      }
+      steps.push({ type: 'note', noteIndex })
+      continue
+    }
+
+    const msgMatch = line.match(
+      /^(.+?)\s*(<<-->>|<<->>|-->>|->>|--x|-x|--\)|-\)|-->|->)\s*[+-]?\s*([^:]+?)\s*:\s*(.*)$/
+    )
+    if (msgMatch) {
+      const from = addParticipant(msgMatch[1])
+      const op = msgMatch[2]
+      const to = addParticipant(msgMatch[3])
+      const label = msgMatch[4].trim()
+      if (!from || !to) {
+        unparsedLines += 1
+        continue
+      }
+      const wrapped = wrapMultilineLabel(label, 34, 2)
+      if (wrapped.truncated) hasTruncatedLabel = true
+      const messageIndex = messages.length
+      messages.push({
+        from,
+        to,
+        label,
+        dashed: op.startsWith('--') || op.startsWith('<<--'),
+        wrapped,
+        y: 0
+      })
+      for (const activeFrag of fragmentStack) {
+        activeFrag.messageIndices.push(messageIndex)
+        activeFrag.participantIds.add(from)
+        activeFrag.participantIds.add(to)
+        const sec = activeFrag.sections[activeFrag.sections.length - 1]
+        if (sec) sec.hasContent = true
+      }
+      steps.push({ type: 'message', messageIndex })
+      continue
+    }
+
+    unparsedLines += 1
+  }
+
+  if (!structuralError && fragmentStack.length > 0) {
+    structuralError = `Unclosed "${fragmentStack[fragmentStack.length - 1].kind}" block in sequenceDiagram.`
+  }
+  if (!structuralError && boxDepth > 0) {
+    structuralError = 'Unclosed "box" block in sequenceDiagram.'
   }
 
   const fg = dark ? '#e4e4e7' : '#18181b'
@@ -678,15 +1482,22 @@ function renderSequenceSvg(lines: string[], dark: boolean): MermaidRenderResult 
   const stroke = dark ? '#3f3f46' : '#d4d4d8'
   const accent = '#2563eb'
   const bg = dark ? '#18181b' : '#ffffff'
+  const fragStroke = dark ? '#60a5fa' : '#3b82f6'
+  const fragTagBg = dark ? '#1e3a5f' : '#dbeafe'
+  const noteFill = dark ? '#332d18' : '#fefce8'
+  const noteStroke = dark ? '#a16207' : '#ca8a04'
 
-  if (participants.length === 0 && messages.length === 0) {
+  const hasRenderable = participants.length > 0 || messages.length > 0 || notes.length > 0
+  if (structuralError || !hasRenderable) {
     const width = 460
     const height = 110
+    const reason =
+      structuralError ?? 'No sequence participants, messages, or notes could be parsed.'
     const svgMarkup = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
       `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="10" fill="${bg}" stroke="${stroke}" />`,
       `<text x="20" y="34" font-family="sans-serif" font-size="12" font-weight="600" fill="${fg}">sequenceDiagram</text>`,
-      `<text x="20" y="64" font-family="sans-serif" font-size="11" fill="${muted}">No sequence participants or messages found — switch to Source to inspect.</text>`,
+      `<text x="20" y="64" font-family="sans-serif" font-size="11" fill="${muted}">${escapeXml(reason.slice(0, 86))}</text>`,
       '</svg>'
     ].join('')
     return {
@@ -696,11 +1507,10 @@ function renderSequenceSvg(lines: string[], dark: boolean): MermaidRenderResult 
       nodeCount: 0,
       edgeCount: 0,
       supported: false,
-      notice: 'No sequence participants or messages could be parsed; view full syntax in Source.'
+      notice: `${reason} Switch to Source to inspect.`
     }
   }
 
-  let hasTruncatedLabel = false
   const wrappedParticipants = new Map<string, WrappedLabel>()
   let maxPartUnits = 12
   let maxPartLines = 1
@@ -713,26 +1523,190 @@ function renderSequenceSvg(lines: string[], dark: boolean): MermaidRenderResult 
     maxPartLines = Math.max(maxPartLines, wrapped.lines.length)
   }
 
-  const wrappedMessages = messages.map((m) => {
-    const wrapped = wrapLabelLines(m.label, 34, 2)
-    if (wrapped.truncated) hasTruncatedLabel = true
-    return wrapped
-  })
-  const maxMsgLines = wrappedMessages.reduce((acc, w) => Math.max(acc, w.lines.length), 1)
-
   const partBoxW = Math.min(200, Math.max(116, Math.ceil(maxPartUnits * 7.2 + 24)))
   const partBoxH = Math.max(32, 18 + maxPartLines * 15)
-  const colWidth = Math.max(156, partBoxW + 36)
+
+  // Ensure adjacent lifeline spacing accommodates any interior left/right notes
+  let requiredSideNoteGap = 0
+  for (const note of notes) {
+    if (note.placement === 'left' || note.placement === 'right') {
+      const targetIdx = participants.indexOf(note.targets[0])
+      const isInterior =
+        (note.placement === 'left' && targetIdx > 0) ||
+        (note.placement === 'right' && targetIdx >= 0 && targetIdx < participants.length - 1)
+      if (isInterior) {
+        const estW = Math.max(96, Math.ceil(note.wrapped.maxUnits * 6.8 + 24))
+        requiredSideNoteGap = Math.max(requiredSideNoteGap, estW + 28)
+      }
+    }
+  }
+
+  const colWidth = Math.max(156, partBoxW + 36, requiredSideNoteGap)
   const padX = 28
   const topY = 44
-  const rowGap = maxMsgLines > 1 ? 56 : 42
-  const width = Math.max(380, padX * 2 + Math.max(participants.length, 2) * colWidth)
-  const height = Math.max(180, topY + partBoxH + 24 + Math.max(messages.length, 1) * rowGap + 28)
 
   const colX = new Map<string, number>()
   participants.forEach((p, idx) => {
     colX.set(p, padX + idx * colWidth + colWidth / 2)
   })
+
+  // Assign chronological Y coordinates across fragments, messages, and notes
+  let cursorY = topY + partBoxH + 18
+  for (let sIdx = 0; sIdx < steps.length; sIdx += 1) {
+    const step = steps[sIdx]
+    if (step.type === 'fragment-open') {
+      if (sIdx > 0) cursorY += 4
+      step.fragment.topY = cursorY
+      cursorY += 28
+    } else if (step.type === 'fragment-divider') {
+      const prevSec = step.fragment.sections[step.sectionIndex - 1]
+      if (prevSec && !prevSec.hasContent) cursorY += 14
+      const dividerY = cursorY + 4
+      step.fragment.sections[step.sectionIndex].dividerY = dividerY
+      cursorY = dividerY + 26
+    } else if (step.type === 'fragment-close') {
+      const lastSec = step.fragment.sections[step.fragment.sections.length - 1]
+      if (lastSec && !lastSec.hasContent) cursorY += 14
+      step.fragment.bottomY = cursorY + 4
+      cursorY = step.fragment.bottomY + 12
+    } else if (step.type === 'message') {
+      const m = messages[step.messageIndex]
+      if (m.from === m.to) {
+        m.y = cursorY + 8
+        const loopH = Math.max(20, m.wrapped.lines.length * 14)
+        cursorY = m.y + loopH + 14
+      } else {
+        const labelOffset = m.wrapped.lines.length > 1 ? 30 : 20
+        m.y = cursorY + labelOffset
+        cursorY = m.y + 18
+      }
+    } else if (step.type === 'note') {
+      const note = notes[step.noteIndex]
+      const noteH = Math.max(28, 14 + note.wrapped.lines.length * 15)
+      note.y = cursorY + 6
+      note.h = noteH
+      cursorY = note.y + noteH + 12
+    }
+  }
+
+  // Compute horizontal bounds for notes
+  for (const note of notes) {
+    const textW = Math.ceil(note.wrapped.maxUnits * 6.8 + 24)
+    if (note.placement === 'over') {
+      const xs = note.targets.map((t) => colX.get(t) ?? padX)
+      const minTargetX = Math.min(...xs)
+      const maxTargetX = Math.max(...xs)
+      if (xs.length <= 1) {
+        note.w = Math.max(Math.round(partBoxW * 0.9), textW)
+        note.x = minTargetX - note.w / 2
+      } else {
+        const sidePad = Math.min(Math.round(partBoxW / 2), 42)
+        const spanW = maxTargetX - minTargetX + sidePad * 2
+        note.w = Math.max(spanW, textW)
+        note.x = (minTargetX + maxTargetX) / 2 - note.w / 2
+      }
+    } else if (note.placement === 'left') {
+      const anchorX = colX.get(note.targets[0]) ?? padX
+      note.w = Math.max(96, textW)
+      note.x = anchorX - 14 - note.w
+    } else {
+      const anchorX = colX.get(note.targets[0]) ?? padX
+      note.w = Math.max(96, textW)
+      note.x = anchorX + 14
+    }
+  }
+
+  // Compute horizontal bounds for fragments (deepest to shallowest so parents wrap children)
+  const fragsByDepthDesc = [...fragments].sort((a, b) => b.depth - a.depth)
+  const allPartXs = participants.map((p) => colX.get(p) ?? padX)
+  const fallbackMinX = allPartXs.length > 0 ? Math.min(...allPartXs) - 44 : padX
+  const fallbackMaxX = allPartXs.length > 0 ? Math.max(...allPartXs) + 44 : padX + 200
+
+  for (const frag of fragsByDepthDesc) {
+    let minX = Number.POSITIVE_INFINITY
+    let maxX = Number.NEGATIVE_INFINITY
+
+    for (const pid of frag.participantIds) {
+      const px = colX.get(pid)
+      if (px === undefined) continue
+      minX = Math.min(minX, px - 42)
+      maxX = Math.max(maxX, px + 42)
+    }
+    for (const msgIdx of frag.messageIndices) {
+      const m = messages[msgIdx]
+      if (m && m.from === m.to) {
+        const px = colX.get(m.from) ?? padX
+        maxX = Math.max(maxX, px + 52 + Math.ceil(m.wrapped.maxUnits * 6.8))
+      }
+    }
+    for (const noteIdx of frag.noteIndices) {
+      const n = notes[noteIdx]
+      if (!n) continue
+      minX = Math.min(minX, n.x - 12)
+      maxX = Math.max(maxX, n.x + n.w + 12)
+    }
+    for (const childId of frag.childIds) {
+      const child = fragmentById.get(childId)
+      if (!child) continue
+      minX = Math.min(minX, child.x - 12)
+      maxX = Math.max(maxX, child.x + child.w + 12)
+    }
+
+    if (!Number.isFinite(minX)) {
+      minX = fallbackMinX
+      maxX = fallbackMaxX
+    }
+
+    const tagW = Math.max(38, Math.ceil(measureVisualUnits(frag.kind) * 7.2 + 16))
+    const firstLabel = frag.sections[0]?.label ?? ''
+    const firstHeaderW =
+      tagW + (firstLabel ? Math.ceil(measureVisualUnits(`[${firstLabel}]`) * 6.8 + 20) : 12)
+    const maxDividerW = frag.sections.slice(1).reduce((acc, sec) => {
+      const text = `[${sec.label || sec.dividerKeyword}]`
+      return Math.max(acc, Math.ceil(measureVisualUnits(text) * 6.8 + 24))
+    }, 0)
+    const minFragW = Math.max(firstHeaderW, maxDividerW)
+
+    frag.x = minX
+    frag.w = Math.max(maxX - minX, minFragW)
+  }
+
+  // Compute global horizontal bounds and shift right if any left-of note or fragment extends past padX
+  let globalMinX = Number.POSITIVE_INFINITY
+  let globalMaxX = Number.NEGATIVE_INFINITY
+  for (const p of participants) {
+    const cx = colX.get(p) ?? padX
+    globalMinX = Math.min(globalMinX, cx - partBoxW / 2)
+    globalMaxX = Math.max(globalMaxX, cx + partBoxW / 2)
+  }
+  for (const m of messages) {
+    if (m.from === m.to) {
+      const cx = colX.get(m.from) ?? padX
+      globalMaxX = Math.max(globalMaxX, cx + 46 + Math.ceil(m.wrapped.maxUnits * 6.8))
+    }
+  }
+  for (const n of notes) {
+    globalMinX = Math.min(globalMinX, n.x)
+    globalMaxX = Math.max(globalMaxX, n.x + n.w)
+  }
+  for (const f of fragments) {
+    globalMinX = Math.min(globalMinX, f.x)
+    globalMaxX = Math.max(globalMaxX, f.x + f.w)
+  }
+
+  const shiftX = globalMinX < padX ? Math.ceil(padX - globalMinX) : 0
+  if (shiftX > 0) {
+    for (const p of participants) {
+      colX.set(p, (colX.get(p) ?? padX) + shiftX)
+    }
+    for (const n of notes) n.x += shiftX
+    for (const f of fragments) f.x += shiftX
+    globalMaxX += shiftX
+  }
+
+  const baseWidth = Math.max(380, padX * 2 + Math.max(participants.length, 2) * colWidth)
+  const width = Math.max(baseWidth, Math.ceil(globalMaxX + padX))
+  const height = Math.max(180, Math.ceil(cursorY + 18))
 
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
@@ -741,6 +1715,54 @@ function renderSequenceSvg(lines: string[], dark: boolean): MermaidRenderResult 
     `<text x="18" y="24" font-family="sans-serif" font-size="11" font-weight="600" fill="${muted}">sequenceDiagram</text>`
   ]
 
+  // 1. Participant lifelines (behind fragments, notes, and messages)
+  for (const p of participants) {
+    const cx = colX.get(p) ?? padX
+    parts.push(
+      `<line x1="${cx}" y1="${topY + partBoxH}" x2="${cx}" y2="${height - 18}" stroke="${stroke}" stroke-dasharray="4 4" />`
+    )
+  }
+
+  // 2. Fragment containers (shallowest to deepest, behind messages and notes)
+  const fragsByDepthAsc = [...fragments].sort((a, b) => a.depth - b.depth)
+  for (const frag of fragsByDepthAsc) {
+    const fx = fmtCoord(frag.x)
+    const fy = fmtCoord(frag.topY)
+    const fw = fmtCoord(frag.w)
+    const fh = fmtCoord(Math.max(24, frag.bottomY - frag.topY))
+    const tagW = Math.max(38, Math.ceil(measureVisualUnits(frag.kind) * 7.2 + 16))
+    const boxFill = frag.rectColor ?? fragStroke
+    const boxFillOpacity = frag.rectColor ? '0.16' : '0.04'
+    const firstLabel = frag.sections[0]?.label ?? ''
+    const titleText = firstLabel ? `${frag.kind} ${firstLabel}` : frag.kind
+
+    parts.push(
+      `<g data-fragment-id="${escapeXml(frag.id)}" data-fragment-kind="${escapeXml(frag.kind)}"><title>${escapeXml(titleText)}</title>`,
+      `<rect x="${fx}" y="${fy}" width="${fw}" height="${fh}" rx="4" fill="${escapeXml(boxFill)}" fill-opacity="${boxFillOpacity}" stroke="${fragStroke}" stroke-opacity="0.7" stroke-width="1.2" />`,
+      `<path d="M ${fx} ${fy} H ${fmtCoord(fx + tagW)} V ${fmtCoord(fy + 14)} L ${fmtCoord(fx + tagW - 6)} ${fmtCoord(fy + 20)} H ${fx} Z" fill="${fragTagBg}" stroke="${fragStroke}" stroke-opacity="0.7" stroke-width="1" />`,
+      `<text x="${fmtCoord(fx + (tagW - 4) / 2)}" y="${fmtCoord(fy + 13.5)}" text-anchor="middle" font-family="sans-serif" font-size="10" font-weight="600" fill="${fg}">${escapeXml(frag.kind)}</text>`
+    )
+
+    if (firstLabel) {
+      parts.push(
+        `<text x="${fmtCoord(fx + tagW + 8)}" y="${fmtCoord(fy + 14)}" font-family="sans-serif" font-size="11" font-weight="600" fill="${fg}">[${escapeXml(firstLabel)}]</text>`
+      )
+    }
+
+    for (let secIdx = 1; secIdx < frag.sections.length; secIdx += 1) {
+      const sec = frag.sections[secIdx]
+      const divY = fmtCoord(sec.dividerY)
+      const divLabel = sec.label || sec.dividerKeyword || 'else'
+      parts.push(
+        `<line data-fragment-divider="${escapeXml(sec.dividerKeyword ?? 'else')}" x1="${fx}" y1="${divY}" x2="${fmtCoord(fx + fw)}" y2="${divY}" stroke="${fragStroke}" stroke-opacity="0.75" stroke-width="1.1" stroke-dasharray="5 3" />`,
+        `<text x="${fmtCoord(fx + 10)}" y="${fmtCoord(divY + 15)}" font-family="sans-serif" font-size="11" font-weight="600" fill="${fg}">[${escapeXml(divLabel)}]</text>`
+      )
+    }
+
+    parts.push('</g>')
+  }
+
+  // 3. Participant header boxes
   for (const p of participants) {
     const cx = colX.get(p) ?? padX
     const displayLabel = participantLabels.get(p) ?? p
@@ -750,11 +1772,10 @@ function renderSequenceSvg(lines: string[], dark: boolean): MermaidRenderResult 
       truncated: false
     }
     parts.push(
-      `<line x1="${cx}" y1="${topY + partBoxH}" x2="${cx}" y2="${height - 18}" stroke="${stroke}" stroke-dasharray="4 4" />`,
       `<g data-participant-id="${escapeXml(p)}"><title>${escapeXml(displayLabel)}</title>`,
-      `<rect x="${cx - partBoxW / 2}" y="${topY}" width="${partBoxW}" height="${partBoxH}" rx="7" fill="${cardBg}" stroke="${accent}" stroke-width="1.3" />`,
+      `<rect x="${fmtCoord(cx - partBoxW / 2)}" y="${topY}" width="${partBoxW}" height="${partBoxH}" rx="7" fill="${cardBg}" stroke="${accent}" stroke-width="1.3" />`,
       renderSvgTextElement({
-        x: cx,
+        x: fmtCoord(cx),
         cy: topY + partBoxH / 2,
         lines: wrapped.lines,
         fontSize: 12,
@@ -764,45 +1785,75 @@ function renderSequenceSvg(lines: string[], dark: boolean): MermaidRenderResult 
     )
   }
 
-  messages.forEach((m, idx) => {
-    const x1 = colX.get(m.from) ?? padX
-    const x2 = colX.get(m.to) ?? padX
-    const y = topY + partBoxH + 28 + idx * rowGap
-    const dashAttr = m.dashed ? ' stroke-dasharray="5 3"' : ''
-    const wrapped = wrappedMessages[idx]
-    if (x1 === x2) {
+  // 4. Messages & Notes in chronological order
+  for (const step of steps) {
+    if (step.type === 'message') {
+      const m = messages[step.messageIndex]
+      const x1 = colX.get(m.from) ?? padX
+      const x2 = colX.get(m.to) ?? padX
+      const y = fmtCoord(m.y)
+      const dashAttr = m.dashed ? ' stroke-dasharray="5 3"' : ''
+      if (x1 === x2) {
+        parts.push(
+          `<g data-message-from="${escapeXml(m.from)}" data-message-to="${escapeXml(m.to)}"><title>${escapeXml(m.label)}</title>`,
+          `<path d="M ${fmtCoord(x1)} ${y} H ${fmtCoord(x1 + 36)} V ${fmtCoord(y + 18)} H ${fmtCoord(x1 + 4)}" fill="none" stroke="${muted}" stroke-width="1.4"${dashAttr} marker-end="url(#arr)" />`,
+          renderSvgTextElement({
+            x: fmtCoord(x1 + 42),
+            cy: y + 9,
+            lines: m.wrapped.lines,
+            fontSize: 11,
+            fill: fg,
+            anchor: 'start'
+          }),
+          '</g>'
+        )
+      } else {
+        const midX = fmtCoord((x1 + x2) / 2)
+        parts.push(
+          `<g data-message-from="${escapeXml(m.from)}" data-message-to="${escapeXml(m.to)}"><title>${escapeXml(m.label)}</title>`,
+          `<line x1="${fmtCoord(x1)}" y1="${y}" x2="${fmtCoord(x2)}" y2="${y}" stroke="${muted}" stroke-width="1.4"${dashAttr} marker-end="url(#arr)" />`,
+          renderSvgTextElement({
+            x: midX,
+            cy: y - (m.wrapped.lines.length > 1 ? 14 : 9),
+            lines: m.wrapped.lines,
+            fontSize: 11,
+            fill: fg
+          }),
+          '</g>'
+        )
+      }
+    } else if (step.type === 'note') {
+      const note = notes[step.noteIndex]
+      const nx = fmtCoord(note.x)
+      const ny = fmtCoord(note.y)
+      const nw = fmtCoord(note.w)
+      const nh = fmtCoord(note.h)
       parts.push(
-        `<g><title>${escapeXml(m.label)}</title>`,
-        `<path d="M ${x1} ${y} H ${x1 + 36} V ${y + 18} H ${x1 + 4}" fill="none" stroke="${muted}" stroke-width="1.4"${dashAttr} marker-end="url(#arr)" />`,
+        `<g data-note-placement="${escapeXml(note.placement)}" data-note-targets="${escapeXml(note.targets.join(','))}"><title>${escapeXml(note.rawText)}</title>`,
+        `<rect x="${nx}" y="${ny}" width="${nw}" height="${nh}" rx="5" fill="${noteFill}" stroke="${noteStroke}" stroke-width="1.2" />`,
         renderSvgTextElement({
-          x: x1 + 42,
-          cy: y + 9,
-          lines: wrapped.lines,
-          fontSize: 11,
-          fill: fg,
-          anchor: 'start'
-        }),
-        '</g>'
-      )
-    } else {
-      const midX = (x1 + x2) / 2
-      parts.push(
-        `<g><title>${escapeXml(m.label)}</title>`,
-        `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="${muted}" stroke-width="1.4"${dashAttr} marker-end="url(#arr)" />`,
-        renderSvgTextElement({
-          x: midX,
-          cy: y - (wrapped.lines.length > 1 ? 14 : 9),
-          lines: wrapped.lines,
+          x: fmtCoord(nx + nw / 2),
+          cy: ny + nh / 2,
+          lines: note.wrapped.lines,
           fontSize: 11,
           fill: fg
         }),
         '</g>'
       )
     }
-  })
+  }
 
   parts.push('</svg>')
   const svgMarkup = parts.join('')
+
+  let notice: string | undefined
+  if (unparsedLines > 0) {
+    notice =
+      'Some sequenceDiagram statements could not be rendered; switch to Source to inspect full syntax.'
+  } else if (hasTruncatedLabel) {
+    notice = 'Long labels were abbreviated with "…"; switch to Source to inspect full text.'
+  }
+
   return {
     dataUri: `data:image/svg+xml;utf8,${encodeURIComponent(svgMarkup)}`,
     width,
@@ -810,9 +1861,7 @@ function renderSequenceSvg(lines: string[], dark: boolean): MermaidRenderResult 
     nodeCount: participants.length,
     edgeCount: messages.length,
     supported: true,
-    notice: hasTruncatedLabel
-      ? 'Long labels were abbreviated with "…"; switch to Source to inspect full text.'
-      : undefined
+    notice
   }
 }
 
@@ -1536,6 +2585,926 @@ function renderClassDiagramSvg(code: string, dark: boolean): MermaidRenderResult
   }
 }
 
+type StateNodeKind = 'state' | 'start' | 'end' | 'choice' | 'fork' | 'join'
+
+interface ParsedStateNode {
+  id: string
+  label: string
+  kind: StateNodeKind
+  descriptions: string[]
+}
+
+interface ParsedStateTransition {
+  from: string
+  to: string
+  label?: string
+}
+
+interface ParsedStateComposite {
+  key: string
+  id: string
+  title: string
+  depth: number
+  parentKey?: string
+  memberStateIds: Set<string>
+  childKeys: string[]
+}
+
+interface ParsedStateNote {
+  target: string
+  placement: 'left' | 'right'
+  text: string
+  wrapped: WrappedLabel
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+function renderStateDiagramSvg(code: string, dark: boolean): MermaidRenderResult {
+  const rawLines = code
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith('%%'))
+
+  const header = rawLines[0] ?? 'stateDiagram-v2'
+  const states = new Map<string, ParsedStateNode>()
+  const stateOrder: string[] = []
+  const transitions: ParsedStateTransition[] = []
+  const composites: ParsedStateComposite[] = []
+  const compositeById = new Map<string, ParsedStateComposite>()
+  const compositeStack: ParsedStateComposite[] = []
+  const stateCompositePath = new Map<string, string[]>()
+  const notes: ParsedStateNote[] = []
+  let activeNote: { target: string; placement: 'left' | 'right'; lines: string[] } | null = null
+  let isHorizontal = false
+  let isReversed = false
+  let structuralError: string | undefined
+  let unparsedLines = 0
+  let hasTruncatedLabel = false
+
+  const registerInActiveComposites = (id: string) => {
+    if (compositeStack.length > 0 && !stateCompositePath.has(id)) {
+      stateCompositePath.set(
+        id,
+        compositeStack.map((c) => c.key)
+      )
+      for (const comp of compositeStack) {
+        comp.memberStateIds.add(id)
+      }
+    }
+  }
+
+  const ensureState = (
+    id: string,
+    opts?: { label?: string; kind?: StateNodeKind }
+  ): ParsedStateNode => {
+    let existing = states.get(id)
+    if (!existing) {
+      existing = {
+        id,
+        label: opts?.label ?? id,
+        kind: opts?.kind ?? 'state',
+        descriptions: []
+      }
+      states.set(id, existing)
+      stateOrder.push(id)
+    } else {
+      if (opts?.label && (existing.label === existing.id || opts.label !== id)) {
+        existing.label = opts.label
+      }
+      if (opts?.kind && existing.kind === 'state') {
+        existing.kind = opts.kind
+      }
+    }
+    registerInActiveComposites(id)
+    return existing
+  }
+
+  const resolveEndpoint = (rawToken: string, role: 'from' | 'to'): string => {
+    const token = rawToken.trim()
+    if (token === '[*]') {
+      const scope =
+        compositeStack.length > 0 ? `${compositeStack[compositeStack.length - 1].key}__` : ''
+      const kind: StateNodeKind = role === 'from' ? 'start' : 'end'
+      const id = `${scope}__${kind}__`
+      ensureState(id, { label: role === 'from' ? 'Start' : 'End', kind })
+      return id
+    }
+    ensureState(token)
+    return token
+  }
+
+  for (const line of rawLines.slice(1)) {
+    if (activeNote) {
+      if (/^end\s+note$/i.test(line)) {
+        const text = activeNote.lines.join('\n').trim()
+        const wrapped = wrapMultilineLabel(text, 26, 6)
+        if (wrapped.truncated) hasTruncatedLabel = true
+        notes.push({
+          target: activeNote.target,
+          placement: activeNote.placement,
+          text,
+          wrapped,
+          x: 0,
+          y: 0,
+          w: 0,
+          h: 0
+        })
+        activeNote = null
+        continue
+      }
+      activeNote.lines.push(line)
+      continue
+    }
+
+    if (line === '}') {
+      if (compositeStack.length === 0) {
+        structuralError = 'Unmatched "}" in stateDiagram.'
+        break
+      }
+      compositeStack.pop()
+      continue
+    }
+
+    if (line === '--' && compositeStack.length > 0) {
+      continue
+    }
+
+    const dirMatch = line.match(/^direction\s+(LR|RL|TB|TD|BT)$/i)
+    if (dirMatch) {
+      if (compositeStack.length === 0) {
+        const dir = dirMatch[1].toUpperCase()
+        isHorizontal = dir === 'LR' || dir === 'RL'
+        isReversed = dir === 'RL' || dir === 'BT'
+      }
+      continue
+    }
+
+    if (/^(?:classDef|class|style|title|accTitle|accDescr)\b/i.test(line)) {
+      continue
+    }
+
+    const inlineNoteMatch = line.match(/^note\s+(left|right)\s+of\s+([A-Za-z0-9_.-]+)\s*:\s*(.+)$/i)
+    if (inlineNoteMatch) {
+      const placement = inlineNoteMatch[1].toLowerCase() as 'left' | 'right'
+      const target = inlineNoteMatch[2].trim()
+      const text = inlineNoteMatch[3].trim()
+      ensureState(target)
+      const wrapped = wrapMultilineLabel(text, 26, 6)
+      if (wrapped.truncated) hasTruncatedLabel = true
+      notes.push({ target, placement, text, wrapped, x: 0, y: 0, w: 0, h: 0 })
+      continue
+    }
+
+    const blockNoteMatch = line.match(/^note\s+(left|right)\s+of\s+([A-Za-z0-9_.-]+)$/i)
+    if (blockNoteMatch) {
+      const placement = blockNoteMatch[1].toLowerCase() as 'left' | 'right'
+      const target = blockNoteMatch[2].trim()
+      ensureState(target)
+      activeNote = { target, placement, lines: [] }
+      continue
+    }
+
+    const compAliasOpen = line.match(
+      /^state\s+(?:"([^"]+)"|'([^']+)')\s+as\s+([A-Za-z0-9_.-]+)\s*\{$/i
+    )
+    if (compAliasOpen) {
+      const title = (compAliasOpen[1] ?? compAliasOpen[2] ?? '').trim()
+      const id = compAliasOpen[3].trim()
+      const parent = compositeStack[compositeStack.length - 1]
+      const comp: ParsedStateComposite = {
+        key: `comp_${composites.length}`,
+        id,
+        title: title || id,
+        depth: compositeStack.length,
+        parentKey: parent?.key,
+        memberStateIds: new Set<string>(),
+        childKeys: []
+      }
+      if (parent) parent.childKeys.push(comp.key)
+      composites.push(comp)
+      compositeById.set(id, comp)
+      compositeStack.push(comp)
+      continue
+    }
+
+    const compOpen = line.match(/^state\s+([A-Za-z0-9_.-]+)\s*\{$/i)
+    if (compOpen) {
+      const id = compOpen[1].trim()
+      const parent = compositeStack[compositeStack.length - 1]
+      const comp: ParsedStateComposite = {
+        key: `comp_${composites.length}`,
+        id,
+        title: id,
+        depth: compositeStack.length,
+        parentKey: parent?.key,
+        memberStateIds: new Set<string>(),
+        childKeys: []
+      }
+      if (parent) parent.childKeys.push(comp.key)
+      composites.push(comp)
+      compositeById.set(id, comp)
+      compositeStack.push(comp)
+      continue
+    }
+
+    const stereoMatch = line.match(/^state\s+([A-Za-z0-9_.-]+)\s*<<(choice|fork|join)>>$/i)
+    if (stereoMatch) {
+      const id = stereoMatch[1].trim()
+      const kind = stereoMatch[2].toLowerCase() as 'choice' | 'fork' | 'join'
+      ensureState(id, { kind })
+      continue
+    }
+
+    const stateAliasMatch = line.match(
+      /^state\s+(?:"([^"]+)"|'([^']+)')\s+as\s+([A-Za-z0-9_.-]+)$/i
+    )
+    if (stateAliasMatch) {
+      const label = (stateAliasMatch[1] ?? stateAliasMatch[2] ?? '').trim()
+      const id = stateAliasMatch[3].trim()
+      ensureState(id, { label: label || id })
+      continue
+    }
+
+    const statePlainMatch = line.match(/^state\s+([A-Za-z0-9_.-]+)$/i)
+    if (statePlainMatch) {
+      ensureState(statePlainMatch[1].trim())
+      continue
+    }
+
+    const transMatch = line.match(
+      /^(\[\*\]|[A-Za-z0-9_.-]+)\s*(-->|->)\s*(\[\*\]|[A-Za-z0-9_.-]+)(?:\s*:\s*(.*))?$/
+    )
+    if (transMatch) {
+      const from = resolveEndpoint(transMatch[1], 'from')
+      const to = resolveEndpoint(transMatch[3], 'to')
+      const label = transMatch[4]?.trim() || undefined
+      transitions.push({ from, to, label })
+      continue
+    }
+
+    const descMatch = line.match(/^([A-Za-z0-9_.-]+)\s*:\s*(.+)$/)
+    if (descMatch) {
+      const st = ensureState(descMatch[1].trim())
+      const desc = descMatch[2].trim()
+      if (desc) st.descriptions.push(desc)
+      continue
+    }
+
+    unparsedLines += 1
+  }
+
+  if (!structuralError && activeNote) {
+    structuralError = 'Unclosed "note" block in stateDiagram.'
+  }
+  if (!structuralError && compositeStack.length > 0) {
+    structuralError = 'Unclosed composite state block in stateDiagram.'
+  }
+
+  // Promote empty composite declarations into regular leaf states; remove non-empty composite IDs
+  // from leaf stateOrder if referenced by an outer transition so we don't draw a duplicate box.
+  const nonEmptyComposites: ParsedStateComposite[] = []
+  const nonEmptyCompositeById = new Map<string, ParsedStateComposite>()
+  for (const comp of composites) {
+    if (comp.memberStateIds.size > 0) {
+      nonEmptyComposites.push(comp)
+      nonEmptyCompositeById.set(comp.id, comp)
+    } else {
+      ensureState(comp.id, { label: comp.title })
+    }
+  }
+  const leafStateOrder = stateOrder.filter((id) => !nonEmptyCompositeById.has(id))
+
+  const fg = dark ? '#e4e4e7' : '#18181b'
+  const muted = dark ? '#a1a1aa' : '#52525b'
+  const cardBg = dark ? '#27272a' : '#f4f4f5'
+  const stroke = dark ? '#3f3f46' : '#d4d4d8'
+  const accent = '#2563eb'
+  const bg = dark ? '#18181b' : '#ffffff'
+  const noteFill = dark ? '#332d18' : '#fefce8'
+  const noteStroke = dark ? '#a16207' : '#ca8a04'
+
+  if (structuralError || (leafStateOrder.length === 0 && transitions.length === 0)) {
+    const width = 460
+    const height = 110
+    const reason = structuralError ?? 'No valid stateDiagram states or transitions could be parsed.'
+    const svgMarkup = [
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+      `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="10" fill="${bg}" stroke="${stroke}" />`,
+      `<text x="20" y="34" font-family="sans-serif" font-size="12" font-weight="600" fill="${fg}">${escapeXml(header.slice(0, 48))}</text>`,
+      `<text x="20" y="64" font-family="sans-serif" font-size="11" fill="${muted}">${escapeXml(reason.slice(0, 86))}</text>`,
+      '</svg>'
+    ].join('')
+    return {
+      dataUri: `data:image/svg+xml;utf8,${encodeURIComponent(svgMarkup)}`,
+      width,
+      height,
+      nodeCount: 0,
+      edgeCount: 0,
+      supported: false,
+      notice: `${reason} Switch to Source to inspect.`
+    }
+  }
+
+  // Wrap labels and descriptions for every regular leaf state
+  const wrappedTitles = new Map<string, WrappedLabel>()
+  const wrappedDescs = new Map<string, WrappedLabel[]>()
+  let maxUnits = 8
+  for (const id of leafStateOrder) {
+    const st = states.get(id)!
+    if (st.kind !== 'state') continue
+    const wt = wrapMultilineLabel(st.label, 26, 3)
+    if (wt.truncated) hasTruncatedLabel = true
+    wrappedTitles.set(id, wt)
+    maxUnits = Math.max(maxUnits, wt.maxUnits)
+    const descs = st.descriptions.map((d) => {
+      const wd = wrapMultilineLabel(d, 30, 2)
+      if (wd.truncated) hasTruncatedLabel = true
+      maxUnits = Math.max(maxUnits, wd.maxUnits)
+      return wd
+    })
+    wrappedDescs.set(id, descs)
+  }
+
+  const wrappedEdgeLabels = transitions.map((tr) => {
+    if (!tr.label) return null
+    const wrapped = wrapMultilineLabel(tr.label, 24, 2)
+    if (wrapped.truncated) hasTruncatedLabel = true
+    return wrapped
+  })
+  const maxEdgeLabelUnits = wrappedEdgeLabels.reduce(
+    (acc, item) => Math.max(acc, item?.maxUnits ?? 0),
+    0
+  )
+  const maxEdgeLabelLines = wrappedEdgeLabels.reduce(
+    (acc, item) => Math.max(acc, item?.lines.length ?? 0),
+    0
+  )
+
+  const defaultStateW = Math.min(256, Math.max(108, Math.ceil(maxUnits * 7.2 + 28)))
+  const sizeById = new Map<string, { w: number; h: number; titleH: number }>()
+  for (const id of leafStateOrder) {
+    const st = states.get(id)!
+    if (st.kind === 'start' || st.kind === 'end') {
+      sizeById.set(id, { w: 24, h: 24, titleH: 24 })
+    } else if (st.kind === 'choice') {
+      sizeById.set(id, { w: 34, h: 34, titleH: 34 })
+    } else if (st.kind === 'fork' || st.kind === 'join') {
+      sizeById.set(id, isHorizontal ? { w: 10, h: 52, titleH: 52 } : { w: 68, h: 10, titleH: 10 })
+    } else {
+      const titleLines = wrappedTitles.get(id)?.lines.length ?? 1
+      const titleH = Math.max(36, 18 + titleLines * 15)
+      const descs = wrappedDescs.get(id) ?? []
+      if (descs.length === 0) {
+        sizeById.set(id, { w: defaultStateW, h: Math.max(38, titleH), titleH })
+      } else {
+        const descLines = descs.reduce((acc, w) => acc + w.lines.length, 0)
+        sizeById.set(id, { w: defaultStateW, h: titleH + 8 + descLines * 15 + 8, titleH })
+      }
+    }
+  }
+
+  // Expand transitions touching composite containers to their member states for layering
+  const layoutEdges: Array<{ from: string; to: string }> = []
+  for (const tr of transitions) {
+    const fromComp = nonEmptyCompositeById.get(tr.from)
+    const toComp = nonEmptyCompositeById.get(tr.to)
+    const fromIds = fromComp ? [...fromComp.memberStateIds] : [tr.from]
+    const toIds = toComp ? [...toComp.memberStateIds] : [tr.to]
+    for (const f of fromIds) {
+      for (const t of toIds) {
+        if (f !== t) layoutEdges.push({ from: f, to: t })
+      }
+    }
+  }
+
+  const { layerById, maxLayer } = assignTopologicalLayers(leafStateOrder, layoutEdges)
+
+  const layers = new Map<number, string[]>()
+  for (const id of leafStateOrder) {
+    const l = layerById.get(id) ?? 0
+    const bucket = layers.get(l) ?? []
+    bucket.push(id)
+    layers.set(l, bucket)
+  }
+
+  const hasComposites = nonEmptyComposites.length > 0
+  const maxCompDepth = nonEmptyComposites.reduce((acc, c) => Math.max(acc, c.depth + 1), 0)
+  if (hasComposites) {
+    const groupFirstSeen = new Map<string, number>()
+    let groupCounter = 0
+    for (const id of leafStateOrder) {
+      const groupKey = (stateCompositePath.get(id) ?? []).join('/')
+      if (!groupFirstSeen.has(groupKey)) {
+        groupFirstSeen.set(groupKey, groupCounter)
+        groupCounter += 1
+      }
+    }
+    for (const [l, bucket] of layers.entries()) {
+      const sorted = [...bucket].sort((a, b) => {
+        const ga = groupFirstSeen.get((stateCompositePath.get(a) ?? []).join('/')) ?? 0
+        const gb = groupFirstSeen.get((stateCompositePath.get(b) ?? []).join('/')) ?? 0
+        return ga - gb
+      })
+      layers.set(l, sorted)
+    }
+  }
+
+  const edgePillSpace = isHorizontal
+    ? Math.ceil(maxEdgeLabelUnits * 6.4 + 34)
+    : maxEdgeLabelLines > 0
+      ? 30 + maxEdgeLabelLines * 14
+      : 0
+  const gapPrimary = Math.max(
+    54,
+    edgePillSpace,
+    hasComposites ? (isHorizontal ? 38 + maxCompDepth * 28 : 38 + maxCompDepth * 34) : 0
+  )
+  const gapCross = hasComposites
+    ? isHorizontal
+      ? 28 + maxCompDepth * 34
+      : 28 + maxCompDepth * 24
+    : 28
+  const padX = 28
+  const headerH = 42
+  const padBottom = 26
+
+  const coords = new Map<string, NodeRect>()
+  let width = 360
+  let height = 180
+
+  if (isHorizontal) {
+    const visualOrder: number[] = []
+    for (let l = 0; l <= maxLayer; l += 1) {
+      visualOrder.push(isReversed ? maxLayer - l : l)
+    }
+    const colWidthByLayer = new Map<number, number>()
+    const colHeightByLayer = new Map<number, number>()
+    let maxColH = 0
+    for (let l = 0; l <= maxLayer; l += 1) {
+      const bucket = layers.get(l) ?? []
+      const colW = bucket.reduce((acc, id) => Math.max(acc, sizeById.get(id)?.w ?? 40), 24)
+      const colH =
+        bucket.reduce((acc, id) => acc + (sizeById.get(id)?.h ?? 38), 0) +
+        Math.max(0, bucket.length - 1) * gapCross
+      colWidthByLayer.set(l, colW)
+      colHeightByLayer.set(l, colH)
+      maxColH = Math.max(maxColH, colH)
+    }
+    const totalColsW =
+      visualOrder.reduce((acc, l) => acc + (colWidthByLayer.get(l) ?? 24), 0) +
+      Math.max(0, visualOrder.length - 1) * gapPrimary
+    width = Math.max(360, padX * 2 + totalColsW)
+    height = Math.max(180, headerH + padBottom + maxColH)
+
+    let x = padX
+    for (const l of visualOrder) {
+      const bucket = layers.get(l) ?? []
+      const colW = colWidthByLayer.get(l) ?? 24
+      const colH = colHeightByLayer.get(l) ?? 0
+      let y = headerH + Math.max(0, (height - headerH - padBottom - colH) / 2)
+      for (const id of bucket) {
+        const sz = sizeById.get(id) ?? { w: 40, h: 38, titleH: 38 }
+        const bx = x + (colW - sz.w) / 2
+        coords.set(id, { x: bx, y, w: sz.w, h: sz.h, cx: bx + sz.w / 2, cy: y + sz.h / 2 })
+        y += sz.h + gapCross
+      }
+      x += colW + gapPrimary
+    }
+  } else {
+    const visualOrder: number[] = []
+    for (let l = 0; l <= maxLayer; l += 1) {
+      visualOrder.push(isReversed ? maxLayer - l : l)
+    }
+    const rowWidthByLayer = new Map<number, number>()
+    const rowHeightByLayer = new Map<number, number>()
+    let maxRowW = 0
+    for (let l = 0; l <= maxLayer; l += 1) {
+      const bucket = layers.get(l) ?? []
+      const rowW =
+        bucket.reduce((acc, id) => acc + (sizeById.get(id)?.w ?? 40), 0) +
+        Math.max(0, bucket.length - 1) * gapCross
+      const rowH = bucket.reduce((acc, id) => Math.max(acc, sizeById.get(id)?.h ?? 24), 24)
+      rowWidthByLayer.set(l, rowW)
+      rowHeightByLayer.set(l, rowH)
+      maxRowW = Math.max(maxRowW, rowW)
+    }
+    const totalRowsH =
+      visualOrder.reduce((acc, l) => acc + (rowHeightByLayer.get(l) ?? 24), 0) +
+      Math.max(0, visualOrder.length - 1) * gapPrimary
+    width = Math.max(360, padX * 2 + maxRowW)
+    height = Math.max(180, headerH + padBottom + totalRowsH)
+
+    let y = headerH
+    for (const l of visualOrder) {
+      const bucket = layers.get(l) ?? []
+      const rowW = rowWidthByLayer.get(l) ?? 0
+      const rowH = rowHeightByLayer.get(l) ?? 24
+      let x = Math.max(padX, (width - rowW) / 2)
+      for (const id of bucket) {
+        const sz = sizeById.get(id) ?? { w: 40, h: 38, titleH: 38 }
+        const by = y + (rowH - sz.h) / 2
+        coords.set(id, { x, y: by, w: sz.w, h: sz.h, cx: x + sz.w / 2, cy: by + sz.h / 2 })
+        x += sz.w + gapCross
+      }
+      y += rowH + gapPrimary
+    }
+  }
+
+  interface CompositeBox {
+    comp: ParsedStateComposite
+    x: number
+    y: number
+    w: number
+    h: number
+  }
+  const compositeBoxes = new Map<string, CompositeBox>()
+  if (hasComposites) {
+    const sortedByDepthDesc = [...nonEmptyComposites].sort((a, b) => b.depth - a.depth)
+    const cPadX = 16
+    const cPadTop = 30
+    const cPadBottom = 16
+    for (const comp of sortedByDepthDesc) {
+      let minX = Number.POSITIVE_INFINITY
+      let minY = Number.POSITIVE_INFINITY
+      let maxX = Number.NEGATIVE_INFINITY
+      let maxY = Number.NEGATIVE_INFINITY
+      for (const stateId of comp.memberStateIds) {
+        const pos = coords.get(stateId)
+        if (!pos) continue
+        minX = Math.min(minX, pos.x)
+        minY = Math.min(minY, pos.y)
+        maxX = Math.max(maxX, pos.x + pos.w)
+        maxY = Math.max(maxY, pos.y + pos.h)
+      }
+      for (const childKey of comp.childKeys) {
+        const childBox = compositeBoxes.get(childKey)
+        if (!childBox) continue
+        minX = Math.min(minX, childBox.x)
+        minY = Math.min(minY, childBox.y)
+        maxX = Math.max(maxX, childBox.x + childBox.w)
+        maxY = Math.max(maxY, childBox.y + childBox.h)
+      }
+      if (!Number.isFinite(minX)) continue
+      const x = minX - cPadX
+      const y = minY - cPadTop
+      const contentW = maxX - minX + cPadX * 2
+      const h = maxY - minY + cPadTop + cPadBottom
+      const titleMinW = Math.ceil(measureVisualUnits(comp.title) * 6.8 + 28)
+      compositeBoxes.set(comp.key, { comp, x, y, w: Math.max(contentW, titleMinW), h })
+    }
+  }
+
+  // Position state notes cleanly beside their target state (avoiding overlaps with peer nodes)
+  const noteRectMap = new Map<string, NodeRect>()
+  for (const [id, rect] of coords.entries()) noteRectMap.set(id, rect)
+  for (const box of compositeBoxes.values()) {
+    noteRectMap.set(box.comp.id, {
+      x: box.x,
+      y: box.y,
+      w: box.w,
+      h: box.h,
+      cx: box.x + box.w / 2,
+      cy: box.y + box.h / 2
+    })
+  }
+
+  const overlapsAnyState = (
+    targetId: string,
+    x: number,
+    y: number,
+    w: number,
+    h: number
+  ): boolean => {
+    for (const [id, rect] of coords.entries()) {
+      if (id === targetId) continue
+      if (
+        rect.x < x + w + 8 &&
+        rect.x + rect.w > x - 8 &&
+        rect.y < y + h + 6 &&
+        rect.y + rect.h > y - 6
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
+  for (const note of notes) {
+    const targetRect = noteRectMap.get(note.target)
+    if (!targetRect) continue
+    note.w = Math.max(96, Math.ceil(note.wrapped.maxUnits * 6.8 + 24))
+    note.h = Math.max(28, 14 + note.wrapped.lines.length * 15)
+    note.y = targetRect.cy - note.h / 2
+
+    if (note.placement === 'right') {
+      const sideX = targetRect.x + targetRect.w + 22
+      if (isHorizontal && overlapsAnyState(note.target, sideX, note.y, note.w, note.h)) {
+        note.x = targetRect.cx - note.w / 2
+        note.y = targetRect.y + targetRect.h + 20
+      } else {
+        let candidateX = sideX
+        for (const [id, rect] of coords.entries()) {
+          if (id === note.target) continue
+          if (
+            rect.y < note.y + note.h + 6 &&
+            rect.y + rect.h > note.y - 6 &&
+            rect.x + rect.w > candidateX - 8
+          ) {
+            candidateX = Math.max(candidateX, rect.x + rect.w + 22)
+          }
+        }
+        note.x = candidateX
+      }
+    } else {
+      const sideX = targetRect.x - 22 - note.w
+      if (isHorizontal && overlapsAnyState(note.target, sideX, note.y, note.w, note.h)) {
+        note.x = targetRect.cx - note.w / 2
+        note.y = targetRect.y - note.h - 20
+      } else {
+        let candidateX = sideX
+        for (const [id, rect] of coords.entries()) {
+          if (id === note.target) continue
+          if (
+            rect.y < note.y + note.h + 6 &&
+            rect.y + rect.h > note.y - 6 &&
+            rect.x < candidateX + note.w + 8
+          ) {
+            candidateX = Math.min(candidateX, rect.x - 22 - note.w)
+          }
+        }
+        note.x = candidateX
+      }
+    }
+  }
+
+  // Normalize minX / minY across states, composites, and notes so nothing clips left/top
+  let contentMinX = Number.POSITIVE_INFINITY
+  let contentMinY = Number.POSITIVE_INFINITY
+  let contentMaxX = Number.NEGATIVE_INFINITY
+  let contentMaxY = Number.NEGATIVE_INFINITY
+  for (const pos of coords.values()) {
+    contentMinX = Math.min(contentMinX, pos.x)
+    contentMinY = Math.min(contentMinY, pos.y)
+    contentMaxX = Math.max(contentMaxX, pos.x + pos.w)
+    contentMaxY = Math.max(contentMaxY, pos.y + pos.h)
+  }
+  for (const box of compositeBoxes.values()) {
+    contentMinX = Math.min(contentMinX, box.x)
+    contentMinY = Math.min(contentMinY, box.y)
+    contentMaxX = Math.max(contentMaxX, box.x + box.w)
+    contentMaxY = Math.max(contentMaxY, box.y + box.h)
+  }
+  for (const note of notes) {
+    if (note.w <= 0) continue
+    contentMinX = Math.min(contentMinX, note.x)
+    contentMinY = Math.min(contentMinY, note.y)
+    contentMaxX = Math.max(contentMaxX, note.x + note.w)
+    contentMaxY = Math.max(contentMaxY, note.y + note.h)
+  }
+
+  const shiftX = contentMinX < 24 ? Math.ceil(24 - contentMinX) : 0
+  const shiftY = contentMinY < 42 ? Math.ceil(42 - contentMinY) : 0
+  if (shiftX !== 0 || shiftY !== 0) {
+    for (const pos of coords.values()) {
+      pos.x += shiftX
+      pos.y += shiftY
+      pos.cx += shiftX
+      pos.cy += shiftY
+    }
+    for (const box of compositeBoxes.values()) {
+      box.x += shiftX
+      box.y += shiftY
+    }
+    for (const note of notes) {
+      note.x += shiftX
+      note.y += shiftY
+    }
+    contentMaxX += shiftX
+    contentMaxY += shiftY
+  }
+
+  // Build endpoint map (leaf states + composite containers) for transition routing
+  const routeNodeRects = new Map<string, NodeRect>(coords)
+  const routeLayerById = new Map<string, number>(layerById)
+  for (const box of compositeBoxes.values()) {
+    routeNodeRects.set(box.comp.id, {
+      x: box.x,
+      y: box.y,
+      w: box.w,
+      h: box.h,
+      cx: box.x + box.w / 2,
+      cy: box.y + box.h / 2
+    })
+    let compLayer = 0
+    for (const memberId of box.comp.memberStateIds) {
+      compLayer = Math.max(compLayer, layerById.get(memberId) ?? 0)
+    }
+    routeLayerById.set(box.comp.id, compLayer)
+  }
+
+  const routed = computeRoutedGraphEdges({
+    nodes: routeNodeRects,
+    edges: transitions.map((tr) => ({ from: tr.from, to: tr.to, label: tr.label })),
+    wrappedEdgeLabels,
+    layerById: routeLayerById,
+    isHorizontal,
+    gapPrimary,
+    extraBounds: { maxX: contentMaxX, maxY: contentMaxY },
+    obstacleIds: new Set(leafStateOrder)
+  })
+
+  width = Math.max(width, Math.ceil(Math.max(contentMaxX, routed.maxX) + padX))
+  height = Math.max(height, Math.ceil(Math.max(contentMaxY, routed.maxY) + padBottom))
+
+  const parts: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+    `<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${muted}" /></marker></defs>`,
+    `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="10" fill="${bg}" stroke="${stroke}" />`,
+    `<text x="${padX}" y="25" font-family="sans-serif" font-size="11" font-weight="600" fill="${muted}">${escapeXml(header.slice(0, 48))}</text>`
+  ]
+
+  // 1. Composite state frames behind transitions and states
+  const orderedComposites = [...compositeBoxes.values()].sort((a, b) => a.comp.depth - b.comp.depth)
+  for (const box of orderedComposites) {
+    const maxTitleUnits = Math.max(8, Math.floor((box.w - 24) / 6.8))
+    const wrappedTitle = wrapLabelLines(box.comp.title, maxTitleUnits, 1)
+    if (wrappedTitle.truncated) hasTruncatedLabel = true
+    parts.push(
+      `<g data-state-composite="${escapeXml(box.comp.id)}"><title>${escapeXml(box.comp.title)}</title>`,
+      `<rect x="${fmtCoord(box.x)}" y="${fmtCoord(box.y)}" width="${fmtCoord(box.w)}" height="${fmtCoord(box.h)}" rx="10" fill="${accent}" fill-opacity="0.05" stroke="${muted}" stroke-opacity="0.65" stroke-width="1.2" />`,
+      `<line x1="${fmtCoord(box.x)}" y1="${fmtCoord(box.y + 24)}" x2="${fmtCoord(box.x + box.w)}" y2="${fmtCoord(box.y + 24)}" stroke="${muted}" stroke-opacity="0.35" stroke-width="1" />`,
+      `<text x="${fmtCoord(box.x + 12)}" y="${fmtCoord(box.y + 16)}" font-family="sans-serif" font-size="11" font-weight="600" fill="${fg}">${escapeXml(wrappedTitle.lines[0] ?? box.comp.title)}</text>`,
+      '</g>'
+    )
+  }
+
+  // 2. Routed transitions
+  for (const re of routed.edges) {
+    const tr = transitions[re.edgeIndex]
+    const wrappedEdge = wrappedEdgeLabels[re.edgeIndex]
+    parts.push(
+      `<g data-transition-from="${escapeXml(tr.from)}" data-transition-to="${escapeXml(tr.to)}" data-edge-routed="${re.routed}">`,
+      `<path d="${re.d}" fill="none" stroke="${muted}" stroke-width="1.4" marker-end="url(#arr)" />`
+    )
+    if (tr.label && wrappedEdge && re.labelPos) {
+      parts.push(
+        `<title>${escapeXml(tr.label)}</title>`,
+        `<rect x="${fmtCoord(re.labelPos.x - re.labelPos.w / 2)}" y="${fmtCoord(re.labelPos.y - re.labelPos.h / 2)}" width="${re.labelPos.w}" height="${re.labelPos.h}" rx="4" fill="${bg}" stroke="${stroke}" stroke-width="0.8" />`,
+        renderSvgTextElement({
+          x: re.labelPos.x,
+          cy: re.labelPos.y,
+          lines: wrappedEdge.lines,
+          fontSize: 10,
+          fill: muted
+        })
+      )
+    }
+    parts.push('</g>')
+  }
+
+  // 3. State notes & dashed connectors
+  for (const note of notes) {
+    const targetRect = routeNodeRects.get(note.target)
+    if (!targetRect || note.w <= 0) continue
+    let connX1 = targetRect.cx
+    let connY1 = targetRect.cy
+    let connX2 = note.x + note.w / 2
+    let connY2 = note.y + note.h / 2
+    if (note.x >= targetRect.x + targetRect.w) {
+      connX1 = targetRect.x + targetRect.w
+      connX2 = note.x
+    } else if (note.x + note.w <= targetRect.x) {
+      connX1 = targetRect.x
+      connX2 = note.x + note.w
+    } else if (note.y >= targetRect.y + targetRect.h) {
+      connY1 = targetRect.y + targetRect.h
+      connY2 = note.y
+    } else {
+      connY1 = targetRect.y
+      connY2 = note.y + note.h
+    }
+    parts.push(
+      `<g data-state-note="${escapeXml(note.target)}" data-note-placement="${note.placement}"><title>${escapeXml(note.text)}</title>`,
+      `<line x1="${fmtCoord(connX1)}" y1="${fmtCoord(connY1)}" x2="${fmtCoord(connX2)}" y2="${fmtCoord(connY2)}" stroke="${noteStroke}" stroke-opacity="0.7" stroke-width="1.1" stroke-dasharray="3 3" />`,
+      `<rect x="${fmtCoord(note.x)}" y="${fmtCoord(note.y)}" width="${fmtCoord(note.w)}" height="${fmtCoord(note.h)}" rx="5" fill="${noteFill}" stroke="${noteStroke}" stroke-width="1.2" />`,
+      renderSvgTextElement({
+        x: fmtCoord(note.x + note.w / 2),
+        cy: note.y + note.h / 2,
+        lines: note.wrapped.lines,
+        fontSize: 11,
+        fill: fg
+      }),
+      '</g>'
+    )
+  }
+
+  // 4. Leaf states & start/end pseudo-states
+  for (const id of leafStateOrder) {
+    const st = states.get(id)!
+    const pos = coords.get(id)
+    if (!pos) continue
+
+    if (st.kind === 'start') {
+      parts.push(
+        `<g data-state-id="${escapeXml(st.id)}" data-state-kind="start"><title>Start</title>`,
+        `<circle cx="${fmtCoord(pos.cx)}" cy="${fmtCoord(pos.cy)}" r="10" fill="${fg}" stroke="${fg}" stroke-width="1.5" />`,
+        '</g>'
+      )
+      continue
+    }
+
+    if (st.kind === 'end') {
+      parts.push(
+        `<g data-state-id="${escapeXml(st.id)}" data-state-kind="end"><title>End</title>`,
+        `<circle cx="${fmtCoord(pos.cx)}" cy="${fmtCoord(pos.cy)}" r="11" fill="${bg}" stroke="${fg}" stroke-width="1.6" />`,
+        `<circle cx="${fmtCoord(pos.cx)}" cy="${fmtCoord(pos.cy)}" r="6.5" fill="${fg}" />`,
+        '</g>'
+      )
+      continue
+    }
+
+    if (st.kind === 'choice') {
+      const pts = `${fmtCoord(pos.cx)},${fmtCoord(pos.y)} ${fmtCoord(pos.x + pos.w)},${fmtCoord(pos.cy)} ${fmtCoord(pos.cx)},${fmtCoord(pos.y + pos.h)} ${fmtCoord(pos.x)},${fmtCoord(pos.cy)}`
+      parts.push(
+        `<g data-state-id="${escapeXml(st.id)}" data-state-kind="choice"><title>${escapeXml(st.label)}</title>`,
+        `<polygon points="${pts}" fill="${cardBg}" stroke="${accent}" stroke-width="1.4" />`,
+        '</g>'
+      )
+      continue
+    }
+
+    if (st.kind === 'fork' || st.kind === 'join') {
+      parts.push(
+        `<g data-state-id="${escapeXml(st.id)}" data-state-kind="${st.kind}"><title>${escapeXml(st.label)}</title>`,
+        `<rect x="${fmtCoord(pos.x)}" y="${fmtCoord(pos.y)}" width="${fmtCoord(pos.w)}" height="${fmtCoord(pos.h)}" rx="3" fill="${fg}" />`,
+        '</g>'
+      )
+      continue
+    }
+
+    const sz = sizeById.get(id) ?? { w: pos.w, h: pos.h, titleH: pos.h }
+    const wrappedTitle = wrappedTitles.get(id) ?? {
+      lines: [st.label],
+      maxUnits: measureVisualUnits(st.label),
+      truncated: false
+    }
+    const descWraps = wrappedDescs.get(id) ?? []
+
+    parts.push(
+      `<g data-state-id="${escapeXml(st.id)}" data-state-kind="state"><title>${escapeXml(st.label)}</title>`,
+      `<rect x="${fmtCoord(pos.x)}" y="${fmtCoord(pos.y)}" width="${fmtCoord(pos.w)}" height="${fmtCoord(pos.h)}" rx="10" fill="${cardBg}" stroke="${accent}" stroke-width="1.4" />`,
+      renderSvgTextElement({
+        x: fmtCoord(pos.cx),
+        cy: descWraps.length === 0 ? pos.cy : pos.y + sz.titleH / 2,
+        lines: wrappedTitle.lines,
+        fontSize: 12,
+        fill: fg
+      })
+    )
+
+    if (descWraps.length > 0) {
+      const divY = fmtCoord(pos.y + sz.titleH)
+      parts.push(
+        `<line x1="${fmtCoord(pos.x)}" y1="${divY}" x2="${fmtCoord(pos.x + pos.w)}" y2="${divY}" stroke="${accent}" stroke-opacity="0.45" stroke-width="1" />`
+      )
+      let rowY = divY + 16
+      for (const wd of descWraps) {
+        for (const descLine of wd.lines) {
+          parts.push(
+            `<text x="${fmtCoord(pos.x + 12)}" y="${fmtCoord(rowY)}" font-family="sans-serif" font-size="11" fill="${muted}">${escapeXml(descLine)}</text>`
+          )
+          rowY += 15
+        }
+      }
+    }
+
+    parts.push('</g>')
+  }
+
+  parts.push('</svg>')
+  const svgMarkup = parts.join('')
+
+  let notice: string | undefined
+  if (unparsedLines > 0) {
+    notice =
+      'Some stateDiagram statements could not be rendered; switch to Source to inspect full syntax.'
+  } else if (hasTruncatedLabel) {
+    notice = 'Long labels were abbreviated with "…"; switch to Source to inspect full text.'
+  }
+
+  return {
+    dataUri: `data:image/svg+xml;utf8,${encodeURIComponent(svgMarkup)}`,
+    width,
+    height,
+    nodeCount: leafStateOrder.length,
+    edgeCount: transitions.length,
+    supported: true,
+    notice
+  }
+}
+
 export function renderMermaidDiagram(code: string, dark = false): MermaidRenderResult {
   const key = `${dark ? 'd' : 'l'}:${hashMermaidSource(code)}`
   const hit = svgCache.get(key)
@@ -1547,7 +3516,7 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
   const lowerHeader = header.toLowerCase()
 
   if (lowerHeader.startsWith('sequencediagram')) {
-    const seqRes = renderSequenceSvg(lines, dark)
+    const seqRes = renderSequenceSvg(code, dark)
     cacheResult(key, seqRes)
     return seqRes
   }
@@ -1558,10 +3527,13 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
     return classRes
   }
 
-  const supportedHeader =
-    lowerHeader.startsWith('flowchart') ||
-    lowerHeader.startsWith('graph') ||
-    lowerHeader.startsWith('statediagram')
+  if (lowerHeader.startsWith('statediagram')) {
+    const stateRes = renderStateDiagramSvg(code, dark)
+    cacheResult(key, stateRes)
+    return stateRes
+  }
+
+  const supportedHeader = lowerHeader.startsWith('flowchart') || lowerHeader.startsWith('graph')
 
   const isHorizontal = /\b(LR|RL)\b/i.test(header)
   const isReversed = /\b(RL|BT)\b/i.test(header)
@@ -1927,6 +3899,30 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
     height = Math.max(160, Math.ceil(contentMaxY + padBottom))
   }
 
+  // Compute routed edges (including outside-gutter routing for back-edges and occluded skip edges)
+  // before emitting <svg> so width/height expand cleanly without clipping.
+  const nodeRects = new Map<string, NodeRect>()
+  for (const [id, pos] of coords.entries()) {
+    nodeRects.set(id, { x: pos.x, y: pos.y, w: boxWidth, h: boxHeight, cx: pos.cx, cy: pos.cy })
+  }
+  let sgMaxX = 0
+  let sgMaxY = 0
+  for (const box of subgraphBoxes.values()) {
+    sgMaxX = Math.max(sgMaxX, box.x + box.w)
+    sgMaxY = Math.max(sgMaxY, box.y + box.h)
+  }
+  const routed = computeRoutedGraphEdges({
+    nodes: nodeRects,
+    edges,
+    wrappedEdgeLabels,
+    layerById,
+    isHorizontal,
+    gapPrimary,
+    extraBounds: { maxX: sgMaxX, maxY: sgMaxY }
+  })
+  width = Math.max(width, Math.ceil(routed.maxX + padX))
+  height = Math.max(height, Math.ceil(routed.maxY + padBottom))
+
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
     `<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${muted}" /></marker></defs>`,
@@ -1949,62 +3945,20 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
   }
 
   // Draw ONLY actual parsed edges (never synthetic adjacent edges!)
-  edges.forEach((edge, edgeIdx) => {
-    const a = coords.get(edge.from)
-    const b = coords.get(edge.to)
-    if (!a || !b) return
-    const dashAttr = edge.dashed ? ' stroke-dasharray="5 3"' : ''
-    let x1 = a.cx
-    let y1 = a.cy
-    let x2 = b.cx
-    let y2 = b.cy
-
-    if (edge.from === edge.to) {
-      const lx = a.x + boxWidth
-      const ly = a.cy
-      parts.push(
-        `<path d="M ${lx} ${ly - 6} C ${lx + 28} ${ly - 20}, ${lx + 28} ${ly + 20}, ${lx} ${ly + 6}" fill="none" stroke="${muted}" stroke-width="1.4"${dashAttr} marker-end="url(#arr)" />`
-      )
-      return
-    }
-
-    if (isHorizontal) {
-      if (b.cx >= a.cx) {
-        x1 = a.x + boxWidth
-        x2 = b.x
-      } else {
-        x1 = a.x
-        x2 = b.x + boxWidth
-      }
-    } else {
-      if (b.cy >= a.cy) {
-        y1 = a.y + boxHeight
-        y2 = b.y
-      } else {
-        y1 = a.y
-        y2 = b.y + boxHeight
-      }
-    }
-
-    const midX = (x1 + x2) / 2
-    const midY = (y1 + y2) / 2
-    const d = isHorizontal
-      ? `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`
-      : `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`
-
+  for (const re of routed.edges) {
+    const edge = edges[re.edgeIndex]
+    const dashAttr = re.dashed ? ' stroke-dasharray="5 3"' : ''
     parts.push(
-      `<path d="${d}" fill="none" stroke="${muted}" stroke-width="1.4"${dashAttr} marker-end="url(#arr)" />`
+      `<path data-edge-from="${escapeXml(re.from)}" data-edge-to="${escapeXml(re.to)}" data-edge-routed="${re.routed}" d="${re.d}" fill="none" stroke="${muted}" stroke-width="1.4"${dashAttr} marker-end="url(#arr)" />`
     )
-    const wrappedEdge = wrappedEdgeLabels[edgeIdx]
-    if (edge.label && wrappedEdge) {
-      const pillW = Math.max(32, Math.ceil(wrappedEdge.maxUnits * 6.4 + 14))
-      const pillH = Math.max(18, 6 + wrappedEdge.lines.length * 13)
+    const wrappedEdge = wrappedEdgeLabels[re.edgeIndex]
+    if (edge.label && wrappedEdge && re.labelPos) {
       parts.push(
         `<g><title>${escapeXml(edge.label)}</title>`,
-        `<rect x="${midX - pillW / 2}" y="${midY - pillH / 2}" width="${pillW}" height="${pillH}" rx="4" fill="${bg}" stroke="${stroke}" stroke-width="0.8" />`,
+        `<rect x="${fmtCoord(re.labelPos.x - re.labelPos.w / 2)}" y="${fmtCoord(re.labelPos.y - re.labelPos.h / 2)}" width="${re.labelPos.w}" height="${re.labelPos.h}" rx="4" fill="${bg}" stroke="${stroke}" stroke-width="0.8" />`,
         renderSvgTextElement({
-          x: midX,
-          cy: midY,
+          x: re.labelPos.x,
+          cy: re.labelPos.y,
           lines: wrappedEdge.lines,
           fontSize: 10,
           fill: muted
@@ -2012,7 +3966,7 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
         '</g>'
       )
     }
-  })
+  }
 
   // Draw EVERY parsed node with multi-line wrapping + full <title> tooltip (zero silent truncation!)
   for (const id of nodeOrder) {

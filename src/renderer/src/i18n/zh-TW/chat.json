@@ -1,7 +1,10 @@
 {
   "sessionReference": {
     "copy": "複製工作階段參照",
-    "groups": { "session": "工作階段", "file": "檔案" },
+    "groups": {
+      "session": "工作階段",
+      "file": "檔案"
+    },
     "open": "開啟 {title}",
     "unavailableTitle": "工作階段引用無法使用",
     "unavailableDescription": "此工作階段已刪除、重設或不再可用。",
@@ -741,6 +744,29 @@
     "workdirMissing": {
       "title": "找不到工作目錄",
       "description": "資料夾可能已被移動或刪除，請重新選擇。"
+    }
+  },
+  "acp": {
+    "checkConfig": "檢查 ACP 設定"
+  },
+  "composer": {
+    "commands": {
+      "compact": "摘要較早輪次以壓縮對話上下文",
+      "new": "開啟新的對話工作階段",
+      "clear": "清除目前對話中的訊息",
+      "acpFallback": "ACP 工作階段命令"
+    },
+    "mentions": {
+      "workspace": "引用目前工作區目錄",
+      "session": "搜尋並引用先前的對話",
+      "skill": "呼叫已綁定的智能體技能"
+    },
+    "suggestionKind": {
+      "file": "檔案",
+      "skill": "技能",
+      "session": "對話",
+      "command": "命令",
+      "mention": "引用"
     }
   }
 }

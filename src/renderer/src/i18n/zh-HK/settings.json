@@ -3452,7 +3452,23 @@
       },
       "directiveTopicValue": "主題：{topic}",
       "directiveDeleteTitle": "要刪除此指令嗎？",
-      "directiveDeleteDescription": "此指令會立即停止生效，之後仍可重新建立。"
+      "directiveDeleteDescription": "此指令會立即停止生效，之後仍可重新建立。",
+      "rebuildVectorIndex": "重建向量索引",
+      "reindexStarted": "已開始重建記憶索引",
+      "vectorStatusLine": "向量：{status}",
+      "degradeLine": "降級：{reason}",
+      "degradeReasons": {
+        "none": "無",
+        "embedding_unavailable": "嵌入服務不可用",
+        "queue_backpressure": "佇列背壓",
+        "vector_rebuilding": "向量重建中"
+      },
+      "coreRuntimeUnavailable": "核心執行環境不可用。",
+      "memoryCountUnavailable": "無法取得記憶數量（狀態載入失敗）",
+      "directiveTopicRequired": "排除主題指令必須填寫主題。",
+      "directiveRejected": "指令已被拒絕：{reason}",
+      "directiveActionRejected": "指令操作已被拒絕：{reason}",
+      "directiveDeleteAction": "刪除指令"
     }
   },
   "pluginsHub": {
@@ -3607,6 +3623,14 @@
     "clearConfirm": "停用外掛並清除連線及為舊位址保留的金鑰？Mem 中的記憶和其他工具的連線設定會保留。",
     "apiKey": "API 金鑰（選填）",
     "replaceTitle": "變更連線位址？",
-    "summary": "跨 AI 工具儲存對話、決策和智慧體發現，讓記憶持續累積。"
+    "summary": "跨 AI 工具儲存對話、決策和智慧體發現，讓記憶持續累積。",
+    "unavailable": "不可用",
+    "serverUrlRequired": "請填寫伺服器網址。",
+    "savedConnection": "已儲存連線：{url}",
+    "apiKeySaved": "已儲存 API 金鑰",
+    "noApiKey": "未設定 API 金鑰",
+    "verifiedAt": "已驗證：{time}",
+    "destinationChangedHint": "目標網址已變更，不會自動重用原有 API 金鑰。如新伺服器需要驗證，請重新輸入金鑰。",
+    "testSaveDraftFirst": "{action}（請先儲存草稿）"
   }
 }

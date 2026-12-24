@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use rand::RngCore;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -12,6 +13,11 @@ use std::thread;
 enum SandboxContent {
     Html(String),
     Directory(PathBuf),
+    Binary {
+        bytes: Vec<u8>,
+        content_type: String,
+        filename: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -70,13 +76,26 @@ impl SandboxHttpServer {
         let mut token_bytes = [0u8; 16];
         rand::thread_rng().fill_bytes(&mut token_bytes);
         let token = hex_encode(&token_bytes);
-        let content = match mode {
+        let (content, entry_filename) = match mode {
             "dir" | "directory" => {
                 let canon = fs::canonicalize(&content_or_dir)
                     .map_err(|e| format!("invalid sandbox root dir: {e}"))?;
-                SandboxContent::Directory(canon)
+                (SandboxContent::Directory(canon), "index.html")
             }
-            _ => SandboxContent::Html(content_or_dir),
+            "pdf" => {
+                let bytes = BASE64
+                    .decode(content_or_dir.trim())
+                    .map_err(|e| format!("invalid base64 PDF payload: {e}"))?;
+                (
+                    SandboxContent::Binary {
+                        bytes,
+                        content_type: "application/pdf".to_string(),
+                        filename: "document.pdf".to_string(),
+                    },
+                    "document.pdf",
+                )
+            }
+            _ => (SandboxContent::Html(content_or_dir), "index.html"),
         };
         let entry = SandboxViewEntry {
             token: token.clone(),
@@ -88,7 +107,7 @@ impl SandboxHttpServer {
             .map_err(|_| "sandbox lock poisoned".to_string())?
             .insert(view_id.clone(), entry);
 
-        let url = format!("{}/view/{}/{}/index.html", self.origin, view_id, token);
+        let url = format!("{}/view/{}/{}/{}", self.origin, view_id, token, entry_filename);
         Ok(json!({
             "origin": self.origin,
             "url": url,
@@ -143,20 +162,66 @@ fn write_http_response(
     csp: &str,
     body: &[u8],
 ) -> std::io::Result<()> {
+    write_http_response_with_headers(stream, status, content_type, csp, "", body.len(), body)
+}
+
+fn write_http_response_with_headers(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    csp: &str,
+    extra_headers: &str,
+    content_length: usize,
+    body: &[u8],
+) -> std::io::Result<()> {
     let header = format!(
         "HTTP/1.1 {status}\r\n\
          Content-Type: {content_type}\r\n\
-         Content-Length: {}\r\n\
+         Content-Length: {content_length}\r\n\
          Content-Security-Policy: {csp}\r\n\
          X-Content-Type-Options: nosniff\r\n\
          Referrer-Policy: no-referrer\r\n\
          Cache-Control: no-store\r\n\
-         Connection: close\r\n\r\n",
-        body.len()
+         {extra_headers}\
+         Connection: close\r\n\r\n"
     );
     stream.write_all(header.as_bytes())?;
-    stream.write_all(body)?;
+    if !body.is_empty() {
+        stream.write_all(body)?;
+    }
     stream.flush()
+}
+
+fn parse_single_byte_range(header_val: &str, total: usize) -> Option<(usize, usize)> {
+    if total == 0 {
+        return None;
+    }
+    let spec = header_val.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') {
+        return None;
+    }
+    let (start_str, end_str) = spec.split_once('-')?;
+    if start_str.is_empty() {
+        let suffix: usize = end_str.trim().parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total.saturating_sub(suffix);
+        return Some((start, total - 1));
+    }
+    let start: usize = start_str.trim().parse().ok()?;
+    if start >= total {
+        return None;
+    }
+    let end = if end_str.trim().is_empty() {
+        total - 1
+    } else {
+        end_str.trim().parse::<usize>().ok()?.min(total - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
 }
 
 fn handle_connection(
@@ -167,6 +232,22 @@ fn handle_connection(
     let mut request_line = String::new();
     if reader.read_line(&mut request_line)? == 0 {
         return Ok(());
+    }
+    let mut range_header: Option<String> = None;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((name, val)) = trimmed.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("range") {
+                range_header = Some(val.trim().to_string());
+            }
+        }
     }
     let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 2 || (parts[0] != "GET" && parts[0] != "HEAD") {
@@ -241,6 +322,7 @@ fn handle_connection(
         );
     }
 
+    let is_head = parts[0] == "HEAD";
     match entry.content {
         SandboxContent::Html(html) => {
             if rel_path != "index.html" && !rel_path.is_empty() {
@@ -252,12 +334,60 @@ fn handle_connection(
                     b"Not Found",
                 );
             }
-            let body = if parts[0] == "HEAD" { &[][..] } else { html.as_bytes() };
-            write_http_response(
+            let bytes = html.as_bytes();
+            let body = if is_head { &[][..] } else { bytes };
+            write_http_response_with_headers(
                 &mut stream,
                 "200 OK",
                 "text/html; charset=utf-8",
                 &entry.csp,
+                "",
+                bytes.len(),
+                body,
+            )
+        }
+        SandboxContent::Binary {
+            bytes,
+            content_type,
+            filename,
+        } => {
+            if rel_path != filename && !rel_path.is_empty() {
+                return write_http_response(
+                    &mut stream,
+                    "404 Not Found",
+                    "text/plain; charset=utf-8",
+                    &entry.csp,
+                    b"Not Found",
+                );
+            }
+            let total = bytes.len();
+            if let Some(ref rh) = range_header {
+                if let Some((start, end)) = parse_single_byte_range(rh, total) {
+                    let slice = &bytes[start..=end];
+                    let extra = format!(
+                        "Accept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Disposition: inline\r\n"
+                    );
+                    let body = if is_head { &[][..] } else { slice };
+                    return write_http_response_with_headers(
+                        &mut stream,
+                        "206 Partial Content",
+                        &content_type,
+                        &entry.csp,
+                        &extra,
+                        slice.len(),
+                        body,
+                    );
+                }
+            }
+            let extra = "Accept-Ranges: bytes\r\nContent-Disposition: inline\r\n";
+            let body = if is_head { &[][..] } else { &bytes[..] };
+            write_http_response_with_headers(
+                &mut stream,
+                "200 OK",
+                &content_type,
+                &entry.csp,
+                extra,
+                total,
                 body,
             )
         }
@@ -296,12 +426,14 @@ fn handle_connection(
                     );
                 }
             };
-            let body = if parts[0] == "HEAD" { &[][..] } else { &data[..] };
-            write_http_response(
+            let body = if is_head { &[][..] } else { &data[..] };
+            write_http_response_with_headers(
                 &mut stream,
                 "200 OK",
                 mime_for_path(&rel_path),
                 &entry.csp,
+                "",
+                data.len(),
                 body,
             )
         }
@@ -345,5 +477,39 @@ mod tests {
 
         server.unregister_view("mcp-1").unwrap();
         assert!(http_get(url).starts_with("HTTP/1.1 404 Not Found"));
+    }
+
+    #[test]
+    fn serves_registered_pdf_binary_with_ranges_and_token_guard() {
+        let server = SandboxHttpServer::start().unwrap();
+        let pdf_bytes = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n";
+        let reg = server
+            .register_view("pdf-1".into(), "pdf", BASE64.encode(pdf_bytes), None)
+            .unwrap();
+        let url = reg["url"].as_str().unwrap();
+        assert!(url.ends_with("/document.pdf"));
+
+        let ok = http_get(url);
+        assert!(ok.starts_with("HTTP/1.1 200 OK"));
+        assert!(ok.contains("Content-Type: application/pdf"));
+        assert!(ok.contains("Accept-Ranges: bytes"));
+        assert!(ok.contains("%PDF-1.4"));
+
+        // Verify Range 206 support for WebKit PDFKit
+        let stripped = url.strip_prefix("http://").unwrap();
+        let (host, path) = stripped.split_once('/').unwrap();
+        let mut stream = TcpStream::connect(host).unwrap();
+        let req = format!(
+            "GET /{path} HTTP/1.1\r\nHost: {host}\r\nRange: bytes=0-7\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut partial = String::new();
+        stream.read_to_string(&mut partial).unwrap();
+        assert!(partial.starts_with("HTTP/1.1 206 Partial Content"));
+        assert!(partial.contains("Content-Range: bytes 0-7/"));
+        assert!(partial.ends_with("%PDF-1.4"));
+
+        let bad_token = format!("{}/view/pdf-1/wrong/document.pdf", server.origin());
+        assert!(http_get(&bad_token).starts_with("HTTP/1.1 403 Forbidden"));
     }
 }

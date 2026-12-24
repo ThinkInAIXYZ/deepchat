@@ -10,10 +10,12 @@ export interface PreviewPaneProps {
 }
 
 const MAX_INLINE_PDF_BYTES = 25 * 1024 * 1024
+const MAX_INLINE_SVG_BYTES = 5 * 1024 * 1024
 const HTML_SANDBOX_CSP =
   "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'none'; frame-ancestors 'none'"
-const PDF_SANDBOX_CSP =
-  "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-src blob: data:; object-src blob: data:; child-src blob: data:; connect-src 'none'; frame-ancestors 'none'"
+const PDF_SANDBOX_CSP = "default-src 'self'; object-src 'self'; frame-ancestors 'none'"
+const SVG_SANDBOX_CSP =
+  "default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'"
 
 function parseSandboxRegistration(
   raw: string,
@@ -44,21 +46,8 @@ function parseSandboxRegistration(
   }
 }
 
-function parseHttpPreviewUrl(rawUrl: string | undefined): { url: string; origin: string } | null {
-  if (!rawUrl) return null
-  try {
-    const parsed = new URL(rawUrl)
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return null
-    }
-    return { url: parsed.href, origin: parsed.origin }
-  } catch {
-    return null
-  }
-}
-
-function buildPdfSandboxHtml(base64Pdf: string, title: string): string {
-  const safeTitle = title.replace(/[<>&"']/g, (ch) => {
+function escapeHtmlAttr(value: string): string {
+  return value.replace(/[<>&"']/g, (ch) => {
     switch (ch) {
       case '<':
         return '&lt;'
@@ -72,6 +61,10 @@ function buildPdfSandboxHtml(base64Pdf: string, title: string): string {
         return '&#39;'
     }
   })
+}
+
+function buildSvgSandboxHtml(base64Svg: string, title: string): string {
+  const safeTitle = escapeHtmlAttr(title)
   return `<!doctype html>
 <html>
   <head>
@@ -80,51 +73,40 @@ function buildPdfSandboxHtml(base64Pdf: string, title: string): string {
     <style>
       html, body {
         margin: 0;
-        padding: 0;
+        padding: 16px;
+        box-sizing: border-box;
         width: 100%;
         height: 100%;
-        overflow: hidden;
-        background: #1a1a1a;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: transparent;
+        overflow: auto;
       }
-      #pdf-frame {
-        border: 0;
-        width: 100%;
-        height: 100%;
+      img {
+        max-width: 100%;
+        max-height: 100%;
+        object-fit: contain;
         display: block;
       }
     </style>
   </head>
   <body>
-    <iframe id="pdf-frame" title="${safeTitle}"></iframe>
-    <script>
-      (function () {
-        try {
-          var b64 = ${JSON.stringify(base64Pdf)};
-          var binary = atob(b64);
-          var len = binary.length;
-          var bytes = new Uint8Array(len);
-          for (var i = 0; i < len; i += 1) {
-            bytes[i] = binary.charCodeAt(i);
-          }
-          var blob = new Blob([bytes], { type: 'application/pdf' });
-          var blobUrl = URL.createObjectURL(blob);
-          var frame = document.getElementById('pdf-frame');
-          frame.src = blobUrl;
-          window.addEventListener('unload', function () {
-            try { URL.revokeObjectURL(blobUrl); } catch (_) {}
-          });
-        } catch (err) {
-          var msg = err && err.message ? err.message : 'Unable to render PDF inline.';
-          try {
-            if (window.nsh && typeof window.nsh.postMessage === 'function') {
-              window.nsh.postMessage(JSON.stringify({ type: 'pdf-error', message: msg }));
-            }
-          } catch (_) {}
-        }
-      })();
-    </script>
+    <img alt="${safeTitle}" src="data:image/svg+xml;base64,${base64Svg}" />
   </body>
 </html>`
+}
+
+function utf8ToBase64(text: string): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(text, 'utf-8').toString('base64')
+  }
+  const bytes = new TextEncoder().encode(text)
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  }
+  return btoa(binary)
 }
 
 function openFileExternally(filePath: string): void {
@@ -244,15 +226,9 @@ function PdfInlinePreview(props: { filePath: string; preview: WorkspaceFilePrevi
         return
       }
 
-      // 1. Direct HTTP(S) preview URL if provided by host preview server
-      const httpSource = parseHttpPreviewUrl(preview?.previewUrl)
-      if (httpSource) {
-        viewerSource.set(httpSource)
-        loading.set(false)
-        return
-      }
-
-      // 2. Local file rendered through isolated-origin loopback sandbox with Blob PDF URL
+      // Always load local workspace PDFs via workspace-authorized Core RPC and serve raw
+      // application/pdf bytes over a token-scoped SandboxServer view so native PDFKit renders
+      // text, multi-page controls, and zoom without hitting dead /workspace/ URLs (R19).
       const declaredSize = preview?.metadata?.fileSize ?? 0
       if (declaredSize > MAX_INLINE_PDF_BYTES) {
         loading.set(false)
@@ -281,9 +257,8 @@ function PdfInlinePreview(props: { filePath: string; preview: WorkspaceFilePrevi
             loading.set(false)
             return
           }
-          const html = buildPdfSandboxHtml(base64, preview?.name ?? filePath)
           const fallbackOrigin = SandboxServer.origin()
-          const raw = SandboxServer.registerView(viewId, 'html', html, PDF_SANDBOX_CSP)
+          const raw = SandboxServer.registerView(viewId, 'pdf', base64, PDF_SANDBOX_CSP)
           if (disposed || seq !== loadSeq) {
             try {
               SandboxServer.unregisterView(viewId)
@@ -386,6 +361,185 @@ function PdfInlinePreview(props: { filePath: string; preview: WorkspaceFilePrevi
   )
 }
 
+function SvgSandboxPreview(props: { filePath: string; preview: WorkspaceFilePreview | null }) {
+  const viewId = `ws-svg-${Math.random().toString(36).slice(2, 10)}`
+  const loading = signal(true)
+  const sandboxInfo = signal<{ url: string; origin: string } | null>(null)
+  const errorMessage = signal<string | null>(null)
+
+  let registered = false
+  let loadSeq = 0
+  let disposed = false
+
+  const unregister = () => {
+    if (!registered) return
+    registered = false
+    try {
+      SandboxServer.unregisterView(viewId)
+    } catch {
+      // ignore cleanup error
+    }
+  }
+
+  effect(() => {
+    const filePath = props.filePath
+    const preview = props.preview
+    const seq = ++loadSeq
+
+    queueMicrotask(() => {
+      if (disposed || seq !== loadSeq) return
+      loading.set(true)
+      errorMessage.set(null)
+      sandboxInfo.set(null)
+      unregister()
+
+      if (typeof WebView.available === 'function' && !WebView.available()) {
+        loading.set(false)
+        errorMessage.set(tr('chat.workspace.files.contextMenu.openFailed'))
+        return
+      }
+
+      void (async () => {
+        try {
+          let base64 = ''
+          if (coreStatus().state === 'ready') {
+            const result = await createWorkspaceClient().readFileBase64(
+              filePath,
+              MAX_INLINE_SVG_BYTES
+            )
+            if (disposed || seq !== loadSeq) return
+            base64 = result.base64
+          } else if (preview?.content) {
+            base64 = utf8ToBase64(preview.content)
+          }
+
+          if (!base64) {
+            errorMessage.set(tr('chat.workspace.files.contextMenu.openFailed'))
+            return
+          }
+
+          const html = buildSvgSandboxHtml(base64, preview?.name ?? filePath)
+          const fallbackOrigin = SandboxServer.origin()
+          const raw = SandboxServer.registerView(viewId, 'html', html, SVG_SANDBOX_CSP)
+          if (disposed || seq !== loadSeq) {
+            try {
+              SandboxServer.unregisterView(viewId)
+            } catch {
+              // ignore
+            }
+            return
+          }
+          registered = true
+          const parsed = parseSandboxRegistration(raw, fallbackOrigin)
+          if (parsed.url && parsed.origin) {
+            sandboxInfo.set({ url: parsed.url, origin: parsed.origin })
+          } else {
+            errorMessage.set(tr('chat.workspace.files.contextMenu.openFailed'))
+          }
+        } catch (err) {
+          if (disposed || seq !== loadSeq) return
+          errorMessage.set(
+            err instanceof Error ? err.message : tr('chat.workspace.files.contextMenu.openFailed')
+          )
+        } finally {
+          if (!disposed && seq === loadSeq) {
+            loading.set(false)
+          }
+        }
+      })()
+    })
+  })
+
+  cleanup(() => {
+    disposed = true
+    loadSeq += 1
+    unregister()
+  })
+
+  return (
+    <View testID="workspace-svg-preview" class="flex-1 bg-background">
+      <View class="h-8 px-3 border-b border-border bg-card flex-row items-center justify-between gap-2">
+        <View class="flex-row items-center gap-1.5 flex-1">
+          <Badge label="SVG" variant="info" />
+          <Text class="text-xs text-muted-foreground truncate">
+            {props.preview?.name ?? props.filePath}
+          </Text>
+        </View>
+        <Button
+          testID="workspace-svg-open-external-btn"
+          variant="ghost"
+          size="sm"
+          icon="external-link"
+          label={tr('chat.workspace.files.contextMenu.openFile')}
+          onPress={() => openFileExternally(props.filePath)}
+        />
+      </View>
+
+      <If when={loading()}>
+        <View class="p-4 gap-2">
+          <Skeleton height={16} width="40%" />
+          <Skeleton height={220} />
+        </View>
+      </If>
+
+      <If when={!loading() && Boolean(sandboxInfo()) && !errorMessage()}>
+        <WebView
+          testID="workspace-svg-preview-webview"
+          src={sandboxInfo()!.url}
+          allowOrigin={sandboxInfo()!.origin}
+          incognito
+          zoomable
+          class="flex-1"
+          onError={(ev) =>
+            errorMessage.set(ev.message || tr('chat.workspace.files.contextMenu.openFailed'))
+          }
+        />
+      </If>
+
+      <If when={!loading() && (!sandboxInfo() || Boolean(errorMessage()))}>
+        <EmptyState
+          icon="image"
+          title={props.preview?.name ?? props.filePath}
+          description={errorMessage() ?? tr('chat.workspace.files.contextMenu.openFailed')}
+          actionLabel={tr('chat.workspace.files.contextMenu.openWithSystemDefault')}
+          onAction={() => openFileExternally(props.filePath)}
+        />
+      </If>
+    </View>
+  )
+}
+
+function RasterImagePreview(props: { filePath: string; preview: WorkspaceFilePreview | null }) {
+  const failed = signal(false)
+
+  effect(() => {
+    void props.filePath
+    queueMicrotask(() => failed.set(false))
+  })
+
+  return (
+    <View testID="workspace-image-preview" class="flex-1 items-center justify-center p-4 gap-3">
+      <If when={!failed()}>
+        <Image
+          src={`file://${props.filePath}`}
+          style={{ width: 360, height: 260 }}
+          onError={() => failed.set(true)}
+        />
+        <Text class="text-xs text-muted-foreground">{props.preview?.name} (IMAGE)</Text>
+      </If>
+      <If when={failed()}>
+        <EmptyState
+          icon="image"
+          title={props.preview?.name ?? props.filePath}
+          description={tr('chat.workspace.files.contextMenu.openFailed')}
+          actionLabel={tr('chat.workspace.files.contextMenu.openWithSystemDefault')}
+          onAction={() => openFileExternally(props.filePath)}
+        />
+      </If>
+    </View>
+  )
+}
+
 export function PreviewPane(props: PreviewPaneProps) {
   const kind = () => props.preview?.kind ?? 'binary'
 
@@ -402,16 +556,12 @@ export function PreviewPane(props: PreviewPaneProps) {
         </View>
       </If>
 
-      <If when={kind() === 'image' || kind() === 'svg'}>
-        <View class="flex-1 items-center justify-center p-4 gap-3">
-          <Image
-            src={props.preview?.previewUrl || `file://${props.filePath}`}
-            style={{ width: 360, height: 260 }}
-          />
-          <Text class="text-xs text-muted-foreground">
-            {props.preview?.name} ({kind().toUpperCase()})
-          </Text>
-        </View>
+      <If when={kind() === 'image'}>
+        <RasterImagePreview filePath={props.filePath} preview={props.preview} />
+      </If>
+
+      <If when={kind() === 'svg'}>
+        <SvgSandboxPreview filePath={props.filePath} preview={props.preview} />
       </If>
 
       <If when={kind() === 'html'}>

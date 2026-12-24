@@ -745,5 +745,28 @@
       "title": "Dossier de travail introuvable",
       "description": "Le dossier a peut-être été déplacé ou supprimé. Choisissez-en un autre."
     }
+  },
+  "acp": {
+    "checkConfig": "Vérifier la configuration ACP"
+  },
+  "composer": {
+    "commands": {
+      "compact": "Résumer les échanges précédents pour compacter le contexte de conversation",
+      "new": "Démarrer un nouveau fil de conversation",
+      "clear": "Effacer les messages de la conversation actuelle",
+      "acpFallback": "Commande de session ACP"
+    },
+    "mentions": {
+      "workspace": "Référencer le répertoire de travail actif",
+      "session": "Rechercher et référencer une conversation précédente",
+      "skill": "Invoquer une compétence liée à l’agent"
+    },
+    "suggestionKind": {
+      "file": "Fichier",
+      "skill": "Compétence",
+      "session": "Session",
+      "command": "Commande",
+      "mention": "Mention"
+    }
   }
 }

@@ -1,7 +1,10 @@
 {
   "sessionReference": {
     "copy": "העתקת הפניה לשיחה",
-    "groups": { "session": "הפעלות", "file": "קבצים" },
+    "groups": {
+      "session": "הפעלות",
+      "file": "קבצים"
+    },
     "open": "פתיחת {title}",
     "unavailableTitle": "הפניית ההפעלה אינה זמינה",
     "unavailableDescription": "הפעלה זו נמחקה, אופסה או אינה זמינה עוד.",
@@ -741,6 +744,29 @@
     "workdirMissing": {
       "title": "תיקיית העבודה לא נמצאה",
       "description": "ייתכן שהתיקייה הועברה או נמחקה. בחרו תיקייה אחרת."
+    }
+  },
+  "acp": {
+    "checkConfig": "בדוק הגדרות ACP"
+  },
+  "composer": {
+    "commands": {
+      "compact": "סכם תורות קודמים כדי לדחוס את הקשר השיחה",
+      "new": "התחל שרשור שיחה חדש",
+      "clear": "נקה הודעות בשיחה הנוכחית",
+      "acpFallback": "פקודת הפעלה של ACP"
+    },
+    "mentions": {
+      "workspace": "הפנה אל תיקיית סביבת העבודה הפעילה",
+      "session": "חפש והפנה אל שיחה קודמת",
+      "skill": "הפעל מיומנות סוכן משויכת"
+    },
+    "suggestionKind": {
+      "file": "קובץ",
+      "skill": "מיומנות",
+      "session": "שיחה",
+      "command": "פקודה",
+      "mention": "אזכור"
     }
   }
 }

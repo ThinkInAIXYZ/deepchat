@@ -38,6 +38,9 @@
     "svgSanitizationFailed": "SVGコンテンツにセキュリティ検証に失敗しました"
   },
   "chat": {
+    "acp": {
+      "checkConfig": "ACP 設定を確認"
+    },
     "acpExtensions": {
       "active": "Active",
       "answerFailed": "The answer could not be submitted. Check the form and try again.",
@@ -243,6 +246,26 @@
       "failedTitle": "圧縮に失敗しました",
       "noopDescription": "まだ圧縮できる新しい会話履歴がありません。",
       "noopTitle": "圧縮できるコンテキストがありません"
+    },
+    "composer": {
+      "commands": {
+        "acpFallback": "ACP セッションコマンド",
+        "clear": "現在の会話のメッセージをクリアします",
+        "compact": "以前のやり取りを要約して会話コンテキストを圧縮します",
+        "new": "新しい会話スレッドを開始します"
+      },
+      "mentions": {
+        "session": "以前の会話を検索して参照",
+        "skill": "紐付けられたエージェントスキルを呼び出す",
+        "workspace": "現在のワークスペースディレクトリを参照"
+      },
+      "suggestionKind": {
+        "command": "コマンド",
+        "file": "ファイル",
+        "mention": "メンション",
+        "session": "セッション",
+        "skill": "スキル"
+      }
     },
     "contextOccupancy": {
       "details": "%{capacity} トークン中 %{used}",
@@ -3546,18 +3569,28 @@
         "conflictSectionTitle": "メモリの競合 (%{count})",
         "contentLabel": "内容",
         "contentPlaceholder": "このエージェントが覚えておくべき内容を書いてください。",
+        "coreRuntimeUnavailable": "コアランタイムを利用できません。",
         "createdAt": "%{date} に作成",
         "dangerZoneDescription": "このエージェントに対する永続的で破壊的な操作です。",
         "dangerZoneTitle": "危険な操作",
+        "degradeLine": "縮退: %{reason}",
+        "degradeReasons": {
+          "embedding_unavailable": "埋め込み利用不可",
+          "none": "なし",
+          "queue_backpressure": "キューのバックプレッシャー",
+          "vector_rebuilding": "ベクトル再構築中"
+        },
         "detailTitle": "メモリ詳細",
         "diagnosticsDescription": "ここには対応可能なパイプライン状態のみを表示します。",
         "diagnosticsTitle": "診断",
+        "directiveActionRejected": "ディレクティブ操作が拒否されました: %{reason}",
         "directiveCapacityDescription": "各エージェントで有効にできるディレクティブは最大 %{max} 件です。追加または承認する前に、有効なディレクティブを削除してください。",
         "directiveCapacityTitle": "有効なディレクティブの上限に達しました",
         "directiveContentLabel": "指示",
         "directiveCreateAction": "ディレクティブを有効化",
         "directiveCreateDescription": "手動のディレクティブはすぐに有効になります。モデルの提案は承認するまで下書きのままです。",
         "directiveCreateTitle": "常設ディレクティブを作成",
+        "directiveDeleteAction": "ディレクティブを削除",
         "directiveDeleteDescription": "ディレクティブはすぐに適用されなくなります。後から再作成できます。",
         "directiveDeleteTitle": "このディレクティブを削除しますか？",
         "directiveDraftBadge": "%{count} 件のディレクティブ下書き",
@@ -3574,6 +3607,7 @@
         "directiveLength": "指示 %{content}/%{contentMax} · トピック %{topic}/%{topicMax}",
         "directiveListDescription": "%{active} 件が有効 · %{draft} 件が承認待ち",
         "directiveListTitle": "保存済みディレクティブ",
+        "directiveRejected": "ディレクティブが拒否されました: %{reason}",
         "directiveRuntimeDisabled": "メモリがオフの間は無効",
         "directiveRuntimeEnabled": "実行時に適用",
         "directiveSource": {
@@ -3590,6 +3624,7 @@
         "directiveSuppressPlaceholder": "このトピックをエージェントがどう扱うべきか説明してください。",
         "directiveTopicLabel": "一致するトピック",
         "directiveTopicPlaceholder": "呼び出したメモリから抑制する正確なトピックまたはフレーズ",
+        "directiveTopicRequired": "トピック抑制ディレクティブにはトピックが必要です。",
         "directiveTopicTooBroad": "CJK文字を含むトピックには、無関係なメモリの抑制を避けるため、%{min}文字以上の表示可能な文字が必要です。",
         "directiveTopicValue": "トピック：%{topic}",
         "disabledDescription": "このエージェントに新しい行を追加する前にメモリをオンにしてください。",
@@ -3632,6 +3667,7 @@
         "loadMore": "さらに読み込む",
         "maintenanceFailures": "メンテナンス失敗",
         "memoryCount": "%{active} 件が有効 · %{archived} 件がアーカイブ済み",
+        "memoryCountUnavailable": "メモリ件数を取得できません（状態の読み込みに失敗しました）",
         "personaDraftBadge": "%{count} 件のペルソナ下書き",
         "personaDraftSectionTitle": "ペルソナ下書き (%{count})",
         "pipelineTitle": "埋め込みとライフサイクル",
@@ -3639,12 +3675,14 @@
         "providerPressure": "プロバイダー負荷",
         "providerPressureSummary": "レート制限 %{rateLimited} · 容量不足 %{capacityRejected} · 期限切れ %{deadline} · 中止 %{aborted} · 遅延完了 %{lateSettled}",
         "providerQueued": "待機中のプロバイダーリクエスト",
+        "rebuildVectorIndex": "ベクトルインデックスを再構築",
         "recallP50": "想起 p50 (ms)",
         "recallP95": "想起 p95 (ms)",
         "recentFailuresTitle": "最近の失敗",
         "refresh": "更新",
         "reindexIncomplete": "ベクトルインデックスの再構築が完了しませんでした：%{reason}。メモリの内容は失われていません。現在はキーワード検索を使用しています。",
         "reindexInternalReason": "ローカルの埋め込み処理パイプラインで再構築を完了できませんでした。",
+        "reindexStarted": "メモリの再インデックスを開始しました",
         "relatedMemoryUnavailable": "関連メモリは利用できません",
         "relativeWeightsHint": "重みは相対値です。値が高いほどランキングへの影響が大きくなります。",
         "resourceHighWater": "プロセス最大値: ストア %{stores}、リース %{leases}",
@@ -3661,7 +3699,8 @@
         "tabPersona": "ペルソナ",
         "unsavedDescription": "行を切り替える前に、現在の編集を保存または破棄してください。",
         "unsavedTitle": "未保存の変更があります",
-        "vectorResources": "開いているベクトルストア"
+        "vectorResources": "開いているベクトルストア",
+        "vectorStatusLine": "ベクトル: %{status}"
       },
       "tabConfig": "設定",
       "tabManage": "管理"
@@ -4024,9 +4063,11 @@
     "nowledgePlugin": {
       "activationFailed": "Connection saved, but plugin activation failed. The plugin is inactive; enable it again before using MCP.",
       "apiKey": "API key (optional)",
+      "apiKeySaved": "API キー保存済み",
       "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
       "clearConnections": "Clear connection",
       "description": "Connect to Nowledge Mem using your server address.",
+      "destinationChangedHint": "接続先 URL が変更されました。既存の API キーは自動的に再利用されません。新しいサーバーで認証が必要な場合は認証情報を入力してください。",
       "enterKey": "Leave blank if your server does not require a key",
       "import": "Load configuration",
       "importReady": "Existing configuration loaded. Verify and save to finish importing.",
@@ -4034,19 +4075,25 @@
       "legacy": "Existing configuration",
       "legacyHint": "Verify and save after loading. Existing MCP entries are retained; disable the old entry after checking the plugin.",
       "loadFailed": "Could not load Nowledge Mem configuration.",
+      "noApiKey": "API キーなし",
       "openSettings": "Nowledge Mem → Open plugin settings",
       "replace": "API, MCP and conversation exports will use this address. Credentials for the previous address will be retained.",
       "replaceTitle": "Change connection?",
       "saveFailed": "Could not save the Nowledge Mem connection.",
+      "savedConnection": "保存済みの接続: %{url}",
       "savedKey": "Saved; leave blank to keep for the same destination",
       "selectTarget": "Verify a connection in Plugins > Nowledge Mem first.",
       "sendConfirm": "Send the conversation “%{title}” to %{url}?",
       "sendSession": "Send to Nowledge Mem",
       "sent": "Conversation saved to Nowledge Mem",
       "serverUrl": "Server URL",
+      "serverUrlRequired": "サーバー URL は必須です。",
       "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+      "testSaveDraftFirst": "%{action}（先に下書きを保存してください）",
       "title": "Nowledge Mem",
+      "unavailable": "利用不可",
       "verified": "Connection verified and saved.",
+      "verifiedAt": "確認日時: %{time}",
       "verifySave": "Verify and save",
       "verifying": "Verifying…"
     },

@@ -1,7 +1,10 @@
 {
   "sessionReference": {
     "copy": "Salin referensi sesi",
-    "groups": { "session": "Sesi", "file": "File" },
+    "groups": {
+      "session": "Sesi",
+      "file": "File"
+    },
     "open": "Buka {title}",
     "unavailableTitle": "Referensi sesi tidak tersedia",
     "unavailableDescription": "Sesi ini telah dihapus, diatur ulang, atau tidak lagi tersedia.",
@@ -741,6 +744,29 @@
     "workdirMissing": {
       "title": "Direktori kerja tidak ditemukan",
       "description": "Folder mungkin telah dipindahkan atau dihapus. Pilih folder lain."
+    }
+  },
+  "acp": {
+    "checkConfig": "Periksa Konfigurasi ACP"
+  },
+  "composer": {
+    "commands": {
+      "compact": "Ringkas giliran sebelumnya untuk memadatkan konteks percakapan",
+      "new": "Mulai utas percakapan baru",
+      "clear": "Hapus pesan dalam percakapan saat ini",
+      "acpFallback": "Perintah sesi ACP"
+    },
+    "mentions": {
+      "workspace": "Referensikan direktori ruang kerja aktif",
+      "session": "Cari dan referensikan percakapan sebelumnya",
+      "skill": "Panggil keahlian agen yang terhubung"
+    },
+    "suggestionKind": {
+      "file": "File",
+      "skill": "Keahlian",
+      "session": "Sesi",
+      "command": "Perintah",
+      "mention": "Sebutan"
     }
   }
 }

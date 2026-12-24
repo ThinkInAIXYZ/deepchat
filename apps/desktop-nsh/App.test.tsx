@@ -306,7 +306,7 @@ test('centers modal ConfirmDialog inside the window and closes it on backdrop pr
   await app.waitUntil(() => !app.shows('id:delete-message-confirm-dialog-card'))
 })
 
-test('pastes plain text file and mixed text+image URIs into composer attachment shelf', async () => {
+test('pastes file URIs without polluting composer text and preserves genuine pasted text (S02 / R06)', async () => {
   await using app = await open('./src/TestApp.tsx', { platform: 'macos', width: 1200, height: 800 })
 
   await app.paste('id:chat-composer-input', {
@@ -315,4 +315,24 @@ test('pastes plain text file and mixed text+image URIs into composer attachment 
   await app.waitUntil(() => app.shows('id:composer-attachment-shelf'))
   await app.waitUntil(() => app.texts().some((line) => line.includes('actual.txt')))
   await app.waitUntil(() => app.texts().some((line) => line.includes('icon.png')))
+  // S02: pasted file URIs must never leak local absolute paths into the message body
+  expect(app.value('id:chat-composer-input')).toBe('')
+
+  // Removing both attachments clears the shelf and leaves the empty draft unsendable
+  await app.press('label:Remove actual.txt')
+  await app.press('label:Remove icon.png')
+  await app.waitUntil(() => !app.shows('id:composer-attachment-shelf'))
+  expect(app.value('id:chat-composer-input')).toBe('')
+  expect(app.enabled('id:composer-send-btn')).toBe(false)
+
+  // Genuine user text copied alongside a file URI or pasted alone must still be inserted
+  await app.paste('id:chat-composer-input', {
+    text: 'Keep user caption',
+    uris: ['file:///tmp/actual.txt']
+  })
+  await app.waitUntil(() => app.shows('id:composer-attachment-shelf'))
+  await app.waitUntil(() => app.value('id:chat-composer-input') === 'Keep user caption')
+
+  await app.paste('id:chat-composer-input', { text: ' + more' })
+  await app.waitUntil(() => app.value('id:chat-composer-input') === 'Keep user caption + more')
 })

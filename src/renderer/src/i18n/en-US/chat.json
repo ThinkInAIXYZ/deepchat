@@ -1,7 +1,10 @@
 {
   "sessionReference": {
     "copy": "Copy session reference",
-    "groups": { "session": "Sessions", "file": "Files" },
+    "groups": {
+      "session": "Sessions",
+      "file": "Files"
+    },
     "open": "Open {title}",
     "unavailableTitle": "Session reference unavailable",
     "unavailableDescription": "This session was deleted, reset, or is no longer available.",
@@ -741,6 +744,29 @@
     "workdirMissing": {
       "title": "Working directory not found",
       "description": "The folder may have been moved or deleted. Choose another one."
+    }
+  },
+  "acp": {
+    "checkConfig": "Check ACP Config"
+  },
+  "composer": {
+    "commands": {
+      "compact": "Summarize earlier turns to compact conversation context",
+      "new": "Start a new conversation thread",
+      "clear": "Clear messages in the current conversation",
+      "acpFallback": "ACP session command"
+    },
+    "mentions": {
+      "workspace": "Reference active workspace directory",
+      "session": "Search and reference a previous conversation",
+      "skill": "Invoke a bound agent skill"
+    },
+    "suggestionKind": {
+      "file": "File",
+      "skill": "Skill",
+      "session": "Session",
+      "command": "Command",
+      "mention": "Mention"
     }
   }
 }

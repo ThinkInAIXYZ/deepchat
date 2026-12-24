@@ -38,6 +38,9 @@
     "svgSanitizationFailed": "תוכן ה-SVG נכשל באימות אבטחה"
   },
   "chat": {
+    "acp": {
+      "checkConfig": "בדוק הגדרות ACP"
+    },
     "acpExtensions": {
       "active": "Active",
       "answerFailed": "The answer could not be submitted. Check the form and try again.",
@@ -243,6 +246,26 @@
       "failedTitle": "הדחיסה נכשלה",
       "noopDescription": "עדיין אין היסטוריית שיחה חדשה לדחיסה.",
       "noopTitle": "אין הקשר לדחיסה"
+    },
+    "composer": {
+      "commands": {
+        "acpFallback": "פקודת הפעלה של ACP",
+        "clear": "נקה הודעות בשיחה הנוכחית",
+        "compact": "סכם תורות קודמים כדי לדחוס את הקשר השיחה",
+        "new": "התחל שרשור שיחה חדש"
+      },
+      "mentions": {
+        "session": "חפש והפנה אל שיחה קודמת",
+        "skill": "הפעל מיומנות סוכן משויכת",
+        "workspace": "הפנה אל תיקיית סביבת העבודה הפעילה"
+      },
+      "suggestionKind": {
+        "command": "פקודה",
+        "file": "קובץ",
+        "mention": "אזכור",
+        "session": "שיחה",
+        "skill": "מיומנות"
+      }
     },
     "contextOccupancy": {
       "details": "%{used} מתוך %{capacity} טוקנים",
@@ -3546,18 +3569,28 @@
         "conflictSectionTitle": "התנגשויות זיכרון (%{count})",
         "contentLabel": "תוכן",
         "contentPlaceholder": "כתבו מה הסוכן הזה צריך לזכור.",
+        "coreRuntimeUnavailable": "סביבת ההרצה המרכזית אינה זמינה.",
         "createdAt": "נוצר %{date}",
         "dangerZoneDescription": "פעולות הרסניות קבועות עבור הסוכן הזה.",
         "dangerZoneTitle": "אזור מסוכן",
+        "degradeLine": "ירידת ביצועים: %{reason}",
+        "degradeReasons": {
+          "embedding_unavailable": "הטמעה אינה זמינה",
+          "none": "ללא",
+          "queue_backpressure": "עומס בתור",
+          "vector_rebuilding": "בונה מחדש וקטורים"
+        },
         "detailTitle": "פרטי זיכרון",
         "diagnosticsDescription": "כאן מוצג רק מצב צינור העיבוד שניתן לפעול לפיו.",
         "diagnosticsTitle": "אבחון",
+        "directiveActionRejected": "פעולת ההנחיה נדחתה: %{reason}",
         "directiveCapacityDescription": "לכל סוכן יכולות להיות עד %{max} הנחיות פעילות. מחקו הנחיה פעילה לפני הוספה או אישור של הנחיה נוספת.",
         "directiveCapacityTitle": "הגעתם למגבלת ההנחיות הפעילות",
         "directiveContentLabel": "הנחיה",
         "directiveCreateAction": "הפעלת ההנחיה",
         "directiveCreateDescription": "הנחיות ידניות הופכות לפעילות מיד. הצעות המודל נשארות טיוטות עד לאישורן.",
         "directiveCreateTitle": "יצירת הנחיה קבועה",
+        "directiveDeleteAction": "מחק הנחיה",
         "directiveDeleteDescription": "ההנחיה תפסיק לחול מיד. תוכלו ליצור אותה שוב מאוחר יותר.",
         "directiveDeleteTitle": "למחוק את ההנחיה הזו?",
         "directiveDraftBadge": "%{count} טיוטות הנחיה",
@@ -3574,6 +3607,7 @@
         "directiveLength": "הנחיה %{content}/%{contentMax} · נושא %{topic}/%{topicMax}",
         "directiveListDescription": "%{active} פעילות · %{draft} ממתינות לאישור",
         "directiveListTitle": "הנחיות שמורות",
+        "directiveRejected": "ההנחיה נדחתה: %{reason}",
         "directiveRuntimeDisabled": "לא פעילה כשהזיכרון כבוי",
         "directiveRuntimeEnabled": "מוחלת בזמן ריצה",
         "directiveSource": {
@@ -3590,6 +3624,7 @@
         "directiveSuppressPlaceholder": "הסבירו כיצד הסוכן צריך לטפל בנושא הזה.",
         "directiveTopicLabel": "נושא תואם",
         "directiveTopicPlaceholder": "נושא או ביטוי מדויק שיושתק מהזיכרון המאוחזר",
+        "directiveTopicRequired": "נדרש נושא עבור הנחיות להשתקת נושא.",
         "directiveTopicTooBroad": "נושאים הכוללים תווי CJK חייבים להכיל לפחות %{min} תווים גלויים כדי שלא להסתיר זיכרונות שאינם קשורים.",
         "directiveTopicValue": "נושא: %{topic}",
         "disabledDescription": "יש להפעיל זיכרון לפני הוספת שורות חדשות עבור הסוכן הזה.",
@@ -3632,6 +3667,7 @@
         "loadMore": "טעינת עוד",
         "maintenanceFailures": "כשלי תחזוקה",
         "memoryCount": "%{active} פעילים · %{archived} בארכיון",
+        "memoryCountUnavailable": "ספירת הזיכרונות אינה זמינה (טעינת המצב נכשלה)",
         "personaDraftBadge": "%{count} טיוטות פרסונה",
         "personaDraftSectionTitle": "טיוטות פרסונה (%{count})",
         "pipelineTitle": "הטמעה ומחזור חיים",
@@ -3639,12 +3675,14 @@
         "providerPressure": "עומס ספק",
         "providerPressureSummary": "הגבלת קצב %{rateLimited} · קיבולת %{capacityRejected} · פקיעת מועד %{deadline} · בוטלו %{aborted} · הסתיימו באיחור %{lateSettled}",
         "providerQueued": "בקשות ספק בתור",
+        "rebuildVectorIndex": "בנה מחדש אינדקס וקטורים",
         "recallP50": "אחזור p50 (ms)",
         "recallP95": "אחזור p95 (ms)",
         "recentFailuresTitle": "כשלים אחרונים",
         "refresh": "רענון",
         "reindexIncomplete": "בניית האינדקס הווקטורי מחדש לא הושלמה: %{reason}. תוכן הזיכרון לא אבד; כרגע נעשה שימוש באחזור לפי מילות מפתח.",
         "reindexInternalReason": "צינור העיבוד המקומי של ההטמעות לא הצליח להשלים את הבנייה מחדש.",
+        "reindexStarted": "החלה בנייה מחדש של אינדקס הזיכרון",
         "relatedMemoryUnavailable": "הזיכרון הקשור אינו זמין",
         "relativeWeightsHint": "המשקלים יחסיים; ערכים גבוהים יותר משפיעים יותר על הדירוג.",
         "resourceHighWater": "שיא התהליך: %{stores} מאגרים, %{leases} חכירות",
@@ -3661,7 +3699,8 @@
         "tabPersona": "פרסונה",
         "unsavedDescription": "יש לשמור או לבטל את העריכות הנוכחיות לפני מעבר שורה.",
         "unsavedTitle": "שינויים שלא נשמרו",
-        "vectorResources": "מאגרי וקטורים פתוחים"
+        "vectorResources": "מאגרי וקטורים פתוחים",
+        "vectorStatusLine": "וקטור: %{status}"
       },
       "tabConfig": "הגדרה",
       "tabManage": "ניהול"
@@ -4024,9 +4063,11 @@
     "nowledgePlugin": {
       "activationFailed": "Connection saved, but plugin activation failed. The plugin is inactive; enable it again before using MCP.",
       "apiKey": "API key (optional)",
+      "apiKeySaved": "מפתח API נשמר",
       "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
       "clearConnections": "Clear connection",
       "description": "Connect to Nowledge Mem using your server address.",
+      "destinationChangedHint": "כתובת היעד השתנתה — מפתח ה-API הקיים לא ישמש מחדש באופן אוטומטי. הזן פרטי התחברות לשרת החדש במידת הצורך.",
       "enterKey": "Leave blank if your server does not require a key",
       "import": "Load configuration",
       "importReady": "Existing configuration loaded. Verify and save to finish importing.",
@@ -4034,19 +4075,25 @@
       "legacy": "Existing configuration",
       "legacyHint": "Verify and save after loading. Existing MCP entries are retained; disable the old entry after checking the plugin.",
       "loadFailed": "Could not load Nowledge Mem configuration.",
+      "noApiKey": "אין מפתח API",
       "openSettings": "Nowledge Mem → Open plugin settings",
       "replace": "API, MCP and conversation exports will use this address. Credentials for the previous address will be retained.",
       "replaceTitle": "Change connection?",
       "saveFailed": "Could not save the Nowledge Mem connection.",
+      "savedConnection": "חיבור שמור: %{url}",
       "savedKey": "Saved; leave blank to keep for the same destination",
       "selectTarget": "Verify a connection in Plugins > Nowledge Mem first.",
       "sendConfirm": "Send the conversation “%{title}” to %{url}?",
       "sendSession": "Send to Nowledge Mem",
       "sent": "Conversation saved to Nowledge Mem",
       "serverUrl": "Server URL",
+      "serverUrlRequired": "נדרשת כתובת URL של השרת.",
       "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+      "testSaveDraftFirst": "%{action} (שמור טיוטה תחילה)",
       "title": "Nowledge Mem",
+      "unavailable": "לא זמין",
       "verified": "Connection verified and saved.",
+      "verifiedAt": "אומת: %{time}",
       "verifySave": "Verify and save",
       "verifying": "Verifying…"
     },

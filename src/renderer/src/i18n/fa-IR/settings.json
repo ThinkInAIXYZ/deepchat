@@ -3452,7 +3452,23 @@
       },
       "directiveTopicValue": "موضوع: {topic}",
       "directiveDeleteTitle": "این دستورالعمل حذف شود؟",
-      "directiveDeleteDescription": "اعمال این دستورالعمل بلافاصله متوقف می‌شود. بعداً می‌توانید دوباره آن را ایجاد کنید."
+      "directiveDeleteDescription": "اعمال این دستورالعمل بلافاصله متوقف می‌شود. بعداً می‌توانید دوباره آن را ایجاد کنید.",
+      "rebuildVectorIndex": "بازسازی نمایه برداری",
+      "reindexStarted": "بازسازی نمایه حافظه آغاز شد",
+      "vectorStatusLine": "برداری: {status}",
+      "degradeLine": "کاهش کارایی: {reason}",
+      "degradeReasons": {
+        "none": "هیچ‌کدام",
+        "embedding_unavailable": "سرویس تعبیه در دسترس نیست",
+        "queue_backpressure": "فشار صف",
+        "vector_rebuilding": "در حال بازسازی برداری"
+      },
+      "coreRuntimeUnavailable": "محیط اجرای هسته در دسترس نیست.",
+      "memoryCountUnavailable": "تعداد حافظه‌ها در دسترس نیست (بارگذاری وضعیت ناموفق بود)",
+      "directiveTopicRequired": "برای دستورالعمل‌های حذف موضوع، وارد کردن موضوع الزامی است.",
+      "directiveRejected": "دستورالعمل رد شد: {reason}",
+      "directiveActionRejected": "عملیات دستورالعمل رد شد: {reason}",
+      "directiveDeleteAction": "حذف دستورالعمل"
     }
   },
   "pluginsHub": {
@@ -3607,6 +3623,14 @@
     "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
     "apiKey": "API key (optional)",
     "replaceTitle": "Change connection?",
-    "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time."
+    "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+    "unavailable": "در دسترس نیست",
+    "serverUrlRequired": "نشانی سرور الزامی است.",
+    "savedConnection": "اتصال ذخیره‌شده: {url}",
+    "apiKeySaved": "کلید API ذخیره شد",
+    "noApiKey": "بدون کلید API",
+    "verifiedAt": "تأییدشده: {time}",
+    "destinationChangedHint": "نشانی مقصد تغییر کرده است — کلید API قبلی به‌صورت خودکار دوباره استفاده نمی‌شود. در صورت نیاز، اطلاعات ورود سرور جدید را وارد کنید.",
+    "testSaveDraftFirst": "{action} (ابتدا پیش‌نویس را ذخیره کنید)"
   }
 }

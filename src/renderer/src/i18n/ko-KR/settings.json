@@ -3452,7 +3452,23 @@
       },
       "directiveTopicValue": "주제: {topic}",
       "directiveDeleteTitle": "이 지침을 삭제할까요?",
-      "directiveDeleteDescription": "지침 적용이 즉시 중단됩니다. 나중에 다시 만들 수 있습니다."
+      "directiveDeleteDescription": "지침 적용이 즉시 중단됩니다. 나중에 다시 만들 수 있습니다.",
+      "rebuildVectorIndex": "벡터 인덱스 재구축",
+      "reindexStarted": "메모리 재인덱싱을 시작했습니다",
+      "vectorStatusLine": "벡터: {status}",
+      "degradeLine": "성능 저하: {reason}",
+      "degradeReasons": {
+        "none": "없음",
+        "embedding_unavailable": "임베딩 사용 불가",
+        "queue_backpressure": "큐 백프레셔",
+        "vector_rebuilding": "벡터 재구축 중"
+      },
+      "coreRuntimeUnavailable": "코어 런타임을 사용할 수 없습니다.",
+      "memoryCountUnavailable": "메모리 수를 가져올 수 없습니다 (상태 로드 실패)",
+      "directiveTopicRequired": "주제 억제 지침에는 주제가 필요합니다.",
+      "directiveRejected": "지침이 거부되었습니다: {reason}",
+      "directiveActionRejected": "지침 작업이 거부되었습니다: {reason}",
+      "directiveDeleteAction": "지침 삭제"
     }
   },
   "pluginsHub": {
@@ -3607,6 +3623,14 @@
     "clearConfirm": "Disable the plugin and remove the saved connection and keys retained for previous addresses? Memories in Mem and other tools’ connections will be kept.",
     "apiKey": "API key (optional)",
     "replaceTitle": "Change connection?",
-    "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time."
+    "summary": "Carry conversations, decisions, and agent discoveries across AI tools, with memory that grows over time.",
+    "unavailable": "사용 불가",
+    "serverUrlRequired": "서버 URL이 필요합니다.",
+    "savedConnection": "저장된 연결: {url}",
+    "apiKeySaved": "API 키 저장됨",
+    "noApiKey": "API 키 없음",
+    "verifiedAt": "확인됨: {time}",
+    "destinationChangedHint": "대상 URL이 변경되었습니다. 기존 API 키는 자동으로 재사용되지 않습니다. 새 서버에 인증이 필요한 경우 자격 증명을 입력하세요.",
+    "testSaveDraftFirst": "{action} (먼저 초안을 저장하세요)"
   }
 }

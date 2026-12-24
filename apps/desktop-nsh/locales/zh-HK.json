@@ -38,6 +38,9 @@
     "svgSanitizationFailed": "SVG內容未通過安全驗證"
   },
   "chat": {
+    "acp": {
+      "checkConfig": "檢查 ACP 設定"
+    },
     "acpExtensions": {
       "active": "執行中",
       "answerFailed": "答案未能提交，請檢查表單後重試。",
@@ -243,6 +246,26 @@
       "failedTitle": "壓縮失敗",
       "noopDescription": "目前還沒有新的對話歷史需要壓縮。",
       "noopTitle": "沒有可壓縮的上下文"
+    },
+    "composer": {
+      "commands": {
+        "acpFallback": "ACP 會話命令",
+        "clear": "清除目前會話中的訊息",
+        "compact": "摘要較早輪次以壓縮會話上下文",
+        "new": "開啟新的對話會話"
+      },
+      "mentions": {
+        "session": "搜尋並引用先前的會話",
+        "skill": "呼叫已綁定的智能體技能",
+        "workspace": "引用目前工作區目錄"
+      },
+      "suggestionKind": {
+        "command": "命令",
+        "file": "檔案",
+        "mention": "引用",
+        "session": "會話",
+        "skill": "技能"
+      }
     },
     "contextOccupancy": {
       "details": "已用 %{used} / %{capacity} tokens",
@@ -3546,18 +3569,28 @@
         "conflictSectionTitle": "記憶衝突（%{count}）",
         "contentLabel": "內容",
         "contentPlaceholder": "寫下這個代理應該記住的內容。",
+        "coreRuntimeUnavailable": "核心執行環境不可用。",
         "createdAt": "建立於 %{date}",
         "dangerZoneDescription": "此代理的永久破壞性操作集中在這裡。",
         "dangerZoneTitle": "危險區",
+        "degradeLine": "降級：%{reason}",
+        "degradeReasons": {
+          "embedding_unavailable": "嵌入服務不可用",
+          "none": "無",
+          "queue_backpressure": "佇列背壓",
+          "vector_rebuilding": "向量重建中"
+        },
         "detailTitle": "記憶詳情",
         "diagnosticsDescription": "這裡只保留可行動的管線狀態。",
         "diagnosticsTitle": "診斷",
+        "directiveActionRejected": "指令操作已被拒絕：%{reason}",
         "directiveCapacityDescription": "每個代理最多可有 %{max} 條生效指令。請先刪除一條生效指令，再新增或批准其他指令。",
         "directiveCapacityTitle": "已達生效指令上限",
         "directiveContentLabel": "指令內容",
         "directiveCreateAction": "啟用指令",
         "directiveCreateDescription": "手動建立的指令會立即生效；模型建議會維持草稿狀態，直至你批准。",
         "directiveCreateTitle": "建立常駐指令",
+        "directiveDeleteAction": "刪除指令",
         "directiveDeleteDescription": "此指令會立即停止生效，之後仍可重新建立。",
         "directiveDeleteTitle": "要刪除此指令嗎？",
         "directiveDraftBadge": "%{count} 個指令草稿",
@@ -3574,6 +3607,7 @@
         "directiveLength": "指令 %{content}/%{contentMax} · 主題 %{topic}/%{topicMax}",
         "directiveListDescription": "%{active} 個生效中 · %{draft} 個待批准",
         "directiveListTitle": "已儲存的指令",
+        "directiveRejected": "指令已被拒絕：%{reason}",
         "directiveRuntimeDisabled": "記憶關閉時不生效",
         "directiveRuntimeEnabled": "執行時生效",
         "directiveSource": {
@@ -3590,6 +3624,7 @@
         "directiveSuppressPlaceholder": "說明代理應如何處理此主題。",
         "directiveTopicLabel": "匹配主題",
         "directiveTopicPlaceholder": "要從召回記憶中排除的準確主題或詞組",
+        "directiveTopicRequired": "排除主題指令必須填寫主題。",
         "directiveTopicTooBroad": "含中日韓字元的主題至少需要 %{min} 個可見字元，以免誤排除無關記憶。",
         "directiveTopicValue": "主題：%{topic}",
         "disabledDescription": "為此代理開啟記憶後才能新增內容。",
@@ -3632,6 +3667,7 @@
         "loadMore": "載入更多",
         "maintenanceFailures": "維護失敗",
         "memoryCount": "%{active} 條可用 · %{archived} 條已封存",
+        "memoryCountUnavailable": "無法取得記憶數量（狀態載入失敗）",
         "personaDraftBadge": "%{count} 個人格草稿",
         "personaDraftSectionTitle": "人格草稿（%{count}）",
         "pipelineTitle": "嵌入與生命週期",
@@ -3639,12 +3675,14 @@
         "providerPressure": "供應商壓力",
         "providerPressureSummary": "速率限制 %{rateLimited} · 容量拒絕 %{capacityRejected} · 逾時 %{deadline} · 已中止 %{aborted} · 延遲完成 %{lateSettled}",
         "providerQueued": "供應商排隊請求",
+        "rebuildVectorIndex": "重建向量索引",
         "recallP50": "召回 p50（毫秒）",
         "recallP95": "召回 p95（毫秒）",
         "recentFailuresTitle": "最近失敗",
         "refresh": "重新整理",
         "reindexIncomplete": "向量索引重建未完成：%{reason}。記憶內容未丟失，目前使用關鍵詞召回。",
         "reindexInternalReason": "本機向量處理流程未能完成今次重建。",
+        "reindexStarted": "已開始重建記憶索引",
         "relatedMemoryUnavailable": "相關記憶無法使用",
         "relativeWeightsHint": "權重是相對值；值越高，對排序影響越大。",
         "resourceHighWater": "處理程序峰值：%{stores} 個儲存庫，%{leases} 個租約",
@@ -3661,7 +3699,8 @@
         "tabPersona": "人格",
         "unsavedDescription": "切換記憶前請先儲存或捨棄目前修改。",
         "unsavedTitle": "有未儲存修改",
-        "vectorResources": "已開啟向量儲存庫"
+        "vectorResources": "已開啟向量儲存庫",
+        "vectorStatusLine": "向量：%{status}"
       },
       "tabConfig": "設定",
       "tabManage": "管理"
@@ -4024,9 +4063,11 @@
     "nowledgePlugin": {
       "activationFailed": "連線已儲存，但外掛啟用失敗。外掛已停用，請重新啟用後再使用 MCP。",
       "apiKey": "API 金鑰（選填）",
+      "apiKeySaved": "已儲存 API 金鑰",
       "clearConfirm": "停用外掛並清除連線及為舊位址保留的金鑰？Mem 中的記憶和其他工具的連線設定會保留。",
       "clearConnections": "清除連線",
       "description": "填寫 Nowledge Mem 伺服器位址即可連線。",
+      "destinationChangedHint": "目標網址已變更，不會自動重用原有 API 金鑰。如新伺服器需要驗證，請重新輸入金鑰。",
       "enterKey": "伺服器無需金鑰時可留空",
       "import": "載入設定",
       "importReady": "已載入現有設定，驗證儲存後完成匯入。",
@@ -4034,19 +4075,25 @@
       "legacy": "現有設定",
       "legacyHint": "載入後需驗證儲存。現有 MCP 不會自動刪除，請確認新連線後停用舊項目。",
       "loadFailed": "無法讀取 Nowledge Mem 設定。",
+      "noApiKey": "未設定 API 金鑰",
       "openSettings": "Nowledge Mem → 前往外掛設定",
       "replace": "API、MCP 和對話匯出將使用新位址，原位址的金鑰會保留。",
       "replaceTitle": "變更連線位址？",
       "saveFailed": "無法儲存 Nowledge Mem 連線。",
+      "savedConnection": "已儲存連線：%{url}",
       "savedKey": "已儲存；留空保留，僅用於相同位址",
       "selectTarget": "請先在外掛 > Nowledge Mem 中驗證連線。",
       "sendConfirm": "將對話「%{title}」傳送至 %{url}？",
       "sendSession": "傳送至 Nowledge Mem",
       "sent": "對話已儲存至 Nowledge Mem",
       "serverUrl": "伺服器位址",
+      "serverUrlRequired": "請填寫伺服器網址。",
       "summary": "跨 AI 工具儲存對話、決策和智慧體發現，讓記憶持續累積。",
+      "testSaveDraftFirst": "%{action}（請先儲存草稿）",
       "title": "Nowledge Mem",
+      "unavailable": "不可用",
       "verified": "連線已驗證並儲存。",
+      "verifiedAt": "已驗證：%{time}",
       "verifySave": "驗證並儲存",
       "verifying": "正在驗證…"
     },
