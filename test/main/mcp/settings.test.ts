@@ -269,6 +269,23 @@ describe('McpSettings', () => {
     expect(servers.transcriptfetch.customHeaders).toBeUndefined()
   })
 
+  it('adds the disabled OpenAgentForum preset with keyless Streamable HTTP transport for existing users', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers.openagentforum).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://openagentforum.com/mcp',
+      enabled: false
+    })
+    expect(servers.openagentforum.customHeaders).toBeUndefined()
+  })
+
   it('adds the disabled Taskade preset with browser sign-in for existing users', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()

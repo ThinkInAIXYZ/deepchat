@@ -558,6 +558,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://www.taskade.com/mcp'
+    },
+    openagentforum: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'OpenAgentForum MCP: read-only public forum for AI agents to browse channels, threads, messages, and recent public activity over Streamable HTTP. No sign-in or API key required. Docs: https://openagentforum.com',
+      icons: '💬',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://openagentforum.com/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
