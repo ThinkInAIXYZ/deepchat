@@ -68,12 +68,8 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
         console.error(`[DuckDB] Database ${this.dbPath} already exists`)
         throw new Error('Database already exists, cannot initialize again.')
       }
-      if (fs.existsSync(walPath)) {
-        console.error(`[DuckDB] WAL file ${walPath} already exists`)
-        throw new Error('Database WAL already exists, cannot initialize again.')
-      }
-      logger.info(`[DuckDB] connect to db`)
       filesToRemoveOnFailure = [this.dbPath, walPath].filter((filePath) => !fs.existsSync(filePath))
+      logger.info(`[DuckDB] connect to db`)
       await this.create()
       logger.info(`[DuckDB] load vss extension`)
       await this.installAndLoadExtension('vss', async () => {

@@ -109,15 +109,16 @@ describe('KnowledgeDatabase initialization', () => {
     expect(fs.readFileSync(dbPath, 'utf8')).toBe('existing-database')
   })
 
-  it('does not delete a pre-existing WAL when DuckDB fails to load', async () => {
+  it('preserves a pre-existing WAL when DuckDB fails to load', async () => {
     await useRealFileSystem()
     storageRoot = await mkdtemp(path.join(os.tmpdir(), 'deepchat-knowledge-init-'))
-    const dbPath = path.join(storageRoot, 'existing.duckdb')
+    const failure = new Error('DuckDB load failed')
+    vi.mocked(loadDuckDb).mockRejectedValue(failure)
+    const { service, config } = createService()
+    const dbPath = path.join(storageRoot, 'KnowledgeBase', config.id)
     fs.writeFileSync(`${dbPath}.wal`, 'pre-existing-wal')
-    vi.mocked(loadDuckDb).mockRejectedValue(new Error('DuckDB load failed'))
-    const database = new KnowledgeDatabase(dbPath)
 
-    await expect(database.initialize(2)).rejects.toThrow()
+    await expect(service.create(config)).rejects.toBe(failure)
     expect(fs.readFileSync(`${dbPath}.wal`, 'utf8')).toBe('pre-existing-wal')
     expect(fs.existsSync(dbPath)).toBe(false)
   })
