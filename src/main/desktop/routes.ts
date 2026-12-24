@@ -48,7 +48,6 @@ import {
   tabCaptureCurrentAreaRoute,
   tabStitchImagesWithWatermarkRoute,
   windowCloseCurrentRoute,
-  windowCloseFloatingCurrentRoute,
   windowCloseSettingsRoute,
   windowConsumePendingSettingsProviderInstallRoute,
   windowFocusMainRoute,
@@ -228,16 +227,6 @@ export function createDesktopRoutes(deps: {
       if (caller.windowId == null) return windowCloseCurrentRoute.output.parse({ closed: false })
       windowPresenter.close(caller.windowId)
       return windowCloseCurrentRoute.output.parse({ closed: true })
-    }),
-    routeEntry(windowCloseFloatingCurrentRoute, async (rawInput, context) => {
-      windowCloseFloatingCurrentRoute.input.parse(rawInput)
-      const caller = requireRendererCaller(context)
-      const window = windowPresenter.getFloatingChatWindow()?.getWindow() ?? null
-      if (!window || window.isDestroyed() || window.webContents.id !== caller.webContentsId) {
-        return windowCloseFloatingCurrentRoute.output.parse({ closed: false })
-      }
-      windowPresenter.hide(window.id)
-      return windowCloseFloatingCurrentRoute.output.parse({ closed: true })
     }),
     routeEntry(windowPreviewFileRoute, async (rawInput) => {
       const input = windowPreviewFileRoute.input.parse(rawInput)

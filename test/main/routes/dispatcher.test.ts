@@ -826,15 +826,8 @@ function createRuntime(defaultContext = createRendererRouteContext(42, 7)) {
       pendingProviderInstalls.push(preview)
     }),
     sendToAllWindows: vi.fn().mockResolvedValue(undefined),
-    sendToMainWindow: vi.fn().mockResolvedValue(true),
-    getFloatingChatWindow: vi.fn(() => ({
-      getWindow: () => browserWindowState.windows.get(19) ?? null
-    }))
-  } as unknown as IWindowPresenter & {
-    getFloatingChatWindow: () => {
-      getWindow: () => MockWindow | null
-    }
-  }
+    sendToMainWindow: vi.fn().mockResolvedValue(true)
+  } as unknown as IWindowPresenter
   const dialogService = {
     handleDialogResponse: vi.fn().mockResolvedValue(undefined),
     handleDialogError: vi.fn().mockResolvedValue(undefined)
@@ -3962,12 +3955,6 @@ describe('dispatchDeepchatRoute', () => {
       filePath: 'C:/workspace/README.md'
     })
 
-    const closeFloatingResult = await dispatch(
-      'window.closeFloatingCurrent',
-      {},
-      createRendererRouteContext(444, 7)
-    )
-
     const closeResult = await dispatch('window.closeCurrent')
 
     const closeSettingsResult = await dispatch('window.closeSettings')
@@ -4022,8 +4009,6 @@ describe('dispatchDeepchatRoute', () => {
     })
     expect(windowPresenter.previewFile).toHaveBeenCalledWith('C:/workspace/README.md')
     expect(previewResult).toEqual({ previewed: true })
-    expect(windowPresenter.hide).toHaveBeenCalledWith(19)
-    expect(closeFloatingResult).toEqual({ closed: true })
     expect(windowPresenter.close).toHaveBeenCalledWith(7)
     expect(closeResult).toEqual({ closed: true })
     expect(windowPresenter.getSettingsWindowId).toHaveBeenCalled()

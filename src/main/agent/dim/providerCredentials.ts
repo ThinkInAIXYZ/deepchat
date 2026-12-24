@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { fromNodeProviderChain } from '@aws-sdk/credential-providers'
-import { GoogleAuth, type GoogleAuthOptions } from 'google-auth-library'
+import type { fromNodeProviderChain } from '@aws-sdk/credential-providers'
+import type { GoogleAuth, GoogleAuthOptions } from 'google-auth-library'
 import type { AWS_BEDROCK_PROVIDER, LLM_PROVIDER, VERTEX_PROVIDER } from '@shared/types/provider'
 import {
   getGitHubCopilotToken,
@@ -139,7 +139,8 @@ export class DimProviderCredentials {
           ? { credentials: { client_email: email, private_key: privateKey } }
           : {})
       }
-      cached = { identity, auth: this.options.vertexAuth?.(options) ?? new GoogleAuth(options) }
+      const auth = this.options.vertexAuth?.(options) ?? (await createGoogleAuth(options))
+      cached = { identity, auth }
       this.vertex.set(provider.id, cached)
     }
     const token = await cached.auth.getAccessToken()
@@ -190,9 +191,10 @@ export class DimProviderCredentials {
     const identity = JSON.stringify([profile, region])
     let cached = this.aws.get(provider.id)
     if (!cached || cached.identity !== identity) {
+      const awsChain = this.options.awsChain ?? (await loadAwsChain())
       cached = {
         identity,
-        resolve: (this.options.awsChain ?? fromNodeProviderChain)({
+        resolve: awsChain({
           ...(profile ? { profile } : {}),
           clientConfig: { region }
         })
@@ -207,6 +209,16 @@ export class DimProviderCredentials {
       ...(value.sessionToken ? { sessionToken: value.sessionToken } : {})
     }
   }
+}
+
+async function createGoogleAuth(options: GoogleAuthOptions): Promise<GoogleAuth> {
+  const { GoogleAuth: GoogleAuthCtor } = await import('google-auth-library')
+  return new GoogleAuthCtor(options)
+}
+
+async function loadAwsChain(): Promise<typeof fromNodeProviderChain> {
+  const module = await import('@aws-sdk/credential-providers')
+  return module.fromNodeProviderChain
 }
 
 function isChatGPT(provider: LLM_PROVIDER): boolean {

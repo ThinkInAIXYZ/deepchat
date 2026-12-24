@@ -1,4 +1,5 @@
-import { DuckDBConnection, DuckDBInstance } from '@duckdb/node-api'
+import type { DuckDBConnection, DuckDBInstance } from '@duckdb/node-api'
+import { loadDuckDb } from '@/lib/loadDuckDb'
 
 import type { MemoryVectorRecord } from '../types'
 import { escapeDuckDbSqlPath, LegacyVssUnavailableError, loadLegacyVss } from './legacyVssLoader'
@@ -70,6 +71,7 @@ export class LegacyV1Reader {
     expectedDimensions: number,
     fence: MigrationAbandonFence
   ): Promise<LegacyV1Reader> {
+    const { DuckDBInstance } = await loadDuckDb()
     const dbInstance = await DuckDBInstance.create(':memory:')
     fence.markProgress()
     const connection = await dbInstance.connect()

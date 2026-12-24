@@ -1,4 +1,4 @@
-import { GoogleAuth, type GoogleAuthOptions } from 'google-auth-library'
+import type { GoogleAuthOptions } from 'google-auth-library'
 import type { VERTEX_PROVIDER } from '@shared/types/provider'
 import { fetchWithProviderHeaders } from './providerHeaders'
 import { resolveVertexSettings } from './vertexSettings'
@@ -81,6 +81,7 @@ export async function checkVertexCredentials(
       ? { credentials: { client_email: email, private_key: privateKey } }
       : {})
   }
+  const { GoogleAuth } = await import('google-auth-library')
   const token = await abortable(new GoogleAuth(options).getAccessToken(), signal)
   if (!token) throw new Error('Vertex credential is unavailable')
   const response = await fetchWithProviderHeaders(provider, url, {
