@@ -13,6 +13,7 @@ import {
   HOPSCOTCH_BASE_URL,
   KUNAVO_BASE_URL,
   RUAPI_BASE_URL,
+  SCENEPOND_BASE_URL,
   SCROKROAD_BASE_URL,
   XIUAI_BASE_URL
 } from './defaults'
@@ -973,6 +974,16 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     createDefinition({
       ...OPENAI_BASE,
       defaultBaseUrl: AINESTRA_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'scenepond',
+    // GET /v1/models requires a valid Bearer key (401 otherwise), so the default fetch-models check validates it.
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: SCENEPOND_BASE_URL,
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
     })
