@@ -357,4 +357,24 @@ describe('DEFAULT_PROVIDERS', () => {
       })
     )
   })
+
+  it('includes Ainestra Cloud as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'ainestra',
+        name: 'Ainestra Cloud',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://api.ainestracloud.com/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://ainestracloud.com',
+          apiKey: 'https://api.ainestracloud.com/home',
+          docs: 'https://docs.ainestracloud.com',
+          models: 'https://ainestracloud.com/models/',
+          defaultBaseUrl: 'https://api.ainestracloud.com/v1'
+        })
+      })
+    )
+  })
 })

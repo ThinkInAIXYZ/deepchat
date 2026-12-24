@@ -623,6 +623,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <img src="./src/renderer/src/assets/llm-icons/beatapi.svg" width="50" height="50" alt="BeatAPI Icon"><br/>
       <a href="https://beatapi.io">BeatAPI</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/ainestra.svg" width="50" height="50" alt="Ainestra Cloud Icon"><br/>
+      <a href="https://ainestracloud.com">Ainestra Cloud</a>
+    </td>
   </tr>
 
 </table>

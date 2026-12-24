@@ -2,6 +2,7 @@ import type { LLM_PROVIDER } from '@shared/types/provider'
 import { DEFAULT_AMUX_BASE_URL, LUNOMI_BASE_URL, TOPXAI_BASE_URL } from './providerEndpoints'
 import type { ProviderTransportKind } from './providerEndpoints'
 import {
+  AINESTRA_BASE_URL,
   AIRUB_BASE_URL,
   ASSETFEED_BASE_URL,
   BEATAPI_BASE_URL,
@@ -948,6 +949,16 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     createDefinition({
       ...OPENAI_BASE,
       defaultBaseUrl: BEATAPI_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'ainestra',
+    // GET /v1/models requires a valid Bearer key (401 otherwise), so the default model-list check validates it.
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: AINESTRA_BASE_URL,
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
     })

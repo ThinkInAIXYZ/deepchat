@@ -1887,6 +1887,55 @@ describe('basic API-key provider registrations', () => {
   })
 
   it.each([
+    ['ainestra', '', 'https://api.ainestracloud.com/v1/models'],
+    ['Ainestra', 'https://proxy.test/ainestra/v1/', 'https://proxy.test/ainestra/v1/models']
+  ])('checks credentials and lists Ainestra Cloud models for %j %j', async (id, baseUrl, url) => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'ainestra')!
+    expect(defaults).toMatchObject({
+      apiType: 'openai-completions',
+      baseUrl: 'https://api.ainestracloud.com/v1'
+    })
+    const config = { ...defaults, id, baseUrl, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          object: 'list',
+          data: [
+            { id: 'gpt-5.6-sol', object: 'model', owned_by: 'openai' },
+            { id: 'claude-opus-4-8', object: 'model', owned_by: 'anthropic' },
+            { id: 'deepseek-v4-pro', object: 'model', owned_by: 'deepseek' }
+          ]
+        })
+      )
+      .mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+    global.fetch = fetchMock
+    const provider = new AiSdkProvider(config, createProviderSettings(), {
+      getLanguage: () => 'en-US'
+    })
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'gpt-5.6-sol', providerId: id }),
+      expect.objectContaining({ id: 'claude-opus-4-8', providerId: id }),
+      expect.objectContaining({ id: 'deepseek-v4-pro', providerId: id })
+    ])
+    await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    for (const [target, init] of fetchMock.mock.calls) {
+      expect(target).toBe(url)
+      expect(init.method).toBe('GET')
+      expect(init.headers.Authorization).toBe('Bearer test-key')
+    }
+  })
+
+  it.each([
     ['heabsy', '', 'https://api.heabsy.com/v1/models'],
     ['heabsy', 'https://proxy.test/heabsy/v1/', 'https://proxy.test/heabsy/v1/models'],
     ['Heabsy', '', 'https://api.heabsy.com/v1/models']
