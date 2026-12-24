@@ -529,7 +529,9 @@ describe('RemoteCommandRouter', () => {
     if (outcome === 'stale') deferred.reject(new Error('Pending interaction changed'))
     else deferred.resolve({ waitingForUserMessage: false, execution: null })
 
-    expect((await result.deferred)?.outboundActions).toEqual([
+    const continuation = await result.deferred
+    if (outcome === 'stale') expect(continuation?.conversation).toBeUndefined()
+    expect(continuation?.outboundActions).toEqual([
       {
         type: 'editMessageText',
         messageId: 30,
