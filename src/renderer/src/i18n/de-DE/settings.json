@@ -823,7 +823,14 @@
       "webdavFolder": "Remote-Ordner",
       "webdavFolderDescription": "Sicherungen werden in diesen Ordner geschrieben. DeepChat legt ihn an, wenn er nicht existiert."
     },
-    "legacyBackupPassword": "Passwort des alten verschlüsselten Backups (optional)"
+    "legacyBackupPassword": "Passwort des alten verschlüsselten Backups (optional)",
+    "backupCount": "{count} Sicherung(en)",
+    "filterBackupsPlaceholder": "Sicherungen nach Dateiname oder Datum filtern...",
+    "incrementImportDescription": "Sitzungen und Daten aus der Sicherung zusammenführen, ohne lokale Einträge zu löschen.",
+    "overwriteImportDescription": "Vorhandene lokale Daten vollständig durch diese Sicherung ersetzen (Bestätigung erforderlich).",
+    "legacyBackupPasswordDescription": "Nur für verschlüsselte ältere Sicherungen erforderlich. Wird weder protokolliert noch gespeichert.",
+    "secretMigrationSummary": "Alt: {legacy} · Migriert (dcn1): {migrated}",
+    "secretMigrationSummaryWithBackup": "Alt: {legacy} · Migriert (dcn1): {migrated} · Sicherung vorhanden"
   },
   "dashboard": {
     "badge": "Nutzungsübersicht",
@@ -1689,7 +1696,15 @@
       "connectionSucceeded": "Verbindung erfolgreich",
       "connectionFailed": "Mit der aktuellen Konfiguration konnte keine Verbindung hergestellt werden",
       "invalidBaseUrl": "Geben Sie eine HTTP- oder HTTPS-Adresse ohne Anmeldedaten oder Abfrageparameter ein"
-    }
+    },
+    "externalTitle": "Externe Wissensdatenbank-Dienste (RAGFlow / Dify / FastGPT)",
+    "externalDescription": "Externe RAGFlow-, Dify- und FastGPT-Wissensdatenbank-Verbindungen unabhängig konfigurieren.",
+    "configCount": "{count} Konfiguration(en)",
+    "externalEmpty": "Noch keine {name}-Verbindungen konfiguriert.",
+    "datasetIds": "Dataset-IDs (kommagetrennt)",
+    "externalFieldsRequired": "Beschreibung, API-Schlüssel, Dataset-ID und Endpunkt sind erforderlich.",
+    "datasetIdRequired": "Mindestens eine Dataset-ID eingeben.",
+    "removeExternalConfigDesc": "{name}-Konfiguration „{description}“ entfernen?"
   },
   "mcp": {
     "title": "MCP-Einstellungen",

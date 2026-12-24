@@ -1121,6 +1121,7 @@ function createRuntime(defaultContext = createRendererRouteContext(42, 7)) {
     }),
     readFile: vi.fn().mockResolvedValue('hello world'),
     isDirectory: vi.fn().mockResolvedValue(true),
+    writeTemp: vi.fn().mockResolvedValue('/tmp/pasted.txt'),
     writeImageBase64: vi.fn().mockResolvedValue('/tmp/capture.png')
   } as unknown as FileServicePort
 
@@ -1325,7 +1326,12 @@ function createRuntime(defaultContext = createRendererRouteContext(42, 7)) {
         path: '/workspace/src/app.ts',
         isDirectory: false
       }
-    ])
+    ]),
+    writeFile: vi.fn().mockResolvedValue(undefined),
+    readFileBase64: vi.fn().mockResolvedValue({
+      base64: Buffer.from('%PDF-1.4').toString('base64'),
+      size: 8
+    })
   } as unknown as WorkspaceServicePort
 
   const yoBrowserPresenter = {
@@ -4130,6 +4136,10 @@ describe('dispatchDeepchatRoute', () => {
       name: 'capture.png',
       content: 'data:image/png;base64,abc'
     })
+    const tempPath = await dispatch('file.writeTempBase64', {
+      name: 'notes.txt',
+      contentBase64: Buffer.from('hello').toString('base64')
+    })
 
     const registerWorkspace = await dispatch('workspace.register', {
       workspacePath: '/workspace',
@@ -4144,6 +4154,19 @@ describe('dispatchDeepchatRoute', () => {
     })
     const preview = await dispatch('workspace.readFilePreview', {
       path: '/workspace/src/app.ts'
+    })
+    const writeWorkspaceFile = await dispatch('workspace.writeFile', {
+      path: '/workspace/src/app.ts',
+      content: 'export const ok = true\n'
+    })
+    const readWorkspaceBase64 = await dispatch('workspace.readFileBase64', {
+      path: '/workspace/docs/sample.pdf'
+    })
+    expect(tempPath).toEqual({ path: '/tmp/pasted.txt' })
+    expect(writeWorkspaceFile).toEqual({ written: true })
+    expect(readWorkspaceBase64).toEqual({
+      base64: Buffer.from('%PDF-1.4').toString('base64'),
+      size: 8
     })
     const gitStatus = await dispatch('workspace.getGitStatus', {
       workspacePath: '/workspace'

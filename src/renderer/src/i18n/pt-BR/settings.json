@@ -449,7 +449,14 @@
       "webdavFolder": "Pasta remota",
       "webdavFolderDescription": "Os backups são gravados nesta pasta. O DeepChat cria a pasta se ela não existir."
     },
-    "legacyBackupPassword": "Senha do backup criptografado antigo (opcional)"
+    "legacyBackupPassword": "Senha do backup criptografado antigo (opcional)",
+    "backupCount": "{count} backup(s)",
+    "filterBackupsPlaceholder": "Filtrar backups por nome de arquivo ou data...",
+    "incrementImportDescription": "Mesclar sessões e dados do backup sem excluir os registros locais atuais.",
+    "overwriteImportDescription": "Substituir completamente os dados locais por este snapshot de backup (requer confirmação).",
+    "legacyBackupPasswordDescription": "Necessária apenas para backups legados criptografados. Nunca registrada nem armazenada.",
+    "secretMigrationSummary": "Legado: {legacy} · Migrado (dcn1): {migrated}",
+    "secretMigrationSummaryWithBackup": "Legado: {legacy} · Migrado (dcn1): {migrated} · Backup disponível"
   },
   "dashboard": {
     "badge": "Painel de uso",
@@ -1315,7 +1322,15 @@
       "connectionSucceeded": "Conexão bem-sucedida",
       "connectionFailed": "Não foi possível conectar com a configuração atual",
       "invalidBaseUrl": "Insira um endereço HTTP ou HTTPS sem credenciais ou parâmetros de consulta"
-    }
+    },
+    "externalTitle": "Serviços externos de base de conhecimento (RAGFlow / Dify / FastGPT)",
+    "externalDescription": "Configure os conectores externos RAGFlow, Dify e FastGPT de forma independente.",
+    "configCount": "{count} configuração(ões)",
+    "externalEmpty": "Nenhuma conexão {name} configurada ainda.",
+    "datasetIds": "IDs de conjunto de dados (separados por vírgula)",
+    "externalFieldsRequired": "Descrição, chave API, ID do conjunto de dados e endpoint são obrigatórios.",
+    "datasetIdRequired": "Informe pelo menos um ID de conjunto de dados.",
+    "removeExternalConfigDesc": "Remover a configuração de {name} \"{description}\"?"
   },
   "mcp": {
     "title": "Configurações MCP",

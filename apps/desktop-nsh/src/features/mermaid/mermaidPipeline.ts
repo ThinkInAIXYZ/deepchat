@@ -1,7 +1,8 @@
 /**
  * Pooled singleton content-hash SVG pipeline for Mermaid diagrams inside virtualized chat streams.
- * Uses a real topological DAG layout engine (supporting branching, edge labels, LR/TD directions,
- * sequence diagrams, and unbounded node counts with zero silent truncation) and caches by content hash.
+ * Uses a real topological DAG layout engine (supporting branching, subgraphs, edge labels, LR/TD
+ * directions, sequence diagrams, class diagrams, and unbounded node counts with zero silent
+ * truncation) and caches by content hash.
  */
 
 const svgCache = new Map<string, MermaidRenderResult>()
@@ -51,6 +52,55 @@ function escapeXml(value: string): string {
     .replace(/'/g, '&#39;')
 }
 
+interface ParsedSubgraph {
+  key: string
+  id: string
+  title: string
+  depth: number
+  parentKey?: string
+  memberNodeIds: Set<string>
+  childKeys: string[]
+}
+
+interface ParsedClass {
+  id: string
+  displayName: string
+  stereotype?: string
+  members: string[]
+}
+
+type UmlMarkerKind = 'inherit' | 'comp' | 'agg' | 'arrow'
+
+interface ParsedClassRelation {
+  left: string
+  right: string
+  op: string
+  dashed: boolean
+  layoutFrom: string
+  layoutTo: string
+  pathFrom: string
+  pathTo: string
+  markerStart?: UmlMarkerKind
+  markerEnd?: UmlMarkerKind
+  startCard?: string
+  endCard?: string
+  label?: string
+}
+
+function stripWrappingQuotes(value: string): string {
+  const trimmed = value.trim()
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    const quote = trimmed[0]
+    const inner = trimmed.slice(1, -1)
+    return (quote === '"' ? inner.replace(/\\"/g, '"') : inner.replace(/\\'/g, "'")).trim()
+  }
+  return trimmed
+}
+
 function parseNodeToken(raw: string): ParsedNode | null {
   const token = raw.trim().replace(/;$/, '').trim()
   if (!token) return null
@@ -58,6 +108,9 @@ function parseNodeToken(raw: string): ParsedNode | null {
   const patterns: Array<{ re: RegExp; shape: ParsedNode['shape'] }> = [
     { re: /^([A-Za-z0-9_.-]+)\s*\(\((.+)\)\)$/, shape: 'circle' },
     { re: /^([A-Za-z0-9_.-]+)\s*\(\[(.+)\]\)$/, shape: 'round' },
+    { re: /^([A-Za-z0-9_.-]+)\s*\[\[(.+)\]\]$/, shape: 'rect' },
+    { re: /^([A-Za-z0-9_.-]+)\s*\[\((.+)\)\]$/, shape: 'round' },
+    { re: /^([A-Za-z0-9_.-]+)\s*\{\{(.+)\}\}$/, shape: 'diamond' },
     { re: /^([A-Za-z0-9_.-]+)\s*\[(.+)\]$/, shape: 'rect' },
     { re: /^([A-Za-z0-9_.-]+)\s*\((.+)\)$/, shape: 'round' },
     { re: /^([A-Za-z0-9_.-]+)\s*\{(.+)\}$/, shape: 'diamond' },
@@ -68,52 +121,230 @@ function parseNodeToken(raw: string): ParsedNode | null {
     const match = token.match(re)
     if (match) {
       const id = match[1].trim()
-      const label = (match[2] ?? id).replace(/^["']|["']$/g, '').trim() || id
+      const label = match[2] !== undefined ? stripWrappingQuotes(match[2]) || id : id
       return { id, label, shape }
     }
   }
 
   const fallbackId = token.replace(/[^A-Za-z0-9_.-]+/g, '_').slice(0, 32)
   if (!fallbackId) return null
-  return { id: fallbackId, label: token.replace(/^["']|["']$/g, '').trim(), shape: 'rect' }
+  return { id: fallbackId, label: stripWrappingQuotes(token), shape: 'rect' }
 }
 
-const EDGE_OP_RE = /\s*(?:-->|==>|-.->|->>|-->>|->|---|--\s+[^-]+?\s+-->)\s*(?:\|([^|]+)\|\s*)?/
+interface MatchedEdgeOp {
+  end: number
+  label?: string
+  dashed: boolean
+}
+
+const SIMPLE_EDGE_OP_RE = /(?:-+\.+-+>|-\.+-+|-->>|->>|<-+->|-{2,}>|={2,}>|-{3,}|={3,}|->)/y
+
+function splitTopLevelAmpersands(expr: string): string[] {
+  const parts: string[] = []
+  let buf = ''
+  let quote: '"' | "'" | null = null
+  let bracketDepth = 0
+
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i]
+    if (quote) {
+      buf += ch
+      if (ch === '\\' && i + 1 < expr.length) {
+        buf += expr[i + 1]
+        i += 1
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      buf += ch
+      continue
+    }
+    if (ch === '[' || ch === '(' || ch === '{') {
+      bracketDepth += 1
+      buf += ch
+      continue
+    }
+    if ((ch === ']' || ch === ')' || ch === '}') && bracketDepth > 0) {
+      bracketDepth -= 1
+      buf += ch
+      continue
+    }
+    if (ch === '&' && bracketDepth === 0) {
+      const piece = buf.trim()
+      if (piece) parts.push(piece)
+      buf = ''
+      continue
+    }
+    buf += ch
+  }
+
+  const tail = buf.trim()
+  if (tail) parts.push(tail)
+  return parts
+}
+
+function scanInlineEdgeLabel(
+  line: string,
+  start: number,
+  openSeq: string,
+  closeSeqs: string[],
+  dashed: boolean
+): MatchedEdgeOp | null {
+  if (!line.startsWith(openSeq, start)) return null
+  const afterOpen = start + openSeq.length
+  if (afterOpen >= line.length || !/\s/.test(line[afterOpen])) return null
+
+  let quote: '"' | "'" | null = null
+  for (let i = afterOpen; i < line.length; i += 1) {
+    const ch = line[i]
+    if (quote) {
+      if (ch === '\\' && i + 1 < line.length) {
+        i += 1
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (ch === '[' || ch === '(' || ch === '{') return null
+    for (const closeSeq of closeSeqs) {
+      if (line.startsWith(closeSeq, i)) {
+        const rawLabel = line.slice(afterOpen, i).trim()
+        if (!rawLabel) return null
+        return {
+          end: i + closeSeq.length,
+          label: stripWrappingQuotes(rawLabel),
+          dashed
+        }
+      }
+    }
+  }
+  return null
+}
+
+function matchPipeLabelAt(line: string, start: number): { end: number; label: string } | null {
+  let i = start
+  while (i < line.length && /\s/.test(line[i])) i += 1
+  if (line[i] !== '|') return null
+  let quote: '"' | "'" | null = null
+  for (let j = i + 1; j < line.length; j += 1) {
+    const ch = line[j]
+    if (quote) {
+      if (ch === '\\' && j + 1 < line.length) {
+        j += 1
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (ch === '|') {
+      return {
+        end: j + 1,
+        label: stripWrappingQuotes(line.slice(i + 1, j))
+      }
+    }
+  }
+  return null
+}
+
+function matchEdgeOperatorAt(line: string, start: number): MatchedEdgeOp | null {
+  const inlineMatch =
+    scanInlineEdgeLabel(line, start, '--', ['-->', '---'], false) ??
+    scanInlineEdgeLabel(line, start, '-.', ['.->', '.-'], true) ??
+    scanInlineEdgeLabel(line, start, '==', ['==>', '==='], false)
+
+  if (inlineMatch) {
+    const pipe = matchPipeLabelAt(line, inlineMatch.end)
+    if (pipe) {
+      return {
+        end: pipe.end,
+        label: pipe.label || inlineMatch.label,
+        dashed: inlineMatch.dashed
+      }
+    }
+    return inlineMatch
+  }
+
+  SIMPLE_EDGE_OP_RE.lastIndex = start
+  const opMatch = SIMPLE_EDGE_OP_RE.exec(line)
+  if (!opMatch) return null
+  const opStr = opMatch[0]
+  let end = start + opStr.length
+  let label: string | undefined
+  const pipe = matchPipeLabelAt(line, end)
+  if (pipe) {
+    end = pipe.end
+    label = pipe.label
+  }
+  return {
+    end,
+    label,
+    dashed: opStr.includes('-.')
+  }
+}
 
 function splitChainedEdges(
   line: string
 ): Array<{ fromRaw: string; toRaw: string; label?: string; dashed?: boolean }> {
-  // Split chained statements like `A --> B --> C` or `A -->|yes| B` or `A -- yes --> B`
+  // Split chained statements like `A --> B --> C`, `A -->|yes| B`, or `A -- yes --> B`
+  // while ignoring edge operators and `&` inside quotes or node shape brackets.
   const results: Array<{ fromRaw: string; toRaw: string; label?: string; dashed?: boolean }> = []
-  const opGlobal = /\s*(--\s+([^-]+?)\s+-->|-->|==>|-.->|->>|-->>|->|---)\s*(?:\|([^|]+)\|\s*)?/g
-
   const tokens: string[] = []
   const ops: Array<{ label?: string; dashed?: boolean }> = []
+
+  let quote: '"' | "'" | null = null
+  let bracketDepth = 0
   let lastIndex = 0
-  let match: RegExpExecArray | null
-  while ((match = opGlobal.exec(line)) !== null) {
-    tokens.push(line.slice(lastIndex, match.index).trim())
-    const opStr = match[1]
-    const inlineLabel = match[2]?.trim()
-    const pipeLabel = match[3]?.trim()
-    ops.push({
-      label: pipeLabel || inlineLabel,
-      dashed: opStr.includes('-.')
-    })
-    lastIndex = opGlobal.lastIndex
+
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]
+    if (quote) {
+      if (ch === '\\' && i + 1 < line.length) {
+        i += 1
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (ch === '[' || ch === '(' || ch === '{') {
+      bracketDepth += 1
+      continue
+    }
+    if ((ch === ']' || ch === ')' || ch === '}') && bracketDepth > 0) {
+      bracketDepth -= 1
+      continue
+    }
+    if (bracketDepth === 0) {
+      const matched = matchEdgeOperatorAt(line, i)
+      if (matched) {
+        tokens.push(line.slice(lastIndex, i).trim())
+        ops.push({ label: matched.label, dashed: matched.dashed })
+        lastIndex = matched.end
+        i = matched.end - 1
+      }
+    }
   }
+
   if (ops.length === 0) return results
   tokens.push(line.slice(lastIndex).trim())
 
   for (let i = 0; i < ops.length; i += 1) {
-    const leftGroup = tokens[i]
-      .split('&')
-      .map((s) => s.trim())
-      .filter(Boolean)
-    const rightGroup = tokens[i + 1]
-      .split('&')
-      .map((s) => s.trim())
-      .filter(Boolean)
+    const leftGroup = splitTopLevelAmpersands(tokens[i])
+    const rightGroup = splitTopLevelAmpersands(tokens[i + 1])
     for (const l of leftGroup) {
       for (const r of rightGroup) {
         results.push({ fromRaw: l, toRaw: r, label: ops[i].label, dashed: ops[i].dashed })
@@ -121,6 +352,63 @@ function splitChainedEdges(
     }
   }
   return results
+}
+
+function assignTopologicalLayers(
+  nodeOrder: string[],
+  edges: Array<{ from: string; to: string }>
+): { layerById: Map<string, number>; maxLayer: number } {
+  const inDegree = new Map<string, number>()
+  const outgoing = new Map<string, string[]>()
+  for (const id of nodeOrder) {
+    inDegree.set(id, 0)
+    outgoing.set(id, [])
+  }
+  for (const e of edges) {
+    if (e.from === e.to) continue
+    if (!outgoing.has(e.from) || !inDegree.has(e.to)) continue
+    outgoing.get(e.from)?.push(e.to)
+    inDegree.set(e.to, (inDegree.get(e.to) ?? 0) + 1)
+  }
+
+  const layerById = new Map<string, number>()
+  const queue: string[] = []
+  for (const id of nodeOrder) {
+    if ((inDegree.get(id) ?? 0) === 0) {
+      layerById.set(id, 0)
+      queue.push(id)
+    }
+  }
+  if (queue.length === 0 && nodeOrder.length > 0) {
+    layerById.set(nodeOrder[0], 0)
+    queue.push(nodeOrder[0])
+  }
+
+  const visited = new Set<string>()
+  const maxLayerCap = Math.max(1, nodeOrder.length)
+  while (queue.length > 0) {
+    const cur = queue.shift()!
+    const curLayer = layerById.get(cur) ?? 0
+    if (visited.has(cur) && curLayer >= maxLayerCap) continue
+    visited.add(cur)
+    for (const next of outgoing.get(cur) ?? []) {
+      const prevLayer = layerById.get(next)
+      const candidate = Math.min(maxLayerCap, curLayer + 1)
+      if (prevLayer === undefined || (candidate > prevLayer && candidate < nodeOrder.length)) {
+        layerById.set(next, candidate)
+        queue.push(next)
+      }
+    }
+  }
+  for (const id of nodeOrder) {
+    if (!layerById.has(id)) layerById.set(id, 0)
+  }
+
+  let maxLayer = 0
+  for (const l of layerById.values()) {
+    maxLayer = Math.max(maxLayer, l)
+  }
+  return { layerById, maxLayer }
 }
 
 function charVisualWidth(ch: string): number {
@@ -343,23 +631,40 @@ function splitMermaidStatements(code: string): string[] {
 
 function renderSequenceSvg(lines: string[], dark: boolean): MermaidRenderResult {
   const participants: string[] = []
+  const participantLabels = new Map<string, string>()
   const messages: Array<{ from: string; to: string; label: string; dashed: boolean }> = []
-  const addParticipant = (name: string) => {
-    const clean = name.trim()
-    if (clean && !participants.includes(clean)) participants.push(clean)
+  const addParticipant = (rawId: string, rawLabel?: string) => {
+    const id = stripWrappingQuotes(rawId)
+    if (!id) return
+    if (!participants.includes(id)) participants.push(id)
+    if (rawLabel !== undefined) {
+      const label = stripWrappingQuotes(rawLabel)
+      if (label) {
+        participantLabels.set(id, label)
+        return
+      }
+    }
+    if (!participantLabels.has(id)) {
+      participantLabels.set(id, id)
+    }
   }
 
   for (const line of lines.slice(1)) {
-    const partMatch = line.match(/^(?:participant|actor)\s+([^\s]+)(?:\s+as\s+(.+))?$/i)
-    if (partMatch) {
-      addParticipant(partMatch[1])
+    const partAliasMatch = line.match(/^(?:participant|actor)\s+(.+?)\s+as\s+(.+)$/i)
+    if (partAliasMatch) {
+      addParticipant(partAliasMatch[1], partAliasMatch[2])
       continue
     }
-    const msgMatch = line.match(/^([^:-]+?)\s*(-->>|->>|-->|->)\s*([^:]+?)\s*:\s*(.*)$/)
+    const partPlainMatch = line.match(/^(?:participant|actor)\s+(.+)$/i)
+    if (partPlainMatch) {
+      addParticipant(partPlainMatch[1])
+      continue
+    }
+    const msgMatch = line.match(/^(.+?)\s*(-->>|->>|-->|->)\s*[+-]?\s*([^:]+?)\s*:\s*(.*)$/)
     if (msgMatch) {
-      const from = msgMatch[1].trim()
+      const from = stripWrappingQuotes(msgMatch[1])
       const op = msgMatch[2]
-      const to = msgMatch[3].trim()
+      const to = stripWrappingQuotes(msgMatch[3])
       const label = msgMatch[4].trim()
       addParticipant(from)
       addParticipant(to)
@@ -400,7 +705,8 @@ function renderSequenceSvg(lines: string[], dark: boolean): MermaidRenderResult 
   let maxPartUnits = 12
   let maxPartLines = 1
   for (const p of participants) {
-    const wrapped = wrapLabelLines(p, 20, 2)
+    const displayLabel = participantLabels.get(p) ?? p
+    const wrapped = wrapLabelLines(displayLabel, 20, 2)
     if (wrapped.truncated) hasTruncatedLabel = true
     wrappedParticipants.set(p, wrapped)
     maxPartUnits = Math.max(maxPartUnits, wrapped.maxUnits)
@@ -437,14 +743,15 @@ function renderSequenceSvg(lines: string[], dark: boolean): MermaidRenderResult 
 
   for (const p of participants) {
     const cx = colX.get(p) ?? padX
+    const displayLabel = participantLabels.get(p) ?? p
     const wrapped = wrappedParticipants.get(p) ?? {
-      lines: [p],
-      maxUnits: p.length,
+      lines: [displayLabel],
+      maxUnits: measureVisualUnits(displayLabel),
       truncated: false
     }
     parts.push(
       `<line x1="${cx}" y1="${topY + partBoxH}" x2="${cx}" y2="${height - 18}" stroke="${stroke}" stroke-dasharray="4 4" />`,
-      `<g><title>${escapeXml(p)}</title>`,
+      `<g data-participant-id="${escapeXml(p)}"><title>${escapeXml(displayLabel)}</title>`,
       `<rect x="${cx - partBoxW / 2}" y="${topY}" width="${partBoxW}" height="${partBoxH}" rx="7" fill="${cardBg}" stroke="${accent}" stroke-width="1.3" />`,
       renderSvgTextElement({
         x: cx,
@@ -509,6 +816,726 @@ function renderSequenceSvg(lines: string[], dark: boolean): MermaidRenderResult 
   }
 }
 
+const CLASS_ID_SRC = '(?:`[^`]+`|[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*(?:~[^~]+~)?)'
+const CLASS_INLINE_BLOCK_RE = new RegExp(
+  `^class\\s+(${CLASS_ID_SRC})(?:\\s*\\[\\s*(.+?)\\s*\\])?\\s*\\{(.*)\\}$`
+)
+const CLASS_OPEN_BLOCK_RE = new RegExp(
+  `^class\\s+(${CLASS_ID_SRC})(?:\\s*\\[\\s*(.+?)\\s*\\])?\\s*\\{$`
+)
+const CLASS_DECL_RE = new RegExp(
+  `^class\\s+(${CLASS_ID_SRC})(?:\\s*\\[\\s*(.+?)\\s*\\])?(?:\\s*:::\\S+)?$`
+)
+const CLASS_ANNOTATION_RE = new RegExp(`^(<<[^>]+>>)\\s+(${CLASS_ID_SRC})$`)
+const CLASS_RELATION_RE = new RegExp(
+  `^(${CLASS_ID_SRC})(?:\\s+"([^"]+)")?\\s*(<\\|--|--\\|>|<\\|\\.\\.|\\.\\.\\|>|\\*--|--\\*|o--|--o|<-->|<--|-->|<\\.\\.|\\.\\.>|--|\\.\\.)\\s*(?:"([^"]+)"\\s+)?(${CLASS_ID_SRC})(?:\\s*:\\s*(.+))?$`
+)
+const CLASS_MEMBER_RE = new RegExp(`^(${CLASS_ID_SRC})\\s*:\\s*(.+)$`)
+
+function cleanClassId(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed.length >= 2 && trimmed.startsWith('`') && trimmed.endsWith('`')) {
+    return trimmed.slice(1, -1).trim()
+  }
+  return trimmed
+}
+
+function buildClassRelation(
+  left: string,
+  right: string,
+  op: string,
+  leftCard?: string,
+  rightCard?: string,
+  label?: string
+): ParsedClassRelation {
+  const dashed = op.includes('..')
+  switch (op) {
+    case '<|--':
+    case '<|..':
+      return {
+        left,
+        right,
+        op,
+        dashed,
+        layoutFrom: left,
+        layoutTo: right,
+        pathFrom: right,
+        pathTo: left,
+        markerEnd: 'inherit',
+        startCard: rightCard,
+        endCard: leftCard,
+        label
+      }
+    case '--|>':
+    case '..|>':
+      return {
+        left,
+        right,
+        op,
+        dashed,
+        layoutFrom: right,
+        layoutTo: left,
+        pathFrom: left,
+        pathTo: right,
+        markerEnd: 'inherit',
+        startCard: leftCard,
+        endCard: rightCard,
+        label
+      }
+    case '*--':
+      return {
+        left,
+        right,
+        op,
+        dashed,
+        layoutFrom: left,
+        layoutTo: right,
+        pathFrom: right,
+        pathTo: left,
+        markerEnd: 'comp',
+        startCard: rightCard,
+        endCard: leftCard,
+        label
+      }
+    case '--*':
+      return {
+        left,
+        right,
+        op,
+        dashed,
+        layoutFrom: right,
+        layoutTo: left,
+        pathFrom: left,
+        pathTo: right,
+        markerEnd: 'comp',
+        startCard: leftCard,
+        endCard: rightCard,
+        label
+      }
+    case 'o--':
+      return {
+        left,
+        right,
+        op,
+        dashed,
+        layoutFrom: left,
+        layoutTo: right,
+        pathFrom: right,
+        pathTo: left,
+        markerEnd: 'agg',
+        startCard: rightCard,
+        endCard: leftCard,
+        label
+      }
+    case '--o':
+      return {
+        left,
+        right,
+        op,
+        dashed,
+        layoutFrom: right,
+        layoutTo: left,
+        pathFrom: left,
+        pathTo: right,
+        markerEnd: 'agg',
+        startCard: leftCard,
+        endCard: rightCard,
+        label
+      }
+    case '<--':
+    case '<..':
+      return {
+        left,
+        right,
+        op,
+        dashed,
+        layoutFrom: right,
+        layoutTo: left,
+        pathFrom: right,
+        pathTo: left,
+        markerEnd: 'arrow',
+        startCard: rightCard,
+        endCard: leftCard,
+        label
+      }
+    case '-->':
+    case '..>':
+      return {
+        left,
+        right,
+        op,
+        dashed,
+        layoutFrom: left,
+        layoutTo: right,
+        pathFrom: left,
+        pathTo: right,
+        markerEnd: 'arrow',
+        startCard: leftCard,
+        endCard: rightCard,
+        label
+      }
+    case '<-->':
+      return {
+        left,
+        right,
+        op,
+        dashed,
+        layoutFrom: left,
+        layoutTo: right,
+        pathFrom: left,
+        pathTo: right,
+        markerStart: 'arrow',
+        markerEnd: 'arrow',
+        startCard: leftCard,
+        endCard: rightCard,
+        label
+      }
+    default:
+      return {
+        left,
+        right,
+        op,
+        dashed,
+        layoutFrom: left,
+        layoutTo: right,
+        pathFrom: left,
+        pathTo: right,
+        startCard: leftCard,
+        endCard: rightCard,
+        label
+      }
+  }
+}
+
+function renderClassDiagramSvg(code: string, dark: boolean): MermaidRenderResult {
+  const rawLines = code
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith('%%'))
+
+  const header = rawLines[0] ?? 'classDiagram'
+  const classes = new Map<string, ParsedClass>()
+  const classOrder: string[] = []
+  const relations: ParsedClassRelation[] = []
+  const blockStack: Array<{ kind: 'class'; classId: string } | { kind: 'namespace' }> = []
+  let isHorizontal = false
+  let isReversed = false
+  let unparsedLines = 0
+
+  const ensureClass = (rawId: string, rawDisplayName?: string): ParsedClass => {
+    const id = cleanClassId(rawId)
+    let cls = classes.get(id)
+    if (!cls) {
+      cls = {
+        id,
+        displayName: rawDisplayName ? stripWrappingQuotes(rawDisplayName) || id : id,
+        members: []
+      }
+      classes.set(id, cls)
+      classOrder.push(id)
+    } else if (rawDisplayName) {
+      const nextDisplay = stripWrappingQuotes(rawDisplayName)
+      if (nextDisplay) cls.displayName = nextDisplay
+    }
+    return cls
+  }
+
+  const pushClassBodyItems = (cls: ParsedClass, body: string) => {
+    for (const part of body.split(';')) {
+      const member = part.trim()
+      if (!member) continue
+      if (/^<<[^>]+>>$/.test(member)) {
+        cls.stereotype = member
+      } else {
+        cls.members.push(member)
+      }
+    }
+  }
+
+  for (const line of rawLines.slice(1)) {
+    const top = blockStack[blockStack.length - 1]
+    if (top?.kind === 'class') {
+      if (line === '}') {
+        blockStack.pop()
+        continue
+      }
+      const cls = classes.get(top.classId)
+      if (line.endsWith('}')) {
+        if (cls) pushClassBodyItems(cls, line.slice(0, -1))
+        blockStack.pop()
+        continue
+      }
+      if (cls) pushClassBodyItems(cls, line)
+      continue
+    }
+
+    if (top?.kind === 'namespace' && line === '}') {
+      blockStack.pop()
+      continue
+    }
+
+    const dirMatch = line.match(/^direction\s+(LR|RL|TB|TD|BT)$/i)
+    if (dirMatch) {
+      const dir = dirMatch[1].toUpperCase()
+      isHorizontal = dir === 'LR' || dir === 'RL'
+      isReversed = dir === 'RL' || dir === 'BT'
+      continue
+    }
+
+    if (/^namespace\s+.+\{$/.test(line)) {
+      blockStack.push({ kind: 'namespace' })
+      continue
+    }
+
+    if (
+      /^(?:note|style|classDef|cssClass|click|link|callback|title|accTitle|accDescr)\b/i.test(line)
+    ) {
+      continue
+    }
+
+    const inlineBlockMatch = line.match(CLASS_INLINE_BLOCK_RE)
+    if (inlineBlockMatch) {
+      const cls = ensureClass(inlineBlockMatch[1], inlineBlockMatch[2])
+      pushClassBodyItems(cls, inlineBlockMatch[3])
+      continue
+    }
+
+    const openBlockMatch = line.match(CLASS_OPEN_BLOCK_RE)
+    if (openBlockMatch) {
+      const cls = ensureClass(openBlockMatch[1], openBlockMatch[2])
+      blockStack.push({ kind: 'class', classId: cls.id })
+      continue
+    }
+
+    const declMatch = line.match(CLASS_DECL_RE)
+    if (declMatch) {
+      ensureClass(declMatch[1], declMatch[2])
+      continue
+    }
+
+    const annotationMatch = line.match(CLASS_ANNOTATION_RE)
+    if (annotationMatch) {
+      const cls = ensureClass(annotationMatch[2])
+      cls.stereotype = annotationMatch[1]
+      continue
+    }
+
+    const relMatch = line.match(CLASS_RELATION_RE)
+    if (relMatch) {
+      const leftCls = ensureClass(relMatch[1])
+      const rightCls = ensureClass(relMatch[5])
+      relations.push(
+        buildClassRelation(
+          leftCls.id,
+          rightCls.id,
+          relMatch[3],
+          relMatch[2]?.trim(),
+          relMatch[4]?.trim(),
+          relMatch[6]?.trim()
+        )
+      )
+      continue
+    }
+
+    const memberMatch = line.match(CLASS_MEMBER_RE)
+    if (memberMatch) {
+      const cls = ensureClass(memberMatch[1])
+      pushClassBodyItems(cls, memberMatch[2])
+      continue
+    }
+
+    unparsedLines += 1
+  }
+
+  const fg = dark ? '#e4e4e7' : '#18181b'
+  const muted = dark ? '#a1a1aa' : '#52525b'
+  const cardBg = dark ? '#27272a' : '#f4f4f5'
+  const stroke = dark ? '#3f3f46' : '#d4d4d8'
+  const accent = '#2563eb'
+  const bg = dark ? '#18181b' : '#ffffff'
+
+  if (classOrder.length === 0 && relations.length === 0) {
+    const width = 460
+    const height = 110
+    const svgMarkup = [
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+      `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="10" fill="${bg}" stroke="${stroke}" />`,
+      `<text x="20" y="34" font-family="sans-serif" font-size="12" font-weight="600" fill="${fg}">${escapeXml(header.slice(0, 48))}</text>`,
+      `<text x="20" y="64" font-family="sans-serif" font-size="11" fill="${muted}">No valid classDiagram classes or relationships could be parsed — switch to Source to inspect.</text>`,
+      '</svg>'
+    ].join('')
+    return {
+      dataUri: `data:image/svg+xml;utf8,${encodeURIComponent(svgMarkup)}`,
+      width,
+      height,
+      nodeCount: 0,
+      edgeCount: 0,
+      supported: false,
+      notice:
+        'No valid classDiagram classes or relationships could be parsed — inspect full syntax in Source view.'
+    }
+  }
+
+  let hasTruncatedLabel = false
+  const wrappedTitles = new Map<string, WrappedLabel>()
+  const wrappedMembers = new Map<string, WrappedLabel[]>()
+  let maxUnits = 14
+
+  for (const id of classOrder) {
+    const cls = classes.get(id)!
+    const wrappedTitle = wrapLabelLines(cls.displayName, 28, 2)
+    if (wrappedTitle.truncated) hasTruncatedLabel = true
+    wrappedTitles.set(id, wrappedTitle)
+    maxUnits = Math.max(maxUnits, wrappedTitle.maxUnits)
+    if (cls.stereotype) {
+      maxUnits = Math.max(maxUnits, measureVisualUnits(cls.stereotype))
+    }
+    const memberWraps = cls.members.map((member) => {
+      const wrapped = wrapLabelLines(member, 34, 2)
+      if (wrapped.truncated) hasTruncatedLabel = true
+      maxUnits = Math.max(maxUnits, wrapped.maxUnits)
+      return wrapped
+    })
+    wrappedMembers.set(id, memberWraps)
+  }
+
+  const wrappedEdgeLabels = relations.map((rel) => {
+    if (!rel.label) return null
+    const wrapped = wrapLabelLines(rel.label, 24, 2)
+    if (wrapped.truncated) hasTruncatedLabel = true
+    return wrapped
+  })
+  const maxEdgeLabelUnits = wrappedEdgeLabels.reduce(
+    (acc, item) => Math.max(acc, item?.maxUnits ?? 0),
+    0
+  )
+  const maxEdgeLabelLines = wrappedEdgeLabels.reduce(
+    (acc, item) => Math.max(acc, item?.lines.length ?? 0),
+    0
+  )
+
+  const boxWidth = Math.min(290, Math.max(152, Math.ceil(maxUnits * 7.0 + 28)))
+  const headerHeightById = new Map<string, number>()
+  const boxHeightById = new Map<string, number>()
+
+  for (const id of classOrder) {
+    const cls = classes.get(id)!
+    const titleLines = wrappedTitles.get(id)?.lines.length ?? 1
+    const memberWraps = wrappedMembers.get(id) ?? []
+    const clsHeaderH = (cls.stereotype ? 15 : 0) + 16 + titleLines * 16
+    headerHeightById.set(id, clsHeaderH)
+    if (memberWraps.length === 0) {
+      boxHeightById.set(id, Math.max(40, clsHeaderH))
+    } else {
+      const totalMemberLines = memberWraps.reduce((acc, w) => acc + w.lines.length, 0)
+      boxHeightById.set(id, clsHeaderH + 10 + totalMemberLines * 16 + 8)
+    }
+  }
+
+  const { layerById, maxLayer } = assignTopologicalLayers(
+    classOrder,
+    relations.map((r) => ({ from: r.layoutFrom, to: r.layoutTo }))
+  )
+
+  const layers = new Map<number, string[]>()
+  for (const id of classOrder) {
+    const l = layerById.get(id) ?? 0
+    const bucket = layers.get(l) ?? []
+    bucket.push(id)
+    layers.set(l, bucket)
+  }
+
+  const edgePillSpace = isHorizontal
+    ? Math.ceil(maxEdgeLabelUnits * 6.4 + 34)
+    : maxEdgeLabelLines > 0
+      ? 30 + maxEdgeLabelLines * 14
+      : 0
+  const gapPrimary = Math.max(isHorizontal ? 72 : 60, edgePillSpace)
+  const gapCross = 28
+  const padX = 28
+  const headerH = 42
+  const padBottom = 26
+
+  const coords = new Map<
+    string,
+    { x: number; y: number; w: number; h: number; cx: number; cy: number }
+  >()
+  let width = 360
+  let height = 180
+
+  if (isHorizontal) {
+    const layerCount = maxLayer + 1
+    const colHeights: number[] = []
+    for (let l = 0; l <= maxLayer; l += 1) {
+      const bucket = layers.get(l) ?? []
+      const colSpan =
+        bucket.reduce((acc, id) => acc + (boxHeightById.get(id) ?? 40), 0) +
+        Math.max(0, bucket.length - 1) * gapCross
+      colHeights.push(colSpan)
+    }
+    const maxColHeight = colHeights.reduce((acc, v) => Math.max(acc, v), 0)
+    width = Math.max(
+      360,
+      padX * 2 + layerCount * boxWidth + Math.max(0, layerCount - 1) * gapPrimary
+    )
+    height = Math.max(180, headerH + padBottom + maxColHeight)
+
+    for (let l = 0; l <= maxLayer; l += 1) {
+      const visualLayer = isReversed ? maxLayer - l : l
+      const bucket = layers.get(l) ?? []
+      const colSpan = colHeights[l] ?? 0
+      let y = headerH + Math.max(0, (height - headerH - padBottom - colSpan) / 2)
+      const x = padX + visualLayer * (boxWidth + gapPrimary)
+      for (const id of bucket) {
+        const h = boxHeightById.get(id) ?? 40
+        coords.set(id, { x, y, w: boxWidth, h, cx: x + boxWidth / 2, cy: y + h / 2 })
+        y += h + gapCross
+      }
+    }
+  } else {
+    let maxRowWidth = 0
+    const visualOrder: number[] = []
+    for (let l = 0; l <= maxLayer; l += 1) {
+      visualOrder.push(isReversed ? maxLayer - l : l)
+    }
+    const rowHeightByLayer = new Map<number, number>()
+    for (let l = 0; l <= maxLayer; l += 1) {
+      const bucket = layers.get(l) ?? []
+      const rowW = bucket.length * boxWidth + Math.max(0, bucket.length - 1) * gapCross
+      maxRowWidth = Math.max(maxRowWidth, rowW)
+      const rowH = bucket.reduce((acc, id) => Math.max(acc, boxHeightById.get(id) ?? 40), 40)
+      rowHeightByLayer.set(l, rowH)
+    }
+
+    const totalRowsH =
+      visualOrder.reduce((acc, l) => acc + (rowHeightByLayer.get(l) ?? 40), 0) +
+      Math.max(0, visualOrder.length - 1) * gapPrimary
+    width = Math.max(360, padX * 2 + maxRowWidth)
+    height = Math.max(180, headerH + padBottom + totalRowsH)
+
+    let y = headerH
+    for (const l of visualOrder) {
+      const bucket = layers.get(l) ?? []
+      const rowH = rowHeightByLayer.get(l) ?? 40
+      const rowW = bucket.length * boxWidth + Math.max(0, bucket.length - 1) * gapCross
+      const startX = Math.max(padX, (width - rowW) / 2)
+      bucket.forEach((id, idx) => {
+        const h = boxHeightById.get(id) ?? 40
+        const x = startX + idx * (boxWidth + gapCross)
+        const boxY = y + (rowH - h) / 2
+        coords.set(id, { x, y: boxY, w: boxWidth, h, cx: x + boxWidth / 2, cy: boxY + h / 2 })
+      })
+      y += rowH + gapPrimary
+    }
+  }
+
+  const markerRef = (kind?: UmlMarkerKind): string => {
+    switch (kind) {
+      case 'inherit':
+        return 'url(#uml-inherit)'
+      case 'comp':
+        return 'url(#uml-comp)'
+      case 'agg':
+        return 'url(#uml-agg)'
+      case 'arrow':
+        return 'url(#uml-arrow)'
+      default:
+        return ''
+    }
+  }
+
+  const parts: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+    '<defs>',
+    `<marker id="uml-inherit" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M 1 1 L 11 6 L 1 11 Z" fill="${bg}" stroke="${muted}" stroke-width="1.3" /></marker>`,
+    `<marker id="uml-comp" viewBox="0 0 14 10" refX="13" refY="5" markerWidth="11" markerHeight="8" orient="auto-start-reverse"><path d="M 1 5 L 7 1 L 13 5 L 7 9 Z" fill="${muted}" stroke="${muted}" stroke-width="1" /></marker>`,
+    `<marker id="uml-agg" viewBox="0 0 14 10" refX="13" refY="5" markerWidth="11" markerHeight="8" orient="auto-start-reverse"><path d="M 1 5 L 7 1 L 13 5 L 7 9 Z" fill="${bg}" stroke="${muted}" stroke-width="1.2" /></marker>`,
+    `<marker id="uml-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="${muted}" stroke-width="1.4" /></marker>`,
+    '</defs>',
+    `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="10" fill="${bg}" stroke="${stroke}" />`,
+    `<text x="${padX}" y="25" font-family="sans-serif" font-size="11" font-weight="600" fill="${muted}">${escapeXml(header.slice(0, 48))}</text>`
+  ]
+
+  relations.forEach((rel, relIdx) => {
+    const a = coords.get(rel.pathFrom)
+    const b = coords.get(rel.pathTo)
+    if (!a || !b) return
+    const dashAttr = rel.dashed ? ' stroke-dasharray="5 3"' : ''
+    const startAttr = rel.markerStart ? ` marker-start="${markerRef(rel.markerStart)}"` : ''
+    const endAttr = rel.markerEnd ? ` marker-end="${markerRef(rel.markerEnd)}"` : ''
+    const titleText = `${rel.left} ${rel.op} ${rel.right}${rel.label ? ` : ${rel.label}` : ''}`
+
+    if (rel.pathFrom === rel.pathTo) {
+      const lx = a.x + a.w
+      const ly = a.cy
+      parts.push(
+        `<g data-relation="${escapeXml(rel.op)}"><title>${escapeXml(titleText)}</title>`,
+        `<path d="M ${lx} ${ly - 8} C ${lx + 32} ${ly - 22}, ${lx + 32} ${ly + 22}, ${lx} ${ly + 8}" fill="none" stroke="${muted}" stroke-width="1.4"${dashAttr}${startAttr}${endAttr} />`,
+        '</g>'
+      )
+      return
+    }
+
+    const sameRow = Math.abs(a.cy - b.cy) < Math.min(a.h, b.h) / 2
+    const sameCol = Math.abs(a.cx - b.cx) < Math.min(a.w, b.w) / 2
+    const connectHorizontal = isHorizontal ? !sameCol : sameRow
+
+    let x1 = a.cx
+    let y1 = a.cy
+    let x2 = b.cx
+    let y2 = b.cy
+    if (connectHorizontal) {
+      if (b.cx >= a.cx) {
+        x1 = a.x + a.w
+        x2 = b.x
+      } else {
+        x1 = a.x
+        x2 = b.x + b.w
+      }
+    } else {
+      if (b.cy >= a.cy) {
+        y1 = a.y + a.h
+        y2 = b.y
+      } else {
+        y1 = a.y
+        y2 = b.y + b.h
+      }
+    }
+
+    const midX = (x1 + x2) / 2
+    const midY = (y1 + y2) / 2
+    const d = connectHorizontal
+      ? `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`
+      : `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`
+
+    parts.push(
+      `<g data-relation="${escapeXml(rel.op)}"><title>${escapeXml(titleText)}</title>`,
+      `<path d="${d}" fill="none" stroke="${muted}" stroke-width="1.4"${dashAttr}${startAttr}${endAttr} />`
+    )
+
+    if (rel.startCard) {
+      const cx = Math.round((x1 + (x2 - x1) * 0.18 + (connectHorizontal ? 0 : 12)) * 10) / 10
+      const cy = Math.round((y1 + (y2 - y1) * 0.18 + (connectHorizontal ? -8 : 0)) * 10) / 10
+      parts.push(
+        `<text x="${cx}" y="${cy}" text-anchor="middle" font-family="sans-serif" font-size="10" fill="${muted}">${escapeXml(rel.startCard)}</text>`
+      )
+    }
+    if (rel.endCard) {
+      const cx = Math.round((x1 + (x2 - x1) * 0.82 + (connectHorizontal ? 0 : 12)) * 10) / 10
+      const cy = Math.round((y1 + (y2 - y1) * 0.82 + (connectHorizontal ? -8 : 0)) * 10) / 10
+      parts.push(
+        `<text x="${cx}" y="${cy}" text-anchor="middle" font-family="sans-serif" font-size="10" fill="${muted}">${escapeXml(rel.endCard)}</text>`
+      )
+    }
+
+    const wrappedEdge = wrappedEdgeLabels[relIdx]
+    if (rel.label && wrappedEdge) {
+      const pillW = Math.max(36, Math.ceil(wrappedEdge.maxUnits * 6.4 + 14))
+      const pillH = Math.max(18, 6 + wrappedEdge.lines.length * 13)
+      parts.push(
+        `<rect x="${midX - pillW / 2}" y="${midY - pillH / 2}" width="${pillW}" height="${pillH}" rx="4" fill="${bg}" stroke="${stroke}" stroke-width="0.8" />`,
+        renderSvgTextElement({
+          x: midX,
+          cy: midY,
+          lines: wrappedEdge.lines,
+          fontSize: 10,
+          fill: muted
+        })
+      )
+    }
+    parts.push('</g>')
+  })
+
+  for (const id of classOrder) {
+    const cls = classes.get(id)!
+    const pos = coords.get(id)
+    if (!pos) continue
+    const clsHeaderH = headerHeightById.get(id) ?? 32
+    const wrappedTitle = wrappedTitles.get(id) ?? {
+      lines: [cls.displayName],
+      maxUnits: measureVisualUnits(cls.displayName),
+      truncated: false
+    }
+    const memberWraps = wrappedMembers.get(id) ?? []
+
+    parts.push(
+      `<g data-class-id="${escapeXml(cls.id)}"><title>${escapeXml(cls.displayName)}</title>`,
+      `<rect x="${pos.x}" y="${pos.y}" width="${pos.w}" height="${pos.h}" rx="6" fill="${cardBg}" stroke="${accent}" stroke-width="1.4" />`
+    )
+
+    if (cls.stereotype) {
+      parts.push(
+        `<text x="${pos.cx}" y="${pos.y + 14}" text-anchor="middle" font-family="sans-serif" font-size="10" font-style="italic" fill="${muted}">${escapeXml(cls.stereotype)}</text>`
+      )
+    }
+
+    const headerSectionH = memberWraps.length === 0 ? pos.h : clsHeaderH
+    const titleTop = cls.stereotype ? pos.y + 15 : pos.y
+    const titleAreaH = headerSectionH - (cls.stereotype ? 15 : 0)
+    const titleCenterY = titleTop + titleAreaH / 2
+    if (wrappedTitle.lines.length <= 1) {
+      const baseline = Math.round((titleCenterY + 12 * 0.34) * 10) / 10
+      parts.push(
+        `<text x="${pos.cx}" y="${baseline}" text-anchor="middle" font-family="sans-serif" font-size="12" font-weight="600" fill="${fg}">${escapeXml(wrappedTitle.lines[0] ?? cls.displayName)}</text>`
+      )
+    } else {
+      const lineHeight = 15
+      const firstY =
+        Math.round(
+          (titleCenterY - ((wrappedTitle.lines.length - 1) * lineHeight) / 2 + 12 * 0.34) * 10
+        ) / 10
+      const tspans = wrappedTitle.lines
+        .map(
+          (line, idx) =>
+            `<tspan x="${pos.cx}" dy="${idx === 0 ? 0 : lineHeight}">${escapeXml(line)}</tspan>`
+        )
+        .join('')
+      parts.push(
+        `<text x="${pos.cx}" y="${firstY}" text-anchor="middle" font-family="sans-serif" font-size="12" font-weight="600" fill="${fg}">${tspans}</text>`
+      )
+    }
+
+    if (memberWraps.length > 0) {
+      const divY = pos.y + clsHeaderH
+      parts.push(
+        `<line x1="${pos.x}" y1="${divY}" x2="${pos.x + pos.w}" y2="${divY}" stroke="${accent}" stroke-opacity="0.55" stroke-width="1" />`
+      )
+      let rowY = divY + 18
+      for (const wrappedMember of memberWraps) {
+        for (const memberLine of wrappedMember.lines) {
+          parts.push(
+            `<text x="${pos.x + 12}" y="${rowY}" font-family="monospace" font-size="11" fill="${fg}">${escapeXml(memberLine)}</text>`
+          )
+          rowY += 16
+        }
+      }
+    }
+
+    parts.push('</g>')
+  }
+
+  parts.push('</svg>')
+  const svgMarkup = parts.join('')
+
+  let notice: string | undefined
+  if (unparsedLines > 0) {
+    notice =
+      'Some classDiagram statements could not be rendered; switch to Source to inspect full syntax.'
+  } else if (hasTruncatedLabel) {
+    notice = 'Long labels were abbreviated with "…"; switch to Source to inspect full text.'
+  }
+
+  return {
+    dataUri: `data:image/svg+xml;utf8,${encodeURIComponent(svgMarkup)}`,
+    width,
+    height,
+    nodeCount: classOrder.length,
+    edgeCount: relations.length,
+    supported: true,
+    notice
+  }
+}
+
 export function renderMermaidDiagram(code: string, dark = false): MermaidRenderResult {
   const key = `${dark ? 'd' : 'l'}:${hashMermaidSource(code)}`
   const hit = svgCache.get(key)
@@ -525,11 +1552,16 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
     return seqRes
   }
 
+  if (lowerHeader.startsWith('classdiagram')) {
+    const classRes = renderClassDiagramSvg(code, dark)
+    cacheResult(key, classRes)
+    return classRes
+  }
+
   const supportedHeader =
     lowerHeader.startsWith('flowchart') ||
     lowerHeader.startsWith('graph') ||
-    lowerHeader.startsWith('statediagram') ||
-    lowerHeader.startsWith('classdiagram')
+    lowerHeader.startsWith('statediagram')
 
   const isHorizontal = /\b(LR|RL)\b/i.test(header)
   const isReversed = /\b(RL|BT)\b/i.test(header)
@@ -537,6 +1569,9 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
   const nodeMap = new Map<string, ParsedNode>()
   const nodeOrder: string[] = []
   const edges: ParsedEdge[] = []
+  const subgraphs: ParsedSubgraph[] = []
+  const subgraphStack: ParsedSubgraph[] = []
+  const nodeSubgraphPath = new Map<string, string[]>()
 
   const upsertNode = (raw: string): string | null => {
     const parsed = parseNodeToken(raw)
@@ -545,18 +1580,70 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
     if (!existing) {
       nodeMap.set(parsed.id, parsed)
       nodeOrder.push(parsed.id)
-    } else if (parsed.label !== parsed.id && existing.label === existing.id) {
+    } else if (
+      (parsed.label !== parsed.id && existing.label === existing.id) ||
+      (parsed.shape !== 'rect' && existing.shape === 'rect' && parsed.label === existing.label)
+    ) {
       nodeMap.set(parsed.id, parsed)
+    }
+    if (subgraphStack.length > 0 && !nodeSubgraphPath.has(parsed.id)) {
+      nodeSubgraphPath.set(
+        parsed.id,
+        subgraphStack.map((sg) => sg.key)
+      )
+      for (const sg of subgraphStack) {
+        sg.memberNodeIds.add(parsed.id)
+      }
     }
     return parsed.id
   }
 
   for (const line of lines.slice(1)) {
-    if (/^(subgraph|end|direction|style|classDef|class|linkStyle|click)\b/i.test(line)) {
+    const subgraphMatch = line.match(/^subgraph(?:\s+(.*))?$/i)
+    if (subgraphMatch) {
+      const rest = (subgraphMatch[1] ?? '').trim()
+      let sgId: string
+      let sgTitle: string
+      if (!rest) {
+        sgId = `subgraph_${subgraphs.length + 1}`
+        sgTitle = 'Subgraph'
+      } else {
+        const bracketMatch = rest.match(/^([A-Za-z0-9_.-]+)\s*\[(.+)\]$/)
+        if (bracketMatch) {
+          sgId = bracketMatch[1].trim()
+          sgTitle = stripWrappingQuotes(bracketMatch[2]) || sgId
+        } else {
+          sgTitle = stripWrappingQuotes(rest)
+          sgId = sgTitle
+        }
+      }
+      const parent = subgraphStack[subgraphStack.length - 1]
+      const sg: ParsedSubgraph = {
+        key: `sg_${subgraphs.length}`,
+        id: sgId,
+        title: sgTitle,
+        depth: subgraphStack.length,
+        parentKey: parent?.key,
+        memberNodeIds: new Set<string>(),
+        childKeys: []
+      }
+      if (parent) parent.childKeys.push(sg.key)
+      subgraphs.push(sg)
+      subgraphStack.push(sg)
       continue
     }
-    if (EDGE_OP_RE.test(line)) {
-      const pairs = splitChainedEdges(line)
+
+    if (/^end$/i.test(line)) {
+      if (subgraphStack.length > 0) subgraphStack.pop()
+      continue
+    }
+
+    if (/^(direction|style|classDef|class|linkStyle|click)\b/i.test(line)) {
+      continue
+    }
+
+    const pairs = splitChainedEdges(line)
+    if (pairs.length > 0) {
       for (const pair of pairs) {
         const fromId = upsertNode(pair.fromRaw)
         const toId = upsertNode(pair.toRaw)
@@ -636,59 +1723,38 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
   )
 
   // Assign topological layers via longest-path relaxation (cycle-safe) so branches sit side by side!
-  const inDegree = new Map<string, number>()
-  const outgoing = new Map<string, string[]>()
-  for (const id of nodeOrder) {
-    inDegree.set(id, 0)
-    outgoing.set(id, [])
-  }
-  for (const e of edges) {
-    if (e.from === e.to) continue
-    outgoing.get(e.from)?.push(e.to)
-    inDegree.set(e.to, (inDegree.get(e.to) ?? 0) + 1)
-  }
-
-  const layerById = new Map<string, number>()
-  const queue: string[] = []
-  for (const id of nodeOrder) {
-    if ((inDegree.get(id) ?? 0) === 0) {
-      layerById.set(id, 0)
-      queue.push(id)
-    }
-  }
-  if (queue.length === 0 && nodeOrder.length > 0) {
-    layerById.set(nodeOrder[0], 0)
-    queue.push(nodeOrder[0])
-  }
-
-  const visited = new Set<string>()
-  const maxLayerCap = Math.max(1, nodeOrder.length)
-  while (queue.length > 0) {
-    const cur = queue.shift()!
-    const curLayer = layerById.get(cur) ?? 0
-    if (visited.has(cur) && curLayer >= maxLayerCap) continue
-    visited.add(cur)
-    for (const next of outgoing.get(cur) ?? []) {
-      const prevLayer = layerById.get(next)
-      const candidate = Math.min(maxLayerCap, curLayer + 1)
-      if (prevLayer === undefined || (candidate > prevLayer && candidate < nodeOrder.length)) {
-        layerById.set(next, candidate)
-        queue.push(next)
-      }
-    }
-  }
-  for (const id of nodeOrder) {
-    if (!layerById.has(id)) layerById.set(id, 0)
-  }
+  const { layerById, maxLayer } = assignTopologicalLayers(nodeOrder, edges)
 
   const layers = new Map<number, string[]>()
-  let maxLayer = 0
   for (const id of nodeOrder) {
     const l = layerById.get(id) ?? 0
-    maxLayer = Math.max(maxLayer, l)
     const bucket = layers.get(l) ?? []
     bucket.push(id)
     layers.set(l, bucket)
+  }
+
+  const nonEmptySubgraphs = subgraphs.filter((sg) => sg.memberNodeIds.size > 0)
+  const hasSubgraphs = nonEmptySubgraphs.length > 0
+  const maxSubgraphDepth = nonEmptySubgraphs.reduce((acc, sg) => Math.max(acc, sg.depth + 1), 0)
+
+  if (hasSubgraphs) {
+    const groupFirstSeen = new Map<string, number>()
+    let groupCounter = 0
+    for (const id of nodeOrder) {
+      const groupKey = (nodeSubgraphPath.get(id) ?? []).join('/')
+      if (!groupFirstSeen.has(groupKey)) {
+        groupFirstSeen.set(groupKey, groupCounter)
+        groupCounter += 1
+      }
+    }
+    for (const [l, bucket] of layers.entries()) {
+      const sorted = [...bucket].sort((a, b) => {
+        const ga = groupFirstSeen.get((nodeSubgraphPath.get(a) ?? []).join('/')) ?? 0
+        const gb = groupFirstSeen.get((nodeSubgraphPath.get(b) ?? []).join('/')) ?? 0
+        return ga - gb
+      })
+      layers.set(l, sorted)
+    }
   }
 
   const boxWidth = Math.min(248, Math.max(144, Math.ceil(maxNodeUnits * 7.2 + 28)))
@@ -698,8 +1764,16 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
     : maxEdgeLabelLines > 0
       ? 24 + maxEdgeLabelLines * 14
       : 0
-  const gapPrimary = Math.max(52, edgePillSpace)
-  const gapCross = 26
+  const gapPrimary = Math.max(
+    52,
+    edgePillSpace,
+    hasSubgraphs ? (isHorizontal ? 36 + maxSubgraphDepth * 28 : 36 + maxSubgraphDepth * 34) : 0
+  )
+  const gapCross = hasSubgraphs
+    ? isHorizontal
+      ? 26 + maxSubgraphDepth * 34
+      : 26 + maxSubgraphDepth * 24
+    : 26
   const padX = 28
   const headerH = 40
   const padBottom = 24
@@ -710,10 +1784,10 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
   }
 
   const layerCount = maxLayer + 1
-  const width = isHorizontal
+  let width = isHorizontal
     ? Math.max(360, padX * 2 + layerCount * boxWidth + Math.max(0, layerCount - 1) * gapPrimary)
     : Math.max(360, padX * 2 + maxBucketSize * boxWidth + Math.max(0, maxBucketSize - 1) * gapCross)
-  const height = isHorizontal
+  let height = isHorizontal
     ? Math.max(
         160,
         headerH + padBottom + maxBucketSize * boxHeight + Math.max(0, maxBucketSize - 1) * gapCross
@@ -746,12 +1820,133 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
     }
   }
 
+  interface SubgraphBox {
+    sg: ParsedSubgraph
+    x: number
+    y: number
+    w: number
+    h: number
+  }
+  const subgraphBoxes = new Map<string, SubgraphBox>()
+  if (hasSubgraphs) {
+    const sortedByDepthDesc = [...nonEmptySubgraphs].sort((a, b) => b.depth - a.depth)
+    const sgPadX = 16
+    const sgPadTop = 30
+    const sgPadBottom = 16
+
+    for (const sg of sortedByDepthDesc) {
+      let minX = Number.POSITIVE_INFINITY
+      let minY = Number.POSITIVE_INFINITY
+      let maxX = Number.NEGATIVE_INFINITY
+      let maxY = Number.NEGATIVE_INFINITY
+
+      for (const nodeId of sg.memberNodeIds) {
+        const pos = coords.get(nodeId)
+        if (!pos) continue
+        minX = Math.min(minX, pos.x)
+        minY = Math.min(minY, pos.y)
+        maxX = Math.max(maxX, pos.x + boxWidth)
+        maxY = Math.max(maxY, pos.y + boxHeight)
+      }
+      for (const childKey of sg.childKeys) {
+        const childBox = subgraphBoxes.get(childKey)
+        if (!childBox) continue
+        minX = Math.min(minX, childBox.x)
+        minY = Math.min(minY, childBox.y)
+        maxX = Math.max(maxX, childBox.x + childBox.w)
+        maxY = Math.max(maxY, childBox.y + childBox.h)
+      }
+
+      if (!Number.isFinite(minX)) continue
+      const x = minX - sgPadX
+      const y = minY - sgPadTop
+      const contentW = maxX - minX + sgPadX * 2
+      const h = maxY - minY + sgPadTop + sgPadBottom
+      const titleMinW = Math.ceil(measureVisualUnits(sg.title) * 6.8 + 28)
+
+      let w = contentW
+      if (titleMinW > contentW) {
+        const proposedRight = x + titleMinW
+        let collidesOutside = false
+        for (const [nodeId, pos] of coords.entries()) {
+          if (sg.memberNodeIds.has(nodeId)) continue
+          const overlapsY = pos.y < y + h && pos.y + boxHeight > y
+          const overlapsX = pos.x < proposedRight + 10 && pos.x + boxWidth > x
+          if (overlapsX && overlapsY) {
+            collidesOutside = true
+            break
+          }
+        }
+        if (!collidesOutside) {
+          w = titleMinW
+        }
+      }
+
+      subgraphBoxes.set(sg.key, { sg, x, y, w, h })
+    }
+
+    let contentMinX = Number.POSITIVE_INFINITY
+    let contentMinY = Number.POSITIVE_INFINITY
+    let contentMaxX = Number.NEGATIVE_INFINITY
+    let contentMaxY = Number.NEGATIVE_INFINITY
+
+    for (const pos of coords.values()) {
+      contentMinX = Math.min(contentMinX, pos.x)
+      contentMinY = Math.min(contentMinY, pos.y)
+      contentMaxX = Math.max(contentMaxX, pos.x + boxWidth)
+      contentMaxY = Math.max(contentMaxY, pos.y + boxHeight)
+    }
+    for (const box of subgraphBoxes.values()) {
+      contentMinX = Math.min(contentMinX, box.x)
+      contentMinY = Math.min(contentMinY, box.y)
+      contentMaxX = Math.max(contentMaxX, box.x + box.w)
+      contentMaxY = Math.max(contentMaxY, box.y + box.h)
+    }
+
+    const minLeft = 24
+    const minTop = 42
+    const shiftX = contentMinX < minLeft ? minLeft - contentMinX : 0
+    const shiftY = contentMinY < minTop ? minTop - contentMinY : 0
+
+    if (shiftX !== 0 || shiftY !== 0) {
+      for (const pos of coords.values()) {
+        pos.x += shiftX
+        pos.y += shiftY
+        pos.cx += shiftX
+        pos.cy += shiftY
+      }
+      for (const box of subgraphBoxes.values()) {
+        box.x += shiftX
+        box.y += shiftY
+      }
+      contentMaxX += shiftX
+      contentMaxY += shiftY
+    }
+
+    width = Math.max(360, Math.ceil(contentMaxX + padX))
+    height = Math.max(160, Math.ceil(contentMaxY + padBottom))
+  }
+
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
     `<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${muted}" /></marker></defs>`,
     `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="10" fill="${bg}" stroke="${stroke}" />`,
     `<text x="${padX}" y="25" font-family="sans-serif" font-size="11" font-weight="600" fill="${muted}">${escapeXml(header.slice(0, 48))}</text>`
   ]
+
+  // Draw subgraph containers behind edges and nodes (shallowest to deepest)
+  const orderedSubgraphBoxes = [...subgraphBoxes.values()].sort((a, b) => a.sg.depth - b.sg.depth)
+  for (const box of orderedSubgraphBoxes) {
+    const maxTitleUnits = Math.max(8, Math.floor((box.w - 24) / 6.8))
+    const wrappedTitle = wrapLabelLines(box.sg.title, maxTitleUnits, 1)
+    if (wrappedTitle.truncated) hasTruncatedLabel = true
+    parts.push(
+      `<g data-subgraph="${escapeXml(box.sg.id)}"><title>${escapeXml(box.sg.title)}</title>`,
+      `<rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="10" fill="${accent}" fill-opacity="0.05" stroke="${muted}" stroke-opacity="0.65" stroke-width="1.2" stroke-dasharray="5 3" />`,
+      `<text x="${box.x + 12}" y="${box.y + 19}" font-family="sans-serif" font-size="11" font-weight="600" fill="${muted}">${escapeXml(wrappedTitle.lines[0] ?? box.sg.title)}</text>`,
+      '</g>'
+    )
+  }
 
   // Draw ONLY actual parsed edges (never synthetic adjacent edges!)
   edges.forEach((edge, edgeIdx) => {
@@ -830,7 +2025,7 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
       truncated: false
     }
     const rx = node.shape === 'round' ? 18 : node.shape === 'circle' ? 19 : 8
-    parts.push(`<g><title>${escapeXml(node.label)}</title>`)
+    parts.push(`<g data-node-id="${escapeXml(node.id)}"><title>${escapeXml(node.label)}</title>`)
     if (node.shape === 'diamond') {
       const pts = `${pos.cx},${pos.y} ${pos.x + boxWidth},${pos.cy} ${pos.cx},${pos.y + boxHeight} ${pos.x},${pos.cy}`
       parts.push(

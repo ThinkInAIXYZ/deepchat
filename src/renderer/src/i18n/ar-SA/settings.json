@@ -823,7 +823,14 @@
       },
       "applyFailed": "تعذّر الاستيراد: {message}"
     },
-    "legacyBackupPassword": "كلمة مرور النسخة الاحتياطية القديمة المشفّرة (اختياري)"
+    "legacyBackupPassword": "كلمة مرور النسخة الاحتياطية القديمة المشفّرة (اختياري)",
+    "backupCount": "{count} نسخ احتياطية",
+    "filterBackupsPlaceholder": "تصفية النسخ الاحتياطية حسب اسم الملف أو التاريخ...",
+    "incrementImportDescription": "دمج الجلسات والبيانات من النسخة الاحتياطية دون حذف السجلات المحلية الحالية.",
+    "overwriteImportDescription": "استبدال البيانات المحلية الحالية بالكامل بهذه النسخة الاحتياطية (يتطلب تأكيدًا).",
+    "legacyBackupPasswordDescription": "مطلوبة فقط للنسخ الاحتياطية القديمة المشفرة. لا يتم تسجيلها أو حفظها أبدًا.",
+    "secretMigrationSummary": "القديمة: {legacy} · المرحلة (dcn1): {migrated}",
+    "secretMigrationSummaryWithBackup": "القديمة: {legacy} · المرحلة (dcn1): {migrated} · تتوفر نسخة احتياطية"
   },
   "dashboard": {
     "badge": "لوحة الاستخدام",
@@ -1689,7 +1696,15 @@
     "separatorsHelper": "فواصل تقسيم المستند، يُحاط الفاصل الواحد بعلامتي تنصيص مزدوجتين (\"\")، وتُفصل الفواصل بعضها عن بعض بفاصلة (,)",
     "invalidSeparators": "فاصل غير صالح",
     "selectLanguage": "حدّد إعدادًا مسبقًا",
-    "separatorsPreset": "جارٍ تحميل الإعدادات المسبقة"
+    "separatorsPreset": "جارٍ تحميل الإعدادات المسبقة",
+    "externalTitle": "خدمات قواعد المعرفة الخارجية (RAGFlow / Dify / FastGPT)",
+    "externalDescription": "قم بتكوين موصلات قواعد المعرفة الخارجية RAGFlow وDify وFastGPT بشكل مستقل.",
+    "configCount": "{count} إعدادات",
+    "externalEmpty": "لم يتم تكوين أي اتصالات لـ {name} بعد.",
+    "datasetIds": "معرفات مجموعات البيانات (مفصولة بفواصل)",
+    "externalFieldsRequired": "الوصف ومفتاح API ومعرف مجموعة البيانات ونقطة النهاية كلها مطلوبة.",
+    "datasetIdRequired": "أدخل معرف مجموعة بيانات واحدًا على الأقل.",
+    "removeExternalConfigDesc": "هل تريد إزالة إعداد {name} \"{description}\"؟"
   },
   "mcp": {
     "title": "إعدادات MCP",

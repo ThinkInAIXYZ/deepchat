@@ -823,7 +823,14 @@
       "webdavFolder": "Folder jauh",
       "webdavFolderDescription": "Sandaran ditulis ke folder ini. DeepChat menciptanya jika ia tidak wujud."
     },
-    "legacyBackupPassword": "Kata laluan sandaran tersulit lama (pilihan)"
+    "legacyBackupPassword": "Kata laluan sandaran tersulit lama (pilihan)",
+    "backupCount": "{count} sandaran",
+    "filterBackupsPlaceholder": "Tapis sandaran mengikut nama fail atau tarikh...",
+    "incrementImportDescription": "Gabungkan sesi dan data daripada sandaran tanpa memadam rekod tempatan semasa.",
+    "overwriteImportDescription": "Gantikan sepenuhnya data tempatan sedia ada dengan syot kilat sandaran ini (memerlukan pengesahan).",
+    "legacyBackupPasswordDescription": "Diperlukan hanya untuk sandaran lama yang disulitkan. Tidak pernah dilog atau disimpan.",
+    "secretMigrationSummary": "Lama: {legacy} · Dipindahkan (dcn1): {migrated}",
+    "secretMigrationSummaryWithBackup": "Lama: {legacy} · Dipindahkan (dcn1): {migrated} · Sandaran tersedia"
   },
   "dashboard": {
     "badge": "Gunakan Kanban",
@@ -1689,7 +1696,15 @@
       "connectionSucceeded": "Sambungan berjaya",
       "connectionFailed": "Tidak dapat menyambung dengan konfigurasi semasa",
       "invalidBaseUrl": "Masukkan alamat HTTP atau HTTPS tanpa kelayakan atau parameter pertanyaan"
-    }
+    },
+    "externalTitle": "Perkhidmatan Pangkalan Pengetahuan Luaran (RAGFlow / Dify / FastGPT)",
+    "externalDescription": "Konfigurasikan penyambung pangkalan pengetahuan luaran RAGFlow, Dify dan FastGPT secara berasingan.",
+    "configCount": "{count} konfigurasi",
+    "externalEmpty": "Tiada sambungan {name} dikonfigurasikan lagi.",
+    "datasetIds": "ID Set Data (dipisahkan koma)",
+    "externalFieldsRequired": "Perihalan, kunci API, ID set data dan titik akhir diperlukan.",
+    "datasetIdRequired": "Masukkan sekurang-kurangnya satu ID set data.",
+    "removeExternalConfigDesc": "Alih keluar konfigurasi {name} \"{description}\"?"
   },
   "mcp": {
     "title": "Tetapan MCP",

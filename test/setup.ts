@@ -40,6 +40,10 @@ function getDefaultDeepchatInvokeResult(
       return { nodes: [] }
     case 'workspace.readFilePreview':
       return { preview: null }
+    case 'workspace.writeFile':
+      return { written: true }
+    case 'workspace.readFileBase64':
+      return { base64: '', size: 0 }
     case 'workspace.resolveMarkdownLinkedFile':
       return { resolution: null }
     case 'workspace.getGitStatus':
@@ -62,6 +66,8 @@ function getDefaultDeepchatInvokeResult(
       return { isDirectory: false }
     case 'file.writeImageBase64':
       return { path: '/tmp/mock-image.png' }
+    case 'file.writeTempBase64':
+      return { path: '/tmp/mock-temp.txt' }
     case 'device.getInfo':
       return {
         info: {

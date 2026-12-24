@@ -449,7 +449,14 @@
       "webdavFolder": "תיקייה מרוחקת",
       "webdavFolderDescription": "הגיבויים נכתבים לתיקייה זו. DeepChat יוצר אותה אם היא לא קיימת."
     },
-    "legacyBackupPassword": "סיסמת הגיבוי המוצפן הישן (אופציונלי)"
+    "legacyBackupPassword": "סיסמת הגיבוי המוצפן הישן (אופציונלי)",
+    "backupCount": "{count} גיבויים",
+    "filterBackupsPlaceholder": "סנן גיבויים לפי שם קובץ או תאריך...",
+    "incrementImportDescription": "מזג הפעלות ונתונים מהגיבוי מבלי למחוק רשומות מקומיות קיימות.",
+    "overwriteImportDescription": "החלף לחלוטין את הנתונים המקומיים בתמונת הגיבוי הזו (נדרש אישור).",
+    "legacyBackupPasswordDescription": "נדרש רק עבור גיבויים ישנים מוצפנים. לעולם לא נרשם או נשמר.",
+    "secretMigrationSummary": "ישן: {legacy} · הועבר (dcn1): {migrated}",
+    "secretMigrationSummaryWithBackup": "ישן: {legacy} · הועבר (dcn1): {migrated} · קיים גיבוי"
   },
   "dashboard": {
     "badge": "לוח שימוש",
@@ -1315,7 +1322,15 @@
     "separatorsHelper": "מפריד פיצול מסמכים, מפריד בודד מוקף במרכאות כפולות (\"\"), ומפרידים מופרדים בפסיקים (,)",
     "invalidSeparators": "מפריד לא חוקי",
     "selectLanguage": "בחר הגדרה מוגדרת מראש",
-    "separatorsPreset": "טוען הגדרות מוגדרות מראש"
+    "separatorsPreset": "טוען הגדרות מוגדרות מראש",
+    "externalTitle": "שירותי בסיס ידע חיצוניים (RAGFlow / Dify / FastGPT)",
+    "externalDescription": "הגדר בנפרד חיבורים לבסיסי הידע החיצוניים RAGFlow, Dify ו-FastGPT.",
+    "configCount": "{count} הגדרות",
+    "externalEmpty": "עדיין לא הוגדרו חיבורי {name}.",
+    "datasetIds": "מזהי מאגר נתונים (מופרדים בפסיק)",
+    "externalFieldsRequired": "תיאור, מפתח API, מזהה מאגר נתונים וכתובת קצה נדרשים כולם.",
+    "datasetIdRequired": "הזן לפחות מזהה מאגר נתונים אחד.",
+    "removeExternalConfigDesc": "להסיר את הגדרת {name} \"{description}\"?"
   },
   "mcp": {
     "title": "הגדרות MCP",

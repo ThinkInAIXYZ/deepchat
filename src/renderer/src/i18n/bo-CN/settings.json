@@ -823,7 +823,14 @@
       },
       "applyFailed": "ནང་འདྲེན་མ་བྱས་པ།{message}"
     },
-    "legacyBackupPassword": "Legacy encrypted backup password (optional)"
+    "legacyBackupPassword": "Legacy encrypted backup password (optional)",
+    "backupCount": "གྲབས་ཉར་ {count}",
+    "filterBackupsPlaceholder": "ཡིག་ཆའི་མིང་ངམ་ཚེས་གྲངས་ཀྱིས་གྲབས་ཉར་འཚོལ་བ...",
+    "incrementImportDescription": "མིག་སྔའི་རང་སའི་ཟིན་ཐོ་མི་སུབ་པར་གྲབས་ཉར་ནང་གི་གླེང་མོལ་དང་གཞི་གྲངས་མཉམ་བསྲེས་བྱེད་པ།",
+    "overwriteImportDescription": "གྲབས་ཉར་འདིས་མིག་སྔའི་རང་སའི་གཞི་གྲངས་ཆ་ཚང་ཚབ་བརྗེ་བྱེད་པ (གཏན་འཁེལ་དགོས)།",
+    "legacyBackupPasswordDescription": "གསང་སྡོམ་བྱས་པའི་གྲབས་ཉར་རྙིང་པ་སླར་གསོ་བྱེད་སྐབས་ཁོ་ནར་དགོས། གསང་ཨང་མི་ཉར་བ་དང་ཟིན་ཐོར་མི་འགོད།",
+    "secretMigrationSummary": "རྙིང་པ: {legacy} · སྤོས་ཟིན (dcn1): {migrated}",
+    "secretMigrationSummaryWithBackup": "རྙིང་པ: {legacy} · སྤོས་ཟིན (dcn1): {migrated} · གྲབས་ཉར་ཡོད"
   },
   "dashboard": {
     "badge": "ཁན་པན་བཀོལ་",
@@ -1689,7 +1696,15 @@
       "connectionSucceeded": "འབྲེལ་མཐུད་ལེགས་འགྲུབ་བྱུང་བ།",
       "connectionFailed": "མིག་སྔའི་བཀོད་སྒྲིག་དང་སྦྲེལ་མཐུད་བྱེད་མ་ཐུབ་པ།",
       "invalidBaseUrl": "རྩིས་ཐོ་དང་འདྲི་རྩད་ཀྱི་གྲངས་ཀ་མེད་པའི་HTTP(S)ས་གནས་ནང་འཇུག་རོགས།"
-    }
+    },
+    "externalTitle": "ཕྱི་རོལ་ཤེས་བྱའི་རྟེན་གཞིའི་ཞབས་ཞུ། (RAGFlow / Dify / FastGPT)",
+    "externalDescription": "ཕྱི་རོལ་གྱི་ RAGFlow དང་ Dify དང་ FastGPT ཤེས་བྱའི་རྟེན་གཞིའི་སྦྲེལ་མཐུད་སོ་སོར་སྒྲིག་འགོད་བྱེད་པ།",
+    "configCount": "སྒྲིག་འགོད་ {count}",
+    "externalEmpty": "{name} སྦྲེལ་མཐུད་གང་ཡང་སྒྲིག་འགོད་བྱས་མེད།",
+    "datasetIds": "གཞི་གྲངས་ཚོགས་པའི་ ID (ཚེག་ཤད་ཀྱིས་དབྱེ་བ)",
+    "externalFieldsRequired": "འགྲེལ་བཤད་དང་ API ལྡེ་མིག་དང་གཞི་གྲངས་ཚོགས་པའི་ ID དང་ API ཁ་བྱང་ཚང་མ་དགོས།",
+    "datasetIdRequired": "ཉུང་མཐར་གཞི་གྲངས་ཚོགས་པའི་ ID གཅིག་ནང་འཇུག་བྱེད་རོགས།",
+    "removeExternalConfigDesc": "{name} སྒྲིག་འགོད་ \"{description}\" སུབ་འདོད་དམ།"
   },
   "mcp": {
     "title": "MCP སྒྲིག་འགོད་",

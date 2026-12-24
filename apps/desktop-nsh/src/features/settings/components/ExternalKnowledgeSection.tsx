@@ -20,11 +20,10 @@ interface ExternalKnowledgeProfile {
   id: ExternalKnowledgeProviderId
   name: string
   serverName: string
-  titleKey: string | null
+  titleKey: string
   descriptionKey: string
   addLabelKey: string
   editLabelKey: string
-  datasetPlaceholder: string
   defaultEndpoint: string
   multipleDatasets: boolean
 }
@@ -34,11 +33,10 @@ const EXTERNAL_PROFILES: ExternalKnowledgeProfile[] = [
     id: 'ragflow',
     name: 'RAGFlow',
     serverName: 'ragflowKnowledge',
-    titleKey: null,
+    titleKey: 'settings.knowledgeBase.ragflowTitle',
     descriptionKey: 'settings.knowledgeBase.ragflowDescription',
     addLabelKey: 'settings.knowledgeBase.addRagflowConfig',
     editLabelKey: 'settings.knowledgeBase.editRagflowConfig',
-    datasetPlaceholder: 'dataset-id-1, dataset-id-2',
     defaultEndpoint: 'http://localhost',
     multipleDatasets: true
   },
@@ -50,7 +48,6 @@ const EXTERNAL_PROFILES: ExternalKnowledgeProfile[] = [
     descriptionKey: 'settings.knowledgeBase.difyDescription',
     addLabelKey: 'settings.knowledgeBase.addDifyConfig',
     editLabelKey: 'settings.knowledgeBase.editDifyConfig',
-    datasetPlaceholder: 'Dify Dataset ID',
     defaultEndpoint: 'https://api.dify.ai/v1',
     multipleDatasets: false
   },
@@ -62,7 +59,6 @@ const EXTERNAL_PROFILES: ExternalKnowledgeProfile[] = [
     descriptionKey: 'settings.knowledgeBase.fastgptDescription',
     addLabelKey: 'settings.knowledgeBase.addFastGptConfig',
     editLabelKey: 'settings.knowledgeBase.editFastGptConfig',
-    datasetPlaceholder: 'FastGPT Dataset ID',
     defaultEndpoint: 'http://localhost:3000/api',
     multipleDatasets: false
   }
@@ -232,10 +228,9 @@ export function ExternalKnowledgeSection() {
           try {
             next[profile.id].configs = parseProviderConfigs(srv.env, profile.multipleDatasets)
             next[profile.id].loadError = null
-          } catch (err) {
+          } catch {
             next[profile.id].configs = []
-            next[profile.id].loadError =
-              err instanceof Error ? err.message : tr('common.error.requestFailed')
+            next[profile.id].loadError = tr('common.error.invalidJson')
           }
         }
       }
@@ -314,9 +309,7 @@ export function ExternalKnowledgeSection() {
         }
       }))
     } else {
-      throw new Error(
-        'Core runtime is unavailable. Reconnect Core before updating external services.'
-      )
+      throw new Error(tr('common.error.operationFailed'))
     }
   }
 
@@ -342,7 +335,7 @@ export function ExternalKnowledgeSection() {
           [provider]: { ...prev[provider], serverEnabled: nextEnabled }
         }))
       } else {
-        throw new Error('Core runtime is unavailable.')
+        throw new Error(tr('common.error.operationFailed'))
       }
     } catch (err) {
       pushToast({
@@ -390,7 +383,7 @@ export function ExternalKnowledgeSection() {
     const rawDataset = draftDataset().trim()
 
     if (!description || !apiKey || !rawDataset || !endpoint) {
-      dialogError.set('Description, API key, dataset ID, and endpoint are all required.')
+      dialogError.set(tr('settings.knowledgeBase.externalFieldsRequired'))
       return
     }
 
@@ -402,7 +395,7 @@ export function ExternalKnowledgeSection() {
       : []
 
     if (profile.multipleDatasets && datasetIds.length === 0) {
-      dialogError.set('Enter at least one dataset ID.')
+      dialogError.set(tr('settings.knowledgeBase.datasetIdRequired'))
       return
     }
 
@@ -484,10 +477,10 @@ export function ExternalKnowledgeSection() {
 
   return (
     <SettingsSectionCard
-      title="External Knowledge Services (RAGFlow / Dify / FastGPT)"
+      title={tr('settings.knowledgeBase.externalTitle')}
       description={
         mcpGlobalEnabled()
-          ? 'Configure external RAGFlow, Dify, and FastGPT knowledge base connectors independently.'
+          ? tr('settings.knowledgeBase.externalDescription')
           : tr('settings.mcp.enableToAccess')
       }
       action={
@@ -509,7 +502,7 @@ export function ExternalKnowledgeSection() {
           {(profile) => {
             const bucket = () => buckets()[profile().id]
             const isOpen = () => expandedProviders()[profile().id]
-            const titleText = () => (profile().titleKey ? tr(profile().titleKey!) : profile().name)
+            const titleText = () => tr(profile().titleKey)
             return (
               <View
                 testID={`external-kb-provider-${profile().id}`}
@@ -520,7 +513,9 @@ export function ExternalKnowledgeSection() {
                     <View class="flex-row items-center gap-2 flex-wrap">
                       <Text class="text-sm font-medium text-foreground">{titleText()}</Text>
                       <Badge
-                        label={`${bucket().configs.length} ${bucket().configs.length === 1 ? 'config' : 'configs'}`}
+                        label={tr('settings.knowledgeBase.configCount', {
+                          count: bucket().configs.length
+                        })}
                         variant="secondary"
                       />
                       <Badge
@@ -545,7 +540,7 @@ export function ExternalKnowledgeSection() {
                       variant="ghost"
                       size="icon"
                       icon={isOpen() ? 'chevron-up' : 'chevron-down'}
-                      accessibilityLabel={`Toggle ${profile().name}`}
+                      accessibilityLabel={`${isOpen() ? tr('common.collapse') : tr('common.expand')}: ${titleText()}`}
                       onPress={() =>
                         expandedProviders.update((prev) => ({
                           ...prev,
@@ -567,7 +562,7 @@ export function ExternalKnowledgeSection() {
 
                     <If when={bucket().configs.length === 0 && !bucket().loadError}>
                       <Text class="text-xs text-muted-foreground">
-                        No {profile().name} connections configured yet.
+                        {tr('settings.knowledgeBase.externalEmpty', { name: profile().name })}
                       </Text>
                     </If>
 
@@ -615,7 +610,7 @@ export function ExternalKnowledgeSection() {
                               {tr('settings.knowledgeBase.apiKey')}: {maskApiKey(cfg().apiKey)}
                             </Text>
                             <Text class="text-xs text-muted-foreground">
-                              {profile().multipleDatasets ? 'Dataset IDs' : 'Dataset ID'}:{' '}
+                              {tr('settings.knowledgeBase.datasetId')}:{' '}
                               {formatDatasetText(cfg(), profile().multipleDatasets)}
                             </Text>
                             <Text class="text-xs text-muted-foreground">
@@ -695,7 +690,7 @@ export function ExternalKnowledgeSection() {
             label={tr('settings.knowledgeBase.apiKey')}
             masked
             value={draftApiKey()}
-            placeholder={`${activeDialogProfile()?.name ?? ''} API Key`}
+            placeholder={`${activeDialogProfile()?.name ?? ''} ${tr('settings.knowledgeBase.apiKey')}`}
             onChange={(v) => {
               draftApiKey.set(v)
               dialogError.set(null)
@@ -704,11 +699,17 @@ export function ExternalKnowledgeSection() {
           <Input
             label={
               activeDialogProfile()?.multipleDatasets
-                ? `${tr('settings.knowledgeBase.datasetId')} (comma-separated)`
+                ? tr('settings.knowledgeBase.datasetIds')
                 : tr('settings.knowledgeBase.datasetId')
             }
             value={draftDataset()}
-            placeholder={activeDialogProfile()?.datasetPlaceholder ?? ''}
+            placeholder={
+              activeDialogProfile()
+                ? activeDialogProfile()!.multipleDatasets
+                  ? 'dataset-id-1, dataset-id-2'
+                  : `${activeDialogProfile()!.name} ${tr('settings.knowledgeBase.datasetId')}`
+                : ''
+            }
             onChange={(v) => {
               draftDataset.set(v)
               dialogError.set(null)
@@ -731,7 +732,10 @@ export function ExternalKnowledgeSection() {
         title={tr('common.delete')}
         description={
           deleteTarget()
-            ? `Remove ${getProfile(deleteTarget()!.provider).name} configuration "${deleteTarget()!.description}"?`
+            ? tr('settings.knowledgeBase.removeExternalConfigDesc', {
+                name: getProfile(deleteTarget()!.provider).name,
+                description: deleteTarget()!.description
+              })
             : ''
         }
         confirmLabel={tr('common.delete')}

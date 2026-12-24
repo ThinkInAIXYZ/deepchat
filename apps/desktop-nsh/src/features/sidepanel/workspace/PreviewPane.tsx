@@ -1,10 +1,8 @@
 import { cleanup, effect, Image, signal, Text, View, WebView } from 'nsh'
 import { TextView } from 'nsh/base'
-import { readFile } from 'fs/promises'
 import type { WorkspaceFilePreview } from '@shared/types/workspace'
 import { coreStatus, createWorkspaceClient, SandboxServer } from '../../../api'
 import { Badge, Button, EmptyState, Skeleton, tr } from '../../../ui'
-import { uint8ArrayToBase64 } from '../utils'
 
 export interface PreviewPaneProps {
   filePath: string
@@ -266,16 +264,23 @@ function PdfInlinePreview(props: { filePath: string; preview: WorkspaceFilePrevi
 
       void (async () => {
         try {
-          const bytes = await readFile(filePath)
+          if (coreStatus().state !== 'ready') {
+            errorMessage.set(tr('chat.workspace.files.contextMenu.openFailed'))
+            loading.set(false)
+            return
+          }
+          const { base64, size } = await createWorkspaceClient().readFileBase64(
+            filePath,
+            MAX_INLINE_PDF_BYTES
+          )
           if (disposed || seq !== loadSeq) return
-          if (bytes.byteLength > MAX_INLINE_PDF_BYTES) {
+          if (size > MAX_INLINE_PDF_BYTES) {
             errorMessage.set(
-              `PDF size (${(bytes.byteLength / (1024 * 1024)).toFixed(1)} MB) exceeds inline preview limit.`
+              `PDF size (${(size / (1024 * 1024)).toFixed(1)} MB) exceeds inline preview limit.`
             )
             loading.set(false)
             return
           }
-          const base64 = uint8ArrayToBase64(bytes)
           const html = buildPdfSandboxHtml(base64, preview?.name ?? filePath)
           const fallbackOrigin = SandboxServer.origin()
           const raw = SandboxServer.registerView(viewId, 'html', html, PDF_SANDBOX_CSP)

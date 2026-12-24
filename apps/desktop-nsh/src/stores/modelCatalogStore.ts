@@ -11,6 +11,8 @@ import {
   createSessionClient
 } from '../api'
 import { pushToast, tr } from '../ui'
+import { selectedAgent } from './projectStore'
+import { activeSessionId } from './sessionStore'
 
 const ONBOARDING_DISMISSED_KEY = 'deepchat.nsh.onboardingDismissed'
 
@@ -166,6 +168,12 @@ export const onboardingDismissed = signal<boolean>(false)
 let capabilityReqSeq = 0
 let acpWarmupSeq = 0
 let acpWarmupAgentId: string | null = null
+let acpDraftOwner: {
+  sessionId: string
+  agentId: string
+  projectDir: string
+  permissionMode: PermissionModeOption
+} | null = null
 let generationHydrateSeq = 0
 let activeGenerationOwnerId: string | null = null
 let permissionModeHydrateSeq = 0
@@ -173,6 +181,21 @@ let activePermissionOwnerId: string | null = null
 let defaultAgentPermissionMode: PermissionModeOption = 'full_access'
 let draftPermissionModeOverride: PermissionModeOption | null = null
 const pendingPermissionModeUpdates = new Map<string, Promise<void>>()
+const permissionModeVersionBySession = new Map<string, number>()
+const permissionModeWriteSeqBySession = new Map<string, number>()
+const confirmedPermissionModeBySession = new Map<string, PermissionModeOption>()
+
+function bumpSessionPermissionVersion(sessionId: string): number {
+  const next = (permissionModeVersionBySession.get(sessionId) ?? 0) + 1
+  permissionModeVersionBySession.set(sessionId, next)
+  return next
+}
+
+function bumpSessionPermissionWriteSeq(sessionId: string): number {
+  const next = (permissionModeWriteSeqBySession.get(sessionId) ?? 0) + 1
+  permissionModeWriteSeqBySession.set(sessionId, next)
+  return next
+}
 
 export function resetDraftPermissionModeOverride(): void {
   draftPermissionModeOverride = null
@@ -185,13 +208,20 @@ export function activateNewThreadPermissionMode(): void {
 }
 
 export function recordSessionPermissionMode(sessionId: string, mode: PermissionModeOption): void {
-  sessionPermissionModeById.update((map) => ({ ...map, [sessionId]: mode }))
+  const normalized = normalizePermissionMode(mode)
+  permissionModeHydrateSeq += 1
+  bumpSessionPermissionVersion(sessionId)
+  bumpSessionPermissionWriteSeq(sessionId)
+  confirmedPermissionModeBySession.set(sessionId, normalized)
+  sessionPermissionModeById.update((map) => ({ ...map, [sessionId]: normalized }))
   activePermissionOwnerId = sessionId
-  permissionMode.set(mode)
+  permissionMode.set(normalized)
 }
 
 export async function hydrateSessionPermissionMode(sessionId: string): Promise<void> {
-  const seq = ++permissionModeHydrateSeq
+  const globalSeq = ++permissionModeHydrateSeq
+  const sessionVersion = bumpSessionPermissionVersion(sessionId)
+  const writeSeqAtStart = permissionModeWriteSeqBySession.get(sessionId) ?? 0
   activePermissionOwnerId = sessionId
   const cached = sessionPermissionModeById()[sessionId]
   if (cached) {
@@ -199,10 +229,27 @@ export async function hydrateSessionPermissionMode(sessionId: string): Promise<v
   }
   if (coreStatus().state !== 'ready') return
   try {
+    const pendingWrite = pendingPermissionModeUpdates.get(sessionId)
+    if (pendingWrite) {
+      await pendingWrite.catch(() => {})
+      if (
+        permissionModeVersionBySession.get(sessionId) !== sessionVersion ||
+        (permissionModeWriteSeqBySession.get(sessionId) ?? 0) !== writeSeqAtStart
+      ) {
+        return
+      }
+    }
     const raw = await createSessionClient().getPermissionMode(sessionId)
     const normalized = normalizePermissionMode(raw)
+    if (
+      permissionModeVersionBySession.get(sessionId) !== sessionVersion ||
+      (permissionModeWriteSeqBySession.get(sessionId) ?? 0) !== writeSeqAtStart
+    ) {
+      return
+    }
+    confirmedPermissionModeBySession.set(sessionId, normalized)
     sessionPermissionModeById.update((map) => ({ ...map, [sessionId]: normalized }))
-    if (seq === permissionModeHydrateSeq && activePermissionOwnerId === sessionId) {
+    if (globalSeq === permissionModeHydrateSeq && activePermissionOwnerId === sessionId) {
       permissionMode.set(normalized)
     }
   } catch {
@@ -215,19 +262,31 @@ export async function setActivePermissionMode(
   sessionId: string | null
 ): Promise<boolean> {
   const normalized = normalizePermissionMode(mode)
-  const previous = sessionId
-    ? (sessionPermissionModeById()[sessionId] ?? permissionMode())
-    : permissionMode()
-  permissionMode.set(normalized)
+  permissionModeHydrateSeq += 1
 
   if (!sessionId) {
+    activePermissionOwnerId = null
     draftPermissionModeOverride = normalized
+    permissionMode.set(normalized)
     return true
   }
 
+  const cachedMap = sessionPermissionModeById()
+  if (!confirmedPermissionModeBySession.has(sessionId) || !(sessionId in cachedMap)) {
+    const baseline = cachedMap[sessionId] ?? permissionMode()
+    confirmedPermissionModeBySession.set(sessionId, baseline)
+  }
+
+  bumpSessionPermissionVersion(sessionId)
+  const writeSeq = bumpSessionPermissionWriteSeq(sessionId)
   activePermissionOwnerId = sessionId
+  permissionMode.set(normalized)
   sessionPermissionModeById.update((map) => ({ ...map, [sessionId]: normalized }))
-  if (coreStatus().state !== 'ready') return true
+
+  if (coreStatus().state !== 'ready') {
+    confirmedPermissionModeBySession.set(sessionId, normalized)
+    return true
+  }
 
   const previousChain = pendingPermissionModeUpdates.get(sessionId) ?? Promise.resolve()
   let succeeded = true
@@ -236,11 +295,22 @@ export async function setActivePermissionMode(
     .then(async () => {
       try {
         await createSessionClient().setPermissionMode(sessionId, normalized)
+        confirmedPermissionModeBySession.set(sessionId, normalized)
+        if (permissionModeWriteSeqBySession.get(sessionId) === writeSeq) {
+          sessionPermissionModeById.update((map) => ({ ...map, [sessionId]: normalized }))
+          if (activePermissionOwnerId === sessionId) {
+            permissionMode.set(normalized)
+          }
+        }
       } catch (error) {
         succeeded = false
-        sessionPermissionModeById.update((map) => ({ ...map, [sessionId]: previous }))
-        if (activePermissionOwnerId === sessionId) {
-          permissionMode.set(previous)
+        if (permissionModeWriteSeqBySession.get(sessionId) === writeSeq) {
+          const rollbackMode =
+            confirmedPermissionModeBySession.get(sessionId) ?? defaultAgentPermissionMode
+          sessionPermissionModeById.update((map) => ({ ...map, [sessionId]: rollbackMode }))
+          if (activePermissionOwnerId === sessionId) {
+            permissionMode.set(rollbackMode)
+          }
         }
         pushToast({
           title: tr('common.error.operationFailed'),
@@ -474,16 +544,90 @@ export async function refreshActiveModelCapabilities(
   }
 }
 
+export function cancelAcpWarmup(options?: { deferSignals?: boolean }): void {
+  const seq = ++acpWarmupSeq
+  acpWarmupAgentId = null
+  acpDraftOwner = null
+  const resetSignals = () => {
+    acpDraftSessionId.set(null)
+    acpConfigOptions.set([])
+    acpSessionCommands.set([])
+    acpConfigLoading.set(false)
+    acpConfigError.set(null)
+    acpAuthChallenge.set(null)
+  }
+  if (options?.deferSignals) {
+    queueMicrotask(() => {
+      if (acpWarmupSeq !== seq) return
+      resetSignals()
+    })
+    return
+  }
+  resetSignals()
+}
+
+export function getMatchingAcpDraftSession(
+  agentId: string,
+  projectDir: string | null
+): { sessionId: string; permissionMode: PermissionModeOption } | null {
+  const draftId = acpDraftSessionId()
+  if (!draftId) return null
+  if (!acpDraftOwner || acpDraftOwner.sessionId !== draftId) return null
+  if (acpDraftOwner.agentId !== agentId) return null
+  const normalizedDir = projectDir?.trim() || ''
+  if (acpDraftOwner.projectDir !== normalizedDir) return null
+  return {
+    sessionId: draftId,
+    permissionMode: acpDraftOwner.permissionMode
+  }
+}
+
+export function clearAcpDraftSession(sessionId?: string | null): void {
+  if (sessionId && acpDraftSessionId() !== sessionId) return
+  acpDraftOwner = null
+  acpDraftSessionId.set(null)
+}
+
 export async function ensureAcpComposerState(options: {
   agentId: string
   projectDir: string | null
   sessionId: string | null
 }): Promise<void> {
   if (coreStatus().state !== 'ready') return
+  if (options.sessionId === null) {
+    const currentAgent = selectedAgent()
+    if (
+      activeSessionId() !== null ||
+      currentAgent.id !== options.agentId ||
+      currentAgent.type !== 'acp'
+    ) {
+      return
+    }
+  }
   const seq = ++acpWarmupSeq
+  const isCurrentTarget = (): boolean => {
+    if (seq !== acpWarmupSeq) return false
+    if (options.sessionId === null) {
+      const currentAgent = selectedAgent()
+      if (
+        activeSessionId() !== null ||
+        currentAgent.id !== options.agentId ||
+        currentAgent.type !== 'acp'
+      ) {
+        return false
+      }
+    }
+    return true
+  }
+  const cleanProjectDir = options.projectDir?.trim() || ''
   const agentChanged = acpWarmupAgentId !== options.agentId
+  const projectChanged =
+    options.sessionId === null &&
+    acpDraftOwner !== null &&
+    (acpDraftOwner.agentId !== options.agentId || acpDraftOwner.projectDir !== cleanProjectDir)
   acpWarmupAgentId = options.agentId
-  if (agentChanged) {
+  if (agentChanged || projectChanged) {
+    acpDraftOwner = null
     acpDraftSessionId.set(null)
     acpConfigOptions.set([])
     acpSessionCommands.set([])
@@ -495,22 +639,31 @@ export async function ensureAcpComposerState(options: {
     const client = createSessionClient()
     let targetSessionId = options.sessionId
     if (!targetSessionId) {
-      const cleanProjectDir = options.projectDir?.trim()
       if (!cleanProjectDir) {
+        acpDraftOwner = null
         acpDraftSessionId.set(null)
         acpConfigOptions.set([])
         acpSessionCommands.set([])
         acpAuthChallenge.set(null)
         return
       }
+      const requestedPermissionMode = permissionMode()
       const draft = await client.ensureAcpDraftSession({
         agentId: options.agentId,
         projectDir: cleanProjectDir,
-        permissionMode: permissionMode()
+        permissionMode: requestedPermissionMode
       })
-      if (seq !== acpWarmupSeq) return
+      if (!isCurrentTarget()) return
       targetSessionId = draft?.session?.id ?? null
       acpDraftSessionId.set(targetSessionId)
+      acpDraftOwner = targetSessionId
+        ? {
+            sessionId: targetSessionId,
+            agentId: options.agentId,
+            projectDir: cleanProjectDir,
+            permissionMode: requestedPermissionMode
+          }
+        : null
       if (draft?.status === 'auth_required') {
         const challenge = draft.challenge as
           | { message?: string | null; authUrl?: string | null; description?: string | null }
@@ -526,6 +679,7 @@ export async function ensureAcpComposerState(options: {
       }
       acpAuthChallenge.set(null)
     } else {
+      acpDraftOwner = null
       acpDraftSessionId.set(null)
       acpAuthChallenge.set(null)
     }
@@ -540,7 +694,7 @@ export async function ensureAcpComposerState(options: {
       client.getAcpSessionConfigOptions(targetSessionId),
       client.getAcpSessionCommands(targetSessionId)
     ])
-    if (seq !== acpWarmupSeq) return
+    if (!isCurrentTarget()) return
 
     if (cfgRes.status === 'fulfilled' && cfgRes.value?.options) {
       acpConfigOptions.set(cfgRes.value.options as AcpConfigOptionItem[])
@@ -553,7 +707,7 @@ export async function ensureAcpComposerState(options: {
       acpSessionCommands.set([])
     }
   } catch (error) {
-    if (seq === acpWarmupSeq) {
+    if (isCurrentTarget()) {
       acpConfigOptions.set([])
       acpSessionCommands.set([])
       acpConfigError.set(error instanceof Error ? error.message : String(error))

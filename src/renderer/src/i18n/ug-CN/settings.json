@@ -823,7 +823,14 @@
       },
       "applyFailed": "كىرگۈزۈش مەغلۇپ بولدى: {message}"
     },
-    "legacyBackupPassword": "Legacy encrypted backup password (optional)"
+    "legacyBackupPassword": "Legacy encrypted backup password (optional)",
+    "backupCount": "{count} زاپاس نۇسخا",
+    "filterBackupsPlaceholder": "ھۆججەت نامى ياكى چېسلا بويىچە زاپاسلارنى سۈزۈڭ...",
+    "incrementImportDescription": "ھازىرقى يەرلىك خاتىرىلەرنى ئۆچۈرمەي زاپاس نۇسخىدىكى سۆھبەت ۋە سانلىق مەلۇماتلارنى بىرلەشتۈرىدۇ.",
+    "overwriteImportDescription": "مەۋجۇت يەرلىك سانلىق مەلۇماتلارنى بۇ زاپاس كۆرۈنۈشى بىلەن پۈتۈنلەي ئالماشتۇرىدۇ (جەزملەشتۈرۈش كېرەك).",
+    "legacyBackupPasswordDescription": "پەقەت شىفىرلانغان كونا زاپاس نۇسخىلارنى ئەسلىگە كەلتۈرۈش ئۈچۈنلا كېرەك. ھەرگىز خاتىرىلەنمەيدۇ ياكى ساقلانمايدۇ.",
+    "secretMigrationSummary": "كونا: {legacy} · كۆچۈرۈلدى (dcn1): {migrated}",
+    "secretMigrationSummaryWithBackup": "كونا: {legacy} · كۆچۈرۈلدى (dcn1): {migrated} · زاپاس نۇسخا بار"
   },
   "dashboard": {
     "badge": "تاختىسىدىن پاڭلانغانلىقىنى قوللان",
@@ -1689,7 +1696,15 @@
     "separatorsHelper": "ھۆججەت ئايرىش بەلگىسى: ھەر بىر ئايرىغۇچ يېرىم كەڭلىكتىكى نەقىل (\"\") بىلەن ئورالغان بولۇپ، ئايرىغۇچلار ئوتتۇرىسىدا يېرىم كەڭلىكتىكى پەش (،) بىلەن ئايرىلىدۇ",
     "invalidSeparators": "ئىناۋەتسىز ئايرىلغۇچلار",
     "selectLanguage": "ئالدىنقى سەپبەلگىلەشنى تاللاڭ",
-    "separatorsPreset": "يۈكلەش ئالدىن تەڭشەكلەر"
+    "separatorsPreset": "يۈكلەش ئالدىن تەڭشەكلەر",
+    "externalTitle": "سىرتقى بىلىم ئامبىرى مۇلازىمىتى (RAGFlow / Dify / FastGPT)",
+    "externalDescription": "سىرتقى RAGFlow، Dify ۋە FastGPT بىلىم ئامبىرى ئۇلىنىشلىرىنى مۇستەقىل سەپلەڭ.",
+    "configCount": "{count} سەپلىمە",
+    "externalEmpty": "تېخى {name} ئۇلىنىشى سەپلەنمىدى.",
+    "datasetIds": "سانلىق مەلۇمات توپلىمى ID (پەش بىلەن ئايرىلىدۇ)",
+    "externalFieldsRequired": "چۈشەندۈرۈش، API ئاچقۇچى، سانلىق مەلۇمات ID ۋە ئادرېس ھەممىسى زۆرۈر.",
+    "datasetIdRequired": "ئاز دېگەندە بىر سانلىق مەلۇمات توپلىمى ID كىرگۈزۈڭ.",
+    "removeExternalConfigDesc": "{name} سەپلىمىسى «{description}» نى چىقىرىۋېتەمسىز؟"
   },
   "mcp": {
     "title": "MCP تەڭشەكلىرى",

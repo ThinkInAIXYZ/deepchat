@@ -823,7 +823,14 @@
       "webdavFolder": "Folder zdalny",
       "webdavFolderDescription": "Kopie zapasowe są zapisywane w tym folderze. DeepChat utworzy go, jeśli nie istnieje."
     },
-    "legacyBackupPassword": "Hasło starej zaszyfrowanej kopii zapasowej (opcjonalne)"
+    "legacyBackupPassword": "Hasło starej zaszyfrowanej kopii zapasowej (opcjonalne)",
+    "backupCount": "Kopie zapasowe: {count}",
+    "filterBackupsPlaceholder": "Filtruj kopie według nazwy pliku lub daty...",
+    "incrementImportDescription": "Scal sesje i dane z kopii zapasowej bez usuwania bieżących danych lokalnych.",
+    "overwriteImportDescription": "Całkowicie zastąp istniejące dane lokalne tą kopią zapasową (wymaga potwierdzenia).",
+    "legacyBackupPasswordDescription": "Wymagane tylko dla starszych zaszyfrowanych kopii. Nigdy nie jest zapisywane ani logowane.",
+    "secretMigrationSummary": "Starsze: {legacy} · Przeniesione (dcn1): {migrated}",
+    "secretMigrationSummaryWithBackup": "Starsze: {legacy} · Przeniesione (dcn1): {migrated} · Kopia dostępna"
   },
   "dashboard": {
     "badge": "Panel użytkowania",
@@ -1689,7 +1696,15 @@
     "separatorsHelper": "Separator segmentacji dokumentu, pojedynczy ogranicznik jest ujęty w podwójny cudzysłów („”), a ograniczniki oddziela się przecinkami (,)",
     "invalidSeparators": "Nieprawidłowy separator",
     "selectLanguage": "Wybierz ustawienie wstępne",
-    "separatorsPreset": "Ładowanie ustawień wstępnych"
+    "separatorsPreset": "Ładowanie ustawień wstępnych",
+    "externalTitle": "Zewnętrzne usługi baz wiedzy (RAGFlow / Dify / FastGPT)",
+    "externalDescription": "Niezależnie konfiguruj zewnętrzne konektory baz wiedzy RAGFlow, Dify i FastGPT.",
+    "configCount": "Konfiguracje: {count}",
+    "externalEmpty": "Nie skonfigurowano jeszcze połączeń {name}.",
+    "datasetIds": "Identyfikatory zbiorów danych (rozdzielone przecinkami)",
+    "externalFieldsRequired": "Opis, klucz API, identyfikator zbioru danych i punkt końcowy są wymagane.",
+    "datasetIdRequired": "Wprowadź co najmniej jeden identyfikator zbioru danych.",
+    "removeExternalConfigDesc": "Usunąć konfigurację {name} „{description}”?"
   },
   "mcp": {
     "title": "Ustawienia MCP",

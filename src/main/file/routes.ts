@@ -1,3 +1,4 @@
+import path from 'path'
 import type { FileServicePort } from '@shared/types/file'
 import {
   fileCopyImageRoute,
@@ -7,7 +8,8 @@ import {
   filePrepareFileRoute,
   fileReadFileRoute,
   fileSaveImageRoute,
-  fileWriteImageBase64Route
+  fileWriteImageBase64Route,
+  fileWriteTempBase64Route
 } from '@shared/contracts/routes'
 import { createRouteMap, type DeepchatRouteMap } from '@/routes/routeRegistry'
 
@@ -62,6 +64,17 @@ export function createFileRoutes(fileService: FileServicePort): DeepchatRouteMap
         const input = fileWriteImageBase64Route.input.parse(rawInput)
         return fileWriteImageBase64Route.output.parse({
           path: await fileService.writeImageBase64(input)
+        })
+      }
+    ],
+    [
+      fileWriteTempBase64Route.name,
+      async (rawInput) => {
+        const input = fileWriteTempBase64Route.input.parse(rawInput)
+        const safeName = path.basename(input.name) || 'attachment.tmp'
+        const binaryData = Buffer.from(input.contentBase64, 'base64')
+        return fileWriteTempBase64Route.output.parse({
+          path: await fileService.writeTemp({ name: safeName, content: binaryData })
         })
       }
     ],

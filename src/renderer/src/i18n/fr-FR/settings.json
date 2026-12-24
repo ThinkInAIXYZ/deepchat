@@ -449,7 +449,14 @@
       "webdavFolder": "Dossier distant",
       "webdavFolderDescription": "Les sauvegardes sont écrites dans ce dossier. DeepChat le crée s'il n'existe pas."
     },
-    "legacyBackupPassword": "Mot de passe de l’ancienne sauvegarde chiffrée (facultatif)"
+    "legacyBackupPassword": "Mot de passe de l’ancienne sauvegarde chiffrée (facultatif)",
+    "backupCount": "{count} sauvegarde(s)",
+    "filterBackupsPlaceholder": "Filtrer les sauvegardes par nom de fichier ou date...",
+    "incrementImportDescription": "Fusionner les sessions et données de la sauvegarde sans supprimer les enregistrements locaux.",
+    "overwriteImportDescription": "Remplacer complètement les données locales par cet instantané de sauvegarde (confirmation requise).",
+    "legacyBackupPasswordDescription": "Requis uniquement pour les anciennes sauvegardes chiffrées. Jamais journalisé ni enregistré.",
+    "secretMigrationSummary": "Ancien : {legacy} · Migré (dcn1) : {migrated}",
+    "secretMigrationSummaryWithBackup": "Ancien : {legacy} · Migré (dcn1) : {migrated} · Sauvegarde disponible"
   },
   "dashboard": {
     "badge": "Tableau de bord d'utilisation",
@@ -1315,7 +1322,15 @@
       "connectionSucceeded": "Connexion réussie",
       "connectionFailed": "Impossible de se connecter avec la configuration actuelle",
       "invalidBaseUrl": "Saisissez une adresse HTTP ou HTTPS sans identifiants ni paramètres de requête"
-    }
+    },
+    "externalTitle": "Services de base de connaissances externes (RAGFlow / Dify / FastGPT)",
+    "externalDescription": "Configurez indépendamment les connecteurs externes RAGFlow, Dify et FastGPT.",
+    "configCount": "{count} configuration(s)",
+    "externalEmpty": "Aucune connexion {name} configurée pour le moment.",
+    "datasetIds": "ID de jeux de données (séparés par des virgules)",
+    "externalFieldsRequired": "La description, la clé API, l’ID du jeu de données et le point de terminaison sont requis.",
+    "datasetIdRequired": "Saisissez au moins un ID de jeu de données.",
+    "removeExternalConfigDesc": "Supprimer la configuration {name} « {description} » ?"
   },
   "mcp": {
     "title": "Paramètres MCP",

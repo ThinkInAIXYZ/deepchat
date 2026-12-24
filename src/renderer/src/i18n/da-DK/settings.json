@@ -382,7 +382,14 @@
       "webdavFolder": "Fjernmappe",
       "webdavFolderDescription": "Sikkerhedskopier skrives til denne mappe. DeepChat opretter den, hvis den ikke findes."
     },
-    "legacyBackupPassword": "Adgangskode til gammel krypteret sikkerhedskopi (valgfri)"
+    "legacyBackupPassword": "Adgangskode til gammel krypteret sikkerhedskopi (valgfri)",
+    "backupCount": "{count} sikkerhedskopi(er)",
+    "filterBackupsPlaceholder": "Filtrer sikkerhedskopier efter filnavn eller dato...",
+    "incrementImportDescription": "Flet sessioner og data fra sikkerhedskopien uden at slette aktuelle lokale data.",
+    "overwriteImportDescription": "Erstat eksisterende lokale data helt med dette sikkerhedskopi-snapshot (kræver bekræftelse).",
+    "legacyBackupPasswordDescription": "Kræves kun til krypterede ældre sikkerhedskopier. Logges eller gemmes aldrig.",
+    "secretMigrationSummary": "Ældre: {legacy} · Migreret (dcn1): {migrated}",
+    "secretMigrationSummaryWithBackup": "Ældre: {legacy} · Migreret (dcn1): {migrated} · Sikkerhedskopi tilgængelig"
   },
   "dashboard": {
     "badge": "Brugsoverblik",
@@ -1248,7 +1255,15 @@
     "separatorsHelper": "Afgrænsere til dokumentdeling; en enkelt separator omsluttes af dobbelte anførselstegn (\"\") og flere separeres med komma",
     "invalidSeparators": "Ugyldig separator",
     "selectLanguage": "Vælg forudindstilling",
-    "separatorsPreset": "Indlæser forudindstillinger"
+    "separatorsPreset": "Indlæser forudindstillinger",
+    "externalTitle": "Eksterne vidensbasetjenester (RAGFlow / Dify / FastGPT)",
+    "externalDescription": "Konfigurer eksterne RAGFlow-, Dify- og FastGPT-vidensbaseforbindelser uafhængigt.",
+    "configCount": "{count} konfiguration(er)",
+    "externalEmpty": "Ingen {name}-forbindelser konfigureret endnu.",
+    "datasetIds": "Datasæt-ID’er (kommasepareret)",
+    "externalFieldsRequired": "Beskrivelse, API-nøgle, datasæt-ID og endpoint er påkrævet.",
+    "datasetIdRequired": "Indtast mindst ét datasæt-ID.",
+    "removeExternalConfigDesc": "Fjern {name}-konfigurationen \"{description}\"?"
   },
   "mcp": {
     "title": "MCP-indstillinger",

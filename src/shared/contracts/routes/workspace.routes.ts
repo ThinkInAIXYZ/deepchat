@@ -114,6 +114,34 @@ export const workspaceReadFilePreviewRoute = defineRouteContract({
   })
 })
 
+export const workspaceWriteFileRoute = defineRouteContract({
+  name: 'workspace.writeFile',
+  input: z.object({
+    path: z.string().min(1),
+    content: z.string()
+  }),
+  output: z.object({
+    written: z.boolean()
+  })
+})
+
+export const workspaceReadFileBase64Route = defineRouteContract({
+  name: 'workspace.readFileBase64',
+  input: z.object({
+    path: z.string().min(1),
+    maxBytes: z
+      .number()
+      .int()
+      .positive()
+      .max(25 * 1024 * 1024)
+      .optional()
+  }),
+  output: z.object({
+    base64: z.string(),
+    size: z.number().int().nonnegative()
+  })
+})
+
 export const workspaceResolveMarkdownLinkedFileRoute = defineRouteContract({
   name: 'workspace.resolveMarkdownLinkedFile',
   input: z.object({

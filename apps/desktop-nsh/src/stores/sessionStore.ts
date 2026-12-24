@@ -1,7 +1,12 @@
 import { computed, LayoutAnimation, reduceMotion, signal, Storage } from 'nsh'
-import { mkdir, readFile, writeFile } from 'fs/promises'
 import type { MessageFile, UserMessageInlineItem } from '@shared/types/agent-interface'
-import { coreStatus, createSessionClient, offlinePreviewMode } from '../api'
+import {
+  coreStatus,
+  createSessionClient,
+  offlinePreviewMode,
+  readUiPrefs,
+  writeUiPrefs
+} from '../api'
 import { pushToast, tr } from '../ui'
 import {
   archivedProjectPaths,
@@ -87,7 +92,6 @@ export const composerDraftsByKey = signal<Record<string, ComposerDraftState>>({}
 
 const SIDEBAR_GROUP_MODE_STORAGE_KEY = 'deepchat.nsh.sidebarGroupMode'
 const COMPOSER_DRAFTS_STORAGE_KEY = 'deepchat.nsh.composerDrafts.v1'
-const UI_PREFS_FILENAME = 'nsh-ui-prefs.json'
 
 interface PersistedNshUiPrefs {
   sidebarGroupMode?: 'project' | 'date'
@@ -98,22 +102,34 @@ let persistDraftsTimer: ReturnType<typeof setTimeout> | null = null
 let prefsWriteChain: Promise<void> = Promise.resolve()
 let sidebarGroupModeUserSet = false
 
-function resolveUiPrefsFilePath(): string | null {
+function resolveUiPrefsUserDataDir(): string | null {
+  if (offlinePreviewMode()) return null
   const dir = coreStatus().userDataPath?.trim()
-  if (!dir) return null
-  const clean = dir.replace(/[/\\]+$/, '')
-  return `${clean}/${UI_PREFS_FILENAME}`
+  return dir ? dir : null
 }
 
-async function readProfileUiPrefs(): Promise<PersistedNshUiPrefs | null> {
-  const filePath = resolveUiPrefsFilePath()
-  if (!filePath) return null
+function readProfileUiPrefsSync(): PersistedNshUiPrefs | null {
+  const userDataDir = resolveUiPrefsUserDataDir()
+  if (!userDataDir) return null
   try {
-    const raw = await readFile(filePath, 'utf8')
+    const raw = readUiPrefs(userDataDir)
+    if (!raw) return null
     const parsed = JSON.parse(raw) as PersistedNshUiPrefs
     return parsed && typeof parsed === 'object' ? parsed : null
   } catch {
     return null
+  }
+}
+
+function writeProfileUiPrefsSync(patch: Partial<PersistedNshUiPrefs>): boolean {
+  const userDataDir = resolveUiPrefsUserDataDir()
+  if (!userDataDir) return false
+  try {
+    const existing = readProfileUiPrefsSync() ?? {}
+    const merged: PersistedNshUiPrefs = { ...existing, ...patch }
+    return writeUiPrefs(JSON.stringify(merged, null, 2), userDataDir)
+  } catch {
+    return false
   }
 }
 
@@ -142,21 +158,11 @@ function collectPersistedNewThreadDrafts(): Record<string, ComposerDraftState> {
 }
 
 function enqueuePersistUiPrefs(patch: Partial<PersistedNshUiPrefs>): Promise<void> {
+  // Write profile-scoped UI preferences synchronously via deepchat-native so quick restarts
+  // and shutdown flushes never race with process termination.
+  writeProfileUiPrefsSync(patch)
+
   const run = async () => {
-    const filePath = resolveUiPrefsFilePath()
-    if (filePath) {
-      try {
-        const existing = (await readProfileUiPrefs()) ?? {}
-        const merged: PersistedNshUiPrefs = { ...existing, ...patch }
-        const dir = filePath.slice(0, filePath.lastIndexOf('/'))
-        if (dir) {
-          await mkdir(dir, { recursive: true }).catch(() => {})
-        }
-        await writeFile(filePath, JSON.stringify(merged, null, 2), 'utf8')
-      } catch {
-        // ignore fs persistence errors in sandboxed/read-only environments
-      }
-    }
     if (patch.sidebarGroupMode) {
       await Storage.setItem(SIDEBAR_GROUP_MODE_STORAGE_KEY, patch.sidebarGroupMode).catch(() => {})
     }
@@ -228,11 +234,20 @@ function applyHydratedNewThreadDrafts(
 
 export async function hydrateComposerDrafts(): Promise<void> {
   try {
-    const profilePrefs = await readProfileUiPrefs()
-    if (profilePrefs?.newThreadDrafts) {
-      applyHydratedNewThreadDrafts(profilePrefs.newThreadDrafts)
+    const userDataDir = resolveUiPrefsUserDataDir()
+    if (userDataDir) {
+      const profilePrefs = readProfileUiPrefsSync()
+      if (profilePrefs?.newThreadDrafts) {
+        applyHydratedNewThreadDrafts(profilePrefs.newThreadDrafts)
+      }
+      // If the user typed a draft before Core finished starting, flush it now.
+      const pendingDrafts = collectPersistedNewThreadDrafts()
+      if (Object.keys(pendingDrafts).length > 0 && !profilePrefs?.newThreadDrafts) {
+        writeProfileUiPrefsSync({ newThreadDrafts: pendingDrafts })
+      }
       return
     }
+    if (!offlinePreviewMode()) return
     const raw = await Storage.getItem(COMPOSER_DRAFTS_STORAGE_KEY)
     if (!raw) return
     const parsed = JSON.parse(raw) as Record<string, Partial<ComposerDraftState>>
@@ -292,14 +307,20 @@ function animateSingleRowMutation(): void {
 
 export async function hydrateSidebarGroupMode(): Promise<void> {
   try {
-    const profilePrefs = await readProfileUiPrefs()
-    const profileMode = profilePrefs?.sidebarGroupMode
-    if (profileMode === 'project' || profileMode === 'date') {
-      if (!sidebarGroupModeUserSet) {
+    const userDataDir = resolveUiPrefsUserDataDir()
+    if (userDataDir) {
+      if (sidebarGroupModeUserSet) {
+        writeProfileUiPrefsSync({ sidebarGroupMode: sidebarGroupMode() })
+        return
+      }
+      const profilePrefs = readProfileUiPrefsSync()
+      const profileMode = profilePrefs?.sidebarGroupMode
+      if (profileMode === 'project' || profileMode === 'date') {
         sidebarGroupMode.set(profileMode)
       }
       return
     }
+    if (!offlinePreviewMode()) return
     const local = await Storage.getItem(SIDEBAR_GROUP_MODE_STORAGE_KEY)
     if ((local === 'project' || local === 'date') && !sidebarGroupModeUserSet) {
       sidebarGroupMode.set(local)

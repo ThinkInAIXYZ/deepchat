@@ -449,7 +449,14 @@
       "webdavFolder": "遠端資料夾",
       "webdavFolderDescription": "備份會寫入此資料夾。資料夾不存在時 DeepChat 會自動建立。"
     },
-    "legacyBackupPassword": "舊加密備份密碼（選填）"
+    "legacyBackupPassword": "舊加密備份密碼（選填）",
+    "backupCount": "{count} 個備份",
+    "filterBackupsPlaceholder": "依檔案名稱或日期篩選備份...",
+    "incrementImportDescription": "合併備份中的工作階段與資料，不會刪除目前的本機記錄。",
+    "overwriteImportDescription": "使用備份快照完全取代目前的本機資料（需要確認）。",
+    "legacyBackupPasswordDescription": "僅於還原舊版加密備份時需要，密碼不會被記錄或儲存。",
+    "secretMigrationSummary": "舊憑證：{legacy} · 已遷移（dcn1）：{migrated}",
+    "secretMigrationSummaryWithBackup": "舊憑證：{legacy} · 已遷移（dcn1）：{migrated} · 已保留備份"
   },
   "dashboard": {
     "badge": "使用看板",
@@ -1315,7 +1322,15 @@
       "connectionSucceeded": "連線成功",
       "connectionFailed": "無法使用目前設定建立連線",
       "invalidBaseUrl": "請輸入不含帳號或查詢參數的 HTTP(S) 位址"
-    }
+    },
+    "externalTitle": "外部知識庫服務（RAGFlow / Dify / FastGPT）",
+    "externalDescription": "獨立設定外部 RAGFlow、Dify 與 FastGPT 知識庫連線。",
+    "configCount": "{count} 項設定",
+    "externalEmpty": "尚未設定 {name} 連線。",
+    "datasetIds": "資料集 ID（以半形逗號分隔）",
+    "externalFieldsRequired": "請填寫描述、API 金鑰、資料集 ID 與 API 位址。",
+    "datasetIdRequired": "請至少填寫一個資料集 ID。",
+    "removeExternalConfigDesc": "確定要移除 {name} 設定「{description}」嗎？"
   },
   "mcp": {
     "title": "MCP設定",

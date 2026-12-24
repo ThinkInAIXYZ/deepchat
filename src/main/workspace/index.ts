@@ -895,6 +895,78 @@ export class WorkspaceService implements WorkspaceServicePort {
     }
   }
 
+  async writeFile(filePath: string, content: string): Promise<void> {
+    const resolved = path.resolve(filePath)
+    let lstat: fs.Stats | null = null
+    try {
+      lstat = await fs.promises.lstat(resolved)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw err
+      }
+    }
+
+    if (lstat) {
+      if (!this.isPathAllowed(resolved)) {
+        console.warn(`[Workspace] Blocked write attempt for unauthorized path: ${filePath}`)
+        throw new Error('Path is not authorized for this workspace')
+      }
+      if (lstat.isSymbolicLink()) {
+        const realTarget = path.normalize(await fs.promises.realpath(resolved))
+        if (!this.allowedExactPaths.has(realTarget) && !this.getWorkspaceRootForPath(realTarget)) {
+          console.warn(`[Workspace] Blocked symlink write outside workspace: ${filePath}`)
+          throw new Error('Path is not authorized for this workspace')
+        }
+      }
+      const stat = await fs.promises.stat(resolved)
+      if (!stat.isFile()) {
+        throw new Error('Target path is not a file')
+      }
+      await fs.promises.writeFile(resolved, content, 'utf-8')
+      return
+    }
+
+    const realParent = this.normalizePathForAccess(path.dirname(resolved))
+    if (!this.getWorkspaceRootForPath(realParent)) {
+      console.warn(`[Workspace] Blocked write attempt for unauthorized path: ${filePath}`)
+      throw new Error('Path is not authorized for this workspace')
+    }
+    await fs.promises.writeFile(path.join(realParent, path.basename(resolved)), content, 'utf-8')
+  }
+
+  async readFileBase64(
+    filePath: string,
+    maxBytes = 25 * 1024 * 1024
+  ): Promise<{ base64: string; size: number }> {
+    if (!this.isPathAllowed(filePath)) {
+      console.warn(`[Workspace] Blocked binary read attempt for unauthorized path: ${filePath}`)
+      throw new Error('Path is not authorized for this workspace')
+    }
+    const normalizedTarget = path.normalize(await fs.promises.realpath(path.resolve(filePath)))
+    if (
+      !this.allowedExactPaths.has(normalizedTarget) &&
+      !this.getWorkspaceRootForPath(normalizedTarget)
+    ) {
+      console.warn(`[Workspace] Blocked binary read outside workspace: ${filePath}`)
+      throw new Error('Path is not authorized for this workspace')
+    }
+    const stat = await fs.promises.stat(normalizedTarget)
+    if (!stat.isFile()) {
+      throw new Error('Target path is not a file')
+    }
+    const effectiveLimit = Math.min(Math.max(1, maxBytes), 25 * 1024 * 1024)
+    if (stat.size > effectiveLimit) {
+      throw new Error(
+        `File size (${(stat.size / (1024 * 1024)).toFixed(1)} MB) exceeds inline preview limit.`
+      )
+    }
+    const bytes = await fs.promises.readFile(normalizedTarget)
+    return {
+      base64: bytes.toString('base64'),
+      size: bytes.byteLength
+    }
+  }
+
   async getGitStatus(workspacePath: string): Promise<WorkspaceGitState | null> {
     if (!this.isPathAllowed(workspacePath)) {
       console.warn(`[Workspace] Blocked git status attempt for unauthorized path: ${workspacePath}`)

@@ -9,13 +9,169 @@ mod supervisor;
 use crate::media_cache::{default_user_data_dir, resolve_media_uri};
 use crate::secret_store::{inspect_migration_status, run_atomic_migration};
 use crate::supervisor::{CoreStartOptions, CoreSupervisor};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use nsh_core::prelude::*;
-use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+const UI_PREFS_FILENAME: &str = "nsh-ui-prefs.json";
+const MAX_UI_PREFS_BYTES: usize = 2 * 1024 * 1024;
+const MAX_GRANTED_FILE_BYTES: usize = 25 * 1024 * 1024;
 
 fn shared_supervisor() -> &'static Arc<CoreSupervisor> {
     static INSTANCE: OnceLock<Arc<CoreSupervisor>> = OnceLock::new();
     INSTANCE.get_or_init(|| Arc::new(CoreSupervisor::new()))
+}
+
+fn granted_read_paths() -> &'static Mutex<HashSet<PathBuf>> {
+    static INSTANCE: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    INSTANCE.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn granted_write_paths() -> &'static Mutex<HashSet<PathBuf>> {
+    static INSTANCE: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    INSTANCE.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn ui_prefs_write_lock() -> &'static Mutex<()> {
+    static INSTANCE: OnceLock<Mutex<()>> = OnceLock::new();
+    INSTANCE.get_or_init(|| Mutex::new(()))
+}
+
+fn next_temp_seq() -> u64 {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
+fn resolve_user_data_root(user_data_path: Option<String>) -> PathBuf {
+    user_data_path
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(default_user_data_dir)
+}
+
+fn normalize_granted_read_path(path: &Path) -> Result<PathBuf, String> {
+    std::fs::canonicalize(path).map_err(|e| format!("failed to resolve file path: {e}"))
+}
+
+fn normalize_granted_write_path(path: &Path) -> Result<PathBuf, String> {
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| "save path must include a file name".to_string())?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| "save path must include a parent directory".to_string())?;
+    let resolved_parent = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    Ok(resolved_parent.join(file_name))
+}
+
+fn record_granted_read_path(path: &Path) {
+    if let Ok(canon) = normalize_granted_read_path(path) {
+        if let Ok(mut guard) = granted_read_paths().lock() {
+            guard.insert(canon);
+        }
+    }
+}
+
+fn record_granted_write_path(path: &Path) {
+    if let Ok(norm) = normalize_granted_write_path(path) {
+        if let Ok(mut guard) = granted_write_paths().lock() {
+            guard.insert(norm);
+        }
+    }
+}
+
+fn read_ui_prefs_at(root: &Path) -> Result<String, String> {
+    let path = root.join(UI_PREFS_FILENAME);
+    let meta = match std::fs::metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(format!("failed to stat UI prefs: {e}")),
+    };
+    if !meta.is_file() {
+        return Err("UI prefs path is not a file".into());
+    }
+    if meta.len() as usize > MAX_UI_PREFS_BYTES {
+        return Err("UI prefs file exceeds size limit".into());
+    }
+    std::fs::read_to_string(&path).map_err(|e| format!("failed to read UI prefs: {e}"))
+}
+
+fn write_ui_prefs_at(root: &Path, content: &str) -> Result<(), String> {
+    if content.len() > MAX_UI_PREFS_BYTES {
+        return Err("UI prefs payload exceeds size limit".into());
+    }
+    let parsed: serde_json::Value =
+        serde_json::from_str(content).map_err(|e| format!("invalid UI prefs JSON: {e}"))?;
+    if !parsed.is_object() {
+        return Err("UI prefs JSON must be an object".into());
+    }
+    let _guard = ui_prefs_write_lock()
+        .lock()
+        .map_err(|_| "UI prefs lock poisoned".to_string())?;
+    std::fs::create_dir_all(root).map_err(|e| format!("failed to create user data dir: {e}"))?;
+    let target = root.join(UI_PREFS_FILENAME);
+    let tmp = root.join(format!(
+        "{UI_PREFS_FILENAME}.tmp.{}.{}",
+        std::process::id(),
+        next_temp_seq()
+    ));
+    std::fs::write(&tmp, content.as_bytes())
+        .map_err(|e| format!("failed to write temporary UI prefs: {e}"))?;
+    if let Err(rename_err) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&target);
+        if let Err(retry_err) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!(
+                "failed to commit UI prefs: {rename_err}; retry: {retry_err}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn read_granted_file_blocking(path: &str, encoding: Option<&str>) -> Result<String, String> {
+    let canon = normalize_granted_read_path(Path::new(path))?;
+    let is_granted = granted_read_paths()
+        .lock()
+        .map_err(|_| "granted read path registry lock poisoned".to_string())?
+        .contains(&canon);
+    if !is_granted {
+        return Err("file path was not granted by a user open dialog".into());
+    }
+    let meta = std::fs::metadata(&canon).map_err(|e| format!("failed to stat file: {e}"))?;
+    if !meta.is_file() {
+        return Err("granted path is not a regular file".into());
+    }
+    if meta.len() as usize > MAX_GRANTED_FILE_BYTES {
+        return Err("file exceeds maximum allowed size (25 MB)".into());
+    }
+    let bytes = std::fs::read(&canon).map_err(|e| format!("failed to read file: {e}"))?;
+    match encoding.unwrap_or("utf8") {
+        "base64" => Ok(BASE64.encode(bytes)),
+        "utf8" | "utf-8" => {
+            String::from_utf8(bytes).map_err(|e| format!("file is not valid UTF-8: {e}"))
+        }
+        other => Err(format!("unsupported encoding: {other}")),
+    }
+}
+
+fn write_granted_file_blocking(path: &str, content: &str) -> Result<(), String> {
+    if content.len() > MAX_GRANTED_FILE_BYTES {
+        return Err("content exceeds maximum allowed size (25 MB)".into());
+    }
+    let norm = normalize_granted_write_path(Path::new(path))?;
+    let is_granted = granted_write_paths()
+        .lock()
+        .map_err(|_| "granted write path registry lock poisoned".to_string())?
+        .contains(&norm);
+    if !is_granted {
+        return Err("file path was not granted by a user save dialog".into());
+    }
+    std::fs::write(&norm, content.as_bytes()).map_err(|e| format!("failed to write file: {e}"))
 }
 
 /// DeepChat thin native bridge connecting NSH TSX to Headless Core, native sandbox HTTP,
@@ -151,6 +307,13 @@ impl CoreBridge {
         })
         .await
         .map_err(|e| format!("background open dialog error: {e}"))??;
+        if !val.get("canceled").and_then(serde_json::Value::as_bool).unwrap_or(true) {
+            if let Some(paths) = val.get("filePaths").and_then(serde_json::Value::as_array) {
+                for p in paths.iter().filter_map(serde_json::Value::as_str) {
+                    record_granted_read_path(Path::new(p));
+                }
+            }
+        }
         serde_json::to_string(&val).map_err(|e| e.to_string())
     }
 
@@ -174,7 +337,52 @@ impl CoreBridge {
         })
         .await
         .map_err(|e| format!("background save dialog error: {e}"))??;
+        if !val.get("canceled").and_then(serde_json::Value::as_bool).unwrap_or(true) {
+            if let Some(path) = val.get("filePath").and_then(serde_json::Value::as_str) {
+                record_granted_write_path(Path::new(path));
+            }
+        }
         serde_json::to_string(&val).map_err(|e| e.to_string())
+    }
+
+    /// Reads profile-scoped NSH UI preferences (`nsh-ui-prefs.json`) from `userData`.
+    /// Returns an empty string when the file does not yet exist.
+    pub fn read_ui_prefs(user_data_path: Option<String>) -> Result<String, String> {
+        let root = resolve_user_data_root(user_data_path);
+        read_ui_prefs_at(&root)
+    }
+
+    /// Atomically writes profile-scoped NSH UI preferences (`nsh-ui-prefs.json`) inside `userData`.
+    pub fn write_ui_prefs(content: String, user_data_path: Option<String>) -> Result<(), String> {
+        let root = resolve_user_data_root(user_data_path);
+        write_ui_prefs_at(&root, &content)
+    }
+
+    /// Reads a file previously selected by the user through `showOpenDialog`.
+    pub async fn read_granted_file(
+        path: String,
+        encoding: Option<String>,
+    ) -> Result<String, String> {
+        background(async move {
+            tokio::task::spawn_blocking(move || {
+                read_granted_file_blocking(&path, encoding.as_deref())
+            })
+            .await
+            .map_err(|e| format!("read granted file join error: {e}"))?
+        })
+        .await
+        .map_err(|e| format!("background read granted file error: {e}"))?
+    }
+
+    /// Writes UTF-8 content to a file path previously chosen by the user through `showSaveDialog`.
+    pub async fn write_granted_file(path: String, content: String) -> Result<(), String> {
+        background(async move {
+            tokio::task::spawn_blocking(move || write_granted_file_blocking(&path, &content))
+                .await
+                .map_err(|e| format!("write granted file join error: {e}"))?
+        })
+        .await
+        .map_err(|e| format!("background write granted file error: {e}"))?
     }
 
     /// Gracefully shuts down Headless Core and cleans up its local IPC endpoint.
@@ -268,5 +476,52 @@ impl SecretMigration {
             .unwrap_or_else(default_user_data_dir);
         let result = run_atomic_migration(&root, legacy_passphrase)?;
         serde_json::to_string(&result).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_prefs_round_trip_and_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read_ui_prefs_at(dir.path()).unwrap(), "");
+
+        let payload = r#"{"sidebarGroupMode":"date","newThreadDrafts":{"__new__::deepchat":{"text":"hello","attachments":[],"inlineItems":[]}}}"#;
+        write_ui_prefs_at(dir.path(), payload).unwrap();
+        assert_eq!(read_ui_prefs_at(dir.path()).unwrap(), payload);
+
+        // Non-object JSON must be rejected.
+        assert!(write_ui_prefs_at(dir.path(), "[1,2,3]").is_err());
+        assert!(write_ui_prefs_at(dir.path(), "not-json").is_err());
+    }
+
+    #[test]
+    fn granted_files_enforce_dialog_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let read_target = dir.path().join("prompts.json");
+        std::fs::write(&read_target, r#"[{"name":"hi"}]"#).unwrap();
+
+        // Reading without a dialog grant must fail.
+        assert!(read_granted_file_blocking(read_target.to_str().unwrap(), Some("utf8")).is_err());
+
+        record_granted_read_path(&read_target);
+        assert_eq!(
+            read_granted_file_blocking(read_target.to_str().unwrap(), Some("utf8")).unwrap(),
+            r#"[{"name":"hi"}]"#
+        );
+        assert_eq!(
+            read_granted_file_blocking(read_target.to_str().unwrap(), Some("base64")).unwrap(),
+            BASE64.encode(br#"[{"name":"hi"}]"#)
+        );
+
+        let write_target = dir.path().join("export.md");
+        // Writing without a dialog grant must fail.
+        assert!(write_granted_file_blocking(write_target.to_str().unwrap(), "# Export").is_err());
+
+        record_granted_write_path(&write_target);
+        write_granted_file_blocking(write_target.to_str().unwrap(), "# Export").unwrap();
+        assert_eq!(std::fs::read_to_string(&write_target).unwrap(), "# Export");
     }
 }

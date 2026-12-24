@@ -1,5 +1,6 @@
-import { effect, Scroll, signal, Text, View } from 'nsh'
+import { cleanup, effect, Scroll, signal, Text, View } from 'nsh'
 import type {
+  MemoryCommandRejectionReason,
   MemoryConflictItem,
   MemoryImpactPage,
   MemoryItem,
@@ -43,8 +44,58 @@ function formatScore(val: number): string {
   return Number.isFinite(val) ? val.toFixed(2) : '—'
 }
 
-function formatDays(val: number): string {
-  return Number.isFinite(val) ? `${val.toFixed(1)}d` : '—'
+const COMMAND_REJECTION_KEYS: Record<MemoryCommandRejectionReason, string> = {
+  unavailable: 'settings.deepchatAgents.memoryManager.commandRejected.unavailable',
+  'not-found': 'settings.deepchatAgents.memoryManager.commandRejected.notFound',
+  'invalid-state': 'settings.deepchatAgents.memoryManager.commandRejected.invalidState',
+  conflict: 'settings.deepchatAgents.memoryManager.commandRejected.conflict',
+  stale: 'settings.deepchatAgents.memoryManager.commandRejected.stale',
+  anchored: 'settings.deepchatAgents.memoryManager.commandRejected.anchored'
+}
+
+function formatCommandRejection(reason: string | undefined): string {
+  if (reason && reason in COMMAND_REJECTION_KEYS) {
+    return tr(COMMAND_REJECTION_KEYS[reason as MemoryCommandRejectionReason])
+  }
+  return tr('settings.deepchatAgents.memoryManager.actionFailed')
+}
+
+function formatCategoryLabel(category: AgentMemoryCategory | null | undefined): string {
+  if (!category) return tr('settings.deepchatAgents.memoryManager.categoryUncategorized')
+  return tr(`settings.deepchatAgents.memoryManager.category.${category}`)
+}
+
+function formatKindLabel(kind: string): string {
+  switch (kind) {
+    case 'semantic':
+      return tr('settings.deepchatAgents.memoryManager.kindSemantic')
+    case 'episodic':
+      return tr('settings.deepchatAgents.memoryManager.kindEpisodic')
+    case 'reflection':
+      return tr('settings.deepchatAgents.memoryManager.health.kind.reflection')
+    case 'persona':
+      return tr('settings.deepchatAgents.memoryManager.health.kind.persona')
+    case 'working':
+      return tr('settings.deepchatAgents.memoryManager.health.kind.working')
+    default:
+      return kind
+  }
+}
+
+const MEMORY_STATUS_KEYS = new Set([
+  'pending_embedding',
+  'embedded',
+  'error',
+  'fts_only',
+  'archived',
+  'conflicted'
+])
+
+function formatStatusLabel(status: string): string {
+  if (MEMORY_STATUS_KEYS.has(status)) {
+    return tr(`settings.deepchatAgents.memoryManager.status.${status}`)
+  }
+  return status
 }
 
 function formatShortDate(ts: number): string {
@@ -77,6 +128,7 @@ export function MemoryListBrowserSection(props: {
   const loadError = signal<string | null>(null)
 
   const searchQuery = signal('')
+  const appliedSearchQuery = signal('')
   const searchResults = signal<MemorySearchResult[]>([])
   const searchLoading = signal(false)
   const searchError = signal<string | null>(null)
@@ -142,6 +194,21 @@ export function MemoryListBrowserSection(props: {
   let searchSeq = 0
   let detailSeq = 0
   let lastAgent = ''
+  let searchTimer: ReturnType<typeof setTimeout> | null = null
+  let disposed = false
+
+  const clearSearchTimer = () => {
+    if (searchTimer !== null) {
+      clearTimeout(searchTimer)
+      searchTimer = null
+    }
+  }
+
+  cleanup(() => {
+    disposed = true
+    clearSearchTimer()
+    searchSeq += 1
+  })
 
   const clearExpandedDetails = () => {
     detailSeq += 1
@@ -212,29 +279,71 @@ export function MemoryListBrowserSection(props: {
     }
   }
 
-  const runSearch = async (query: string) => {
-    const trimmed = query.trim()
+  const isCurrentSearch = (aid: string, query: string, seq: number): boolean =>
+    !disposed && seq === searchSeq && props.agentId() === aid && searchQuery().trim() === query
+
+  const executeSearch = async (aid: string, query: string, seq: number) => {
+    if (!isCurrentSearch(aid, query, seq)) return
+    if (coreStatus().state !== 'ready') {
+      searchLoading.set(false)
+      return
+    }
+    searchLoading.set(true)
+    searchError.set(null)
+    try {
+      const res = await createMemoryClient().search(aid, query, { limit: 50 })
+      if (!isCurrentSearch(aid, query, seq)) return
+      searchResults.set(Array.isArray(res) ? res : [])
+      appliedSearchQuery.set(query)
+    } catch (error) {
+      if (!isCurrentSearch(aid, query, seq)) return
+      searchResults.set([])
+      appliedSearchQuery.set('')
+      searchError.set(
+        error instanceof Error
+          ? error.message
+          : tr('settings.deepchatAgents.memoryManager.searchFailed')
+      )
+    } finally {
+      if (isCurrentSearch(aid, query, seq)) {
+        searchLoading.set(false)
+      }
+    }
+  }
+
+  const queueSearch = (value: string, options?: { immediate?: boolean }) => {
+    clearSearchTimer()
+    const query = value.trim()
     const seq = ++searchSeq
     searchError.set(null)
-    if (!trimmed) {
+    if (!query) {
+      appliedSearchQuery.set('')
       searchResults.set([])
       searchLoading.set(false)
       return
     }
-    if (coreStatus().state !== 'ready') return
-    const aid = props.agentId()
-    searchLoading.set(true)
-    try {
-      const res = await createMemoryClient().search(aid, trimmed, { limit: 50 })
-      if (seq !== searchSeq || props.agentId() !== aid) return
-      searchResults.set(Array.isArray(res) ? res : [])
-    } catch (error) {
-      if (seq !== searchSeq || props.agentId() !== aid) return
+    if (appliedSearchQuery() !== query) {
+      appliedSearchQuery.set('')
       searchResults.set([])
-      searchError.set(error instanceof Error ? error.message : tr('common.error.requestFailed'))
-    } finally {
-      if (seq === searchSeq) searchLoading.set(false)
     }
+    if (coreStatus().state !== 'ready') {
+      searchLoading.set(false)
+      return
+    }
+    const aid = props.agentId()
+    if (!aid) {
+      searchLoading.set(false)
+      return
+    }
+    if (options?.immediate) {
+      void executeSearch(aid, query, seq)
+      return
+    }
+    searchLoading.set(true)
+    searchTimer = setTimeout(() => {
+      searchTimer = null
+      void executeSearch(aid, query, seq)
+    }, 200)
   }
 
   effect(() => {
@@ -242,12 +351,20 @@ export function MemoryListBrowserSection(props: {
     const _tick = props.refreshTick()
     void _tick
     if (coreStatus().state !== 'ready') return
+    const agentChanged = lastAgent !== aid
+    if (agentChanged) {
+      lastAgent = aid
+      clearSearchTimer()
+      searchSeq += 1
+    }
     queueMicrotask(() => {
-      if (lastAgent !== aid) {
-        lastAgent = aid
+      if (disposed || props.agentId() !== aid) return
+      if (agentChanged) {
         searchQuery.set('')
+        appliedSearchQuery.set('')
         searchResults.set([])
         searchError.set(null)
+        searchLoading.set(false)
         categoryFilter.set('all')
         expandedMemory.set(null)
         navigationStack.set([])
@@ -255,8 +372,8 @@ export function MemoryListBrowserSection(props: {
         clearExpandedDetails()
       }
       void loadMemories(false)
-      if (searchQuery().trim()) {
-        void runSearch(searchQuery())
+      if (!agentChanged && searchQuery().trim()) {
+        queueSearch(searchQuery(), { immediate: true })
       }
     })
   })
@@ -304,7 +421,7 @@ export function MemoryListBrowserSection(props: {
     if (!item || savingEdit() || coreStatus().state !== 'ready') return
     const content = editContent().trim()
     if (!content) {
-      inlineError.set('Memory content cannot be empty.')
+      inlineError.set(tr('settings.memory.redesign.contentPlaceholder'))
       return
     }
     savingEdit.set(true)
@@ -319,11 +436,18 @@ export function MemoryListBrowserSection(props: {
         importance
       })
       if (res.action === 'noop') {
-        inlineError.set(`Edit rejected (${res.reason ?? 'noop'})`)
+        inlineError.set(
+          res.reason === 'conflict'
+            ? tr('settings.deepchatAgents.memoryManager.commandRejected.conflict')
+            : res.reason === 'duplicate'
+              ? tr('settings.deepchatAgents.memoryManager.addDuplicate')
+              : tr('settings.memory.redesign.editRejected')
+        )
         return
       }
       editingInline.set(false)
       await loadMemories(false)
+      if (searchQuery().trim()) queueSearch(searchQuery(), { immediate: true })
       props.onMutated()
       pushToast({ title: tr('common.saved'), tone: 'success', durationMs: 1800 })
     } catch (error) {
@@ -337,7 +461,7 @@ export function MemoryListBrowserSection(props: {
     const content = createContent().trim()
     if (!content || creating()) return
     if (coreStatus().state !== 'ready') {
-      createError.set('Core runtime is unavailable.')
+      createError.set(tr('settings.deepchatAgents.memoryManager.commandRejected.unavailable'))
       return
     }
     creating.set(true)
@@ -351,12 +475,17 @@ export function MemoryListBrowserSection(props: {
         importance: IMPORTANCE_VALUES[createImportance()]
       })
       if (res.action === 'noop') {
-        createError.set(`Memory not added (${res.reason ?? 'noop'})`)
+        createError.set(
+          res.reason === 'duplicate'
+            ? tr('settings.deepchatAgents.memoryManager.addDuplicate')
+            : tr('settings.deepchatAgents.memoryManager.addSkipped')
+        )
         return
       }
       createOpen.set(false)
       createContent.set('')
       await loadMemories(false)
+      if (searchQuery().trim()) queueSearch(searchQuery(), { immediate: true })
       props.onMutated()
       pushToast({ title: tr('settings.memory.redesign.addMemory'), tone: 'success' })
     } catch (error) {
@@ -454,10 +583,11 @@ export function MemoryListBrowserSection(props: {
           ? await client.archive(props.agentId(), item.id)
           : await client.restore(props.agentId(), item.id)
       if (res.action === 'rejected') {
-        inlineError.set(`Action rejected: ${res.reason}`)
+        inlineError.set(formatCommandRejection(res.reason))
         return
       }
       await loadMemories(false)
+      if (searchQuery().trim()) queueSearch(searchQuery(), { immediate: true })
       props.onMutated()
       pushToast({
         title:
@@ -514,13 +644,14 @@ export function MemoryListBrowserSection(props: {
           entry.revision
         )
         if (res.action === 'rejected') {
-          deleteError.set(`Archive derived memory rejected: ${res.reason}`)
+          deleteError.set(tr('settings.memory.redesign.impactStatusRejected'))
         }
       }
       const refreshed = await client.getImpact(props.agentId(), target.id, { limit: 20 })
       impactItems.set(refreshed?.items ?? [])
       selectedImpactIds.set([])
       await loadMemories(false)
+      if (searchQuery().trim()) queueSearch(searchQuery(), { immediate: true })
       props.onMutated()
     } catch (error) {
       deleteError.set(error instanceof Error ? error.message : tr('common.error.operationFailed'))
@@ -537,7 +668,7 @@ export function MemoryListBrowserSection(props: {
     try {
       const res = await createMemoryClient().remove(props.agentId(), target.id)
       if (res.action === 'rejected') {
-        deleteError.set(`Delete rejected: ${res.reason}`)
+        deleteError.set(formatCommandRejection(res.reason))
         return
       }
       if (expandedMemory()?.id === target.id) {
@@ -546,6 +677,7 @@ export function MemoryListBrowserSection(props: {
       }
       pendingDelete.set(null)
       await loadMemories(false)
+      if (searchQuery().trim()) queueSearch(searchQuery(), { immediate: true })
       props.onMutated()
       pushToast({ title: tr('common.delete'), tone: 'success', durationMs: 1800 })
     } catch (error) {
@@ -555,9 +687,11 @@ export function MemoryListBrowserSection(props: {
     }
   }
 
+  const hasActiveSearchQuery = () => searchQuery().trim().length > 0
+
   const visibleRows = (): MemoryItem[] => {
     const q = searchQuery().trim()
-    const base: MemoryItem[] = q ? searchResults() : memories()
+    const base: MemoryItem[] = q ? (appliedSearchQuery() === q ? searchResults() : []) : memories()
     const cat = categoryFilter()
     const showArch = includeArchived()
     const filtered = base.filter((m) => {
@@ -566,17 +700,31 @@ export function MemoryListBrowserSection(props: {
       if (cat !== 'all') return m.category === cat
       return true
     })
-    // Keep currently inspected memory visible if navigated via lineage
+    // Keep currently inspected memory visible when editing or navigating via lineage
     const exp = expandedMemory()
-    if (exp && !filtered.some((m) => m.id === exp.id)) {
+    if (
+      exp &&
+      !filtered.some((m) => m.id === exp.id) &&
+      (!q || editingInline() || navigationStack().length > 0)
+    ) {
       return [exp, ...filtered]
     }
     return filtered
   }
 
+  const emptyMessage = () => {
+    if (hasActiveSearchQuery()) {
+      return tr('settings.deepchatAgents.memoryManager.noSearchResults')
+    }
+    if (categoryFilter() !== 'all') {
+      return tr('settings.deepchatAgents.memoryManager.noCategoryResults')
+    }
+    return tr('settings.deepchatAgents.memoryManager.emptyMemories')
+  }
+
   const categoryItems = () => [
     { value: 'all', title: tr('settings.deepchatAgents.memoryManager.categoryFilterAll') },
-    ...AGENT_MEMORY_CATEGORIES.map((c) => ({ value: c, title: c })),
+    ...AGENT_MEMORY_CATEGORIES.map((c) => ({ value: c, title: formatCategoryLabel(c) })),
     {
       value: 'uncategorized',
       title: tr('settings.deepchatAgents.memoryManager.categoryUncategorized')
@@ -588,7 +736,7 @@ export function MemoryListBrowserSection(props: {
       value: '__none__',
       title: tr('settings.deepchatAgents.memoryManager.categoryUncategorized')
     },
-    ...AGENT_MEMORY_CATEGORIES.map((c) => ({ value: c, title: c }))
+    ...AGENT_MEMORY_CATEGORIES.map((c) => ({ value: c, title: formatCategoryLabel(c) }))
   ]
 
   const importanceItems = () => [
@@ -607,21 +755,22 @@ export function MemoryListBrowserSection(props: {
             placeholder={tr('settings.deepchatAgents.memoryManager.searchPlaceholder')}
             onChange={(v) => {
               searchQuery.set(v)
-              if (!v.trim()) {
-                searchResults.set([])
-                searchError.set(null)
-              }
+              queueSearch(v)
             }}
-            onSubmit={(val) => void runSearch(val)}
+            onSubmit={(val) => {
+              searchQuery.set(val)
+              queueSearch(val, { immediate: true })
+            }}
           />
         </View>
         <Button
+          testID="memory-search-btn"
           variant="outline"
           size="sm"
           icon="search"
           loading={searchLoading()}
-          label={tr('settings.knowledgeBase.searchKnowledge')}
-          onPress={() => void runSearch(searchQuery())}
+          label={tr('settings.deepchatAgents.memoryManager.searchPlaceholder')}
+          onPress={() => queueSearch(searchQuery(), { immediate: true })}
         />
         <View class="w-36">
           <Select
@@ -658,17 +807,27 @@ export function MemoryListBrowserSection(props: {
         <InlineError message={loadError()!} onRetry={() => void loadMemories(false)} />
       </If>
       <If when={Boolean(searchError())}>
-        <InlineError message={searchError()!} onRetry={() => void runSearch(searchQuery())} />
+        <InlineError
+          message={searchError()!}
+          onRetry={() => queueSearch(searchQuery(), { immediate: true })}
+        />
       </If>
 
-      <If when={loading() && memories().length === 0}>
+      <If
+        when={(loading() && memories().length === 0) || (hasActiveSearchQuery() && searchLoading())}
+      >
         <Text class="text-xs text-muted-foreground py-4 text-center">{tr('common.loading')}</Text>
       </If>
 
-      <If when={!loading() && visibleRows().length === 0}>
-        <Text class="text-xs text-muted-foreground py-4 text-center">
-          No memories match the current filter.
-        </Text>
+      <If
+        when={
+          !loading() &&
+          !(hasActiveSearchQuery() && searchLoading()) &&
+          !searchError() &&
+          visibleRows().length === 0
+        }
+      >
+        <Text class="text-xs text-muted-foreground py-4 text-center">{emptyMessage()}</Text>
       </If>
 
       <View class="gap-2">
@@ -685,12 +844,12 @@ export function MemoryListBrowserSection(props: {
                   <View class="flex-1 min-w-0 gap-1">
                     <Text class="text-xs text-foreground">{mem().content}</Text>
                     <View class="flex-row flex-wrap items-center gap-1.5">
-                      <Badge label={mem().kind} variant="outline" />
+                      <Badge label={formatKindLabel(mem().kind)} variant="outline" />
                       <If when={Boolean(mem().category)}>
-                        <Badge label={mem().category!} variant="secondary" />
+                        <Badge label={formatCategoryLabel(mem().category)} variant="secondary" />
                       </If>
                       <Badge
-                        label={mem().status}
+                        label={formatStatusLabel(mem().status)}
                         variant={
                           mem().status === 'archived'
                             ? 'warning'
@@ -767,7 +926,7 @@ export function MemoryListBrowserSection(props: {
                           variant="outline"
                           size="sm"
                           icon="arrow-left"
-                          label="Back to previous memory"
+                          label={tr('common.back')}
                           onPress={goBackMemory}
                         />
                       </View>
@@ -830,14 +989,19 @@ export function MemoryListBrowserSection(props: {
 
                     <View class="flex-row flex-wrap gap-2 text-xs text-muted-foreground">
                       <Badge label={`ID: ${mem().id.slice(0, 12)}`} variant="outline" />
-                      <Badge label={`Scope: ${mem().scopeType}`} variant="outline" />
                       <Badge
-                        label={`Importance: ${formatScore(mem().importance)}`}
+                        label={tr('settings.memory.redesign.kindLine', {
+                          kind: formatKindLabel(mem().kind)
+                        })}
+                        variant="outline"
+                      />
+                      <Badge
+                        label={`${tr('settings.memory.redesign.importanceLabel')}: ${formatScore(mem().importance)}`}
                         variant="secondary"
                       />
                       <If when={Boolean(mem().sourceSession)}>
                         <Badge
-                          label={`Session: ${mem().sourceSession!.slice(0, 10)}`}
+                          label={`${tr('settings.memory.redesign.sourceConversation')}: ${mem().sourceSession!.slice(0, 10)}`}
                           variant="outline"
                         />
                       </If>
@@ -1108,24 +1272,43 @@ export function MemoryListBrowserSection(props: {
                                 }
                               />
                               <Badge
-                                label={`Recallable: ${lifecycle()!.recallable ? 'yes' : 'no'}`}
+                                label={
+                                  lifecycle()!.recallable
+                                    ? tr(
+                                        'settings.deepchatAgents.memoryManager.lifecycle.recall.title'
+                                      )
+                                    : tr(
+                                        'settings.deepchatAgents.memoryManager.lifecycle.recall.notRecallable'
+                                      )
+                                }
                                 variant="outline"
                               />
                               <Badge
-                                label={`Decay: ${formatScore(lifecycle()!.forget.decayScore)}`}
+                                label={`${tr('settings.deepchatAgents.memoryManager.lifecycle.forget.score')}: ${formatScore(lifecycle()!.forget.decayScore)}`}
                                 variant="outline"
                               />
                               <Badge
-                                label={`Age: ${formatDays(lifecycle()!.forget.ageDays)} / Half-life: ${formatDays(lifecycle()!.forget.halfLifeDays)}`}
+                                label={`${tr('settings.deepchatAgents.memoryManager.lifecycle.forget.age')}: ${formatScore(lifecycle()!.forget.ageDays)} · ${tr('settings.deepchatAgents.memoryManager.lifecycle.forget.halfLife')}: ${formatScore(lifecycle()!.forget.halfLifeDays)}`}
                                 variant="outline"
                               />
                             </View>
                             <If when={Boolean(lifecycle()!.recall)}>
                               <Text class="text-xs text-muted-foreground">
                                 {tr('settings.deepchatAgents.memoryManager.lifecycle.recall.title')}
-                                : final {formatScore(lifecycle()!.recall!.final)} · sim{' '}
-                                {formatScore(lifecycle()!.recall!.similarity)} · recency{' '}
-                                {formatScore(lifecycle()!.recall!.recency)} · imp{' '}
+                                :{' '}
+                                {tr('settings.deepchatAgents.memoryManager.lifecycle.recall.final')}{' '}
+                                {formatScore(lifecycle()!.recall!.final)} ·{' '}
+                                {tr(
+                                  'settings.deepchatAgents.memoryManager.lifecycle.recall.similarity'
+                                )}{' '}
+                                {formatScore(lifecycle()!.recall!.similarity)} ·{' '}
+                                {tr(
+                                  'settings.deepchatAgents.memoryManager.lifecycle.recall.recency'
+                                )}{' '}
+                                {formatScore(lifecycle()!.recall!.recency)} ·{' '}
+                                {tr(
+                                  'settings.deepchatAgents.memoryManager.lifecycle.recall.importance'
+                                )}{' '}
                                 {formatScore(lifecycle()!.recall!.importance)}
                               </Text>
                             </If>
@@ -1135,7 +1318,12 @@ export function MemoryListBrowserSection(props: {
                                 ? tr(
                                     'settings.deepchatAgents.memoryManager.lifecycle.archive.eligible'
                                   )
-                                : `oldEnough=${lifecycle()!.archiveEligibility.oldEnough ? 'yes' : 'no'}, decayed=${lifecycle()!.archiveEligibility.decayedEnough ? 'yes' : 'no'}, active=${lifecycle()!.archiveEligibility.active ? 'yes' : 'no'}, exempt=${lifecycle()!.archiveEligibility.exempt ? 'yes' : 'no'}`}
+                                : [
+                                    `${lifecycle()!.archiveEligibility.oldEnough ? '✓' : '✗'} ${tr('settings.deepchatAgents.memoryManager.lifecycle.archive.oldEnough')}`,
+                                    `${lifecycle()!.archiveEligibility.decayedEnough ? '✓' : '✗'} ${tr('settings.deepchatAgents.memoryManager.lifecycle.archive.decayedEnough')}`,
+                                    `${lifecycle()!.archiveEligibility.active ? '✓' : '✗'} ${tr('settings.deepchatAgents.memoryManager.lifecycle.archive.active')}`,
+                                    `${!lifecycle()!.archiveEligibility.exempt ? '✓' : '✗'} ${tr('settings.deepchatAgents.memoryManager.lifecycle.archive.notExempt')}`
+                                  ].join(' · ')}
                             </Text>
                           </View>
                         </If>
@@ -1266,14 +1454,16 @@ export function MemoryListBrowserSection(props: {
             <View class="gap-2 rounded-md border border-border bg-background p-2.5">
               <View class="flex-row items-center justify-between gap-2">
                 <Text class="text-xs font-medium text-foreground">
-                  Derived Memories Impacted ({impactItems().length})
+                  {tr('settings.memory.redesign.impactTitle')} ({impactItems().length})
                 </Text>
                 <Button
                   variant="outline"
                   size="sm"
                   loading={archivingImpact()}
                   disabled={selectedImpactIds().length === 0}
-                  label={`Archive Selected (${selectedImpactIds().length})`}
+                  label={tr('settings.memory.redesign.impactArchiveSelected', {
+                    count: selectedImpactIds().length
+                  })}
                   onPress={() => void archiveSelectedImpacts()}
                 />
               </View>
@@ -1377,7 +1567,7 @@ export function MemoryPersonaReviewSection(props: {
           ? await client.approvePersonaDraft(aid, draftId)
           : await client.rejectPersonaDraft(aid, draftId)
       if (res.action === 'rejected') {
-        actionError.set(`Persona draft action rejected: ${res.reason}`)
+        actionError.set(formatCommandRejection(res.reason))
         await loadAll()
         return
       }
@@ -1409,7 +1599,7 @@ export function MemoryPersonaReviewSection(props: {
         !version.isAnchor
       )
       if (res.action === 'rejected') {
-        actionError.set(`Anchor update rejected: ${res.reason}`)
+        actionError.set(formatCommandRejection(res.reason))
       }
       await loadAll()
       props.onMutated()
@@ -1428,7 +1618,7 @@ export function MemoryPersonaReviewSection(props: {
     try {
       const res = await createMemoryClient().rollbackPersona(props.agentId(), target.id)
       if (res.action === 'rejected') {
-        actionError.set(`Rollback rejected: ${res.reason}`)
+        actionError.set(formatCommandRejection(res.reason))
         return
       }
       pendingRollback.set(null)
@@ -1456,7 +1646,7 @@ export function MemoryPersonaReviewSection(props: {
     try {
       const res = await createMemoryClient().resolveConflict(props.agentId(), challengerId, outcome)
       if (res.action === 'rejected') {
-        actionError.set(`Conflict resolution rejected: ${res.reason}`)
+        actionError.set(formatCommandRejection(res.reason))
       }
       await loadAll()
       props.onMutated()
@@ -1472,19 +1662,20 @@ export function MemoryPersonaReviewSection(props: {
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2 flex-wrap">
           <Badge
-            label={
-              props.personaEvolutionEnabled()
-                ? 'Persona evolution: enabled'
-                : 'Persona evolution: disabled'
-            }
+            label={`${tr('settings.deepchatAgents.personaEvolutionTitle')}: ${
+              props.personaEvolutionEnabled() ? tr('common.enabled') : tr('common.disabled')
+            }`}
             variant={props.personaEvolutionEnabled() ? 'success' : 'outline'}
           />
           <Badge
-            label={`Pending drafts: ${drafts().length}`}
+            label={tr('settings.memory.redesign.personaDraftBadge', { count: drafts().length })}
             variant={drafts().length > 0 ? 'warning' : 'secondary'}
           />
           <If when={conflicts().length > 0}>
-            <Badge label={`Conflicts: ${conflicts().length}`} variant="destructive" />
+            <Badge
+              label={tr('settings.memory.redesign.conflictBadge', { count: conflicts().length })}
+              variant="destructive"
+            />
           </If>
         </View>
         <Button
@@ -1512,8 +1703,10 @@ export function MemoryPersonaReviewSection(props: {
         <If when={drafts().length === 0 && !loading()}>
           <Text class="text-xs text-muted-foreground">
             {props.expectedDraftCount() > 0
-              ? 'Loading pending persona drafts...'
-              : 'No pending persona evolution drafts awaiting review.'}
+              ? tr('common.loading')
+              : props.personaEvolutionEnabled()
+                ? tr('settings.deepchatAgents.memoryManager.personaEvolutionOnHint')
+                : tr('settings.deepchatAgents.memoryManager.personaEvolutionOffHint')}
           </Text>
         </If>
         <Each of={drafts()}>
@@ -1578,8 +1771,12 @@ export function MemoryPersonaReviewSection(props: {
             {(c) => (
               <View class="rounded-lg border border-border bg-background p-3 gap-2">
                 <View class="gap-1.5">
-                  <Text class="text-xs text-muted-foreground">Existing: {c().target.content}</Text>
-                  <Text class="text-xs text-foreground">New: {c().challenger.content}</Text>
+                  <Text class="text-xs text-muted-foreground">
+                    {tr('settings.memory.redesign.conflictExisting')}: {c().target.content}
+                  </Text>
+                  <Text class="text-xs text-foreground">
+                    {tr('settings.memory.redesign.conflictNew')}: {c().challenger.content}
+                  </Text>
                 </View>
                 <View class="flex-row flex-wrap justify-end gap-1.5">
                   <Button

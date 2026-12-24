@@ -1,10 +1,10 @@
 import { Scroll, signal, Text, token, View, WebView } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
-import { readFile } from 'fs/promises'
 import {
   coreStatus,
   createModelClient,
   createSessionClient,
+  readGrantedFile,
   registerSandboxHtmlView,
   showNativeOpenDialog
 } from '../../api'
@@ -297,11 +297,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
     if (picked.canceled || !picked.filePaths[0]) return
     const filePath = picked.filePaths[0]
     try {
-      const bytes = await readFile(filePath)
-      const base64 =
-        typeof Buffer !== 'undefined'
-          ? Buffer.from(bytes).toString('base64')
-          : btoa(String.fromCharCode(...bytes))
+      const base64 = await readGrantedFile(filePath, 'base64')
       const ext = filePath.split('.').pop()?.toLowerCase() || 'wav'
       const mimeMap: Record<string, string> = {
         wav: 'audio/wav',

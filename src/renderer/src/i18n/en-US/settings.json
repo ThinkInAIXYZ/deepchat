@@ -823,7 +823,14 @@
       },
       "applyFailed": "Import failed: {message}"
     },
-    "legacyBackupPassword": "Legacy encrypted backup password (optional)"
+    "legacyBackupPassword": "Legacy encrypted backup password (optional)",
+    "backupCount": "{count} backup(s)",
+    "filterBackupsPlaceholder": "Filter backups by file name or date...",
+    "incrementImportDescription": "Merge sessions and data from the backup without deleting current local records.",
+    "overwriteImportDescription": "Replace existing local data completely with this backup snapshot (requires confirmation).",
+    "legacyBackupPasswordDescription": "Required only for encrypted legacy backups. Never logged or stored.",
+    "secretMigrationSummary": "Legacy: {legacy} · Migrated (dcn1): {migrated}",
+    "secretMigrationSummaryWithBackup": "Legacy: {legacy} · Migrated (dcn1): {migrated} · Backup available"
   },
   "dashboard": {
     "badge": "Usage Dashboard",
@@ -1689,7 +1696,15 @@
     "separatorsHelper": "Document segmentation delimiter, a single delimiter is enclosed in double quotes (\"\"), and delimiters are separated by commas (,)",
     "invalidSeparators": "Invalid separator",
     "selectLanguage": "Select a preset",
-    "separatorsPreset": "Loading presets"
+    "separatorsPreset": "Loading presets",
+    "externalTitle": "External Knowledge Services (RAGFlow / Dify / FastGPT)",
+    "externalDescription": "Configure external RAGFlow, Dify, and FastGPT knowledge base connectors independently.",
+    "configCount": "{count} config(s)",
+    "externalEmpty": "No {name} connections configured yet.",
+    "datasetIds": "Dataset IDs (comma-separated)",
+    "externalFieldsRequired": "Description, API key, dataset ID, and endpoint are all required.",
+    "datasetIdRequired": "Enter at least one dataset ID.",
+    "removeExternalConfigDesc": "Remove {name} configuration \"{description}\"?"
   },
   "mcp": {
     "title": "MCP Settings",

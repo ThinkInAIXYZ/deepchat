@@ -1,12 +1,13 @@
-import { readFile, writeFile } from 'fs/promises'
 import { effect, signal, Text, View } from 'nsh'
 import type { Prompt } from '@shared/types/prompt'
 import {
   coreStatus,
   createConfigClient,
   offlinePreviewMode,
+  readGrantedFile,
   showNativeOpenDialog,
-  showNativeSaveDialog
+  showNativeSaveDialog,
+  writeGrantedFile
 } from '../../../api'
 import { systemPromptSetting } from '../../../stores/modelCatalogStore'
 import {
@@ -378,7 +379,7 @@ export function PromptsPage() {
       })
       if (saveRes.canceled || !saveRes.filePath) return
       const payload = JSON.stringify(toExport, null, 2)
-      await writeFile(saveRes.filePath, payload, 'utf-8')
+      await writeGrantedFile(saveRes.filePath, payload)
       pushToast({
         title: tr('promptSetting.exportSuccess'),
         description: `${toExport.length} ${toExport.length === 1 ? 'template' : 'templates'}`,
@@ -405,7 +406,7 @@ export function PromptsPage() {
         filters: [{ name: 'JSON', extensions: ['json'] }]
       })
       if (openRes.canceled || openRes.filePaths.length === 0) return
-      const rawContent = await readFile(openRes.filePaths[0], 'utf-8')
+      const rawContent = await readGrantedFile(openRes.filePaths[0], 'utf8')
       if (new TextEncoder().encode(rawContent).length > MAX_PROMPT_IMPORT_BYTES) {
         throw new Error('Selected JSON file exceeds the 5 MB import limit.')
       }

@@ -170,6 +170,11 @@
     "allowWrite": "Allow edits",
     "removeWrite": "Remove edit access",
     "fullBackupWarning": "A full backup contains device-local data that automatic sync excludes, including project paths, scheduled jobs and pending inputs. Importing may overwrite settings and run copied jobs on this device.",
-    "importFullBackup": "Import full backup"
+    "importFullBackup": "Import full backup",
+    "publishSnapshot": "スナップショットを公開",
+    "noPairedDevices": "ペアリング済みのデバイスはありません。",
+    "notPairedStatus": "未ペアリング",
+    "revokeConfirm": "「{name}」の同期アクセスを取り消しますか？",
+    "forgetConfirm": "このリモート同期ホストとの接続を解除しますか？後で新しいコードで再ペアリングできます。"
   }
 }

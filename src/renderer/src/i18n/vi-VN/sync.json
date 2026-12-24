@@ -170,6 +170,11 @@
     "allowWrite": "Allow edits",
     "removeWrite": "Remove edit access",
     "fullBackupWarning": "A full backup contains device-local data that automatic sync excludes, including project paths, scheduled jobs and pending inputs. Importing may overwrite settings and run copied jobs on this device.",
-    "importFullBackup": "Import full backup"
+    "importFullBackup": "Import full backup",
+    "publishSnapshot": "Xuất bản ảnh chụp",
+    "noPairedDevices": "Chưa có thiết bị nào được ghép nối.",
+    "notPairedStatus": "Chưa ghép nối",
+    "revokeConfirm": "Thu hồi quyền truy cập đồng bộ cho \"{name}\"?",
+    "forgetConfirm": "Ngắt kết nối khỏi máy chủ đồng bộ từ xa này? Bạn có thể ghép nối lại sau bằng mã mới."
   }
 }

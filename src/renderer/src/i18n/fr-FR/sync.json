@@ -170,6 +170,11 @@
     "allowWrite": "Autoriser les modifications",
     "removeWrite": "Retirer l'accès en écriture",
     "fullBackupWarning": "Une sauvegarde complète contient des données locales à l'appareil que la synchronisation automatique exclut, y compris les chemins de projets, les tâches planifiées et les saisies en attente. L'importation peut écraser les paramètres et exécuter les tâches copiées sur cet appareil.",
-    "importFullBackup": "Importer la sauvegarde complète"
+    "importFullBackup": "Importer la sauvegarde complète",
+    "publishSnapshot": "Publier l’instantané",
+    "noPairedDevices": "Aucun appareil associé pour le moment.",
+    "notPairedStatus": "Non associé",
+    "revokeConfirm": "Révoquer l’accès de synchronisation pour « {name} » ?",
+    "forgetConfirm": "Se déconnecter de cet hôte de synchronisation distant ? Vous pourrez vous associer à nouveau avec un nouveau code."
   }
 }

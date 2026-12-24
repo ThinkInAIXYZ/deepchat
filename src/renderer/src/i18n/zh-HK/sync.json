@@ -170,6 +170,11 @@
     "allowWrite": "Allow edits",
     "removeWrite": "Remove edit access",
     "fullBackupWarning": "A full backup contains device-local data that automatic sync excludes, including project paths, scheduled jobs and pending inputs. Importing may overwrite settings and run copied jobs on this device.",
-    "importFullBackup": "Import full backup"
+    "importFullBackup": "Import full backup",
+    "publishSnapshot": "發佈快照",
+    "noPairedDevices": "暫無已配對裝置。",
+    "notPairedStatus": "未配對",
+    "revokeConfirm": "確定要撤銷「{name}」的同步存取權限嗎？",
+    "forgetConfirm": "確定要中斷與此遠端同步主機的連線嗎？之後仍可使用新配對碼重新配對。"
   }
 }

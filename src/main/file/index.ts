@@ -291,7 +291,8 @@ export class FileService implements FileServicePort {
   }
 
   async writeTemp(file: { name: string; content: string | Buffer | ArrayBuffer }): Promise<string> {
-    const ext = path.extname(file.name)
+    await fs.mkdir(this.tempDir, { recursive: true })
+    const ext = path.extname(path.basename(file.name))
     const tempName = `${nanoid()}${ext || '.tmp'}`
     const tempPath = path.join(this.tempDir, tempName)
     if (typeof file.content === 'string') {

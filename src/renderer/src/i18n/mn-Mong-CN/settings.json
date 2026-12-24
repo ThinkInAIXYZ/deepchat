@@ -823,7 +823,14 @@
       },
       "applyFailed": "ᠠᠴᠠ ᠣᠷᠣᠭᠤᠯᠬᠤ ᠳᠤ ᠢᠯᠠᠭᠳᠠᠭᠰᠠᠨ ᠦᠭᠡᠢ ᠄ {message}"
     },
-    "legacyBackupPassword": "Legacy encrypted backup password (optional)"
+    "legacyBackupPassword": "Legacy encrypted backup password (optional)",
+    "backupCount": "{count} ᠨᠥᠭᠡᠴᠡ",
+    "filterBackupsPlaceholder": "ᠹᠠᠶᠢᠯ ᠤᠨ ᠨᠡᠷ᠎ᠡ ᠡᠰᠡᠪᠡᠯ ᠣᠭᠨᠣᠭ᠎ᠠ ᠪᠠᠷ ᠨᠥᠭᠡᠴᠡ ᠰᠢᠭᠦᠬᠦ...",
+    "incrementImportDescription": "ᠣᠳᠣ ᠶᠢᠨ ᠣᠷᠣᠨ ᠨᠤᠲᠤᠭ ᠤᠨ ᠪᠦᠷᠢᠳᠬᠡᠯ ᠢ ᠤᠰᠠᠳᠬᠠᠬᠤ ᠦᠭᠡᠢ ᠪᠡᠷ ᠨᠥᠭᠡᠴᠡ ᠶᠢᠨ ᠥᠭᠡᠭᠳᠡᠯ ᠢ ᠨᠢᠭᠡᠳᠬᠡᠬᠦ᠃",
+    "overwriteImportDescription": "ᠣᠳᠣ ᠶᠢᠨ ᠣᠷᠣᠨ ᠨᠤᠲᠤᠭ ᠤᠨ ᠥᠭᠡᠭᠳᠡᠯ ᠢ ᠡᠨᠡ ᠨᠥᠭᠡᠴᠡ ᠪᠡᠷ ᠪᠦᠷᠢᠨ ᠣᠷᠣᠯᠠᠭᠤᠯᠬᠤ (ᠪᠠᠲᠤᠯᠠᠭᠠᠵᠢᠭᠤᠯᠤᠯᠲᠠ ᠱᠠᠭᠠᠷᠳᠠᠨ᠎ᠠ)᠃",
+    "legacyBackupPasswordDescription": "ᠵᠥᠪᠬᠡᠨ ᠨᠢᠭᠤᠴᠠᠯᠠᠭᠰᠠᠨ ᠬᠠᠭᠤᠴᠢᠨ ᠨᠥᠭᠡᠴᠡ ᠰᠡᠷᠭᠦᠭᠡᠬᠦ ᠳᠦ ᠱᠠᠭᠠᠷᠳᠠᠨ᠎ᠠ᠃ ᠨᠢᠭᠤᠴᠠ ᠦᠭᠡ ᠬᠠᠳᠠᠭᠠᠯᠠᠭᠳᠠᠬᠤ ᠦᠭᠡᠢ᠃",
+    "secretMigrationSummary": "ᠬᠠᠭᠤᠴᠢᠨ: {legacy} · ᠰᠢᠯᠵᠢᠭᠦᠯᠦᠭᠰᠡᠨ (dcn1): {migrated}",
+    "secretMigrationSummaryWithBackup": "ᠬᠠᠭᠤᠴᠢᠨ: {legacy} · ᠰᠢᠯᠵᠢᠭᠦᠯᠦᠭᠰᠡᠨ (dcn1): {migrated} · ᠨᠥᠭᠡᠴᠡ ᠪᠠᠶᠢᠨ᠎ᠠ"
   },
   "dashboard": {
     "badge": "ᠢ ᠬᠡᠷᠡᠭᠯᠡᠬᠦ",
@@ -1689,7 +1696,15 @@
       "connectionSucceeded": "ᠶᠢᠨ ᠬᠣᠯᠪᠣᠯᠲᠠ ᠲᠡᠭᠦᠰᠪᠡ",
       "connectionFailed": "ᠢ ᠵᠠᠯᠭᠠᠵᠤ ᠳᠡᠶᠢᠯᠬᠦ ᠦᠭᠡᠢ",
       "invalidBaseUrl": "ᠳᠠᠩᠰᠠᠯᠠᠯ ᠪᠤᠶᠤ ᠡᠷᠢᠯ ᠦᠨ ᠬᠡᠷᠢᠶᠡᠨ ᠦ ᠲᠣᠭ᠎ᠠ ᠦᠭᠡᠢ HTTP （ S ) ᠬᠠᠶᠢᠭ ᠢ ᠲᠠᠭᠯᠠᠭᠠᠷᠠᠢ ᠃"
-    }
+    },
+    "externalTitle": "ᠭᠠᠳᠠᠭᠠᠳᠤ ᠮᠡᠳᠡᠯᠭᠡ ᠶᠢᠨ ᠰᠠᠩ ᠤᠨ ᠦᠢᠯᠡᠴᠢᠯᠡᠭᠡ (RAGFlow / Dify / FastGPT)",
+    "externalDescription": "RAGFlow, Dify, FastGPT ᠭᠠᠳᠠᠭᠠᠳᠤ ᠮᠡᠳᠡᠯᠭᠡ ᠶᠢᠨ ᠰᠠᠩ ᠤᠨ ᠬᠣᠯᠪᠣᠯᠲᠠ ᠶᠢ ᠲᠤᠰ ᠲᠤᠰ ᠲᠤ ᠨᠢ ᠲᠣᠬᠢᠷᠠᠭᠤᠯᠬᠤ᠃",
+    "configCount": "{count} ᠲᠣᠬᠢᠷᠠᠭᠤᠯᠭ᠎ᠠ",
+    "externalEmpty": "{name} ᠬᠣᠯᠪᠣᠯᠲᠠ ᠬᠠᠷᠠᠬᠠᠨ ᠲᠣᠬᠢᠷᠠᠭᠤᠯᠤᠭᠰᠠᠨ ᠦᠭᠡᠢ᠃",
+    "datasetIds": "ᠥᠭᠡᠭᠳᠡᠯ ᠦᠨ ᠪᠠᠭᠴᠠ ᠶᠢᠨ ID (ᠲᠠᠰᠤᠯᠠᠯ ᠢᠶᠠᠷ ᠲᠤᠰᠭᠠᠷᠯᠠᠬᠤ)",
+    "externalFieldsRequired": "ᠲᠠᠶᠢᠯᠪᠤᠷᠢ᠂ API ᠲᠦᠯᠬᠢᠭᠦᠷ᠂ ᠥᠭᠡᠭᠳᠡᠯ ᠦᠨ ID ᠪᠣᠯᠤᠨ ᠬᠠᠶᠢᠭ ᠢ ᠪᠦᠭᠦᠳᠡ ᠶᠢ ᠨᠢ ᠪᠥᠭᠯᠡᠨ᠎ᠡ ᠦᠦ᠃",
+    "datasetIdRequired": "ᠶᠠᠳᠠᠵᠤ ᠨᠢᠭᠡ ᠥᠭᠡᠭᠳᠡᠯ ᠦᠨ ᠪᠠᠭᠴᠠ ᠶᠢᠨ ID ᠣᠷᠣᠭᠤᠯᠤᠨ᠎ᠠ ᠦᠦ᠃",
+    "removeExternalConfigDesc": "{name} ᠲᠣᠬᠢᠷᠠᠭᠤᠯᠭ᠎ᠠ \"{description}\" ᠢ ᠤᠰᠠᠳᠬᠠᠬᠤ ᠤᠤ?"
   },
   "mcp": {
     "title": "MCP ᠲᠣᠬᠢᠷᠠᠭᠤᠯᠭ᠎ᠠ",

@@ -170,6 +170,11 @@
     "allowWrite": "Allow edits",
     "removeWrite": "Remove edit access",
     "fullBackupWarning": "A full backup contains device-local data that automatic sync excludes, including project paths, scheduled jobs and pending inputs. Importing may overwrite settings and run copied jobs on this device.",
-    "importFullBackup": "Import full backup"
+    "importFullBackup": "Import full backup",
+    "publishSnapshot": "མྱུར་པར་འགྲེམས་སྤེལ།",
+    "noPairedDevices": "སྦྲེལ་ཟིན་པའི་སྒྲིག་ཆས་མེད།",
+    "notPairedStatus": "སྦྲེལ་མེད།",
+    "revokeConfirm": "\"{name}\" ཡི་མཉམ་བསྒྲིགས་དབང་ཚད་ཕྱིར་འཐེན་བྱེད་དམ།",
+    "forgetConfirm": "རྒྱང་རིང་མཉམ་བསྒྲིགས་གཙོ་འཕྲུལ་འདི་དང་ཁ་འབྲལ་འདོད་དམ། རྗེས་སུ་ཨང་གསར་པས་བསྐྱར་སྦྲེལ་བྱེད་ཆོག"
   }
 }

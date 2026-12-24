@@ -449,7 +449,14 @@
       "webdavFolder": "원격 폴더",
       "webdavFolderDescription": "백업은 이 폴더에 저장됩니다. 폴더가 없으면 DeepChat이 만듭니다."
     },
-    "legacyBackupPassword": "이전 암호화 백업 비밀번호 (선택 사항)"
+    "legacyBackupPassword": "이전 암호화 백업 비밀번호 (선택 사항)",
+    "backupCount": "백업 {count}개",
+    "filterBackupsPlaceholder": "파일 이름 또는 날짜로 백업 필터링...",
+    "incrementImportDescription": "현재 로컬 기록을 삭제하지 않고 백업의 세션과 데이터를 병합합니다.",
+    "overwriteImportDescription": "현재 로컬 데이터를 이 백업 스냅샷으로 완전히 교체합니다(확인 필요).",
+    "legacyBackupPasswordDescription": "암호화된 레거시 백업을 복원할 때만 필요합니다. 기록되거나 저장되지 않습니다.",
+    "secretMigrationSummary": "기존: {legacy} · 마이그레이션됨 (dcn1): {migrated}",
+    "secretMigrationSummaryWithBackup": "기존: {legacy} · 마이그레이션됨 (dcn1): {migrated} · 백업 있음"
   },
   "dashboard": {
     "badge": "사용 대시보드",
@@ -1315,7 +1322,15 @@
       "connectionSucceeded": "연결에 성공했습니다",
       "connectionFailed": "현재 구성으로 연결할 수 없습니다",
       "invalidBaseUrl": "자격 증명이나 쿼리 매개변수가 없는 HTTP 또는 HTTPS 주소를 입력하세요"
-    }
+    },
+    "externalTitle": "외부 지식 베이스 서비스 (RAGFlow / Dify / FastGPT)",
+    "externalDescription": "외부 RAGFlow, Dify 및 FastGPT 지식 베이스 연결을 개별적으로 구성합니다.",
+    "configCount": "구성 {count}개",
+    "externalEmpty": "구성된 {name} 연결이 아직 없습니다.",
+    "datasetIds": "데이터셋 ID (쉼표로 구분)",
+    "externalFieldsRequired": "설명, API 키, 데이터셋 ID 및 엔드포인트는 모두 필수입니다.",
+    "datasetIdRequired": "데이터셋 ID를 하나 이상 입력하세요.",
+    "removeExternalConfigDesc": "{name} 구성 \"{description}\"을(를) 제거하시겠습니까?"
   },
   "mcp": {
     "title": "MCP 설정",

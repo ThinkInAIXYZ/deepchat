@@ -449,7 +449,14 @@
       "webdavFolder": "پوشه راه دور",
       "webdavFolderDescription": "پشتیبان‌ها در این پوشه نوشته می‌شوند. اگر پوشه وجود نداشته باشد DeepChat آن را می‌سازد."
     },
-    "legacyBackupPassword": "گذرواژهٔ نسخهٔ پشتیبان رمزگذاری‌شدهٔ قدیمی (اختیاری)"
+    "legacyBackupPassword": "گذرواژهٔ نسخهٔ پشتیبان رمزگذاری‌شدهٔ قدیمی (اختیاری)",
+    "backupCount": "{count} نسخه پشتیبان",
+    "filterBackupsPlaceholder": "فیلتر نسخه‌های پشتیبان بر اساس نام فایل یا تاریخ...",
+    "incrementImportDescription": "ادغام نشست‌ها و داده‌های نسخه پشتیبان بدون حذف سوابق محلی فعلی.",
+    "overwriteImportDescription": "جایگزینی کامل داده‌های محلی فعلی با این نسخه پشتیبان (نیاز به تأیید دارد).",
+    "legacyBackupPasswordDescription": "فقط برای نسخه‌های پشتیبان رمزگذاری‌شده قدیمی لازم است. هرگز ثبت یا ذخیره نمی‌شود.",
+    "secretMigrationSummary": "قدیمی: {legacy} · منتقل‌شده (dcn1): {migrated}",
+    "secretMigrationSummaryWithBackup": "قدیمی: {legacy} · منتقل‌شده (dcn1): {migrated} · پشتیبان موجود است"
   },
   "dashboard": {
     "badge": "داشبورد مصرف",
@@ -1315,7 +1322,15 @@
       "connectionSucceeded": "اتصال با موفقیت برقرار شد",
       "connectionFailed": "با پیکربندی فعلی اتصال برقرار نشد",
       "invalidBaseUrl": "یک نشانی HTTP یا HTTPS بدون اطلاعات ورود یا پارامترهای پرس‌وجو وارد کنید"
-    }
+    },
+    "externalTitle": "سرویس‌های پایگاه دانش خارجی (RAGFlow / Dify / FastGPT)",
+    "externalDescription": "اتصال‌دهنده‌های پایگاه دانش خارجی RAGFlow، Dify و FastGPT را به‌طور مستقل پیکربندی کنید.",
+    "configCount": "{count} پیکربندی",
+    "externalEmpty": "هنوز هیچ اتصالی برای {name} پیکربندی نشده است.",
+    "datasetIds": "شناسه‌های مجموعه داده (با کاما جدا شوند)",
+    "externalFieldsRequired": "توضیحات، کلید API، شناسه مجموعه داده و نشانی سرویس همگی الزامی هستند.",
+    "datasetIdRequired": "حداقل یک شناسه مجموعه داده وارد کنید.",
+    "removeExternalConfigDesc": "پیکربندی {name} «{description}» حذف شود؟"
   },
   "mcp": {
     "title": "تنظیمات MCP",

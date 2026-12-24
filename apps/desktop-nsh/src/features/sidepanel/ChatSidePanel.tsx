@@ -158,7 +158,7 @@ export function ChatSidePanel() {
 
   const handleClosePanel = () => {
     guardDirtyTabs({
-      actionDescription: 'close the side panel',
+      actionDescription: tr('common.close'),
       onProceed: () => {
         sidePanelFullscreen.set(false)
         sidePanelOpen.set(false)

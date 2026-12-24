@@ -155,6 +155,10 @@ export interface WorkspaceServicePort {
 
   readFilePreview(filePath: string): Promise<WorkspaceFilePreview | null>
 
+  writeFile(filePath: string, content: string): Promise<void>
+
+  readFileBase64(filePath: string, maxBytes?: number): Promise<{ base64: string; size: number }>
+
   resolveMarkdownLinkedFile(
     input: ResolveMarkdownLinkedFileInput
   ): Promise<WorkspaceLinkedFileResolution | null>

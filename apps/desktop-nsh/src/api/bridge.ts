@@ -361,6 +361,59 @@ export async function showNativeSaveDialog(
   }
 }
 
+export function readUiPrefs(userDataPath?: string | null): string | null {
+  const fn = (
+    CoreBridge as unknown as {
+      readUiPrefs?: (userDataPath?: string | null) => string
+    }
+  ).readUiPrefs
+  if (typeof fn !== 'function') {
+    return null
+  }
+  const raw = fn(userDataPath ?? null)
+  return raw && raw.length > 0 ? raw : null
+}
+
+export function writeUiPrefs(content: string, userDataPath?: string | null): boolean {
+  const fn = (
+    CoreBridge as unknown as {
+      writeUiPrefs?: (content: string, userDataPath?: string | null) => void
+    }
+  ).writeUiPrefs
+  if (typeof fn !== 'function') {
+    return false
+  }
+  fn(content, userDataPath ?? null)
+  return true
+}
+
+export async function readGrantedFile(
+  filePath: string,
+  encoding: 'utf8' | 'base64' = 'utf8'
+): Promise<string> {
+  const fn = (
+    CoreBridge as unknown as {
+      readGrantedFile?: (path: string, encoding?: string | null) => Promise<string>
+    }
+  ).readGrantedFile
+  if (typeof fn !== 'function') {
+    throw new Error('Native granted file reader is unavailable')
+  }
+  return await fn(filePath, encoding)
+}
+
+export async function writeGrantedFile(filePath: string, content: string): Promise<void> {
+  const fn = (
+    CoreBridge as unknown as {
+      writeGrantedFile?: (path: string, content: string) => Promise<void>
+    }
+  ).writeGrantedFile
+  if (typeof fn !== 'function') {
+    throw new Error('Native granted file writer is unavailable')
+  }
+  await fn(filePath, content)
+}
+
 export function registerSandboxHtmlView(
   viewId: string,
   html: string,

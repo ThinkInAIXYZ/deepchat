@@ -823,7 +823,14 @@
       "webdavFolder": "Carpeta remota",
       "webdavFolderDescription": "Las copias de seguridad se guardan en esta carpeta. DeepChat la crea si no existe."
     },
-    "legacyBackupPassword": "Contraseña de la copia cifrada anterior (opcional)"
+    "legacyBackupPassword": "Contraseña de la copia cifrada anterior (opcional)",
+    "backupCount": "{count} copia(s) de seguridad",
+    "filterBackupsPlaceholder": "Filtrar copias por nombre de archivo o fecha...",
+    "incrementImportDescription": "Combinar las sesiones y datos de la copia sin eliminar los registros locales actuales.",
+    "overwriteImportDescription": "Reemplazar por completo los datos locales con esta instantánea (requiere confirmación).",
+    "legacyBackupPasswordDescription": "Solo se necesita para copias cifradas antiguas. Nunca se registra ni almacena.",
+    "secretMigrationSummary": "Heredado: {legacy} · Migrado (dcn1): {migrated}",
+    "secretMigrationSummaryWithBackup": "Heredado: {legacy} · Migrado (dcn1): {migrated} · Copia disponible"
   },
   "dashboard": {
     "badge": "Panel de uso",
@@ -1689,7 +1696,15 @@
       "connectionSucceeded": "Conexión correcta",
       "connectionFailed": "No se pudo conectar con la configuración actual",
       "invalidBaseUrl": "Introduce una dirección HTTP o HTTPS sin credenciales ni parámetros de consulta"
-    }
+    },
+    "externalTitle": "Servicios externos de base de conocimientos (RAGFlow / Dify / FastGPT)",
+    "externalDescription": "Configura de forma independiente los conectores externos de RAGFlow, Dify y FastGPT.",
+    "configCount": "{count} configuración(es)",
+    "externalEmpty": "Aún no hay conexiones de {name} configuradas.",
+    "datasetIds": "IDs de conjuntos de datos (separados por comas)",
+    "externalFieldsRequired": "La descripción, la clave API, el ID del conjunto de datos y el endpoint son obligatorios.",
+    "datasetIdRequired": "Introduce al menos un ID de conjunto de datos.",
+    "removeExternalConfigDesc": "¿Eliminar la configuración de {name} \"{description}\"?"
   },
   "mcp": {
     "title": "MCP Configuración",

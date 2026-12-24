@@ -449,7 +449,14 @@
       "webdavFolder": "リモートフォルダー",
       "webdavFolderDescription": "バックアップはこのフォルダーに保存されます。フォルダーが存在しない場合は DeepChat が作成します。"
     },
-    "legacyBackupPassword": "旧暗号化バックアップのパスワード（任意）"
+    "legacyBackupPassword": "旧暗号化バックアップのパスワード（任意）",
+    "backupCount": "{count} 件のバックアップ",
+    "filterBackupsPlaceholder": "ファイル名または日付でバックアップを絞り込み...",
+    "incrementImportDescription": "現在のローカルデータを削除せずに、バックアップのセッションとデータを統合します。",
+    "overwriteImportDescription": "現在のローカルデータをこのバックアップスナップショットで完全に置き換えます（確認が必要）。",
+    "legacyBackupPasswordDescription": "暗号化された旧バックアップの復元時のみ必要です。記録・保存されません。",
+    "secretMigrationSummary": "旧形式: {legacy} · 移行済み (dcn1): {migrated}",
+    "secretMigrationSummaryWithBackup": "旧形式: {legacy} · 移行済み (dcn1): {migrated} · バックアップあり"
   },
   "dashboard": {
     "badge": "使用ダッシュボード",
@@ -1315,7 +1322,15 @@
       "connectionSucceeded": "接続に成功しました",
       "connectionFailed": "現在の設定では接続できませんでした",
       "invalidBaseUrl": "認証情報やクエリパラメーターを含まない HTTP または HTTPS アドレスを入力してください"
-    }
+    },
+    "externalTitle": "外部ナレッジベースサービス（RAGFlow / Dify / FastGPT）",
+    "externalDescription": "外部の RAGFlow、Dify、FastGPT ナレッジベース接続を個別に設定します。",
+    "configCount": "{count} 件の設定",
+    "externalEmpty": "{name} の接続はまだ設定されていません。",
+    "datasetIds": "データセット ID（カンマ区切り）",
+    "externalFieldsRequired": "説明、API キー、データセット ID、エンドポイントはすべて必須です。",
+    "datasetIdRequired": "データセット ID を少なくとも 1 つ入力してください。",
+    "removeExternalConfigDesc": "{name} の設定「{description}」を削除しますか？"
   },
   "mcp": {
     "title": "MCP設定",

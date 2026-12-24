@@ -557,3 +557,82 @@ describe('workspacePreviewProtocol helpers', () => {
     expect(resolveWorkspacePreviewRequest(previewUrl)).toBeNull()
   })
 })
+
+describe('WorkspaceService writeFile, readFileBase64, and JSON preview schema', () => {
+  let workspacePath: string
+  let outsidePath: string
+
+  beforeEach(() => {
+    workspacePath = fs.mkdtempSync(path.join(os.tmpdir(), 'deepchat-workspace-io-'))
+    outsidePath = fs.mkdtempSync(path.join(os.tmpdir(), 'deepchat-workspace-outside-'))
+  })
+
+  afterEach(() => {
+    fs.rmSync(workspacePath, { recursive: true, force: true })
+    fs.rmSync(outsidePath, { recursive: true, force: true })
+  })
+
+  it('writes authorized workspace files and blocks outside paths or symlink escapes', async () => {
+    const service = createWorkspaceService()
+    await service.registerWorkspace(workspacePath)
+
+    const insideFile = path.join(workspacePath, 'notes.txt')
+    fs.writeFileSync(insideFile, 'before')
+    await service.writeFile(insideFile, 'after')
+    expect(fs.readFileSync(insideFile, 'utf-8')).toBe('after')
+
+    const outsideFile = path.join(outsidePath, 'secret.txt')
+    fs.writeFileSync(outsideFile, 'untouched')
+    await expect(service.writeFile(outsideFile, 'pwned')).rejects.toThrow(/not authorized/i)
+    expect(fs.readFileSync(outsideFile, 'utf-8')).toBe('untouched')
+
+    const escapeLink = path.join(workspacePath, 'escape.txt')
+    fs.symlinkSync(outsideFile, escapeLink)
+    await expect(service.writeFile(escapeLink, 'pwned')).rejects.toThrow(/not authorized/i)
+    expect(fs.readFileSync(outsideFile, 'utf-8')).toBe('untouched')
+  })
+
+  it('reads authorized binary files as base64 with size cap and blocks unauthorized paths', async () => {
+    const service = createWorkspaceService()
+    await service.registerWorkspace(workspacePath)
+
+    const pdfPath = path.join(workspacePath, 'sample.pdf')
+    const bytes = Buffer.from('%PDF-1.4\nhello')
+    fs.writeFileSync(pdfPath, bytes)
+
+    const result = await service.readFileBase64(pdfPath)
+    expect(result).toEqual({
+      base64: bytes.toString('base64'),
+      size: bytes.byteLength
+    })
+
+    await expect(service.readFileBase64(pdfPath, 4)).rejects.toThrow(
+      /exceeds inline preview limit/i
+    )
+
+    const outsidePdf = path.join(outsidePath, 'outside.pdf')
+    fs.writeFileSync(outsidePdf, bytes)
+    await expect(service.readFileBase64(outsidePdf)).rejects.toThrow(/not authorized/i)
+  })
+
+  it('coerces ISO date strings in WorkspaceFilePreviewSchema from JSON-RPC', async () => {
+    const { WorkspaceFilePreviewSchema } = await import('@shared/contracts/domainSchemas')
+    const parsed = WorkspaceFilePreviewSchema.parse({
+      path: '/workspace/a.txt',
+      relativePath: 'a.txt',
+      name: 'a.txt',
+      mimeType: 'text/plain',
+      kind: 'text',
+      content: 'hi',
+      metadata: {
+        fileName: 'a.txt',
+        fileSize: 2,
+        fileCreated: '2026-12-24T01:00:00.000Z',
+        fileModified: '2026-12-24T02:00:00.000Z'
+      }
+    })
+    expect(parsed.metadata.fileCreated).toBeInstanceOf(Date)
+    expect(parsed.metadata.fileModified).toBeInstanceOf(Date)
+    expect(parsed.metadata.fileCreated.toISOString()).toBe('2026-12-24T01:00:00.000Z')
+  })
+})

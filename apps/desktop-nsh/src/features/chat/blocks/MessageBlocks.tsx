@@ -55,6 +55,7 @@ import {
   resolveAgentOrModelDisplayName,
   retryAssistantMessage,
   selectedVariantByMessageId,
+  shouldRenderAssistantErrorFallback,
   type ChatMessageBlock,
   type ChatMessageItem
 } from '../../../stores/chatStreamStore'
@@ -1562,6 +1563,8 @@ export function MessageCard(props: { message: ChatMessageItem }) {
     )
   }
 
+  const showFallbackErrorNotice = () => shouldRenderAssistantErrorFallback(activeMsg())
+
   const isAcpMessage = () => {
     const msg = activeMsg()
     if (msg.providerId === 'acp') return true
@@ -1784,6 +1787,34 @@ export function MessageCard(props: { message: ChatMessageItem }) {
                   </View>
                 )}
               </Each>
+
+              <If when={showFallbackErrorNotice()}>
+                <View testID={`message-error-fallback-${activeMsg().id}`} class="gap-1.5">
+                  <InlineError message={tr('common.error.sessionInterrupted')} />
+                  <View class="flex-row items-center gap-1.5">
+                    <Button
+                      testID={`error-retry-btn-${activeMsg().id}-fallback`}
+                      variant="outline"
+                      size="sm"
+                      icon="refresh-cw"
+                      disabled={isActiveStreaming()}
+                      label={tr('thread.toolbar.retry')}
+                      onPress={() =>
+                        void retryAssistantMessage(activeMsg().sessionId, activeMsg().id)
+                      }
+                    />
+                    <If when={isAcpMessage()}>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon="settings"
+                        label="Check ACP Config"
+                        onPress={() => openSettingsSection('acp')}
+                      />
+                    </If>
+                  </View>
+                </View>
+              </If>
 
               <If when={Boolean(activeMsg().isStreaming) && !hasPendingInteraction()}>
                 <View testID="message-streaming-indicator" class="py-0.5">

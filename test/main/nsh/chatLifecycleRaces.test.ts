@@ -1,0 +1,843 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { UserMessageInlineItem } from '@shared/types/agent-interface'
+
+const mockState = vi.hoisted(() => {
+  const coreStatusValue = { state: 'ready' as 'ready' | 'stopped', error: null as string | null }
+  const offlinePreviewValue = { enabled: false }
+  const sessionClient = {
+    ensureAcpDraftSession: vi.fn(),
+    getAcpSessionConfigOptions: vi.fn(),
+    getAcpSessionCommands: vi.fn(),
+    setAcpSessionConfigOption: vi.fn(),
+    getPermissionMode: vi.fn(),
+    setPermissionMode: vi.fn(),
+    activate: vi.fn(),
+    deactivate: vi.fn(),
+    create: vi.fn(),
+    discardDraftSession: vi.fn(),
+    queuePendingInput: vi.fn(),
+    listPendingInputs: vi.fn(),
+    restore: vi.fn(),
+    listMessagesPage: vi.fn(),
+    getSessionGenerationSettings: vi.fn()
+  }
+  const chatClient = {
+    sendMessage: vi.fn(),
+    stopStream: vi.fn()
+  }
+  const fileClient = {
+    prepareFile: vi.fn()
+  }
+  const toasts: Array<{ title: string; description?: string; tone?: string }> = []
+  return { coreStatusValue, offlinePreviewValue, sessionClient, chatClient, fileClient, toasts }
+})
+
+vi.mock('nsh', () => {
+  function signal<T>(initial: T) {
+    let value = initial
+    const getter = (() => value) as {
+      (): T
+      set: (next: T) => void
+      update: (fn: (prev: T) => T) => void
+    }
+    getter.set = (next: T) => {
+      value = next
+    }
+    getter.update = (fn: (prev: T) => T) => {
+      value = fn(value)
+    }
+    return getter
+  }
+  function computed<T>(fn: () => T) {
+    return () => fn()
+  }
+  return {
+    signal,
+    computed,
+    reduceMotion: () => true,
+    LayoutAnimation: { configureNext: vi.fn() },
+    Storage: {
+      getItem: vi.fn(async () => null),
+      setItem: vi.fn(async () => {})
+    }
+  }
+})
+
+vi.mock('../../../apps/desktop-nsh/src/api', () => ({
+  coreStatus: () => mockState.coreStatusValue,
+  offlinePreviewMode: () => mockState.offlinePreviewValue.enabled,
+  createSessionClient: () => mockState.sessionClient,
+  createChatClient: () => mockState.chatClient,
+  createFileClient: () => mockState.fileClient,
+  createApprovalClient: () => ({ resolve: vi.fn() }),
+  createConfigClient: () => ({
+    getSetting: vi.fn(),
+    setSetting: vi.fn(),
+    resolveDeepChatAgentConfig: vi.fn()
+  }),
+  createModelClient: () => ({
+    getCapabilities: vi.fn(),
+    getModelConfig: vi.fn(),
+    getDbProviderModels: vi.fn()
+  }),
+  createOnboardingClient: () => ({
+    getState: vi.fn(),
+    complete: vi.fn()
+  }),
+  createProviderCatalogClient: () => ({ listCatalogs: vi.fn() }),
+  createProviderClient: () => ({ getProviderSummaries: vi.fn() }),
+  createProjectClient: () => ({
+    getSnapshot: vi.fn(),
+    pathExists: vi.fn(),
+    selectDirectory: vi.fn(),
+    openDirectory: vi.fn()
+  })
+}))
+
+vi.mock('../../../apps/desktop-nsh/src/ui', () => ({
+  tr: (key: string) => key,
+  pushToast: (toast: { title: string; description?: string; tone?: string }) => {
+    mockState.toasts.push(toast)
+  }
+}))
+
+vi.mock('../../../apps/desktop-nsh/src/features/cli/ToolInteractionBlocks', () => ({
+  extractToolInteractionFields: () => ({}),
+  isStaleDimInteractionError: () => false
+}))
+
+vi.mock('../../../apps/desktop-nsh/src/features/mcp/McpAppView', () => ({
+  extractMcpToolResult: () => undefined
+}))
+
+import {
+  acpAuthChallenge,
+  acpConfigError,
+  acpConfigLoading,
+  acpConfigOptions,
+  acpDraftSessionId,
+  acpSessionCommands,
+  activateNewThreadPermissionMode,
+  cancelAcpWarmup,
+  ensureAcpComposerState,
+  hydrateSessionPermissionMode,
+  permissionMode,
+  resetDraftPermissionModeOverride,
+  selectedModelId,
+  selectedProviderId,
+  sessionPermissionModeById,
+  setActivePermissionMode,
+  type PermissionModeOption
+} from '../../../apps/desktop-nsh/src/stores/modelCatalogStore'
+import {
+  agents,
+  defaultChatWorkspacePath,
+  selectedAgentId,
+  selectedProjectPath
+} from '../../../apps/desktop-nsh/src/stores/projectStore'
+import {
+  activeSessionId,
+  clearComposerDraft,
+  composerDraftsByKey,
+  getComposerDraft,
+  sessions,
+  updateComposerDraft
+} from '../../../apps/desktop-nsh/src/stores/sessionStore'
+import {
+  activeMessages,
+  isSubmittingNewTurn,
+  mapPersistedMessageRecord,
+  mergeRestoredComposerDraft,
+  messagesBySession,
+  sendChatMessage,
+  shouldRenderAssistantErrorFallback,
+  streamingSessionIds
+} from '../../../apps/desktop-nsh/src/stores/chatStreamStore'
+
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+function makeSessionRef(offset: number, sessionId: string): UserMessageInlineItem {
+  return {
+    type: 'session',
+    sessionId,
+    title: `Ref ${sessionId}`,
+    offset
+  }
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mockState.coreStatusValue.state = 'ready'
+  mockState.coreStatusValue.error = null
+  mockState.offlinePreviewValue.enabled = false
+  mockState.toasts.length = 0
+
+  mockState.sessionClient.activate.mockResolvedValue(undefined)
+  mockState.sessionClient.deactivate.mockResolvedValue(undefined)
+  mockState.sessionClient.discardDraftSession.mockResolvedValue({ discarded: false })
+  mockState.sessionClient.listPendingInputs.mockResolvedValue({ items: [] })
+  mockState.sessionClient.getAcpSessionConfigOptions.mockResolvedValue({ options: [] })
+  mockState.sessionClient.getAcpSessionCommands.mockResolvedValue([])
+  mockState.sessionClient.setPermissionMode.mockResolvedValue(undefined)
+  mockState.chatClient.sendMessage.mockResolvedValue({ messageId: 'm-1' })
+
+  agents.set([
+    { id: 'deepchat', name: 'DeepChat', type: 'deepchat', enabled: true },
+    { id: 'local-delay', name: 'DelayAgent', type: 'acp', enabled: true }
+  ])
+  selectedAgentId.set('deepchat')
+  selectedProjectPath.set('/work')
+  defaultChatWorkspacePath.set(null)
+  selectedProviderId.set('minimax')
+  selectedModelId.set('MiniMax-M3')
+
+  sessions.set([])
+  activeSessionId.set(null)
+  messagesBySession.set({})
+  streamingSessionIds.set({})
+  composerDraftsByKey.set({})
+
+  cancelAcpWarmup()
+  resetDraftPermissionModeOverride()
+  sessionPermissionModeById.set({})
+  activateNewThreadPermissionMode()
+  permissionMode.set('full_access')
+})
+
+describe('R01: ACP first-turn send with and without warmed draft', () => {
+  it('activates warmed ACP draft, syncs updated permissionMode, and calls chatClient.sendMessage instead of sessions.create', async () => {
+    selectedAgentId.set('local-delay')
+    permissionMode.set('full_access')
+    mockState.sessionClient.ensureAcpDraftSession.mockResolvedValue({
+      status: 'ready',
+      session: { id: 'acp-draft-1', agentId: 'local-delay', projectDir: '/work' }
+    })
+    mockState.sessionClient.getAcpSessionConfigOptions.mockResolvedValue({
+      options: [
+        {
+          id: 'model',
+          label: 'Model',
+          type: 'select',
+          currentValue: 'check-model',
+          options: [{ value: 'check-model', label: 'QA Echo' }]
+        }
+      ]
+    })
+
+    await ensureAcpComposerState({
+      agentId: 'local-delay',
+      projectDir: '/work',
+      sessionId: null
+    })
+    expect(acpDraftSessionId()).toBe('acp-draft-1')
+    expect(acpConfigOptions()).toHaveLength(1)
+
+    // User changes permission mode on NewThread after warmup
+    await setActivePermissionMode('default', null)
+
+    const ok = await sendChatMessage('What is 2+2?')
+    expect(ok).toBe(true)
+    expect(mockState.sessionClient.create).not.toHaveBeenCalled()
+    expect(mockState.sessionClient.setPermissionMode).toHaveBeenCalledWith('acp-draft-1', 'default')
+    expect(mockState.sessionClient.activate).toHaveBeenCalledWith('acp-draft-1')
+    expect(mockState.chatClient.sendMessage).toHaveBeenCalledWith('acp-draft-1', {
+      text: 'What is 2+2?',
+      files: undefined,
+      inlineItems: undefined
+    })
+    expect(mockState.sessionClient.discardDraftSession).toHaveBeenCalledWith('acp-draft-1')
+    expect(activeSessionId()).toBe('acp-draft-1')
+    expect(acpDraftSessionId()).toBeNull()
+    expect(acpConfigOptions()).toHaveLength(1)
+    expect(sessions().some((s) => s.id === 'acp-draft-1')).toBe(true)
+    expect(sessionPermissionModeById()['acp-draft-1']).toBe('default')
+  })
+
+  it('creates ACP session without draftSessionId when no warmed draft exists yet', async () => {
+    selectedAgentId.set('local-delay')
+    mockState.sessionClient.create.mockResolvedValue({
+      session: {
+        id: 'acp-created-1',
+        title: 'Hello ACP',
+        agentId: 'local-delay',
+        projectDir: '/work',
+        providerId: 'acp',
+        modelId: 'local-delay',
+        isPinned: false,
+        updatedAt: Date.now()
+      }
+    })
+
+    const ok = await sendChatMessage('Hello ACP')
+    expect(ok).toBe(true)
+    expect(mockState.sessionClient.create).toHaveBeenCalledTimes(1)
+    const createArg = mockState.sessionClient.create.mock.calls[0][0]
+    expect(createArg.draftSessionId).toBeUndefined()
+    expect(createArg.agentId).toBe('local-delay')
+    expect(createArg.providerId).toBe('acp')
+    expect(createArg.modelId).toBe('local-delay')
+    expect(createArg.projectDir).toBe('/work')
+    expect(activeSessionId()).toBe('acp-created-1')
+  })
+
+  it('surfaces error block and skips discardDraftSession when promoted ACP sendMessage fails', async () => {
+    selectedAgentId.set('local-delay')
+    mockState.sessionClient.ensureAcpDraftSession.mockResolvedValue({
+      status: 'ready',
+      session: { id: 'acp-draft-fail', agentId: 'local-delay', projectDir: '/work' }
+    })
+    await ensureAcpComposerState({
+      agentId: 'local-delay',
+      projectDir: '/work',
+      sessionId: null
+    })
+
+    mockState.chatClient.sendMessage.mockRejectedValueOnce(new Error('ACP request refused'))
+
+    const ok = await sendChatMessage('Trigger refusal')
+    expect(ok).toBe(false)
+    expect(mockState.sessionClient.discardDraftSession).not.toHaveBeenCalled()
+    const msgs = messagesBySession()['acp-draft-fail'] ?? []
+    const assistant = msgs.find((m) => m.role === 'assistant')
+    expect(assistant?.status).toBe('error')
+    expect(assistant?.isStreaming).toBe(false)
+    expect(assistant?.blocks.some((b) => b.type === 'error' && b.content.includes('refused'))).toBe(
+      true
+    )
+  })
+})
+
+describe('R20: In-flight ACP warmup cancellation and DeepChat first-turn isolation', () => {
+  it('ignores late ACP warmup completion after cancelAcpWarmup and switching back to DeepChat', async () => {
+    selectedAgentId.set('local-delay')
+    const draftGate = deferred<{
+      status: 'ready'
+      session: { id: string }
+    }>()
+    mockState.sessionClient.ensureAcpDraftSession.mockReturnValue(draftGate.promise)
+
+    const warmup = ensureAcpComposerState({
+      agentId: 'local-delay',
+      projectDir: '/work',
+      sessionId: null
+    })
+    expect(acpConfigLoading()).toBe(true)
+
+    // User switches back to DeepChat while warmup is still in flight
+    selectedAgentId.set('deepchat')
+    cancelAcpWarmup()
+    expect(acpConfigLoading()).toBe(false)
+
+    // Delayed ACP draft finally resolves
+    draftGate.resolve({ status: 'ready', session: { id: 'stale-acp-draft' } })
+    await warmup
+
+    expect(acpDraftSessionId()).toBeNull()
+    expect(acpConfigOptions()).toEqual([])
+    expect(acpSessionCommands()).toEqual([])
+    expect(acpConfigError()).toBeNull()
+    expect(acpAuthChallenge()).toBeNull()
+    expect(mockState.sessionClient.getAcpSessionConfigOptions).not.toHaveBeenCalled()
+
+    // Normal DeepChat first turn succeeds without draftSessionId
+    mockState.sessionClient.create.mockResolvedValue({
+      session: {
+        id: 'deepchat-1',
+        title: 'Normal M3 turn',
+        agentId: 'deepchat',
+        projectDir: '/work',
+        providerId: 'minimax',
+        modelId: 'MiniMax-M3',
+        isPinned: false,
+        updatedAt: Date.now()
+      }
+    })
+    const ok = await sendChatMessage('Normal M3 turn')
+    expect(ok).toBe(true)
+    expect(mockState.sessionClient.create).toHaveBeenCalledTimes(1)
+    expect(mockState.sessionClient.create.mock.calls[0][0].draftSessionId).toBeUndefined()
+    expect(mockState.sessionClient.create.mock.calls[0][0].agentId).toBe('deepchat')
+  })
+
+  it('guards against late warmup resolution even if selectedAgent changed without cancelAcpWarmup', async () => {
+    selectedAgentId.set('local-delay')
+    const draftGate = deferred<{ status: 'ready'; session: { id: string } }>()
+    mockState.sessionClient.ensureAcpDraftSession.mockReturnValue(draftGate.promise)
+
+    const warmup = ensureAcpComposerState({
+      agentId: 'local-delay',
+      projectDir: '/work',
+      sessionId: null
+    })
+
+    // Switch agent without calling cancelAcpWarmup
+    selectedAgentId.set('deepchat')
+    draftGate.resolve({ status: 'ready', session: { id: 'stale-acp-draft-2' } })
+    await warmup
+
+    expect(acpDraftSessionId()).toBeNull()
+    expect(acpConfigOptions()).toEqual([])
+    expect(acpConfigLoading()).toBe(false)
+  })
+})
+
+describe('R03: Rapid double submit on NewThread creates at most one session', () => {
+  it('blocks concurrent NewThread submit while sessions.create is in flight', async () => {
+    const createGate = deferred<{
+      session: {
+        id: string
+        title: string
+        agentId: string
+        projectDir: string
+        providerId: string
+        modelId: string
+        isPinned: boolean
+        updatedAt: number
+      }
+    }>()
+    mockState.sessionClient.create.mockReturnValue(createGate.promise)
+
+    const first = sendChatMessage('Respond only with PINE-221. No tools.')
+    expect(isSubmittingNewTurn()).toBe(true)
+
+    // Second click 140ms later while create is still pending
+    const second = sendChatMessage('Respond only with PINE-221. No tools.')
+    expect(await second).toBe(false)
+    expect(mockState.sessionClient.create).toHaveBeenCalledTimes(1)
+
+    createGate.resolve({
+      session: {
+        id: 'sess-pine-1',
+        title: 'Respond only with PINE-221. No tools.',
+        agentId: 'deepchat',
+        projectDir: '/work',
+        providerId: 'minimax',
+        modelId: 'MiniMax-M3',
+        isPinned: false,
+        updatedAt: Date.now()
+      }
+    })
+    expect(await first).toBe(true)
+    expect(isSubmittingNewTurn()).toBe(false)
+    expect(sessions()).toHaveLength(1)
+    expect(
+      (messagesBySession()['sess-pine-1'] ?? []).filter((m) => m.role === 'user')
+    ).toHaveLength(1)
+  })
+
+  it('releases lock and preserves draft on NewThread creation failure so user can retry', async () => {
+    updateComposerDraft(
+      null,
+      () => ({
+        text: 'Retryable prompt',
+        attachments: [],
+        inlineItems: [makeSessionRef(0, 'prev-s')]
+      }),
+      'deepchat'
+    )
+    mockState.sessionClient.create.mockRejectedValueOnce(new Error('Network down'))
+
+    const failed = await sendChatMessage('Retryable prompt', [], [makeSessionRef(0, 'prev-s')])
+    expect(failed).toBe(false)
+    expect(isSubmittingNewTurn()).toBe(false)
+    expect(activeSessionId()).toBeNull()
+    expect(getComposerDraft(null, 'deepchat').text).toBe('Retryable prompt')
+    expect(getComposerDraft(null, 'deepchat').inlineItems).toHaveLength(1)
+
+    mockState.sessionClient.create.mockResolvedValueOnce({
+      session: {
+        id: 'sess-retry-ok',
+        title: 'Retryable prompt',
+        agentId: 'deepchat',
+        projectDir: '/work',
+        providerId: 'minimax',
+        modelId: 'MiniMax-M3',
+        isPinned: false,
+        updatedAt: Date.now()
+      }
+    })
+    const retried = await sendChatMessage('Retryable prompt', [], [makeSessionRef(0, 'prev-s')])
+    expect(retried).toBe(true)
+    expect(activeSessionId()).toBe('sess-retry-ok')
+    expect(getComposerDraft(null, 'deepchat').text).toBe('')
+  })
+})
+
+describe('R04 & R08: Permission mode write/hydrate concurrency', () => {
+  it.each([
+    {
+      name: 'fail + succeed',
+      outcomes: [false, true] as const,
+      expectedReturns: [false, true],
+      expectedMode: 'full_access' as PermissionModeOption
+    },
+    {
+      name: 'succeed + fail',
+      outcomes: [true, false] as const,
+      expectedReturns: [true, false],
+      expectedMode: 'auto_approve' as PermissionModeOption
+    },
+    {
+      name: 'fail + fail',
+      outcomes: [false, false] as const,
+      expectedReturns: [false, false],
+      expectedMode: 'default' as PermissionModeOption
+    },
+    {
+      name: 'succeed + succeed',
+      outcomes: [true, true] as const,
+      expectedReturns: [true, true],
+      expectedMode: 'full_access' as PermissionModeOption
+    }
+  ])(
+    'R04 ($name): keeps persisted, cache, and UI aligned',
+    async ({ outcomes, expectedReturns, expectedMode }) => {
+      const sid = `sess-r04-${outcomes.join('-')}`
+      let persisted: PermissionModeOption = 'default'
+      permissionMode.set('default')
+
+      let callIndex = 0
+      mockState.sessionClient.setPermissionMode.mockImplementation(
+        async (_id: string, nextMode: PermissionModeOption) => {
+          const shouldSucceed = outcomes[callIndex++]
+          await Promise.resolve()
+          if (!shouldSucceed) {
+            throw new Error(`write failed for ${nextMode}`)
+          }
+          persisted = nextMode
+        }
+      )
+
+      const results = await Promise.all([
+        setActivePermissionMode('auto_approve', sid),
+        setActivePermissionMode('full_access', sid)
+      ])
+
+      expect(results).toEqual(expectedReturns)
+      expect(persisted).toBe(expectedMode)
+      expect(sessionPermissionModeById()[sid]).toBe(expectedMode)
+      expect(permissionMode()).toBe(expectedMode)
+    }
+  )
+
+  it('R08 (read-then-write): ignores stale hydrate that resolves after a newer write', async () => {
+    const sid = 'sess-r08-rw'
+    let persisted: PermissionModeOption = 'full_access'
+    const oldRead = deferred<PermissionModeOption>()
+
+    mockState.sessionClient.getPermissionMode.mockReturnValueOnce(oldRead.promise)
+    mockState.sessionClient.setPermissionMode.mockImplementation(
+      async (_id: string, nextMode: PermissionModeOption) => {
+        persisted = nextMode
+      }
+    )
+
+    const readPromise = hydrateSessionPermissionMode(sid)
+    const ok = await setActivePermissionMode('default', sid)
+    expect(ok).toBe(true)
+
+    oldRead.resolve('full_access')
+    await readPromise
+
+    expect(persisted).toBe('default')
+    expect(sessionPermissionModeById()[sid]).toBe('default')
+    expect(permissionMode()).toBe('default')
+  })
+
+  it('R08 (write-then-read): hydrate waits for in-flight write and never reverts saved mode', async () => {
+    const sid = 'sess-r08-wr'
+    let persisted: PermissionModeOption = 'full_access'
+    const writeGate = deferred<void>()
+
+    mockState.sessionClient.setPermissionMode.mockImplementation(
+      async (_id: string, nextMode: PermissionModeOption) => {
+        await writeGate.promise
+        persisted = nextMode
+      }
+    )
+    mockState.sessionClient.getPermissionMode.mockImplementation(async () => persisted)
+
+    const writePromise = setActivePermissionMode('default', sid)
+    const hydratePromise = hydrateSessionPermissionMode(sid)
+
+    writeGate.resolve()
+    await Promise.all([writePromise, hydratePromise])
+
+    expect(persisted).toBe('default')
+    expect(sessionPermissionModeById()[sid]).toBe('default')
+    expect(permissionMode()).toBe('default')
+  })
+
+  it('R08 (session switch & cache reactivation): stale read on A never poisons A cache after switching to B and back', async () => {
+    const oldReadA = deferred<PermissionModeOption>()
+    let persistedA: PermissionModeOption = 'full_access'
+    const persistedB: PermissionModeOption = 'auto_approve'
+
+    mockState.sessionClient.getPermissionMode.mockImplementation(async (id: string) => {
+      if (id === 'A') return await oldReadA.promise
+      return persistedB
+    })
+    mockState.sessionClient.setPermissionMode.mockImplementation(
+      async (id: string, nextMode: PermissionModeOption) => {
+        if (id === 'A') persistedA = nextMode
+      }
+    )
+
+    const readA = hydrateSessionPermissionMode('A')
+    await setActivePermissionMode('default', 'A')
+    await hydrateSessionPermissionMode('B')
+    expect(permissionMode()).toBe('auto_approve')
+
+    oldReadA.resolve('full_access')
+    await readA
+
+    expect(persistedA).toBe('default')
+    expect(sessionPermissionModeById().A).toBe('default')
+    expect(permissionMode()).toBe('auto_approve')
+
+    // Re-activating A uses cached 'default' immediately and fetches 'default'
+    mockState.sessionClient.getPermissionMode.mockImplementation(async () => persistedA)
+    await hydrateSessionPermissionMode('A')
+    expect(permissionMode()).toBe('default')
+    expect(sessionPermissionModeById().A).toBe('default')
+  })
+})
+
+describe('R05: Failed queue restore shifts new draft inlineItems offsets accurately', () => {
+  it('shifts new draft inlineItems by prefix length + newline in the exact R05 scenario', () => {
+    const merged = mergeRestoredComposerDraft(
+      { text: 'Old', attachments: [], inlineItems: [makeSessionRef(2, 's-old')] },
+      { text: 'New', attachments: [], inlineItems: [makeSessionRef(1, 's-new')] }
+    )
+    expect(merged.text).toBe('Old\nNew')
+    expect(merged.inlineItems.map((i) => i.offset)).toEqual([2, 5])
+  })
+
+  it('handles CJK, multiline text, and inlineItems on old only / new only / both / empty text', () => {
+    const cjk = mergeRestoredComposerDraft(
+      { text: '第一行\n第二行', attachments: [], inlineItems: [makeSessionRef(4, 's1')] },
+      { text: '中文\n草稿', attachments: [], inlineItems: [makeSessionRef(3, 's2')] }
+    )
+    expect(cjk.text).toBe('第一行\n第二行\n中文\n草稿')
+    expect(cjk.inlineItems.map((i) => i.offset)).toEqual([4, 11])
+    expect(cjk.text[4]).toBe('第')
+    expect(cjk.text[11]).toBe('草')
+
+    const oldOnly = mergeRestoredComposerDraft(
+      { text: 'Old', attachments: [], inlineItems: [makeSessionRef(2, 's1')] },
+      { text: 'New', attachments: [], inlineItems: [] }
+    )
+    expect(oldOnly.inlineItems.map((i) => i.offset)).toEqual([2])
+
+    const newOnly = mergeRestoredComposerDraft(
+      { text: 'Old', attachments: [], inlineItems: [] },
+      { text: 'New', attachments: [], inlineItems: [makeSessionRef(1, 's2')] }
+    )
+    expect(newOnly.inlineItems.map((i) => i.offset)).toEqual([5])
+
+    const pureText = mergeRestoredComposerDraft(
+      { text: 'Old', attachments: [], inlineItems: [] },
+      { text: 'New', attachments: [], inlineItems: [] }
+    )
+    expect(pureText.text).toBe('Old\nNew')
+    expect(pureText.inlineItems).toEqual([])
+
+    const emptyRestoredText = mergeRestoredComposerDraft(
+      { text: '', attachments: [], inlineItems: [makeSessionRef(0, 's1')] },
+      { text: 'New', attachments: [], inlineItems: [makeSessionRef(1, 's2')] }
+    )
+    expect(emptyRestoredText.text).toBe('New')
+    expect(emptyRestoredText.inlineItems.map((i) => i.offset)).toEqual([0, 1])
+
+    const emptyPrevWithInline = mergeRestoredComposerDraft(
+      { text: 'Old', attachments: [], inlineItems: [] },
+      { text: '', attachments: [], inlineItems: [makeSessionRef(0, 's2')] }
+    )
+    expect(emptyPrevWithInline.text).toBe('Old')
+    expect(emptyPrevWithInline.inlineItems.map((i) => i.offset)).toEqual([3])
+  })
+
+  it('restores failed queued input ahead of active draft with shifted offsets via sendChatMessage', async () => {
+    const sid = 'sess-r05'
+    sessions.set([
+      {
+        id: sid,
+        title: 'Streaming',
+        agentId: 'deepchat',
+        projectDir: '/work',
+        providerId: 'minimax',
+        modelId: 'MiniMax-M3',
+        isPinned: false,
+        updatedAt: Date.now(),
+        status: 'generating',
+        isGenerating: true
+      }
+    ])
+    activeSessionId.set(sid)
+    streamingSessionIds.set({ [sid]: true })
+
+    const queueGate = deferred<never>()
+    mockState.sessionClient.queuePendingInput.mockReturnValue(queueGate.promise)
+
+    const sendPromise = sendChatMessage('Old', [], [makeSessionRef(2, 's-old')])
+    await Promise.resolve()
+    expect(mockState.sessionClient.queuePendingInput).toHaveBeenCalledTimes(1)
+
+    // User types new draft with an inline reference while queuePendingInput is in flight
+    updateComposerDraft(
+      sid,
+      () => ({
+        text: 'New',
+        attachments: [],
+        inlineItems: [makeSessionRef(1, 's-new')]
+      }),
+      'deepchat'
+    )
+
+    queueGate.reject(new Error('Queue rejected'))
+    expect(await sendPromise).toBe(false)
+
+    const restored = getComposerDraft(sid, 'deepchat')
+    expect(restored.text).toBe('Old\nNew')
+    expect(restored.inlineItems.map((i) => i.offset)).toEqual([2, 5])
+    clearComposerDraft(sid, 'deepchat')
+  })
+})
+
+describe('R07: Interrupted assistant error messages without explicit error block', () => {
+  it('Sample 1: activity-only error record settles lingering loading blocks and triggers fallback notice', () => {
+    const mapped = mapPersistedMessageRecord(
+      {
+        id: 'a-1',
+        role: 'assistant',
+        status: 'error',
+        createdAt: 1000,
+        content: JSON.stringify([
+          { type: 'reasoning_content', content: 'Thinking...', status: 'loading' },
+          {
+            type: 'tool_call',
+            status: 'loading',
+            tool_call: { id: 'tc-1', name: 'read_file', params: '{"path":"a.ts"}' }
+          },
+          {
+            type: 'tool_call',
+            status: 'success',
+            tool_call: {
+              id: 'tc-2',
+              name: 'list_dir',
+              params: '{}',
+              response: 'ok'
+            }
+          }
+        ])
+      },
+      'sess-r07'
+    )
+
+    expect(mapped.status).toBe('error')
+    expect(mapped.isStreaming).toBe(false)
+    expect(mapped.blocks[0].status).toBe('success')
+    expect(mapped.blocks[1].status).toBe('error')
+    expect(mapped.blocks[2].status).toBe('success')
+    expect(shouldRenderAssistantErrorFallback(mapped)).toBe(true)
+  })
+
+  it('Sample 2: partial content with status=error and no error block triggers fallback notice', () => {
+    const mapped = mapPersistedMessageRecord(
+      {
+        id: 'a-2',
+        role: 'assistant',
+        status: 'error',
+        createdAt: 2000,
+        content: JSON.stringify([
+          { type: 'reasoning_content', content: 'Plan', status: 'success' },
+          { type: 'content', content: 'Partial answer...', status: 'loading' }
+        ])
+      },
+      'sess-r07'
+    )
+
+    expect(mapped.status).toBe('error')
+    expect(mapped.isStreaming).toBe(false)
+    expect(mapped.blocks[1].status).toBe('success')
+    expect(shouldRenderAssistantErrorFallback(mapped)).toBe(true)
+  })
+
+  it('Sample 3: message that already contains an error or guard_stop block never duplicates error', () => {
+    const withError = mapPersistedMessageRecord(
+      {
+        id: 'a-3',
+        role: 'assistant',
+        status: 'error',
+        createdAt: 3000,
+        content: JSON.stringify([
+          { type: 'reasoning_content', content: 'Plan', status: 'success' },
+          { type: 'error', content: 'common.error.sessionInterrupted', status: 'error' }
+        ])
+      },
+      'sess-r07'
+    )
+    expect(shouldRenderAssistantErrorFallback(withError)).toBe(false)
+
+    const withGuardStop = mapPersistedMessageRecord(
+      {
+        id: 'a-3b',
+        role: 'assistant',
+        status: 'error',
+        createdAt: 3001,
+        content: JSON.stringify([{ type: 'guard_stop', content: 'Stopped', status: 'error' }])
+      },
+      'sess-r07'
+    )
+    expect(shouldRenderAssistantErrorFallback(withGuardStop)).toBe(false)
+  })
+
+  it('keeps empty-block error messages visible in activeMessages and ignores sent/streaming messages', () => {
+    const emptyErr = mapPersistedMessageRecord(
+      {
+        id: 'a-empty-err',
+        role: 'assistant',
+        status: 'error',
+        createdAt: 4000,
+        content: JSON.stringify([])
+      },
+      'sess-r07'
+    )
+    const sentMsg = mapPersistedMessageRecord(
+      {
+        id: 'a-sent',
+        role: 'assistant',
+        status: 'sent',
+        createdAt: 5000,
+        content: JSON.stringify([{ type: 'content', content: 'OK', status: 'success' }])
+      },
+      'sess-r07'
+    )
+    const pendingMsg = mapPersistedMessageRecord(
+      {
+        id: 'a-pending',
+        role: 'assistant',
+        status: 'pending',
+        createdAt: 6000,
+        content: JSON.stringify([])
+      },
+      'sess-r07'
+    )
+
+    activeSessionId.set('sess-r07')
+    messagesBySession.set({ 'sess-r07': [emptyErr, sentMsg, pendingMsg] })
+
+    expect(activeMessages().map((m) => m.id)).toContain('a-empty-err')
+    expect(shouldRenderAssistantErrorFallback(emptyErr)).toBe(true)
+    expect(shouldRenderAssistantErrorFallback(sentMsg)).toBe(false)
+    expect(shouldRenderAssistantErrorFallback(pendingMsg)).toBe(false)
+  })
+})

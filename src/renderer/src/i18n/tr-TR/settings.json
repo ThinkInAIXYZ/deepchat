@@ -823,7 +823,14 @@
       "webdavFolder": "Uzak klasör",
       "webdavFolderDescription": "Yedekler bu klasöre yazılır. Klasör yoksa DeepChat oluşturur."
     },
-    "legacyBackupPassword": "Eski şifreli yedek parolası (isteğe bağlı)"
+    "legacyBackupPassword": "Eski şifreli yedek parolası (isteğe bağlı)",
+    "backupCount": "{count} yedek",
+    "filterBackupsPlaceholder": "Yedekleri dosya adı veya tarihe göre filtrele...",
+    "incrementImportDescription": "Mevcut yerel kayıtları silmeden yedekteki oturum ve verileri birleştirin.",
+    "overwriteImportDescription": "Mevcut yerel verileri bu yedek anlık görüntüsüyle tamamen değiştirin (onay gerektirir).",
+    "legacyBackupPasswordDescription": "Yalnızca şifrelenmiş eski yedekler için gereklidir. Asla kaydedilmez veya günlüğe yazılmaz.",
+    "secretMigrationSummary": "Eski: {legacy} · Taşınan (dcn1): {migrated}",
+    "secretMigrationSummaryWithBackup": "Eski: {legacy} · Taşınan (dcn1): {migrated} · Yedek mevcut"
   },
   "dashboard": {
     "badge": "Kullanım Kontrol Paneli",
@@ -1689,7 +1696,15 @@
       "connectionSucceeded": "Bağlantı başarılı",
       "connectionFailed": "Mevcut yapılandırmayla bağlantı kurulamadı",
       "invalidBaseUrl": "Kimlik bilgileri veya sorgu parametreleri içermeyen bir HTTP ya da HTTPS adresi girin"
-    }
+    },
+    "externalTitle": "Harici Bilgi Bankası Hizmetleri (RAGFlow / Dify / FastGPT)",
+    "externalDescription": "Harici RAGFlow, Dify ve FastGPT bilgi bankası bağlayıcılarını bağımsız olarak yapılandırın.",
+    "configCount": "{count} yapılandırma",
+    "externalEmpty": "Henüz yapılandırılmış {name} bağlantısı yok.",
+    "datasetIds": "Veri Kümesi Kimlikleri (virgülle ayrılmış)",
+    "externalFieldsRequired": "Açıklama, API anahtarı, veri kümesi kimliği ve uç nokta alanlarının tümü gereklidir.",
+    "datasetIdRequired": "En az bir veri kümesi kimliği girin.",
+    "removeExternalConfigDesc": "\"{description}\" adlı {name} yapılandırması kaldırılsın mı?"
   },
   "mcp": {
     "title": "MCP Ayarlar",

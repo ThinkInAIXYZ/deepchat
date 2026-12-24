@@ -53,12 +53,21 @@ test('opens @ mention suggestions popover and supports keyboard navigation (Arro
   await app.keyboard.press('Escape')
   await app.waitUntil(() => !app.shows('id:composer-suggestion-popover'))
 
-  // ArrowDown + Tab navigates and accepts a suggestion cleanly
+  // ArrowDown + Tab navigates and accepts a suggestion cleanly even after incremental query updates (B07)
   await app.type('id:chat-composer-input', ' @')
+  await app.waitUntil(() => app.shows('id:composer-suggestion-popover'))
+  await app.type('id:chat-composer-input', 's')
   await app.waitUntil(() => app.shows('id:composer-suggestion-popover'))
   await app.keyboard.press('ArrowDown')
   await app.keyboard.press('Tab')
   await app.waitUntil(() => !app.shows('id:composer-suggestion-popover'))
+
+  // Escape dismisses @ mention after multi-character filtering without clearing input (B07)
+  await app.type('id:chat-composer-input', ' @wo')
+  await app.waitUntil(() => app.shows('id:composer-suggestion-popover'))
+  await app.keyboard.press('Escape')
+  await app.waitUntil(() => !app.shows('id:composer-suggestion-popover'))
+  expect(app.value('id:chat-composer-input')).toContain('@wo')
 })
 
 test('opens workspace side panel, inspects Code and Diff views, and creates a native terminal tab', async () => {
@@ -281,35 +290,10 @@ test('centers modal ConfirmDialog inside the window and closes it on backdrop pr
     app.texts().some((line) => line.includes('Echo (') && line.includes('Message to delete'))
   )
 
-  const findFrame = (
-    nodes: ReturnType<typeof app.layoutTree>,
-    targetId: string
-  ): { x: number; y: number; width: number; height: number } | null => {
-    for (const node of nodes) {
-      if (node.testID === targetId) return node.frame
-      const found = findFrame(node.children, targetId)
-      if (found) return found
-    }
-    return null
-  }
-
-  const deleteBtnId = (() => {
-    const walk = (nodes: ReturnType<typeof app.layoutTree>): string | null => {
-      for (const node of nodes) {
-        if (node.testID?.startsWith('assistant-delete-btn-')) return node.testID
-        const found = walk(node.children)
-        if (found) return found
-      }
-      return null
-    }
-    return walk(app.layoutTree())
-  })()
-  expect(deleteBtnId).toBeTruthy()
-
-  await app.press(`id:${deleteBtnId!}`)
+  await app.press('label:Delete message >> nth=1')
   await app.waitUntil(() => app.shows('id:delete-message-confirm-dialog-card'))
 
-  const cardFrame = findFrame(app.layoutTree(), 'delete-message-confirm-dialog-card')
+  const cardFrame = app.layout('id:delete-message-confirm-dialog-card')
   expect(cardFrame).not.toBeNull()
   // Dialog card must be centered vertically & horizontally in the 1200x800 window (never stuck at top y <= 40)
   expect(cardFrame!.y).toBeGreaterThan(220)
@@ -320,4 +304,15 @@ test('centers modal ConfirmDialog inside the window and closes it on backdrop pr
   // Clicking the backdrop outside the centered card closes the dialog cleanly
   await app.press('id:delete-message-confirm-dialog-backdrop', { position: { x: 40, y: 40 } })
   await app.waitUntil(() => !app.shows('id:delete-message-confirm-dialog-card'))
+})
+
+test('pastes plain text file and mixed text+image URIs into composer attachment shelf', async () => {
+  await using app = await open('./src/TestApp.tsx', { platform: 'macos', width: 1200, height: 800 })
+
+  await app.paste('id:chat-composer-input', {
+    uris: ['file:///tmp/actual.txt', 'file:///tmp/icon.png']
+  })
+  await app.waitUntil(() => app.shows('id:composer-attachment-shelf'))
+  await app.waitUntil(() => app.texts().some((line) => line.includes('actual.txt')))
+  await app.waitUntil(() => app.texts().some((line) => line.includes('icon.png')))
 })

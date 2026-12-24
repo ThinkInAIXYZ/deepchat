@@ -170,6 +170,11 @@
     "allowWrite": "Allow edits",
     "removeWrite": "Remove edit access",
     "fullBackupWarning": "A full backup contains device-local data that automatic sync excludes, including project paths, scheduled jobs and pending inputs. Importing may overwrite settings and run copied jobs on this device.",
-    "importFullBackup": "Import full backup"
+    "importFullBackup": "Import full backup",
+    "publishSnapshot": "ᠠᠭᠰᠢᠨ ᠵᠢᠷᠤᠭ ᠨᠡᠶᠢᠲᠡᠯᠡᠬᠦ",
+    "noPairedDevices": "ᠬᠣᠰᠯᠠᠭᠰᠠᠨ ᠲᠥᠬᠥᠭᠡᠷᠦᠮᠵᠢ ᠪᠠᠶᠢᠬᠤ ᠦᠭᠡᠢ᠃",
+    "notPairedStatus": "ᠬᠣᠰᠯᠠᠭᠰᠠᠨ ᠦᠭᠡᠢ",
+    "revokeConfirm": "\"{name}\" ᠤᠨ ᠢᠵᠢᠯᠰᠢᠭᠦᠯᠬᠦ ᠡᠷᠬᠡ ᠶᠢ ᠬᠦᠴᠦᠨ ᠦᠭᠡᠢ ᠪᠣᠯᠭᠠᠬᠤ ᠤᠤ?",
+    "forgetConfirm": "ᠡᠨᠡ ᠠᠯᠤᠰ ᠤᠨ ᠢᠵᠢᠯᠰᠢᠭᠦᠯᠬᠦ ᠾᠣᠰᠲ ᠠᠴᠠ ᠰᠠᠯᠭᠠᠬᠤ ᠤᠤ? ᠳᠠᠷᠠᠭ᠎ᠠ ᠨᠢ ᠰᠢᠨ᠎ᠡ ᠺᠣᠳ ᠢᠶᠠᠷ ᠳᠠᠬᠢᠨ ᠬᠣᠰᠯᠠᠵᠤ ᠪᠣᠯᠣᠨ᠎ᠠ᠃"
   }
 }

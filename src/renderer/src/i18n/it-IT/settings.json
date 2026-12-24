@@ -823,7 +823,14 @@
       "webdavFolder": "Cartella remota",
       "webdavFolderDescription": "I backup vengono scritti in questa cartella. DeepChat la crea se non esiste."
     },
-    "legacyBackupPassword": "Password del vecchio backup cifrato (facoltativa)"
+    "legacyBackupPassword": "Password del vecchio backup cifrato (facoltativa)",
+    "backupCount": "{count} backup",
+    "filterBackupsPlaceholder": "Filtra backup per nome file o data...",
+    "incrementImportDescription": "Unisci sessioni e dati dal backup senza eliminare i record locali attuali.",
+    "overwriteImportDescription": "Sostituisci completamente i dati locali con questo snapshot di backup (richiede conferma).",
+    "legacyBackupPasswordDescription": "Richiesta solo per backup legacy crittografati. Non viene mai registrata né salvata.",
+    "secretMigrationSummary": "Legacy: {legacy} · Migrati (dcn1): {migrated}",
+    "secretMigrationSummaryWithBackup": "Legacy: {legacy} · Migrati (dcn1): {migrated} · Backup disponibile"
   },
   "dashboard": {
     "badge": "Dashboard utilizzo",
@@ -1689,7 +1696,15 @@
       "connectionSucceeded": "Connessione riuscita",
       "connectionFailed": "Impossibile connettersi con la configurazione corrente",
       "invalidBaseUrl": "Inserisci un indirizzo HTTP o HTTPS senza credenziali o parametri di query"
-    }
+    },
+    "externalTitle": "Servizi esterni di base di conoscenza (RAGFlow / Dify / FastGPT)",
+    "externalDescription": "Configura in modo indipendente i connettori esterni RAGFlow, Dify e FastGPT.",
+    "configCount": "{count} configurazione/i",
+    "externalEmpty": "Nessuna connessione {name} ancora configurata.",
+    "datasetIds": "ID dataset (separati da virgola)",
+    "externalFieldsRequired": "Descrizione, chiave API, ID dataset ed endpoint sono tutti obbligatori.",
+    "datasetIdRequired": "Inserisci almeno un ID dataset.",
+    "removeExternalConfigDesc": "Rimuovere la configurazione {name} \"{description}\"?"
   },
   "mcp": {
     "title": "Impostazioni MCP",

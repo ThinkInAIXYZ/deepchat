@@ -170,6 +170,11 @@
     "allowWrite": "Allow edits",
     "removeWrite": "Remove edit access",
     "fullBackupWarning": "A full backup contains device-local data that automatic sync excludes, including project paths, scheduled jobs and pending inputs. Importing may overwrite settings and run copied jobs on this device.",
-    "importFullBackup": "Import full backup"
+    "importFullBackup": "Import full backup",
+    "publishSnapshot": "كۆرۈنۈش تارقىتىش",
+    "noPairedDevices": "تېخى جۈپلەنگەن ئۈسكۈنە يوق.",
+    "notPairedStatus": "جۈپلەنمىگەن",
+    "revokeConfirm": "«{name}» نىڭ ماسقەدەملەش ھوقۇقىنى بىكار قىلامسىز؟",
+    "forgetConfirm": "بۇ يىراق ماسقەدەملەش ئاساسىي ئاپپاراتىدىن ئۈزەمسىز؟ كېيىن يېڭى كود بىلەن قايتا جۈپلىيەلەيسىز."
   }
 }

@@ -170,6 +170,11 @@
     "allowWrite": "Allow edits",
     "removeWrite": "Remove edit access",
     "fullBackupWarning": "A full backup contains device-local data that automatic sync excludes, including project paths, scheduled jobs and pending inputs. Importing may overwrite settings and run copied jobs on this device.",
-    "importFullBackup": "Import full backup"
+    "importFullBackup": "Import full backup",
+    "publishSnapshot": "Terbitkan syot kilat",
+    "noPairedDevices": "Tiada peranti dipasangkan lagi.",
+    "notPairedStatus": "Tidak dipasangkan",
+    "revokeConfirm": "Batalkan akses penyegerakan untuk \"{name}\"?",
+    "forgetConfirm": "Putuskan sambungan daripada hos penyegerakan jauh ini? Anda boleh memasangkan semula kemudian dengan kod baharu."
   }
 }

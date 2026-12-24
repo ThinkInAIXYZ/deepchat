@@ -7,6 +7,7 @@ import {
   workspaceOpenFileRoute,
   workspaceOpenFileWithAppRoute,
   workspaceReadDirectoryRoute,
+  workspaceReadFileBase64Route,
   workspaceReadFilePreviewRoute,
   workspaceRegisterRoute,
   workspaceResolveMarkdownLinkedFileRoute,
@@ -14,7 +15,8 @@ import {
   workspaceSearchFilesRoute,
   workspaceUnregisterRoute,
   workspaceUnwatchRoute,
-  workspaceWatchRoute
+  workspaceWatchRoute,
+  workspaceWriteFileRoute
 } from '@shared/contracts/routes'
 import { createRouteMap, type DeepchatRouteMap } from '@/routes/routeRegistry'
 
@@ -110,6 +112,23 @@ export function createWorkspaceRoutes(service: WorkspaceServicePort): DeepchatRo
         return workspaceReadFilePreviewRoute.output.parse({
           preview: await service.readFilePreview(input.path)
         })
+      }
+    ],
+    [
+      workspaceWriteFileRoute.name,
+      async (rawInput) => {
+        const input = workspaceWriteFileRoute.input.parse(rawInput)
+        await service.writeFile(input.path, input.content)
+        return workspaceWriteFileRoute.output.parse({ written: true })
+      }
+    ],
+    [
+      workspaceReadFileBase64Route.name,
+      async (rawInput) => {
+        const input = workspaceReadFileBase64Route.input.parse(rawInput)
+        return workspaceReadFileBase64Route.output.parse(
+          await service.readFileBase64(input.path, input.maxBytes)
+        )
       }
     ],
     [

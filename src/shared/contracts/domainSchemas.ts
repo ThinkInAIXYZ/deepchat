@@ -873,8 +873,8 @@ export const WorkspaceFileMetadataSchema = z.object({
   fileName: z.string(),
   fileSize: z.number(),
   fileDescription: z.string().optional(),
-  fileCreated: z.date(),
-  fileModified: z.date()
+  fileCreated: z.coerce.date(),
+  fileModified: z.coerce.date()
 })
 
 export const WorkspaceFilePreviewSchema = z.object({

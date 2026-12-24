@@ -1,5 +1,4 @@
 import { computed, signal } from 'nsh'
-import { writeFile } from 'fs/promises'
 import type {
   WorkspaceFileNode,
   WorkspaceFilePreview,
@@ -499,7 +498,7 @@ export async function saveWorkspaceTab(
   }
 
   try {
-    await writeFile(filePath, contentToSave)
+    await createWorkspaceClient().writeFile(filePath, contentToSave)
     applySavedContent()
     pushToast({
       title: tr('common.saved'),

@@ -76,7 +76,11 @@ export function DataAndSyncPage() {
   const syncFolderPath = signal('')
   const dbEncrypted = signal(false)
   const dbStatusLabel = signal('SQLite')
-  const migrationSummary = signal<string>('')
+  const migrationStatus = signal<{
+    legacyCount: number
+    migratedCount: number
+    hasBackup: boolean
+  } | null>(null)
   const backups = signal<BackupEntry[]>([])
   const backupSearch = signal('')
   const selectedBackupFile = signal<string>('')
@@ -111,7 +115,7 @@ export function DataAndSyncPage() {
   const cloudOverwriteConfirmOpen = signal(false)
   const cloudUploadState = signal<'idle' | 'running' | 'success' | 'error'>('idle')
   const cloudPullState = signal<'idle' | 'running' | 'success' | 'error'>('idle')
-  const cloudStatusText = signal<string | null>(null)
+  const cloudActiveAction = signal<'upload' | 'pull' | null>(null)
   const cloudErrorText = signal<string | null>(null)
   const cloudLastFailedAction = signal<'upload' | 'pull' | null>(null)
   let hydrated = false
@@ -154,11 +158,13 @@ export function DataAndSyncPage() {
         migratedCount?: number
         hasBackup?: boolean
       }
-      migrationSummary.set(
-        `Legacy: ${parsed.legacyCount ?? 0} · Migrated dcn1: ${parsed.migratedCount ?? 0} · Backup: ${parsed.hasBackup ? 'yes' : 'no'}`
-      )
+      migrationStatus.set({
+        legacyCount: parsed.legacyCount ?? 0,
+        migratedCount: parsed.migratedCount ?? 0,
+        hasBackup: Boolean(parsed.hasBackup)
+      })
     } catch {
-      migrationSummary.set('')
+      migrationStatus.set(null)
     }
 
     if (coreStatus().state !== 'ready') return
@@ -246,7 +252,7 @@ export function DataAndSyncPage() {
   const executeLocalRestore = async (confirmedOverwrite = false) => {
     const targetFile = selectedBackupFile().trim()
     if (!targetFile) {
-      restoreError.set('Select a target backup before restoring.')
+      restoreError.set(tr('settings.data.backupSelectDescription'))
       return
     }
     if (restoreMode() === 'overwrite' && !confirmedOverwrite) {
@@ -429,13 +435,14 @@ export function DataAndSyncPage() {
     if (cloudUploadState() === 'running' || cloudPullState() === 'running') return
     if (coreStatus().state !== 'ready') {
       cloudUploadState.set('error')
+      cloudActiveAction.set(null)
       cloudLastFailedAction.set('upload')
-      cloudErrorText.set('Core runtime is unavailable.')
+      cloudErrorText.set(tr('common.error.operationFailed'))
       return
     }
     cloudUploadState.set('running')
+    cloudActiveAction.set('upload')
     cloudErrorText.set(null)
-    cloudStatusText.set('Uploading backup to cloud storage...')
     cloudLastFailedAction.set(null)
     try {
       const res = await createSyncClient().uploadToCloud()
@@ -444,8 +451,8 @@ export function DataAndSyncPage() {
           res?.message || tr('settings.data.cloudSync.uploadFailedTitle')
         )
         cloudUploadState.set('error')
+        cloudActiveAction.set(null)
         cloudLastFailedAction.set('upload')
-        cloudStatusText.set(null)
         cloudErrorText.set(msg)
         pushToast({
           title: tr('settings.data.cloudSync.uploadFailedTitle'),
@@ -455,7 +462,7 @@ export function DataAndSyncPage() {
         return
       }
       cloudUploadState.set('success')
-      cloudStatusText.set(tr('settings.data.cloudSync.uploadSuccessTitle'))
+      cloudActiveAction.set('upload')
       pushToast({
         title: tr('settings.data.cloudSync.uploadSuccessTitle'),
         tone: 'success'
@@ -463,8 +470,8 @@ export function DataAndSyncPage() {
     } catch (err) {
       const msg = sanitizeErrorMessage(err)
       cloudUploadState.set('error')
+      cloudActiveAction.set(null)
       cloudLastFailedAction.set('upload')
-      cloudStatusText.set(null)
       cloudErrorText.set(msg)
       pushToast({
         title: tr('settings.data.cloudSync.uploadFailedTitle'),
@@ -484,22 +491,23 @@ export function DataAndSyncPage() {
     if (cloudPullState() === 'running' || cloudUploadState() === 'running') return
     if (coreStatus().state !== 'ready') {
       cloudPullState.set('error')
+      cloudActiveAction.set(null)
       cloudLastFailedAction.set('pull')
-      cloudErrorText.set('Core runtime is unavailable.')
+      cloudErrorText.set(tr('common.error.operationFailed'))
       return
     }
 
     cloudOverwriteConfirmOpen.set(false)
     cloudPullState.set('running')
+    cloudActiveAction.set('pull')
     cloudErrorText.set(null)
-    cloudStatusText.set(`Pulling cloud backup (${mode})...`)
     cloudLastFailedAction.set(null)
     try {
       const res = await createSyncClient().pullFromCloud(mode)
       if (!res?.success) {
         if (res?.fileName && res.message === 'sync.error.encryptedBackupPasswordMissing') {
           cloudPullState.set('idle')
-          cloudStatusText.set(null)
+          cloudActiveAction.set(null)
           restoreMode.set(mode)
           await refresh()
           openRestoreDialog(res.fileName, true)
@@ -508,8 +516,8 @@ export function DataAndSyncPage() {
         }
         const msg = sanitizeErrorMessage(res?.message || tr('settings.data.importErrorTitle'))
         cloudPullState.set('error')
+        cloudActiveAction.set(null)
         cloudLastFailedAction.set('pull')
-        cloudStatusText.set(null)
         cloudErrorText.set(msg)
         pushToast({
           title: tr('settings.data.importErrorTitle'),
@@ -519,7 +527,7 @@ export function DataAndSyncPage() {
         return
       }
       cloudPullState.set('success')
-      cloudStatusText.set(tr('settings.data.cloudSync.pullSuccessTitle'))
+      cloudActiveAction.set('pull')
       pushToast({
         title: tr('settings.data.cloudSync.pullSuccessTitle'),
         description: res.message ? sanitizeErrorMessage(res.message) : undefined,
@@ -529,8 +537,8 @@ export function DataAndSyncPage() {
     } catch (err) {
       const msg = sanitizeErrorMessage(err)
       cloudPullState.set('error')
+      cloudActiveAction.set(null)
       cloudLastFailedAction.set('pull')
-      cloudStatusText.set(null)
       cloudErrorText.set(msg)
       pushToast({
         title: tr('settings.data.importErrorTitle'),
@@ -538,6 +546,39 @@ export function DataAndSyncPage() {
         tone: 'error'
       })
     }
+  }
+
+  const cloudStatusLabel = (): string | null => {
+    const action = cloudActiveAction()
+    if (action === 'upload') {
+      if (cloudUploadState() === 'running') return tr('settings.data.backingUp')
+      if (cloudUploadState() === 'success') return tr('settings.data.cloudSync.uploadSuccessTitle')
+    }
+    if (action === 'pull') {
+      if (cloudPullState() === 'running') {
+        const modeLabel =
+          cloudPullMode() === 'overwrite'
+            ? tr('settings.data.overwriteImport')
+            : tr('settings.data.incrementImport')
+        return `${tr('settings.data.importing')} (${modeLabel})`
+      }
+      if (cloudPullState() === 'success') return tr('settings.data.cloudSync.pullSuccessTitle')
+    }
+    return null
+  }
+
+  const migrationSummaryLabel = (): string => {
+    const status = migrationStatus()
+    if (!status) return ''
+    return tr(
+      status.hasBackup
+        ? 'settings.data.secretMigrationSummaryWithBackup'
+        : 'settings.data.secretMigrationSummary',
+      {
+        legacy: status.legacyCount,
+        migrated: status.migratedCount
+      }
+    )
   }
 
   const cloudBusy = () =>
@@ -640,9 +681,15 @@ export function DataAndSyncPage() {
             label={tr('settings.data.importData')}
             onPress={() => openRestoreDialog()}
           />
-          <Badge label={`${backups().length} backups`} variant="secondary" />
+          <Badge
+            label={tr('settings.data.backupCount', { count: backups().length })}
+            variant="secondary"
+          />
           <If when={Boolean(selectedBackupFile())}>
-            <Badge label={`Selected: ${selectedBackupFile()}`} variant="info" />
+            <Badge
+              label={`${tr('components.messageBlockQuestionRequest.selected')}: ${selectedBackupFile()}`}
+              variant="info"
+            />
           </If>
         </View>
 
@@ -658,7 +705,7 @@ export function DataAndSyncPage() {
             <Input
               testID="data-backup-search-input"
               value={backupSearch()}
-              placeholder="Filter backups by file name or date..."
+              placeholder={tr('settings.data.filterBackupsPlaceholder')}
               onChange={(v) => backupSearch.set(v)}
             />
             <Scroll class="max-h-72">
@@ -688,7 +735,10 @@ export function DataAndSyncPage() {
                           </Text>
                         </View>
                         <If when={isSelected()}>
-                          <Badge label="Selected" variant="info" />
+                          <Badge
+                            label={tr('components.messageBlockQuestionRequest.selected')}
+                            variant="info"
+                          />
                         </If>
                       </BaseButton>
                     )
@@ -697,7 +747,9 @@ export function DataAndSyncPage() {
               </View>
             </Scroll>
             <If when={filteredBackups().length === 0}>
-              <Text class="text-xs text-muted-foreground">No backups match your filter.</Text>
+              <Text class="text-xs text-muted-foreground">
+                {tr('settings.common.navigationSearchEmpty')}
+              </Text>
             </If>
           </View>
         </If>
@@ -818,7 +870,7 @@ export function DataAndSyncPage() {
 
         <View class="rounded-md border border-border bg-background p-2.5 gap-2">
           <Text class="text-xs font-medium text-foreground">
-            {tr('settings.data.cloudSync.pull')} Mode
+            {tr('settings.data.cloudSync.pull')}
           </Text>
           <RadioGroup
             value={cloudPullMode()}
@@ -827,13 +879,12 @@ export function DataAndSyncPage() {
               {
                 value: 'increment',
                 label: tr('settings.data.incrementImport'),
-                description: 'Merge remote snapshot records without erasing local history.'
+                description: tr('settings.data.incrementImportDescription')
               },
               {
                 value: 'overwrite',
                 label: tr('settings.data.overwriteImport'),
-                description:
-                  'Replace local database with the cloud snapshot (requires confirmation).'
+                description: tr('settings.data.overwriteImportDescription')
               }
             ]}
             onChange={(v) => {
@@ -842,8 +893,8 @@ export function DataAndSyncPage() {
           />
         </View>
 
-        <If when={Boolean(cloudStatusText())}>
-          <Text class="text-xs text-muted-foreground">{cloudStatusText()}</Text>
+        <If when={Boolean(cloudStatusLabel())}>
+          <Text class="text-xs text-muted-foreground">{cloudStatusLabel()}</Text>
         </If>
 
         <If when={Boolean(cloudErrorText())}>
@@ -904,19 +955,27 @@ export function DataAndSyncPage() {
       <TunnelSyncSection />
 
       {/* Database Security */}
-      <SettingsSectionCard title="Database Security (SQLCipher)">
+      <SettingsSectionCard
+        title={tr('settings.data.databaseRepair.title')}
+        description={tr('settings.data.databaseRepair.description')}
+      >
         <View class="flex-row items-center justify-between gap-2">
           <StatusPill status={dbEncrypted() ? 'connected' : 'idle'} label={dbStatusLabel()} />
           <Button
             variant="outline"
             size="sm"
             icon="wrench"
-            label="Verify & Repair Schema"
+            label={tr('settings.data.databaseRepair.button')}
             onPress={() => {
               if (coreStatus().state === 'ready') {
                 void createDatabaseSecurityClient()
                   .repairSchema()
-                  .then(() => pushToast({ title: 'OK', tone: 'success' }))
+                  .then(() =>
+                    pushToast({
+                      title: tr('settings.data.databaseRepair.toastCompletedTitle'),
+                      tone: 'success'
+                    })
+                  )
                   .catch((err) =>
                     pushToast({
                       title: tr('common.error.operationFailed'),
@@ -928,8 +987,8 @@ export function DataAndSyncPage() {
             }}
           />
         </View>
-        <If when={Boolean(migrationSummary())}>
-          <Text class="text-xs text-muted-foreground">{migrationSummary()}</Text>
+        <If when={Boolean(migrationSummaryLabel())}>
+          <Text class="text-xs text-muted-foreground">{migrationSummaryLabel()}</Text>
         </If>
       </SettingsSectionCard>
 
@@ -985,10 +1044,10 @@ export function DataAndSyncPage() {
             value={legacyPassword()}
             error={
               restorePasswordNeeded() && !legacyPassword()
-                ? 'This legacy encrypted backup requires a password.'
+                ? tr('sync.error.encryptedBackupPasswordMissing')
                 : null
             }
-            description="Required only for encrypted legacy backups. Never logged or stored."
+            description={tr('settings.data.legacyBackupPasswordDescription')}
             onChange={(v) => {
               legacyPassword.set(v)
               restoreError.set(null)
@@ -1001,13 +1060,12 @@ export function DataAndSyncPage() {
               {
                 value: 'increment',
                 label: tr('settings.data.incrementImport'),
-                description:
-                  'Merge sessions and data from the selected backup without deleting current local records.'
+                description: tr('settings.data.incrementImportDescription')
               },
               {
                 value: 'overwrite',
                 label: tr('settings.data.overwriteImport'),
-                description: 'Replace existing local data completely with this backup snapshot.'
+                description: tr('settings.data.overwriteImportDescription')
               }
             ]}
             onChange={(v) => {
@@ -1020,7 +1078,11 @@ export function DataAndSyncPage() {
       <ConfirmDialog
         open={localOverwriteConfirmOpen()}
         title={tr('settings.data.overwriteImport')}
-        description={`Overwrite all current local data using "${selectedBackupFile()}"? This cannot be undone.`}
+        description={
+          selectedBackupFile()
+            ? `${tr('settings.data.importConfirmDescription')} (${selectedBackupFile()})`
+            : tr('settings.data.importConfirmDescription')
+        }
         confirmLabel={tr('settings.data.overwriteImport')}
         cancelLabel={tr('common.cancel')}
         destructive
@@ -1034,7 +1096,7 @@ export function DataAndSyncPage() {
       <ConfirmDialog
         open={cloudOverwriteConfirmOpen()}
         title={tr('settings.data.overwriteImport')}
-        description="Pulling from cloud in Overwrite mode will replace all current local data with the remote backup. Continue?"
+        description={tr('settings.data.importConfirmDescription')}
         confirmLabel={tr('settings.data.overwriteImport')}
         cancelLabel={tr('common.cancel')}
         destructive

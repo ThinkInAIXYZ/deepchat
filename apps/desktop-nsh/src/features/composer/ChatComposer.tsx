@@ -1,6 +1,5 @@
-import { cleanup, effect, keymap, Picker, signal, View } from 'nsh'
+import { computed, effect, keymap, Picker, signal, View } from 'nsh'
 import { Input as BaseInput } from 'nsh/base'
-import { mkdir, writeFile } from 'fs/promises'
 import type { UserMessageInlineItem } from '@shared/types/agent-interface'
 import {
   coreStatus,
@@ -11,7 +10,11 @@ import {
   showNativeOpenDialog
 } from '../../api'
 import { uiFontScale } from '../../stores/app'
-import { sendChatMessage, type PendingAttachment } from '../../stores/chatStreamStore'
+import {
+  isSubmittingNewTurn,
+  sendChatMessage,
+  type PendingAttachment
+} from '../../stores/chatStreamStore'
 import { acpSessionCommands } from '../../stores/modelCatalogStore'
 import { selectedAgentId, selectedProjectPath } from '../../stores/projectStore'
 import {
@@ -505,23 +508,20 @@ export function ChatComposer(props: ChatComposerProps = {}) {
     return false
   }
 
+  const hasOpenSuggestions = () =>
+    suggestions().length > 0 ||
+    suggestionsLoading() ||
+    Boolean(suggestionsError()) ||
+    Boolean(suggestionsEmptyMessage())
+
+  // Keep a derived boolean so async suggestion refreshes do not tear down and leak keybindings (B07).
+  const suggestionKeysActive = computed(() => hasOpenSuggestions() && !isComposing())
+
   // Keyboard navigation while SuggestionPopover is open (B07) — works over native focused text inputs!
-  let unbindSuggestionKeys: (() => void) | null = null
   effect(() => {
-    const active =
-      (suggestions().length > 0 ||
-        suggestionsLoading() ||
-        Boolean(suggestionsError()) ||
-        Boolean(suggestionsEmptyMessage())) &&
-      !isComposing()
-    if (!active) {
-      unbindSuggestionKeys?.()
-      unbindSuggestionKeys = null
-      return
-    }
-    if (unbindSuggestionKeys) return
+    if (!suggestionKeysActive()) return
     try {
-      unbindSuggestionKeys = keymap.bind(
+      return keymap.bind(
         {
           down: () => {
             handleSuggestionKeyAction('down')
@@ -542,16 +542,14 @@ export function ChatComposer(props: ChatComposerProps = {}) {
         { when: 'always', overFocused: true, scope: 'app' }
       )
     } catch {
-      // ignore if keymap binding unavailable
+      return undefined
     }
-  })
-  cleanup(() => {
-    unbindSuggestionKeys?.()
-    unbindSuggestionKeys = null
   })
 
   const handleSend = () => {
     if (isComposing()) return
+    if (!activeSessionId() && isSubmittingNewTurn()) return
+    if (lastHandledNavKey === 'accept' && Date.now() - lastHandledNavAt < 50) return
     const list = suggestions()
     if (list.length > 0) {
       handleSuggestionKeyAction('accept')
@@ -667,22 +665,33 @@ export function ChatComposer(props: ChatComposerProps = {}) {
     }
   }
 
-  const handlePastedUris = async (
-    uris: string[],
+  const handlePasteEvent = async (
+    pastedFiles: File[],
+    pastedUris: string[],
     targetSessionId: string | null,
     targetAgentId: string
   ) => {
     const fileClient = coreStatus().state === 'ready' ? createFileClient() : null
     const next: PendingAttachment[] = []
-    for (const [idx, rawUri] of uris.entries()) {
+    const seenLocalPaths = new Set<string>()
+    const seenUriNames = new Set<string>()
+    const uriImageSizes = new Set<number>()
+
+    // 1. Process file:// URIs first (Finder / file manager copy-paste keeps exact local paths).
+    for (const [idx, rawUri] of pastedUris.entries()) {
       const localPath = fileUriToLocalPath(rawUri)
-      if (!localPath) continue
+      if (!localPath || seenLocalPaths.has(localPath)) continue
+      seenLocalPaths.add(localPath)
       const baseName = localPath.split(/[/\\]/).pop() || 'file'
+      seenUriNames.add(baseName.toLowerCase())
       const guessedMime = guessMimeFromName(baseName)
       try {
         if (fileClient) {
           const prepared = await fileClient.prepareFile(localPath)
           const mime = prepared.mimeType || guessedMime
+          if (mime.startsWith('image/') && typeof prepared.size === 'number') {
+            uriImageSizes.add(prepared.size)
+          }
           next.push({
             id: `paste-uri-${Date.now()}-${idx}`,
             name: prepared.name || baseName,
@@ -711,30 +720,39 @@ export function ChatComposer(props: ChatComposerProps = {}) {
         })
       }
     }
-    addAttachmentsToTargetDraft(next, targetSessionId, targetAgentId)
-  }
 
-  const handlePastedFiles = async (
-    pastedFiles: File[],
-    targetSessionId: string | null,
-    targetAgentId: string
-  ) => {
-    const next: PendingAttachment[] = []
-    const fileClient = coreStatus().state === 'ready' ? createFileClient() : null
-
+    // 2. Process raw File blobs (screenshots, image copies, or direct file bytes) without dropping URIs (R06).
     for (const [idx, file] of pastedFiles.entries()) {
       const origName = file.name || (file.type?.startsWith('image/') ? 'image.png' : 'pasted-file')
+      if (seenUriNames.has(origName.toLowerCase())) {
+        continue
+      }
       const mimeType = file.type || guessMimeFromName(origName)
       const isImage = mimeType.startsWith('image/')
       const extMatch = origName.match(/(\.[a-z0-9]{1,8})$/i)
       const ext =
         extMatch?.[1] ??
-        (mimeType === 'image/jpeg' ? '.jpg' : mimeType === 'image/webp' ? '.webp' : '.png')
+        (mimeType === 'image/jpeg'
+          ? '.jpg'
+          : mimeType === 'image/webp'
+            ? '.webp'
+            : isImage
+              ? '.png'
+              : '.txt')
       const uniqueName = `paste-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}${ext}`
 
       try {
         const buffer = await file.arrayBuffer()
         const bytes = new Uint8Array(buffer)
+        // macOS Finder copy of an image often provides both file:// URI and a generic image.png bitmap
+        if (
+          isImage &&
+          uriImageSizes.size > 0 &&
+          /^image\.(png|tiff?|jpe?g|webp)$/i.test(origName) &&
+          uriImageSizes.has(bytes.byteLength)
+        ) {
+          continue
+        }
         const base64 = bytesToBase64(bytes)
         const dataUri = `data:${mimeType};base64,${base64}`
 
@@ -747,14 +765,11 @@ export function ChatComposer(props: ChatComposerProps = {}) {
               content: dataUri
             })
           } else {
-            const baseDir = coreStatus().userDataPath?.trim()
-            if (!baseDir) {
-              throw new Error('Core user data directory is unavailable for pasted file staging.')
-            }
-            const pasteDir = `${baseDir.replace(/[/\\]+$/, '')}/temp-paste`
-            await mkdir(pasteDir, { recursive: true })
-            savedPath = `${pasteDir}/${uniqueName}`
-            await writeFile(savedPath, bytes)
+            // Route non-image pasted bytes through Core temp staging instead of sandboxed fs/promises (R06)
+            savedPath = await fileClient.writeTempBase64({
+              name: uniqueName,
+              contentBase64: base64
+            })
           }
           const prepared = await fileClient.prepareFile(savedPath, mimeType)
           next.push({
@@ -791,15 +806,11 @@ export function ChatComposer(props: ChatComposerProps = {}) {
         })
       }
     }
+
     addAttachmentsToTargetDraft(next, targetSessionId, targetAgentId)
   }
 
   const wrapperClass = () => (props.inset ? 'w-full' : 'w-full px-6 pb-3 pt-1 items-center')
-  const hasOpenSuggestions = () =>
-    suggestions().length > 0 ||
-    suggestionsLoading() ||
-    Boolean(suggestionsError()) ||
-    Boolean(suggestionsEmptyMessage())
 
   return (
     <View class={wrapperClass()}>
@@ -840,9 +851,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
           />
 
           <View
-            captureKeys={
-              hasOpenSuggestions() && !isComposing() ? ['up', 'down', 'tab', 'escape'] : 'none'
-            }
+            captureKeys={suggestionKeysActive() ? ['up', 'down', 'tab', 'escape'] : 'none'}
             class="px-3.5 pt-3 pb-1.5"
             style={{ minHeight: 62, maxHeight: 180 }}
           >
@@ -876,10 +885,10 @@ export function ChatComposer(props: ChatComposerProps = {}) {
                     })
                   }
                 }
-                if (ev.files && ev.files.length > 0) {
-                  void handlePastedFiles(ev.files, targetSid, targetAid)
-                } else if (ev.uris && ev.uris.length > 0) {
-                  void handlePastedUris(ev.uris, targetSid, targetAid)
+                const pastedFiles = ev.files ?? []
+                const pastedUris = ev.uris ?? []
+                if (pastedFiles.length > 0 || pastedUris.length > 0) {
+                  void handlePasteEvent(pastedFiles, pastedUris, targetSid, targetAid)
                 }
               }}
               onSubmit={() => {
@@ -891,7 +900,10 @@ export function ChatComposer(props: ChatComposerProps = {}) {
           </View>
 
           <ComposerToolbar
-            canSend={Boolean(text().trim() || attachments().length > 0)}
+            canSend={
+              Boolean(text().trim() || attachments().length > 0) &&
+              !(isSubmittingNewTurn() && !activeSessionId())
+            }
             onAttachFile={() => void handleAttachFiles()}
             onInsertVoiceTranscript={(transcript) => {
               const cur = text()

@@ -1,15 +1,11 @@
-import { effect, Image, Text, token, View } from 'nsh'
+import { cleanup, effect, Image, Text, token, View } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
 import logoDark from '../../../assets/logo-dark.png'
 import { coreStatus } from '../../api'
 import {
-  acpAuthChallenge,
-  acpConfigError,
-  acpConfigOptions,
-  acpDraftSessionId,
-  acpSessionCommands,
   activateNewThreadGenerationSettings,
   activateNewThreadPermissionMode,
+  cancelAcpWarmup,
   ensureAcpComposerState
 } from '../../stores/modelCatalogStore'
 import {
@@ -39,6 +35,10 @@ export function NewThreadView() {
   activateNewThreadPermissionMode()
 
   let lastWarmupKey = ''
+  let warmupScheduleSeq = 0
+  cleanup(() => {
+    warmupScheduleSeq += 1
+  })
   effect(() => {
     const agent = selectedAgent()
     const proj = selectedProjectPath() || defaultChatWorkspacePath() || null
@@ -48,7 +48,13 @@ export function NewThreadView() {
       const key = `${agent.id}:${proj ?? ''}`
       if (key === lastWarmupKey) return
       lastWarmupKey = key
+      cancelAcpWarmup({ deferSignals: true })
+      const scheduleSeq = ++warmupScheduleSeq
       queueMicrotask(() => {
+        if (scheduleSeq !== warmupScheduleSeq) return
+        if (selectedAgent().id !== agent.id || selectedAgent().type !== 'acp') return
+        const liveProj = selectedProjectPath() || defaultChatWorkspacePath() || null
+        if ((liveProj ?? '') !== (proj ?? '')) return
         void ensureAcpComposerState({
           agentId: agent.id,
           projectDir: proj,
@@ -57,13 +63,8 @@ export function NewThreadView() {
       })
     } else {
       lastWarmupKey = ''
-      queueMicrotask(() => {
-        acpDraftSessionId.set(null)
-        acpConfigOptions.set([])
-        acpSessionCommands.set([])
-        acpConfigError.set(null)
-        acpAuthChallenge.set(null)
-      })
+      warmupScheduleSeq += 1
+      cancelAcpWarmup({ deferSignals: true })
     }
   })
 

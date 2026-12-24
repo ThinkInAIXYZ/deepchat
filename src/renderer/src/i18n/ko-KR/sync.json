@@ -170,6 +170,11 @@
     "allowWrite": "수정 허용",
     "removeWrite": "수정 권한 제거",
     "fullBackupWarning": "전체 백업에는 자동 동기화에서 제외되는 기기별 로컬 데이터(프로젝트 경로, 예약 작업, 대기 중인 입력 등)가 포함됩니다. 가져오면 이 기기의 설정을 덮어쓰고 복사된 작업이 이 기기에서 실행될 수 있습니다.",
-    "importFullBackup": "전체 백업 가져오기"
+    "importFullBackup": "전체 백업 가져오기",
+    "publishSnapshot": "스냅샷 게시",
+    "noPairedDevices": "페어링된 기기가 아직 없습니다.",
+    "notPairedStatus": "페어링되지 않음",
+    "revokeConfirm": "\"{name}\"의 동기화 액세스를 취소하시겠습니까?",
+    "forgetConfirm": "이 원격 동기화 호스트와의 연결을 해제하시겠습니까? 나중에 새 코드로 다시 페어링할 수 있습니다."
   }
 }

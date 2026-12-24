@@ -823,7 +823,14 @@
       "webdavFolder": "Folder jarak jauh",
       "webdavFolderDescription": "Cadangan ditulis ke folder ini. DeepChat membuatnya jika belum ada."
     },
-    "legacyBackupPassword": "Kata sandi cadangan terenkripsi lama (opsional)"
+    "legacyBackupPassword": "Kata sandi cadangan terenkripsi lama (opsional)",
+    "backupCount": "{count} cadangan",
+    "filterBackupsPlaceholder": "Saring cadangan berdasarkan nama file atau tanggal...",
+    "incrementImportDescription": "Gabungkan sesi dan data dari cadangan tanpa menghapus catatan lokal saat ini.",
+    "overwriteImportDescription": "Ganti seluruh data lokal yang ada dengan snapshot cadangan ini (memerlukan konfirmasi).",
+    "legacyBackupPasswordDescription": "Hanya diperlukan untuk cadangan lama terenkripsi. Tidak pernah dicatat atau disimpan.",
+    "secretMigrationSummary": "Lama: {legacy} · Termigrasi (dcn1): {migrated}",
+    "secretMigrationSummaryWithBackup": "Lama: {legacy} · Termigrasi (dcn1): {migrated} · Cadangan tersedia"
   },
   "dashboard": {
     "badge": "Gunakan Kanban",
@@ -1689,7 +1696,15 @@
       "connectionSucceeded": "Koneksi berhasil",
       "connectionFailed": "Tidak dapat terhubung dengan konfigurasi saat ini",
       "invalidBaseUrl": "Masukkan alamat HTTP atau HTTPS tanpa kredensial atau parameter kueri"
-    }
+    },
+    "externalTitle": "Layanan Basis Pengetahuan Eksternal (RAGFlow / Dify / FastGPT)",
+    "externalDescription": "Konfigurasikan konektor basis pengetahuan eksternal RAGFlow, Dify, dan FastGPT secara terpisah.",
+    "configCount": "{count} konfigurasi",
+    "externalEmpty": "Belum ada koneksi {name} yang dikonfigurasi.",
+    "datasetIds": "ID Dataset (dipisahkan koma)",
+    "externalFieldsRequired": "Deskripsi, kunci API, ID dataset, dan endpoint wajib diisi.",
+    "datasetIdRequired": "Masukkan setidaknya satu ID dataset.",
+    "removeExternalConfigDesc": "Hapus konfigurasi {name} \"{description}\"?"
   },
   "mcp": {
     "title": "Pengaturan MCP",

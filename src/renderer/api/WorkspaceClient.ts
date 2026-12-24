@@ -62,6 +62,14 @@ export function createWorkspaceClient(bridge: DeepchatBridge = getDeepchatBridge
     return result.preview
   }
 
+  async function writeFile(path: string, content: string) {
+    return await bridge.invoke(routes.workspaceWriteFileRoute.name, { path, content })
+  }
+
+  async function readFileBase64(path: string, maxBytes?: number) {
+    return await bridge.invoke(routes.workspaceReadFileBase64Route.name, { path, maxBytes })
+  }
+
   async function resolveMarkdownLinkedFile(input: {
     workspacePath: string | null
     href: string
@@ -119,6 +127,8 @@ export function createWorkspaceClient(bridge: DeepchatBridge = getDeepchatBridge
     listFileOpenApps,
     openFileWithApp,
     readFilePreview,
+    writeFile,
+    readFileBase64,
     resolveMarkdownLinkedFile,
     getGitStatus,
     getGitDiff,

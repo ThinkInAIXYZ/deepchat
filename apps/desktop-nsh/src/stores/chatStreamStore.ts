@@ -35,8 +35,11 @@ import {
   acpConfigOptions,
   acpDraftSessionId,
   acpSessionCommands,
+  cancelAcpWarmup,
+  clearAcpDraftSession,
   ensureAcpComposerState,
   getFirstTurnGenerationSettings,
+  getMatchingAcpDraftSession,
   hydrateSessionGenerationSettings,
   hydrateSessionPermissionMode,
   permissionMode,
@@ -50,7 +53,13 @@ import {
   waitPendingPermissionModeUpdate,
   type AcpConfigOptionItem
 } from './modelCatalogStore'
-import { agents, selectedAgentId, selectedProjectPath } from './projectStore'
+import {
+  agents,
+  defaultChatWorkspacePath,
+  selectedAgent,
+  selectedAgentId,
+  selectedProjectPath
+} from './projectStore'
 
 export type { PendingAttachment }
 
@@ -113,6 +122,7 @@ export interface ChatMessageItem {
   renderKey?: string
   sessionId: string
   role: 'user' | 'assistant'
+  status?: 'pending' | 'sent' | 'error'
   orderSeq?: number
   createdAt: number
   updatedAt?: number
@@ -156,6 +166,8 @@ export const messagesBySession = signal<Record<string, ChatMessageItem[]>>({})
 export const messagePaginationBySession = signal<Record<string, MessagePaginationState>>({})
 export const loadingMessagesBySession = signal<Record<string, boolean>>({})
 export const streamingSessionIds = signal<Record<string, boolean>>({})
+export const isSubmittingNewTurn = signal<boolean>(false)
+let newTurnSubmitInFlight = false
 export const autoFollow = signal(true)
 export const scrollToBottomTick = signal(0)
 export const chatSearchQuery = signal('')
@@ -549,12 +561,22 @@ export function groupAssistantVariants(list: ChatMessageItem[]): ChatMessageItem
   return result
 }
 
+export function shouldRenderAssistantErrorFallback(msg: ChatMessageItem): boolean {
+  if (msg.role !== 'assistant') return false
+  if (msg.isStreaming) return false
+  if (msg.status !== 'error') return false
+  return !msg.blocks.some((b) => b.type === 'error' || b.type === 'guard_stop')
+}
+
 export const activeMessages = computed<ChatMessageItem[]>(() => {
   const sid = activeSessionId()
   if (!sid) return []
   const filtered = (messagesBySession()[sid] ?? []).filter(
     (m) =>
-      m.role !== 'assistant' || Boolean(m.isStreaming) || hasRenderableAssistantBlocks(m.blocks)
+      m.role !== 'assistant' ||
+      Boolean(m.isStreaming) ||
+      m.status === 'error' ||
+      hasRenderableAssistantBlocks(m.blocks)
   )
   return groupAssistantVariants(filtered)
 })
@@ -1056,12 +1078,52 @@ interface RawMessageLike {
   traceCount?: number
 }
 
-function mapPersistedMessageRecord(
+function settleTerminalBlocks(blocks: ChatMessageBlock[], isError: boolean): ChatMessageBlock[] {
+  let changed = false
+  const next = blocks.map((blk) => {
+    if (blk.status !== 'streaming' && blk.status !== 'pending') return blk
+    changed = true
+    const isInteractive =
+      blk.type === 'approval' ||
+      blk.type === 'question' ||
+      (blk.type === 'action' &&
+        (blk.actionType === 'tool_call_permission' || blk.actionType === 'question_request'))
+    if (isInteractive) {
+      return {
+        ...blk,
+        status: 'rejected' as const,
+        interaction: {
+          ...blk.interaction,
+          needsUserAction: false
+        }
+      }
+    }
+    if (blk.type === 'tool_call') {
+      return {
+        ...blk,
+        status: isError && !blk.toolResponse ? ('error' as const) : ('success' as const)
+      }
+    }
+    return {
+      ...blk,
+      status: 'success' as const
+    }
+  })
+  return changed ? next : blocks
+}
+
+export function mapPersistedMessageRecord(
   raw: RawMessageLike,
   sessionId: string,
   fallbackMeta?: { providerId?: string | null; modelId?: string | null; agentId?: string | null }
 ): ChatMessageItem {
   const role: 'user' | 'assistant' = raw.role === 'user' ? 'user' : 'assistant'
+  const msgStatus: ChatMessageItem['status'] =
+    raw.status === 'pending' || raw.status === 'sent' || raw.status === 'error'
+      ? raw.status
+      : undefined
+  const isTerminalAssistant =
+    role === 'assistant' && (msgStatus === 'error' || msgStatus === 'sent')
   const meta = parseJsonRecord(raw.metadata)
   const metaModelId =
     (typeof meta.model === 'string' && meta.model) ||
@@ -1167,6 +1229,34 @@ function mapPersistedMessageRecord(
                 : `data:${imageData.mimeType || 'image/png'};base64,${imageData.data}`
               : undefined
 
+        let blockStatus = normalizeBlockStatus(b.status)
+        let blockInteraction =
+          resolvedType === 'approval' || resolvedType === 'question' || rawType === 'action'
+            ? extractToolInteractionFields(b)
+            : undefined
+        if (isTerminalAssistant && (blockStatus === 'streaming' || blockStatus === 'pending')) {
+          if (
+            resolvedType === 'approval' ||
+            resolvedType === 'question' ||
+            (rawType === 'action' &&
+              (actionType === 'tool_call_permission' || actionType === 'question_request'))
+          ) {
+            blockStatus = 'rejected'
+            blockInteraction = {
+              ...blockInteraction,
+              needsUserAction: false
+            }
+          } else if (resolvedType === 'tool_call') {
+            blockStatus =
+              msgStatus === 'error' &&
+              !(typeof toolCall?.response === 'string' && toolCall.response)
+                ? 'error'
+                : 'success'
+          } else {
+            blockStatus = 'success'
+          }
+        }
+
         blocks.push({
           id: typeof b.id === 'string' ? b.id : `${raw.id}-b-${idx}`,
           type: resolvedType,
@@ -1174,7 +1264,7 @@ function mapPersistedMessageRecord(
             resolvedType === 'question' && typeof extra?.questionText === 'string'
               ? extra.questionText
               : contentStr,
-          status: normalizeBlockStatus(b.status),
+          status: blockStatus,
           timestamp: typeof b.timestamp === 'number' ? b.timestamp : raw.createdAt,
           durationMs,
           toolId: typeof toolCall?.id === 'string' ? toolCall.id : undefined,
@@ -1198,10 +1288,7 @@ function mapPersistedMessageRecord(
           htmlRender,
           mcpResult: extractMcpToolResult(toolCall),
           actionType,
-          interaction:
-            resolvedType === 'approval' || resolvedType === 'question' || rawType === 'action'
-              ? extractToolInteractionFields(b)
-              : undefined,
+          interaction: blockInteraction,
           retryInfo: actionType === 'rate_limit' ? extractRetryInfo(extra) : undefined,
           subagentProgress:
             resolvedType === 'tool_call' &&
@@ -1262,6 +1349,7 @@ function mapPersistedMessageRecord(
     id: raw.id,
     sessionId,
     role,
+    status: msgStatus,
     orderSeq: typeof raw.orderSeq === 'number' ? raw.orderSeq : undefined,
     createdAt: raw.createdAt ?? Date.now(),
     updatedAt: raw.updatedAt ?? raw.createdAt ?? Date.now(),
@@ -1370,7 +1458,13 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
         const renderKey = prevRenderKeys.get(mappedMsg.id)
         const withRenderKey = renderKey ? { ...mappedMsg, renderKey } : mappedMsg
         if (restoredSession && !isGeneratingSession && withRenderKey.isStreaming) {
-          return { ...withRenderKey, isStreaming: false }
+          const nextStatus = restoredSession.status === 'error' ? 'error' : withRenderKey.status
+          return {
+            ...withRenderKey,
+            isStreaming: false,
+            status: nextStatus,
+            blocks: settleTerminalBlocks(withRenderKey.blocks, nextStatus === 'error')
+          }
         }
         return withRenderKey
       })
@@ -1398,6 +1492,7 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
           sessionId
         })
       } else {
+        cancelAcpWarmup()
         void hydrateSessionGenerationSettings(sessionId)
       }
     }
@@ -1587,6 +1682,59 @@ export async function retryQueuedInputItem(sessionId: string, itemId: string): P
   }
 }
 
+export function mergeRestoredComposerDraft(
+  restored: {
+    text: string
+    attachments: PendingAttachment[]
+    inlineItems: UserMessageInlineItem[]
+  },
+  prev: {
+    text: string
+    attachments: PendingAttachment[]
+    inlineItems: UserMessageInlineItem[]
+  }
+): {
+  text: string
+  attachments: PendingAttachment[]
+  inlineItems: UserMessageInlineItem[]
+} {
+  const restoredText = restored.text
+  const existingText = prev.text
+  const hasExistingText = existingText.trim().length > 0
+  const mergedText = !hasExistingText
+    ? restoredText
+    : restoredText
+      ? `${restoredText}\n${existingText}`
+      : existingText
+
+  const existingPrefixShift = !hasExistingText
+    ? restoredText.length
+    : restoredText
+      ? restoredText.length + 1
+      : 0
+
+  const existingAttIds = new Set(prev.attachments.map((att) => att.id))
+  const mergedAttachments = [
+    ...restored.attachments.filter((att) => !existingAttIds.has(att.id)),
+    ...prev.attachments
+  ]
+
+  const clampedRestoredInline = restored.inlineItems.map((item) => ({
+    ...item,
+    offset: Math.max(0, Math.min(mergedText.length, item.offset))
+  }))
+  const shiftedPrevInline = prev.inlineItems.map((item) => ({
+    ...item,
+    offset: Math.max(0, Math.min(mergedText.length, item.offset + existingPrefixShift))
+  }))
+
+  return {
+    text: mergedText,
+    attachments: mergedAttachments,
+    inlineItems: [...clampedRestoredInline, ...shiftedPrevInline]
+  }
+}
+
 export async function sendChatMessage(
   text: string,
   attachments: PendingAttachment[] = [],
@@ -1608,239 +1756,377 @@ export async function sendChatMessage(
 
   let sessionId = activeSessionId()
   const startedFromNewThread = !sessionId
-  let createdViaSessionsCreate = false
-  const activeAgentId = selectedAgentId() || 'deepchat'
-  const chosenProviderId = selectedProviderId() || undefined
-  const chosenModelId = selectedModelId() || undefined
-  const preparedFiles = await prepareOutgoingFiles(attachments)
-
-  if (!sessionId) {
-    if (coreStatus().state === 'ready') {
-      try {
-        const draftSid = acpDraftSessionId() || undefined
-        const genSettings = getFirstTurnGenerationSettings()
-        const chosenPermissionMode = permissionMode()
-        const res = await createSessionClient().create({
-          agentId: activeAgentId,
-          draftSessionId: draftSid,
-          message: trimmed,
-          files: preparedFiles.length > 0 ? preparedFiles : undefined,
-          inlineItems: inlineItems.length > 0 ? inlineItems : undefined,
-          projectDir: selectedProjectPath() ?? undefined,
-          providerId: chosenProviderId,
-          modelId: chosenModelId,
-          permissionMode: chosenPermissionMode,
-          generationSettings: genSettings
-        })
-        const created: SessionSummary = {
-          id: res.session.id,
-          title: res.session.title || trimmed.slice(0, 36) || 'New Chat',
-          agentId: res.session.agentId ?? activeAgentId,
-          projectDir: res.session.projectDir ?? selectedProjectPath() ?? null,
-          providerId: res.session.providerId ?? chosenProviderId ?? null,
-          modelId: res.session.modelId ?? chosenModelId ?? null,
-          isPinned: Boolean(res.session.isPinned),
-          updatedAt: res.session.updatedAt ?? Date.now(),
-          status: 'generating',
-          isGenerating: true
-        }
-        sessions.update((list) => [created, ...list.filter((s) => s.id !== created.id)])
-        activeSessionId.set(created.id)
-        sessionId = created.id
-        createdViaSessionsCreate = true
-        acpDraftSessionId.set(null)
-        resetDraftGenerationOverrides()
-        recordSessionPermissionMode(created.id, chosenPermissionMode)
-        resetDraftPermissionModeOverride()
-      } catch (error) {
-        pushToast({
-          title: tr('common.error.operationFailed'),
-          description: error instanceof Error ? error.message : String(error),
-          tone: 'error',
-          durationMs: 3600
-        })
-        return false
-      }
-    } else if (offlinePreviewMode()) {
-      const created = await createNewSession({
-        title: trimmed.slice(0, 36) || 'New Chat'
-      })
-      if (!created) return false
-      sessionId = created.id
-    } else {
-      return false
-    }
-  }
-
-  requestScrollToBottom()
-  if (startedFromNewThread) {
-    clearComposerDraft(null, activeAgentId)
-  } else {
-    clearComposerDraft(sessionId, activeAgentId)
-  }
-  bumpSessionMutationRevision(sessionId)
-
-  const wasAlreadyStreaming = !createdViaSessionsCreate && Boolean(streamingSessionIds()[sessionId])
-  const sessionMeta = sessions().find((s) => s.id === sessionId)
-  const effectiveProviderId = chosenProviderId ?? sessionMeta?.providerId ?? undefined
-  const effectiveModelId = chosenModelId ?? sessionMeta?.modelId ?? undefined
-  const effectiveAgentId = sessionMeta?.agentId ?? activeAgentId
-  const effectiveModelName = resolveAgentOrModelDisplayName({
-    agentId: effectiveAgentId,
-    providerId: effectiveProviderId,
-    modelId: effectiveModelId
-  })
-
-  const now = Date.now()
-  const userId = `${OPTIMISTIC_USER_PREFIX}${now}`
-  const assistantId = `${OPTIMISTIC_ASSISTANT_PREFIX}${now}`
-
-  if (!wasAlreadyStreaming) {
-    messagesBySession.update((map) => {
-      const current = map[sessionId!] ?? []
-      const hasLiveUser = createdViaSessionsCreate && current.some((m) => m.role === 'user')
-      const hasLiveAssistant =
-        createdViaSessionsCreate && current.some((m) => m.role === 'assistant')
-      const baseSeq = nextOrderSeqFor(current)
-      const additions: ChatMessageItem[] = []
-      if (!hasLiveUser) {
-        additions.push({
-          id: userId,
-          renderKey: userId,
-          sessionId: sessionId!,
-          role: 'user',
-          orderSeq: baseSeq,
-          createdAt: now,
-          inlineItems: inlineItems.length > 0 ? inlineItems : undefined,
-          blocks: [
-            ...(trimmed
-              ? [{ id: `blk-u-${now}`, type: 'content' as const, content: trimmed }]
-              : []),
-            ...attachments.map((att, idx) => ({
-              id: `blk-att-${now}-${idx}`,
-              type: (att.mimeType.startsWith('image/')
-                ? 'image'
-                : att.mimeType.startsWith('audio/')
-                  ? 'audio'
-                  : att.mimeType.startsWith('video/')
-                    ? 'video'
-                    : 'content') as MessageBlockType,
-              content: att.name,
-              mediaUri: att.previewUri || att.path,
-              mediaMime: att.mimeType
-            }))
-          ]
-        })
-      }
-      if (!hasLiveAssistant) {
-        additions.push({
-          id: assistantId,
-          renderKey: assistantId,
-          sessionId: sessionId!,
-          role: 'assistant',
-          orderSeq: baseSeq + additions.length,
-          createdAt: now + 1,
-          isStreaming: true,
-          providerId: effectiveProviderId,
-          modelId: effectiveModelId,
-          modelName: effectiveModelName,
-          agentId: effectiveAgentId,
-          blocks: []
-        })
-      }
-      if (additions.length === 0) return map
-      return {
-        ...map,
-        [sessionId!]: sortChatMessages([...current, ...additions])
-      }
-    })
-    markPendingTurnAck(sessionId!)
-    setSessionGeneratingState(sessionId!, true, 'generating')
-  }
-
-  if (coreStatus().state === 'ready') {
-    if (createdViaSessionsCreate) {
-      return true
-    }
-    const payload = {
-      text: trimmed,
-      files: preparedFiles.length > 0 ? preparedFiles : undefined,
-      inlineItems: inlineItems.length > 0 ? inlineItems : undefined
-    }
-    try {
-      await waitPendingPermissionModeUpdate(sessionId)
-      if (wasAlreadyStreaming) {
-        await createSessionClient().queuePendingInput(sessionId, payload)
-        await refreshPendingInputs(sessionId)
-        return true
-      }
-      await createChatClient().sendMessage(sessionId, payload)
-      return true
-    } catch (error) {
-      if (!wasAlreadyStreaming) {
-        clearPendingTurnAck(sessionId!)
-        updateAssistantMessage(sessionId, assistantId, (msg) => ({
-          ...msg,
-          isStreaming: false,
-          blocks: [
-            {
-              id: `${assistantId}-err`,
-              type: 'error',
-              content: error instanceof Error ? error.message : String(error),
-              status: 'error'
-            }
-          ]
-        }))
-        setSessionGeneratingState(sessionId!, false, 'error')
-      } else {
-        updateComposerDraft(
-          sessionId,
-          (prev) => {
-            const existingText = prev.text
-            const mergedText = !existingText.trim()
-              ? trimmed
-              : trimmed
-                ? `${trimmed}\n${existingText}`
-                : existingText
-            const existingAttIds = new Set(prev.attachments.map((att) => att.id))
-            const mergedAttachments = [
-              ...attachments.filter((att) => !existingAttIds.has(att.id)),
-              ...prev.attachments
-            ]
-            const mergedInlineItems = [...inlineItems, ...prev.inlineItems]
-            return {
-              text: mergedText,
-              attachments: mergedAttachments,
-              inlineItems: mergedInlineItems
-            }
-          },
-          effectiveAgentId
-        )
-        pushToast({
-          title: tr('common.error.operationFailed'),
-          description: error instanceof Error ? error.message : String(error),
-          tone: 'error',
-          durationMs: 3600
-        })
-      }
-      return false
-    }
-  }
-
-  if (!offlinePreviewMode()) {
+  if (startedFromNewThread && newTurnSubmitInFlight) {
     return false
   }
+  if (startedFromNewThread) {
+    newTurnSubmitInFlight = true
+    isSubmittingNewTurn.set(true)
+  }
 
-  // Standalone offline UI test echo (strictly gated on TestApp `offlinePreviewMode`).
-  clearPendingTurnAck(sessionId!)
-  const replyText = `Echo (${selectedProviderId()}/${selectedModelId()}): ${trimmed}`
-  updateAssistantMessage(sessionId, assistantId, (msg) => ({
-    ...msg,
-    isStreaming: false,
-    blocks: [{ id: `${assistantId}-c`, type: 'content', content: replyText, status: 'success' }]
-  }))
-  setSessionGeneratingState(sessionId!, false, 'idle')
-  return true
+  const leadingWhitespace = text.length - text.trimStart().length
+  const normalizedInlineItems: UserMessageInlineItem[] =
+    inlineItems.length > 0
+      ? inlineItems.map((item) => ({
+          ...item,
+          offset: Math.max(0, Math.min(trimmed.length, item.offset - leadingWhitespace))
+        }))
+      : []
+
+  const existingSessionMeta = sessionId ? sessions().find((s) => s.id === sessionId) : undefined
+  const activeAgentId = existingSessionMeta?.agentId ?? (selectedAgentId() || 'deepchat')
+  const effectiveAgent = agents().find((a) => a.id === activeAgentId) ?? {
+    id: activeAgentId,
+    name: activeAgentId,
+    type: 'deepchat' as const,
+    enabled: true
+  }
+  const isAcpAgent = effectiveAgent.type === 'acp'
+  const effectiveProjectDir =
+    selectedProjectPath() || (isAcpAgent ? defaultChatWorkspacePath() : null) || null
+  const chosenProviderId = isAcpAgent ? 'acp' : selectedProviderId() || undefined
+  const chosenModelId = isAcpAgent ? activeAgentId : selectedModelId() || undefined
+
+  let createdViaSessionsCreate = false
+  let promotedAcpDraftSessionId: string | null = null
+
+  try {
+    const preparedFiles = attachments.length > 0 ? await prepareOutgoingFiles(attachments) : []
+
+    if (!sessionId) {
+      if (coreStatus().state === 'ready') {
+        const sessionClient = createSessionClient()
+        const chosenPermissionMode = permissionMode()
+
+        if (isAcpAgent) {
+          const matchingAcpDraft = getMatchingAcpDraftSession(activeAgentId, effectiveProjectDir)
+          if (matchingAcpDraft) {
+            try {
+              const targetAcpSessionId = matchingAcpDraft.sessionId
+              if (chosenPermissionMode !== matchingAcpDraft.permissionMode) {
+                await sessionClient.setPermissionMode(targetAcpSessionId, chosenPermissionMode)
+              }
+              await sessionClient.activate(targetAcpSessionId)
+              const existing = sessions().find((s) => s.id === targetAcpSessionId)
+              const promoted: SessionSummary = {
+                id: targetAcpSessionId,
+                title: trimmed.slice(0, 50) || existing?.title || 'New Chat',
+                agentId: activeAgentId,
+                projectDir: effectiveProjectDir ?? existing?.projectDir ?? null,
+                providerId: 'acp',
+                modelId: activeAgentId,
+                isPinned: Boolean(existing?.isPinned),
+                updatedAt: Date.now(),
+                status: 'generating',
+                isGenerating: true
+              }
+              sessions.update((list) => [promoted, ...list.filter((s) => s.id !== promoted.id)])
+              activeSessionId.set(targetAcpSessionId)
+              sessionId = targetAcpSessionId
+              promotedAcpDraftSessionId = targetAcpSessionId
+              clearAcpDraftSession(targetAcpSessionId)
+              resetDraftGenerationOverrides()
+              recordSessionPermissionMode(targetAcpSessionId, chosenPermissionMode)
+              resetDraftPermissionModeOverride()
+            } catch (error) {
+              pushToast({
+                title: tr('common.error.operationFailed'),
+                description: error instanceof Error ? error.message : String(error),
+                tone: 'error',
+                durationMs: 3600
+              })
+              return false
+            }
+          } else {
+            try {
+              cancelAcpWarmup()
+              const res = await sessionClient.create({
+                agentId: activeAgentId,
+                message: trimmed,
+                files: preparedFiles.length > 0 ? preparedFiles : undefined,
+                inlineItems: normalizedInlineItems.length > 0 ? normalizedInlineItems : undefined,
+                projectDir: effectiveProjectDir ?? undefined,
+                providerId: 'acp',
+                modelId: activeAgentId,
+                permissionMode: chosenPermissionMode
+              })
+              const created: SessionSummary = {
+                id: res.session.id,
+                title: res.session.title || trimmed.slice(0, 36) || 'New Chat',
+                agentId: res.session.agentId ?? activeAgentId,
+                projectDir: res.session.projectDir ?? effectiveProjectDir ?? null,
+                providerId: res.session.providerId ?? 'acp',
+                modelId: res.session.modelId ?? activeAgentId,
+                isPinned: Boolean(res.session.isPinned),
+                updatedAt: res.session.updatedAt ?? Date.now(),
+                status: 'generating',
+                isGenerating: true
+              }
+              sessions.update((list) => [created, ...list.filter((s) => s.id !== created.id)])
+              activeSessionId.set(created.id)
+              sessionId = created.id
+              createdViaSessionsCreate = true
+              resetDraftGenerationOverrides()
+              recordSessionPermissionMode(created.id, chosenPermissionMode)
+              resetDraftPermissionModeOverride()
+              void ensureAcpComposerState({
+                agentId: created.agentId,
+                projectDir: created.projectDir,
+                sessionId: created.id
+              })
+            } catch (error) {
+              pushToast({
+                title: tr('common.error.operationFailed'),
+                description: error instanceof Error ? error.message : String(error),
+                tone: 'error',
+                durationMs: 3600
+              })
+              return false
+            }
+          }
+        } else {
+          try {
+            const genSettings = getFirstTurnGenerationSettings()
+            const res = await sessionClient.create({
+              agentId: activeAgentId,
+              message: trimmed,
+              files: preparedFiles.length > 0 ? preparedFiles : undefined,
+              inlineItems: normalizedInlineItems.length > 0 ? normalizedInlineItems : undefined,
+              projectDir: selectedProjectPath() ?? undefined,
+              providerId: chosenProviderId,
+              modelId: chosenModelId,
+              permissionMode: chosenPermissionMode,
+              generationSettings: genSettings
+            })
+            const created: SessionSummary = {
+              id: res.session.id,
+              title: res.session.title || trimmed.slice(0, 36) || 'New Chat',
+              agentId: res.session.agentId ?? activeAgentId,
+              projectDir: res.session.projectDir ?? selectedProjectPath() ?? null,
+              providerId: res.session.providerId ?? chosenProviderId ?? null,
+              modelId: res.session.modelId ?? chosenModelId ?? null,
+              isPinned: Boolean(res.session.isPinned),
+              updatedAt: res.session.updatedAt ?? Date.now(),
+              status: 'generating',
+              isGenerating: true
+            }
+            sessions.update((list) => [created, ...list.filter((s) => s.id !== created.id)])
+            activeSessionId.set(created.id)
+            sessionId = created.id
+            createdViaSessionsCreate = true
+            resetDraftGenerationOverrides()
+            recordSessionPermissionMode(created.id, chosenPermissionMode)
+            resetDraftPermissionModeOverride()
+          } catch (error) {
+            pushToast({
+              title: tr('common.error.operationFailed'),
+              description: error instanceof Error ? error.message : String(error),
+              tone: 'error',
+              durationMs: 3600
+            })
+            return false
+          }
+        }
+      } else if (offlinePreviewMode()) {
+        const created = await createNewSession({
+          title: trimmed.slice(0, 36) || 'New Chat'
+        })
+        if (!created) return false
+        sessionId = created.id
+      } else {
+        return false
+      }
+    }
+
+    requestScrollToBottom()
+    if (startedFromNewThread) {
+      clearComposerDraft(null, activeAgentId)
+    } else {
+      clearComposerDraft(sessionId, activeAgentId)
+    }
+    bumpSessionMutationRevision(sessionId)
+
+    const wasAlreadyStreaming =
+      !createdViaSessionsCreate && Boolean(streamingSessionIds()[sessionId])
+    const sessionMeta = sessions().find((s) => s.id === sessionId)
+    const effectiveProviderId = chosenProviderId ?? sessionMeta?.providerId ?? undefined
+    const effectiveModelId = chosenModelId ?? sessionMeta?.modelId ?? undefined
+    const effectiveAgentId = sessionMeta?.agentId ?? activeAgentId
+    const effectiveModelName = resolveAgentOrModelDisplayName({
+      agentId: effectiveAgentId,
+      providerId: effectiveProviderId,
+      modelId: effectiveModelId
+    })
+
+    const now = Date.now()
+    const userId = `${OPTIMISTIC_USER_PREFIX}${now}`
+    const assistantId = `${OPTIMISTIC_ASSISTANT_PREFIX}${now}`
+
+    if (!wasAlreadyStreaming) {
+      messagesBySession.update((map) => {
+        const current = map[sessionId!] ?? []
+        const hasLiveUser = createdViaSessionsCreate && current.some((m) => m.role === 'user')
+        const hasLiveAssistant =
+          createdViaSessionsCreate && current.some((m) => m.role === 'assistant')
+        const baseSeq = nextOrderSeqFor(current)
+        const additions: ChatMessageItem[] = []
+        if (!hasLiveUser) {
+          additions.push({
+            id: userId,
+            renderKey: userId,
+            sessionId: sessionId!,
+            role: 'user',
+            status: 'sent',
+            orderSeq: baseSeq,
+            createdAt: now,
+            inlineItems: normalizedInlineItems.length > 0 ? normalizedInlineItems : undefined,
+            blocks: [
+              ...(trimmed
+                ? [{ id: `blk-u-${now}`, type: 'content' as const, content: trimmed }]
+                : []),
+              ...attachments.map((att, idx) => ({
+                id: `blk-att-${now}-${idx}`,
+                type: (att.mimeType.startsWith('image/')
+                  ? 'image'
+                  : att.mimeType.startsWith('audio/')
+                    ? 'audio'
+                    : att.mimeType.startsWith('video/')
+                      ? 'video'
+                      : 'content') as MessageBlockType,
+                content: att.name,
+                mediaUri: att.previewUri || att.path,
+                mediaMime: att.mimeType
+              }))
+            ]
+          })
+        }
+        if (!hasLiveAssistant) {
+          additions.push({
+            id: assistantId,
+            renderKey: assistantId,
+            sessionId: sessionId!,
+            role: 'assistant',
+            status: 'pending',
+            orderSeq: baseSeq + additions.length,
+            createdAt: now + 1,
+            isStreaming: true,
+            providerId: effectiveProviderId,
+            modelId: effectiveModelId,
+            modelName: effectiveModelName,
+            agentId: effectiveAgentId,
+            blocks: []
+          })
+        }
+        if (additions.length === 0) return map
+        return {
+          ...map,
+          [sessionId!]: sortChatMessages([...current, ...additions])
+        }
+      })
+      markPendingTurnAck(sessionId!)
+      setSessionGeneratingState(sessionId!, true, 'generating')
+    }
+
+    if (coreStatus().state === 'ready') {
+      if (createdViaSessionsCreate) {
+        return true
+      }
+      const payload = {
+        text: trimmed,
+        files: preparedFiles.length > 0 ? preparedFiles : undefined,
+        inlineItems: normalizedInlineItems.length > 0 ? normalizedInlineItems : undefined
+      }
+      try {
+        await waitPendingPermissionModeUpdate(sessionId)
+        if (wasAlreadyStreaming) {
+          await createSessionClient().queuePendingInput(sessionId, payload)
+          await refreshPendingInputs(sessionId)
+          return true
+        }
+        await createChatClient().sendMessage(sessionId, payload)
+        if (promotedAcpDraftSessionId) {
+          void createSessionClient()
+            .discardDraftSession(promotedAcpDraftSessionId)
+            .catch(() => {})
+        }
+        return true
+      } catch (error) {
+        if (!wasAlreadyStreaming) {
+          clearPendingTurnAck(sessionId!)
+          messagesBySession.update((map) => {
+            const list = map[sessionId!] ?? []
+            const targetIdx = findStreamingAssistantIndex(list, assistantId)
+            if (targetIdx === -1) return map
+            const target = list[targetIdx]
+            const hasErr = target.blocks.some((b) => b.type === 'error')
+            const next = [...list]
+            next[targetIdx] = {
+              ...target,
+              isStreaming: false,
+              status: 'error',
+              blocks: hasErr
+                ? target.blocks
+                : [
+                    ...target.blocks.filter(
+                      (b) => !(b.type === 'content' && b.content.trim().length === 0)
+                    ),
+                    {
+                      id: `${target.id}-err`,
+                      type: 'error',
+                      content: error instanceof Error ? error.message : String(error),
+                      status: 'error'
+                    }
+                  ]
+            }
+            return { ...map, [sessionId!]: next }
+          })
+          setSessionGeneratingState(sessionId!, false, 'error')
+        } else {
+          updateComposerDraft(
+            sessionId,
+            (prev) =>
+              mergeRestoredComposerDraft(
+                {
+                  text: trimmed,
+                  attachments,
+                  inlineItems: normalizedInlineItems
+                },
+                prev
+              ),
+            effectiveAgentId
+          )
+          pushToast({
+            title: tr('common.error.operationFailed'),
+            description: error instanceof Error ? error.message : String(error),
+            tone: 'error',
+            durationMs: 3600
+          })
+        }
+        return false
+      }
+    }
+
+    if (!offlinePreviewMode()) {
+      return false
+    }
+
+    // Standalone offline UI test echo (strictly gated on TestApp `offlinePreviewMode`).
+    clearPendingTurnAck(sessionId!)
+    const replyText = `Echo (${selectedProviderId()}/${selectedModelId()}): ${trimmed}`
+    updateAssistantMessage(sessionId, assistantId, (msg) => ({
+      ...msg,
+      isStreaming: false,
+      status: 'sent',
+      blocks: [{ id: `${assistantId}-c`, type: 'content', content: replyText, status: 'success' }]
+    }))
+    setSessionGeneratingState(sessionId!, false, 'idle')
+    return true
+  } finally {
+    if (startedFromNewThread) {
+      newTurnSubmitInFlight = false
+      isSubmittingNewTurn.set(false)
+    }
+  }
 }
 
 export async function editAndResubmitUserMessage(
@@ -2323,6 +2609,7 @@ export function subscribeChatStreamEvents(): () => void {
               id: payload.messageId ?? target.id,
               renderKey: target.renderKey ?? target.id,
               role: 'assistant',
+              status: 'pending',
               orderSeq,
               updatedAt: now,
               isStreaming: true,
@@ -2339,6 +2626,7 @@ export function subscribeChatStreamEvents(): () => void {
             id: payload.messageId ?? `stream-${now}`,
             sessionId: sid,
             role: 'assistant',
+            status: 'pending',
             orderSeq: nextOrderSeqFor(list),
             createdAt: now,
             updatedAt: now,
@@ -2370,7 +2658,12 @@ export function subscribeChatStreamEvents(): () => void {
           const targetIdx = findStreamingAssistantIndex(list, payload.messageId)
           if (targetIdx === -1) return map
           const next = [...list]
-          next[targetIdx] = { ...next[targetIdx], isStreaming: false }
+          const target = next[targetIdx]
+          next[targetIdx] = {
+            ...target,
+            isStreaming: false,
+            status: target.blocks.some((b) => b.type === 'error') ? 'error' : 'sent'
+          }
           return { ...map, [sid]: next }
         })
         if (sid === activeSessionId()) {
@@ -2408,6 +2701,7 @@ export function subscribeChatStreamEvents(): () => void {
             next[targetIdx] = {
               ...target,
               isStreaming: false,
+              status: 'error',
               providerId: target.providerId ?? providerId,
               modelId: target.modelId ?? modelId,
               modelName: target.modelName ?? modelName,
@@ -2435,6 +2729,7 @@ export function subscribeChatStreamEvents(): () => void {
                 id: payload.messageId ?? `err-${Date.now()}`,
                 sessionId: sid,
                 role: 'assistant',
+                status: 'error',
                 orderSeq: nextOrderSeqFor(list),
                 createdAt: Date.now(),
                 isStreaming: false,
@@ -2471,10 +2766,13 @@ export function subscribeChatStreamEvents(): () => void {
       sessionClient.onAcpConfigOptionsReady((payload) => {
         const activeSid = activeSessionId()
         const draftSid = acpDraftSessionId()
+        const currentAgent = selectedAgent()
         const targetMatches =
-          (payload.conversationId &&
-            (payload.conversationId === activeSid || payload.conversationId === draftSid)) ||
-          (!activeSid && payload.agentId === selectedAgentId())
+          (activeSid !== null && payload.conversationId === activeSid) ||
+          (!activeSid &&
+            currentAgent.type === 'acp' &&
+            ((draftSid !== null && payload.conversationId === draftSid) ||
+              payload.agentId === currentAgent.id))
         if (targetMatches && payload.configState?.options) {
           acpConfigOptions.set(payload.configState.options as AcpConfigOptionItem[])
         }
@@ -2485,11 +2783,14 @@ export function subscribeChatStreamEvents(): () => void {
       sessionClient.onAcpCommandsReady((payload) => {
         const activeSid = activeSessionId()
         const draftSid = acpDraftSessionId()
-        if (
-          payload.conversationId === activeSid ||
-          payload.conversationId === draftSid ||
-          (!activeSid && payload.agentId === selectedAgentId())
-        ) {
+        const currentAgent = selectedAgent()
+        const targetMatches =
+          (activeSid !== null && payload.conversationId === activeSid) ||
+          (!activeSid &&
+            currentAgent.type === 'acp' &&
+            ((draftSid !== null && payload.conversationId === draftSid) ||
+              payload.agentId === currentAgent.id))
+        if (targetMatches) {
           acpSessionCommands.set(payload.commands ?? [])
         }
       })

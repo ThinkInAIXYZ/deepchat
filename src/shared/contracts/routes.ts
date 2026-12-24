@@ -152,6 +152,7 @@ const DEEPCHAT_ROUTE_CATALOG_PART_2 = {
   [routes.fileReadFileRoute.name]: routes.fileReadFileRoute,
   [routes.fileIsDirectoryRoute.name]: routes.fileIsDirectoryRoute,
   [routes.fileWriteImageBase64Route.name]: routes.fileWriteImageBase64Route,
+  [routes.fileWriteTempBase64Route.name]: routes.fileWriteTempBase64Route,
   [routes.fileSaveImageRoute.name]: routes.fileSaveImageRoute,
   [routes.fileCopyImageRoute.name]: routes.fileCopyImageRoute,
   [routes.knowledgeIsSupportedRoute.name]: routes.knowledgeIsSupportedRoute,
@@ -179,6 +180,8 @@ const DEEPCHAT_ROUTE_CATALOG_PART_2 = {
   [routes.workspaceListFileOpenAppsRoute.name]: routes.workspaceListFileOpenAppsRoute,
   [routes.workspaceOpenFileWithAppRoute.name]: routes.workspaceOpenFileWithAppRoute,
   [routes.workspaceReadFilePreviewRoute.name]: routes.workspaceReadFilePreviewRoute,
+  [routes.workspaceWriteFileRoute.name]: routes.workspaceWriteFileRoute,
+  [routes.workspaceReadFileBase64Route.name]: routes.workspaceReadFileBase64Route,
   [routes.workspaceResolveMarkdownLinkedFileRoute.name]:
     routes.workspaceResolveMarkdownLinkedFileRoute,
   [routes.workspaceGetGitStatusRoute.name]: routes.workspaceGetGitStatusRoute,

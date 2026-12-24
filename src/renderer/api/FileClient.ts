@@ -34,6 +34,11 @@ export function createFileClient(bridge: DeepchatBridge = getDeepchatBridge()) {
     return result.path
   }
 
+  async function writeTempBase64(file: { name: string; contentBase64: string }) {
+    const result = await bridge.invoke(routes.fileWriteTempBase64Route.name, file)
+    return result.path
+  }
+
   async function saveImage(file: { source: string; mimeType?: string; suggestedName?: string }) {
     return await bridge.invoke(routes.fileSaveImageRoute.name, file)
   }
@@ -61,6 +66,7 @@ export function createFileClient(bridge: DeepchatBridge = getDeepchatBridge()) {
     readFile,
     isDirectory,
     writeImageBase64,
+    writeTempBase64,
     saveImage,
     copyImage,
     getPathForFile,

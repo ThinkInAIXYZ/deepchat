@@ -1,11 +1,11 @@
 import { effect, signal, Text, token, View } from 'nsh'
 import { Button as BaseButton, Input as BaseInput } from 'nsh/base'
-import { writeFile } from 'fs/promises'
 import {
   coreStatus,
   createSessionClient,
   offlinePreviewMode,
-  showNativeSaveDialog
+  showNativeSaveDialog,
+  writeGrantedFile
 } from '../../api'
 import { pendingSessionShortcutAction } from '../../shell/shortcutManager'
 import { traceDebugEnabled, uiFontScale } from '../../stores/app'
@@ -137,7 +137,7 @@ export function ChatView() {
       if (saveRes.canceled || !saveRes.filePath) {
         return
       }
-      await writeFile(saveRes.filePath, exported.content)
+      await writeGrantedFile(saveRes.filePath, exported.content)
       pushToast({
         title: tr('common.export'),
         description: saveRes.filePath,

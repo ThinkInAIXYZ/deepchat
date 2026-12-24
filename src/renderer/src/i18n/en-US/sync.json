@@ -170,6 +170,11 @@
     "allowWrite": "Allow edits",
     "removeWrite": "Remove edit access",
     "fullBackupWarning": "A full backup contains device-local data that automatic sync excludes, including project paths, scheduled jobs and pending inputs. Importing may overwrite settings and run copied jobs on this device.",
-    "importFullBackup": "Import full backup"
+    "importFullBackup": "Import full backup",
+    "publishSnapshot": "Publish snapshot",
+    "noPairedDevices": "No paired devices yet.",
+    "notPairedStatus": "Not paired",
+    "revokeConfirm": "Revoke sync access for \"{name}\"?",
+    "forgetConfirm": "Disconnect from this remote sync host? You can pair again later with a new code."
   }
 }

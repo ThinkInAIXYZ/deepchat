@@ -170,6 +170,11 @@
     "allowWrite": "Allow edits",
     "removeWrite": "Remove edit access",
     "fullBackupWarning": "A full backup contains device-local data that automatic sync excludes, including project paths, scheduled jobs and pending inputs. Importing may overwrite settings and run copied jobs on this device.",
-    "importFullBackup": "Import full backup"
+    "importFullBackup": "Import full backup",
+    "publishSnapshot": "פרסם תמונת מצב",
+    "noPairedDevices": "עדיין אין מכשירים מותאמים.",
+    "notPairedStatus": "לא מותאם",
+    "revokeConfirm": "לבטל את גישת הסנכרון עבור \"{name}\"?",
+    "forgetConfirm": "להתנתק ממארח הסנכרון המרוחק הזה? ניתן יהיה להתאים שוב מאוחר יותר עם קוד חדש."
   }
 }

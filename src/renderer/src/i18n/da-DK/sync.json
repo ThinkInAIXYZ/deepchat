@@ -170,6 +170,11 @@
     "allowWrite": "Allow edits",
     "removeWrite": "Remove edit access",
     "fullBackupWarning": "A full backup contains device-local data that automatic sync excludes, including project paths, scheduled jobs and pending inputs. Importing may overwrite settings and run copied jobs on this device.",
-    "importFullBackup": "Import full backup"
+    "importFullBackup": "Import full backup",
+    "publishSnapshot": "Udgiv snapshot",
+    "noPairedDevices": "Ingen parrede enheder endnu.",
+    "notPairedStatus": "Ikke parret",
+    "revokeConfirm": "Tilbagekald synkroniseringsadgang for \"{name}\"?",
+    "forgetConfirm": "Afbryd forbindelsen til denne eksterne synkroniseringsvært? Du kan parre igen senere med en ny kode."
   }
 }

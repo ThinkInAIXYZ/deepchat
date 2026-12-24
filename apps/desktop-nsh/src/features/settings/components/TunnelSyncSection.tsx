@@ -176,7 +176,7 @@ export function TunnelSyncSection() {
       parsedPort < 1 ||
       parsedPort > 65535
     ) {
-      errorMsg.set('Port must be an integer between 1 and 65535.')
+      errorMsg.set(tr('sync.tunnel.error.invalidPort'))
       return
     }
     const mode = tunnelMode()
@@ -212,14 +212,14 @@ export function TunnelSyncSection() {
     const raw = pairingPayload().trim()
     const name = peerDeviceName().trim()
     if (!raw || !name) {
-      errorMsg.set('Pairing payload JSON and device name are required.')
+      errorMsg.set(tr('sync.tunnel.error.invalidPairing'))
       return
     }
     let parsed: { hostUrl?: unknown; hostId?: unknown; code?: unknown }
     try {
       parsed = JSON.parse(raw) as { hostUrl?: unknown; hostId?: unknown; code?: unknown }
     } catch {
-      errorMsg.set('Invalid pairing payload JSON.')
+      errorMsg.set(tr('sync.tunnel.error.invalidPairing'))
       return
     }
     if (
@@ -227,7 +227,7 @@ export function TunnelSyncSection() {
       typeof parsed.hostId !== 'string' ||
       typeof parsed.code !== 'string'
     ) {
-      errorMsg.set('Pairing payload must include hostUrl, hostId, and code.')
+      errorMsg.set(tr('sync.tunnel.error.invalidPairing'))
       return
     }
     const ok = await runAction(() =>
@@ -252,7 +252,7 @@ export function TunnelSyncSection() {
   return (
     <SettingsSectionCard
       title={tr('sync.tunnel.title')}
-      description="Direct device-to-device synchronization via Tunnel Sync (host pairing, authorized devices, and transfer status)."
+      description={tr('sync.tunnel.description')}
       action={
         <View class="flex-row items-center gap-2">
           <Badge
@@ -313,7 +313,7 @@ export function TunnelSyncSection() {
                 size="sm"
                 icon="refresh-cw"
                 disabled={busy()}
-                label="Publish Snapshot"
+                label={tr('sync.tunnel.publishSnapshot')}
                 onPress={() => void runAction(() => createTunnelSyncClient().publish())}
               />
               <Button
@@ -430,8 +430,10 @@ export function TunnelSyncSection() {
                   />
                 </View>
                 <Text class="text-xs font-mono text-muted-foreground">
-                  {connectionUrl()} · expires{' '}
-                  {new Date(activePairing()!.expiresAt).toLocaleTimeString()}
+                  {connectionUrl()} ·{' '}
+                  {tr('sync.tunnel.expires', {
+                    time: new Date(activePairing()!.expiresAt).toLocaleTimeString()
+                  })}
                 </Text>
               </View>
             </If>
@@ -443,7 +445,7 @@ export function TunnelSyncSection() {
               {tr('sync.tunnel.devices')} ({activeDeviceCount()})
             </Text>
             <If when={devices().length === 0}>
-              <Text class="text-xs text-muted-foreground">No paired devices yet.</Text>
+              <Text class="text-xs text-muted-foreground">{tr('sync.tunnel.noPairedDevices')}</Text>
             </If>
             <Each of={devices()}>
               {(dev) => (
@@ -502,8 +504,10 @@ export function TunnelSyncSection() {
                         </View>
                         <Text class="text-xs text-muted-foreground">
                           {dev().lastSeenAt
-                            ? `Last seen: ${new Date(dev().lastSeenAt!).toLocaleString()}`
-                            : 'Never seen'}
+                            ? tr('sync.tunnel.lastSeen', {
+                                time: new Date(dev().lastSeenAt!).toLocaleString()
+                              })
+                            : tr('sync.tunnel.neverSeen')}
                         </Text>
                       </View>
                       <View class="flex-row items-center gap-1 shrink-0">
@@ -578,7 +582,7 @@ export function TunnelSyncSection() {
                 label={
                   peerStatus()?.paired
                     ? tr(`sync.tunnel.phase.${peerStatus()!.phase}`)
-                    : 'Not paired'
+                    : tr('sync.tunnel.notPairedStatus')
                 }
               />
             </View>
@@ -637,7 +641,7 @@ export function TunnelSyncSection() {
               <Input
                 label={tr('sync.tunnel.deviceName')}
                 value={peerDeviceName()}
-                placeholder="My MacBook"
+                placeholder={tr('sync.tunnel.deviceName')}
                 class="flex-1"
                 onChange={(v) => peerDeviceName.set(v)}
               />
@@ -685,13 +689,16 @@ export function TunnelSyncSection() {
 
             <If when={peerTransferring() && (peerStatus()?.total ?? 0) > 0}>
               <Text class="text-xs text-muted-foreground">
-                Transferring: {formatMib(peerStatus()!.received)} / {formatMib(peerStatus()!.total)}
+                {tr(`sync.tunnel.phase.${peerStatus()!.phase}`)} {formatMib(peerStatus()!.received)}{' '}
+                / {formatMib(peerStatus()!.total)}
               </Text>
             </If>
 
             <If when={Boolean(peerStatus()?.lastSuccessAt)}>
               <Text class="text-xs text-muted-foreground">
-                Last sync: {new Date(peerStatus()!.lastSuccessAt!).toLocaleString()}
+                {tr('sync.tunnel.lastSuccess', {
+                  time: new Date(peerStatus()!.lastSuccessAt!).toLocaleString()
+                })}
               </Text>
             </If>
 
@@ -745,7 +752,9 @@ export function TunnelSyncSection() {
         open={Boolean(pendingRevokeDevice())}
         title={tr('sync.tunnel.revoke')}
         description={
-          pendingRevokeDevice() ? `Revoke sync access for "${pendingRevokeDevice()!.name}"?` : ''
+          pendingRevokeDevice()
+            ? tr('sync.tunnel.revokeConfirm', { name: pendingRevokeDevice()!.name })
+            : ''
         }
         confirmLabel={tr('sync.tunnel.revoke')}
         cancelLabel={tr('common.cancel')}
@@ -801,7 +810,7 @@ export function TunnelSyncSection() {
       <ConfirmDialog
         open={peerForgetOpen()}
         title={tr('sync.tunnel.forget')}
-        description="Unpair from this remote sync host? You can re-pair later with a new code."
+        description={tr('sync.tunnel.forgetConfirm')}
         confirmLabel={tr('sync.tunnel.forget')}
         cancelLabel={tr('common.cancel')}
         destructive

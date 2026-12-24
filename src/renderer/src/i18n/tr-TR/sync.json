@@ -170,6 +170,11 @@
     "allowWrite": "Allow edits",
     "removeWrite": "Remove edit access",
     "fullBackupWarning": "A full backup contains device-local data that automatic sync excludes, including project paths, scheduled jobs and pending inputs. Importing may overwrite settings and run copied jobs on this device.",
-    "importFullBackup": "Import full backup"
+    "importFullBackup": "Import full backup",
+    "publishSnapshot": "Anlık görüntüyü yayınla",
+    "noPairedDevices": "Henüz eşleştirilmiş cihaz yok.",
+    "notPairedStatus": "Eşleştirilmedi",
+    "revokeConfirm": "\"{name}\" için eşitleme erişimi iptal edilsin mi?",
+    "forgetConfirm": "Bu uzak eşitleme ana bilgisayarıyla bağlantı kesilsin mi? Daha sonra yeni bir kodla yeniden eşleştirebilirsiniz."
   }
 }

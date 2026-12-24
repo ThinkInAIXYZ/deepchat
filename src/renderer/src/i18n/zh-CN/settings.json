@@ -823,7 +823,14 @@
       },
       "applyFailed": "导入失败：{message}"
     },
-    "legacyBackupPassword": "旧加密备份密码（可选）"
+    "legacyBackupPassword": "旧加密备份密码（可选）",
+    "backupCount": "{count} 个备份",
+    "filterBackupsPlaceholder": "按文件名或日期筛选备份...",
+    "incrementImportDescription": "合并备份中的会话和数据，不会删除当前本地记录。",
+    "overwriteImportDescription": "使用备份快照完全替换当前本地数据（需要确认）。",
+    "legacyBackupPasswordDescription": "仅在恢复旧版加密备份时需要，密码不会被记录或保存。",
+    "secretMigrationSummary": "旧凭据：{legacy} · 已迁移（dcn1）：{migrated}",
+    "secretMigrationSummaryWithBackup": "旧凭据：{legacy} · 已迁移（dcn1）：{migrated} · 已保留备份"
   },
   "dashboard": {
     "badge": "使用看板",
@@ -1689,7 +1696,15 @@
       "connectionSucceeded": "连接成功",
       "connectionFailed": "无法使用当前配置建立连接",
       "invalidBaseUrl": "请输入不含账号或查询参数的 HTTP(S) 地址"
-    }
+    },
+    "externalTitle": "外部知识库服务（RAGFlow / Dify / FastGPT）",
+    "externalDescription": "独立配置外部 RAGFlow、Dify 和 FastGPT 知识库连接。",
+    "configCount": "{count} 项配置",
+    "externalEmpty": "暂未配置 {name} 连接。",
+    "datasetIds": "数据集 ID（英文逗号分隔）",
+    "externalFieldsRequired": "请填写描述、API 密钥、数据集 ID 和 API 地址。",
+    "datasetIdRequired": "请至少填写一个数据集 ID。",
+    "removeExternalConfigDesc": "确定要移除 {name} 配置“{description}”吗？"
   },
   "mcp": {
     "title": "MCP设置",

@@ -170,6 +170,11 @@
     "allowWrite": "允许修改",
     "removeWrite": "移除修改权限",
     "fullBackupWarning": "完整备份包含自动同步不会传输的本机数据，包括项目路径、定时任务和待处理输入。导入可能覆盖设置，并使复制的任务在这台设备运行。",
-    "importFullBackup": "导入完整备份"
+    "importFullBackup": "导入完整备份",
+    "publishSnapshot": "发布快照",
+    "noPairedDevices": "暂无已配对设备。",
+    "notPairedStatus": "未配对",
+    "revokeConfirm": "确定要撤销“{name}”的同步访问权限吗？",
+    "forgetConfirm": "确定要断开与此远程同步主机的连接吗？之后仍可使用新配对码重新配对。"
   }
 }

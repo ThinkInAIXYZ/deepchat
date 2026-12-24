@@ -70,6 +70,17 @@ export const fileWriteImageBase64Route = defineRouteContract({
   })
 })
 
+export const fileWriteTempBase64Route = defineRouteContract({
+  name: 'file.writeTempBase64',
+  input: z.object({
+    name: z.string().min(1),
+    contentBase64: z.string()
+  }),
+  output: z.object({
+    path: z.string()
+  })
+})
+
 export const fileSaveImageRoute = defineRouteContract({
   name: 'file.saveImage',
   input: FileImageActionInputSchema,
