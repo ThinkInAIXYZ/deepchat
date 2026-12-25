@@ -306,6 +306,18 @@ describe('DeeplinkService', () => {
     expect(JSON.stringify(info.mock.calls)).not.toContain('secret-value')
   })
 
+  it('opens MCP imports whose code has an unescaped plus sign', async () => {
+    const deeplinkService = await createDeeplinkService()
+    const payload = { mcpServers: { demo: { command: 'npx', descriptions: '本地文件工具' } } }
+    const code = Buffer.from(JSON.stringify(payload)).toString('base64')
+    expect(code).toContain('+')
+
+    await deeplinkService.handleDeepLink(`deepchat://mcp/install?code=${code}`)
+
+    const [, , message] = presenterMock.windowPresenter.sendToWindow.mock.calls[0]
+    expect(JSON.parse(message.mcpConfig).mcpServers.demo.descriptions).toBe('本地文件工具')
+  })
+
   it('stores no-slash MCP install deeplinks until MCP is ready', async () => {
     const deeplinkService = await createDeeplinkService()
     const handleDeepLink = vi.spyOn(deeplinkService, 'handleDeepLink')
@@ -363,6 +375,24 @@ describe('DeeplinkService', () => {
       expect.objectContaining({
         name: 'settings.providerInstallRequested'
       })
+    )
+  })
+
+  it('opens provider imports whose data has an unescaped plus sign', async () => {
+    const deeplinkService = await createDeeplinkService()
+    const payload = {
+      name: '硅基流动',
+      type: 'openai-completions',
+      baseUrl: 'https://proxy.example.com/v1',
+      apiKey: 'sk-import-1234'
+    }
+    const data = Buffer.from(JSON.stringify(payload)).toString('base64')
+    expect(data).toContain('+')
+
+    await deeplinkService.handleDeepLink(`deepchat://provider/install?v=1&data=${data}`)
+
+    expect(presenterMock.windowPresenter.setPendingSettingsProviderInstall).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'custom', name: payload.name })
     )
   })
 

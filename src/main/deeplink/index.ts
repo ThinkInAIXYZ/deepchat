@@ -46,6 +46,11 @@ class ProviderDeeplinkError extends Error {
   }
 }
 
+/** Query parsing turns the "+" of an unescaped base64 value into a space. */
+function restoreBase64Plus(value: string): string {
+  return value.trim().replace(/ /g, '+')
+}
+
 export class DeeplinkService {
   private startupUrl: string | null = null
   private pendingMcpInstallUrl: string | null = null
@@ -210,7 +215,7 @@ export class DeeplinkService {
     logger.info('Found code parameter, processing MCP config')
 
     try {
-      const jsonString = Buffer.from(jsonBase64, 'base64').toString('utf-8')
+      const jsonString = Buffer.from(restoreBase64Plus(jsonBase64), 'base64').toString('utf-8')
       const mcpConfig = JSON.parse(jsonString) as MCPInstallConfig
 
       logger.info('Parsed MCP config:', this.redactValueForLog(mcpConfig))
@@ -451,7 +456,7 @@ export class DeeplinkService {
   }
 
   private parseProviderInstallPayload(rawData: string): ProviderInstallDeeplinkPayload {
-    const sanitizedBase64 = rawData.replace(/\s+/g, '')
+    const sanitizedBase64 = restoreBase64Plus(rawData).replace(/\s+/g, '')
     if (!sanitizedBase64) {
       throw new ProviderDeeplinkError('invalid-payload', 'Provider deeplink data is empty.')
     }
