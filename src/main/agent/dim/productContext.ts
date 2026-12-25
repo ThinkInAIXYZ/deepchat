@@ -10,7 +10,17 @@ interface ProductContextOptions {
   content: Pick<DimContent, 'latest'>
   resolve?(request: DimProductContextRequest, signal: AbortSignal): Promise<DimAuthorizedScope>
   authorize(binding: Readonly<DimSessionBinding>, signal: AbortSignal): void | Promise<void>
+  /** Skill, hook and other non-memory contributions of this request. */
   prepare(
+    binding: Readonly<DimSessionBinding>,
+    request: DimProductContextRequest,
+    signal: AbortSignal
+  ): Promise<DimProductContextReply>
+  /**
+   * The memory contribution. It is assembled after every asynchronous read of this preparation,
+   * so a memory that was closed or archived while one was in flight is not returned.
+   */
+  memory?(
     binding: Readonly<DimSessionBinding>,
     request: DimProductContextRequest,
     signal: AbortSignal
@@ -72,17 +82,23 @@ export class DimProductContext {
     check()
     await this.options.authorize(scope, signal)
     check()
-    // Read the owned roots after the contributions: the skill catalog publication and any
-    // native session file created by them must already be part of the same turn's roots,
-    // otherwise the roots message changes between tool steps of one turn.
+    // Read the owned roots after the skill catalog publication: a root these contributions just
+    // created must already be part of the same turn's roots, otherwise the roots message changes
+    // between tool steps of one turn.
     const ownedPaths = this.options.ownedPaths
       ? await this.options.ownedPaths(request.sessionId, signal)
       : (resolved?.description.ownedPaths ?? [])
     check()
-    // The roots read is the last asynchronous step of the preparation: authorize again so a
-    // Session or Agent disabled while it ran cannot still receive a contribution.
     await this.options.authorize(scope, signal)
     check()
+    // Memory comes last: every asynchronous read above has settled, so the contribution reflects
+    // the store as it is now, including a memory the user closed or archived meanwhile.
+    const memory = await this.options.memory?.(scope, request, signal)
+    check()
+    await this.options.authorize(scope, signal)
+    check()
+    const messages = [...prepared.messages, ...(memory?.messages ?? [])]
+    const receipts = [...(prepared.receipts ?? []), ...(memory?.receipts ?? [])]
     const roots = [
       ...new Set(
         ownedPaths.flatMap((value) => {
@@ -98,17 +114,18 @@ export class DimProductContext {
         })
       )
     ]
-    if (!roots.length) return { ...prepared, branchId }
     return {
-      ...prepared,
       branchId,
-      messages: [
-        ...prepared.messages,
-        {
-          role: 'user',
-          content: `Native session-owned file roots: ${JSON.stringify(roots)}. Resolve archived paths under the current root using the original file-ID/name or command-session-ID/output-name suffix.`
-        }
-      ]
+      ...(receipts.length ? { receipts } : {}),
+      messages: roots.length
+        ? [
+            ...messages,
+            {
+              role: 'user' as const,
+              content: `Native session-owned file roots: ${JSON.stringify(roots)}. Resolve archived paths under the current root using the original file-ID/name or command-session-ID/output-name suffix.`
+            }
+          ]
+        : messages
     }
   }
 }

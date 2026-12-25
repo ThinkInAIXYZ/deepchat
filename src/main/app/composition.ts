@@ -2484,17 +2484,16 @@ export async function createMainProcessControl(dependencies: {
     prepare: async (binding, request, signal) => {
       const skillScope = await dimScopes.context(request, signal)
       const skills = await dimSkills.contribute(binding, signal, skillScope.ref)
-      const memory = await dimMemory.contribute(binding, request, signal)
       const hooks = await dimPluginHooks?.contribute(binding, request, signal)
       return {
-        messages: [...skills.messages, ...memory.messages, ...(hooks?.messages ?? [])],
-        receipts: [
-          ...(skills.receipts ?? []),
-          ...(memory.receipts ?? []),
-          ...(hooks?.receipts ?? [])
-        ]
+        messages: [...skills.messages, ...(hooks?.messages ?? [])],
+        receipts: [...(skills.receipts ?? []), ...(hooks?.receipts ?? [])]
       }
-    }
+    },
+    // Memory is assembled after the owned-root read, so it is the last authority of the request:
+    // no asynchronous step runs between it and the reply, and a memory closed or archived during
+    // the read is not returned.
+    memory: (binding, request, signal) => dimMemory.contribute(binding, request, signal)
   })
   const publishDimSessionStatus = createSessionStatusProjection({
     publishEvent: publishDeepchatEvent,

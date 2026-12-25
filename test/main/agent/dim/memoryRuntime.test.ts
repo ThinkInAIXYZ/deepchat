@@ -19,13 +19,29 @@ const binding: DimSessionBinding = {
   assistantMessageId: null
 }
 
+/** A root read that the test can hold open while the memory state changes. */
+type Gate = { started: () => void; wait: Promise<void> }
+
+function gate(): { gate: Gate; release: () => void; reading: Promise<void> } {
+  let started!: () => void
+  let release!: () => void
+  const reading = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const wait = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  return { gate: { started, wait }, release, reading }
+}
+
 /**
  * Stands in for `MemoryService`: retrieval always answers from the current store, so the desktop
  * context sees exactly what the memory domain holds at the moment of each request.
  */
-function fixture() {
+function fixture(hold?: Gate) {
   const state = {
     enabled: true,
+    agentDisabled: false,
     memories: [{ id: 'm1', content: 'remembered preference' }],
     directive: 'keep the answer short'
   }
@@ -35,7 +51,7 @@ function fixture() {
     canContinueExecution: () => state.enabled,
     getInjectionTokenBudget: () => 4000,
     buildInjection: async () =>
-      state.memories.length
+      state.enabled && state.memories.length
         ? {
             payload: {
               selfModel: null,
@@ -58,7 +74,7 @@ function fixture() {
           }
         : null,
     buildDirectiveContribution: () => ({
-      content: state.directive,
+      content: state.enabled ? state.directive : null,
       manifest: null,
       anchorEntryId: null
     }),
@@ -104,10 +120,22 @@ function fixture() {
         }
       })) as DimContent['latest']
     },
+    // Only the Agent is gated here; memory has its own enabled state.
     authorize: () => {
-      if (!state.enabled) throw new Error('Desktop agent is unavailable')
+      if (state.agentDisabled) throw new Error('Desktop agent is unavailable')
     },
-    prepare: (scope, request, signal) => runtime.contribute(scope, request, signal)
+    // Skill and hook contributions, published before the root read, exactly like the real ones.
+    prepare: async () => ({
+      messages: [{ role: 'user' as const, content: 'skills context' }],
+      receipts: [{ kind: 'skill', name: 'published' }]
+    }),
+    memory: (scope, request, signal) => runtime.contribute(scope, request, signal),
+    ownedPaths: async () => {
+      if (!hold) return []
+      hold.started()
+      await hold.wait
+      return []
+    }
   })
   const prepare = (request: DimProductContextRequest) => {
     last = request
@@ -140,6 +168,7 @@ it('keeps one turn stably injected and applies a revoked memory to the next requ
   const first = await prepare(request)
   expect(text(first)).toContain('remembered preference')
   expect(text(first)).toContain('keep the answer short')
+  expect(first.receipts).toHaveLength(2)
 
   // The same turn and the same accepted input see the same block, which is what keeps the
   // outbound prefix byte-identical between tool steps.
@@ -151,9 +180,38 @@ it('keeps one turn stably injected and applies a revoked memory to the next requ
   const revoked = await prepare(next(3))
   expect(text(revoked)).not.toContain('remembered preference')
   expect(text(revoked)).toContain('keep the answer short')
-  expect(revoked.receipts ?? []).toHaveLength(0)
+  expect(revoked.receipts).toHaveLength(1)
 
-  // Closing memory for the agent removes the rest of the contribution immediately.
+  // Closing memory while the Agent stays enabled removes the rest of it at once.
   state.enabled = false
-  await expect(prepare(next(4))).rejects.toThrow('Desktop agent is unavailable')
+  const closed = await prepare(next(4))
+  expect(text(closed)).not.toContain('keep the answer short')
+  expect(closed.receipts).toHaveLength(1)
+})
+
+it('reads memory after the root read, so a change during it is not returned', async () => {
+  const held = gate()
+  const { prepare, state } = fixture(held.gate)
+  const pending = prepare(request)
+  await held.reading
+  // The Agent stays enabled and the root read is still in flight; only memory closes.
+  state.enabled = false
+  held.release()
+  const closed = await pending
+  expect(text(closed)).toContain('skills context')
+  expect(text(closed)).not.toContain('remembered preference')
+  expect(text(closed)).not.toContain('keep the answer short')
+  expect(closed.receipts).toHaveLength(1)
+
+  // The same read with only the selected memory archived keeps the directive.
+  const again = gate()
+  const second = fixture(again.gate)
+  const pendingAgain = second.prepare(request)
+  await again.reading
+  second.state.memories = []
+  again.release()
+  const archived = await pendingAgain
+  expect(text(archived)).toContain('keep the answer short')
+  expect(text(archived)).not.toContain('remembered preference')
+  expect(archived.receipts).toHaveLength(1)
 })
