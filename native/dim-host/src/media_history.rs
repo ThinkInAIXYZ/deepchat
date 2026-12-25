@@ -143,14 +143,39 @@ pub(crate) fn active_user_message_index(request: &ModelRequest) -> Option<usize>
     })
 }
 
+/// Whether a message carries an image part, which is how a projection of an earlier message is
+/// appended to the conversation.
+fn has_image_part(message: &Message) -> bool {
+    match &message.content {
+        MessageContent::Text(_) => false,
+        MessageContent::Parts(parts) => parts
+            .iter()
+            .any(|part| matches!(part, MessagePart::Image { .. })),
+    }
+}
+
+/// A message and the projection that carries its images are one unit: the trailing product
+/// context goes after the last message of that group, never between them.
+fn projection_end(request: &ModelRequest, index: usize, split: usize, synthetic: &[usize]) -> usize {
+    let mut end = index;
+    while end + 1 < split
+        && synthetic.contains(&(end + 1))
+        && request.messages[end + 1].role == Role::User
+        && has_image_part(&request.messages[end + 1])
+    {
+        end += 1;
+    }
+    end
+}
+
 /// Where the last outbound request of a session put the trailing product context, so the next
 /// request can keep that position while the block itself stays byte-identical. The block is
 /// never stored, only its digest: reuse changes the position, never the content.
 #[derive(Clone)]
 pub(crate) struct ContextAnchor {
-    after: usize,
-    block: String,
-    message: String,
+    pub(crate) after: usize,
+    pub(crate) block: String,
+    pub(crate) message: String,
 }
 
 /// A cheap fingerprint of one message, used to confirm the anchored position still holds the
@@ -242,13 +267,14 @@ pub(crate) fn anchor_trailing_context(
     let remembered = previous.filter(|anchor| anchor.block == block).filter(|anchor| {
         anchor.after < split
             && request.messages[anchor.after].role == Role::User
-            && !synthetic.contains(&anchor.after)
             && message_fingerprint(&request.messages[anchor.after]) == anchor.message
     });
     let anchor = match remembered {
         Some(anchor) => anchor.after,
         None => match active_user_message_index(request) {
-            Some(active) => active,
+            // A projected image belongs to the message that references it, so the block goes
+            // after that group rather than between the reference and the image.
+            Some(active) => projection_end(request, active, split, &synthetic),
             None => return (None, None),
         },
     };
@@ -1330,6 +1356,84 @@ mod tests {
         assert_eq!(synthetic_user_indices(&anchored), [3, 4]);
         assert_eq!(active_user_message_index(&anchored), Some(2));
         assert_eq!(stored.expect("anchor recorded").after, 2);
+    }
+
+    #[test]
+    fn keeps_a_projected_image_next_to_the_message_that_references_it() {
+        let source = Message::text(
+            Role::User,
+            format!(
+                "see this\n![image/png](imgcache://dim_mt_11111111-1111-4111-8111-111111111111__out.png)\n"
+            ),
+        );
+        let [projected, images] = rewrite_message(&source).expect("the reference projects");
+        let mut first = with_context(
+            vec![
+                Message::text(Role::User, "first"),
+                Message::text(Role::Assistant, "done"),
+                projected,
+                images,
+                context("skills"),
+            ],
+            1,
+        );
+        first
+            .metadata
+            .as_mut()
+            .unwrap()
+            .extensions
+            .insert(SYNTHETIC_USER_INDICES_EXT.into(), serde_json::json!([3]));
+        // Nothing follows the group yet, so the block stays where it is and the position of the
+        // group is what gets remembered.
+        let (unchanged, stored) = anchor_trailing_context(&first, None);
+        assert!(unchanged.is_none());
+        assert_eq!(stored.expect("anchor recorded").after, 3);
+
+        // Once the turn continues, the block belongs after the image that belongs to the message
+        // that referenced it, never between the two.
+        let mut next = with_context(
+            vec![
+                Message::text(Role::User, "first"),
+                Message::text(Role::Assistant, "done"),
+                rewrite_message(&source).unwrap()[0].clone(),
+                rewrite_message(&source).unwrap()[1].clone(),
+                Message::text(Role::Assistant, "calling"),
+                Message::text(Role::ToolResult, "tool output"),
+                context("skills"),
+            ],
+            1,
+        );
+        next.metadata
+            .as_mut()
+            .unwrap()
+            .extensions
+            .insert(SYNTHETIC_USER_INDICES_EXT.into(), serde_json::json!([3]));
+        let (anchored, stored) = anchor_trailing_context(&next, Some(&ContextAnchor { after: 3, block: block_fingerprint(&[std::sync::Arc::new(context("skills"))]), message: message_fingerprint(&next.messages[3]) }));
+        let anchored = anchored.expect("context moves");
+        let kinds: Vec<_> = anchored
+            .messages
+            .iter()
+            .map(|message| match &message.content {
+                MessageContent::Text(text) if text.starts_with("<deepchat-context>") => "context",
+                MessageContent::Text(_) => "text",
+                MessageContent::Parts(parts)
+                    if parts
+                        .iter()
+                        .any(|part| matches!(part, MessagePart::Image { .. })) =>
+                {
+                    "image"
+                }
+                MessageContent::Parts(_) => "parts",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            ["text", "text", "parts", "image", "context", "text", "text"]
+        );
+        assert_eq!(stored.expect("anchor recorded").after, 3);
+        // The image stays synthetic, so the active turn is still the message that references it.
+        assert_eq!(active_user_message_index(&anchored), Some(2));
+        assert_eq!(synthetic_user_indices(&anchored), [3, 4]);
     }
 
     #[test]
