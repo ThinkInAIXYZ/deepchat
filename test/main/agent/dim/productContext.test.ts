@@ -102,19 +102,28 @@ it('requires the current native step before reading product context and fences a
 
     // A root created by the contributions of this very step (the skill catalog publication) must
     // already be part of the roots message, otherwise the same turn's next tool step sends a
-    // different context block.
-    const freshRoots = vi.fn(async () => [
-      '/current/dimcode.sqlite.session-files/11111111-1111-4111-8111-111111111111'
-    ])
+    // different context block. The stub only reports the root once `prepare` ran, so reading the
+    // paths before the contributions yields no roots message at all.
+    let published = false
+    const freshRoots = vi.fn(async () =>
+      published
+        ? ['/current/dimcode.sqlite.session-files/11111111-1111-4111-8111-111111111111']
+        : []
+    )
+    const publishingPrepare = vi.fn(async () => {
+      published = true
+      return { messages: [{ role: 'user' as const, content: 'authorized context' }] }
+    })
     const fresh = new DimProductContext({
       database: database.data,
       content: { latest },
       authorize,
-      prepare,
+      prepare: publishingPrepare,
       ownedPaths: freshRoots
     })
     const firstStep = await fresh.prepare(request, signal)
     expect(freshRoots).toHaveBeenCalledWith('native', signal)
+    expect(firstStep.messages).toHaveLength(2)
     expect(firstStep.messages[1]).toMatchObject({
       content: expect.stringContaining(JSON.stringify(['/current/dimcode.sqlite.session-files']))
     })
