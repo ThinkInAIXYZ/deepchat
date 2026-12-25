@@ -10,6 +10,7 @@ import { DimSessionConnection } from '@/agent/dim/sessionConnection'
 import { createDimMemoryRuntime } from '@/agent/dim/memoryRuntime'
 import { DimProductContext } from '@/agent/dim/productContext'
 import { DimScopes } from '@/agent/dim/scopes'
+import type { DimContent } from '@/agent/dim/content'
 import type { DimProductContextRequest } from '@/agent/dim/productGateway'
 import type { MemoryRuntimePort } from '@/memory/injection'
 import type { SessionDatabase } from '@/session/data/database'
@@ -568,12 +569,13 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
             create_at: 1,
             type: 'model',
             name: 'start',
-            data: { turn_id: incoming?.turnId, request_id: incoming?.requestId }
+            data: { turn_id: incoming?.turnId ?? null, request_id: incoming?.requestId ?? null }
           }
         })
       },
       authorize: () => {},
-      prepare: (scope, request, signal) => runtime.contribute(scope, request, signal)
+      prepare: async () => ({ messages: [], receipts: [] }),
+      memory: (scope, request, signal) => runtime.contribute(scope, request, signal)
     })
     const gateway = new DimProductGateway({
       resolve: async () => ({
@@ -828,6 +830,10 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
   async () => {
     const requests: WireBody[] = []
     let lineOpened = false
+    let lineArrived!: () => void
+    const lineSeen = new Promise<void>((resolve) => {
+      lineArrived = resolve
+    })
     // A line's own history carries its identity entry with a generated id; skill and preset text
     // can mention the marker, so only an id-shaped branch value counts.
     const isLineRequest = (body: WireBody) =>
@@ -848,6 +854,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       const mainToolSteps = input
         .slice(lastUser + 1)
         .filter((item) => item.type === 'function_call_output').length
+      if (line) lineArrived()
       const id = `resp-${requests.length}`
       const created = {
         type: 'response.created',
@@ -883,7 +890,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
     const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`
     const profile = await mkdtemp(path.join(os.tmpdir(), 'dc-dim-responses-lines-'))
     const native = { sessionId: '' }
-    let branch = ''
     const binding: DimSessionBinding = {
       sessionId: 'desktop-line',
       dimSessionId: 'native-line',
@@ -903,30 +909,45 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       deepchatSessionsTable: { get: () => ({ provider_id: 'provider', model_id: 'model' }) },
       dimScopeChangesTable: { get: () => undefined }
     } as unknown as SessionDatabase
-    let latest: DimProductContextRequest | null = null
+    // One entry per request, keyed by the branch the scope resolution named: two lines of the
+    // session prepare at the same time and must not share it.
+    const pending = new Map<string, { through: string; turnId: string; requestId: string }>()
+    const branchOf = new Map<string, string>()
     const productContext = new DimProductContext({
       database,
       content: {
-        latest: (async () => ({
-          through: latest?.through ?? '0',
-          event: {
-            id: 'event',
-            sequence: latest?.through ?? '0',
-            create_at: 1,
-            type: 'model',
-            name: 'start',
-            data: { turn_id: latest?.turnId, request_id: latest?.requestId }
-          }
-        })) as DimContent['latest']
+        latest: (async (ref: { branchId: string }) => {
+          const entry = pending.get(ref.branchId)
+          return entry
+            ? {
+                through: entry.through,
+                event: {
+                  id: 'event',
+                  sequence: entry.through,
+                  create_at: 1,
+                  type: 'model',
+                  name: 'start',
+                  data: { turn_id: entry.turnId, request_id: entry.requestId }
+                }
+              }
+            : { through: '0', event: null }
+        }) as DimContent['latest']
       },
       authorize: () => {},
       resolve: async (request, signal) => {
         const scope = await scopes.context(request, signal)
-        branch = scope.ref.branchId
+        pending.set(scope.ref.branchId, {
+          through: request.through,
+          turnId: request.turnId,
+          requestId: request.requestId
+        })
+        branchOf.set(request.requestId, scope.ref.branchId)
         return scope
       },
-      prepare: async () => ({
-        messages: [{ role: 'user' as const, content: `context for ${branch}` }],
+      prepare: async (_scope, request) => ({
+        messages: [
+          { role: 'user' as const, content: `context for ${branchOf.get(request.requestId)}` }
+        ],
         receipts: []
       })
     })
@@ -952,10 +973,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       }),
       // The production scope resolution names the branch of every request; the contribution keeps
       // one block per branch so only the stored position could be shared.
-      context: async (request, signal) => {
-        latest = request
-        return productContext.prepare(request, signal)
-      }
+      context: (request, signal) => productContext.prepare(request, signal)
     })
     const host = new DimRuntimeSupervisor({
       runtimeRoot: path.resolve('runtime/dim'),
@@ -1021,9 +1039,14 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       await reader.start()
       await reader.send('main turn')
       await reader.waitIdle()
-      // The second turn runs after the opened line finished its own turn, so its stored position
-      // is what tells the two lines apart: a table keyed by the session alone has been overwritten
-      // by the line by now.
+      // Wait for the opened line to reach the model before the main line continues, so the
+      // interleaving is main line → opened line → main line instead of two racing requests.
+      await Promise.race([
+        lineSeen,
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('the opened line never reached the model')), 20_000)
+        )
+      ])
       await reader.send('second turn')
       await reader.waitIdle()
       const conversation = requests.filter((body) => Array.isArray(body.tools))
@@ -1033,6 +1056,12 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       const lines = conversation.filter(isLineRequest).map((body) => body.input ?? [])
       expect(main.length).toBeGreaterThanOrEqual(4)
       expect(lines.length).toBeGreaterThanOrEqual(1)
+      // The order under test is main line → opened line → main line.
+      const lineIndex = conversation.findIndex(isLineRequest)
+      const firstMain = conversation.findIndex((body) => !isLineRequest(body))
+      const lastMain = conversation.map(isLineRequest).lastIndexOf(false)
+      expect(lineIndex).toBeGreaterThan(firstMain)
+      expect(lineIndex).toBeLessThan(lastMain)
       // The main line keeps its own position although another line used the same session.
       const anchor = main[0].findIndex(isContext)
       for (const [index, input] of main.entries())
