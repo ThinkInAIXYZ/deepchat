@@ -26,12 +26,28 @@ export interface OpenWorkspaceTab {
   viewMode: 'code' | 'diff' | 'preview'
   preview: WorkspaceFilePreview | null
   diff: WorkspaceGitDiff | null
+  diffError?: string | null
   loading: boolean
   error?: string | null
   readOnly: boolean
   draftContent: string | null
   saving?: boolean
   saveError?: string | null
+}
+
+async function fetchGitDiffSafe(
+  client: ReturnType<typeof createWorkspaceClient>,
+  root: string | null,
+  filePath: string
+): Promise<{ diff: WorkspaceGitDiff | null; diffError: string | null }> {
+  if (!root) return { diff: null, diffError: null }
+  try {
+    const diff = await client.getGitDiff(root, filePath)
+    return { diff, diffError: null }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    return { diff: null, diffError: msg || tr('chat.workspace.git.loadFailed') }
+  }
 }
 
 export interface PendingUnsavedGuard {
@@ -513,14 +529,16 @@ export async function saveWorkspaceTab(
       const client = createWorkspaceClient()
       void Promise.all([
         client.getGitStatus(root).catch(() => null),
-        client.getGitDiff(root, filePath).catch(() => null)
-      ]).then(([gitState, diff]) => {
+        fetchGitDiffSafe(client, root, filePath)
+      ]).then(([gitState, diffRes]) => {
         updateSessionState(sessionKey, (prev) => {
           if (normalizeWorkspaceKey(prev.rootPath) !== normalizeWorkspaceKey(root)) return prev
           return {
             ...prev,
             gitState: gitState ?? prev.gitState,
-            openTabs: prev.openTabs.map((t) => (t.path === filePath ? { ...t, diff } : t))
+            openTabs: prev.openTabs.map((t) =>
+              t.path === filePath ? { ...t, diff: diffRes.diff, diffError: diffRes.diffError } : t
+            )
           }
         })
       })
@@ -974,9 +992,9 @@ export async function openWorkspaceFile(
   try {
     const client = createWorkspaceClient()
     const root = getSessionState(sessionKey).rootPath
-    const [preview, diff] = await Promise.all([
+    const [preview, diffRes] = await Promise.all([
       client.readFilePreview(filePath),
-      root ? client.getGitDiff(root, filePath).catch(() => null) : Promise.resolve(null)
+      fetchGitDiffSafe(client, root, filePath)
     ])
     const resolvedViewMode =
       preferredMode ??
@@ -997,7 +1015,8 @@ export async function openWorkspaceFile(
           ? {
               ...t,
               preview,
-              diff,
+              diff: diffRes.diff,
+              diffError: diffRes.diffError,
               loading: false,
               viewMode: t.viewMode === initialMode ? resolvedViewMode : t.viewMode
             }
@@ -1064,9 +1083,9 @@ async function refreshCleanTabsForSession(
   const client = createWorkspaceClient()
   const shouldRefreshPreview = kind !== 'git' && !isWorkspaceTabDirty(activeTab)
   try {
-    const [nextPreview, nextDiff] = await Promise.all([
+    const [nextPreview, diffRes] = await Promise.all([
       shouldRefreshPreview ? client.readFilePreview(activeTab.path).catch(() => null) : null,
-      client.getGitDiff(root, activeTab.path).catch(() => null)
+      fetchGitDiffSafe(client, root, activeTab.path)
     ])
     updateSessionState(sessionKey, (prev) => {
       if (normalizeWorkspaceKey(prev.rootPath) !== normalizeWorkspaceKey(root)) return prev
@@ -1080,7 +1099,8 @@ async function refreshCleanTabsForSession(
               shouldRefreshPreview && nextPreview && !isWorkspaceTabDirty(t)
                 ? nextPreview
                 : t.preview,
-            diff: nextDiff
+            diff: diffRes.diff,
+            diffError: diffRes.diffError
           }
         })
       }

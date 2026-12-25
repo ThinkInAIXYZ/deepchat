@@ -758,6 +758,10 @@
       "git": {
         "clean": "مجلد العمل نظيف",
         "empty": "لا توجد فروقات متاحة.",
+        "ignoreWhitespace": "Ignore whitespace",
+        "layoutSplit": "Split",
+        "layoutUnified": "Unified",
+        "loadFailed": "Unable to load Git diff",
         "staged": "مُجهّزة للإيداع",
         "unstaged": "غير مُجهّزة للإيداع"
       },
@@ -779,6 +783,12 @@
       },
       "subagents": {
         "empty": "لا توجد جلسات فرعية بعد",
+        "inspect": "Inspect",
+        "interrupt": "Interrupt",
+        "liveEmptyDescription": "When the agent spawns parallel workers or delegated tasks, their live status and logs appear here.",
+        "liveEmptyTitle": "No active subagent delegations",
+        "liveTitle": "Live Delegations",
+        "refresh": "Refresh delegations",
         "self": "الجلسة الحالية",
         "status": {
           "error": "خطأ",
@@ -794,10 +804,17 @@
           "terminate": "إنهاء"
         },
         "empty": "لا توجد مخرجات بعد",
+        "exited": "Exited",
+        "exitedWithCode": "Exited (%{code})",
+        "new": "New",
+        "newTerminal": "New Terminal",
+        "noActiveDescription": "Open a native terminal session scoped to this workspace.",
+        "noActiveTitle": "No active terminal",
         "noOutput": "لا توجد مخرجات",
         "output": {
           "truncated": "[مُقتطع]"
         },
+        "restart": "Restart",
         "section": "الطرفية",
         "status": {
           "aborted": "أُلغي",

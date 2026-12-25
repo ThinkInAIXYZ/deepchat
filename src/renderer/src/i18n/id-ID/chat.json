@@ -328,7 +328,11 @@
       "empty": "Belum ada perbedaan untuk ditampilkan",
       "clean": "Bersihkan area kerja",
       "staged": "Disimpan sementara",
-      "unstaged": "Tidak dipentaskan"
+      "unstaged": "Tidak dipentaskan",
+      "layoutSplit": "Split",
+      "layoutUnified": "Unified",
+      "ignoreWhitespace": "Ignore whitespace",
+      "loadFailed": "Unable to load Git diff"
     },
     "subagents": {
       "empty": "Belum ada sesi subagent",
@@ -337,7 +341,13 @@
         "working": "Berlari",
         "error": "Kesalahan",
         "idle": "gratis"
-      }
+      },
+      "liveTitle": "Live Delegations",
+      "refresh": "Refresh delegations",
+      "liveEmptyTitle": "No active subagent delegations",
+      "liveEmptyDescription": "When the agent spawns parallel workers or delegated tasks, their live status and logs appear here.",
+      "inspect": "Inspect",
+      "interrupt": "Interrupt"
     },
     "browser": {
       "section": "Peramban",
@@ -362,7 +372,14 @@
         "failed": "gagal",
         "timed_out": "Waktu habis",
         "aborted": "dibatalkan"
-      }
+      },
+      "new": "New",
+      "newTerminal": "New Terminal",
+      "noActiveTitle": "No active terminal",
+      "noActiveDescription": "Open a native terminal session scoped to this workspace.",
+      "exited": "Exited",
+      "exitedWithCode": "Exited ({code})",
+      "restart": "Restart"
     }
   },
   "newThread": {

@@ -758,6 +758,10 @@
       "git": {
         "clean": "Temiz çalışan ağaç",
         "empty": "Fark mevcut değil",
+        "ignoreWhitespace": "Ignore whitespace",
+        "layoutSplit": "Split",
+        "layoutUnified": "Unified",
+        "loadFailed": "Unable to load Git diff",
         "staged": "Aşamalı",
         "unstaged": "Sahnelenmemiş"
       },
@@ -779,6 +783,12 @@
       },
       "subagents": {
         "empty": "Henüz çocuk oturumu yok",
+        "inspect": "Inspect",
+        "interrupt": "Interrupt",
+        "liveEmptyDescription": "When the agent spawns parallel workers or delegated tasks, their live status and logs appear here.",
+        "liveEmptyTitle": "No active subagent delegations",
+        "liveTitle": "Live Delegations",
+        "refresh": "Refresh delegations",
         "self": "öz",
         "status": {
           "error": "Hata",
@@ -794,10 +804,17 @@
           "terminate": "Sonlandır"
         },
         "empty": "Henüz çıktı yok",
+        "exited": "Exited",
+        "exitedWithCode": "Exited (%{code})",
+        "new": "New",
+        "newTerminal": "New Terminal",
+        "noActiveDescription": "Open a native terminal session scoped to this workspace.",
+        "noActiveTitle": "No active terminal",
         "noOutput": "Çıkış yok",
         "output": {
           "truncated": "[kesildi]"
         },
+        "restart": "Restart",
         "section": "terminal",
         "status": {
           "aborted": "İptal edildi",

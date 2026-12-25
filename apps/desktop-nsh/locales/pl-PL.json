@@ -758,6 +758,10 @@
       "git": {
         "clean": "Czyste drzewo robocze",
         "empty": "Brak dostępnych różnic",
+        "ignoreWhitespace": "Ignore whitespace",
+        "layoutSplit": "Split",
+        "layoutUnified": "Unified",
+        "loadFailed": "Unable to load Git diff",
         "staged": "Inscenizacja",
         "unstaged": "Niescenizowane"
       },
@@ -779,6 +783,12 @@
       },
       "subagents": {
         "empty": "Nie ma jeszcze sesji dziecięcych",
+        "inspect": "Inspect",
+        "interrupt": "Interrupt",
+        "liveEmptyDescription": "When the agent spawns parallel workers or delegated tasks, their live status and logs appear here.",
+        "liveEmptyTitle": "No active subagent delegations",
+        "liveTitle": "Live Delegations",
+        "refresh": "Refresh delegations",
         "self": "Ja",
         "status": {
           "error": "Błąd",
@@ -794,10 +804,17 @@
           "terminate": "Zakończ"
         },
         "empty": "Nie ma jeszcze wyników",
+        "exited": "Exited",
+        "exitedWithCode": "Exited (%{code})",
+        "new": "New",
+        "newTerminal": "New Terminal",
+        "noActiveDescription": "Open a native terminal session scoped to this workspace.",
+        "noActiveTitle": "No active terminal",
         "noOutput": "Brak wyjścia",
         "output": {
           "truncated": "[obcięte]"
         },
+        "restart": "Restart",
         "section": "Terminal",
         "status": {
           "aborted": "Przerwano",

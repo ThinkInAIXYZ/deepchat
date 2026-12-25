@@ -758,6 +758,10 @@
       "git": {
         "clean": "Arborescence propre",
         "empty": "Aucun diff disponible",
+        "ignoreWhitespace": "Ignorer les espaces",
+        "layoutSplit": "Divisé",
+        "layoutUnified": "Unifié",
+        "loadFailed": "Impossible de charger le diff Git",
         "staged": "Indexé",
         "unstaged": "Non indexé"
       },
@@ -779,6 +783,12 @@
       },
       "subagents": {
         "empty": "Aucune session enfant pour le moment",
+        "inspect": "Inspecter",
+        "interrupt": "Interrompre",
+        "liveEmptyDescription": "Lorsque l'agent lance des tâches parallèles ou déléguées, leur statut et leurs journaux apparaissent ici.",
+        "liveEmptyTitle": "Aucune délégation de sous-agent active",
+        "liveTitle": "Délégations en direct",
+        "refresh": "Actualiser les délégations",
         "self": "Cet agent",
         "status": {
           "error": "Erreur",
@@ -794,10 +804,17 @@
           "terminate": "Commande d’arrêt"
         },
         "empty": "Pas encore de sortie",
+        "exited": "Terminé",
+        "exitedWithCode": "Terminé (%{code})",
+        "new": "Nouveau",
+        "newTerminal": "Nouveau terminal",
+        "noActiveDescription": "Ouvrir une session de terminal native dans cet espace de travail.",
+        "noActiveTitle": "Aucun terminal actif",
         "noOutput": "Aucune sortie",
         "output": {
           "truncated": "[Tronqué]"
         },
+        "restart": "Redémarrer",
         "section": "Terminal",
         "status": {
           "aborted": "avorté",

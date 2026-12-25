@@ -758,6 +758,10 @@
       "git": {
         "clean": "工作區乾淨",
         "empty": "暫無可顯示的 diff",
+        "ignoreWhitespace": "忽略空白",
+        "layoutSplit": "並排",
+        "layoutUnified": "統一",
+        "loadFailed": "無法讀取 Git 差異",
         "staged": "已暫存",
         "unstaged": "未暫存"
       },
@@ -779,6 +783,12 @@
       },
       "subagents": {
         "empty": "暫無 subagent 會話",
+        "inspect": "檢視",
+        "interrupt": "中斷",
+        "liveEmptyDescription": "當智能體啟動並行工作或委派子任務時，即時狀態同日誌會顯示喺呢度。",
+        "liveEmptyTitle": "暫時沒有進行中的子任務",
+        "liveTitle": "即時子任務",
+        "refresh": "重新整理子任務",
         "self": "目前智能體",
         "status": {
           "error": "錯誤",
@@ -794,10 +804,17 @@
           "terminate": "終止命令"
         },
         "empty": "暫無輸出",
+        "exited": "已結束",
+        "exitedWithCode": "已結束 (%{code})",
+        "new": "新增",
+        "newTerminal": "新增終端機",
+        "noActiveDescription": "開啟綁定至此工作區的原生終端機工作階段。",
+        "noActiveTitle": "暫無使用中的終端機",
         "noOutput": "無輸出",
         "output": {
           "truncated": "[已截斷]"
         },
+        "restart": "重新啟動",
         "section": "終端",
         "status": {
           "aborted": "已中止",

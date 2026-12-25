@@ -328,7 +328,11 @@
       "empty": "Brak dostępnych różnic",
       "clean": "Czyste drzewo robocze",
       "staged": "Inscenizacja",
-      "unstaged": "Niescenizowane"
+      "unstaged": "Niescenizowane",
+      "layoutSplit": "Split",
+      "layoutUnified": "Unified",
+      "ignoreWhitespace": "Ignore whitespace",
+      "loadFailed": "Unable to load Git diff"
     },
     "subagents": {
       "empty": "Nie ma jeszcze sesji dziecięcych",
@@ -337,7 +341,13 @@
         "working": "Bieganie",
         "error": "Błąd",
         "idle": "Bezczynny"
-      }
+      },
+      "liveTitle": "Live Delegations",
+      "refresh": "Refresh delegations",
+      "liveEmptyTitle": "No active subagent delegations",
+      "liveEmptyDescription": "When the agent spawns parallel workers or delegated tasks, their live status and logs appear here.",
+      "inspect": "Inspect",
+      "interrupt": "Interrupt"
     },
     "browser": {
       "section": "Przeglądarka",
@@ -362,7 +372,14 @@
         "failed": "Nie udało się",
         "timed_out": "Upłynął limit czasu",
         "aborted": "Przerwano"
-      }
+      },
+      "new": "New",
+      "newTerminal": "New Terminal",
+      "noActiveTitle": "No active terminal",
+      "noActiveDescription": "Open a native terminal session scoped to this workspace.",
+      "exited": "Exited",
+      "exitedWithCode": "Exited ({code})",
+      "restart": "Restart"
     }
   },
   "newThread": {

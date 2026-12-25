@@ -37,6 +37,18 @@ export class ExternalCdpToolError extends Error {
   }
 }
 
+class TabSwitchedDuringCommandError extends Error {
+  readonly nextTargetId: string
+  readonly isPopupSwitch: boolean
+
+  constructor(nextTargetId: string, isPopupSwitch: boolean) {
+    super('Switched active browser tab')
+    this.name = 'TabSwitchedDuringCommandError'
+    this.nextTargetId = nextTargetId
+    this.isPopupSwitch = isPopupSwitch
+  }
+}
+
 interface NavigationOutcome {
   errorText?: string
   unreachableUrl?: string
@@ -1096,32 +1108,43 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
           }
           beforeMutation?.({ x, y })
           const beforePopupSeq = state.lastPopupSeq
-          await this.sendCdpCommandOnState(
-            state,
-            'Input.dispatchMouseEvent',
-            {
-              type: 'mousePressed',
-              x,
-              y,
-              button: 'left',
-              clickCount: 1
-            },
-            20_000,
-            signal
-          )
-          await this.sendCdpCommandOnState(
-            state,
-            'Input.dispatchMouseEvent',
-            {
-              type: 'mouseReleased',
-              x,
-              y,
-              button: 'left',
-              clickCount: 1
-            },
-            20_000,
-            signal
-          )
+          try {
+            await this.sendCdpCommandOnState(
+              state,
+              'Input.dispatchMouseEvent',
+              {
+                type: 'mousePressed',
+                x,
+                y,
+                button: 'left',
+                clickCount: 1
+              },
+              20_000,
+              signal
+            )
+            await this.sendCdpCommandOnState(
+              state,
+              'Input.dispatchMouseEvent',
+              {
+                type: 'mouseReleased',
+                x,
+                y,
+                button: 'left',
+                clickCount: 1
+              },
+              20_000,
+              signal
+            )
+          } catch (err) {
+            // W25: when a click handler calls window.open() and then runs synchronous JS work
+            // on the opener's main thread, Chrome opens the popup target and triggers
+            // switchSessionToTarget before Input.dispatchMouseEvent resolves on the old tab.
+            // Treat a popup-triggered tab switch during the click itself as a successful click
+            // without re-dispatching mouse events onto the new tab.
+            if (!(err instanceof TabSwitchedDuringCommandError && err.isPopupSwitch)) {
+              throw err
+            }
+          }
           if (signal?.aborted) {
             throw createAbortError(signal)
           }
@@ -2331,9 +2354,16 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
 
       const oldWs = state.ws
       state.ws = null
+      if (options.pushCurrentToStack) {
+        state.lastPopupSeq += 1
+      }
       this.settleNavWaiter(state, { superseded: true })
+      const switchError = new TabSwitchedDuringCommandError(
+        nextTargetId,
+        options.pushCurrentToStack
+      )
       for (const waiter of state.pending.values()) {
-        waiter.reject(new Error('Switched active browser tab'))
+        waiter.reject(switchError)
       }
       state.pending.clear()
       if (oldWs) {
@@ -2354,9 +2384,6 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
       state.pageStatus = BrowserPageStatus.Ready
       if (options.expectedUrl && options.expectedUrl !== 'about:blank') {
         state.url = options.expectedUrl
-      }
-      if (options.pushCurrentToStack) {
-        state.lastPopupSeq += 1
       }
       state.ws = newWs
       this.attachPageSessionWebSocket(state, newWs)

@@ -287,7 +287,11 @@
       "empty": "暫無可顯示的 diff",
       "clean": "工作區乾淨",
       "staged": "已暫存",
-      "unstaged": "未暫存"
+      "unstaged": "未暫存",
+      "layoutSplit": "並排",
+      "layoutUnified": "統一",
+      "ignoreWhitespace": "忽略空白",
+      "loadFailed": "無法讀取 Git 差異"
     },
     "browser": {
       "section": "瀏覽器",
@@ -323,7 +327,14 @@
       "noOutput": "無輸出",
       "output": {
         "truncated": "[已截斷]"
-      }
+      },
+      "new": "新增",
+      "newTerminal": "新增終端機",
+      "noActiveTitle": "暫無使用中的終端機",
+      "noActiveDescription": "開啟綁定至此工作區的原生終端機工作階段。",
+      "exited": "已結束",
+      "exitedWithCode": "已結束 ({code})",
+      "restart": "重新啟動"
     },
     "title": "工作區",
     "subagents": {
@@ -333,7 +344,13 @@
         "working": "執行中",
         "error": "錯誤",
         "idle": "閒置"
-      }
+      },
+      "liveTitle": "即時子任務",
+      "refresh": "重新整理子任務",
+      "liveEmptyTitle": "暫時沒有進行中的子任務",
+      "liveEmptyDescription": "當智能體啟動並行工作或委派子任務時，即時狀態同日誌會顯示喺呢度。",
+      "inspect": "檢視",
+      "interrupt": "中斷"
     }
   },
   "modelPicker": {

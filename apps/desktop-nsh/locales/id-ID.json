@@ -758,6 +758,10 @@
       "git": {
         "clean": "Bersihkan area kerja",
         "empty": "Belum ada perbedaan untuk ditampilkan",
+        "ignoreWhitespace": "Ignore whitespace",
+        "layoutSplit": "Split",
+        "layoutUnified": "Unified",
+        "loadFailed": "Unable to load Git diff",
         "staged": "Disimpan sementara",
         "unstaged": "Tidak dipentaskan"
       },
@@ -779,6 +783,12 @@
       },
       "subagents": {
         "empty": "Belum ada sesi subagent",
+        "inspect": "Inspect",
+        "interrupt": "Interrupt",
+        "liveEmptyDescription": "When the agent spawns parallel workers or delegated tasks, their live status and logs appear here.",
+        "liveEmptyTitle": "No active subagent delegations",
+        "liveTitle": "Live Delegations",
+        "refresh": "Refresh delegations",
         "self": "Agent saat ini",
         "status": {
           "error": "Kesalahan",
@@ -794,10 +804,17 @@
           "terminate": "Hentikan perintah"
         },
         "empty": "Belum ada keluaran",
+        "exited": "Exited",
+        "exitedWithCode": "Exited (%{code})",
+        "new": "New",
+        "newTerminal": "New Terminal",
+        "noActiveDescription": "Open a native terminal session scoped to this workspace.",
+        "noActiveTitle": "No active terminal",
         "noOutput": "Tidak ada keluaran",
         "output": {
           "truncated": "[dipotong]"
         },
+        "restart": "Restart",
         "section": "terminal",
         "status": {
           "aborted": "dibatalkan",

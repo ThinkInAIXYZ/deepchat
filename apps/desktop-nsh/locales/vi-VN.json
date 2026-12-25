@@ -758,6 +758,10 @@
       "git": {
         "clean": "Làm sạch cây làm việc",
         "empty": "Không có sự khác biệt",
+        "ignoreWhitespace": "Ignore whitespace",
+        "layoutSplit": "Split",
+        "layoutUnified": "Unified",
+        "loadFailed": "Unable to load Git diff",
         "staged": "Đã dàn dựng",
         "unstaged": "Chưa được dàn dựng"
       },
@@ -779,6 +783,12 @@
       },
       "subagents": {
         "empty": "Chưa có phiên con nào",
+        "inspect": "Inspect",
+        "interrupt": "Interrupt",
+        "liveEmptyDescription": "When the agent spawns parallel workers or delegated tasks, their live status and logs appear here.",
+        "liveEmptyTitle": "No active subagent delegations",
+        "liveTitle": "Live Delegations",
+        "refresh": "Refresh delegations",
         "self": "bản thân",
         "status": {
           "error": "Lỗi",
@@ -794,10 +804,17 @@
           "terminate": "Chấm dứt"
         },
         "empty": "Chưa có đầu ra",
+        "exited": "Exited",
+        "exitedWithCode": "Exited (%{code})",
+        "new": "New",
+        "newTerminal": "New Terminal",
+        "noActiveDescription": "Open a native terminal session scoped to this workspace.",
+        "noActiveTitle": "No active terminal",
         "noOutput": "Không có đầu ra",
         "output": {
           "truncated": "[cắt ngắn]"
         },
+        "restart": "Restart",
         "section": "thiết bị đầu cuối",
         "status": {
           "aborted": "Đã hủy bỏ",

@@ -758,6 +758,10 @@
       "git": {
         "clean": "עץ העבודה נקי",
         "empty": "אין diff להצגה",
+        "ignoreWhitespace": "Ignore whitespace",
+        "layoutSplit": "Split",
+        "layoutUnified": "Unified",
+        "loadFailed": "Unable to load Git diff",
         "staged": "ב-Staged",
         "unstaged": "לא ב-Staged"
       },
@@ -779,6 +783,12 @@
       },
       "subagents": {
         "empty": "עדיין אין שיחות-בת",
+        "inspect": "Inspect",
+        "interrupt": "Interrupt",
+        "liveEmptyDescription": "When the agent spawns parallel workers or delegated tasks, their live status and logs appear here.",
+        "liveEmptyTitle": "No active subagent delegations",
+        "liveTitle": "Live Delegations",
+        "refresh": "Refresh delegations",
         "self": "הסוכן הזה",
         "status": {
           "error": "שגיאה",
@@ -794,10 +804,17 @@
           "terminate": "פקודת סיום"
         },
         "empty": "עדיין אין פלט",
+        "exited": "Exited",
+        "exitedWithCode": "Exited (%{code})",
+        "new": "New",
+        "newTerminal": "New Terminal",
+        "noActiveDescription": "Open a native terminal session scoped to this workspace.",
+        "noActiveTitle": "No active terminal",
         "noOutput": "ללא פלט",
         "output": {
           "truncated": "[מקוצר]"
         },
+        "restart": "Restart",
         "section": "מָסוֹף",
         "status": {
           "aborted": "הופסק",

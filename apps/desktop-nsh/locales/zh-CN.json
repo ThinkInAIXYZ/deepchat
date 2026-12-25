@@ -758,6 +758,10 @@
       "git": {
         "clean": "工作区干净",
         "empty": "暂无可显示的 diff",
+        "ignoreWhitespace": "忽略空白",
+        "layoutSplit": "并排",
+        "layoutUnified": "统一",
+        "loadFailed": "无法读取 Git 差异",
         "staged": "已暂存",
         "unstaged": "未暂存"
       },
@@ -779,6 +783,12 @@
       },
       "subagents": {
         "empty": "暂无 subagent 会话",
+        "inspect": "查看",
+        "interrupt": "打断",
+        "liveEmptyDescription": "当智能体启动并行工作项或委派子任务时，实时状态与日志会显示在这里。",
+        "liveEmptyTitle": "暂无进行中的子任务",
+        "liveTitle": "实时子任务",
+        "refresh": "刷新子任务",
         "self": "当前智能体",
         "status": {
           "error": "错误",
@@ -794,10 +804,17 @@
           "terminate": "终止命令"
         },
         "empty": "暂无输出",
+        "exited": "已退出",
+        "exitedWithCode": "已退出 (%{code})",
+        "new": "新建",
+        "newTerminal": "新建终端",
+        "noActiveDescription": "打开绑定到当前工作区的原生终端会话。",
+        "noActiveTitle": "暂无活跃终端",
         "noOutput": "无输出",
         "output": {
           "truncated": "[已截断]"
         },
+        "restart": "重启",
         "section": "终端",
         "status": {
           "aborted": "已中止",

@@ -270,7 +270,11 @@
       "empty": "diff برای نمایش وجود ندارد",
       "clean": "درخت کاری تمیز است",
       "staged": "Stage شده",
-      "unstaged": "Stage نشده"
+      "unstaged": "Stage نشده",
+      "layoutSplit": "Split",
+      "layoutUnified": "Unified",
+      "ignoreWhitespace": "Ignore whitespace",
+      "loadFailed": "Unable to load Git diff"
     },
     "browser": {
       "section": "مرورگر",
@@ -306,7 +310,14 @@
       "output": {
         "truncated": "[قطع شده]"
       },
-      "noOutput": "بدون خروجی"
+      "noOutput": "بدون خروجی",
+      "new": "New",
+      "newTerminal": "New Terminal",
+      "noActiveTitle": "No active terminal",
+      "noActiveDescription": "Open a native terminal session scoped to this workspace.",
+      "exited": "Exited",
+      "exitedWithCode": "Exited ({code})",
+      "restart": "Restart"
     },
     "title": "فضای کار",
     "subagents": {
@@ -316,7 +327,13 @@
         "working": "در حال اجرا",
         "error": "خطا",
         "idle": "بیکار"
-      }
+      },
+      "liveTitle": "Live Delegations",
+      "refresh": "Refresh delegations",
+      "liveEmptyTitle": "No active subagent delegations",
+      "liveEmptyDescription": "When the agent spawns parallel workers or delegated tasks, their live status and logs appear here.",
+      "inspect": "Inspect",
+      "interrupt": "Interrupt"
     }
   },
   "modelPicker": {

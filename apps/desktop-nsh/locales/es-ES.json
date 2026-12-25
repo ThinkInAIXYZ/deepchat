@@ -758,6 +758,10 @@
       "git": {
         "clean": "Árbol de trabajo limpio",
         "empty": "No hay diff disponible",
+        "ignoreWhitespace": "Ignorar espacios",
+        "layoutSplit": "Dividido",
+        "layoutUnified": "Unificado",
+        "loadFailed": "No se pudo cargar el diff de Git",
         "staged": "Preparado",
         "unstaged": "Sin preparar"
       },
@@ -779,6 +783,12 @@
       },
       "subagents": {
         "empty": "Aún no hay sesiones secundarias",
+        "inspect": "Inspeccionar",
+        "interrupt": "Interrumpir",
+        "liveEmptyDescription": "Cuando el agente lance tareas paralelas o delegadas, su estado en vivo y registros aparecerán aquí.",
+        "liveEmptyTitle": "No hay delegaciones de subagentes activas",
+        "liveTitle": "Delegaciones activas",
+        "refresh": "Actualizar delegaciones",
         "self": "Agent actual",
         "status": {
           "error": "Error",
@@ -794,10 +804,17 @@
           "terminate": "Finalizar comando"
         },
         "empty": "Aún no hay salida",
+        "exited": "Finalizado",
+        "exitedWithCode": "Finalizado (%{code})",
+        "new": "Nuevo",
+        "newTerminal": "Nueva terminal",
+        "noActiveDescription": "Abre una sesión de terminal nativa en este espacio de trabajo.",
+        "noActiveTitle": "Sin terminal activa",
         "noOutput": "Sin salida",
         "output": {
           "truncated": "[truncado]"
         },
+        "restart": "Reiniciar",
         "section": "Terminal",
         "status": {
           "aborted": "Abortado",

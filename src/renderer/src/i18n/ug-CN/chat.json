@@ -413,7 +413,11 @@
       "empty": "كۆرۈستىلىدىغان diff يوق",
       "clean": "ئىش بوشلۇقى تازا",
       "staged": "ساقلاندى",
-      "unstaged": "ساقلانمىدى"
+      "unstaged": "ساقلانمىدى",
+      "layoutSplit": "Split",
+      "layoutUnified": "Unified",
+      "ignoreWhitespace": "Ignore whitespace",
+      "loadFailed": "Unable to load Git diff"
     },
     "subagents": {
       "empty": "ھېچقانداق subagent سۆھبەت يوق",
@@ -422,7 +426,13 @@
         "working": "مەشغۇلات قىلىۋاتىدۇ",
         "error": "خاتالىق",
         "idle": "بوش"
-      }
+      },
+      "liveTitle": "Live Delegations",
+      "refresh": "Refresh delegations",
+      "liveEmptyTitle": "No active subagent delegations",
+      "liveEmptyDescription": "When the agent spawns parallel workers or delegated tasks, their live status and logs appear here.",
+      "inspect": "Inspect",
+      "interrupt": "Interrupt"
     },
     "browser": {
       "section": "كۆزەيتكىچ",
@@ -447,7 +457,14 @@
         "failed": "مەغلۇپ بولدى",
         "timed_out": "ۋاقتى ئۆتىپ كەتتى",
         "aborted": "توختىتىلدى"
-      }
+      },
+      "new": "New",
+      "newTerminal": "New Terminal",
+      "noActiveTitle": "No active terminal",
+      "noActiveDescription": "Open a native terminal session scoped to this workspace.",
+      "exited": "Exited",
+      "exitedWithCode": "Exited ({code})",
+      "restart": "Restart"
     }
   },
   "newThread": {

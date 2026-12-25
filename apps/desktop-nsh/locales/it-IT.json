@@ -758,6 +758,10 @@
       "git": {
         "clean": "Workspace pulito",
         "empty": "Nessun diff da mostrare",
+        "ignoreWhitespace": "Ignore whitespace",
+        "layoutSplit": "Split",
+        "layoutUnified": "Unified",
+        "loadFailed": "Unable to load Git diff",
         "staged": "In staging",
         "unstaged": "Non in staging"
       },
@@ -779,6 +783,12 @@
       },
       "subagents": {
         "empty": "Nessuna sessione subagent",
+        "inspect": "Inspect",
+        "interrupt": "Interrupt",
+        "liveEmptyDescription": "When the agent spawns parallel workers or delegated tasks, their live status and logs appear here.",
+        "liveEmptyTitle": "No active subagent delegations",
+        "liveTitle": "Live Delegations",
+        "refresh": "Refresh delegations",
         "self": "Agent corrente",
         "status": {
           "error": "Errore",
@@ -794,10 +804,17 @@
           "terminate": "Termina comando"
         },
         "empty": "Nessun output",
+        "exited": "Exited",
+        "exitedWithCode": "Exited (%{code})",
+        "new": "New",
+        "newTerminal": "New Terminal",
+        "noActiveDescription": "Open a native terminal session scoped to this workspace.",
+        "noActiveTitle": "No active terminal",
         "noOutput": "Nessun output",
         "output": {
           "truncated": "[troncato]"
         },
+        "restart": "Restart",
         "section": "Terminale",
         "status": {
           "aborted": "Interrotto",

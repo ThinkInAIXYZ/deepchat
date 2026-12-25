@@ -8,6 +8,7 @@ import {
   activeWorkspaceTab,
   activeWorkspaceTabPath,
   closeWorkspaceTab,
+  gitStatusByPath,
   guardDirtyTabs,
   isWorkspaceTabDirty,
   openWorkspaceTabs,
@@ -115,7 +116,12 @@ export function WorkspaceViewer() {
               <CodePane tab={tab()} />
             </If>
             <If when={!tab().loading && !tab().error && tab().viewMode === 'diff'}>
-              <DiffPane filePath={tab().path} diff={tab().diff} />
+              <DiffPane
+                filePath={tab().path}
+                diff={tab().diff}
+                diffError={tab().diffError}
+                hasGitChange={Boolean(gitStatusByPath()[tab().path])}
+              />
             </If>
             <If when={!tab().loading && !tab().error && tab().viewMode === 'preview'}>
               <PreviewPane filePath={tab().path} preview={tab().preview} />

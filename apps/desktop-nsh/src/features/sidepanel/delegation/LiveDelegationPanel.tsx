@@ -2,7 +2,7 @@ import { cleanup, computed, effect, signal, Text, View } from 'nsh'
 import type { LiveDelegationStatus } from '@shared/orchestration/liveDelegation'
 import { coreStatus, createOrchestrationClient } from '../../../api'
 import { activeSessionId, selectSession } from '../../../stores/sessionStore'
-import { Badge, Button, EmptyState, Icon, InlineError } from '../../../ui'
+import { Badge, Button, EmptyState, Icon, InlineError, tr } from '../../../ui'
 
 interface DelegationSummary {
   id: string
@@ -22,6 +22,27 @@ function isDelegationActive(status: LiveDelegationStatus): boolean {
     status === 'waiting_permission' ||
     status === 'waiting_question'
   )
+}
+
+function delegationStatusLabel(status: LiveDelegationStatus): string {
+  switch (status) {
+    case 'queued':
+      return tr('chat.messages.subagents.status.queued')
+    case 'running':
+      return tr('chat.messages.subagents.status.running')
+    case 'waiting_permission':
+      return tr('chat.messages.subagents.status.waiting_permission')
+    case 'waiting_question':
+      return tr('chat.messages.subagents.status.waiting_question')
+    case 'idle':
+      return tr('chat.workspace.subagents.status.idle')
+    case 'failed':
+      return tr('chat.messages.subagents.status.error')
+    case 'interrupted':
+      return tr('chat.messages.subagents.status.cancelled')
+    default:
+      return status
+  }
 }
 
 export function LiveDelegationPanel() {
@@ -74,7 +95,7 @@ export function LiveDelegationPanel() {
       if (!mounted || seq !== refreshSeq || activeSessionId() !== expectedParentId) {
         return
       }
-      loadError.set(err instanceof Error ? err.message : 'Failed to load delegations.')
+      loadError.set(err instanceof Error ? err.message : tr('common.error.operationFailed'))
     } finally {
       if (mounted && seq === refreshSeq && activeSessionId() === expectedParentId) {
         loading.set(false)
@@ -102,10 +123,10 @@ export function LiveDelegationPanel() {
           detail.delegation.parentSessionId !== currentParentId ||
           detail.delegation.id !== item.id
         ) {
-          throw new Error('Delegation no longer matches the active session.')
+          throw new Error(tr('common.error.operationFailed'))
         }
         if (!detail.delegation.childSessionId) {
-          throw new Error('Child session is not available yet.')
+          throw new Error(tr('common.error.operationFailed'))
         }
         targetChildId = detail.delegation.childSessionId
       }
@@ -114,7 +135,7 @@ export function LiveDelegationPanel() {
       }
     } catch (err) {
       if (mounted && activeSessionId() === currentParentId) {
-        loadError.set(err instanceof Error ? err.message : 'Failed to inspect delegated session.')
+        loadError.set(err instanceof Error ? err.message : tr('common.error.operationFailed'))
       }
     } finally {
       if (mounted && openingId() === item.id) {
@@ -142,7 +163,7 @@ export function LiveDelegationPanel() {
       }
     } catch (err) {
       if (mounted && activeSessionId() === currentParentId) {
-        loadError.set(err instanceof Error ? err.message : 'Failed to interrupt delegation.')
+        loadError.set(err instanceof Error ? err.message : tr('common.error.operationFailed'))
       }
     } finally {
       if (mounted) {
@@ -191,17 +212,19 @@ export function LiveDelegationPanel() {
 
   return (
     <View class="flex-1 bg-background p-3 gap-3">
-      <View class="flex-row items-center justify-between">
-        <View class="flex-row items-center gap-1.5">
+      <View class="flex-row items-center justify-between gap-2">
+        <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
           <Icon name="layers" size={15} />
-          <Text class="text-sm font-semibold text-foreground">Live Delegations</Text>
+          <Text class="text-sm font-semibold text-foreground truncate">
+            {tr('chat.workspace.subagents.liveTitle')}
+          </Text>
         </View>
         <Button
           variant="ghost"
           size="icon"
           icon="refresh-cw"
           loading={loading()}
-          accessibilityLabel="Refresh delegations"
+          accessibilityLabel={tr('chat.workspace.subagents.refresh')}
           onPress={() => void refresh(activeSessionId())}
         />
       </View>
@@ -213,8 +236,8 @@ export function LiveDelegationPanel() {
       <If when={visibleDelegations().length === 0}>
         <EmptyState
           icon="layers"
-          title="No active subagent delegations"
-          description="When the agent spawns parallel workers or delegated tasks, their live status and logs appear here."
+          title={tr('chat.workspace.subagents.liveEmptyTitle')}
+          description={tr('chat.workspace.subagents.liveEmptyDescription')}
         />
       </If>
 
@@ -228,7 +251,7 @@ export function LiveDelegationPanel() {
                     {item().title}
                   </Text>
                   <Badge
-                    label={item().status}
+                    label={delegationStatusLabel(item().status)}
                     variant={
                       isDelegationActive(item().status)
                         ? 'info'
@@ -252,7 +275,7 @@ export function LiveDelegationPanel() {
                     <Button
                       variant="outline"
                       size="sm"
-                      label="Inspect"
+                      label={tr('chat.workspace.subagents.inspect')}
                       loading={openingId() === item().id}
                       onPress={() => void handleInspect(item())}
                     />
@@ -261,7 +284,7 @@ export function LiveDelegationPanel() {
                     <Button
                       variant="destructive"
                       size="sm"
-                      label="Interrupt"
+                      label={tr('chat.workspace.subagents.interrupt')}
                       loading={interruptingIds().includes(item().id)}
                       onPress={() => void handleInterrupt(item())}
                     />

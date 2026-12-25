@@ -670,4 +670,96 @@ describe('WorkspaceService writeFile, readFileBase64, and JSON preview schema', 
     expect(svgPreview?.kind).toBe('svg')
     expect(svgPreview?.content).toContain('<svg')
   })
+
+  it('X25/X26: resolves symlinked workspace git status/diff paths and parses unborn branch summaries', async () => {
+    const realRoot = fs.realpathSync(workspacePath)
+    const symlinkBase = fs.mkdtempSync(path.join(os.tmpdir(), 'deepchat-workspace-link-'))
+    const linkRoot = path.join(symlinkBase, 'work-link')
+    fs.symlinkSync(realRoot, linkRoot)
+    const fileInLink = path.join(linkRoot, 'actual.txt')
+    fs.writeFileSync(fileInLink, 'hello\n')
+
+    const outsideFile = path.join(outsidePath, 'secret.txt')
+    fs.writeFileSync(outsideFile, 'secret\n')
+    const escapeLink = path.join(linkRoot, 'escape.txt')
+    fs.symlinkSync(outsideFile, escapeLink)
+
+    const diffCalls: Array<{ cwd?: string; args: string[] }> = []
+    let statusOutput = '## No commits yet on main\nMM actual.txt\n?? icon.png\n'
+
+    execFileMock.mockReset()
+    execFileMock.mockImplementation(
+      (
+        _command: string,
+        args: string[],
+        options: { cwd?: string } | undefined,
+        callback: (error: Error | null, result?: { stdout: string; stderr: string }) => void
+      ) => {
+        if (args[1] === '--show-toplevel') {
+          callback(null, { stdout: `${realRoot}\n`, stderr: '' })
+          return
+        }
+        if (args.includes('status')) {
+          callback(null, { stdout: statusOutput, stderr: '' })
+          return
+        }
+        if (args.includes('diff')) {
+          diffCalls.push({ cwd: options?.cwd, args })
+          const isCached = args.includes('--cached')
+          callback(null, {
+            stdout: isCached
+              ? '--- a/actual.txt\n+++ b/actual.txt\n+QA_CHANGE\n'
+              : '--- a/actual.txt\n+++ b/actual.txt\n+SECOND_CHANGE\n',
+            stderr: ''
+          })
+          return
+        }
+        callback(null, { stdout: '', stderr: '' })
+      }
+    )
+
+    try {
+      const service = createWorkspaceService({ prepareFileCompletely: vi.fn() } as any)
+      await service.registerWorkspace(linkRoot)
+
+      // X25 + X26: symlinked root preserves linkRoot prefix on change paths AND parses unborn branch name
+      const statusUnborn = await service.getGitStatus(linkRoot)
+      expect(statusUnborn?.branch).toBe('main')
+      expect(statusUnborn?.workspacePath).toBe(path.resolve(linkRoot))
+      expect(statusUnborn?.changes.map((c) => c.path)).toEqual([
+        path.resolve(linkRoot, 'actual.txt'),
+        path.resolve(linkRoot, 'icon.png')
+      ])
+
+      // X25: git diff resolves canonical repo-relative path ("actual.txt", never "../..") with cwd=realRoot
+      const diff = await service.getGitDiff(linkRoot, fileInLink)
+      expect(diff?.relativePath).toBe('actual.txt')
+      expect(diff?.staged).toContain('QA_CHANGE')
+      expect(diff?.unstaged).toContain('SECOND_CHANGE')
+      expect(diffCalls.length).toBe(2)
+      for (const call of diffCalls) {
+        expect(call.cwd).toBe(realRoot)
+        expect(call.args.slice(-2)).toEqual(['--', 'actual.txt'])
+      }
+
+      // X25 security boundary: symlink escaping outside workspace remains blocked
+      expect(await service.getGitDiff(linkRoot, escapeLink)).toBeNull()
+
+      // X26 additional branch summary formats
+      for (const [header, expectedBranch, expectedAhead, expectedBehind] of [
+        ['## No commits yet on feat/nsh-migration', 'feat/nsh-migration', 0, 0],
+        ['## Initial commit on develop', 'develop', 0, 0],
+        ['## HEAD (no branch)', null, 0, 0],
+        ['## main...origin/main [ahead 2, behind 1]', 'main', 2, 1]
+      ] as const) {
+        statusOutput = `${header}\n`
+        const st = await service.getGitStatus(linkRoot)
+        expect(st?.branch).toBe(expectedBranch)
+        expect(st?.ahead).toBe(expectedAhead)
+        expect(st?.behind).toBe(expectedBehind)
+      }
+    } finally {
+      fs.rmSync(symlinkBase, { recursive: true, force: true })
+    }
+  })
 })

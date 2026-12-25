@@ -1,6 +1,6 @@
 import { cleanup, Text, View } from 'nsh'
 import { Button as BaseButton, Terminal, type TerminalRef } from 'nsh/base'
-import { Badge, Button, EmptyState, Icon } from '../../../ui'
+import { Badge, Button, EmptyState, Icon, tr } from '../../../ui'
 import {
   activeTerminalTabId,
   closeTerminalTab,
@@ -49,7 +49,9 @@ function TerminalInstancePane(props: { tab: () => TerminalTabItem }) {
       <View class="h-7 px-2 flex-row items-center justify-between gap-2 border-t border-border">
         <Text class="text-xs text-muted-foreground flex-1 truncate">
           {props.tab().exited
-            ? `Exited (${props.tab().exitCode ?? '?'})`
+            ? tr('chat.workspace.terminal.exitedWithCode', {
+                code: props.tab().exitCode ?? '?'
+              })
             : props.tab().cwd || props.tab().title}
         </Text>
         <If when={props.tab().exited && Boolean(props.tab().sessionId)}>
@@ -58,7 +60,7 @@ function TerminalInstancePane(props: { tab: () => TerminalTabItem }) {
             variant="ghost"
             size="sm"
             icon="refresh-cw"
-            label="Restart"
+            label={tr('chat.workspace.terminal.restart')}
             onPress={() => void restartTerminalTab(tabId)}
           />
         </If>
@@ -82,7 +84,7 @@ export function TerminalPanel() {
   return (
     <View class="flex-1 bg-background">
       <View class="h-9 px-2 border-b border-border bg-sidebar flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-1 flex-1">
+        <View class="flex-row items-center gap-1 flex-1 min-w-0 overflow-hidden">
           <Each of={terminalTabs()} key={(tab) => tab.id}>
             {(tab) => (
               <View
@@ -101,10 +103,10 @@ export function TerminalPanel() {
                   <Text class="text-xs text-foreground">{tab().title}</Text>
                 </BaseButton>
                 <If when={tab().exited}>
-                  <Badge label="Exited" variant="outline" />
+                  <Badge label={tr('chat.workspace.terminal.exited')} variant="outline" />
                 </If>
                 <BaseButton
-                  accessibilityLabel={`Close ${tab().title}`}
+                  accessibilityLabel={`${tr('common.close')} ${tab().title}`}
                   onPress={() => void closeTerminalTab(tab().id)}
                   class="p-0.5 rounded hover:bg-muted"
                 >
@@ -120,7 +122,7 @@ export function TerminalPanel() {
           variant="primary"
           size="sm"
           icon="plus"
-          label="New"
+          label={tr('chat.workspace.terminal.new')}
           onPress={() => void createTerminalTab()}
         />
       </View>
@@ -132,9 +134,9 @@ export function TerminalPanel() {
       <If when={!activeTab()}>
         <EmptyState
           icon="terminal"
-          title="No active terminal"
-          description="Open a native terminal session scoped to this workspace."
-          actionLabel="New Terminal"
+          title={tr('chat.workspace.terminal.noActiveTitle')}
+          description={tr('chat.workspace.terminal.noActiveDescription')}
+          actionLabel={tr('chat.workspace.terminal.newTerminal')}
           onAction={() => void createTerminalTab()}
         />
       </If>

@@ -413,7 +413,11 @@
       "empty": "暂无可显示的 diff",
       "clean": "工作区干净",
       "staged": "已暂存",
-      "unstaged": "未暂存"
+      "unstaged": "未暂存",
+      "layoutSplit": "并排",
+      "layoutUnified": "统一",
+      "ignoreWhitespace": "忽略空白",
+      "loadFailed": "无法读取 Git 差异"
     },
     "subagents": {
       "empty": "暂无 subagent 会话",
@@ -422,7 +426,13 @@
         "working": "运行中",
         "error": "错误",
         "idle": "空闲"
-      }
+      },
+      "liveTitle": "实时子任务",
+      "refresh": "刷新子任务",
+      "liveEmptyTitle": "暂无进行中的子任务",
+      "liveEmptyDescription": "当智能体启动并行工作项或委派子任务时，实时状态与日志会显示在这里。",
+      "inspect": "查看",
+      "interrupt": "打断"
     },
     "browser": {
       "section": "浏览器",
@@ -447,7 +457,14 @@
         "failed": "失败",
         "timed_out": "已超时",
         "aborted": "已中止"
-      }
+      },
+      "new": "新建",
+      "newTerminal": "新建终端",
+      "noActiveTitle": "暂无活跃终端",
+      "noActiveDescription": "打开绑定到当前工作区的原生终端会话。",
+      "exited": "已退出",
+      "exitedWithCode": "已退出 ({code})",
+      "restart": "重启"
     }
   },
   "newThread": {

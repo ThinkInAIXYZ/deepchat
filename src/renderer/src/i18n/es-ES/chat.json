@@ -328,7 +328,11 @@
       "empty": "No hay diff disponible",
       "clean": "Árbol de trabajo limpio",
       "staged": "Preparado",
-      "unstaged": "Sin preparar"
+      "unstaged": "Sin preparar",
+      "layoutSplit": "Dividido",
+      "layoutUnified": "Unificado",
+      "ignoreWhitespace": "Ignorar espacios",
+      "loadFailed": "No se pudo cargar el diff de Git"
     },
     "subagents": {
       "empty": "Aún no hay sesiones secundarias",
@@ -337,7 +341,13 @@
         "working": "En ejecución",
         "error": "Error",
         "idle": "Inactivo"
-      }
+      },
+      "liveTitle": "Delegaciones activas",
+      "refresh": "Actualizar delegaciones",
+      "liveEmptyTitle": "No hay delegaciones de subagentes activas",
+      "liveEmptyDescription": "Cuando el agente lance tareas paralelas o delegadas, su estado en vivo y registros aparecerán aquí.",
+      "inspect": "Inspeccionar",
+      "interrupt": "Interrumpir"
     },
     "browser": {
       "section": "Navegador",
@@ -362,7 +372,14 @@
         "failed": "Fallido",
         "timed_out": "Tiempo agotado",
         "aborted": "Abortado"
-      }
+      },
+      "new": "Nuevo",
+      "newTerminal": "Nueva terminal",
+      "noActiveTitle": "Sin terminal activa",
+      "noActiveDescription": "Abre una sesión de terminal nativa en este espacio de trabajo.",
+      "exited": "Finalizado",
+      "exitedWithCode": "Finalizado ({code})",
+      "restart": "Reiniciar"
     }
   },
   "newThread": {

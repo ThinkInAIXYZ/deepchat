@@ -270,7 +270,11 @@
       "empty": "표시할 diff가 없습니다",
       "clean": "작업 트리가 깨끗합니다",
       "staged": "스테이징됨",
-      "unstaged": "스테이징되지 않음"
+      "unstaged": "스테이징되지 않음",
+      "layoutSplit": "분할",
+      "layoutUnified": "통합",
+      "ignoreWhitespace": "공백 무시",
+      "loadFailed": "Git 차이를 불러올 수 없습니다"
     },
     "browser": {
       "section": "브라우저",
@@ -306,7 +310,14 @@
       },
       "output": {
         "truncated": "[잘림]"
-      }
+      },
+      "new": "새로 만들기",
+      "newTerminal": "새 터미널",
+      "noActiveTitle": "활성 터미널 없음",
+      "noActiveDescription": "현재 워크스페이스 범위의 네이티브 터미널 세션을 엽니다.",
+      "exited": "종료됨",
+      "exitedWithCode": "종료됨 ({code})",
+      "restart": "재시작"
     },
     "title": "작업 공간",
     "subagents": {
@@ -316,7 +327,13 @@
         "working": "실행 중",
         "error": "오류",
         "idle": "대기 중"
-      }
+      },
+      "liveTitle": "실시간 위임 작업",
+      "refresh": "위임 작업 새로고침",
+      "liveEmptyTitle": "진행 중인 서브에이전트 작업이 없습니다",
+      "liveEmptyDescription": "에이전트가 병렬 작업이나 위임 작업을 실행하면 실시간 상태와 로그가 여기에 표시됩니다.",
+      "inspect": "보기",
+      "interrupt": "중단"
     }
   },
   "modelPicker": {

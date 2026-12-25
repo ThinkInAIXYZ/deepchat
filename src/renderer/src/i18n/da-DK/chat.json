@@ -270,7 +270,11 @@
       "empty": "Ingen diff tilgængelig",
       "clean": "Arbejdstreet er rent",
       "staged": "Indekseret",
-      "unstaged": "Ikke indekseret"
+      "unstaged": "Ikke indekseret",
+      "layoutSplit": "Split",
+      "layoutUnified": "Unified",
+      "ignoreWhitespace": "Ignore whitespace",
+      "loadFailed": "Unable to load Git diff"
     },
     "browser": {
       "section": "Browser",
@@ -306,7 +310,14 @@
       "noOutput": "Ingen uddata",
       "output": {
         "truncated": "[afkortet]"
-      }
+      },
+      "new": "New",
+      "newTerminal": "New Terminal",
+      "noActiveTitle": "No active terminal",
+      "noActiveDescription": "Open a native terminal session scoped to this workspace.",
+      "exited": "Exited",
+      "exitedWithCode": "Exited ({code})",
+      "restart": "Restart"
     },
     "title": "arbejdsrum",
     "subagents": {
@@ -316,7 +327,13 @@
         "working": "Kører",
         "error": "Fejl",
         "idle": "Inaktiv"
-      }
+      },
+      "liveTitle": "Live Delegations",
+      "refresh": "Refresh delegations",
+      "liveEmptyTitle": "No active subagent delegations",
+      "liveEmptyDescription": "When the agent spawns parallel workers or delegated tasks, their live status and logs appear here.",
+      "inspect": "Inspect",
+      "interrupt": "Interrupt"
     }
   },
   "modelPicker": {

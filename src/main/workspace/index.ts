@@ -536,6 +536,40 @@ export class WorkspaceService implements WorkspaceServicePort {
     }
   }
 
+  private resolveCanonicalPath(targetPath: string): string {
+    const resolved = path.resolve(targetPath)
+    try {
+      return fs.realpathSync(resolved)
+    } catch {
+      try {
+        const realParent = fs.realpathSync(path.dirname(resolved))
+        return path.join(realParent, path.basename(resolved))
+      } catch {
+        return resolved
+      }
+    }
+  }
+
+  private resolveDisplayRepoRoot(workspacePath: string, repoRoot: string): string {
+    const resolvedWorkspace = path.resolve(workspacePath)
+    const canonicalWorkspace = this.resolveCanonicalPath(resolvedWorkspace)
+    const canonicalRepoRoot = this.resolveCanonicalPath(repoRoot)
+
+    if (canonicalWorkspace === canonicalRepoRoot) {
+      return resolvedWorkspace
+    }
+
+    if (isPathInsideRoot(canonicalRepoRoot, canonicalWorkspace)) {
+      const relativeSubdir = path.relative(canonicalRepoRoot, canonicalWorkspace)
+      const suffix = `${path.sep}${relativeSubdir}`
+      if (relativeSubdir && resolvedWorkspace.endsWith(suffix)) {
+        return resolvedWorkspace.slice(0, resolvedWorkspace.length - suffix.length)
+      }
+    }
+
+    return repoRoot
+  }
+
   private toRelativeWorkspacePath(workspaceRoot: string, targetPath: string): string {
     const normalizedTarget = path.resolve(targetPath)
     const relativePath = path.relative(workspaceRoot, normalizedTarget)
@@ -668,7 +702,7 @@ export class WorkspaceService implements WorkspaceServicePort {
     try {
       const result = await execFileAsync('git', args, {
         cwd: workspacePath,
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', LC_MESSAGES: 'C' },
         windowsHide: true,
         maxBuffer: 8 * 1024 * 1024
       })
@@ -742,6 +776,14 @@ export class WorkspaceService implements WorkspaceServicePort {
     const trimmed = summary.replace(/^##\s*/, '').trim()
     if (!trimmed) {
       return { branch: null, ahead: 0, behind: 0 }
+    }
+
+    // X26: handle unborn branches before the initial commit ("## No commits yet on <branch>"
+    // or older Git's "## Initial commit on <branch>").
+    const unbornMatch = trimmed.match(/^(?:No commits yet on|Initial commit on)\s+(.+)$/i)
+    if (unbornMatch) {
+      const unbornBranch = unbornMatch[1].trim().split('...')[0]?.trim() || null
+      return { branch: unbornBranch, ahead: 0, behind: 0 }
     }
 
     const branchToken = trimmed.split(' ')[0] || ''
@@ -993,6 +1035,7 @@ export class WorkspaceService implements WorkspaceServicePort {
     if (!repoRoot) {
       return null
     }
+    const displayRepoRoot = this.resolveDisplayRepoRoot(workspacePath, repoRoot)
 
     try {
       const output = await this.runGitCommand(workspacePath, [
@@ -1021,7 +1064,7 @@ export class WorkspaceService implements WorkspaceServicePort {
           const previousPath = previousPathPart ? this.normalizeGitPath(previousPathPart) : null
 
           return {
-            path: path.resolve(repoRoot, currentRelativePath),
+            path: path.resolve(displayRepoRoot, currentRelativePath),
             relativePath: currentRelativePath,
             previousPath,
             stagedStatus,
@@ -1031,7 +1074,7 @@ export class WorkspaceService implements WorkspaceServicePort {
         })
 
       return {
-        workspacePath: repoRoot,
+        workspacePath: displayRepoRoot,
         branch: branchSummary.branch,
         ahead: branchSummary.ahead,
         behind: branchSummary.behind,
@@ -1059,19 +1102,32 @@ export class WorkspaceService implements WorkspaceServicePort {
       return null
     }
 
-    const relativePath = filePath ? this.toRelativeWorkspacePath(repoRoot, filePath) : null
+    // X25: canonicalize both repoRoot and filePath so symlinked workspace roots (e.g. macOS
+    // /tmp -> /private/tmp) compute repository-relative paths instead of escaping with ../..
+    const canonicalRepoRoot = this.resolveCanonicalPath(repoRoot)
+    let relativePath: string | null = null
+    if (filePath) {
+      const canonicalFilePath = this.resolveCanonicalPath(filePath)
+      if (!isPathInsideRoot(canonicalRepoRoot, canonicalFilePath)) {
+        console.warn(
+          `[Workspace] Blocked git diff file outside repository root: ${filePath} (repo: ${canonicalRepoRoot})`
+        )
+        return null
+      }
+      relativePath = this.toRelativeWorkspacePath(canonicalRepoRoot, canonicalFilePath)
+    }
     const fileArgs = relativePath ? ['--', relativePath] : []
 
     try {
       const [staged, unstaged] = await Promise.all([
-        this.runGitCommand(workspacePath, [
+        this.runGitCommand(canonicalRepoRoot, [
           ...GIT_CONFIG_ARGS,
           'diff',
           '--cached',
           '--find-renames',
           ...fileArgs
         ]),
-        this.runGitCommand(workspacePath, [
+        this.runGitCommand(canonicalRepoRoot, [
           ...GIT_CONFIG_ARGS,
           'diff',
           '--find-renames',
@@ -1082,7 +1138,7 @@ export class WorkspaceService implements WorkspaceServicePort {
       let resolvedUnstaged = unstaged ?? ''
 
       if (relativePath && !staged && !resolvedUnstaged) {
-        const untracked = await this.runGitCommand(workspacePath, [
+        const untracked = await this.runGitCommand(canonicalRepoRoot, [
           'ls-files',
           '--others',
           '--exclude-standard',
@@ -1091,12 +1147,12 @@ export class WorkspaceService implements WorkspaceServicePort {
         ])
 
         if (untracked && untracked.trim()) {
-          resolvedUnstaged = await this.runGitDiffNoIndex(workspacePath, relativePath)
+          resolvedUnstaged = await this.runGitDiffNoIndex(canonicalRepoRoot, relativePath)
         }
       }
 
       return {
-        workspacePath: repoRoot,
+        workspacePath: this.resolveDisplayRepoRoot(workspacePath, repoRoot),
         filePath: filePath ? path.resolve(filePath) : null,
         relativePath,
         staged: staged ?? '',

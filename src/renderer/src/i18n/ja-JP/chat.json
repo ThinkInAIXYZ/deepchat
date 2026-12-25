@@ -270,7 +270,11 @@
       "empty": "表示できる diff はありません",
       "clean": "ワークツリーはクリーンです",
       "staged": "ステージ済み",
-      "unstaged": "未ステージ"
+      "unstaged": "未ステージ",
+      "layoutSplit": "分割",
+      "layoutUnified": "統合",
+      "ignoreWhitespace": "空白を無視",
+      "loadFailed": "Git 差分を読み込めませんでした"
     },
     "browser": {
       "section": "ブラウザ",
@@ -306,7 +310,14 @@
         "running": "実行中",
         "timed_out": "タイムアウトしました",
         "aborted": "中止"
-      }
+      },
+      "new": "新規",
+      "newTerminal": "新しいターミナル",
+      "noActiveTitle": "アクティブなターミナルはありません",
+      "noActiveDescription": "このワークスペースに紐づくネイティブターミナルセッションを開きます。",
+      "exited": "終了済み",
+      "exitedWithCode": "終了 ({code})",
+      "restart": "再起動"
     },
     "title": "ワークスペース",
     "subagents": {
@@ -316,7 +327,13 @@
         "working": "実行中",
         "error": "エラー",
         "idle": "待機中"
-      }
+      },
+      "liveTitle": "ライブ委任タスク",
+      "refresh": "委任タスクを更新",
+      "liveEmptyTitle": "実行中のサブエージェントタスクはありません",
+      "liveEmptyDescription": "エージェントが並列ワーカーや委任タスクを起動すると、ここにライブ状態とログが表示されます。",
+      "inspect": "確認",
+      "interrupt": "中断"
     }
   },
   "modelPicker": {

@@ -270,7 +270,11 @@
       "empty": "אין diff להצגה",
       "clean": "עץ העבודה נקי",
       "staged": "ב-Staged",
-      "unstaged": "לא ב-Staged"
+      "unstaged": "לא ב-Staged",
+      "layoutSplit": "Split",
+      "layoutUnified": "Unified",
+      "ignoreWhitespace": "Ignore whitespace",
+      "loadFailed": "Unable to load Git diff"
     },
     "browser": {
       "section": "דפדפן",
@@ -306,7 +310,14 @@
       "noOutput": "ללא פלט",
       "output": {
         "truncated": "[מקוצר]"
-      }
+      },
+      "new": "New",
+      "newTerminal": "New Terminal",
+      "noActiveTitle": "No active terminal",
+      "noActiveDescription": "Open a native terminal session scoped to this workspace.",
+      "exited": "Exited",
+      "exitedWithCode": "Exited ({code})",
+      "restart": "Restart"
     },
     "title": "סביבת עבודה",
     "subagents": {
@@ -316,7 +327,13 @@
         "working": "פועל",
         "error": "שגיאה",
         "idle": "לא פעיל"
-      }
+      },
+      "liveTitle": "Live Delegations",
+      "refresh": "Refresh delegations",
+      "liveEmptyTitle": "No active subagent delegations",
+      "liveEmptyDescription": "When the agent spawns parallel workers or delegated tasks, their live status and logs appear here.",
+      "inspect": "Inspect",
+      "interrupt": "Interrupt"
     }
   },
   "modelPicker": {

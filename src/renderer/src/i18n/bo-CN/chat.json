@@ -413,7 +413,11 @@
       "empty": "འགྲེམས་སྟོན་བྱེད་diff མེད།",
       "clean": "ལས་ཀ་བྱེད་ས་གཙང་མ།",
       "staged": "གར་སྟེགས་སུ་བཀོད་པ།",
-      "unstaged": "གར་སྟེགས་མེད་པ།"
+      "unstaged": "གར་སྟེགས་མེད་པ།",
+      "layoutSplit": "Split",
+      "layoutUnified": "Unified",
+      "ignoreWhitespace": "Ignore whitespace",
+      "loadFailed": "Unable to load Git diff"
     },
     "subagents": {
       "empty": "གླེང་མོལ་subagent མེད་པ།",
@@ -422,7 +426,13 @@
         "working": "འཁོར་སྐྱོད་བཞིན་པ།",
         "error": "ནོར་འཛོལ་བྱུང་བ།",
         "idle": "ཁོམ་པ་མེད་པ།"
-      }
+      },
+      "liveTitle": "Live Delegations",
+      "refresh": "Refresh delegations",
+      "liveEmptyTitle": "No active subagent delegations",
+      "liveEmptyDescription": "When the agent spawns parallel workers or delegated tasks, their live status and logs appear here.",
+      "inspect": "Inspect",
+      "interrupt": "Interrupt"
     },
     "browser": {
       "section": "བཤར་ཆས་",
@@ -447,7 +457,14 @@
         "failed": "མ་ཐུབ།",
         "timed_out": "དུས་ཚོད་རྫོགས་སོང་།",
         "aborted": "མངལ་ཤོར་བ།"
-      }
+      },
+      "new": "New",
+      "newTerminal": "New Terminal",
+      "noActiveTitle": "No active terminal",
+      "noActiveDescription": "Open a native terminal session scoped to this workspace.",
+      "exited": "Exited",
+      "exitedWithCode": "Exited ({code})",
+      "restart": "Restart"
     }
   },
   "newThread": {

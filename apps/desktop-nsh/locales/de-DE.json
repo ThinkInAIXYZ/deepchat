@@ -758,6 +758,10 @@
       "git": {
         "clean": "Arbeitsbereich sauber",
         "empty": "Kein diff verfügbar",
+        "ignoreWhitespace": "Leerzeichen ignorieren",
+        "layoutSplit": "Geteilt",
+        "layoutUnified": "Vereint",
+        "loadFailed": "Git-Diff konnte nicht geladen werden",
         "staged": "Gestaged",
         "unstaged": "Nicht gestaged"
       },
@@ -779,6 +783,12 @@
       },
       "subagents": {
         "empty": "Keine subagent-Sitzungen",
+        "inspect": "Ansehen",
+        "interrupt": "Unterbrechen",
+        "liveEmptyDescription": "Wenn der Agent parallele Aufgaben startet, erscheinen Live-Status und Protokolle hier.",
+        "liveEmptyTitle": "Keine aktiven Subagent-Delegationen",
+        "liveTitle": "Aktive Delegationen",
+        "refresh": "Delegationen aktualisieren",
         "self": "Aktueller Agent",
         "status": {
           "error": "Fehler",
@@ -794,10 +804,17 @@
           "terminate": "Befehl beenden"
         },
         "empty": "Keine Ausgabe",
+        "exited": "Beendet",
+        "exitedWithCode": "Beendet (%{code})",
+        "new": "Neu",
+        "newTerminal": "Neues Terminal",
+        "noActiveDescription": "Öffnet eine native Terminalsitzung für diesen Arbeitsbereich.",
+        "noActiveTitle": "Kein aktives Terminal",
         "noOutput": "Keine Ausgabe",
         "output": {
           "truncated": "[gekürzt]"
         },
+        "restart": "Neu starten",
         "section": "Terminal",
         "status": {
           "aborted": "Abgebrochen",

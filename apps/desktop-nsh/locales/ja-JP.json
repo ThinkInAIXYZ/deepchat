@@ -758,6 +758,10 @@
       "git": {
         "clean": "ワークツリーはクリーンです",
         "empty": "表示できる diff はありません",
+        "ignoreWhitespace": "空白を無視",
+        "layoutSplit": "分割",
+        "layoutUnified": "統合",
+        "loadFailed": "Git 差分を読み込めませんでした",
         "staged": "ステージ済み",
         "unstaged": "未ステージ"
       },
@@ -779,6 +783,12 @@
       },
       "subagents": {
         "empty": "子セッションはまだありません",
+        "inspect": "確認",
+        "interrupt": "中断",
+        "liveEmptyDescription": "エージェントが並列ワーカーや委任タスクを起動すると、ここにライブ状態とログが表示されます。",
+        "liveEmptyTitle": "実行中のサブエージェントタスクはありません",
+        "liveTitle": "ライブ委任タスク",
+        "refresh": "委任タスクを更新",
         "self": "このエージェント",
         "status": {
           "error": "エラー",
@@ -794,10 +804,17 @@
           "terminate": "コマンドを停止"
         },
         "empty": "まだ出力はありません",
+        "exited": "終了済み",
+        "exitedWithCode": "終了 (%{code})",
+        "new": "新規",
+        "newTerminal": "新しいターミナル",
+        "noActiveDescription": "このワークスペースに紐づくネイティブターミナルセッションを開きます。",
+        "noActiveTitle": "アクティブなターミナルはありません",
         "noOutput": "出力なし",
         "output": {
           "truncated": "[切り捨て]"
         },
+        "restart": "再起動",
         "section": "ターミナル",
         "status": {
           "aborted": "中止",

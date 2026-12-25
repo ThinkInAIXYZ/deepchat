@@ -640,9 +640,13 @@ test('keeps composer config popover inside viewport bounds across window sizes a
   await app.press('id:composer-config-btn')
   await app.waitUntil(() => !app.shows('id:composer-config-popover'))
   await app.setViewport(1200, 800)
+  await app.waitUntil(() => (app.layout('id:composer-model-select')?.y ?? 0) > 400)
 
   await app.press('id:composer-model-select')
-  await app.waitUntil(() => app.shows('id:composer-model-search'))
+  await app.waitUntil(() => {
+    const box = app.layout('id:composer-model-search')
+    return Boolean(box && box.width > 100 && box.height > 10)
+  })
 
   await app.clear('id:composer-model-search')
   await app.type('id:composer-model-search', 'NotFound922')
@@ -797,4 +801,104 @@ test('supports chat search shortcuts with consistent close cleanup and aligns se
   await app.type('id:settings-overview-search', 'debug')
   await app.waitUntil(() => app.shows('id:settings-overview-search-empty'))
   expect(app.shows('id:settings-overview-search-results')).toBe(false)
+})
+
+test('localizes terminal, subagents, and git diff controls in zh-CN and keeps dirty CodePane toolbar non-overlapping across 1200, 1024, and 880 widths (R26 / R27)', async () => {
+  await using app = await open('./src/TestApp.tsx', {
+    platform: 'macos',
+    width: 1280,
+    height: 820
+  })
+
+  // Switch runtime locale to Simplified Chinese via Settings -> General (works identically on default and macOS AppKit)
+  await app.press('id:sidebar-settings-btn')
+  await app.waitUntil(() => app.windowIds().includes('settings'))
+  await app.waitUntil(() => app.shows('id:settings-window-root'))
+  await app.press('id:settings-nav-common')
+  await app.waitUntil(() => {
+    const box = app.layout('id:settings-locale-select')
+    return Boolean(box && box.width > 50 && box.height > 10)
+  })
+  await app.press('id:settings-locale-select')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('Deutsch (de-DE)')))
+  await app.scroll('text:Deutsch (de-DE)', 600)
+  await app.waitUntil(() => app.texts().some((line) => line.includes('简体中文 (zh-CN)')))
+  await app.press('text:简体中文 (zh-CN)')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('语言')))
+  await app.press('text:返回对话')
+  await app.waitUntil(() => !app.windowIds().includes('settings'))
+
+  // Open sidepanel and check R26 Terminal + Subagents Chinese localization
+  await app.press('id:new-thread-workspace-toggle')
+  await app.waitUntil(() => app.shows('id:chat-side-panel'))
+
+  await app.press('id:sidepanel-tab-terminal')
+  await app.waitUntil(() => app.shows('id:terminal-new-btn'))
+  const termTexts = app.texts()
+  expect(termTexts.some((line) => line.includes('暂无活跃终端'))).toBe(true)
+  expect(termTexts.some((line) => line.includes('新建终端'))).toBe(true)
+  expect(termTexts.some((line) => line.includes('No active terminal'))).toBe(false)
+
+  await app.press('id:sidepanel-tab-delegation')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('实时子任务')))
+  const delTexts = app.texts()
+  expect(delTexts.some((line) => line.includes('暂无进行中的子任务'))).toBe(true)
+  expect(delTexts.some((line) => line.includes('Live Delegations'))).toBe(false)
+
+  // Open workspace file App.tsx -> check R26 Git Diff Chinese controls
+  await app.press('id:sidepanel-tab-workspace')
+  await app.waitUntil(() => app.shows('id:workspace-tree-node-App.tsx'))
+  await app.press('id:workspace-tree-node-App.tsx')
+  await app.waitUntil(() => app.shows('id:workspace-code-editor'))
+
+  await app.press('id:viewer-mode-diff-btn')
+  await app.waitUntil(() => app.shows('id:diff-layout-toggle-btn'))
+  const diffTexts = app.texts()
+  expect(diffTexts.some((line) => line.includes('并排'))).toBe(true)
+  expect(diffTexts.some((line) => line.includes('忽略空白'))).toBe(true)
+  expect(diffTexts.some((line) => line.includes('Ignore WS'))).toBe(false)
+  await app.press('id:diff-layout-toggle-btn')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('统一')))
+
+  // R27: switch to Code edit mode, make file dirty, and verify zero overlap & visible buttons at 1200, 1024, and 880
+  await app.press('id:viewer-mode-code-btn')
+  await app.waitUntil(() => app.shows('id:code-pane-readonly-toggle'))
+  await app.press('id:code-pane-readonly-toggle')
+  await app.type('id:workspace-code-editor', 'EXTRA')
+  await app.waitUntil(() => app.shows('id:code-pane-dirty-badge'))
+  await app.waitUntil(() => app.shows('id:code-pane-save-btn'))
+
+  for (const w of [1200, 1024, 880]) {
+    await app.setViewport(w, 700)
+    await app.waitUntil(() => {
+      const panel = app.layout('id:chat-side-panel')
+      const badge = app.layout('id:code-pane-dirty-badge')
+      const insertBtn = app.layout('id:code-pane-insert-btn')
+      const revertBtn = app.layout('id:code-pane-revert-btn')
+      const saveBtn = app.layout('id:code-pane-save-btn')
+      const toggleBtn = app.layout('id:code-pane-readonly-toggle')
+      if (!panel || !badge || !insertBtn || !revertBtn || !saveBtn || !toggleBtn) return false
+      const boxes = [badge, insertBtn, revertBtn, saveBtn, toggleBtn]
+      const allInside = boxes.every(
+        (b) =>
+          b.width > 0 &&
+          b.height > 0 &&
+          b.x >= panel.x - 1 &&
+          b.x + b.width <= panel.x + panel.width + 1
+      )
+      const badgeDisjointFromInsert =
+        badge.y + badge.height <= insertBtn.y + 1 ||
+        insertBtn.y + insertBtn.height <= badge.y + 1 ||
+        badge.x + badge.width <= insertBtn.x + 1 ||
+        insertBtn.x + insertBtn.width <= badge.x + 1
+      return allInside && badgeDisjointFromInsert
+    })
+  }
+
+  // Clicking read-only toggle while dirty at 880w triggers unsaved-changes confirm dialog cleanly
+  await app.press('id:code-pane-readonly-toggle')
+  await app.waitUntil(() => app.shows('id:workspace-unsaved-guard-dialog'))
+  await app.keyboard.press('Escape')
+  await app.waitUntil(() => !app.shows('id:workspace-unsaved-guard-dialog'))
+  expect(app.shows('id:code-pane-dirty-badge')).toBe(true)
 })

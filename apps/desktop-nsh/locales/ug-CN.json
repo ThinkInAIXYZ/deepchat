@@ -758,6 +758,10 @@
       "git": {
         "clean": "ئىش بوشلۇقى تازا",
         "empty": "كۆرۈستىلىدىغان diff يوق",
+        "ignoreWhitespace": "Ignore whitespace",
+        "layoutSplit": "Split",
+        "layoutUnified": "Unified",
+        "loadFailed": "Unable to load Git diff",
         "staged": "ساقلاندى",
         "unstaged": "ساقلانمىدى"
       },
@@ -779,6 +783,12 @@
       },
       "subagents": {
         "empty": "ھېچقانداق subagent سۆھبەت يوق",
+        "inspect": "Inspect",
+        "interrupt": "Interrupt",
+        "liveEmptyDescription": "When the agent spawns parallel workers or delegated tasks, their live status and logs appear here.",
+        "liveEmptyTitle": "No active subagent delegations",
+        "liveTitle": "Live Delegations",
+        "refresh": "Refresh delegations",
         "self": "ھازىرقى ئاكىلى",
         "status": {
           "error": "خاتالىق",
@@ -794,10 +804,17 @@
           "terminate": "بۇيرۇقنى توختىتىش"
         },
         "empty": "ھېچقانداق چىقىرىش يوق",
+        "exited": "Exited",
+        "exitedWithCode": "Exited (%{code})",
+        "new": "New",
+        "newTerminal": "New Terminal",
+        "noActiveDescription": "Open a native terminal session scoped to this workspace.",
+        "noActiveTitle": "No active terminal",
         "noOutput": "چىقىرىش يوق",
         "output": {
           "truncated": "[بەلگىلەپ بۇلسا]"
         },
+        "restart": "Restart",
         "section": "تەرەققىيات پەنجىمى",
         "status": {
           "aborted": "توختىتىلدى",

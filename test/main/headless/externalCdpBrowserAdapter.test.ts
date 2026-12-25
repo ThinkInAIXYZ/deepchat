@@ -3136,4 +3136,88 @@ describe('ExternalCdpBrowserAdapter (Electron-free YoBrowser CDP)', () => {
     },
     40_000
   )
+
+  it.skipIf(!hasChrome)(
+    'W25 (real Chrome): yo_browser_click succeeds and returns openedNewPage when window.open is followed by synchronous main-thread work on the opener',
+    async () => {
+      const userDataPath = fs.mkdtempSync(path.join(os.tmpdir(), 'deepchat-real-cdp-w25-'))
+      cleanups.push(async () => {
+        fs.rmSync(userDataPath, { recursive: true, force: true })
+      })
+
+      const server = http.createServer((req, res) => {
+        const parsed = new URL(req.url || '/', 'http://127.0.0.1')
+        if (parsed.pathname === '/w25-open') {
+          const ms = Math.max(0, Math.min(200, Number(parsed.searchParams.get('ms') || '0')))
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(`<!doctype html><html><head><title>Opener</title></head>
+            <body style="margin:0;padding:0">
+              <button id="open-btn" style="width:200px;height:72px" onclick="window.open('/w25-result'); const t = performance.now(); while (performance.now() - t < ${ms}) {}">Open</button>
+            </body></html>`)
+          return
+        }
+        if (parsed.pathname === '/w25-result') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><head><title>result</title></head><body><h1>RESULT</h1></body></html>'
+          )
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end('<!doctype html><html><head><title>B</title></head><body><h1>B</h1></body></html>')
+      })
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+      const addr = server.address()
+      const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`
+      cleanups.push(async () => {
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+      })
+
+      const browser = createExternalCdpBrowserAdapter({
+        userDataPath,
+        previewCaptureIntervalMs: 250
+      })
+      cleanups.push(() => browser.shutdown())
+
+      const evalVal = async (sid: string, expression: string) => {
+        const res = await browser.toolHandler.callTool('yo_browser_evaluate', { expression }, sid)
+        return (JSON.parse(res) as { result?: { value?: unknown } }).result?.value
+      }
+
+      await browser.loadUrl('w25-b', `${baseUrl}/w25-b`)
+
+      for (const ms of [0, 10, 50, 100]) {
+        const sid = `w25-a-${ms}`
+        await browser.loadUrl(sid, `${baseUrl}/w25-open?ms=${ms}`)
+        const raw = await browser.toolHandler.callTool('yo_browser_click', { x: 22, y: 25 }, sid)
+        const parsed = JSON.parse(raw) as {
+          clicked?: boolean
+          openedNewPage?: boolean
+          url?: string
+          title?: string
+        }
+        expect(parsed.clicked, `ms=${ms}`).toBe(true)
+        expect(parsed.openedNewPage, `ms=${ms}`).toBe(true)
+        expect(parsed.url, `ms=${ms}`).toBe(`${baseUrl}/w25-result`)
+        expect(parsed.title, `ms=${ms}`).toBe('result')
+        expect(await evalVal(sid, 'location.pathname')).toBe('/w25-result')
+        expect(await evalVal('w25-b', 'location.pathname')).toBe('/w25-b')
+        await browser.destroySessionBrowser(sid)
+      }
+
+      const debugOrigin = (browser as unknown as { debugHttpOrigin?: string }).debugHttpOrigin
+      expect(debugOrigin).toBeTruthy()
+      await vi.waitFor(
+        async () => {
+          const listResp = await fetch(`${debugOrigin}/json/list`)
+          const pages = ((await listResp.json()) as Array<{ type?: string; url?: string }>).filter(
+            (t) => t.type === 'page' && t.url?.startsWith(baseUrl)
+          )
+          expect(pages.map((p) => p.url)).toEqual([`${baseUrl}/w25-b`])
+        },
+        { timeout: 4_000 }
+      )
+    },
+    35_000
+  )
 })

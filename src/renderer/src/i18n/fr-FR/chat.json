@@ -270,7 +270,11 @@
       "empty": "Aucun diff disponible",
       "clean": "Arborescence propre",
       "staged": "Indexé",
-      "unstaged": "Non indexé"
+      "unstaged": "Non indexé",
+      "layoutSplit": "Divisé",
+      "layoutUnified": "Unifié",
+      "ignoreWhitespace": "Ignorer les espaces",
+      "loadFailed": "Impossible de charger le diff Git"
     },
     "browser": {
       "section": "Navigateur",
@@ -306,7 +310,14 @@
       "noOutput": "Aucune sortie",
       "output": {
         "truncated": "[Tronqué]"
-      }
+      },
+      "new": "Nouveau",
+      "newTerminal": "Nouveau terminal",
+      "noActiveTitle": "Aucun terminal actif",
+      "noActiveDescription": "Ouvrir une session de terminal native dans cet espace de travail.",
+      "exited": "Terminé",
+      "exitedWithCode": "Terminé ({code})",
+      "restart": "Redémarrer"
     },
     "title": "espace de travail",
     "subagents": {
@@ -316,7 +327,13 @@
         "working": "En cours",
         "error": "Erreur",
         "idle": "Inactif"
-      }
+      },
+      "liveTitle": "Délégations en direct",
+      "refresh": "Actualiser les délégations",
+      "liveEmptyTitle": "Aucune délégation de sous-agent active",
+      "liveEmptyDescription": "Lorsque l'agent lance des tâches parallèles ou déléguées, leur statut et leurs journaux apparaissent ici.",
+      "inspect": "Inspecter",
+      "interrupt": "Interrompre"
     }
   },
   "modelPicker": {
