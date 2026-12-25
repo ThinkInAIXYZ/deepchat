@@ -591,6 +591,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://api.ro.am/mcp'
+    },
+    postey: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Postey MCP: draft, schedule and publish posts to X, LinkedIn, Instagram, TikTok, YouTube, Threads, Bluesky, Facebook and Pinterest, with separate text for each network. It can also send a link by DM to people who comment on an Instagram or X post, answer comments and read analytics. Sign in with your Postey account in the browser (OAuth); no API key needed. Needs a paid Postey plan or the 7-day free trial. Docs: https://postey.ai/mcp',
+      icons: '📮',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://mcp.postey.ai/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
