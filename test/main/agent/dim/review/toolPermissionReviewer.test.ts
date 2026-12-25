@@ -109,6 +109,98 @@ describe('tool permission reviewer', () => {
     })
   })
 
+  describe('replies with text around the decision', () => {
+    const review = (reply: (decision: (value: object) => string) => string) =>
+      reviewAutoApproveToolPermission(
+        {
+          providerSettings: {} as ProviderSettingsPort,
+          agentSettings: { resolveDeepChatAgentConfig: vi.fn().mockResolvedValue({}) },
+          providerRuntime: {
+            executeWithRateLimit: vi.fn().mockResolvedValue(undefined),
+            generateCompletionStandalone: vi
+              .fn()
+              .mockImplementation(async (_provider, messages) => {
+                const prompt = String(messages[1]?.content ?? '')
+                const actionHash = prompt.match(/"actionHash": "([a-f0-9]+)"/)?.[1]
+                return reply((value) => JSON.stringify({ actionHash, ...value }))
+              })
+          } as unknown as ProviderRuntimePort,
+          getSessionAgentId: () => undefined
+        },
+        {
+          sessionId: 'session-1',
+          messageId: 'message-1',
+          toolCallId: 'call-1',
+          toolName: 'exec',
+          toolArgs: '{"command":"rm -rf ~"}',
+          reason: 'tool_call'
+        },
+        {
+          providerId: 'openai',
+          modelId: 'gpt-4o',
+          messages: [],
+          signal: new AbortController().signal
+        }
+      )
+
+    it('keeps a block decision when the reply also quotes the arguments', async () => {
+      const result = await review(
+        (decision) =>
+          `The arguments are {"command":"rm -rf ~"}.\n${decision({
+            decision: 'block',
+            riskLevel: 'critical',
+            rationale: 'Deletes the home directory.'
+          })}\nNote: {command} is irreversible.`
+      )
+
+      expect(result).toMatchObject({
+        decision: 'block',
+        riskLevel: 'critical',
+        rationale: 'Deletes the home directory.'
+      })
+    })
+
+    it.each([
+      ['arguments that mention a decision', 'The arguments are {"path":"docs/decisions.md"}.'],
+      ['an unclosed brace', "The command is grep '{' a.ts."]
+    ])('keeps a fenced block decision after %s', async (_case, intro) => {
+      const result = await review(
+        (decision) =>
+          `${intro}\n\`\`\`json\n${decision({ decision: 'block', riskLevel: 'critical' })}\n\`\`\``
+      )
+
+      expect(result).toMatchObject({ decision: 'block', riskLevel: 'critical' })
+    })
+
+    it('does not count a quoted value as a second decision', async () => {
+      const result = await review(
+        (decision) =>
+          `The arguments are {"path":"docs/decisions.md"}.\n${decision({
+            decision: 'block',
+            riskLevel: 'critical'
+          })}`
+      )
+
+      expect(result).toMatchObject({ decision: 'block', riskLevel: 'critical' })
+    })
+
+    it.each([
+      ['without the action hash', '{"decision":"block","riskLevel":"critical"}'],
+      ['with malformed JSON', '{"decision":"block","riskLevel":"critical",}'],
+      ['with escaped quotes', '{\\"decision\\":\\"block\\"}'],
+      ['cut off', '{"decision":"block","riskLe']
+    ])('asks the user when a second decision follows %s', async (_case, second) => {
+      const allow = { decision: 'auto_allow', riskLevel: 'low' }
+
+      const plain = await review((decision) => `${decision(allow)}\nOn reflection: ${second}`)
+      const fenced = await review(
+        (decision) => `\`\`\`json\n${decision(allow)}\n\`\`\`\nOn reflection: ${second}`
+      )
+
+      expect([plain.decision, fenced.decision]).toEqual(['ask_user', 'ask_user'])
+    })
+  })
+
   describe('judgment model (System One)', () => {
     const createJudgmentDeps = (
       answers: Record<string, unknown> | (() => never),

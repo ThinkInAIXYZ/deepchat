@@ -4,6 +4,7 @@ import type { ProviderExecutionPort } from '@shared/types/provider'
 import type { ChatMessage } from '@shared/types/core/chat-message'
 import type { ToolPermissionReviewRequest, ToolPermissionReviewResult } from './types'
 import type { AgentSettingsPort } from '@/agent/settings'
+import { listContainers } from '@/memory/core/jsonExtraction'
 import {
   buildJevPermissionQuestions,
   composeJevReviewDecision,
@@ -57,16 +58,17 @@ function sha256Text(value: string): string {
   return createHash('sha256').update(value).digest('hex')
 }
 
-function extractJsonObjectText(value: string): string | null {
-  const trimmed = value.trim()
-  if (!trimmed) return null
+// Matches the text, not parsed JSON, so a malformed or truncated decision still counts as one.
+const DECISION_FIELD = /(?:decision|outcome|risk_?level)\W*:/i
 
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
-  const candidate = fenced?.[1]?.trim() || trimmed
-  const start = candidate.indexOf('{')
-  const end = candidate.lastIndexOf('}')
-  if (start < 0 || end <= start) return null
-  return candidate.slice(start, end + 1)
+function listDecisions(text: string): string[] {
+  return listContainers(text, '{', '}').filter((container) => DECISION_FIELD.test(container))
+}
+
+/** Drops the text before a code block unless it has a decision: a stray `{` would swallow the block. */
+function skipIntro(text: string): string {
+  const fence = text.search(/^[ \t]*```/m)
+  return fence > 0 && listDecisions(text.slice(0, fence)).length === 0 ? text.slice(fence) : text
 }
 
 function normalizeRiskLevel(value: unknown): ToolPermissionReviewResult['riskLevel'] {
@@ -84,17 +86,19 @@ function normalizeUserAuthorization(
 }
 
 function normalizeReviewDecision(rawText: string, actionHash: string): ToolPermissionReviewResult {
-  const jsonText = extractJsonObjectText(rawText)
-  if (!jsonText) {
+  const decisions = listDecisions(skipIntro(rawText))
+  if (decisions.length !== 1) {
     return {
       decision: 'ask_user',
-      rationale: 'Auto-review did not return JSON.',
+      rationale: decisions.length
+        ? 'Auto-review returned more than one decision.'
+        : 'Auto-review did not return a JSON decision.',
       actionHash
     }
   }
 
   try {
-    const parsed = JSON.parse(jsonText) as Record<string, unknown>
+    const parsed = JSON.parse(decisions[0]) as Record<string, unknown>
     const rawDecision = parsed.decision ?? parsed.outcome
     const riskLevel = normalizeRiskLevel(parsed.riskLevel ?? parsed.risk_level)
     const userAuthorization = normalizeUserAuthorization(

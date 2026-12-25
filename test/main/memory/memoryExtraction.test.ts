@@ -41,6 +41,24 @@ describe('parseMemoryCandidates', () => {
     expect(parseMemoryCandidates('[broken')).toEqual({ ok: false, reason: 'missing-json-array' })
   })
 
+  it.each(['[m1]', '[1]'])('reads the array when a note with %s follows it', (note) => {
+    const array = '[{"content":"uses redis","evidenceIds":["m1"]}]'
+    const candidates = [{ content: 'uses redis' }]
+    for (const reply of [array, `{"memories":${array}}\nSee {m1}.`]) {
+      expect(parseMemoryCandidates(`${reply}\nNote: ${note} is the source.`)).toMatchObject({
+        ok: true,
+        candidates
+      })
+    }
+  })
+
+  it.each([
+    ['malformed', '[{"content":"uses redis",}]\nNote: [1] is the source.'],
+    ['truncated', '[{"content":"uses redis","evidenceIds":["m1"],"kind":"sem']
+  ])('reports a %s array as invalid JSON', (_case, reply) => {
+    expect(parseMemoryCandidates(reply)).toEqual({ ok: false, reason: 'invalid-json' })
+  })
+
   it('parses bounded directive drafts separately from memory candidates', () => {
     const out = parseMemoryCandidates(
       JSON.stringify({

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   buildBatchDecisionPrompt,
+  parseBatchDecisionResults,
   partitionBatchDecisions,
   type BatchDecisionInput
 } from '@/memory/core/batchDecision'
@@ -42,6 +43,16 @@ describe('batch memory decisions', () => {
     expect(result.partitions[0].inputs.some((item) => item.neighbors.length < 3)).toBe(true)
     expect(result.partitions[0].estimatedTokens).toBeLessThanOrEqual(12_000)
     expect(result.fallbackCandidateIndexes).toEqual([])
+  })
+
+  it.each([
+    ['a list', '[{"candidateIndex":0,"decision":"NOOP","targetIndex":1}]'],
+    ['a single object', '{"candidateIndex":0,"decision":"NOOP","targetIndex":1}']
+  ])('reads %s when a bracketed note follows it', (_case, reply) => {
+    const results = parseBatchDecisionResults(`${reply}\nNote: [1] is the known memory.`, [
+      input(0)
+    ])
+    expect(results.get(0)).toMatchObject({ valid: true, decision: { decision: 'NOOP' } })
   })
 
   it('renders indexed candidates and untrusted-data guidance', () => {

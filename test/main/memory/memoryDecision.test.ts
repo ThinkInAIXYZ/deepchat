@@ -64,4 +64,10 @@ describe('parseDecision', () => {
     expect(parseDecision('{"decision":"NOOP","targetIndex":-1}', 3).decision).toBe('ADD')
     expect(parseDecision('{"decision":"UPDATE","targetIndex":1.5}', 3).decision).toBe('ADD')
   })
+
+  it('reads the decision when the text around it has braces', () => {
+    const reply =
+      'Known: {"content":"x"}\n{"decision":"NOOP","targetIndex":1}\nNote: {targetIndex} matches.'
+    expect(parseDecision(reply, 3)).toMatchObject({ decision: 'NOOP', targetIndex: 1 })
+  })
 })

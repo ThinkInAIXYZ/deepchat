@@ -136,7 +136,7 @@ export function parseMemoryCandidates(
 
   let parsed: unknown
   let rawDirectiveSuggestions: unknown[] = []
-  const objectText = extractJsonContainer(raw, 'object')
+  const objectText = extractJsonContainer(raw, 'object', /"(?:memories|directiveSuggestions)"\s*:/)
   if (objectText) {
     try {
       const objectPayload = JSON.parse(objectText) as {
@@ -160,7 +160,7 @@ export function parseMemoryCandidates(
     } catch {}
   }
   if (parsed === undefined) {
-    const arrayText = extractJsonContainer(raw, 'array')
+    const arrayText = extractJsonContainer(raw, 'array', /^\[\s*[{\]]/)
     if (!arrayText) return { ok: false, reason: 'missing-json-array' }
     try {
       parsed = JSON.parse(arrayText)
