@@ -1593,16 +1593,7 @@ class BackgroundExecUtilityProxy {
 
   private resolveUtilityHostEntryPoint(appPath?: string): string {
     const modulePath = fileURLToPath(import.meta.url)
-    const preferHeadless = getHostPorts().kind === 'headless'
     const candidates = [
-      ...(preferHeadless
-        ? [
-            path.resolve(path.dirname(modulePath), 'backgroundExecUtilityHost.js'),
-            path.resolve(path.dirname(modulePath), '../backgroundExecUtilityHost.js'),
-            ...(appPath ? [path.join(appPath, 'out/headless/backgroundExecUtilityHost.js')] : []),
-            path.resolve(process.cwd(), 'out/headless/backgroundExecUtilityHost.js')
-          ]
-        : []),
       ...(appPath
         ? [
             path.join(appPath, 'out/main/backgroundExecUtilityHost.js'),

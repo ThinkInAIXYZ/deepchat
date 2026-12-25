@@ -228,16 +228,7 @@ export class SchedulerProcessManager {
 
   private resolveUtilityHostEntryPoint(appPath?: string): string {
     const modulePath = fileURLToPath(import.meta.url)
-    const preferHeadless = getHostPorts().kind === 'headless'
     const candidates = [
-      ...(preferHeadless
-        ? [
-            path.resolve(path.dirname(modulePath), 'schedulerUtilityHost.js'),
-            path.resolve(path.dirname(modulePath), '../schedulerUtilityHost.js'),
-            ...(appPath ? [path.join(appPath, 'out/headless/schedulerUtilityHost.js')] : []),
-            path.resolve(process.cwd(), 'out/headless/schedulerUtilityHost.js')
-          ]
-        : []),
       ...(appPath
         ? [
             path.join(appPath, 'out/main/schedulerUtilityHost.js'),

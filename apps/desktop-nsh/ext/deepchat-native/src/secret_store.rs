@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 type Aes128CbcDec = cbc::Decryptor<Aes128>;
 
-/// Shared 4-byte envelope prefix matching `src/main/headless/secretCrypto.ts` byte-for-byte.
+/// Shared 4-byte envelope prefix for DeepChat NSH AES-256-GCM secret blobs.
 pub const DCN1_MAGIC: &[u8; 4] = b"dcn1";
 const OSCRYPT_SALT: &[u8] = b"saltysalt";
 const OSCRYPT_IV: [u8; 16] = [b' '; 16];

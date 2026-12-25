@@ -4,10 +4,10 @@ on:
   pull_request:
     paths:
       - 'apps/desktop-nsh/**'
+      - 'native/**'
       - 'src/main/host/**'
       - 'src/main/headless/**'
       - 'scripts/package-nsh.mjs'
-      - 'scripts/build-headless-core.mjs'
       - 'scripts/check-core-no-electron.mjs'
       - 'scripts/generate-nsh-*.mjs'
   workflow_dispatch:
@@ -53,13 +53,16 @@ jobs:
           pnpm run check:core-no-electron
           pnpm run nsh:locales:check
           pnpm run nsh:icons:check
-          pnpm run build:headless
 
-      - name: Run Headless Core & upgrade migration tests
-        run: pnpm exec vitest run test/main/headless/ test/main/host/
+      - name: Run external CDP & host adapter tests
+        run: pnpm exec vitest run test/main/headless/externalCdpBrowserAdapter.test.ts test/main/host/
 
-      - name: Run Rust deepchat-native unit tests
-        run: cargo test --manifest-path apps/desktop-nsh/ext/deepchat-native/Cargo.toml
+      - name: Run Rust native core & extension test suites
+        run: |
+          cargo test --manifest-path native/deepchat-infra/Cargo.toml
+          cargo test --manifest-path native/deepchat-storage/Cargo.toml
+          cargo test --manifest-path native/deepchat-core/Cargo.toml
+          cargo test --manifest-path apps/desktop-nsh/ext/deepchat-native/Cargo.toml
 
       - name: Validate packaging assembly plan (secret-free PR check)
         run: node scripts/package-nsh.mjs --target ${{ matrix.target }} --dry-run

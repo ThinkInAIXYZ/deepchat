@@ -1,7 +1,5 @@
 mod host_callbacks;
 mod media_cache;
-mod protocol;
-mod router;
 mod sandbox_http;
 mod secret_store;
 mod stream_coalescer;
@@ -386,16 +384,12 @@ impl CoreBridge {
         .map_err(|e| format!("background write granted file error: {e}"))?
     }
 
-    /// Gracefully shuts down Headless Core and cleans up its local IPC endpoint.
+    /// Gracefully shuts down the native Rust core and tears down any on-demand stdio MCP processes.
     pub async fn shutdown() -> Result<(), String> {
         let sup = Arc::clone(shared_supervisor());
-        background(async move {
-            tokio::task::spawn_blocking(move || sup.shutdown_blocking())
-                .await
-                .map_err(|e| format!("shutdown join error: {e}"))?
-        })
-        .await
-        .map_err(|e| format!("background shutdown error: {e}"))?
+        background(async move { sup.shutdown_async().await })
+            .await
+            .map_err(|e| format!("background shutdown error: {e}"))?
     }
 }
 

@@ -19,15 +19,16 @@ use crate::security::DatabaseSecurityManager;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Top-level unified storage runtime owned by `ext/deepchat-native` and later `deepchat-core`.
+/// Top-level unified storage runtime owned by `ext/deepchat-native` and `deepchat-core`.
 pub struct StorageRuntime {
     pub user_data_dir: PathBuf,
     pub registry: Arc<StorageRegistry>,
     pub security: Arc<DatabaseSecurityManager>,
-    pub proxy: StorageProxyServer,
+    pub proxy: Option<StorageProxyServer>,
 }
 
 impl StorageRuntime {
+    /// Starts StorageRuntime with the loopback `StorageProxyServer` (for legacy Node bridge tests).
     pub fn start(user_data_dir: PathBuf) -> Result<Self, String> {
         let registry = Arc::new(StorageRegistry::new());
         let security = Arc::new(DatabaseSecurityManager::new(
@@ -43,12 +44,29 @@ impl StorageRuntime {
             user_data_dir,
             registry,
             security,
-            proxy,
+            proxy: Some(proxy),
+        })
+    }
+
+    /// Starts pure in-process Rust StorageRuntime (Wave 5终态 — zero loopback TCP proxy, zero Node!).
+    pub fn start_in_process(user_data_dir: PathBuf) -> Result<Self, String> {
+        let registry = Arc::new(StorageRegistry::new());
+        let security = Arc::new(DatabaseSecurityManager::new(
+            user_data_dir.clone(),
+            Arc::clone(&registry),
+        ));
+        Ok(Self {
+            user_data_dir,
+            registry,
+            security,
+            proxy: None,
         })
     }
 
     pub fn shutdown(&self) {
-        self.proxy.shutdown();
+        if let Some(proxy) = &self.proxy {
+            proxy.shutdown();
+        }
         self.registry.close_all();
     }
 }

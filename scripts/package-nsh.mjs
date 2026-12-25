@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 /**
- * Cross-platform DeepChat NSH post-packaging assembly & signing orchestrator (M10).
+ * Cross-platform DeepChat NSH post-packaging assembly & signing orchestrator.
  *
- * Wraps `nsh package apps/desktop-nsh` and post-assembles DeepChat's Headless Core daemon
- * (`out/headless/`), CLI (`out/cli/`), bundled runtime assets, and platform helper bundles
- * (e.g. macOS `DeepChat Freefall.app` in `Contents/Helpers/`), followed by inside-out signing,
- * optional notarization, and update archive emission for `nsh update-manifest`.
+ * Wraps `nsh package apps/desktop-nsh` (whose compiled native binary embeds the full
+ * Rust core: `deepchat-core`, `deepchat-storage`, and `deepchat-infra`, with zero
+ * resident Node daemon) and post-assembles optional auxiliary runtime assets
+ * (CLI, bundled plugins, skills, CDN assets, on-demand external tool runtimes, and
+ * macOS `DeepChat Freefall.app`), followed by inside-out signing, optional notarization,
+ * and update archive emission for `nsh update-manifest`.
  */
 import { spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
@@ -110,12 +112,13 @@ function readAppMetadata() {
 function assembleCoreAssets(coreDestDir, meta, opts) {
   fs.mkdirSync(coreDestDir, { recursive: true })
   const copied = {
-    headless: copyIfExists(path.join(REPO_ROOT, 'out', 'headless'), path.join(coreDestDir, 'headless')),
+    nativeRustCoreEmbedded: true,
     cli: copyIfExists(path.join(REPO_ROOT, 'out', 'cli'), path.join(coreDestDir, 'cli')),
     bundledPlugins: copyIfExists(
       path.join(REPO_ROOT, 'build', 'bundled-plugins'),
       path.join(coreDestDir, 'plugins')
     ),
+    // Optional on-demand runtime binaries (e.g. runtime/node, runtime/uv) for external stdio MCP/tools.
     runtime: copyIfExists(path.join(REPO_ROOT, 'runtime'), path.join(coreDestDir, 'runtime')),
     skills: copyIfExists(
       path.join(REPO_ROOT, 'resources', 'skills'),
@@ -127,16 +130,10 @@ function assembleCoreAssets(coreDestDir, meta, opts) {
     )
   }
 
-  if (!copied.headless) {
-    throw new Error('Missing out/headless bundle. Run `pnpm run build:headless` before packaging.')
-  }
-
-  // Wave 1 (M11) & Wave 2 (M12) guard: retired helpers & DuckDB assets must never reappear.
-  for (const retired of ['fileWatcherUtilityHost.js', 'lightOcrHelper.js']) {
-    const retiredPath = path.join(coreDestDir, 'headless', retired)
-    if (fs.existsSync(retiredPath)) {
-      throw new Error(`Retired M11 helper unexpectedly present in bundle: ${retiredPath}`)
-    }
+  // Wave 1–5 (M11–M15) guard: retired resident JS daemon, utility helpers, and DuckDB must never reappear.
+  const retiredHeadlessDir = path.join(coreDestDir, 'headless')
+  if (fs.existsSync(retiredHeadlessDir)) {
+    throw new Error(`Retired resident Headless Core directory present in bundle: ${retiredHeadlessDir}`)
   }
   const retiredDuckdbDir = path.join(coreDestDir, 'runtime', 'duckdb')
   if (fs.existsSync(retiredDuckdbDir)) {
@@ -144,7 +141,8 @@ function assembleCoreAssets(coreDestDir, meta, opts) {
   }
 
   const provenance = {
-    schemaVersion: 1,
+    schemaVersion: 2,
+    coreMode: 'native-rust-in-process',
     appName: meta.name,
     bundleId: meta.id,
     version: meta.version,
@@ -304,7 +302,6 @@ async function main() {
     runStep('pnpm', ['run', 'nsh:locales:check'])
     runStep('pnpm', ['run', 'nsh:icons:check'])
     runStep('pnpm', ['run', 'check:core-no-electron'])
-    runStep('pnpm', ['run', 'build:headless'])
     if (fs.existsSync(path.join(REPO_ROOT, 'scripts', 'build-cli.mjs'))) {
       runStep('pnpm', ['run', 'cli:build'])
     }

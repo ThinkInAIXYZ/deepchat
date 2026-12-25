@@ -12,6 +12,7 @@ pub mod desktop;
 pub mod files;
 pub mod knowledge;
 pub mod llm;
+pub mod mcp;
 pub mod memory;
 pub mod oauth;
 pub mod plugins;
@@ -31,6 +32,7 @@ use crate::config::ConfigWorkspaceService;
 use crate::desktop::DesktopShellService;
 use crate::knowledge::KnowledgeService;
 use crate::llm::NativeLlmEngine;
+use crate::mcp::McpService;
 use crate::memory::MemoryService;
 use crate::oauth::OAuthManager;
 use crate::plugins::PluginSupervisor;
@@ -70,6 +72,8 @@ pub struct DeepChatCore {
     pub cli: Arc<CliControlServer>,
     pub remote: Arc<RemoteControlService>,
     pub desktop: Arc<DesktopShellService>,
+    // === Wave 5 (M15) ===
+    pub mcp: Arc<McpService>,
 }
 
 impl DeepChatCore {
@@ -162,6 +166,14 @@ impl DeepChatCore {
             Arc::clone(&sessions),
         ));
         let desktop = Arc::new(DesktopShellService::new(app_version));
+        let mcp = Arc::new(McpService::new(
+            Arc::clone(&storage),
+            main_db_handle.clone(),
+            Arc::clone(&tools),
+            Arc::clone(&knowledge),
+            Arc::clone(&sessions),
+            master_key,
+        ));
 
         Ok(Self {
             storage,
@@ -184,6 +196,7 @@ impl DeepChatCore {
             cli,
             remote,
             desktop,
+            mcp,
         })
     }
 
@@ -193,6 +206,119 @@ impl DeepChatCore {
         self.tools.shutdown();
         self.plugins.shutdown();
         self.sync.stop_host();
+    }
+
+    pub async fn shutdown_async(&self) {
+        self.mcp.shutdown().await;
+        self.shutdown();
+    }
+
+    /// Unified 100%-Rust route dispatcher covering ALL Waves 1–5 routes (zero Node daemon required!).
+    pub async fn handle_route(
+        &self,
+        route: &str,
+        input: &Value,
+        window_id: i32,
+    ) -> Result<Value, String> {
+        // Wave 1 infra routes (terminal, ocr)
+        match route {
+            "ocr.getRuntimeStatus" => return Ok(self.infra.ocr.get_runtime_status()),
+            "ocr.clearCache" => {
+                return self
+                    .infra
+                    .ocr
+                    .clear_cache()
+                    .map(|cache| json!({ "cache": cache }));
+            }
+            "databaseSecurity.getStatus" => {
+                return Ok(json!({ "status": self.storage.security.get_status() }));
+            }
+            "databaseSecurity.repairSchema" => {
+                return self
+                    .storage
+                    .security
+                    .repair_main_schema(None)
+                    .map(|report| json!({ "report": report }));
+            }
+            "terminal.attach" | "terminal.restart" => {
+                let restart = route == "terminal.restart";
+                let session_id = input
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "terminal open requires sessionId".to_string())?;
+                let cols = input
+                    .get("cols")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(80)
+                    .clamp(2, 1000) as u16;
+                let rows = input
+                    .get("rows")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(24)
+                    .clamp(1, 500) as u16;
+                let mut cwd = input
+                    .get("draftWorkdir")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                if cwd.is_none() {
+                    if let Ok(Some(sess)) = self.sessions.get_session(session_id) {
+                        cwd = sess
+                            .get("projectDir")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from);
+                    }
+                }
+                let resolved_cwd = cwd.ok_or_else(|| {
+                    "[terminal:no_workdir] Session has no working directory".to_string()
+                })?;
+                let terminals = Arc::clone(&self.infra.terminals);
+                let sid = session_id.to_string();
+                let snap = tokio::task::spawn_blocking(move || {
+                    if restart {
+                        terminals.restart(&sid, window_id, &resolved_cwd, cols, rows)
+                    } else {
+                        terminals.attach(&sid, window_id, &resolved_cwd, cols, rows)
+                    }
+                })
+                .await
+                .map_err(|e| format!("terminal task join error: {e}"))??;
+                return serde_json::to_value(snap).map_err(|e| e.to_string());
+            }
+            "terminal.input" => {
+                let tid = input.get("terminalId").and_then(Value::as_str).unwrap_or("");
+                let data = input.get("data").and_then(Value::as_str).unwrap_or("");
+                self.infra.terminals.write(tid, window_id, data)?;
+                return Ok(json!({ "sent": true }));
+            }
+            "terminal.resize" => {
+                let tid = input.get("terminalId").and_then(Value::as_str).unwrap_or("");
+                let cols = input.get("cols").and_then(Value::as_u64).unwrap_or(80).clamp(2, 1000) as u16;
+                let rows = input.get("rows").and_then(Value::as_u64).unwrap_or(24).clamp(1, 500) as u16;
+                let resized = self.infra.terminals.resize(tid, window_id, cols, rows)?;
+                return Ok(json!({ "resized": resized }));
+            }
+            "terminal.kill" => {
+                let tid = input.get("terminalId").and_then(Value::as_str).unwrap_or("");
+                let killed = self.infra.terminals.kill(tid, window_id)?;
+                return Ok(json!({ "killed": killed }));
+            }
+            _ => {}
+        }
+
+        // Wave 5 MCP routes
+        if let Some(res) = self.mcp.handle_route(route, input).await {
+            return res;
+        }
+        // Waves 3–4 domain & control plane routes
+        if let Some(res) = self.try_handle_wave4_route(route, input, window_id).await {
+            return res;
+        }
+        Err(format!("Unknown DeepChat route: {route}"))
     }
 
     /// Dispatches Wave 1–4 routes natively inside Rust. Returns `None` only for Wave 5 (`mcp.*`)
@@ -957,5 +1083,215 @@ mod tests {
         assert_eq!(rmsgs.len(), 2);
 
         core.shutdown();
+    }
+
+    #[tokio::test]
+    async fn wave5_mcp_protocol_negotiation_schema_redaction_app_sandbox_and_ondemand_stdio() {
+        use axum::http::StatusCode;
+        use axum::routing::post;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = make_test_core(tmp.path());
+
+        // 1. Bounded JSON Schema validation: reject external $ref & deep nesting, accept rich valid schema
+        assert!(mcp::McpService::validate_json_schema(&json!({
+            "type": "object",
+            "properties": { "q": { "$ref": "https://evil.example/schema.json" } }
+        }))
+        .is_err());
+        let mut deep = json!({ "type": "string" });
+        for _ in 0..40 {
+            deep = json!({ "type": "object", "properties": { "n": deep } });
+        }
+        assert!(mcp::McpService::validate_json_schema(&deep).is_err());
+        assert!(mcp::McpService::validate_json_schema(&json!({
+            "type": "object",
+            "oneOf": [{ "properties": { "a": { "type": "string" } } }]
+        }))
+        .is_ok());
+
+        // 2. Dual-era protocol negotiation test server:
+        //    - `/streamable`: modern Streamable HTTP
+        //    - `/legacy-sse`: returns 405 on POST, serves SSE endpoint on GET -> valid fallback!
+        //    - `/auth-fail`: returns 401 on POST -> MUST NOT fall back to SSE!
+        //    - `/server-err`: returns 500 on POST -> MUST NOT fall back to SSE!
+        let app = axum::Router::new()
+            .route(
+                "/streamable",
+                post(|axum::Json(req): axum::Json<Value>| async move {
+                    let id = req.get("id").cloned().unwrap_or(json!(1));
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    let result = match method {
+                        "initialize" => json!({ "protocolVersion": "2025-03-26", "capabilities": {} }),
+                        "tools/list" => json!({ "tools": [{ "name": "ping", "description": "pong", "inputSchema": { "type": "object" } }] }),
+                        "tools/call" => json!({ "content": [{ "type": "text", "text": "streamable-pong" }] }),
+                        _ => json!({}),
+                    };
+                    (
+                        [(axum::http::header::HeaderName::from_static("mcp-session-id"), "sess-http-1")],
+                        axum::Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
+                    )
+                }),
+            )
+            .route(
+                "/legacy-sse",
+                post(|| async { StatusCode::METHOD_NOT_ALLOWED })
+                    .get(|| async { "event: endpoint\ndata: /legacy-msg\n\n" }),
+            )
+            .route(
+                "/legacy-msg",
+                post(|axum::Json(req): axum::Json<Value>| async move {
+                    let id = req.get("id").cloned().unwrap_or(json!(1));
+                    axum::Json(json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [] } }))
+                }),
+            )
+            .route("/auth-fail", post(|| async { StatusCode::UNAUTHORIZED }).get(|| async { "event: endpoint\ndata: /bad\n\n" }))
+            .route("/server-err", post(|| async { StatusCode::INTERNAL_SERVER_ERROR }).get(|| async { "event: endpoint\ndata: /bad\n\n" }));
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // 2a. Streamable HTTP succeeds & calls tool
+        core.mcp
+            .save_server_config(
+                "remote-modern",
+                json!({
+                    "type": "http",
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "Modern MCP",
+                    "icons": "",
+                    "enabled": true,
+                    "baseUrl": format!("http://127.0.0.1:{port}/streamable"),
+                    "customHeaders": { "Authorization": "Bearer super-secret-header-token" }
+                }),
+            )
+            .unwrap();
+        let started = core.mcp.start_server("remote-modern").await.unwrap();
+        assert_eq!(started["protocolEra"], "streamable-http");
+        let call_out = core.mcp.call_tool("remote-modern", "ping", json!({})).await.unwrap();
+        assert_eq!(call_out["content"][0]["text"], "streamable-pong");
+
+        // 2b. Redacted diagnostics MUST NEVER leak baseUrl or Authorization token!
+        let diag = core.mcp.get_redacted_diagnostics("remote-modern").await.unwrap();
+        let diag_str = diag.to_string();
+        assert!(!diag_str.contains("super-secret-header-token"));
+        assert!(!diag_str.contains("/streamable"));
+        assert_eq!(diag["protocolEra"], "streamable-http");
+        assert_eq!(diag["redacted"], true);
+
+        // 2c. Legacy SSE fallback works ONLY on 405
+        core.mcp
+            .save_server_config(
+                "remote-legacy",
+                json!({ "type": "http", "command": "", "args": [], "env": {}, "descriptions": "", "icons": "", "enabled": true, "baseUrl": format!("http://127.0.0.1:{port}/legacy-sse") }),
+            )
+            .unwrap();
+        let leg = core.mcp.start_server("remote-legacy").await.unwrap();
+        assert_eq!(leg["protocolEra"], "legacy-sse");
+
+        // 2d. 401 & 500 MUST NOT fall back to SSE!
+        core.mcp
+            .save_server_config(
+                "remote-401",
+                json!({ "type": "http", "command": "", "args": [], "env": {}, "descriptions": "", "icons": "", "enabled": true, "baseUrl": format!("http://127.0.0.1:{port}/auth-fail") }),
+            )
+            .unwrap();
+        let err_401 = core.mcp.start_server("remote-401").await.unwrap_err();
+        assert!(err_401.contains("401"));
+
+        core.mcp
+            .save_server_config(
+                "remote-500",
+                json!({ "type": "http", "command": "", "args": [], "env": {}, "descriptions": "", "icons": "", "enabled": true, "baseUrl": format!("http://127.0.0.1:{port}/server-err") }),
+            )
+            .unwrap();
+        let err_500 = core.mcp.start_server("remote-500").await.unwrap_err();
+        assert!(err_500.contains("500"));
+
+        // 3. Immutable serverId preserved across rename; URL change bumps generation & invalidates app binding!
+        let cfg_before = core.mcp.list_server_configs().unwrap().remove("remote-modern").unwrap();
+        let orig_server_id = cfg_before["serverId"].as_str().unwrap().to_string();
+        let renamed = core.mcp.rename_server("remote-modern", "remote-renamed").unwrap();
+        assert_eq!(renamed["serverId"], orig_server_id);
+        let _ = core.mcp.rename_server("remote-renamed", "remote-modern").unwrap();
+
+        // 4. Direct McpAppHost sandbox binding + cross-server call blocked + invalidation on URL change!
+        core.mcp.set_sandbox_registrar(Arc::new(|view_id, _html, _csp| {
+            Ok(json!({ "origin": "http://127.0.0.1:45555", "url": format!("http://127.0.0.1:45555/view/{view_id}/index.html") }))
+        }));
+        let app_view = core.mcp.prepare_app_view("remote-modern", "<html><body>Hi</body></html>", None).unwrap();
+        // Same-server call allowed
+        let ok_call = core.mcp.call_app_tool(&app_view.view_id, "remote-modern", "ping", json!({})).await.unwrap();
+        assert_eq!(ok_call["content"][0]["text"], "streamable-pong");
+        // Cross-server call BLOCKED!
+        assert!(core.mcp.call_app_tool(&app_view.view_id, "remote-legacy", "ping", json!({})).await.is_err());
+        // Polling suspension after user denial blocks subsequent calls
+        core.mcp.suspend_app_view_polling(&app_view.view_id);
+        assert!(core.mcp.call_app_tool(&app_view.view_id, "remote-modern", "ping", json!({})).await.is_err());
+
+        // 5. Built-in in-memory Rust MCP server works with ZERO child processes
+        assert_eq!(core.mcp.active_stdio_process_count().await, 0);
+        let inmem = core.mcp.start_server("conversationSearch").await.unwrap();
+        assert_eq!(inmem["protocolEra"], "inmemory");
+        assert_eq!(core.mcp.active_stdio_process_count().await, 0);
+
+        // 6. On-demand isolated `node` stdio MCP server spawns ONLY when started and reaps in < 5s!
+        let script_path = tmp.path().join("mock_mcp_stdio.mjs");
+        std::fs::write(
+            &script_path,
+            r#"
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }) + '\n');
+  } else if (msg.method === 'tools/list') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'echo_node', description: 'Echo via on-demand node', inputSchema: { type: 'object' } }] } }) + '\n');
+  } else if (msg.method === 'tools/call') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: 'ondemand:' + (msg.params?.arguments?.msg ?? '') }] } }) + '\n');
+  }
+});
+"#,
+        )
+        .unwrap();
+
+        core.mcp
+            .save_server_config(
+                "ondemand-node",
+                json!({
+                    "type": "stdio",
+                    "command": "node",
+                    "args": [script_path.display().to_string()],
+                    "env": {},
+                    "descriptions": "On-demand Node MCP",
+                    "icons": "",
+                    "enabled": true,
+                }),
+            )
+            .unwrap();
+        let st = core.mcp.start_server("ondemand-node").await.unwrap();
+        assert_eq!(st["protocolEra"], "stdio");
+        assert_eq!(core.mcp.active_stdio_process_count().await, 1);
+
+        let node_out = core
+            .mcp
+            .call_tool("ondemand-node", "echo_node", json!({ "msg": "zero-resident-node" }))
+            .await
+            .unwrap();
+        assert_eq!(node_out["content"][0]["text"], "ondemand:zero-resident-node");
+
+        let stop_started = std::time::Instant::now();
+        assert!(core.mcp.stop_server("ondemand-node").await);
+        assert!(stop_started.elapsed().as_secs() < 5);
+        assert_eq!(core.mcp.active_stdio_process_count().await, 0);
+
+        core.shutdown_async().await;
     }
 }
