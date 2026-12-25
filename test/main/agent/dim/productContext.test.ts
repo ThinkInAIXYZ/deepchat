@@ -100,6 +100,25 @@ it('requires the current native step before reading product context and fences a
       )
     })
 
+    // A root created by the contributions of this very step (the skill catalog publication) must
+    // already be part of the roots message, otherwise the same turn's next tool step sends a
+    // different context block.
+    const freshRoots = vi.fn(async () => [
+      '/current/dimcode.sqlite.session-files/11111111-1111-4111-8111-111111111111'
+    ])
+    const fresh = new DimProductContext({
+      database: database.data,
+      content: { latest },
+      authorize,
+      prepare,
+      ownedPaths: freshRoots
+    })
+    const firstStep = await fresh.prepare(request, signal)
+    expect(freshRoots).toHaveBeenCalledWith('native', signal)
+    expect(firstStep.messages[1]).toMatchObject({
+      content: expect.stringContaining(JSON.stringify(['/current/dimcode.sqlite.session-files']))
+    })
+
     prepare.mockImplementation(async () => {
       database.data.dimSessionBindingsTable.replace(binding, {
         ...binding,

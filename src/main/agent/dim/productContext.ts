@@ -15,6 +15,7 @@ interface ProductContextOptions {
     request: DimProductContextRequest,
     signal: AbortSignal
   ): Promise<DimProductContextReply>
+  ownedPaths?(sessionId: string, signal: AbortSignal): Promise<string[]>
 }
 
 export class DimProductContext {
@@ -68,9 +69,16 @@ export class DimProductContext {
     check()
     await this.options.authorize(scope, signal)
     check()
+    // Read the owned roots after the contributions: the skill catalog publication and any
+    // native session file created by them must already be part of the same turn's roots,
+    // otherwise the roots message changes between tool steps of one turn.
+    const ownedPaths = this.options.ownedPaths
+      ? await this.options.ownedPaths(request.sessionId, signal)
+      : (resolved?.description.ownedPaths ?? [])
+    check()
     const roots = [
       ...new Set(
-        (resolved?.description.ownedPaths ?? []).flatMap((value) => {
+        ownedPaths.flatMap((value) => {
           if (/[\\/]dimcode\.sqlite\.session-files[\\/][a-f0-9-]{36}$/.test(value))
             return [value.slice(0, Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\')))]
           const normalized = value.replaceAll('\\', '/')

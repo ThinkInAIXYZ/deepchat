@@ -2475,6 +2475,12 @@ export async function createMainProcessControl(dependencies: {
     content: new DimContent(dimHost),
     resolve: dimScopes.context,
     authorize: authorizeDimScope,
+    ownedPaths: async (sessionId, signal) => {
+      signal.throwIfAborted()
+      const description = await dimScopes.describe(sessionId)
+      signal.throwIfAborted()
+      return description.ownedPaths ?? []
+    },
     prepare: async (binding, request, signal) => {
       const skillScope = await dimScopes.context(request, signal)
       const skills = await dimSkills.contribute(binding, signal, skillScope.ref)
