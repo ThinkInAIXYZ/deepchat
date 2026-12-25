@@ -221,6 +221,10 @@ fn block_fingerprint(messages: &[Arc<Message>]) -> String {
 /// turn: the turn that wrote it remains reachable, and nothing is duplicated or replayed. A
 /// changed block is moved to the current user message instead, which costs one request.
 ///
+/// `None` for the stored anchor means this request has no context to place, and the caller must
+/// forget the position: a later block with the same content is new again, not a block that
+/// belongs to an older turn.
+///
 /// The context messages stay synthetic user messages: they are recorded as synthetic user
 /// indices and the trailing marker is dropped, so `active_user_message_index` and the image
 /// policies keep resolving the real user turn.

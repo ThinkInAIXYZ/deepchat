@@ -33,6 +33,9 @@ export class DimProductContext {
       this.options.database.dimSessionBindingsTable.getByNative(request.sessionId)
     if (!binding) throw new Error('Native context has no current desktop binding')
     const scope = Object.freeze({ ...binding })
+    // The native branch this model call belongs to: the outbound anchor keeps one position per
+    // branch, so two lines of one session never overwrite each other.
+    const branchId = resolved?.ref.branchId ?? binding.branchId
     const check = () => {
       resolved?.assertCurrent()
       signal.throwIfAborted()
@@ -91,9 +94,10 @@ export class DimProductContext {
         })
       )
     ]
-    if (!roots.length) return prepared
+    if (!roots.length) return { ...prepared, branchId }
     return {
       ...prepared,
+      branchId,
       messages: [
         ...prepared.messages,
         {

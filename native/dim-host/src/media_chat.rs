@@ -30,6 +30,8 @@ use tokio::sync::mpsc;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 const PREFIX: &str = "imgcache://dim_";
+/// Where the desktop staging puts the branch a request belongs to.
+const BRANCH_EXT: &str = "deepchatBranchId";
 type Shared = Arc<RwLock<Option<Arc<Ready>>>>;
 struct Ready {
     model: Arc<ModelHost>,
@@ -140,22 +142,38 @@ fn ready(shared: &Shared) -> Result<Arc<Ready>, HostError> {
         .ok_or_else(|| HostError::Cancelled("Native media conversation host closed".into()))
 }
 
-/// Anchors the trailing product context for this session: an unchanged block keeps the place it
-/// already had in the conversation, a changed one moves to the current user message.
+/// Anchors the trailing product context for this session and branch: an unchanged block keeps the
+/// place it already had in that conversation, a changed one moves to the current user message.
+/// A request without context forgets the stored place, so a later block that happens to be equal
+/// is placed in its own turn instead of an older one.
 fn anchor(state: &Ready, request: &Arc<ModelRequest>) -> Arc<ModelRequest> {
-    let session = request
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.session_id.as_deref());
-    let previous = session.and_then(|id| state.context_anchors.read().unwrap().get(id).cloned());
+    let key = request.metadata.as_ref().and_then(|metadata| {
+        let session = metadata.session_id.as_deref()?;
+        let branch = metadata
+            .extensions
+            .get(BRANCH_EXT)
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        Some(format!("{session}\u{0}{branch}"))
+    });
+    let previous = key
+        .as_deref()
+        .and_then(|key| state.context_anchors.read().unwrap().get(key).cloned());
     let (anchored, stored) =
         crate::media_history::anchor_trailing_context(request, previous.as_ref());
-    if let (Some(id), Some(stored)) = (session, stored) {
+    if let Some(key) = key {
         let mut anchors = state.context_anchors.write().unwrap();
-        if anchors.len() >= 64 && !anchors.contains_key(id) {
-            anchors.clear();
+        match stored {
+            Some(stored) => {
+                if anchors.len() >= 64 && !anchors.contains_key(&key) {
+                    anchors.clear();
+                }
+                anchors.insert(key, stored);
+            }
+            None => {
+                anchors.remove(&key);
+            }
         }
-        anchors.insert(id.to_owned(), stored);
     }
     anchored.map_or_else(|| request.clone(), Arc::new)
 }
