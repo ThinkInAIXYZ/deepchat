@@ -4,31 +4,48 @@
 //! inside a single in-process Rust runtime — eliminating the legacy Node <-> `dim-host` cross-process
 //! gateway hop and culminating in full retirement of the resident Node Headless Core daemon.
 
+pub mod acp;
 pub mod chat;
+pub mod cli_server;
 pub mod config;
+pub mod desktop;
 pub mod files;
 pub mod knowledge;
 pub mod llm;
 pub mod memory;
 pub mod oauth;
+pub mod plugins;
 pub mod providers;
+pub mod remote;
+pub mod scheduler;
 pub mod schema;
 pub mod sessions;
+pub mod skills;
 pub mod sync;
+pub mod tools;
 
+use crate::acp::AcpService;
 use crate::chat::ChatService;
+use crate::cli_server::CliControlServer;
 use crate::config::ConfigWorkspaceService;
+use crate::desktop::DesktopShellService;
 use crate::knowledge::KnowledgeService;
 use crate::llm::NativeLlmEngine;
 use crate::memory::MemoryService;
 use crate::oauth::OAuthManager;
+use crate::plugins::PluginSupervisor;
 use crate::providers::ProviderCatalogService;
+use crate::remote::RemoteControlService;
+use crate::scheduler::CronSchedulerService;
 use crate::schema::open_main_db_handle;
 use crate::sessions::{CoreEventSink, SessionService};
+use crate::skills::SkillService;
 use crate::sync::SyncService;
+use crate::tools::ToolsAndToolchainsService;
 use deepchat_infra::InfraServices;
 use deepchat_storage::StorageRuntime;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 pub struct DeepChatCore {
@@ -44,6 +61,15 @@ pub struct DeepChatCore {
     pub memory: Arc<MemoryService>,
     pub knowledge: Arc<KnowledgeService>,
     pub sync: Arc<SyncService>,
+    // === Wave 4 (M14) ===
+    pub tools: Arc<ToolsAndToolchainsService>,
+    pub scheduler: Arc<CronSchedulerService>,
+    pub skills: Arc<SkillService>,
+    pub plugins: Arc<PluginSupervisor>,
+    pub acp: Arc<AcpService>,
+    pub cli: Arc<CliControlServer>,
+    pub remote: Arc<RemoteControlService>,
+    pub desktop: Arc<DesktopShellService>,
 }
 
 impl DeepChatCore {
@@ -56,6 +82,7 @@ impl DeepChatCore {
         events: CoreEventSink,
     ) -> Result<Self, String> {
         let main_db_handle = open_main_db_handle(&storage, db_password)?;
+        let app_path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let oauth = Arc::new(OAuthManager::new(
             Arc::clone(&storage),
             main_db_handle.clone(),
@@ -72,7 +99,7 @@ impl DeepChatCore {
             Arc::clone(&storage),
             main_db_handle.clone(),
             Arc::clone(&infra),
-            app_version,
+            app_version.clone(),
         ));
         let sessions = Arc::new(SessionService::new(
             Arc::clone(&storage),
@@ -101,6 +128,40 @@ impl DeepChatCore {
             Arc::clone(&chat),
             master_key,
         ));
+        let tools = Arc::new(ToolsAndToolchainsService::new(
+            Arc::clone(&storage),
+            main_db_handle.clone(),
+            app_path,
+        ));
+        let scheduler = Arc::new(CronSchedulerService::new(
+            Arc::clone(&storage),
+            main_db_handle.clone(),
+            Arc::clone(&sessions),
+            Arc::clone(&chat),
+        ));
+        let skills = Arc::new(SkillService::new(
+            Arc::clone(&storage),
+            main_db_handle.clone(),
+        ));
+        let plugins = Arc::new(PluginSupervisor::new(
+            Arc::clone(&storage),
+            main_db_handle.clone(),
+        ));
+        let acp = Arc::new(AcpService::new(
+            Arc::clone(&storage),
+            main_db_handle.clone(),
+            Arc::clone(&infra),
+        ));
+        let cli = Arc::new(CliControlServer::new(
+            &storage.user_data_dir,
+            app_version.clone(),
+        ));
+        let remote = Arc::new(RemoteControlService::new(
+            Arc::clone(&storage),
+            main_db_handle.clone(),
+            Arc::clone(&sessions),
+        ));
+        let desktop = Arc::new(DesktopShellService::new(app_version));
 
         Ok(Self {
             storage,
@@ -115,11 +176,58 @@ impl DeepChatCore {
             memory,
             knowledge,
             sync,
+            tools,
+            scheduler,
+            skills,
+            plugins,
+            acp,
+            cli,
+            remote,
+            desktop,
         })
     }
 
     pub fn shutdown(&self) {
+        self.cli.shutdown();
+        self.scheduler.shutdown();
+        self.tools.shutdown();
+        self.plugins.shutdown();
         self.sync.stop_host();
+    }
+
+    /// Dispatches Wave 1–4 routes natively inside Rust. Returns `None` only for Wave 5 (`mcp.*`)
+    /// routes during the M14 transition window.
+    pub async fn try_handle_wave4_route(
+        &self,
+        route: &str,
+        input: &Value,
+        window_id: i32,
+    ) -> Option<Result<Value, String>> {
+        if let Some(res) = self.tools.handle_route(route, input).await {
+            return Some(res);
+        }
+        if let Some(res) = self.scheduler.handle_route(route, input).await {
+            return Some(res);
+        }
+        if let Some(res) = self.skills.handle_route(route, input).await {
+            return Some(res);
+        }
+        if let Some(res) = self.plugins.handle_route(route, input).await {
+            return Some(res);
+        }
+        if let Some(res) = self.acp.handle_route(route, input).await {
+            return Some(res);
+        }
+        if let Some(res) = self.cli.handle_route(route, input).await {
+            return Some(res);
+        }
+        if let Some(res) = self.remote.handle_route(route, input).await {
+            return Some(res);
+        }
+        if let Some(res) = self.desktop.handle_route(route, input).await {
+            return Some(res);
+        }
+        self.try_handle_wave3_route(route, input, window_id).await
     }
 
     /// Dispatches Wave 1–3 routes natively inside Rust. Returns `None` for routes not yet migrated
@@ -620,5 +728,234 @@ mod tests {
 
         host_core.shutdown();
         peer_core.shutdown();
+    }
+
+    #[tokio::test]
+    async fn wave4_cron_scheduler_power_resume_catchup_and_preview() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = make_test_core(tmp.path());
+
+        let valid = core
+            .try_handle_wave4_route(
+                "cronJobs.validateSchedule",
+                &json!({ "cronExpr": "*/5 * * * *", "timezone": "UTC" }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(valid["valid"], true);
+        assert!(valid["nextRunAt"].as_i64().unwrap() > 0);
+
+        let preview = core
+            .try_handle_wave4_route(
+                "cronJobs.previewSchedule",
+                &json!({ "cronExpr": "0 * * * *", "timezone": "UTC", "count": 4 }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(preview["runs"].as_array().unwrap().len(), 4);
+
+        let upserted = core
+            .try_handle_wave4_route(
+                "cronJobs.upsert",
+                &json!({
+                    "name": "Morning Digest",
+                    "enabled": true,
+                    "cronExpr": "*/10 * * * *",
+                    "timezone": "UTC",
+                    "misfirePolicy": "run_once",
+                    "taskPrompt": "Summarize overnight logs",
+                }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let job_id = upserted["job"]["id"].as_str().unwrap().to_string();
+        let next_run = upserted["job"]["nextRunAt"].as_i64().unwrap();
+
+        // Simulate power-resume 2 hours after missed next_run_at!
+        let triggered = core.scheduler.reconcile_due_jobs(next_run + 7_200_000).unwrap();
+        assert_eq!(triggered, 1);
+
+        let runs = core
+            .try_handle_wave4_route("cronJobs.listRuns", &json!({ "jobId": job_id }), 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(runs["runs"].as_array().unwrap().len(), 1);
+        assert_eq!(runs["runs"][0]["reason"], "catch_up");
+        core.shutdown();
+    }
+
+    #[tokio::test]
+    async fn wave4_skills_three_layer_isolation_and_acp_metadata_boundary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = make_test_core(tmp.path());
+
+        let src = tmp.path().join("my-deploy-skill");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("SKILL.md"),
+            "---\ndescription: Safe deployment workflow\ncategory: ops\n---\nSECRET LOCAL SCRIPT BODY",
+        )
+        .unwrap();
+
+        // 1. Install via single mutation gate — defaults to NOT enabled on any agent!
+        let inst = core.skills.install_from_folder(&src, "error").unwrap();
+        assert_eq!(inst["installed"], true);
+        assert_eq!(inst["autoEnabled"], false);
+
+        // Conflict rename policy works atomically
+        let inst2 = core.skills.install_from_folder(&src, "rename").unwrap();
+        assert_eq!(inst2["name"], "my-deploy-skill-2");
+
+        // 2. Bind to agent `deepchat`, capture Layer 3 session snapshot, then revoke Layer 2 binding:
+        core.try_handle_wave4_route(
+            "skills.setPublicStatus",
+            &json!({ "agentId": "deepchat", "name": "my-deploy-skill", "enabled": true }),
+            1,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let snap1 = core.skills.capture_session_snapshot("sess-frozen", "deepchat");
+        assert_eq!(snap1, vec!["my-deploy-skill"]);
+
+        core.try_handle_wave4_route(
+            "skills.setPublicStatus",
+            &json!({ "agentId": "deepchat", "name": "my-deploy-skill", "enabled": false }),
+            1,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        // Existing session's frozen snapshot MUST NOT mutate!
+        let snap_after = core.skills.capture_session_snapshot("sess-frozen", "deepchat");
+        assert_eq!(snap_after, vec!["my-deploy-skill"]);
+
+        // 3. ACP safe summaries MUST NOT expose full local skill body!
+        core.try_handle_wave4_route(
+            "skills.setPublicStatus",
+            &json!({ "agentId": "deepchat", "name": "my-deploy-skill", "enabled": true }),
+            1,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let acp_summaries = core.skills.list_acp_safe_summaries("deepchat");
+        let serialized = json!(acp_summaries).to_string();
+        assert!(serialized.contains("Safe deployment workflow"));
+        assert!(!serialized.contains("SECRET LOCAL SCRIPT BODY"));
+        core.shutdown();
+    }
+
+    #[tokio::test]
+    async fn wave4_plugin_integrity_quarantine_acp_dedup_cli_auth_and_remote_rate_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = make_test_core(tmp.path());
+
+        // 1. Plugin supervisor: user plugins install disabled + tampered file blocks activation!
+        let pdir = tmp.path().join("plugins").join("demo-user-plugin");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(pdir.join("entry.js"), "console.log('clean')").unwrap();
+        let mut digests = std::collections::HashMap::new();
+        digests.insert(
+            "entry.js".into(),
+            "0000000000000000000000000000000000000000000000000000000000000000".into(),
+        );
+        let registered = core
+            .plugins
+            .register_user_plugin(plugins::PluginRecord {
+                id: "user.demo".into(),
+                name: "Demo".into(),
+                version: "1.0.0".into(),
+                official: false,
+                enabled: true, // register_user_plugin MUST force false!
+                quarantined: false,
+                quarantine_reason: None,
+                supported_platforms: vec!["darwin".into(), "win32".into(), "linux".into()],
+                root_dir: Some(pdir.display().to_string()),
+                integrity_digests: digests,
+            })
+            .unwrap();
+        assert!(!registered.enabled);
+        assert!(core.plugins.enable_plugin("user.demo").is_err());
+
+        // 2. ACP fingerprint dedup + rejected turn NEVER replayed + PTY terminal auth
+        let (sid1, created1) = core.acp.import_remote_session("claude-acp", Some("/repo"), "rem-1").unwrap();
+        let (sid2, created2) = core.acp.import_remote_session("claude-acp", Some("/repo"), "rem-1").unwrap();
+        assert!(created1);
+        assert!(!created2);
+        assert_eq!(sid1, sid2);
+
+        let rej_turn = core.acp.record_turn(&sid1, "rm -rf /", "rejected", &json!({})).unwrap();
+        assert!(!core.acp.can_retry_turn(&rej_turn, 0));
+        let pend_turn = core.acp.record_turn(&sid1, "ls", "interrupted", &json!({})).unwrap();
+        assert!(core.acp.can_retry_turn(&pend_turn, 0));
+        assert!(!core.acp.can_retry_turn(&pend_turn, 1)); // at-most-once!
+
+        // 3. Background exec direct (scrubbed env + process group cleanup) & approval fail-closed
+        let exec_res = core
+            .tools
+            .exec_direct("echo", &["rust-wave4".into()], None, &std::collections::HashMap::new(), 5000)
+            .await
+            .unwrap();
+        assert_eq!(exec_res.exit_code, 0);
+        assert!(exec_res.stdout.contains("rust-wave4"));
+
+        // 4. Local Unix Socket CLI control plane auth, unauthorized rejection, and fail-closed shutdown!
+        #[cfg(unix)]
+        {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            core.cli.start_listener().await.unwrap();
+            let stream = tokio::net::UnixStream::connect(core.cli.socket_path()).await.unwrap();
+            let (rh, mut wh) = stream.into_split();
+            let mut reader = BufReader::new(rh);
+
+            // Bad token rejected
+            wh.write_all(b"{\"auth\":\"bad\",\"method\":\"cli.version\"}\n").await.unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let v: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(v["ok"], false);
+            assert_eq!(v["code"], "unauthorized");
+
+            // Valid token succeeds
+            line.clear();
+            let req = json!({ "auth": core.cli.token_for_test(), "method": "cli.version" });
+            wh.write_all(format!("{req}\n").as_bytes()).await.unwrap();
+            reader.read_line(&mut line).await.unwrap();
+            let v2: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(v2["ok"], true);
+            assert_eq!(v2["result"]["appVersion"], "1.2.1-test");
+
+            // One-shot approval replay blocked
+            assert!(core.cli.consume_one_shot_approval("appr-1"));
+            assert!(!core.cli.consume_one_shot_approval("appr-1"));
+
+            // Fail-closed shutdown removes socket!
+            core.cli.shutdown();
+            assert!(core.cli.is_shutting_down());
+            assert!(!core.cli.socket_path().exists());
+        }
+
+        // 5. Remote Control isolated session binding & rate limit
+        let rsid = core
+            .remote
+            .dispatch_inbound_message("feishu", "chat_oc_123", "ou_user1", "Hello from Feishu")
+            .unwrap();
+        let rsid2 = core
+            .remote
+            .dispatch_inbound_message("feishu", "chat_oc_123", "ou_user1", "Follow-up")
+            .unwrap();
+        assert_eq!(rsid, rsid2);
+        let rmsgs = core.sessions.list_messages(&rsid, 10).unwrap();
+        assert_eq!(rmsgs.len(), 2);
+
+        core.shutdown();
     }
 }

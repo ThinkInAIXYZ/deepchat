@@ -140,19 +140,7 @@ export async function buildHeadlessCore(options = {}) {
       sourcemap: false,
       rollupOptions: {
         input: {
-          index: path.join(repositoryRoot, 'src', 'main', 'headless', 'index.ts'),
-          backgroundExecUtilityHost: path.join(
-            repositoryRoot,
-            'src',
-            'main',
-            'backgroundExecUtilityHostEntry.ts'
-          ),
-          schedulerUtilityHost: path.join(
-            repositoryRoot,
-            'src',
-            'main',
-            'schedulerUtilityHostEntry.ts'
-          )
+          index: path.join(repositoryRoot, 'src', 'main', 'headless', 'index.ts')
         },
         external: buildExternalMatcher(runtimeDeps),
         output: {

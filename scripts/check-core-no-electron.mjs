@@ -118,10 +118,7 @@ for (const file of [...walkTs(mainRoot), ...walkTs(sharedRoot)]) {
 // 2. Transitive closure check starting from coreComposition.ts and headless/index.ts (if present)
 const roots = [
   path.join(mainRoot, 'app', 'coreComposition.ts'),
-  path.join(mainRoot, 'headless', 'index.ts'),
-  path.join(mainRoot, 'fileWatcherUtilityHostEntry.ts'),
-  path.join(mainRoot, 'schedulerUtilityHostEntry.ts'),
-  path.join(mainRoot, 'backgroundExecUtilityHostEntry.ts')
+  path.join(mainRoot, 'headless', 'index.ts')
 ].filter((p) => fs.existsSync(p))
 
 const visited = new Set()

@@ -23,9 +23,7 @@ export default defineConfig({
       },
       rollupOptions: {
         input: {
-          index: resolve('src/main/index.ts'),
-          backgroundExecUtilityHost: resolve('src/main/backgroundExecUtilityHostEntry.ts'),
-          schedulerUtilityHost: resolve('src/main/schedulerUtilityHostEntry.ts')
+          index: resolve('src/main/index.ts')
         },
         external: [],
         output: {

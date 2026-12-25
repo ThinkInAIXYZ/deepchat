@@ -1116,6 +1116,41 @@ mod tests {
         let svg_val: Value = serde_json::from_str(&svg_json).unwrap();
         assert!(!svg_val["content"].as_str().unwrap().contains("script"));
 
+        // M14 Wave 4 Strangler Router verification (Cron, CLI, Toolchains, Plugins, Skills, Remote, ACP)
+        let cron_json = sup
+            .invoke(
+                "cronJobs.validateSchedule".into(),
+                json!({ "cronExpr": "*/15 * * * *", "timezone": "UTC" }).to_string(),
+                Some(1),
+            )
+            .await
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&cron_json).unwrap()["valid"], true);
+
+        let cli_ver_json = sup
+            .invoke("cli.version".into(), "{}".into(), Some(1))
+            .await
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&cli_ver_json).unwrap()["protocolVersion"], 1);
+
+        let plugins_json = sup
+            .invoke("plugins.list".into(), "{}".into(), Some(1))
+            .await
+            .unwrap();
+        assert!(serde_json::from_str::<Value>(&plugins_json).unwrap()["plugins"].is_array());
+
+        let remote_json = sup
+            .invoke("remoteControl.listChannels".into(), "{}".into(), Some(1))
+            .await
+            .unwrap();
+        assert!(serde_json::from_str::<Value>(&remote_json).unwrap()["channels"].as_array().unwrap().len() >= 4);
+
+        let tc_json = sup
+            .invoke("toolchains.getStatus".into(), "{}".into(), Some(1))
+            .await
+            .unwrap();
+        assert!(serde_json::from_str::<Value>(&tc_json).unwrap()["node"].is_object());
+
         sup.shutdown_blocking().unwrap();
         assert_eq!(sup.status().state, "stopped");
     }

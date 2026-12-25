@@ -263,10 +263,10 @@ impl StranglerRouter {
                     .repair_main_schema(None)
                     .map(|report| json!({ "report": report })),
             ),
-            // === Wave 3 (M13): Unified Rust Core (files, knowledge, nowledgeMem, OAuth, Sync, Workspace, Memory health, Public Provider/Model Invoke) ===
-            r if is_wave3_native_route(r) => {
+            // === Wave 3–4 (M13–M14): Unified Rust Core ===
+            r if is_wave3_or_wave4_native_route(r) => {
                 if let Some(core) = &self.core {
-                    core.try_handle_wave3_route(r, input, window_id).await
+                    core.try_handle_wave4_route(r, input, window_id).await
                 } else {
                     None
                 }
@@ -508,7 +508,27 @@ fn normalize_workspace_path(raw: &str) -> String {
         .into_owned()
 }
 
-fn is_wave3_native_route(route: &str) -> bool {
+fn is_wave3_or_wave4_native_route(route: &str) -> bool {
+    // Wave 4 prefixes migrated to native/deepchat-core (M14)
+    if route.starts_with("cronJobs.")
+        || route.starts_with("tools.")
+        || route.starts_with("tool.")
+        || route.starts_with("approvals.")
+        || route.starts_with("toolchains.")
+        || route.starts_with("skills.")
+        || route.starts_with("skillSync.")
+        || route.starts_with("plugins.")
+        || route.starts_with("computerUse.")
+        || route.starts_with("acpAuth.")
+        || route.starts_with("acp.")
+        || route.starts_with("cli.")
+        || route.starts_with("remoteControl.")
+        || route.starts_with("upgrade.")
+        || route.starts_with("performance.")
+        || route.starts_with("shortcut.")
+    {
+        return true;
+    }
     matches!(
         route,
         "device.sanitizeSvg"
