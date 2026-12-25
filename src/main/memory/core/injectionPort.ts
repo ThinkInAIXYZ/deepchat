@@ -115,6 +115,13 @@ export interface MemoryRuntimePort extends MemoryInjectionPort {
   captureExecutionToken(agentId: string): MemoryExecutionToken
   canContinueExecution(token: MemoryExecutionToken): boolean
 
+  /**
+   * Monotonic revision of everything the agent's injected memory and directives are built
+   * from. It changes on every committed memory-domain mutation (write, archive, delete,
+   * directive change) and stays put across reads and access accounting.
+   */
+  captureReadRevision(agentId: string): number
+
   getInjectionTokenBudget(agentId: string): number
 
   buildDirectiveContribution(

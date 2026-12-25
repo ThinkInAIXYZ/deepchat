@@ -35,10 +35,6 @@ export function createDimMemoryRuntime(options: MemoryOptions) {
     string,
     { nativeId: string; branchId: string; generation: number; handle: MemorySessionHandle }
   >()
-  // One contribution per turn: every tool step of a turn asks with the same accepted query, so
-  // re-running retrieval would only refresh accounting while the injected block changes between
-  // requests. A new turn, a new query (steer), or a replaced scope computes again.
-  const turns = new Map<string, { key: string; reply: DimProductContextReply }>()
   const content = new DimContent(options.host)
   const source = new DimMemorySource({ ...options, content })
   const getSession: MemoryRuntimeCoordinatorDependencies['getSession'] = (id) => {
@@ -80,17 +76,27 @@ export function createDimMemoryRuntime(options: MemoryOptions) {
   ): Promise<DimProductContextReply> => {
     const session = getSession(toAppSessionId(binding.sessionId))
     if (!session) throw new Error('Memory context belongs to a closed native scope')
-    const key = [binding.generation, binding.branchId, request.turnId, request.query].join('\u0000')
-    const cached = turns.get(binding.sessionId)
-    if (cached?.key === key) return cached.reply
     const contribution = await coordinator.contribute({
       session: session.handle,
       query: request.query,
       messageId: request.turnId,
-      signal
+      signal,
+      // One slot per native session and turn: a tool continuation of the same accepted input
+      // reuses the block already in its history, while a new turn, a steered input, a replaced
+      // scope or any committed memory/directive change computes again. Parent and child native
+      // sessions keep their own slot.
+      reuse: {
+        key: [
+          request.sessionId,
+          binding.generation,
+          binding.branchId,
+          request.turnId,
+          request.query
+        ].join('\u0000')
+      }
     })
     signal.throwIfAborted()
-    const reply: DimProductContextReply = {
+    return {
       messages: [contribution.memory.content, contribution.directives.content]
         .filter((text): text is string => !!text)
         .map((text) => ({ role: 'user' as const, content: text })),
@@ -101,8 +107,6 @@ export function createDimMemoryRuntime(options: MemoryOptions) {
         .filter((receipt) => receipt.manifest !== null)
         .map(({ content: _content, ...receipt }) => receipt as unknown as JsonValue)
     }
-    turns.set(binding.sessionId, { key, reply })
-    return reply
   }
   const observe = (sessionId: string, event: DimEvent) => {
     if (event.create_at < startedAt) return
@@ -138,7 +142,6 @@ export function createDimMemoryRuntime(options: MemoryOptions) {
     coordinator.beginSessionDestroy(id)
     coordinator.finishSessionDestroy(id)
     handles.delete(id)
-    turns.delete(id)
   }
   return {
     coordinator,
@@ -154,7 +157,6 @@ export function createDimMemoryRuntime(options: MemoryOptions) {
     finishDestroy: (id: string) => {
       coordinator.finishSessionDestroy(id)
       handles.delete(id)
-      turns.delete(id)
     }
   }
 }
