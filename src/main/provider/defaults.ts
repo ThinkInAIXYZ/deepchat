@@ -7,6 +7,7 @@ type ProviderPreset = Pick<LLM_PROVIDER_BASE, 'id' | 'name' | 'baseUrl' | 'model
 
 export const RUAPI_BASE_URL = 'https://www.ruapi.ai/v1'
 export const AIRUB_BASE_URL = 'https://api.airub.ru/v1'
+export const AINESTRA_BASE_URL = 'https://api.ainestracloud.com/v1'
 export const BEATAPI_BASE_URL = 'https://api.beatapi.io/v1'
 export const GUTSVERSE_BASE_URL = 'https://api.gutsverse.com/v1'
 export const XIUAI_BASE_URL = 'https://router-api.xiu.ai/v1'
@@ -977,6 +978,19 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://gutsverse.com/console',
       docs: 'https://gutsverse.com/docs',
       models: 'https://gutsverse.com/models'
+    }
+  },
+  {
+    id: 'ainestra',
+    name: 'Ainestra Cloud',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: AINESTRA_BASE_URL,
+    websites: {
+      official: 'https://ainestracloud.com',
+      apiKey: 'https://api.ainestracloud.com/home',
+      docs: 'https://docs.ainestracloud.com',
+      models: 'https://ainestracloud.com/models/'
     }
   },
   {

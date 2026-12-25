@@ -88,6 +88,7 @@ import hopbaseIcon from '@/assets/llm-icons/hopbase.svg?url'
 import scrokroadIcon from '@/assets/llm-icons/scrokroad.svg?url'
 import beatapiIcon from '@/assets/llm-icons/beatapi.svg?url'
 import gutsverseIcon from '@/assets/llm-icons/gutsverse.svg?url'
+import ainestraIcon from '@/assets/llm-icons/ainestra.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
 import genmagicIcon from '@/assets/llm-icons/genmagic.svg?url'
 import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
@@ -286,6 +287,7 @@ export const modelIcons = {
   scrokroad: scrokroadIcon,
   beatapi: beatapiIcon,
   gutsverse: gutsverseIcon,
+  ainestra: ainestraIcon,
   atlara: atlaraIcon,
   genmagic: genmagicIcon,
   lazu: lazuIcon,
@@ -355,8 +357,18 @@ export const resolveModelIconKey = (source: string | undefined): ModelIconKey | 
     return exactIconKey
   }
 
+  if (normalizedSource.startsWith('ainestra/')) {
+    const remainder = normalizedSource.slice('ainestra/'.length)
+    const resolved =
+      remainder && !remainder.startsWith('ainestra/')
+        ? (resolveModelIconKey(remainder) ?? 'ainestra')
+        : 'ainestra'
+    iconMatchCache.set(normalizedSource, resolved)
+    return resolved
+  }
+
   const matchedIconKey = ICON_CANDIDATE_KEYS.find((key) =>
-    key === 'infer' || key === 'bf16' || key === 'beatapi'
+    key === 'infer' || key === 'bf16' || key === 'beatapi' || key === 'ainestra'
       ? normalizedSource === key || normalizedSource.startsWith(`${key}/`)
       : normalizedSource.includes(key)
   )
@@ -420,7 +432,8 @@ const monoIconUrls = new Set<string>([
   anonrouterIcon,
   amuxaiIcon,
   beatapiIcon,
-  gutsverseIcon
+  gutsverseIcon,
+  ainestraIcon
 ])
 
 export const isMonoModelIconUrl = (iconUrl: string): boolean => monoIconUrls.has(iconUrl)
