@@ -46,9 +46,9 @@ class ProviderDeeplinkError extends Error {
   }
 }
 
-/** Query parsing turns the "+" of an unescaped base64 value into a space. */
-function restoreBase64Plus(value: string): string {
-  return value.trim().replace(/ /g, '+')
+/** Reads a query with base64 values, where an unescaped "+" is a plus sign and not a space. */
+function parseBase64Query(search: string): URLSearchParams {
+  return new URLSearchParams(search.replace(/\+/g, '%2B'))
 }
 
 export class DeeplinkService {
@@ -129,13 +129,13 @@ export class DeeplinkService {
         await this.handleStart(urlObj.searchParams)
       } else if (command === 'mcp') {
         if (subCommand === 'install') {
-          await this.handleMcpInstall(urlObj.searchParams)
+          await this.handleMcpInstall(parseBase64Query(urlObj.search))
         } else {
           console.warn('Unknown MCP subcommand:', subCommand)
         }
       } else if (command === 'provider') {
         if (subCommand === 'install') {
-          await this.handleProviderInstall(urlObj.searchParams)
+          await this.handleProviderInstall(parseBase64Query(urlObj.search))
         } else {
           console.warn('Unknown provider subcommand:', subCommand)
         }
@@ -215,7 +215,7 @@ export class DeeplinkService {
     logger.info('Found code parameter, processing MCP config')
 
     try {
-      const jsonString = Buffer.from(restoreBase64Plus(jsonBase64), 'base64').toString('utf-8')
+      const jsonString = Buffer.from(jsonBase64, 'base64').toString('utf-8')
       const mcpConfig = JSON.parse(jsonString) as MCPInstallConfig
 
       logger.info('Parsed MCP config:', this.redactValueForLog(mcpConfig))
@@ -456,7 +456,7 @@ export class DeeplinkService {
   }
 
   private parseProviderInstallPayload(rawData: string): ProviderInstallDeeplinkPayload {
-    const sanitizedBase64 = restoreBase64Plus(rawData).replace(/\s+/g, '')
+    const sanitizedBase64 = rawData.replace(/\s+/g, '')
     if (!sanitizedBase64) {
       throw new ProviderDeeplinkError('invalid-payload', 'Provider deeplink data is empty.')
     }

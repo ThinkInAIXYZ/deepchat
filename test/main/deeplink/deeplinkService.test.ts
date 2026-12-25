@@ -318,6 +318,25 @@ describe('DeeplinkService', () => {
     expect(JSON.parse(message.mcpConfig).mcpServers.demo.descriptions).toBe('本地文件工具')
   })
 
+  it('opens provider imports whose data has an escaped space', async () => {
+    const deeplinkService = await createDeeplinkService()
+    const payload = {
+      name: 'Proxy',
+      type: 'openai-completions',
+      baseUrl: 'https://proxy.example.com/v1',
+      apiKey: 'sk-import-1234'
+    }
+    const data = Buffer.from(JSON.stringify(payload)).toString('base64')
+
+    await deeplinkService.handleDeepLink(
+      `deepchat://provider/install?v=1&data=${data.slice(0, 20)}%20${data.slice(20)}`
+    )
+
+    expect(presenterMock.windowPresenter.setPendingSettingsProviderInstall).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'custom', name: payload.name })
+    )
+  })
+
   it('stores no-slash MCP install deeplinks until MCP is ready', async () => {
     const deeplinkService = await createDeeplinkService()
     const handleDeepLink = vi.spyOn(deeplinkService, 'handleDeepLink')
