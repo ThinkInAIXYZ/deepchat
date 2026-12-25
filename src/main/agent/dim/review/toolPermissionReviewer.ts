@@ -58,10 +58,10 @@ function sha256Text(value: string): string {
   return createHash('sha256').update(value).digest('hex')
 }
 
-const DECISION_KEY = /decision|outcome|risk_?level/i
+const DECISION_KEYS = ['decision', 'outcome', 'riskLevel', 'risk_level']
 
 function listDecisions(text: string): string[] {
-  return listContainersWithKey(text, /[{}]/, DECISION_KEY)
+  return listContainersWithKey(text, /[{}]/, DECISION_KEYS)
 }
 
 /** Drops the text before a code block unless it has a decision: a stray `{` would swallow the block. */

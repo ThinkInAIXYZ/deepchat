@@ -172,6 +172,20 @@ describe('tool permission reviewer', () => {
       expect(result).toMatchObject({ decision: 'block', riskLevel: 'critical' })
     })
 
+    it.each([
+      ['prose with an unmatched brace', 'This decision concerns the literal } character.'],
+      ['prose with an unclosed brace', "The literal { does not change the decision's outcome."],
+      ['an unrelated key', 'Note: {"decisionCount":1}'],
+      ['a malformed unrelated key', 'Note: {decisionCount: 1}']
+    ])('keeps a block decision before %s', async (_case, note) => {
+      const block = { decision: 'block', riskLevel: 'critical' }
+
+      const plain = await review((decision) => `${decision(block)}\n${note}`)
+      const fenced = await review((decision) => `\`\`\`json\n${decision(block)}\n\`\`\`\n${note}`)
+
+      expect([plain.decision, fenced.decision]).toEqual(['block', 'block'])
+    })
+
     it('does not count a quoted value as a second decision', async () => {
       const result = await review(
         (decision) =>
@@ -189,10 +203,20 @@ describe('tool permission reviewer', () => {
       ['with malformed JSON', '{"decision":"block","riskLevel":"critical",}'],
       ['with escaped quotes', '{\\"decision\\":\\"block\\"}'],
       ['without a colon', '{"decision" "block"}'],
+      ['without quotes', '{decision: block}'],
+      ['without quotes or a colon', '{reason "risky", decision block}'],
+      ['without a comma or a colon', '{"reason":"risky" decision "block"}'],
+      ['with an arrow for a colon', '{"reason":"risky" decision -> block}'],
+      ['without any punctuation', '{\n  reason risky\n  decision block\n}'],
+      ['without punctuation after a comment', '{/* final */ decision block}'],
+      ['cut off without punctuation', '{"reason":"risky" decision block'],
+      ['without its opening quote', '{decision":"block"}'],
+      ['with typographic quotes', '{“decision”：“block”}'],
       ['with a brace in single quotes', "{'reason': '}', 'decision': 'block'}"],
       ['with a brace after an apostrophe', "{'reason': 'it's }', 'decision': 'block'}"],
       ['with escaped keys', '{"decis\\u0069on":"block","riskL\\u0065vel":"critical"}'],
       ['with escaped keys and malformed JSON', '{"decis\\u0069on":"block",}'],
+      ['with hex escaped keys', '{"decis\\x69on":"block"}'],
       ['without its opening brace', '"decision":"block"}'],
       ['cut off', '{"decision":"block","riskLe']
     ])('asks the user when a second decision follows %s', async (_case, second) => {

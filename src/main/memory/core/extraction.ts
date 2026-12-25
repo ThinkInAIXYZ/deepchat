@@ -128,7 +128,7 @@ export type MemoryCandidateParseResult =
         | 'invalid-evidence'
     }
 
-const MEMORY_KEY = /memories|directiveSuggestions|content/i
+const MEMORY_KEYS = ['memories', 'directiveSuggestions', 'content']
 
 export function parseMemoryCandidates(
   raw: string,
@@ -138,7 +138,7 @@ export function parseMemoryCandidates(
 
   let parsed: unknown
   let rawDirectiveSuggestions: unknown[] = []
-  const objectText = extractJsonContainer(raw, 'object', MEMORY_KEY)
+  const objectText = extractJsonContainer(raw, 'object', MEMORY_KEYS)
   if (objectText) {
     try {
       const objectPayload = JSON.parse(objectText) as {
@@ -162,7 +162,7 @@ export function parseMemoryCandidates(
     } catch {}
   }
   if (parsed === undefined) {
-    const arrayText = extractJsonContainer(raw, 'array', MEMORY_KEY)
+    const arrayText = extractJsonContainer(raw, 'array', MEMORY_KEYS)
     if (!arrayText) return { ok: false, reason: 'missing-json-array' }
     try {
       parsed = JSON.parse(arrayText)

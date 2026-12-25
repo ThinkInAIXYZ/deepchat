@@ -74,6 +74,17 @@ describe('parseDecision', () => {
     expect(parseDecisionResult(reply, 3).valid).toBe(false)
   })
 
+  it.each(['Note: {"decisionCount":1}', 'This decision concerns the literal } character.'])(
+    'reads a decision followed by %s',
+    (note) => {
+      const reply = `{"decision":"NOOP","targetIndex":1}\n${note}`
+      expect(parseDecisionResult(reply, 3)).toMatchObject({
+        valid: true,
+        decision: { decision: 'NOOP', targetIndex: 1 }
+      })
+    }
+  )
+
   it('reads the decision when the text around it has braces', () => {
     const reply =
       'Known: {"content":"x"}\n{"decision":"NOOP","targetIndex":1}\nNote: {targetIndex} matches.'

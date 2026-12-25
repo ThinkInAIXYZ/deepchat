@@ -152,7 +152,7 @@ export function parseBatchDecisionResults(
   raw: string,
   inputs: readonly BatchDecisionInput[]
 ): Map<number, BatchMemoryDecisionResult> {
-  const json = extractJsonContainer(raw, 'either', /decision/i)
+  const json = extractJsonContainer(raw, 'either', ['decision'])
   if (!json) return new Map()
   let parsed: unknown
   try {

@@ -35,12 +35,36 @@ function findContainerEnd(text: string, start: number): number {
   return text.length
 }
 
+/** Matches a whole decoded key that is one of `names`. */
+function keyPattern(names: readonly string[]): RegExp {
+  return new RegExp(`^\\s*(?:${names.join('|')})\\s*$`, 'i')
+}
+
 /**
- * Lists the top-level containers of a model reply that have a key matching `key`. The end of a
- * malformed container is unknown, so the rest of the reply counts as part of it. That rest is
- * listed when it mentions `key` or has a unicode escape that could hide it.
+ * Matches one of `names` written as a field in text that is not valid JSON: quoted, first in an
+ * object, after a comma, before a colon or a quote, or before a single word that ends the field or
+ * the line. The same word in a longer sentence does not match, unless the text opens like JSON with
+ * a quoted key. An escape matches too because it could hide a name.
  */
-export function listContainersWithKey(text: string, brackets: RegExp, key: RegExp): string[] {
+function malformedFieldPattern(names: readonly string[]): RegExp {
+  const name = `(?:${names.join('|')})`
+  const before = `(?:["'\`“”‘’<;]|[{,]\\s*)${name}(?!\\w)`
+  const after = `(?<!\\w)${name}(?:["'”’](?!s\\b)|\\W*[:：=]|\\s+["'“‘]|\\s+\\w+\\s*(?:[},]|$))`
+  const inside = `^[{[]\\s*["'“‘]\\w[^]*?(?<!\\w)${name}(?!\\w)`
+  return new RegExp(`${before}|${after}|${inside}|\\\\[ux]\\{?[\\da-f]{2}`, 'im')
+}
+
+/**
+ * Lists the top-level containers of a model reply that have a key in `names`. The end of a
+ * malformed container is unknown, so the rest of the reply counts as part of it. That rest is
+ * listed when it may have one of those fields.
+ */
+export function listContainersWithKey(
+  text: string,
+  brackets: RegExp,
+  names: readonly string[]
+): string[] {
+  const key = keyPattern(names)
   const matches: string[] = []
   let position = 0
   while (position < text.length) {
@@ -53,7 +77,7 @@ export function listContainersWithKey(text: string, brackets: RegExp, key: RegEx
     const keys = readJsonKeys(container)
     if (!keys) {
       const rest = text.slice(isOpening ? start : position)
-      if (key.test(rest) || /\\u[\da-f]{4}/i.test(rest)) matches.push(rest)
+      if (malformedFieldPattern(names).test(rest)) matches.push(rest)
       break
     }
     if (keys.some((name) => key.test(name))) matches.push(container)
@@ -64,17 +88,18 @@ export function listContainersWithKey(text: string, brackets: RegExp, key: RegEx
 
 /**
  * Extracts the JSON container from a model reply. When other brackets around it break the JSON,
- * the only container with a key matching `key` is used, so ambiguous replies stay invalid.
+ * the only container with a key in `names` is used, so ambiguous replies stay invalid.
  */
 export function extractJsonContainer(
   raw: string,
   shape: 'array' | 'object' | 'either',
-  key: RegExp
+  names: readonly string[]
 ): string | null {
   if (!raw) return null
   const fenceMatch = raw.match(/```(?:json)?\s*([\s\S]*?)```/i)
   const body = fenceMatch ? fenceMatch[1] : raw
-  const listMatches = (text: string) => listContainersWithKey(text, /[[\]{}]/, key)
+  const key = keyPattern(names)
+  const listMatches = (text: string) => listContainersWithKey(text, /[[\]{}]/, names)
   const slice = (open: '[' | '{', close: ']' | '}'): string | null => {
     const start = body.indexOf(open)
     const end = body.lastIndexOf(close)

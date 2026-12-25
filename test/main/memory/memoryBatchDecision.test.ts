@@ -55,6 +55,20 @@ describe('batch memory decisions', () => {
     expect(results.get(0)).toMatchObject({ valid: true, decision: { decision: 'NOOP' } })
   })
 
+  it.each([
+    'Note: {"decisionCount":1}',
+    'Note: {decisionCount: 1}',
+    'This decision concerns the literal ] character.'
+  ])('keeps a NOOP list followed by %s', (note) => {
+    const list = '[{"candidateIndex":0,"decision":"NOOP","targetIndex":0}]'
+    for (const reply of [`${list}\n${note}`, `\`\`\`json\n${list}\n\`\`\`\n${note}`]) {
+      expect(parseBatchDecisionResults(reply, [input(0)]).get(0)).toMatchObject({
+        valid: true,
+        decision: { decision: 'NOOP', targetIndex: 0 }
+      })
+    }
+  })
+
   const update =
     '[{"candidateIndex":0,"decision":"UPDATE","targetIndex":0,"mergedContent":"new value"}]'
 
