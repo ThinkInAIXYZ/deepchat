@@ -144,7 +144,7 @@ export class AutomaticSync {
     await this.save()
     this.update(enabled ? 'waiting' : 'off')
     if (enabled) {
-      if (this.disposed || this.pauseRevision !== pauseRevision) return
+      if (this.disposed || (this.pauseRevision !== pauseRevision && !this.started)) return
       this.started = true
       this.connect()
       this.request(true)

@@ -701,6 +701,121 @@ describe('Automatic sync timing contract', () => {
     expect(eventSignals[0]?.aborted).toBe(false)
   })
 
+  it('connects setEnabled when maintenance resumes before preflight finishes', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'deepchat-sync-enable-resume-'))
+    vi.useFakeTimers({
+      toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval']
+    })
+    let available = true
+    let releaseStatus!: () => void
+    const statusGate = new Promise<void>((resolve) => {
+      releaseStatus = resolve
+    })
+    let markStatusStarted!: () => void
+    const statusStarted = new Promise<void>((resolve) => {
+      markStatusStarted = resolve
+    })
+    const eventSignals: Array<AbortSignal | null | undefined> = []
+    const starts: number[] = []
+    let lastStart = 0
+    let statusCalls = 0
+    const data = gzipSync(
+      JSON.stringify({ protocol: 2, replicaId: 'host', after: 0, through: 0, units: [] })
+    )
+    const manifest = {
+      id: createHash('sha256').update(data).digest('hex'),
+      size: data.length,
+      parts: 1,
+      through: 0,
+      replicaId: 'host'
+    }
+    const store = {
+      replicaId: 'peer',
+      subscribe: () => () => {},
+      cursor: () => 0,
+      lastStart: () => lastStart,
+      started: (at: number) => {
+        lastStart = at
+        starts.push(at)
+      },
+      revision: () => 0,
+      exportWithStatus: () => ({
+        batch: { protocol: 2, replicaId: 'peer', after: 0, through: 0, units: [] },
+        blocked: false
+      }),
+      apply: async () => true
+    } as unknown as SyncReplicaStore
+    automatic = new AutomaticSync({
+      directory,
+      store,
+      available: () => available,
+      changed: () => {},
+      connection: async () => ({
+        hostUrl: 'https://sync.example.test',
+        hostId: 'host',
+        token: 'token'
+      }),
+      fetch: async (input, options) => {
+        const route = new URL(String(input)).pathname
+        if (route.endsWith('/status')) {
+          statusCalls += 1
+          if (statusCalls === 1) {
+            markStatusStarted()
+            await statusGate
+          }
+          return Response.json({
+            protocol: 2,
+            hostId: 'host',
+            replicaId: 'host',
+            revision: 0,
+            writable: true
+          })
+        }
+        if (route.endsWith('/events')) {
+          eventSignals.push(options?.signal)
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                const heartbeat = setInterval(
+                  () => controller.enqueue(new TextEncoder().encode(': heartbeat\n\n')),
+                  25_000
+                )
+                options?.signal?.addEventListener(
+                  'abort',
+                  () => {
+                    clearInterval(heartbeat)
+                    controller.close()
+                  },
+                  { once: true }
+                )
+              }
+            }),
+            { headers: { 'content-type': 'text/event-stream' } }
+          )
+        }
+        if (route.endsWith('/part')) return new Response(data)
+        return Response.json(
+          route.endsWith('/cursor') ? { cursor: 0 } : route.endsWith('/download') ? manifest : {}
+        )
+      }
+    })
+
+    const enabling = automatic.setEnabled(true)
+    await statusStarted
+    available = false
+    await automatic.pause()
+    available = true
+    await automatic.start()
+    releaseStatus()
+    await enabling
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(automatic.status()).toMatchObject({ enabled: true, error: null })
+    expect(starts).toHaveLength(1)
+    expect(eventSignals).toHaveLength(1)
+    expect(eventSignals[0]?.aborted).toBe(false)
+  })
+
   it('does not report failure or schedule retry when start overlaps pause of an active exchange', async () => {
     directory = await mkdtemp(join(tmpdir(), 'deepchat-sync-pause-exchange-start-'))
     vi.useFakeTimers({
