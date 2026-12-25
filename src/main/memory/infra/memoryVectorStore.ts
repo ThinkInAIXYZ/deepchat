@@ -2,7 +2,8 @@ import logger from '@shared/logger'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { DuckDBConnection, DuckDBInstance, arrayValue } from '@duckdb/node-api'
+import type { DuckDBConnection, DuckDBInstance } from '@duckdb/node-api'
+import { loadDuckDb } from '@/lib/loadDuckDb'
 
 import type { MemoryPerfObserver } from '../ports'
 import { V1_PRESERVE_IDLE_TIMEOUT_MS } from '../runtimeConstants'
@@ -165,6 +166,7 @@ export class MemoryVectorStore implements IMemoryVectorStore {
     perfObserver?: MemoryPerfObserver
   ): Promise<MemoryVectorStore> {
     assertMemoryVectorDimensions(dimensions)
+    await loadDuckDb()
     fs.mkdirSync(path.dirname(paths.current), { recursive: true })
     let recoveryFilesRemoved = false
 
@@ -560,6 +562,7 @@ export class MemoryVectorStore implements IMemoryVectorStore {
 
   private async connect(fence?: MigrationAbandonFence): Promise<void> {
     fence?.assertActive()
+    const { DuckDBInstance } = await loadDuckDb()
     this.dbInstance = await DuckDBInstance.create(this.dbPath)
     this.instanceOpen = true
     fence?.markProgress()
@@ -695,6 +698,7 @@ export class MemoryVectorStore implements IMemoryVectorStore {
     fence: MigrationAbandonFence
   ): Promise<void> {
     if (!records.length) return
+    const { arrayValue } = await loadDuckDb()
     fence.assertActive()
     const insertPlaceholders = records.map(() => '(?, ?::FLOAT[])').join(', ')
     const insertParams = records.flatMap((record) => [
@@ -720,6 +724,7 @@ export class MemoryVectorStore implements IMemoryVectorStore {
     fence?: MigrationAbandonFence
   ): Promise<void> {
     if (!records.length) return
+    const { arrayValue } = await loadDuckDb()
     fence?.assertActive()
     await this.connection.run('BEGIN TRANSACTION;')
     fence?.assertActive()
@@ -769,6 +774,7 @@ export class MemoryVectorStore implements IMemoryVectorStore {
     options: MemoryVectorQueryOptions
   ): Promise<MemoryVectorMatch[]> {
     try {
+      const { arrayValue } = await loadDuckDb()
       const fn = this.distanceFunction()
       const sql = `
         SELECT memory_id, ${fn}(embedding, ?) AS distance

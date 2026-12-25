@@ -41,6 +41,12 @@ export class AutomaticSync {
   private flushPending = false
   private lastChange = 0
   private disposed = false
+  private started = false
+  private preferencesLoaded = false
+  private preferenceRevision = 0
+  private pauseRevision = 0
+  private pausing: Promise<void> | null = null
+  private preferencesLoad: Promise<void> | null = null
   private readonly unsubscribe: () => void
   private readonly native: SyncNativeBatches
   private readonly outgoing: SyncBatchFiles
@@ -63,27 +69,61 @@ export class AutomaticSync {
     this.native = new SyncNativeBatches(path.join(deps.directory, 'replica-native'), deps.native)
     this.outgoing = new SyncBatchFiles(path.join(deps.directory, 'outgoing'))
     this.incoming = new SyncBatchFiles(path.join(deps.directory, 'incoming'))
-    this.unsubscribe = deps.store.subscribe(() => this.request())
+    this.unsubscribe = deps.store.subscribe(() => {
+      if (this.started) this.request()
+    })
   }
 
   status(): SyncAutomaticStatus {
     return { ...this.state }
   }
 
-  async start(): Promise<void> {
+  async loadPreferences(): Promise<void> {
+    if (this.preferencesLoad) return this.preferencesLoad
+    const load = this.readPreferences()
+    this.preferencesLoad = load
+    try {
+      await load
+    } finally {
+      if (this.preferencesLoad === load) this.preferencesLoad = null
+    }
+  }
+
+  private async readPreferences(): Promise<void> {
+    const revision = this.preferenceRevision
     try {
       const saved = Saved.parse(
         JSON.parse(await readFile(path.join(this.deps.directory, 'automatic.json'), 'utf8'))
       )
-      this.state = { ...this.state, ...saved, phase: saved.enabled ? 'waiting' : 'off' }
+      this.preferencesLoaded = true
+      if (this.preferenceRevision !== revision) return
+      this.state = { ...this.state, ...saved }
+      this.update(saved.enabled ? 'waiting' : 'off')
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
-        this.update('failed', 'sync.tunnel.error.storageFailed')
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        this.preferencesLoaded = true
+        if (this.preferenceRevision !== revision) return
+        if (this.state.error === 'sync.tunnel.error.storageFailed') {
+          this.update(this.state.enabled ? 'waiting' : 'off')
+        }
+        return
+      }
+      if (this.preferenceRevision !== revision) return
+      this.update('failed', 'sync.tunnel.error.storageFailed')
     }
+  }
+
+  async start(): Promise<void> {
+    const pauseRevision = this.pauseRevision
+    if (!this.preferencesLoaded) await this.loadPreferences()
+    while (this.pausing) await this.pausing
+    if (this.disposed || this.pauseRevision !== pauseRevision) return
+    this.started = true
     if (this.state.enabled) this.connect()
   }
 
   async setEnabled(enabled: boolean): Promise<void> {
+    const pauseRevision = this.pauseRevision
     if (enabled) {
       if (this.deps.isEncrypted?.()) throw new Error('sync.tunnel.error.unavailable')
       if (!this.deps.available()) throw new Error('sync.tunnel.error.busy')
@@ -94,6 +134,8 @@ export class AutomaticSync {
       if (info.hostId !== connection.hostId || !info.writable)
         throw new Error('sync.tunnel.error.writeConsentRequired')
     }
+    this.preferenceRevision += 1
+    this.preferencesLoaded = true
     if (!enabled) {
       this.state.enabled = false
       await this.pause()
@@ -102,13 +144,15 @@ export class AutomaticSync {
     await this.save()
     this.update(enabled ? 'waiting' : 'off')
     if (enabled) {
+      if (this.disposed || (this.pauseRevision !== pauseRevision && !this.started)) return
+      this.started = true
       this.connect()
       this.request(true)
     }
   }
 
   request(immediate = false): void {
-    if (!this.state.enabled || this.disposed) return
+    if (!this.state.enabled || !this.started || this.disposed) return
     if (this.deps.isEncrypted?.()) {
       this.update('failed', 'sync.tunnel.error.unavailable')
       return
@@ -135,7 +179,7 @@ export class AutomaticSync {
         this.flushPending = false
         this.task = this.exchange()
           .catch((error) => {
-            if (!this.state.enabled || this.disposed) return
+            if (!this.state.enabled || !this.started || this.disposed) return
             const message = error instanceof Error ? error.message : ''
             this.update(
               message === 'sync.tunnel.error.busy' ? 'busy' : 'failed',
@@ -181,7 +225,7 @@ export class AutomaticSync {
   }
 
   private connect(): void {
-    if (this.stream || this.disposed || !this.state.enabled) return
+    if (this.stream || this.disposed || !this.started || !this.state.enabled) return
     if (this.deps.isEncrypted?.()) {
       this.update('failed', 'sync.tunnel.error.unavailable')
       return
@@ -200,7 +244,7 @@ export class AutomaticSync {
       })
       .finally(() => {
         if (this.stream === controller) this.stream = null
-        if (!this.disposed && this.state.enabled && !controller.signal.aborted) {
+        if (!this.disposed && this.started && this.state.enabled && !controller.signal.aborted) {
           this.retry = setTimeout(
             () => {
               this.retry = null
@@ -516,6 +560,8 @@ export class AutomaticSync {
   }
 
   async pause(): Promise<void> {
+    this.started = false
+    this.pauseRevision += 1
     this.stream?.abort()
     this.transfer?.abort()
     if (this.timer) clearTimeout(this.timer)
@@ -525,8 +571,17 @@ export class AutomaticSync {
     this.timer = this.retry = null
     this.firstPending = 0
     this.flushPending = false
-    await this.task
-    await this.listening
+    const pausing = Promise.all([this.task, this.listening]).then(() => undefined)
+    this.pausing = pausing
+    try {
+      await pausing
+      if (!this.started && this.transferRetry) {
+        clearTimeout(this.transferRetry)
+        this.transferRetry = null
+      }
+    } finally {
+      if (this.pausing === pausing) this.pausing = null
+    }
   }
 
   async close(): Promise<void> {

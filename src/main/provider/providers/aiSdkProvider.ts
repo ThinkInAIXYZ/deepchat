@@ -1,6 +1,4 @@
 import type { ProviderSettingsPort } from '@/provider/settings'
-import { BedrockClient, ListFoundationModelsCommand } from '@aws-sdk/client-bedrock'
-import { fromNodeProviderChain } from '@aws-sdk/credential-providers'
 import { isJevJudgmentModelId } from '@shared/jevProtocol'
 import {
   ModelType,
@@ -1651,6 +1649,11 @@ export class AiSdkProvider extends BaseLLMProvider {
     }
 
     try {
+      const [{ BedrockClient, ListFoundationModelsCommand }, { fromNodeProviderChain }] =
+        await Promise.all([
+          import('@aws-sdk/client-bedrock'),
+          import('@aws-sdk/credential-providers')
+        ])
       const clientConfig: Record<string, unknown> = { region }
       if (useProfile) {
         clientConfig.credentials = fromNodeProviderChain({ profile: credential.profile })

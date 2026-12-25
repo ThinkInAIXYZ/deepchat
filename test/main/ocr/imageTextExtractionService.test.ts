@@ -8,6 +8,7 @@ import {
   type LightOcrRecognitionPort
 } from '../../../src/main/ocr/imageTextExtractionService'
 import { OcrArtifactStore } from '../../../src/main/ocr/ocrArtifactStore'
+import { OcrSourceSnapshotBudget } from '../../../src/main/ocr/ocrSourceSnapshotBudget'
 import type { OcrCacheKeyProvider } from '../../../src/main/ocr/ocrCacheKeyProvider'
 import type {
   LightOcrEngineStatus,
@@ -15,6 +16,12 @@ import type {
   LightOcrTimingUs
 } from '../../../src/main/ocr/lightOcrProtocol'
 import { engine } from './engine'
+
+const loadSharpMock = vi.hoisted(() => vi.fn())
+
+vi.mock('@/lib/loadSharp', () => ({
+  loadSharp: loadSharpMock
+}))
 
 const nullKeyProvider: OcrCacheKeyProvider = { loadOrCreateKey: async () => null }
 
@@ -67,6 +74,7 @@ describe('ImageTextExtractionService', () => {
   let artifactStore: OcrArtifactStore
 
   beforeEach(async () => {
+    loadSharpMock.mockResolvedValue({ versions: { sharp: '0.33.0', vips: '8.15.0' } })
     tempDir = await mkdtemp(path.join(os.tmpdir(), 'deepchat-ocr-service-test-'))
     artifactStore = new OcrArtifactStore({
       dbPath: path.join(tempDir, 'cache.db'),
@@ -75,6 +83,7 @@ describe('ImageTextExtractionService', () => {
   })
 
   afterEach(async () => {
+    loadSharpMock.mockReset()
     await artifactStore.close()
     await rm(tempDir, { recursive: true, force: true })
   })
@@ -134,6 +143,137 @@ describe('ImageTextExtractionService', () => {
     finishRecognition(recognition('shared result'))
     await expect(retained).resolves.toMatchObject({ text: 'shared result' })
     await vi.waitFor(() => expect(service.hasActiveExtractions()).toBe(false))
+    service.close()
+  })
+
+  it('keeps busy state during revision resolution and releases it on failure', async () => {
+    let rejectSharp!: (error: unknown) => void
+    loadSharpMock.mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        rejectSharp = reject
+      })
+    )
+    const processHost = createProcessHost()
+    const service = new ImageTextExtractionService({
+      processHost,
+      artifactStore,
+      lightOcrVersion: '0.3.4',
+      bundleId: 'bundle-1',
+      snapshotReader: async () => ({ bytes: Buffer.from('snapshot'), sourceSha256: 'b'.repeat(64) })
+    })
+    const pending = service.extract({
+      filePath: '/lazy.png',
+      maxFileSize: 1024,
+      backend: 'auto'
+    })
+    const failure = pending.then(
+      () => null,
+      (error: unknown) => error
+    )
+
+    await vi.waitFor(() => expect(loadSharpMock).toHaveBeenCalledTimes(1))
+    await Promise.resolve()
+    expect(service.hasActiveExtractions()).toBe(true)
+
+    rejectSharp(new Error('sharp load failed'))
+    expect(await failure).toBeInstanceOf(Error)
+    expect(service.hasActiveExtractions()).toBe(false)
+    service.close()
+  })
+
+  it('cancels revision resolution without stopping shared Sharp load for other callers', async () => {
+    let rejectSharp!: (error: unknown) => void
+    const sharpLoad = new Promise((_resolve, reject) => {
+      rejectSharp = reject
+    })
+    loadSharpMock.mockReturnValue(sharpLoad)
+    const snapshotBudget = new OcrSourceSnapshotBudget()
+    const processHost = createProcessHost()
+    const service = new ImageTextExtractionService({
+      processHost,
+      artifactStore,
+      lightOcrVersion: '0.3.4',
+      bundleId: 'bundle-1',
+      snapshotBudget,
+      snapshotReader: async () => ({
+        bytes: Buffer.from('snapshot'),
+        sourceSha256: 'd'.repeat(64)
+      })
+    })
+    const cancelledController = new AbortController()
+    const retainedController = new AbortController()
+    const cancelled = service.extract({
+      filePath: '/cancelled.png',
+      maxFileSize: 1024,
+      backend: 'auto',
+      signal: cancelledController.signal
+    })
+    const retained = service.extract({
+      filePath: '/retained.png',
+      maxFileSize: 1024,
+      backend: 'auto',
+      signal: retainedController.signal
+    })
+    const retainedResult = retained.then(
+      () => null,
+      (error: unknown) => error
+    )
+
+    await vi.waitFor(() => expect(loadSharpMock).toHaveBeenCalled())
+    await vi.waitFor(() => expect(snapshotBudget.getStatus().reservedSnapshots).toBe(2))
+    cancelledController.abort()
+
+    await expect(cancelled).rejects.toMatchObject({ code: 'cancelled' })
+    expect(snapshotBudget.getStatus().reservedSnapshots).toBe(1)
+    expect(service.hasActiveExtractions()).toBe(true)
+    expect(processHost.prepare).not.toHaveBeenCalled()
+
+    rejectSharp(new Error('sharp load failed'))
+    expect(await retainedResult).toBeInstanceOf(Error)
+    expect(snapshotBudget.getStatus().reservedSnapshots).toBe(0)
+    expect(service.hasActiveExtractions()).toBe(false)
+    service.close()
+  })
+
+  it('stays busy while Sharp revision resolves and completes extraction after it', async () => {
+    let resolveSharp!: (value: { versions: { sharp: string; vips: string } }) => void
+    loadSharpMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveSharp = resolve
+      })
+    )
+    const processHost = createProcessHost()
+    const service = new ImageTextExtractionService({
+      processHost,
+      artifactStore,
+      lightOcrVersion: '0.3.4',
+      bundleId: 'bundle-1',
+      snapshotReader: async () => ({
+        bytes: Buffer.from('snapshot'),
+        sourceSha256: 'c'.repeat(64)
+      }),
+      preprocessor: async () => ({
+        encoded: Buffer.from('normalized'),
+        mimeType: 'image/png',
+        width: 100,
+        height: 50,
+        strategy: 'bounded-960',
+        preprocessingRevision: 'sharp-png-v1;sharp=0.33.0;vips=8.15.0;bmp=bi-rgb-24-32-v1'
+      })
+    })
+    const pending = service.extract({
+      filePath: '/lazy.png',
+      maxFileSize: 1024,
+      backend: 'auto'
+    })
+
+    await vi.waitFor(() => expect(loadSharpMock).toHaveBeenCalledTimes(1))
+    expect(service.hasActiveExtractions()).toBe(true)
+    expect(processHost.prepare).not.toHaveBeenCalled()
+
+    resolveSharp({ versions: { sharp: '0.33.0', vips: '8.15.0' } })
+    await expect(pending).resolves.toMatchObject({ text: 'recognized text' })
+    expect(service.hasActiveExtractions()).toBe(false)
     service.close()
   })
 

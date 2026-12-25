@@ -21,5 +21,5 @@ export function configureSQLiteConnection(db: Database.Database, password?: stri
   configureDatabaseChangeNotification(db)
   db.pragma('journal_mode = WAL')
   db.pragma('synchronous = NORMAL')
-  db.pragma('cache_size = -65536')
+  db.pragma('cache_size = -16384')
 }
