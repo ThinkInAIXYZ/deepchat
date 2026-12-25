@@ -506,11 +506,74 @@ export class WorkspaceService implements WorkspaceServicePort {
     )
   }
 
+  private resolveAncestorRealpath(targetPath: string): string {
+    const resolved = path.resolve(targetPath)
+    const missingSegments: string[] = []
+    let current = resolved
+
+    while (true) {
+      try {
+        const realCurrent = fs.realpathSync(current)
+        return missingSegments.length > 0
+          ? path.normalize(path.join(realCurrent, ...missingSegments))
+          : path.normalize(realCurrent)
+      } catch {
+        const parent = path.dirname(current)
+        if (parent === current) {
+          return path.normalize(resolved)
+        }
+        missingSegments.unshift(path.basename(current))
+        current = parent
+      }
+    }
+  }
+
+  // X28: resolve ancestor directory symlinks (e.g. /tmp -> /private/tmp or an aliased workspace
+  // subdir) while preserving the final path entry name so tracked symlinks are diffed as the link
+  // itself (mode 120000) rather than dereferenced to their target file.
+  private resolvePathPreservingLeaf(targetPath: string): string {
+    const resolved = path.resolve(targetPath)
+    const parent = path.dirname(resolved)
+    if (parent === resolved) {
+      return path.normalize(resolved)
+    }
+    const realParent = this.resolveAncestorRealpath(parent)
+    return path.normalize(path.join(realParent, path.basename(resolved)))
+  }
+
   private normalizePathForAccess(targetPath: string): string {
+    const resolved = path.resolve(targetPath)
     try {
-      return path.normalize(fs.realpathSync(targetPath))
+      return path.normalize(fs.realpathSync(resolved))
     } catch {
-      return path.normalize(path.resolve(targetPath))
+      // X27 + X28: when targetPath is a dangling symlink, validate its resolved target path so
+      // in-workspace dangling symlinks remain inspectable while escapes outside the workspace
+      // stay blocked. When targetPath is a deleted file (or inside a deleted directory), walk
+      // up to the nearest existing ancestor so symlinked roots (e.g. /tmp -> /private/tmp)
+      // resolve to the canonical workspace root.
+      let probe = resolved
+      const seen = new Set<string>()
+      for (let hops = 0; hops < 8; hops += 1) {
+        if (seen.has(probe)) break
+        seen.add(probe)
+        try {
+          const stat = fs.lstatSync(probe)
+          if (!stat.isSymbolicLink()) {
+            break
+          }
+          const rawTarget = fs.readlinkSync(probe)
+          const nextProbe = path.resolve(path.dirname(probe), rawTarget)
+          try {
+            return path.normalize(fs.realpathSync(nextProbe))
+          } catch {
+            probe = nextProbe
+            continue
+          }
+        } catch {
+          break
+        }
+      }
+      return this.resolveAncestorRealpath(probe)
     }
   }
 
@@ -537,17 +600,7 @@ export class WorkspaceService implements WorkspaceServicePort {
   }
 
   private resolveCanonicalPath(targetPath: string): string {
-    const resolved = path.resolve(targetPath)
-    try {
-      return fs.realpathSync(resolved)
-    } catch {
-      try {
-        const realParent = fs.realpathSync(path.dirname(resolved))
-        return path.join(realParent, path.basename(resolved))
-      } catch {
-        return resolved
-      }
-    }
+    return this.resolveAncestorRealpath(targetPath)
   }
 
   private resolveDisplayRepoRoot(workspacePath: string, repoRoot: string): string {
@@ -568,6 +621,27 @@ export class WorkspaceService implements WorkspaceServicePort {
     }
 
     return repoRoot
+  }
+
+  // X29: map a repo-relative git status entry back into the caller's logical workspace prefix
+  // whenever the changed file lies inside the opened workspace (even when the workspace is a
+  // differently-named symlink pointing to a repo subdirectory, e.g. nested -> scratch/sub).
+  private resolveDisplayChangePath(
+    workspacePath: string,
+    canonicalRepoRoot: string,
+    displayRepoRoot: string,
+    currentRelativePath: string
+  ): string {
+    const resolvedWorkspace = path.resolve(workspacePath)
+    const canonicalWorkspace = this.resolveCanonicalPath(resolvedWorkspace)
+    const canonicalChangePath = path.resolve(canonicalRepoRoot, currentRelativePath)
+
+    if (isPathInsideRoot(canonicalWorkspace, canonicalChangePath)) {
+      const relativeFromWorkspace = path.relative(canonicalWorkspace, canonicalChangePath)
+      return path.resolve(resolvedWorkspace, relativeFromWorkspace)
+    }
+
+    return path.resolve(displayRepoRoot, currentRelativePath)
   }
 
   private toRelativeWorkspacePath(workspaceRoot: string, targetPath: string): string {
@@ -1035,6 +1109,7 @@ export class WorkspaceService implements WorkspaceServicePort {
     if (!repoRoot) {
       return null
     }
+    const canonicalRepoRoot = this.resolveCanonicalPath(repoRoot)
     const displayRepoRoot = this.resolveDisplayRepoRoot(workspacePath, repoRoot)
 
     try {
@@ -1064,7 +1139,12 @@ export class WorkspaceService implements WorkspaceServicePort {
           const previousPath = previousPathPart ? this.normalizeGitPath(previousPathPart) : null
 
           return {
-            path: path.resolve(displayRepoRoot, currentRelativePath),
+            path: this.resolveDisplayChangePath(
+              workspacePath,
+              canonicalRepoRoot,
+              displayRepoRoot,
+              currentRelativePath
+            ),
             relativePath: currentRelativePath,
             previousPath,
             stagedStatus,
@@ -1102,19 +1182,21 @@ export class WorkspaceService implements WorkspaceServicePort {
       return null
     }
 
-    // X25: canonicalize both repoRoot and filePath so symlinked workspace roots (e.g. macOS
-    // /tmp -> /private/tmp) compute repository-relative paths instead of escaping with ../..
+    // X25 + X27 + X28: canonicalize repoRoot and ancestor directories of filePath while
+    // preserving the final entry name so symlinked workspace roots/subdirs resolve cleanly,
+    // deleted files/directories remain diffable, and tracked symlinks are diffed as themselves
+    // (mode 120000) rather than dereferenced to their target file.
     const canonicalRepoRoot = this.resolveCanonicalPath(repoRoot)
     let relativePath: string | null = null
     if (filePath) {
-      const canonicalFilePath = this.resolveCanonicalPath(filePath)
-      if (!isPathInsideRoot(canonicalRepoRoot, canonicalFilePath)) {
+      const canonicalEntryPath = this.resolvePathPreservingLeaf(filePath)
+      if (!isPathInsideRoot(canonicalRepoRoot, canonicalEntryPath)) {
         console.warn(
           `[Workspace] Blocked git diff file outside repository root: ${filePath} (repo: ${canonicalRepoRoot})`
         )
         return null
       }
-      relativePath = this.toRelativeWorkspacePath(canonicalRepoRoot, canonicalFilePath)
+      relativePath = this.toRelativeWorkspacePath(canonicalRepoRoot, canonicalEntryPath)
     }
     const fileArgs = relativePath ? ['--', relativePath] : []
 
