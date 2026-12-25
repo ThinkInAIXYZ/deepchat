@@ -1,11 +1,25 @@
 import { BaseFileAdapter } from './BaseFileAdapter'
 import fs from 'fs/promises'
-import * as XLSX from 'xlsx'
+import type * as XLSX from 'xlsx'
+
+type XlsxModule = typeof import('xlsx')
+let xlsxModulePromise: Promise<XlsxModule> | null = null
+
+function loadXlsx(): Promise<XlsxModule> {
+  xlsxModulePromise ??= import('xlsx')
+    .then((module) => (module.default ? { ...module.default, ...module } : module))
+    .catch((error: unknown) => {
+      xlsxModulePromise = null
+      throw error
+    })
+  return xlsxModulePromise
+}
 
 export class ExcelFileAdapter extends BaseFileAdapter {
   private fileContent: string | undefined
   private maxFileSize: number
   private workbook: XLSX.WorkBook | undefined
+  private xlsx: XlsxModule | undefined
 
   constructor(filePath: string, maxFileSize: number) {
     super(filePath)
@@ -21,6 +35,8 @@ export class ExcelFileAdapter extends BaseFileAdapter {
       const stats = await fs.stat(this.filePath)
       if (stats.size <= this.maxFileSize) {
         try {
+          const XLSX = await loadXlsx()
+          this.xlsx = XLSX
           const buffer = await fs.readFile(this.filePath)
           this.workbook = XLSX.read(buffer)
         } catch (error) {
@@ -33,6 +49,7 @@ export class ExcelFileAdapter extends BaseFileAdapter {
   }
 
   private generateSheetContent(sheet: XLSX.WorkSheet): string {
+    const XLSX = this.xlsx!
     const range = XLSX.utils.decode_range(sheet['!ref'] || 'A1:A1')
     const rows: string[][] = []
 
@@ -66,7 +83,8 @@ export class ExcelFileAdapter extends BaseFileAdapter {
 
   public async getLLMContent(): Promise<string | undefined> {
     const workbook = await this.loadWorkbook()
-    if (!workbook) return this.fileContent
+    if (!workbook || !this.xlsx) return this.fileContent
+    const XLSX = this.xlsx
 
     const fileDescription = `
     # Excel File Description

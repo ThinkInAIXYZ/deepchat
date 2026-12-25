@@ -356,6 +356,47 @@ describe('file adapters', () => {
     }
   })
 
+  it('decodes escaped RTF bytes with the code page of the document or font', async () => {
+    const cases: Array<[string, string]> = [
+      [
+        String.raw`{\rtf1\ansi\ansicpg1252 \'93Don\'92t\'94 \'96 5 \'80, caf\'e9}`,
+        '“Don’t” – 5 €, café'
+      ],
+      [String.raw`{\rtf1\ansi\ansicpg1251 \'cf\'f0\'e8\'e2\'e5\'f2}`, 'Привет'],
+      [String.raw`{\rtf1\ansi\ansicpg936 Hi \'c4\'e3\'ba\'c3, ok}`, 'Hi 你好, ok'],
+      // The second byte of ア is "A", written as a plain character
+      [String.raw`{\rtf1\ansi\ansicpg932 \'83A\'83\'43}`, 'アイ'],
+      // The font wins over the document, only inside its group and until \plain
+      [
+        String.raw`{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fswiss\fcharset0 Arial;}{\f1\fnil\fcharset134 SimSun;}}` +
+          String.raw`\f0 caf\'e9 {\f1 \'c4\'e3}\'e9 \f1\'ba\'c3\plain \'e9}`,
+        'café 你é 好é'
+      ],
+      // A list bullet in a symbol font does not swallow the text after it
+      [
+        String.raw`{\rtf1\ansi\ansicpg936\deff0{\fonttbl\f0\fnil\fcharset134 SimSun;\f1\ftech\fcharset2 Symbol;}` +
+          String.raw`{\f1 \'b7}One \'c4\'e3}`,
+        '·One 你'
+      ],
+      // Half a character at the end of a paragraph leaves the next one alone
+      [String.raw`{\rtf1\ansi\ansicpg936 a\'c4\par b}`, 'a\uFFFD\nb']
+    ]
+    for (const [i, [rtf, expected]] of cases.entries()) {
+      const filePath = await createTempFile(`code-page-${i}.rtf`, rtf)
+      const content = await new RtfFileAdapter(filePath, 1024 * 1024).getContent()
+      expect(content).toBe(expected)
+    }
+  })
+
+  it('keeps RTF characters that are written as control words', async () => {
+    const rtf = String.raw`{\rtf1\ansi \ldblquote Don\rquote t\rdblquote  \endash  10\~km\emdash\lquote x\rquote \bullet  e\_mail}`
+    const filePath = await createTempFile('special.rtf', rtf)
+
+    const content = await new RtfFileAdapter(filePath, 1024 * 1024).getContent()
+
+    expect(content).toBe('“Don’t” – 10\u00a0km—‘x’• e\u2011mail')
+  })
+
   it('extracts text from OpenDocument content.xml', async () => {
     const archive = Buffer.from(
       zipSync({

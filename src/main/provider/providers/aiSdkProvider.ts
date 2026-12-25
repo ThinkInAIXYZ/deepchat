@@ -1,6 +1,4 @@
 import type { ProviderSettingsPort } from '@/provider/settings'
-import { BedrockClient, ListFoundationModelsCommand } from '@aws-sdk/client-bedrock'
-import { fromNodeProviderChain } from '@aws-sdk/credential-providers'
 import { isJevJudgmentModelId } from '@shared/jevProtocol'
 import {
   ModelType,
@@ -160,6 +158,19 @@ function toErrorMessage(error: unknown, fallback: string): string {
   }
   return fallback
 }
+
+const GUTSVERSE_MODEL_IDS = new Set([
+  'deepseek-v4-flash',
+  'deepseek-v4-pro',
+  'deepseek-v4.1-flash',
+  'deepseek-v4.1-flash-1214',
+  'glm-5.3',
+  'glm-5.3-flash',
+  'glm-5.4',
+  'kimi-k3',
+  'kimi-k3.1-pro',
+  'minimax-m3.1-flash'
+])
 
 export class AiSdkProvider extends BaseLLMProvider {
   private definition: AiSdkProviderDefinition
@@ -444,6 +455,11 @@ export class AiSdkProvider extends BaseLLMProvider {
         if (!Array.isArray(families) || !families.includes('chat_completions')) {
           continue
         }
+      }
+
+      // The Guts Verse catalog is wider than this preset; keep the open-weight chat models.
+      if (this.provider.id === 'gutsverse' && !GUTSVERSE_MODEL_IDS.has(model.id)) {
+        continue
       }
 
       // The Fluence catalog lists the protocols each model accepts, and also has an image
@@ -1651,6 +1667,11 @@ export class AiSdkProvider extends BaseLLMProvider {
     }
 
     try {
+      const [{ BedrockClient, ListFoundationModelsCommand }, { fromNodeProviderChain }] =
+        await Promise.all([
+          import('@aws-sdk/client-bedrock'),
+          import('@aws-sdk/credential-providers')
+        ])
       const clientConfig: Record<string, unknown> = { region }
       if (useProfile) {
         clientConfig.credentials = fromNodeProviderChain({ profile: credential.profile })
@@ -2209,6 +2230,18 @@ export class AiSdkProvider extends BaseLLMProvider {
         return {
           usage: `$${usageUsd.toFixed(2)}`
         }
+      }
+      case 'gutsverse': {
+        const credentialError = this.validateCredentials('api-key')
+        if (credentialError) throw new Error(credentialError)
+
+        const { baseUrl } = this.getRuntimeProvider({ providerKind: this.definition.runtimeKind })
+        await this.requestProviderJson(
+          `${baseUrl.replace(/\/+$/, '')}/key`,
+          { method: 'GET' },
+          this.getModelFetchTimeout()
+        )
+        return {}
       }
       case 'amuxai': {
         const credentialError = this.validateCredentials('api-key')

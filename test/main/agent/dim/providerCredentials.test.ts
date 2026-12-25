@@ -6,6 +6,16 @@ import { DimModelCatalog } from '@/agent/dim/modelCatalog'
 import { createHash } from 'node:crypto'
 import { dimDatabase } from './fixtures/database'
 
+const sdkMocks = vi.hoisted(() => ({
+  googleAuth: vi.fn(),
+  fromNodeProviderChain: vi.fn()
+}))
+
+vi.mock('google-auth-library', () => ({ GoogleAuth: sdkMocks.googleAuth }))
+vi.mock('@aws-sdk/credential-providers', () => ({
+  fromNodeProviderChain: sdkMocks.fromNodeProviderChain
+}))
+
 const aws = (): AWS_BEDROCK_PROVIDER => ({
   id: 'aws-bedrock',
   name: 'AWS',
@@ -63,6 +73,58 @@ it('passes explicit AWS credentials and session tokens without an SDK credential
   expect(awsChain).not.toHaveBeenCalled()
   provider.credential!.secretAccessKey = 'rotated'
   expect(await owner.resolve(provider, signal())).toMatchObject({ secretAccessKey: 'rotated' })
+})
+
+it('shares pending Vertex auth construction across concurrent resolves', async () => {
+  sdkMocks.googleAuth.mockReset()
+  sdkMocks.googleAuth.mockImplementation(function () {
+    return { getAccessToken: vi.fn(async () => 'vertex-token') }
+  })
+  const owner = new DimProviderCredentials()
+  const provider: LLM_PROVIDER & { projectId: string } = {
+    id: 'vertex',
+    name: 'Vertex',
+    apiType: 'vertex',
+    apiKey: '',
+    baseUrl: '',
+    enable: true,
+    projectId: 'demo-project'
+  }
+  expect(
+    await Promise.all([owner.resolve(provider, signal()), owner.resolve(provider, signal())])
+  ).toEqual(['vertex-token', 'vertex-token'])
+  expect(sdkMocks.googleAuth).toHaveBeenCalledTimes(1)
+})
+
+it('shares pending Bedrock chain construction and removes rejected entries', async () => {
+  sdkMocks.fromNodeProviderChain.mockReset()
+  const resolve = vi.fn(async () => ({
+    accessKeyId: 'chain-access',
+    secretAccessKey: 'chain-private'
+  }))
+  sdkMocks.fromNodeProviderChain
+    .mockImplementationOnce(() => {
+      throw new Error('chain load failed')
+    })
+    .mockReturnValue(resolve)
+  const owner = new DimProviderCredentials()
+  const provider = aws()
+  provider.credential = {
+    authMode: 'profile',
+    profile: 'work',
+    accessKeyId: '',
+    secretAccessKey: '',
+    region: 'eu-west-2'
+  }
+
+  await expect(
+    Promise.all([owner.resolve(provider, signal()), owner.resolve(provider, signal())])
+  ).rejects.toThrow('Provider credential is unavailable')
+  expect(
+    await Promise.all([owner.resolve(provider, signal()), owner.resolve(provider, signal())])
+  ).toHaveLength(2)
+  expect(sdkMocks.fromNodeProviderChain).toHaveBeenCalledTimes(2)
+  expect(resolve).toHaveBeenCalledTimes(2)
 })
 
 it('lets the AWS SDK own profile and default-chain refresh, scoped to profile and region', async () => {

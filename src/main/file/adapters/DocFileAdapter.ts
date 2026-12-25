@@ -1,6 +1,5 @@
 import { BaseFileAdapter } from './BaseFileAdapter'
 import fs from 'fs/promises'
-import mammoth from 'mammoth'
 import TurndownService from 'turndown'
 
 export class DocFileAdapter extends BaseFileAdapter {
@@ -28,6 +27,9 @@ export class DocFileAdapter extends BaseFileAdapter {
       const stats = await fs.stat(this.filePath)
       if (stats.size <= this.maxFileSize) {
         const buffer = await fs.readFile(this.filePath)
+        type MammothApi = typeof import('mammoth')
+        const mammothModule = (await import('mammoth')) as MammothApi & { default?: MammothApi }
+        const mammoth = mammothModule.default ?? mammothModule
         try {
           const result = await mammoth.convertToHtml(
             {

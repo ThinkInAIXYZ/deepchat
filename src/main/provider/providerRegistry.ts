@@ -7,6 +7,7 @@ import {
   ASSETFEED_BASE_URL,
   BEATAPI_BASE_URL,
   FLUENCE_BASE_URL,
+  GUTSVERSE_BASE_URL,
   HEABSY_BASE_URL,
   HOPBASE_BASE_URL,
   HOPSCOTCH_BASE_URL,
@@ -76,6 +77,7 @@ export type AiSdkKeyStatusStrategy =
   | 'genmagic'
   | 'uberllm'
   | 'amuxai'
+  | 'gutsverse'
 
 export type AiSdkCheckStrategy =
   | 'fetch-models'
@@ -949,6 +951,18 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     createDefinition({
       ...OPENAI_BASE,
       defaultBaseUrl: BEATAPI_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'gutsverse',
+    // /v1/models is public; verify credentials against authenticated GET /v1/key.
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: GUTSVERSE_BASE_URL,
+      checkStrategy: 'key-status',
+      keyStatusStrategy: 'gutsverse',
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
     })

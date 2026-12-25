@@ -33,22 +33,95 @@ const CONTROL_WORD = /\\([a-zA-Z]+)(-?\d+)? ?/y
 // Destination groups whose text is formatting metadata, not document content
 const SKIPPED_DESTINATIONS = new Set(['fonttbl', 'colortbl', 'stylesheet', 'info', 'pict'])
 
+// Characters that have their own control word
+const SPECIAL_CHARACTERS: Record<string, string> = {
+  lquote: '\u2018',
+  rquote: '\u2019',
+  ldblquote: '\u201c',
+  rdblquote: '\u201d',
+  bullet: '\u2022',
+  endash: '\u2013',
+  emdash: '\u2014'
+}
+
+// Windows code page of each \fcharsetN; other values use the code page of the document. Symbol
+// fonts (2) have no code page, but their bytes must not be read as halves of a two-byte character
+const FONT_CHARSET_CODE_PAGES: Record<number, number> = {
+  0: 1252,
+  2: 1252,
+  77: 10000,
+  128: 932,
+  129: 949,
+  134: 936,
+  136: 950,
+  161: 1253,
+  162: 1254,
+  163: 1258,
+  177: 1255,
+  178: 1256,
+  186: 1257,
+  204: 1251,
+  222: 874,
+  238: 1250
+}
+
+const CODE_PAGE_ENCODINGS: Record<number, string> = {
+  874: 'windows-874',
+  932: 'shift_jis',
+  936: 'gbk',
+  949: 'euc-kr',
+  950: 'big5',
+  10000: 'macintosh',
+  65001: 'utf-8'
+}
+
+function codePageEncoding(codePage: number): string {
+  if (codePage >= 1250 && codePage <= 1258) return `windows-${codePage}`
+  return CODE_PAGE_ENCODINGS[codePage] ?? 'windows-1252'
+}
+
 function stripRtfToText(content: string): string {
   let out = ''
   // Raw bytes of the current text run; decoded as UTF-8 when the run ends
   const run: number[] = []
+  // Decoder of the \'hh bytes. It holds back the first byte of a two-byte character
+  let decoder = new TextDecoder('windows-1252')
+  let halfCharacter = false
   const flush = () => {
     if (run.length) {
       out += Buffer.from(run).toString('utf-8')
       run.length = 0
     }
+    if (halfCharacter) {
+      out += decoder.decode()
+      halfCharacter = false
+    }
+  }
+  let documentCodePage = 1252
+  let defaultFont = 0
+  let font: number | undefined
+  const fontCharsets = new Map<number, number>()
+  // Font being defined while inside the font table
+  let fontTableEntry: number | undefined
+  let fontTableDepth = 0
+  const pushEncodedByte = (byte: number) => {
+    if (!halfCharacter) {
+      flush()
+      const charset = fontCharsets.get(font ?? defaultFont)
+      const codePage = FONT_CHARSET_CODE_PAGES[charset ?? -1] ?? documentCodePage
+      const encoding = codePageEncoding(codePage)
+      if (decoder.encoding !== encoding) decoder = new TextDecoder(encoding)
+    }
+    const text = decoder.decode(Uint8Array.of(byte), { stream: true })
+    out += text
+    halfCharacter = text === ''
   }
   let depth = 0
   // Depth of the group being skipped; 0 while emitting text
   let skipDepth = 0
-  // \ucN (fallback length after \uN) is scoped to its group; the default is 1
+  // \ucN (fallback length after \uN) and the font are scoped to their group; the default is 1
   let uc = 1
-  const ucStack: number[] = []
+  const groupStack: Array<{ uc: number; font: number | undefined }> = []
   let i = 0
 
   while (i < content.length) {
@@ -56,15 +129,19 @@ function stripRtfToText(content: string): string {
 
     if (ch === '{') {
       depth++
-      ucStack.push(uc)
+      groupStack.push({ uc, font })
       if (skipDepth === 0) {
         // "{\*" marks an optional destination, "{\fonttbl" etc. are metadata
         const dest = /^\\(?:(\*)|([a-zA-Z]+))/.exec(content.slice(i + 1, i + 24))
         if (dest && (dest[1] || SKIPPED_DESTINATIONS.has(dest[2]))) skipDepth = depth
+        if (dest?.[2] === 'fonttbl') fontTableDepth = depth
       }
       i++
     } else if (ch === '}') {
-      uc = ucStack.pop() ?? 1
+      const outer = groupStack.pop()
+      uc = outer?.uc ?? 1
+      font = outer?.font
+      if (fontTableDepth === depth) fontTableDepth = 0
       if (skipDepth === depth) skipDepth = 0
       depth = Math.max(0, depth - 1)
       i++
@@ -79,7 +156,21 @@ function stripRtfToText(content: string): string {
         // \binN is followed by N raw bytes that may contain braces; they are never text
         if (word[1] === 'bin' && word[2] !== undefined)
           i += Math.max(0, Number.parseInt(word[2], 10))
+        const parameter = word[2] === undefined ? undefined : Number.parseInt(word[2], 10)
+        if (fontTableDepth !== 0 && parameter !== undefined) {
+          if (word[1] === 'f') fontTableEntry = parameter
+          else if (word[1] === 'fcharset' && fontTableEntry !== undefined)
+            fontCharsets.set(fontTableEntry, parameter)
+        }
         if (skipDepth !== 0) continue
+        if (word[1] === 'ansicpg' && parameter !== undefined) documentCodePage = parameter
+        else if (word[1] === 'deff' && parameter !== undefined) defaultFont = parameter
+        else if (word[1] === 'f' && parameter !== undefined) font = parameter
+        else if (word[1] === 'plain') font = undefined
+        else if (Object.hasOwn(SPECIAL_CHARACTERS, word[1])) {
+          flush()
+          out += SPECIAL_CHARACTERS[word[1]]
+        }
         if (word[1] === 'par' || word[1] === 'line') {
           flush()
           out += '\n'
@@ -121,10 +212,7 @@ function stripRtfToText(content: string): string {
       } else if (next === "'") {
         const hex = content.slice(i + 2, i + 4)
         const valid = /^[0-9a-fA-F]{2}$/.test(hex)
-        if (skipDepth === 0 && valid) {
-          flush()
-          out += String.fromCharCode(Number.parseInt(hex, 16))
-        }
+        if (skipDepth === 0 && valid) pushEncodedByte(Number.parseInt(hex, 16))
         // Without two hex digits only the escape itself is consumed, so a brace after it is kept
         i += valid ? 4 : 2
       } else if (next === '\r' || next === '\n') {
@@ -135,16 +223,21 @@ function stripRtfToText(content: string): string {
         }
         i += next === '\r' && content[i + 2] === '\n' ? 3 : 2
       } else {
-        // Escaped symbol: \\ \{ \} are literal, other symbols are formatting
-        if (skipDepth === 0 && next !== undefined && '\\{}'.includes(next)) {
+        // Escaped symbol: \\ \{ \} are literal, \~ and \_ are a non-breaking space and hyphen,
+        // other symbols are formatting
+        if (skipDepth === 0 && next !== undefined && '\\{}~_'.includes(next)) {
           flush()
-          out += next
+          out += next === '~' ? '\u00a0' : next === '_' ? '\u2011' : next
         }
         i += 2
       }
     } else {
       // Raw line breaks in the file are not content; \par marks paragraphs
-      if (skipDepth === 0 && ch !== '\r' && ch !== '\n') run.push(ch.charCodeAt(0))
+      if (skipDepth === 0 && ch !== '\r' && ch !== '\n') {
+        // The second byte of a two-byte character may be written as a plain character
+        if (halfCharacter) pushEncodedByte(ch.charCodeAt(0))
+        else run.push(ch.charCodeAt(0))
+      }
       i++
     }
   }

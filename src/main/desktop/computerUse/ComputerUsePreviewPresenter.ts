@@ -1,6 +1,6 @@
 import { BrowserWindow } from 'electron'
 import { performance } from 'node:perf_hooks'
-import sharp from 'sharp'
+import { loadSharp } from '@/lib/loadSharp'
 import { DEEPCHAT_EVENT_CHANNEL } from '@shared/contracts/channels'
 import { createDeepchatEventEnvelope } from '@shared/contracts/events'
 import logger from '@shared/logger'
@@ -428,6 +428,7 @@ export class ComputerUsePreviewPresenter
     const startedAt = performance.now()
     try {
       const source = this.decodeBase64(snapshot.image.data)
+      const sharp = await loadSharp()
       const image = sharp(source, {
         failOn: 'warning',
         limitInputPixels: INPUT_MAX_PIXELS

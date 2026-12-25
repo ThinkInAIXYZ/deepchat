@@ -1,7 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const duckDbMocks = vi.hoisted(() => ({
   create: vi.fn()
+}))
+const loadDuckDbMock = vi.hoisted(() => vi.fn())
+
+vi.mock('@/lib/loadDuckDb', () => ({
+  loadDuckDb: loadDuckDbMock
 }))
 
 vi.mock('@duckdb/node-api', () => ({
@@ -485,9 +490,17 @@ async function setupPackagedBase64Fixture(asset: Buffer) {
   return { actualFs, userDataDir, readFile, mkdir, writeFile, rename }
 }
 
+beforeEach(() => {
+  loadDuckDbMock.mockResolvedValue({
+    DuckDBInstance: { create: duckDbMocks.create },
+    arrayValue: (values: number[]) => values
+  })
+})
+
 afterEach(() => {
   mutableApp.isPackaged = false
   duckDbMocks.create.mockReset()
+  loadDuckDbMock.mockReset()
   vi.restoreAllMocks()
 })
 
@@ -667,6 +680,49 @@ describe('MemoryVectorStore v2 staged publish', () => {
       actualFs.rmSync(root, { recursive: true, force: true })
     }
   })
+
+  it.each([
+    {
+      name: 'current v2 open',
+      residue: (paths: MemoryVectorStorePaths) => [paths.current, paths.legacy]
+    },
+    {
+      name: 'quarantine marker sweep',
+      residue: (paths: MemoryVectorStorePaths) => [
+        paths.current,
+        paths.legacy,
+        paths.staging,
+        paths.quarantine
+      ]
+    },
+    {
+      name: 'legacy v1 preserve',
+      residue: (paths: MemoryVectorStorePaths) => [paths.legacy]
+    }
+  ])(
+    'propagates DuckDB load failure without recovery side effects during $name',
+    async ({ residue }) => {
+      const actualFs = await setupRealFileSystem()
+      const root = actualFs.mkdtempSync(path.join(os.tmpdir(), 'deepchat-memory-load-failure-'))
+      const paths = createMemoryVectorStorePaths(root, 'agent-a')
+      const files = residue(paths)
+      for (const filePath of files) fs.writeFileSync(filePath, `intact:${filePath}`)
+      const loadError = new Error('Cannot find module @duckdb/node-api')
+      loadDuckDbMock.mockRejectedValue(loadError)
+
+      try {
+        await expect(MemoryVectorStore.create(paths, 2, EMB)).rejects.toBe(loadError)
+        expect(duckDbMocks.create).not.toHaveBeenCalled()
+        for (const filePath of files) {
+          expect(fs.existsSync(filePath)).toBe(true)
+          expect(fs.readFileSync(filePath, 'utf8')).toBe(`intact:${filePath}`)
+        }
+        expect(fs.existsSync(paths.quarantine)).toBe(files.includes(paths.quarantine))
+      } finally {
+        actualFs.rmSync(root, { recursive: true, force: true })
+      }
+    }
+  )
 
   it('retains a deleted agent marker when its startup file sweep is blocked', async () => {
     const actualFs = await setupRealFileSystem()
