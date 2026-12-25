@@ -13,6 +13,7 @@ import {
   KUNAVO_BASE_URL,
   RUAPI_BASE_URL,
   SCROKROAD_BASE_URL,
+  SIDEHOP_BASE_URL,
   XIUAI_BASE_URL
 } from './defaults'
 
@@ -909,6 +910,21 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none',
       checkModelId: 'deepseek/deepseek-v4.1-flash-uncensored',
+      checkPrompt: 'Hello',
+      checkTemperature: 0.2,
+      checkMaxTokens: 16
+    })
+  ],
+  [
+    'sidehop',
+    // GET /v1/models is public; validate credentials with a minimal chat completion.
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: SIDEHOP_BASE_URL,
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      checkModelId: 'gpt-oss-20b',
       checkPrompt: 'Hello',
       checkTemperature: 0.2,
       checkMaxTokens: 16

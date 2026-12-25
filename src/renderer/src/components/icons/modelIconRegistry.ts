@@ -83,6 +83,7 @@ import hopscotchIcon from '@/assets/llm-icons/hopscotch.svg?url'
 import amuxaiIcon from '@/assets/llm-icons/amuxai.svg?url'
 import inferencenetIcon from '@/assets/llm-icons/inferencenet.svg?url'
 import bf16Icon from '@/assets/llm-icons/bf16.svg?url'
+import sidehopIcon from '@/assets/llm-icons/sidehop.svg?url'
 import kunavoIcon from '@/assets/llm-icons/kunavo.svg?url'
 import hopbaseIcon from '@/assets/llm-icons/hopbase.svg?url'
 import scrokroadIcon from '@/assets/llm-icons/scrokroad.svg?url'
@@ -281,6 +282,7 @@ export const modelIcons = {
   amuxai: amuxaiIcon,
   inferencenet: inferencenetIcon,
   bf16: bf16Icon,
+  sidehop: sidehopIcon,
   kunavo: kunavoIcon,
   hopbase: hopbaseIcon,
   scrokroad: scrokroadIcon,

@@ -14,6 +14,7 @@ export const FLUENCE_BASE_URL = 'https://api.fluence.cloud/v1'
 export const ASSETFEED_BASE_URL = 'https://api.assetfeed.com/api/v1/models'
 export const HEABSY_BASE_URL = 'https://api.heabsy.com/v1'
 export const KUNAVO_BASE_URL = 'https://api.kunavo.com/v1'
+export const SIDEHOP_BASE_URL = 'https://api.sidehop.com/v1'
 export const HOPBASE_BASE_URL = 'https://api.hop-base.com/v1'
 export const SCROKROAD_BASE_URL = 'https://api.scrokroad.com/v1'
 export const HOPSCOTCH_BASE_URL = 'https://api.hopscotchlabs.ai/v1'
@@ -920,6 +921,19 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://bf16.ai/dashboard/keys',
       docs: 'https://bf16.ai/docs',
       models: 'https://bf16.ai/models'
+    }
+  },
+  {
+    id: 'sidehop',
+    name: 'Sidehop',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: SIDEHOP_BASE_URL,
+    websites: {
+      official: 'https://sidehop.com',
+      apiKey: 'https://sidehop.com/dashboard/keys/',
+      docs: 'https://sidehop.com/docs/',
+      models: 'https://sidehop.com/models/'
     }
   },
   {

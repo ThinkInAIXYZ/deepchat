@@ -278,6 +278,26 @@ describe('DEFAULT_PROVIDERS', () => {
     )
   })
 
+  it('includes Sidehop as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'sidehop',
+        name: 'Sidehop',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://api.sidehop.com/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://sidehop.com',
+          apiKey: 'https://sidehop.com/dashboard/keys/',
+          docs: 'https://sidehop.com/docs/',
+          models: 'https://sidehop.com/models/',
+          defaultBaseUrl: 'https://api.sidehop.com/v1'
+        })
+      })
+    )
+  })
+
   it('includes bf16.ai as a disabled built-in OpenAI-compatible provider', () => {
     expect(DEFAULT_PROVIDERS).toContainEqual(
       expect.objectContaining({

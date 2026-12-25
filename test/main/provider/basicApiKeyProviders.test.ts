@@ -2144,6 +2144,59 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it.each([
+    ['default', undefined, 'https://api.sidehop.com/v1/models'],
+    ['empty', '', 'https://api.sidehop.com/v1/models'],
+    ['whitespace', '   ', 'https://api.sidehop.com/v1/models'],
+    ['proxy', 'https://proxy.test/sidehop/v1/', 'https://proxy.test/sidehop/v1/models']
+  ])('resolves Sidehop discovery for a %s base URL', async (_label, baseUrl, url) => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'sidehop')!
+    expect(defaults).toMatchObject({
+      apiType: 'openai-completions',
+      baseUrl: 'https://api.sidehop.com/v1'
+    })
+    const config = {
+      ...defaults,
+      ...(baseUrl === undefined ? {} : { baseUrl }),
+      apiKey: 'test-key'
+    }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      routeStrategy: 'none',
+      embeddingStrategy: 'none',
+      checkModelId: 'gpt-oss-20b'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'glm-5.3', object: 'model', owned_by: 'Z.ai' },
+          { id: 'gpt-oss-20b', object: 'model', owned_by: 'OpenAI' },
+          { id: 'deepseek-v4.1-flash-uncensored', object: 'model', owned_by: 'DeepSeek' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'glm-5.3', providerId: 'sidehop' }),
+      expect.objectContaining({ id: 'gpt-oss-20b', providerId: 'sidehop' }),
+      expect.objectContaining({ id: 'deepseek-v4.1-flash-uncensored', providerId: 'sidehop' })
+    ])
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledWith(
+      url,
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('resolves bf16.ai with OpenAI-compatible discovery and a text-generation check', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'bf16')!
     expect(defaults).toBeDefined()
