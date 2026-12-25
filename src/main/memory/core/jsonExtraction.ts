@@ -1,14 +1,21 @@
-function isJson(text: string): boolean {
+/** Keys at any depth of a JSON text, or null when it is not valid JSON. */
+function readJsonKeys(text: string): string[] | null {
+  const keys: string[] = []
   try {
-    JSON.parse(text)
-    return true
+    JSON.parse(text, (key, value) => {
+      keys.push(key)
+      return value
+    })
+    return keys
   } catch {
-    return false
+    return null
   }
 }
 
 /** Index right after the container opened at `start`, or the end of the text if it never closes. */
-function findContainerEnd(text: string, start: number, open: string, close: string): number {
+function findContainerEnd(text: string, start: number): number {
+  const open = text[start]
+  const close = open === '{' ? '}' : ']'
   let depth = 0
   let inString = false
   for (let index = start; index < text.length; index += 1) {
@@ -28,43 +35,63 @@ function findContainerEnd(text: string, start: number, open: string, close: stri
   return text.length
 }
 
-/** Lists the top-level bracketed parts of a model reply, including malformed and unclosed ones. */
-export function listContainers(text: string, open: '[' | '{', close: ']' | '}'): string[] {
-  const containers: string[] = []
-  let start = text.indexOf(open)
-  while (start >= 0) {
-    const end = findContainerEnd(text, start, open, close)
-    containers.push(text.slice(start, end))
-    start = text.indexOf(open, end)
+/**
+ * Lists the top-level containers of a model reply that have a key matching `key`. The end of a
+ * malformed container is unknown, so the rest of the reply counts as part of it. That rest is
+ * listed when it mentions `key` or has a unicode escape that could hide it.
+ */
+export function listContainersWithKey(text: string, brackets: RegExp, key: RegExp): string[] {
+  const matches: string[] = []
+  let position = 0
+  while (position < text.length) {
+    const offset = text.slice(position).search(brackets)
+    if (offset < 0) break
+    const start = position + offset
+    const isOpening = text[start] === '{' || text[start] === '['
+    const end = isOpening ? findContainerEnd(text, start) : start + 1
+    const container = text.slice(start, end)
+    const keys = readJsonKeys(container)
+    if (!keys) {
+      const rest = text.slice(isOpening ? start : position)
+      if (key.test(rest) || /\\u[\da-f]{4}/i.test(rest)) matches.push(rest)
+      break
+    }
+    if (keys.some((name) => key.test(name))) matches.push(container)
+    position = end
   }
-  return containers
+  return matches
 }
 
 /**
  * Extracts the JSON container from a model reply. When other brackets around it break the JSON,
- * the only container that matches `expected` is used, so ambiguous replies stay invalid.
+ * the only container with a key matching `key` is used, so ambiguous replies stay invalid.
  */
 export function extractJsonContainer(
   raw: string,
   shape: 'array' | 'object' | 'either',
-  expected: RegExp
+  key: RegExp
 ): string | null {
   if (!raw) return null
   const fenceMatch = raw.match(/```(?:json)?\s*([\s\S]*?)```/i)
   const body = fenceMatch ? fenceMatch[1] : raw
-  const find = (open: '[' | '{', close: ']' | '}'): string | null => {
+  const listMatches = (text: string) => listContainersWithKey(text, /[[\]{}]/, key)
+  const slice = (open: '[' | '{', close: ']' | '}'): string | null => {
     const start = body.indexOf(open)
     const end = body.lastIndexOf(close)
-    if (start < 0 || end <= start) return null
-    const widest = body.slice(start, end + 1)
-    if (isJson(widest)) return widest
-    const matches = listContainers(raw, open, close).filter((text) => expected.test(text))
+    return start >= 0 && end > start ? body.slice(start, end + 1) : null
+  }
+
+  if (shape === 'either') {
+    if (listMatches(body).length > 1) return null
+    const widest = slice('[', ']') ?? slice('{', '}')
+    if (widest === null || readJsonKeys(widest)?.some((name) => key.test(name))) return widest
+    const matches = listMatches(raw)
     return matches.length === 1 ? matches[0] : widest
   }
-  if (shape === 'array') return find('[', ']')
-  if (shape === 'object') return find('{', '}')
-  const array = find('[', ']')
-  if (array !== null && expected.test(array)) return array
-  const object = find('{', '}')
-  return object !== null && expected.test(object) ? object : (array ?? object)
+
+  const open = shape === 'array' ? '[' : '{'
+  const widest = shape === 'array' ? slice('[', ']') : slice('{', '}')
+  if (widest === null || readJsonKeys(widest)) return widest
+  const matches = listMatches(raw)
+  return matches.length === 1 && matches[0].startsWith(open) ? matches[0] : widest
 }

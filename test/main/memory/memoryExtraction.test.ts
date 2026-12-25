@@ -52,6 +52,19 @@ describe('parseMemoryCandidates', () => {
     }
   })
 
+  it.each(['', '\nNote: [1] is the source.'])('keeps every member of a legacy array%s', (note) => {
+    const array = '[{"content":"one","memories":[]},{"content":"two"}]'
+    expect(parseMemoryCandidates(`${array}${note}`)).toMatchObject({
+      ok: true,
+      candidates: [{ content: 'one' }, { content: 'two' }]
+    })
+  })
+
+  it('rejects a memories object next to a separate legacy array', () => {
+    const reply = '{"memories":[{"content":"one"}]}\n[{"content":"two"}]'
+    expect(parseMemoryCandidates(reply)).toEqual({ ok: false, reason: 'invalid-json' })
+  })
+
   it.each([
     ['malformed', '[{"content":"uses redis",}]\nNote: [1] is the source.'],
     ['truncated', '[{"content":"uses redis","evidenceIds":["m1"],"kind":"sem']

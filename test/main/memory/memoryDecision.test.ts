@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildDecisionPrompt, parseDecision } from '@/memory/core/decision'
+import { buildDecisionPrompt, parseDecision, parseDecisionResult } from '@/memory/core/decision'
 import { ATEMPORAL_MEMORY_METADATA } from '@/memory/core/temporal'
 
 describe('buildDecisionPrompt', () => {
@@ -63,6 +63,15 @@ describe('parseDecision', () => {
     expect(parseDecision('{"decision":"SUPERSEDE","targetIndex":5}', 3).decision).toBe('ADD')
     expect(parseDecision('{"decision":"NOOP","targetIndex":-1}', 3).decision).toBe('ADD')
     expect(parseDecision('{"decision":"UPDATE","targetIndex":1.5}', 3).decision).toBe('ADD')
+  })
+
+  it.each([
+    '{"decis\\u0069on":"NOOP","targetIndex":0}',
+    '{"decision" "NOOP"}',
+    "{'reason': '}', 'decision': 'NOOP'}"
+  ])('rejects a decision followed by %s', (second) => {
+    const reply = `{"decision":"UPDATE","targetIndex":1,"mergedContent":"new"}\n${second}`
+    expect(parseDecisionResult(reply, 3).valid).toBe(false)
   })
 
   it('reads the decision when the text around it has braces', () => {

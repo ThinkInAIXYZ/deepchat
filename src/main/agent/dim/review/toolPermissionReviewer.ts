@@ -4,7 +4,7 @@ import type { ProviderExecutionPort } from '@shared/types/provider'
 import type { ChatMessage } from '@shared/types/core/chat-message'
 import type { ToolPermissionReviewRequest, ToolPermissionReviewResult } from './types'
 import type { AgentSettingsPort } from '@/agent/settings'
-import { listContainers } from '@/memory/core/jsonExtraction'
+import { listContainersWithKey } from '@/memory/core/jsonExtraction'
 import {
   buildJevPermissionQuestions,
   composeJevReviewDecision,
@@ -58,11 +58,10 @@ function sha256Text(value: string): string {
   return createHash('sha256').update(value).digest('hex')
 }
 
-// Matches the text, not parsed JSON, so a malformed or truncated decision still counts as one.
-const DECISION_FIELD = /(?:decision|outcome|risk_?level)\W*:/i
+const DECISION_KEY = /decision|outcome|risk_?level/i
 
 function listDecisions(text: string): string[] {
-  return listContainers(text, '{', '}').filter((container) => DECISION_FIELD.test(container))
+  return listContainersWithKey(text, /[{}]/, DECISION_KEY)
 }
 
 /** Drops the text before a code block unless it has a decision: a stray `{` would swallow the block. */

@@ -188,6 +188,12 @@ describe('tool permission reviewer', () => {
       ['without the action hash', '{"decision":"block","riskLevel":"critical"}'],
       ['with malformed JSON', '{"decision":"block","riskLevel":"critical",}'],
       ['with escaped quotes', '{\\"decision\\":\\"block\\"}'],
+      ['without a colon', '{"decision" "block"}'],
+      ['with a brace in single quotes', "{'reason': '}', 'decision': 'block'}"],
+      ['with a brace after an apostrophe', "{'reason': 'it's }', 'decision': 'block'}"],
+      ['with escaped keys', '{"decis\\u0069on":"block","riskL\\u0065vel":"critical"}'],
+      ['with escaped keys and malformed JSON', '{"decis\\u0069on":"block",}'],
+      ['without its opening brace', '"decision":"block"}'],
       ['cut off', '{"decision":"block","riskLe']
     ])('asks the user when a second decision follows %s', async (_case, second) => {
       const allow = { decision: 'auto_allow', riskLevel: 'low' }

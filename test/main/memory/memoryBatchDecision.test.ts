@@ -55,6 +55,20 @@ describe('batch memory decisions', () => {
     expect(results.get(0)).toMatchObject({ valid: true, decision: { decision: 'NOOP' } })
   })
 
+  const update =
+    '[{"candidateIndex":0,"decision":"UPDATE","targetIndex":0,"mergedContent":"new value"}]'
+
+  it.each([
+    ['', '{"candidateIndex":0,"decision":"NOOP","targetIndex":0}'],
+    [' with an escaped key', '{"candidateIndex":0,"decis\\u0069on":"NOOP","targetIndex":0}'],
+    [' without a colon', '{"candidateIndex":0,"decision" "NOOP"}'],
+    [' with a brace in single quotes', "{'reason': '}', 'decision': 'NOOP'}"]
+  ])('rejects a list followed by a conflicting object%s', (_case, conflict) => {
+    for (const reply of [`${update}\n${conflict}\nNote: [1]`, `${update}\n${conflict}`]) {
+      expect(parseBatchDecisionResults(reply, [input(0)]).size).toBe(0)
+    }
+  })
+
   it('renders indexed candidates and untrusted-data guidance', () => {
     const base = input(3)
     const temporal: BatchDecisionInput = {
