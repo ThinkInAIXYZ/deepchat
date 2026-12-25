@@ -39,6 +39,8 @@ struct Ready {
     files: Arc<FileStorage>,
     artifacts: Arc<MediaFiles>,
     image_limits: RwLock<HashMap<(String, String), usize>>,
+    /// Where each session last put its product context, so an unchanged block keeps its place.
+    context_anchors: RwLock<HashMap<String, crate::media_history::ContextAnchor>>,
     stop: CancellationToken,
     work: TaskTracker,
 }
@@ -107,6 +109,7 @@ impl DynPlugin for Startup {
                 files: ctx.require_at(&self.files)?,
                 artifacts: ctx.require_at(&self.artifacts)?,
                 image_limits: RwLock::new(HashMap::new()),
+                context_anchors: RwLock::new(HashMap::new()),
                 stop: ctx.cancellation_token(),
                 work: TaskTracker::new(),
             });
@@ -135,6 +138,26 @@ fn ready(shared: &Shared) -> Result<Arc<Ready>, HostError> {
         .clone()
         .filter(|state| !state.stop.is_cancelled())
         .ok_or_else(|| HostError::Cancelled("Native media conversation host closed".into()))
+}
+
+/// Anchors the trailing product context for this session: an unchanged block keeps the place it
+/// already had in the conversation, a changed one moves to the current user message.
+fn anchor(state: &Ready, request: &Arc<ModelRequest>) -> Arc<ModelRequest> {
+    let session = request
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.session_id.as_deref());
+    let previous = session.and_then(|id| state.context_anchors.read().unwrap().get(id).cloned());
+    let (anchored, stored) =
+        crate::media_history::anchor_trailing_context(request, previous.as_ref());
+    if let (Some(id), Some(stored)) = (session, stored) {
+        let mut anchors = state.context_anchors.write().unwrap();
+        if anchors.len() >= 64 && !anchors.contains_key(id) {
+            anchors.clear();
+        }
+        anchors.insert(id.to_owned(), stored);
+    }
+    anchored.map_or_else(|| request.clone(), Arc::new)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -511,8 +534,7 @@ impl ModelDriver for Driver {
             };
             let Some(plan) = conversation(&state, &model)? else {
                 let rewritten = rewrite(&state, request, &cancel).await?;
-                let mut current = crate::media_history::anchor_trailing_context(&rewritten)
-                    .map_or(rewritten, Arc::new);
+                let mut current = anchor(&state, &rewritten);
                 let mut attempts = 0usize;
                 let (buffered, stream, emitted_output) = loop {
                     if cancel.is_cancelled() {
