@@ -49,7 +49,6 @@ import {
 
 const MEMORY_INJECTION_ACCESS_TURN_TTL_MS = 30 * 60 * 1000
 const MEMORY_INJECTION_ACCESS_MAX_TURNS_PER_SESSION = 128
-const CONTRIBUTION_REUSE_MAX_ENTRIES = 64
 export const MEMORY_INJECTION_TIMEOUT_MS = 4_000
 const MEMORY_INGESTION_PROJECTION_RETRY_COOLDOWN_MS = 30_000
 const MEMORY_INGESTION_PROJECTION_FAILURE_CACHE_LIMIT = 256
@@ -66,21 +65,6 @@ interface MemoryAdmissionWindow {
   chunks: MemoryExtractionChunk[]
   hadToolUse: boolean
   visibleTextChars: number
-}
-
-/**
- * A caller-scoped slot for reusing one contribution, e.g. one model turn: the same key asks for
- * the block that is already in that request history instead of one more retrieval.
- */
-export interface MemoryContributionReuse {
-  readonly key: string
-}
-
-interface ReusedContribution {
-  readonly sessionId: string
-  readonly session: MemorySessionHandle
-  readonly revision: string
-  readonly contribution: MemoryPromptContribution
 }
 
 export interface MemoryRuntimeCoordinatorDependencies {
@@ -118,7 +102,6 @@ export class MemoryRuntimeCoordinator implements MemoryPromptContributor, Memory
   private readonly agentReassignmentDepthBySession = new Map<string, number>()
   private readonly ingestionProjectionRetryAfter = new Map<string, number>()
   private readonly injectionAccessByTurn = new Map<string, MemoryInjectionAccessTurnEntry>()
-  private readonly reusedContributions = new Map<string, ReusedContribution>()
   private acceptingIngestion = true
   private ingestionAdmissionGeneration = 0
 
@@ -146,7 +129,6 @@ export class MemoryRuntimeCoordinator implements MemoryPromptContributor, Memory
 
   beginSessionDestroy(sessionId: string): void {
     this.bumpSessionEpoch(sessionId)
-    this.clearReusedContributions(sessionId)
     for (const [queueId, entry] of this.extractionQueue) {
       if (entry.sessionId === sessionId) this.extractionQueue.delete(queueId)
     }
@@ -156,7 +138,6 @@ export class MemoryRuntimeCoordinator implements MemoryPromptContributor, Memory
   finishSessionDestroy(sessionId: string): void {
     this.clearProjectionRetry(sessionId)
     this.clearInjectionAccessForSession(sessionId)
-    this.clearReusedContributions(sessionId)
   }
 
   async beginSessionAgentReassignment(sessionId: string): Promise<void> {
@@ -204,28 +185,14 @@ export class MemoryRuntimeCoordinator implements MemoryPromptContributor, Memory
     readonly query: string
     readonly messageId?: string | null
     readonly signal?: AbortSignal
-    readonly reuse?: MemoryContributionReuse
   }): Promise<MemoryPromptContribution> {
     try {
       input.signal?.throwIfAborted()
       this.assertCurrentSessionHandle(input.session)
       const sessionId = input.session.sessionId
       const agentId = this.resolveSessionAgentId(sessionId)
-      if (!this.memoryPort.isEnabled(agentId)) {
-        this.forgetReusedContribution(input.reuse?.key)
-        return EMPTY_MEMORY_PROMPT_CONTRIBUTION
-      }
+      if (!this.memoryPort.isEnabled(agentId)) return EMPTY_MEMORY_PROMPT_CONTRIBUTION
       const executionToken = this.memoryPort.captureExecutionToken(agentId)
-      const revision = this.contributionRevision(agentId, executionToken.generation)
-      const reused = input.reuse ? this.reusedContributions.get(input.reuse.key) : undefined
-      if (
-        reused &&
-        reused.session === input.session &&
-        reused.revision === revision &&
-        this.canContinueExecution(sessionId, executionToken)
-      ) {
-        return reused.contribution
-      }
       const totalTokenBudget = resolveInjectionTokenBudget(
         this.memoryPort.getInjectionTokenBudget(agentId)
       )
@@ -265,81 +232,10 @@ export class MemoryRuntimeCoordinator implements MemoryPromptContributor, Memory
       if (!this.canContinueExecution(sessionId, executionToken)) {
         return EMPTY_MEMORY_PROMPT_CONTRIBUTION
       }
-      const contribution: MemoryPromptContribution = { memory, directives }
-      if (input.reuse) {
-        this.rememberContribution({
-          key: input.reuse.key,
-          session: input.session,
-          agentId,
-          revision,
-          contribution
-        })
-      }
-      return contribution
+      return { memory, directives }
     } catch (error) {
       console.warn(`[DeepChatAgent] memory injection skipped: ${String(error)}`)
       return EMPTY_MEMORY_PROMPT_CONTRIBUTION
-    }
-  }
-
-  /**
-   * Identity of what an injected contribution was built from: the agent's execution generation
-   * (settings, enablement) and the read revision that every committed memory or directive
-   * mutation bumps.
-   */
-  private contributionRevision(agentId: string, generation: number): string {
-    return `${generation}\u0000${this.memoryPort.captureReadRevision(agentId)}`
-  }
-
-  private rememberContribution(input: {
-    key: string
-    session: MemorySessionHandle
-    agentId: string
-    revision: string
-    contribution: MemoryPromptContribution
-  }): void {
-    // A transient retrieval failure or a degraded selection must not outlive its step: the next
-    // tool step asks again, exactly like it did before reuse existed.
-    const manifest = input.contribution.memory.manifest
-    if (!manifest || manifest.degradations?.length) return
-    if (!this.isCurrentSessionHandle(input.session)) return
-    if (
-      this.contributionRevision(
-        input.agentId,
-        this.memoryPort.captureExecutionToken(input.agentId).generation
-      ) !== input.revision
-    )
-      return
-    this.reusedContributions.delete(input.key)
-    this.reusedContributions.set(input.key, {
-      sessionId: input.session.sessionId,
-      session: input.session,
-      revision: input.revision,
-      contribution: input.contribution
-    })
-    while (this.reusedContributions.size > CONTRIBUTION_REUSE_MAX_ENTRIES) {
-      const oldest = this.reusedContributions.keys().next()
-      if (oldest.done) return
-      this.reusedContributions.delete(oldest.value)
-    }
-  }
-
-  private forgetReusedContribution(key: string | undefined): void {
-    if (key) this.reusedContributions.delete(key)
-  }
-
-  private clearReusedContributions(sessionId: string): void {
-    for (const [key, entry] of this.reusedContributions) {
-      if (entry.sessionId === sessionId) this.reusedContributions.delete(key)
-    }
-  }
-
-  private isCurrentSessionHandle(handle: MemorySessionHandle): boolean {
-    try {
-      this.assertCurrentSessionHandle(handle)
-      return true
-    } catch {
-      return false
     }
   }
 
@@ -825,7 +721,6 @@ export class MemoryRuntimeCoordinator implements MemoryPromptContributor, Memory
       ?.controller.abort(new Error('Memory session scope changed'))
     this.extractionCancellation.delete(sessionId)
     this.extractionEpochs.set(sessionId, (this.extractionEpochs.get(sessionId) ?? 0) + 1)
-    this.clearReusedContributions(sessionId)
   }
 
   isSessionEpochCurrent(sessionId: string, epoch: number): boolean {

@@ -438,10 +438,6 @@ export class MemoryService implements MemoryRuntimePort {
     return this.runtime.canContinueOperation(token)
   }
 
-  captureReadRevision(agentId: string): number {
-    return this.runtime.captureReadEpoch(agentId)
-  }
-
   canReindex(agentId: string): boolean {
     return this.runtime.canContinueAgentMemoryTask(agentId)
   }

@@ -80,26 +80,13 @@ export function createDimMemoryRuntime(options: MemoryOptions) {
       session: session.handle,
       query: request.query,
       messageId: request.turnId,
-      signal,
-      // One slot per native session and turn: a tool continuation of the same accepted input
-      // reuses the block already in its history, while a new turn, a steered input, a replaced
-      // scope or any committed memory/directive change computes again. Parent and child native
-      // sessions keep their own slot.
-      reuse: {
-        key: [
-          request.sessionId,
-          binding.generation,
-          binding.branchId,
-          request.turnId,
-          request.query
-        ].join('\u0000')
-      }
+      signal
     })
     signal.throwIfAborted()
     return {
       messages: [contribution.memory.content, contribution.directives.content]
         .filter((text): text is string => !!text)
-        .map((text) => ({ role: 'user' as const, content: text })),
+        .map((text) => ({ role: 'user', content: text })),
       receipts: [
         { source: 'deepchat/memory', ...contribution.memory },
         { source: 'deepchat/directives', ...contribution.directives }

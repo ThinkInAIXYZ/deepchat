@@ -101,7 +101,6 @@ function createHarness() {
     permissionMode: 'default'
   })
   const executionGenerations = new Map<string, number>()
-  const readRevisions = new Map<string, number>()
   const isEnabled = vi.fn((_agentId: string) => true)
   const port = {
     isEnabled,
@@ -109,7 +108,6 @@ function createHarness() {
       agentId,
       generation: executionGenerations.get(agentId) ?? 0
     })),
-    captureReadRevision: vi.fn((agentId: string) => readRevisions.get(agentId) ?? 0),
     canContinueExecution: vi.fn(
       (token: { agentId: string; generation: number }) =>
         isEnabled(token.agentId) &&
@@ -185,9 +183,6 @@ function createHarness() {
     memorySession,
     advanceExecution(agentId = 'agent-a') {
       executionGenerations.set(agentId, (executionGenerations.get(agentId) ?? 0) + 1)
-    },
-    advanceReadRevision(agentId = 'agent-a') {
-      readRevisions.set(agentId, (readRevisions.get(agentId) ?? 0) + 1)
     },
     get cursor() {
       return cursor
