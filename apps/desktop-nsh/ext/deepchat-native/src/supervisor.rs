@@ -1084,6 +1084,38 @@ mod tests {
         let db_sec: Value = serde_json::from_str(&db_sec_json).unwrap();
         assert_eq!(db_sec["status"]["cipher"], "sqlcipher");
 
+        // M13 Wave 3 Strangler Router verification (OAuth, Knowledge, Memory Health, SyncHost, Files)
+        let oauth_json = sup
+            .invoke("oauth.chatgpt.getStatus".into(), "{}".into(), Some(1))
+            .await
+            .unwrap();
+        let oauth_val: Value = serde_json::from_str(&oauth_json).unwrap();
+        assert_eq!(oauth_val["status"]["state"], "signed-out");
+
+        let health_json = sup
+            .invoke("memory.getHealth".into(), json!({ "agentId": "deepchat" }).to_string(), Some(1))
+            .await
+            .unwrap();
+        let health_val: Value = serde_json::from_str(&health_json).unwrap();
+        assert_eq!(health_val["health"]["contentFree"], true);
+
+        let kb_json = sup
+            .invoke("knowledge.isSupported".into(), "{}".into(), Some(1))
+            .await
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&kb_json).unwrap()["supported"], true);
+
+        let svg_json = sup
+            .invoke(
+                "device.sanitizeSvg".into(),
+                json!({ "svgContent": "<svg onclick=\"x()\"><script>bad()</script><rect/></svg>" }).to_string(),
+                Some(1),
+            )
+            .await
+            .unwrap();
+        let svg_val: Value = serde_json::from_str(&svg_json).unwrap();
+        assert!(!svg_val["content"].as_str().unwrap().contains("script"));
+
         sup.shutdown_blocking().unwrap();
         assert_eq!(sup.status().state, "stopped");
     }

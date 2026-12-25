@@ -8,14 +8,14 @@
 ## 总体进度汇总
 
 - **当前分支**：`feat/nsh-migration`（基线 `origin/dev@8cab92f58`）
-- **总体完成度**：`13 / 16` 模块已完成，`13 / 16` 模块文档已清理
-- **当前所处阶段**：`Phase 4 进行中（已完成 M11–M12 Wave 1–2，正在推进 M13–M15）`
+- **总体完成度**：`14 / 16` 模块已完成，`14 / 16` 模块文档已清理
+- **当前所处阶段**：`Phase 4 进行中（已完成 M11–M13 Wave 1–3，正在推进 M14–M15）`
 - **关键门禁状态**：
   - Gate 0（PoC 三端风险验证）：`✅ macOS arm64 通过（Win/Linux 实机项登记于阻塞/待验表，待 CI/实机补签）`
   - Gate 1（Headless Core 无 Electron 化）：`✅ 通过（864 核心模块零 Electron，out/headless 独立 Node 进程鉴权/10+ 路由/事件推送/优雅及断连退出全绿）`
   - Gate 2（NSH Alpha 核心对话与性能红线）：`✅ macOS arm64 Alpha 通过（nsh test 16/16 含多窗/对话/工作区/Diff/终端/设置全链路、nsh build --release ~400ms、核心守护进程冷启 ~800ms；Win/Linux 真机对标待 CI 补签）`
   - Gate 3（Beta 全量追平、无损升级与三端发布）：`✅ macOS arm64 本地验收通过（nsh/updater 接入、scripts/package-nsh.mjs 后置组装与由内向外 codesign --verify --deep --strict 通过、Electron 1.2.x 原地升级与旧悬浮球容错回归全绿；Win/Linux 实机签公证、Apple notarytool 公证与正式 Beta 转正退役旧 Electron 壳待发布 CI / 公测签收）`
-  - Gate 4（Phase 4 去 Node 化终态）：`🚧 进行中（已完成 M11–M12 Wave 1–2；待推进 M13–M15）`
+  - Gate 4（Phase 4 去 Node 化终态）：`🚧 进行中（已完成 M11–M13 Wave 1–3；待推进 M14–M15）`
 
 ---
 
@@ -43,7 +43,7 @@
 |---|---|---|---|---|---|---|---|---|
 | **M11** | Wave 1 | 零存储耦合基础设施与媒体（PTY/Watcher/OpenDAL/Image/OCR） | ~~`M11-rust-wave1-infra-media.md`~~ | M10 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 4 M11 |
 | **M12** | Wave 2 | 统一加密存储、FTS 与精确向量扫描（淘汰 DuckDB） | ~~`M12-rust-wave2-storage-vector.md`~~ | M11 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 4 M12 |
-| **M13** | Wave 3 | 会话投影、服务商/OAuth、记忆引擎、设备同步与合并 `dim-host` | [M13-rust-wave3-domain-sync.md](./modules/M13-rust-wave3-domain-sync.md) | M12 | - | `⬜ Todo` | `待开发` | - |
+| **M13** | Wave 3 | 会话投影、服务商/OAuth、记忆引擎、设备同步与合并 `dim-host` | ~~`M13-rust-wave3-domain-sync.md`~~ | M12 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 4 M13 |
 | **M14** | Wave 4 | CLI 控制面、定时调度、技能门禁、ACP、插件监督与远控 | [M14-rust-wave4-control-channels.md](./modules/M14-rust-wave4-control-channels.md) | M13 | - | `⬜ Todo` | `待开发` | - |
 | **M15** | Wave 5 | MCP 客户端收敛与常驻 Node 守护进程退役 | [M15-rust-wave5-mcp-denode.md](./modules/M15-rust-wave5-mcp-denode.md) | M14 | - | `⬜ Todo` | `待开发` | - |
 
@@ -62,6 +62,7 @@
 | Gate 3 (NSH Beta) | macOS arm64 (本地实测) | ~900ms 实机拉起 Core | _待 GUI 真机采样_ | _待 GUI 真机采样_ | _待 GUI 真机采样_ | 17.0 MB bytecode；整包 `.tar.gz` 411 MB（含本地双架构 dev `runtime/` 缓存，单架构 CI 将显著缩小） | 2 (NSH + Core) |
 | Wave 1 (M11 Infra/Media) | macOS arm64 | ~800ms Core + Rust Strangler Router 零跳直达 | 减免 `fileWatcherUtilityHost` + `lightOcrHelper` 两进程 | 零 N-API 插件常驻 | 60 FPS | `package.json` 剔除 6 组原生 N-API 包 + 8 个 `@opendal/lib-*` 平台包；`out/headless/` 12→9 文件 | 2 (NSH + Core；减少 2 个后台子进程) |
 | Wave 2 (M12 Storage/Vector) | macOS arm64 | ~800ms Core（80+ 表迁移全部经 Rust Single-Writer） | 零 DuckDB/better-sqlite3/LevelDB 堆外内存 | 1000×384 精确向量扫描 < 1ms；Hybrid Recall@5=1.00 | 60 FPS | 移除 `better-sqlite3-multiple-ciphers`、`@duckdb/node-api`、`level` 及 DuckDB VSS 扩展分发 | 2 (NSH + Core；Rust 独占 SQLCipher 写入) |
+| Wave 3 (M13 Core/Sync) | macOS arm64 | 进程内 Rust LLM 流式 + OAuth/记忆/同步零 Node 双跳 | 消除 Node↔`dim-host` 跨进程回调与重复缓存 | Hybrid Recall@5=1.00；双端 LWW+墓碑实测 0.12s | 60 FPS | 新增 `native/deepchat-core/`，移除 `mammoth`、`pdf-parse-new`、`xlsx`、`turndown` | 2 (NSH + 过渡 Sidecar；Wave 1–3 全进程内) |
 | Wave 5 (去 Node 终态) | macOS / Win / Linux | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ |
 
 ---
@@ -91,3 +92,4 @@
 - `2026-12-21`：完成 `M10` 并收官 **Phase 0 – Phase 3**（实现 `scripts/package-nsh.mjs` 三端后置组装/由内向外签名/Inno Setup & Flatpak 扩展、`.github/workflows/nsh-build.yml` 无密钥 PR 校验流、`UpdateManager` 接入 `nsh/updater` 与 `electronUpgradeMigration.test.ts`；实机完成 macOS arm64 `DeepChat.app` 全资产组装与 `codesign --verify --deep --strict` 及 `.tar.gz` 归档，全仓 `format:check`/`i18n`/`nsh:locales:check`/`nsh:icons:check`/`check:core-no-electron`/`lint`/`typecheck`/`vitest`/`nsh test` 16/16 全绿；旧 Electron 壳按规范保留至三端 Beta 公测签收后退役），清理 `M10-packaging-upgrade-cutover.md`，**按约定在 Phase 4（`M11`–`M15`）之前停机等待下一步指令**。
 - `2026-12-25`：完成 `M11`（Phase 4 Wave 1：新建 `native/deepchat-infra/` 实现 `portable-pty` 会话与 ACP PTY、`notify` 去抖/防原子保存误删监听、`ignore`/`globset`/`regex` 快速文件搜索、`opendal` 0.60 S3/WebDAV 云存储、`image`+`resvg` 图像与水印处理及整合 `dim-ocr` 的有界优先/AES-256-GCM 加密缓存离线 OCR；在 `ext/deepchat-native` 落地 `StranglerRouter` 与 `HostPorts.nativeBridge` 反向通道；退役 `fileWatcherUtilityHost` 与 `lightOcrHelper` 子进程，从 `package.json` 彻底移除 `node-pty`、`@parcel/watcher`、`opendal`、`@opendal/lib-*`、`sharp`、`@arcships/light-ocr`、`@ff-labs/fff-node` 及对应脚本；`deepchat-infra` 10/10、`deepchat-native` 13/13、`nsh test` 34/34、Vitest 回归与全仓 `typecheck`/`lint`/`i18n`/`format:check` 全绿），清理 `M11-rust-wave1-infra-media.md`，进入 `M12`。
 - `2026-12-25`：完成 `M12`（Phase 4 Wave 2：新建 `native/deepchat-storage/` 统一 Rust 加密存储引擎，内置 SQLCipher 4 兼容校验、5 个 DeepChat 确定性 SQL 标量函数、单写入者 `StorageRegistry`、`DatabaseSecurityManager` 加密/改密/解密与损坏隔离、FTS5 + 精确 `f32` BLOB 向量扫描、知识库 SQLite 表、非破坏式旧 DuckDB 检测、ZIP64 流式备份及 256-bit 鉴权环回 `StorageProxyServer`；在 `src/main/data/sqlite.ts` 接入同步 `SharedArrayBuffer`+`Atomics.wait` 单写入者代理并替换全仓 77 处 `better-sqlite3-multiple-ciphers`、全部 `@duckdb/node-api` 与 `level`；`deepchat-storage` 9/9（含实采 1.2.x SQLCipher4 样本）、`deepchat-native` 13/13、`test:memory:eval` 2/2（Recall@5=1.00 / MRR@10=0.950 / NDCG@10=0.963）、`smoke:backup` 3/3（含 >4GiB ZIP64）、`electronUpgradeMigration` + `headlessDaemon` 7/7、`nsh test` 34/34 与全仓 `typecheck`/`lint`/`i18n`/`format:check` 全绿），清理 `M12-rust-wave2-storage-vector.md`，进入 `M13`。
+- `2026-12-25`：完成 `M13`（Phase 4 Wave 3：新建统一 Rust 核心 `native/deepchat-core/`，内置与 Electron 1.2.x `agent.db` 全兼容的幂等 schema、三层分离服务商目录与聚合能力解析（保留 `temperature: 0`）、单飞 OAuth 刷新与加密凭证库（ChatGPT/Copilot/Grok + AWS SigV4）、进程内 Rust LLM 流式与嵌入引擎（OpenAI/Anthropic/Gemini/Bedrock/Ollama，消除 Node↔`dim-host` 双跳）、会话/因果持久化/工具审批停放/用量与 Tape 检查器、纯 Rust DOCX/XLSX/PPTX/ODT/PDF/HTML 提取与 SVG 消毒、混合 FTS5+精确向量记忆与无内容健康诊断/墓碑防复活、知识库索引查询，以及基于 Axum 的双端 SyncHost/SyncPeer LWW+墓碑+`NativeReplicaRecovery` 原子回执同步；接入 `ext/deepchat-native` `StranglerRouter`，移除 `mammoth`/`pdf-parse-new`/`xlsx`/`turndown`；`deepchat-core` 6/6、`deepchat-native` 13/13、`nsh check`、`nsh test` 34/34、`test:memory:eval` 2/2 与全仓 `format`/`lint`/`typecheck`/`i18n` 全绿），清理 `M13-rust-wave3-domain-sync.md`，进入 `M14`。

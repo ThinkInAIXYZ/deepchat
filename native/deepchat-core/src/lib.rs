@@ -1,0 +1,624 @@
+//! DeepChat Unified Native Rust Core Engine (Phase 4 Waves 3–5).
+//!
+//! Combines Wave 1 (`deepchat-infra`), Wave 2 (`deepchat-storage`), and Wave 3–5 domain services
+//! inside a single in-process Rust runtime — eliminating the legacy Node <-> `dim-host` cross-process
+//! gateway hop and culminating in full retirement of the resident Node Headless Core daemon.
+
+pub mod chat;
+pub mod config;
+pub mod files;
+pub mod knowledge;
+pub mod llm;
+pub mod memory;
+pub mod oauth;
+pub mod providers;
+pub mod schema;
+pub mod sessions;
+pub mod sync;
+
+use crate::chat::ChatService;
+use crate::config::ConfigWorkspaceService;
+use crate::knowledge::KnowledgeService;
+use crate::llm::NativeLlmEngine;
+use crate::memory::MemoryService;
+use crate::oauth::OAuthManager;
+use crate::providers::ProviderCatalogService;
+use crate::schema::open_main_db_handle;
+use crate::sessions::{CoreEventSink, SessionService};
+use crate::sync::SyncService;
+use deepchat_infra::InfraServices;
+use deepchat_storage::StorageRuntime;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+pub struct DeepChatCore {
+    pub storage: Arc<StorageRuntime>,
+    pub infra: Arc<InfraServices>,
+    pub main_db_handle: String,
+    pub oauth: Arc<OAuthManager>,
+    pub providers: Arc<ProviderCatalogService>,
+    pub llm: Arc<NativeLlmEngine>,
+    pub config: Arc<ConfigWorkspaceService>,
+    pub sessions: Arc<SessionService>,
+    pub chat: Arc<ChatService>,
+    pub memory: Arc<MemoryService>,
+    pub knowledge: Arc<KnowledgeService>,
+    pub sync: Arc<SyncService>,
+}
+
+impl DeepChatCore {
+    pub fn new(
+        storage: Arc<StorageRuntime>,
+        infra: Arc<InfraServices>,
+        master_key: Option<[u8; 32]>,
+        db_password: Option<&str>,
+        app_version: String,
+        events: CoreEventSink,
+    ) -> Result<Self, String> {
+        let main_db_handle = open_main_db_handle(&storage, db_password)?;
+        let oauth = Arc::new(OAuthManager::new(
+            Arc::clone(&storage),
+            main_db_handle.clone(),
+            master_key,
+        ));
+        let providers = Arc::new(ProviderCatalogService::new(
+            Arc::clone(&storage),
+            main_db_handle.clone(),
+            master_key,
+            Arc::clone(&oauth),
+        ));
+        let llm = Arc::new(NativeLlmEngine::new(Arc::clone(&providers)));
+        let config = Arc::new(ConfigWorkspaceService::new(
+            Arc::clone(&storage),
+            main_db_handle.clone(),
+            Arc::clone(&infra),
+            app_version,
+        ));
+        let sessions = Arc::new(SessionService::new(
+            Arc::clone(&storage),
+            main_db_handle.clone(),
+            Arc::clone(&events),
+        ));
+        let chat = Arc::new(ChatService::new(
+            Arc::clone(&sessions),
+            Arc::clone(&providers),
+            Arc::clone(&llm),
+            Arc::clone(&events),
+        ));
+        let memory = Arc::new(MemoryService::new(
+            Arc::clone(&storage),
+            main_db_handle.clone(),
+            Arc::clone(&llm),
+        ));
+        let knowledge = Arc::new(KnowledgeService::new(
+            Arc::clone(&storage),
+            Arc::clone(&llm),
+        ));
+        let sync = Arc::new(SyncService::new(
+            Arc::clone(&storage),
+            main_db_handle.clone(),
+            Arc::clone(&infra),
+            Arc::clone(&chat),
+            master_key,
+        ));
+
+        Ok(Self {
+            storage,
+            infra,
+            main_db_handle,
+            oauth,
+            providers,
+            llm,
+            config,
+            sessions,
+            chat,
+            memory,
+            knowledge,
+            sync,
+        })
+    }
+
+    pub fn shutdown(&self) {
+        self.sync.stop_host();
+    }
+
+    /// Dispatches Wave 1–3 routes natively inside Rust. Returns `None` for routes not yet migrated
+    /// (allowing `StranglerRouter` to fall through to Node during Waves 3–4 until M15 completes).
+    pub async fn try_handle_wave3_route(
+        &self,
+        route: &str,
+        input: &Value,
+        window_id: i32,
+    ) -> Option<Result<Value, String>> {
+        // Explicit `models.invoke` directly uses our in-process Rust `NativeLlmEngine`!
+        if route == "models.invoke" {
+            return Some(self.handle_models_invoke(input).await);
+        }
+
+        if let Some(res) = files::handle_file_route(route, input, &self.storage.user_data_dir) {
+            return Some(res);
+        }
+        if let Some(res) = self.oauth.handle_route(route, input).await {
+            return Some(res);
+        }
+        if let Some(res) = self.providers.handle_route(route, input).await {
+            return Some(res);
+        }
+        if let Some(res) = self.chat.handle_route(route, input).await {
+            return Some(res);
+        }
+        if let Some(res) = self.sessions.handle_route(route, input, window_id).await {
+            return Some(res);
+        }
+        if let Some(res) = self.memory.handle_route(route, input).await {
+            return Some(res);
+        }
+        if let Some(res) = self.knowledge.handle_route(route, input).await {
+            return Some(res);
+        }
+        if let Some(res) = self.sync.handle_route(route, input).await {
+            return Some(res);
+        }
+        if let Some(res) = self.config.handle_route(route, input).await {
+            return Some(res);
+        }
+        None
+    }
+
+    async fn handle_models_invoke(&self, input: &Value) -> Result<Value, String> {
+        let provider_id = input
+            .get("providerId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "models.invoke requires providerId".to_string())?;
+        let model_id = input
+            .get("modelId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "models.invoke requires modelId".to_string())?;
+        let msgs: Vec<llm::ChatMessageInput> = input
+            .get("messages")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .map(|m| llm::ChatMessageInput {
+                        role: m.get("role").and_then(Value::as_str).unwrap_or("user").into(),
+                        content: m.get("content").and_then(Value::as_str).unwrap_or("").into(),
+                        tool_call_id: None,
+                        tool_calls: Vec::new(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let params = self
+            .providers
+            .resolve_effective_generation_params(provider_id, model_id, input);
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let res = self
+            .llm
+            .stream_chat(provider_id, model_id, &msgs, &[], &params, cancel, |_| {})
+            .await?;
+
+        let mut out = json!({
+            "providerId": provider_id,
+            "modelId": model_id,
+            "text": res.text,
+            "finishReason": res.finish_reason,
+            "usage": {
+                "promptTokens": res.usage.prompt_tokens,
+                "completionTokens": res.usage.completion_tokens,
+                "totalTokens": res.usage.total_tokens,
+            },
+            "latency": {
+                "queueMs": 0,
+                "firstEventMs": res.first_event_ms,
+                "firstTextMs": res.first_text_ms,
+                "totalMs": res.total_ms,
+            }
+        });
+        if !res.reasoning.is_empty() {
+            out["reasoning"] = json!(res.reasoning);
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::routing::post;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn make_test_core(dir: &std::path::Path) -> (Arc<DeepChatCore>, Arc<std::sync::Mutex<Vec<(String, Value)>>>) {
+        let storage = Arc::new(StorageRuntime::start(dir.to_path_buf()).unwrap());
+        let infra = Arc::new(InfraServices::new(
+            dir.to_path_buf(),
+            Some([7u8; 32]),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        ));
+        let events_log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log_clone = Arc::clone(&events_log);
+        let sink: CoreEventSink = Arc::new(move |name, payload| {
+            if let Ok(mut g) = log_clone.lock() {
+                g.push((name, payload));
+            }
+        });
+        let core = Arc::new(
+            DeepChatCore::new(storage, infra, Some([7u8; 32]), None, "1.2.1-test".into(), sink)
+                .unwrap(),
+        );
+        (core, events_log)
+    }
+
+    #[tokio::test]
+    async fn providers_three_layer_capability_and_zero_temperature_preservation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = make_test_core(tmp.path());
+
+        // Aggregated provider two-stage model capability resolution
+        let caps = core
+            .providers
+            .resolve_model_capabilities("openrouter", "anthropic/claude-3.7-sonnet");
+        assert!(caps.reasoning);
+        assert!(caps.vision);
+        assert_eq!(caps.context_length, 200_000);
+
+        // Effective generation policy preserves saved temperature = 0.0
+        let eff = core.providers.resolve_effective_generation_params(
+            "openai",
+            "gpt-4o",
+            &json!({ "temperature": 0.0, "maxTokens": 2048 }),
+        );
+        assert_eq!(eff.temperature, Some(0.0));
+        assert_eq!(eff.max_tokens, 2048);
+
+        // Reasoning-only models omit temperature without mutating saved DB config
+        let eff_o3 = core.providers.resolve_effective_generation_params(
+            "openai",
+            "o3-mini",
+            &json!({ "temperature": 0.7 }),
+        );
+        assert_eq!(eff_o3.temperature, None);
+
+        // Public API never exposes raw credentials
+        let cred_res = core
+            .try_handle_wave3_route(
+                "providers.setCredential",
+                &json!({ "providerId": "openai", "action": "set", "kind": "api-key", "value": "sk-secret-12345" }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cred_res["storedApiKeyConfigured"], true);
+        let pub_list = core
+            .try_handle_wave3_route("providers.listPublic", &json!({}), 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!pub_list.to_string().contains("sk-secret-12345"));
+    }
+
+    #[tokio::test]
+    async fn oauth_single_flight_refresh_coalesces_concurrent_callers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = make_test_core(tmp.path());
+
+        let upstream_calls = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let oauth = Arc::clone(&core.oauth);
+            let calls = Arc::clone(&upstream_calls);
+            handles.push(tokio::spawn(async move {
+                oauth
+                    .single_flight_refresh("chatgpt", || async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                        Ok(oauth::StoredOAuthTokens {
+                            access_token: "fresh-rotated-access-token".into(),
+                            refresh_token: Some("fresh-rt-2".into()),
+                            expires_at: Some(schema::now_ms() + 3_600_000),
+                            email: Some("dev@deepchat.ai".into()),
+                            account_id: None,
+                            account_label: None,
+                            plan_usage_enabled: true,
+                        })
+                    })
+                    .await
+            }));
+        }
+        for h in handles {
+            let tok = h.await.unwrap().unwrap();
+            assert_eq!(tok, "fresh-rotated-access-token");
+        }
+        assert_eq!(upstream_calls.load(Ordering::SeqCst), 1);
+
+        let status = core
+            .try_handle_wave3_route("oauth.chatgpt.getStatus", &json!({}), 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status["status"]["state"], "authenticated");
+        assert_eq!(status["status"]["email"], "dev@deepchat.ai");
+        assert_eq!(status["status"]["storage"], "safeStorage");
+    }
+
+    #[tokio::test]
+    async fn pure_rust_document_extraction_svg_sanitization_and_zero_temp_export() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Create real minimal DOCX archive
+        let docx_path = tmp.path().join("sample.docx");
+        {
+            let file = std::fs::File::create(&docx_path).unwrap();
+            let mut z = zip::ZipWriter::new(file);
+            z.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(b"<w:document><w:body><w:p><w:r><w:t>Hello DeepChat Rust DOCX</w:t></w:r></w:p></w:body></w:document>").unwrap();
+            z.finish().unwrap();
+        }
+        let doc = files::extract_document(&docx_path).unwrap();
+        assert_eq!(doc.format, "docx");
+        assert!(doc.text.contains("Hello DeepChat Rust DOCX"));
+
+        // Create real minimal XLSX archive
+        let xlsx_path = tmp.path().join("budget.xlsx");
+        {
+            let file = std::fs::File::create(&xlsx_path).unwrap();
+            let mut z = zip::ZipWriter::new(file);
+            z.start_file("xl/sharedStrings.xml", zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(b"<sst><si><t>Item</t></si><si><t>Cost</t></si></sst>").unwrap();
+            z.start_file("xl/worksheets/sheet1.xml", zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(b"<worksheet><sheetData><row><c t=\"s\"><v>0</v></c><c t=\"s\"><v>1</v></c></row><row><c t=\"inlineStr\"><is><t>Rust</t></is></c><c><v>0</v></c></row></sheetData></worksheet>").unwrap();
+            z.finish().unwrap();
+        }
+        let xdoc = files::extract_document(&xlsx_path).unwrap();
+        assert!(xdoc.text.contains("| Item | Cost |"));
+        assert!(xdoc.text.contains("| Rust | 0 |"));
+
+        // SVG sanitizer strips script & onclick & javascript: href
+        let clean = files::sanitize_svg(
+            r#"<svg onclick="alert(1)"><script>evil()</script><a href="javascript:alert(2)">ok</a></svg>"#,
+        )
+        .unwrap();
+        assert!(!clean.contains("script"));
+        assert!(!clean.contains("onclick"));
+        assert!(!clean.contains("javascript:"));
+
+        // Exporter preserves temperature = 0.0
+        let (_fname, md) = files::export_session(
+            &json!({ "title": "Zero Temp", "generationSettings": { "temperature": 0.0 } }),
+            &[json!({ "role": "user", "content": "{\"text\":\"Hi\"}" })],
+            "markdown",
+        )
+        .unwrap();
+        assert!(md.contains("Temperature: `0`"));
+    }
+
+    #[tokio::test]
+    async fn memory_hybrid_retrieval_tombstone_and_content_free_health() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = make_test_core(tmp.path());
+
+        let secret_note = "User prefers Rust single-writer SQLCipher databases over DuckDB";
+        let added = core
+            .memory
+            .add_memory("deepchat", secret_note, "fact", Some("preference"), 0.9, "agent", None, true, true, None)
+            .await
+            .unwrap();
+        assert_eq!(added["action"], "created");
+        let mem_id = added["memoryId"].as_str().unwrap().to_string();
+
+        // Hybrid FTS5 + exact f32 vector search finds it
+        let hits = core.memory.hybrid_search("deepchat", "SQLCipher Rust", 5).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["id"], mem_id);
+
+        // Content-free health diagnostics MUST NEVER contain memory text!
+        let health = core
+            .try_handle_wave3_route("memory.getHealth", &json!({ "agentId": "deepchat" }), 1)
+            .await
+            .unwrap()
+            .unwrap();
+        let serialized = health.to_string();
+        assert!(!serialized.contains("SQLCipher"));
+        assert!(!serialized.contains("DuckDB"));
+        assert_eq!(health["health"]["counts"]["active"], 1);
+        assert_eq!(health["health"]["contentFree"], true);
+
+        // Deleting writes a tombstone that suppresses automatic re-extraction
+        let del = core
+            .try_handle_wave3_route("memory.delete", &json!({ "agentId": "deepchat", "id": mem_id }), 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(del["deleted"], true);
+
+        let re_auto = core
+            .memory
+            .add_memory("deepchat", secret_note, "fact", Some("preference"), 0.9, "agent", None, false, false, None)
+            .await
+            .unwrap();
+        assert_eq!(re_auto["action"], "noop");
+        assert_eq!(re_auto["reason"], "suppressed_by_tombstone");
+    }
+
+    #[tokio::test]
+    async fn knowledge_indexing_and_exact_vector_similarity_query() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = make_test_core(tmp.path());
+
+        let doc_path = tmp.path().join("architecture.md");
+        std::fs::write(
+            &doc_path,
+            "# DeepChat NSH Architecture\nDeepChat runs native Rust storage with SQLCipher 4 and exact f32 vector scan.\n\n## Audio\nAudio synthesis uses native pipelines.",
+        )
+        .unwrap();
+
+        let add_res = core
+            .try_handle_wave3_route(
+                "knowledge.addFile",
+                &json!({ "knowledgeBaseId": "kb-main", "filePath": doc_path.display().to_string() }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(add_res["result"]["data"]["status"], "completed");
+
+        let query_res = core
+            .try_handle_wave3_route(
+                "knowledge.similarityQuery",
+                &json!({ "knowledgeBaseId": "kb-main", "query": "SQLCipher exact vector scan" }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let results = query_res["results"].as_array().unwrap();
+        assert!(!results.is_empty());
+        assert!(results[0]["content"].as_str().unwrap().contains("SQLCipher"));
+    }
+
+    #[tokio::test]
+    async fn dual_device_sync_host_peer_lww_tombstone_and_in_process_chat_streaming() {
+        let dir_host = tempfile::tempdir().unwrap();
+        let dir_peer = tempfile::tempdir().unwrap();
+        let (host_core, _) = make_test_core(dir_host.path());
+        let (peer_core, peer_events) = make_test_core(dir_peer.path());
+
+        // 1. Create a session + message on Host
+        let sess = host_core
+            .sessions
+            .create_session("deepchat", "Synced Architecture Session", None, "openai", "gpt-4o", false)
+            .unwrap();
+        let sid = sess["id"].as_str().unwrap().to_string();
+        host_core
+            .sessions
+            .append_message(&sid, "user", "{\"text\":\"Hello from Host\"}", "sent", &json!({}))
+            .unwrap();
+
+        // 2. Start SyncHost HTTP server & create pairing code
+        let port = host_core.sync.start_host(0, true).await.unwrap();
+        let pairing = host_core.sync.create_pairing_code();
+        let code = pairing["code"].as_str().unwrap().to_string();
+
+        // 3. Pair Peer -> Host & pull snapshot
+        let pair_res = peer_core
+            .try_handle_wave3_route(
+                "syncPeer.pair",
+                &json!({
+                    "hostUrl": format!("http://127.0.0.1:{port}"),
+                    "hostId": host_core.sync.host_id(),
+                    "code": code,
+                    "deviceName": "MacBook Peer",
+                    "bidirectional": true,
+                }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pair_res["paired"], true);
+
+        let pull_res = peer_core
+            .try_handle_wave3_route("syncPeer.pull", &json!({ "mode": "increment" }), 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pull_res["phase"], "completed");
+
+        // Verify Peer received Host's session and message!
+        let peer_sess = peer_core.sessions.get_session(&sid).unwrap().unwrap();
+        assert_eq!(peer_sess["title"], "Synced Architecture Session");
+        let peer_msgs = peer_core.sessions.list_messages(&sid, 10).unwrap();
+        assert_eq!(peer_msgs.len(), 1);
+
+        // 4. Spin up a local mock OpenAI SSE server and verify live in-process streaming chat turn!
+        let sse_body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Thinking step 1.\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"from Rust core!\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":6,\"total_tokens\":18}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let mock_app = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(move || async move {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    sse_body,
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let mock_port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        peer_core
+            .providers
+            .upsert_provider(&json!({
+                "id": "mock-openai",
+                "name": "Mock OpenAI",
+                "apiType": "openai-compatible",
+                "apiKey": "sk-mock",
+                "baseUrl": format!("http://127.0.0.1:{mock_port}/v1"),
+                "enable": true,
+                "custom": true,
+            }))
+            .unwrap();
+        peer_core
+            .try_handle_wave3_route(
+                "sessions.setModel",
+                &json!({ "sessionId": sid, "providerId": "mock-openai", "modelId": "gpt-mock" }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        let send_res = peer_core
+            .try_handle_wave3_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "Say hi in Rust" }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(send_res["accepted"], true);
+        let assistant_id = send_res["messageId"].as_str().unwrap().to_string();
+
+        // Wait for streaming completion event
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            let done = peer_events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(n, _)| n == "chat.stream.completed");
+            if done {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        let msgs_after = peer_core.sessions.list_messages(&sid, 20).unwrap();
+        let assistant_row = msgs_after.iter().find(|m| m["id"] == assistant_id).unwrap();
+        assert_eq!(assistant_row["status"], "sent");
+        let content_str = assistant_row["content"].as_str().unwrap();
+        assert!(content_str.contains("Thinking step 1."));
+        assert!(content_str.contains("Hello from Rust core!"));
+
+        // Usage stats recorded in SQLite!
+        let dash = peer_core
+            .try_handle_wave3_route("sessions.getUsageDashboard", &json!({}), 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(dash["dashboard"]["summary"]["totalTokens"], 18);
+
+        host_core.shutdown();
+        peer_core.shutdown();
+    }
+}

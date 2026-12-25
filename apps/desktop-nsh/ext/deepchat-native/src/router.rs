@@ -1,3 +1,4 @@
+use deepchat_core::DeepChatCore;
 use deepchat_infra::InfraServices;
 use deepchat_infra::pty::TerminalEvent;
 use deepchat_infra::search::search_workspace_nodes;
@@ -35,6 +36,7 @@ pub type RouterEventDispatch = Arc<dyn Fn(Value) + Send + Sync + 'static>;
 pub struct StranglerRouter {
     infra: Arc<InfraServices>,
     storage: Arc<StorageRuntime>,
+    core: Option<Arc<DeepChatCore>>,
     active_workspace_watches: Mutex<HashMap<String, usize>>,
 }
 
@@ -162,9 +164,35 @@ impl StranglerRouter {
             terminal_sink,
             watcher_sink,
         ));
+        let core_seq = Arc::clone(&seq);
+        let core_dispatch = Arc::clone(&dispatch_event);
+        let core = match DeepChatCore::new(
+            Arc::clone(&storage),
+            Arc::clone(&infra),
+            master_key,
+            None,
+            env!("CARGO_PKG_VERSION").to_string(),
+            Arc::new(move |name, payload| {
+                let next_seq = core_seq.fetch_add(1, Ordering::SeqCst);
+                core_dispatch(json!({
+                    "type": "event",
+                    "seq": next_seq,
+                    "channel": "deepchat:event",
+                    "name": name,
+                    "payload": payload,
+                }));
+            }),
+        ) {
+            Ok(c) => Some(Arc::new(c)),
+            Err(err) => {
+                eprintln!("[StranglerRouter] DeepChatCore init failed: {err}");
+                None
+            }
+        };
         Self {
             infra,
             storage,
+            core,
             active_workspace_watches: Mutex::new(HashMap::new()),
         }
     }
@@ -178,7 +206,15 @@ impl StranglerRouter {
         Arc::clone(&self.storage)
     }
 
+    #[allow(dead_code)]
+    pub fn core(&self) -> Option<Arc<DeepChatCore>> {
+        self.core.as_ref().map(Arc::clone)
+    }
+
     pub fn shutdown(&self) {
+        if let Some(core) = &self.core {
+            core.shutdown();
+        }
         self.infra.shutdown();
         self.storage.shutdown();
     }
@@ -227,6 +263,14 @@ impl StranglerRouter {
                     .repair_main_schema(None)
                     .map(|report| json!({ "report": report })),
             ),
+            // === Wave 3 (M13): Unified Rust Core (files, knowledge, nowledgeMem, OAuth, Sync, Workspace, Memory health, Public Provider/Model Invoke) ===
+            r if is_wave3_native_route(r) => {
+                if let Some(core) = &self.core {
+                    core.try_handle_wave3_route(r, input, window_id).await
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }
@@ -462,4 +506,90 @@ fn normalize_workspace_path(raw: &str) -> String {
         .unwrap_or_else(|_| path.to_path_buf())
         .to_string_lossy()
         .into_owned()
+}
+
+fn is_wave3_native_route(route: &str) -> bool {
+    matches!(
+        route,
+        "device.sanitizeSvg"
+            | "file.getMimeType"
+            | "file.isDirectory"
+            | "file.readFile"
+            | "file.prepareFile"
+            | "file.prepareDirectory"
+            | "file.writeImageBase64"
+            | "file.writeTempBase64"
+            | "knowledge.isSupported"
+            | "knowledge.getSupportedLanguages"
+            | "knowledge.getSeparatorsForLanguage"
+            | "knowledge.getSupportedFileExtensions"
+            | "knowledge.validateFile"
+            | "knowledge.listFiles"
+            | "knowledge.addFile"
+            | "knowledge.deleteFile"
+            | "knowledge.reAddFile"
+            | "knowledge.similarityQuery"
+            | "knowledge.pauseAllRunningTasks"
+            | "knowledge.resumeAllPausedTasks"
+            | "nowledgeMem.getConfig"
+            | "nowledgeMem.updateConfig"
+            | "nowledgeMem.testConnection"
+            | "oauth.chatgpt.getStatus"
+            | "oauth.chatgpt.startLogin"
+            | "oauth.chatgpt.reopenBrowser"
+            | "oauth.chatgpt.cancelLogin"
+            | "oauth.chatgpt.logout"
+            | "oauth.chatgpt.dismissNotice"
+            | "oauth.xaiGrok.getStatus"
+            | "oauth.xaiGrok.startDeviceLogin"
+            | "oauth.xaiGrok.cancelLogin"
+            | "oauth.xaiGrok.logout"
+            | "oauth.githubCopilot.startLogin"
+            | "oauth.githubCopilot.startDeviceFlowLogin"
+            | "sync.getBackupStatus"
+            | "sync.listBackups"
+            | "sync.startBackup"
+            | "sync.import"
+            | "sync.openFolder"
+            | "sync.getCloudConfig"
+            | "sync.setCloudConfig"
+            | "sync.testCloud"
+            | "sync.uploadToCloud"
+            | "sync.pullFromCloud"
+            | "syncHost.getStatus"
+            | "syncHost.setEnabled"
+            | "syncHost.createPairingCode"
+            | "syncHost.listDevices"
+            | "syncHost.revokeDevice"
+            | "syncHost.renameDevice"
+            | "syncHost.setDeviceWritable"
+            | "syncHost.getAudit"
+            | "syncHost.publish"
+            | "syncPeer.getStatus"
+            | "syncPeer.pair"
+            | "syncPeer.pull"
+            | "syncPeer.cancel"
+            | "syncPeer.forget"
+            | "syncPeer.setAutomatic"
+            | "syncPeer.syncNow"
+            | "memory.getHealth"
+            | "providers.listPublic"
+            | "providers.addPublic"
+            | "providers.updatePublic"
+            | "providers.setCredential"
+            | "models.invoke"
+            | "artifacts.describe"
+            | "artifacts.read"
+            | "artifacts.delete"
+            | "workspace.readDirectory"
+            | "workspace.expandDirectory"
+            | "workspace.readFilePreview"
+            | "workspace.writeFile"
+            | "workspace.readFileBase64"
+            | "workspace.resolveMarkdownLinkedFile"
+            | "workspace.getGitStatus"
+            | "workspace.getGitDiff"
+            | "workspace.register"
+            | "workspace.unregister"
+    )
 }

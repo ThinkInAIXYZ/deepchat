@@ -1,6 +1,5 @@
 import { BaseFileAdapter } from './BaseFileAdapter'
 import fs from 'fs/promises'
-import pdfParse, { type Result as PdfParseResult } from 'pdf-parse-new'
 import {
   PDF_LOW_TEXT_PAGE_SAMPLE_LIMIT,
   PDF_ROUTING_REVISION,
@@ -9,14 +8,58 @@ import {
   type PdfEmbeddedTextCoverage
 } from '@shared/types/attachment'
 
+interface ParsedPdfData {
+  numpages: number
+  text: string
+  info?: Record<string, string | undefined>
+  pageContents?: string[]
+}
+
+function unescapePdfLiteral(value: string): string {
+  return value
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, '\r')
+    .replace(/\\t/g, '\t')
+    .replace(/\\\(/g, '(')
+    .replace(/\\\)/g, ')')
+    .replace(/\\\\/g, '\\')
+}
+
+function extractPdfBasicFallback(buffer: Buffer): ParsedPdfData {
+  const raw = buffer.toString('latin1')
+  const pageMatches = raw.match(/\/Type\s*\/Page\b/g)
+  const numpages = Math.max(1, pageMatches ? pageMatches.length : 1)
+  const parts: string[] = []
+  const tjRe = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj/g
+  let m: RegExpExecArray | null
+  while ((m = tjRe.exec(raw)) !== null) {
+    const t = unescapePdfLiteral(m[1]).trim()
+    if (t) parts.push(t)
+  }
+  const tjArrRe = /\[(.*?)\]\s*TJ/gs
+  const litRe = /\(([^()\\]*(?:\\.[^()\\]*)*)\)/g
+  while ((m = tjArrRe.exec(raw)) !== null) {
+    let line = ''
+    let lm: RegExpExecArray | null
+    while ((lm = litRe.exec(m[1])) !== null) {
+      line += unescapePdfLiteral(lm[1])
+    }
+    if (line.trim()) parts.push(line)
+  }
+  const text = parts.join('\n')
+  const pageContents = Array.from(
+    { length: Math.min(numpages, PDF_PAGE_COUNT_SANITY_LIMIT) },
+    (_, idx) => (idx === 0 ? text : '')
+  )
+  return { numpages, text, pageContents }
+}
+
 export class PdfFileAdapter extends BaseFileAdapter {
   private fileContent: string | undefined
   private maxFileSize: number
-  private pdfData: (PdfParseResult & { pageContents?: string[] }) | undefined
+  private pdfData: ParsedPdfData | undefined
   private textCoverage: PdfEmbeddedTextCoverage | undefined
-  private pdfLoadPromise:
-    | Promise<(PdfParseResult & { pageContents?: string[] }) | undefined>
-    | undefined
+  private pdfLoadPromise: Promise<ParsedPdfData | undefined> | undefined
 
   constructor(filePath: string, maxFileSize: number) {
     super(filePath)
@@ -27,7 +70,7 @@ export class PdfFileAdapter extends BaseFileAdapter {
     return 'PDF Document'
   }
 
-  private loadPdfData(): Promise<(PdfParseResult & { pageContents?: string[] }) | undefined> {
+  private loadPdfData(): Promise<ParsedPdfData | undefined> {
     this.pdfLoadPromise ??= this.readPdfData().catch((error) => {
       console.error('Error reading PDF:', error)
       return undefined
@@ -35,64 +78,14 @@ export class PdfFileAdapter extends BaseFileAdapter {
     return this.pdfLoadPromise
   }
 
-  private async readPdfData(): Promise<(PdfParseResult & { pageContents?: string[] }) | undefined> {
+  private async readPdfData(): Promise<ParsedPdfData | undefined> {
     const stats = await fs.stat(this.filePath)
     if (stats.size > this.maxFileSize) return undefined
     const buffer = await fs.readFile(this.filePath)
-
-    const pageTexts: string[] = []
-    const renderOptions = {
-      verbosityLevel: 0 as 0 | 5 | undefined,
-      pageTexts,
-      normalizeWhitespace: false,
-      disableCombineTextItems: false,
-      pagerender: function (pageData: any) {
-        const pageIndex =
-          Number.isSafeInteger(pageData?.pageNumber) && pageData.pageNumber > 0
-            ? pageData.pageNumber - 1
-            : pageTexts.length
-        const renderOptions = {
-          normalizeWhitespace: false,
-          disableCombineTextItems: false
-        }
-        return pageData.getTextContent(renderOptions).then(function (textContent: any) {
-          let lastY: number | null = null
-          let text = ''
-
-          for (const item of textContent.items) {
-            if (lastY === null || Math.abs(lastY - item.transform[5]) > 5) {
-              if (text) text += '\n'
-              lastY = item.transform[5]
-            } else if (text && !text.endsWith(' ')) {
-              text += ' '
-            }
-            text += item.str
-          }
-
-          pageTexts[pageIndex] = text
-          return text
-        })
-      }
-    }
-
-    try {
-      this.pdfData = await pdfParse(buffer, renderOptions)
-      const normalizedPageTexts =
-        Number.isSafeInteger(this.pdfData.numpages) &&
-        this.pdfData.numpages > 0 &&
-        this.pdfData.numpages <= PDF_PAGE_COUNT_SANITY_LIMIT
-          ? Array.from(
-              { length: this.pdfData.numpages },
-              (_, pageIndex) => pageTexts[pageIndex] ?? ''
-            )
-          : pageTexts
-      this.pdfData.pageContents = normalizedPageTexts
-      this.textCoverage = buildPdfEmbeddedTextCoverage(this.pdfData.numpages, normalizedPageTexts)
-      return this.pdfData
-    } catch (error) {
-      console.error('Error parsing PDF:', error)
-      return undefined
-    }
+    const parsed = extractPdfBasicFallback(buffer)
+    this.pdfData = parsed
+    this.textCoverage = buildPdfEmbeddedTextCoverage(parsed.numpages, parsed.pageContents ?? [])
+    return this.pdfData
   }
 
   public async getTextCoverage(): Promise<PdfEmbeddedTextCoverage | undefined> {
@@ -103,102 +96,25 @@ export class PdfFileAdapter extends BaseFileAdapter {
   }
 
   private convertTextToMarkdown(text: string): string {
-    const lines = text.split('\n')
-    const paragraphs: string[] = []
-    let currentParagraph = ''
-
-    for (const line of lines) {
-      const trimmedLine = line.trim()
-
-      if (!trimmedLine && currentParagraph) {
-        paragraphs.push(currentParagraph)
-        currentParagraph = ''
-        continue
-      }
-
-      if (trimmedLine) {
-        if (currentParagraph) {
-          const lastChar = currentParagraph[currentParagraph.length - 1]
-          const firstChar = trimmedLine[0]
-
-          if (
-            (lastChar === '.' || lastChar === '?' || lastChar === '!') &&
-            firstChar === firstChar.toUpperCase() &&
-            /[a-zA-Z]/.test(firstChar)
-          ) {
-            paragraphs.push(currentParagraph)
-            currentParagraph = trimmedLine
-          } else {
-            currentParagraph += ' ' + trimmedLine
-          }
-        } else {
-          currentParagraph = trimmedLine
-        }
-      }
-    }
-
-    if (currentParagraph) {
-      paragraphs.push(currentParagraph)
-    }
-
-    const markdownParagraphs = paragraphs.map((paragraph) => {
-      if (!paragraph.trim()) return ''
-
-      if (paragraph.length < 100) {
-        if (paragraph === paragraph.toUpperCase() && paragraph.length < 50) {
-          return `# ${paragraph}`
-        }
-
-        if (paragraph.endsWith(':') && !paragraph.includes('.')) {
-          return `## ${paragraph}`
-        }
-
-        if (paragraph.length < 60 && !/[.,:;?!]$/.test(paragraph) && /^[A-Z0-9]/.test(paragraph)) {
-          return `### ${paragraph}`
-        }
-      }
-
-      if (/^\d+\.?\s/.test(paragraph)) {
-        return paragraph.replace(/^(\d+)\.?\s/, '$1. ')
-      }
-
-      if (/^[•\-*]\s/.test(paragraph)) {
-        return paragraph.replace(/^[•\-*]\s/, '* ')
-      }
-
-      if (paragraph.includes('\t') || /\s{3,}/.test(paragraph)) {
-        return '```\n' + paragraph + '\n```'
-      }
-
-      return paragraph
-    })
-
-    return markdownParagraphs.filter((p) => p).join('\n\n')
+    return text.trim()
   }
 
   public async getPageContent(pageNumber: number): Promise<string | undefined> {
     const pdfData = await this.loadPdfData()
     if (!pdfData || !pdfData.pageContents) return undefined
-
     const pageIndex = pageNumber - 1
-    if (pageIndex < 0 || pageIndex >= pdfData.pageContents.length) {
-      return undefined
-    }
-
+    if (pageIndex < 0 || pageIndex >= pdfData.pageContents.length) return undefined
     return pdfData.pageContents[pageIndex]
   }
 
   public async getPageMarkdown(pageNumber: number): Promise<string | undefined> {
     const pageContent = await this.getPageContent(pageNumber)
-    if (!pageContent) return undefined
-
-    return this.convertTextToMarkdown(pageContent)
+    return pageContent ? this.convertTextToMarkdown(pageContent) : undefined
   }
 
   public async getAllPagesMarkdown(): Promise<string[] | undefined> {
     const pdfData = await this.loadPdfData()
     if (!pdfData || !pdfData.pageContents) return undefined
-
     return pdfData.pageContents.map((pageContent) => this.convertTextToMarkdown(pageContent))
   }
 
@@ -206,11 +122,10 @@ export class PdfFileAdapter extends BaseFileAdapter {
     if (this.fileContent === undefined) {
       const pdfData = await this.loadPdfData()
       if (pdfData) {
-        if (pdfData.pageContents && pdfData.pageContents.length > 0) {
-          this.fileContent = pdfData.pageContents.join('\n\n--- Page Separator ---\n\n')
-        } else {
-          this.fileContent = pdfData.text
-        }
+        this.fileContent =
+          pdfData.pageContents && pdfData.pageContents.length > 0
+            ? pdfData.pageContents.join('\n\n--- Page Separator ---\n\n')
+            : pdfData.text
       }
     }
     return this.fileContent
@@ -219,33 +134,12 @@ export class PdfFileAdapter extends BaseFileAdapter {
   public async getLLMContent(): Promise<string | undefined> {
     const pdfData = await this.loadPdfData()
     if (!pdfData) return undefined
-
-    let allPagesMarkdown = ''
-    if (pdfData.pageContents) {
-      const markdownPages = pdfData.pageContents.map((pageContent, index) => {
-        const pageNumber = index + 1
-        const pageMarkdown = this.convertTextToMarkdown(pageContent)
-        return `## Page ${pageNumber}\n\n${pageMarkdown}`
-      })
-
-      allPagesMarkdown = markdownPages.join('\n\n---\n\n')
-    } else {
-      allPagesMarkdown = this.convertTextToMarkdown(pdfData.text)
-    }
-
-    const fileDescription = `
-      # PDF file description
-
-      ## Basic PDF file information
-      * **Total pages:** ${pdfData.numpages}
-      * **PDF version:** ${pdfData.info?.PDFFormatVersion || 'Unknown'}
-      * **PDF generator:** ${pdfData.info?.Producer || 'Unknown'}
-      * **PDF creator:** ${pdfData.info?.Creator || 'Unknown'}
-
-      ## PDF content (page by page)
-      ${allPagesMarkdown}
-`
-    return fileDescription
+    const allPagesMarkdown = (pdfData.pageContents ?? [pdfData.text])
+      .map(
+        (pageContent, index) => `## Page ${index + 1}\n\n${this.convertTextToMarkdown(pageContent)}`
+      )
+      .join('\n\n---\n\n')
+    return `# PDF file description\n\n* **Total pages:** ${pdfData.numpages}\n\n${allPagesMarkdown}`
   }
 
   async getThumbnail(): Promise<string | undefined> {

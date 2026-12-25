@@ -65,6 +65,16 @@ pub fn try_handle_native_host_callback(
         "dialog.showOpenDialog" => Some(show_native_open_dialog(params)),
         "dialog.showSaveDialog" => Some(show_native_save_dialog(params)),
         "dialog.showMessageBox" => Some(show_native_message_box(params)),
+        "file.extractDocument" => {
+            let path = match params.get("path").and_then(Value::as_str) {
+                Some(p) if !p.is_empty() => p,
+                _ => return Some(Err("file.extractDocument requires path".into())),
+            };
+            Some(
+                deepchat_core::files::extract_document(std::path::Path::new(path))
+                    .and_then(|doc| serde_json::to_value(doc).map_err(|e| e.to_string())),
+            )
+        }
         _ => None,
     }
 }

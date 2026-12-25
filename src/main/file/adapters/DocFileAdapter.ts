@@ -1,135 +1,62 @@
 import { BaseFileAdapter } from './BaseFileAdapter'
 import fs from 'fs/promises'
-import mammoth from 'mammoth'
-import TurndownService from 'turndown'
+import { unzipSync } from 'fflate'
+
+function extractDocxXmlText(xml: string): string {
+  return xml
+    .replace(/<w:tab[^>]*\/>/g, '\t')
+    .replace(/<w:br[^>]*\/>/g, '\n')
+    .replace(/<\/w:p>/g, '\n')
+    .replace(/<\/w:tr>/g, '\n')
+    .replace(/<\/w:tc>/g, '\t')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .trim()
+}
 
 export class DocFileAdapter extends BaseFileAdapter {
   private fileContent: string | undefined
   private maxFileSize: number
-  private htmlContent: string | undefined
-  private documentError: string | undefined
-  private turndownService: TurndownService
 
   constructor(filePath: string, maxFileSize: number) {
     super(filePath)
     this.maxFileSize = maxFileSize
-    this.turndownService = new TurndownService({
-      headingStyle: 'atx',
-      codeBlockStyle: 'fenced'
-    })
   }
 
   protected getFileDescription(): string | undefined {
     return 'Word Document'
   }
 
-  private async loadDocumentContent(): Promise<string | undefined> {
-    if (!this.htmlContent) {
-      const stats = await fs.stat(this.filePath)
-      if (stats.size <= this.maxFileSize) {
-        const buffer = await fs.readFile(this.filePath)
-        try {
-          const result = await mammoth.convertToHtml(
-            {
-              buffer
-            },
-            {
-              convertImage: mammoth.images.imgElement(function (_image) {
-                return Promise.resolve({ type: 'ignore', src: '' })
-              })
-            }
-          )
-          this.htmlContent = result.value
-        } catch (error) {
-          const rawText = await mammoth.extractRawText({ buffer }).catch(() => undefined)
-          if (rawText?.value) {
-            this.htmlContent = rawText.value
-              .split(/\n{2,}/)
-              .map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`)
-              .join('\n')
-            return this.htmlContent
-          }
-
-          this.documentError = `Error processing Word document: ${(error as Error).message}`
-          console.error('Error extracting text from Word document:', error)
-        }
-      }
-    }
-    return this.htmlContent
-  }
-
-  private paginateContent(markdown: string): string[] {
-    const headingRegex = /^(# |## )/m
-    const pages = markdown.split(headingRegex)
-
-    if (pages[0].trim() === '') {
-      pages.shift()
-    }
-
-    const result: string[] = []
-    for (let i = 0; i < pages.length; i += 2) {
-      if (i + 1 < pages.length) {
-        result.push(`${pages[i]}${pages[i + 1]}`)
-      } else {
-        result.push(pages[i])
-      }
-    }
-
-    return result.length > 0 ? result : [markdown]
-  }
-
   async getContent(): Promise<string | undefined> {
-    if (this.fileContent === undefined) {
-      const html = await this.loadDocumentContent()
-      if (html) {
-        const markdown = this.turndownService.turndown(html)
-        this.fileContent = markdown
-      } else if (this.documentError) {
-        this.fileContent = this.documentError
+    if (this.fileContent !== undefined) return this.fileContent
+    const stats = await fs.stat(this.filePath)
+    if (stats.size > this.maxFileSize) return undefined
+    try {
+      const buffer = await fs.readFile(this.filePath)
+      const entries = unzipSync(new Uint8Array(buffer))
+      const docXmlBytes = entries['word/document.xml']
+      if (!docXmlBytes) {
+        this.fileContent = buffer.toString('utf8')
+      } else {
+        this.fileContent = extractDocxXmlText(Buffer.from(docXmlBytes).toString('utf8'))
       }
+    } catch (error) {
+      this.fileContent = `Error processing Word document: ${(error as Error).message}`
     }
     return this.fileContent
   }
 
   public async getLLMContent(): Promise<string | undefined> {
-    const html = await this.loadDocumentContent()
-    if (!html) return this.documentError
-
-    const markdown = this.turndownService.turndown(html)
-    const pages = this.paginateContent(markdown)
-
-    const fileDescription = `
-    # Word Document Description
-
-    ## Basic Word Document Information
-    * **Total Pages:** ${pages.length}
-
-    ## Document Content \n
-    `
-
-    const pagesContent = pages
-      .map((page, index) => {
-        return `### Page ${index + 1}
-      \`\`\`
-      ${page}
-      \`\`\`
-      `
-      })
-      .join('\n')
-
-    return fileDescription + pagesContent
+    const content = await this.getContent()
+    if (!content) return undefined
+    return `# Word Document Description\n\n## Document Content\n\n${content}`
   }
 
   async getThumbnail(): Promise<string | undefined> {
     return ''
   }
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
 }
