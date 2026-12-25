@@ -283,6 +283,29 @@ describe('DeeplinkService', () => {
     )
   })
 
+  it.each([
+    ['http', 'headers'],
+    ['sse', 'customHeaders']
+  ])('opens %s MCP imports with their address and %s', async (type, headersKey) => {
+    const info = vi.spyOn(logger, 'info')
+    const deeplinkService = await createDeeplinkService()
+    const url = 'https://mcp.example.com/mcp'
+    const headers = { Authorization: 'Bearer secret-value' }
+    const payload = { mcpServers: { demo: { type, url, [headersKey]: headers } } }
+    const code = encodeURIComponent(Buffer.from(JSON.stringify(payload)).toString('base64'))
+
+    await deeplinkService.handleDeepLink(`deepchat://mcp/install?code=${code}`)
+
+    const [, , message] = presenterMock.windowPresenter.sendToWindow.mock.calls[0]
+    expect(JSON.parse(message.mcpConfig).mcpServers.demo).toMatchObject({
+      type,
+      baseUrl: url,
+      command: '',
+      customHeaders: headers
+    })
+    expect(JSON.stringify(info.mock.calls)).not.toContain('secret-value')
+  })
+
   it('stores no-slash MCP install deeplinks until MCP is ready', async () => {
     const deeplinkService = await createDeeplinkService()
     const handleDeepLink = vi.spyOn(deeplinkService, 'handleDeepLink')
