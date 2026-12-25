@@ -58,7 +58,8 @@ describe('batch memory decisions', () => {
   it.each([
     'Note: {"decisionCount":1}',
     'Note: {decisionCount: 1}',
-    'This decision concerns the literal ] character.'
+    'This decision concerns the literal ] character.',
+    'This "decision" concerns the literal ] character.'
   ])('keeps a NOOP list followed by %s', (note) => {
     const list = '[{"candidateIndex":0,"decision":"NOOP","targetIndex":0}]'
     for (const reply of [`${list}\n${note}`, `\`\`\`json\n${list}\n\`\`\`\n${note}`]) {
@@ -76,11 +77,26 @@ describe('batch memory decisions', () => {
     ['', '{"candidateIndex":0,"decision":"NOOP","targetIndex":0}'],
     [' with an escaped key', '{"candidateIndex":0,"decis\\u0069on":"NOOP","targetIndex":0}'],
     [' without a colon', '{"candidateIndex":0,"decision" "NOOP"}'],
+    [' with an arrow after an unquoted field', '{reason: same decision -> NOOP}'],
     [' with a brace in single quotes', "{'reason': '}', 'decision': 'NOOP'}"]
   ])('rejects a list followed by a conflicting object%s', (_case, conflict) => {
     for (const reply of [`${update}\n${conflict}\nNote: [1]`, `${update}\n${conflict}`]) {
       expect(parseBatchDecisionResults(reply, [input(0)]).size).toBe(0)
     }
+  })
+
+  it('rejects a fenced list with a conflicting object outside the fence', () => {
+    const fenced = '```json\n[{"candidateIndex":0,"decision":"NOOP","targetIndex":0}]\n```'
+    const conflict = '{"candidateIndex":0,"decision":"UPDATE","targetIndex":0,"mergedContent":"x"}'
+    for (const reply of [`${fenced}\n${conflict}`, `${conflict}\n${fenced}`]) {
+      expect(parseBatchDecisionResults(reply, [input(0)]).size).toBe(0)
+    }
+  })
+
+  it('keeps a fenced list when a heading with a stray bracket introduces it', () => {
+    const reply =
+      'For {0}, here is my decision:\n```json\n[{"candidateIndex":0,"decision":"NOOP","targetIndex":0}]\n```'
+    expect(parseBatchDecisionResults(reply, [input(0)]).get(0)).toMatchObject({ valid: true })
   })
 
   it('renders indexed candidates and untrusted-data guidance', () => {

@@ -74,6 +74,12 @@ describe('parseDecision', () => {
     expect(parseDecisionResult(reply, 3).valid).toBe(false)
   })
 
+  it('rejects a fenced decision with a conflicting one outside the fence', () => {
+    const reply =
+      '```json\n{"decision":"NOOP","targetIndex":1}\n```\n{"decision":"UPDATE","targetIndex":1,"mergedContent":"new"}'
+    expect(parseDecisionResult(reply, 3).valid).toBe(false)
+  })
+
   it.each(['Note: {"decisionCount":1}', 'This decision concerns the literal } character.'])(
     'reads a decision followed by %s',
     (note) => {

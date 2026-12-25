@@ -13,7 +13,7 @@ function readJsonKeys(text: string): string[] | null {
 }
 
 /** Index right after the container opened at `start`, or the end of the text if it never closes. */
-function findContainerEnd(text: string, start: number): number {
+export function findContainerEnd(text: string, start: number): number {
   const open = text[start]
   const close = open === '{' ? '}' : ']'
   let depth = 0
@@ -41,15 +41,16 @@ function keyPattern(names: readonly string[]): RegExp {
 }
 
 /**
- * Matches one of `names` written as a field in text that is not valid JSON: quoted, first in an
- * object, after a comma, before a colon or a quote, or before a single word that ends the field or
- * the line. The same word in a longer sentence does not match, unless the text opens like JSON with
- * a quoted key. An escape matches too because it could hide a name.
+ * Matches one of `names` written as a field in text that is not valid JSON: first in an object,
+ * after a comma, before a colon, an arrow or a quote, or before a single word that ends the field
+ * or the line. The same word in a longer sentence does not match, quoted or not, unless the text
+ * opens like JSON with a quoted key. An escape matches too because it could hide a name.
  */
 function malformedFieldPattern(names: readonly string[]): RegExp {
   const name = `(?:${names.join('|')})`
-  const before = `(?:["'\`“”‘’<;]|[{,]\\s*)${name}(?!\\w)`
-  const after = `(?<!\\w)${name}(?:["'”’](?!s\\b)|\\W*[:：=]|\\s+["'“‘]|\\s+\\w+\\s*(?:[},]|$))`
+  const before = `(?:[<;]|[{,]\\s*["'\`“”‘’]?)${name}(?!\\w)`
+  const value = `\\W*[:：=>→⇒]\\s*\\S|["'\`”’]?\\s*["'\`“‘](?!s\\b)\\w|["'\`”’]?\\s+\\w+\\s*(?:[},]|$)`
+  const after = `(?<!\\w)${name}(?:${value})`
   const inside = `^[{[]\\s*["'“‘]\\w[^]*?(?<!\\w)${name}(?!\\w)`
   return new RegExp(`${before}|${after}|${inside}|\\\\[ux]\\{?[\\da-f]{2}`, 'im')
 }
@@ -88,35 +89,37 @@ export function listContainersWithKey(
 
 /**
  * Extracts the JSON container from a model reply. When other brackets around it break the JSON,
- * the only container with a key in `names` is used, so ambiguous replies stay invalid.
+ * the only container with a key in `names` is used, so ambiguous replies stay invalid. With
+ * `exclusive`, a second container with such a key makes any reply invalid, in or out of a fence.
  */
 export function extractJsonContainer(
   raw: string,
   shape: 'array' | 'object' | 'either',
-  names: readonly string[]
+  names: readonly string[],
+  exclusive = false
 ): string | null {
   if (!raw) return null
-  const fenceMatch = raw.match(/```(?:json)?\s*([\s\S]*?)```/i)
-  const body = fenceMatch ? fenceMatch[1] : raw
-  const key = keyPattern(names)
-  const listMatches = (text: string) => listContainersWithKey(text, /[[\]{}]/, names)
+  const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw)
+  const body = fence ? fence[1] : raw
+  // The fence is read apart so that a stray bracket before it does not swallow it.
+  const parts = fence
+    ? [raw.slice(0, fence.index), body, raw.slice(fence.index + fence[0].length)]
+    : [raw]
+  const matches = parts.flatMap((part) => listContainersWithKey(part, /[[\]{}]/, names))
+  if (exclusive && matches.length > 1) return null
+
   const slice = (open: '[' | '{', close: ']' | '}'): string | null => {
     const start = body.indexOf(open)
     const end = body.lastIndexOf(close)
     return start >= 0 && end > start ? body.slice(start, end + 1) : null
   }
-
-  if (shape === 'either') {
-    if (listMatches(body).length > 1) return null
-    const widest = slice('[', ']') ?? slice('{', '}')
-    if (widest === null || readJsonKeys(widest)?.some((name) => key.test(name))) return widest
-    const matches = listMatches(raw)
-    return matches.length === 1 ? matches[0] : widest
-  }
-
-  const open = shape === 'array' ? '[' : '{'
-  const widest = shape === 'array' ? slice('[', ']') : slice('{', '}')
-  if (widest === null || readJsonKeys(widest)) return widest
-  const matches = listMatches(raw)
-  return matches.length === 1 && matches[0].startsWith(open) ? matches[0] : widest
+  const array = shape === 'object' ? null : slice('[', ']')
+  const widest = shape === 'array' ? array : (array ?? slice('{', '}'))
+  if (widest === null) return null
+  const keys = readJsonKeys(widest)
+  const key = keyPattern(names)
+  const isAnswer = shape === 'either' ? keys?.some((name) => key.test(name)) : keys
+  if (isAnswer || matches.length !== 1) return widest
+  const isShape = shape === 'either' || matches[0].startsWith(shape === 'array' ? '[' : '{')
+  return isShape ? matches[0] : widest
 }

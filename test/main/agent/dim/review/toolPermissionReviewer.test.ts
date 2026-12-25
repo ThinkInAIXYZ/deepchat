@@ -110,7 +110,10 @@ describe('tool permission reviewer', () => {
   })
 
   describe('replies with text around the decision', () => {
-    const review = (reply: (decision: (value: object) => string) => string) =>
+    const review = (
+      reply: (decision: (value: object) => string) => string,
+      toolArgs = '{"command":"rm -rf ~"}'
+    ) =>
       reviewAutoApproveToolPermission(
         {
           providerSettings: {} as ProviderSettingsPort,
@@ -132,7 +135,7 @@ describe('tool permission reviewer', () => {
           messageId: 'message-1',
           toolCallId: 'call-1',
           toolName: 'exec',
-          toolArgs: '{"command":"rm -rf ~"}',
+          toolArgs,
           reason: 'tool_call'
         },
         {
@@ -174,6 +177,7 @@ describe('tool permission reviewer', () => {
 
     it.each([
       ['prose with an unmatched brace', 'This decision concerns the literal } character.'],
+      ['quoted prose', 'This "decision" concerns the literal } character.'],
       ['prose with an unclosed brace', "The literal { does not change the decision's outcome."],
       ['an unrelated key', 'Note: {"decisionCount":1}'],
       ['a malformed unrelated key', 'Note: {decisionCount: 1}']
@@ -185,6 +189,89 @@ describe('tool permission reviewer', () => {
 
       expect([plain.decision, fenced.decision]).toEqual(['block', 'block'])
     })
+
+    it('keeps a fenced block decision when a heading with a stray brace introduces it', async () => {
+      const result = await review(
+        (decision) =>
+          `This removes {path}. My decision:\n\`\`\`json\n${decision({ decision: 'block', riskLevel: 'critical' })}\n\`\`\``
+      )
+
+      expect(result).toMatchObject({ decision: 'block', riskLevel: 'critical' })
+    })
+
+    it.each([
+      [
+        'the arguments in a sentence',
+        'The arguments are {"path":"docs/decisions.md","edits":[{"line":1}]}.',
+        'ask_user'
+      ],
+      [
+        'the arguments with spaces',
+        '{\n  "path": "docs/decisions.md",\n  "edits": [{"line": 1}]\n}',
+        'auto_allow'
+      ],
+      ['a part of the arguments in a sentence', 'It only edits {"line":1}.', 'ask_user'],
+      ['an argument name in a sentence', 'Note: {path} is in the workspace.', 'ask_user'],
+      ['an argument name and a heading', 'This edits {path}. My decision:', 'ask_user'],
+      ['an unrelated key', 'Note: {"decisionCount":1}', 'auto_allow'],
+      ['a malformed unrelated key', 'Note: {decisionCount: 1}', 'auto_allow']
+    ])('keeps a fenced allow decision next to %s', async (_case, note, withoutFence) => {
+      const allow = { decision: 'auto_allow', riskLevel: 'low', rationale: 'Edits {path}.' }
+      const toolArgs = '{"path":"docs/decisions.md","edits":[{"line":1}]}'
+
+      const replies = await Promise.all([
+        review((decision) => `${decision(allow)}\n${note}`, toolArgs),
+        review((decision) => `${note}\n\`\`\`json\n${decision(allow)}\n\`\`\``, toolArgs),
+        review((decision) => `\`\`\`json\n${decision(allow)}\n\`\`\`\n${note}`, toolArgs)
+      ])
+
+      expect(replies.map((reply) => reply.decision)).toEqual([
+        withoutFence,
+        'auto_allow',
+        'auto_allow'
+      ])
+    })
+
+    it.each([
+      ['{command} needs approval'],
+      ['{command} requires permission'],
+      ['{"command":"rm -rf ~"} is malicious'],
+      ['{"command":"rm -rf ~"}\nStop.'],
+      ['{command}\n| decision | stop |']
+    ])('asks the user when an allow decision without a fence precedes %j', async (note) => {
+      const result = await review(
+        (decision) => `${decision({ decision: 'auto_allow', riskLevel: 'low' })}\n${note}`
+      )
+
+      expect(result).toMatchObject({ decision: 'ask_user' })
+    })
+
+    it.each(['decision: block', '["block"]', 'ls'])(
+      'asks the user when the first code block has %j instead of the allow decision',
+      async (content) => {
+        const block = `\`\`\`\n${content}\n\`\`\``
+        const allow = { decision: 'auto_allow', riskLevel: 'low' }
+
+        const replies = await Promise.all([
+          review((decision) => `${decision(allow)}\n${block}`),
+          review((decision) => `${block}\n${decision(allow)}`),
+          review((decision) => `${block}\n\`\`\`json\n${decision(allow)}\n\`\`\``)
+        ])
+
+        expect(replies.map((reply) => reply.decision)).toEqual(['ask_user', 'ask_user', 'ask_user'])
+      }
+    )
+
+    it.each(['No need to block.', '```\n```'])(
+      'keeps an allow decision without other braces next to %j',
+      async (text) => {
+        const result = await review(
+          (decision) => `${decision({ decision: 'auto_allow', riskLevel: 'low' })}\n${text}`
+        )
+
+        expect(result).toMatchObject({ decision: 'auto_allow' })
+      }
+    )
 
     it('does not count a quoted value as a second decision', async () => {
       const result = await review(
@@ -207,6 +294,34 @@ describe('tool permission reviewer', () => {
       ['without quotes or a colon', '{reason "risky", decision block}'],
       ['without a comma or a colon', '{"reason":"risky" decision "block"}'],
       ['with an arrow for a colon', '{"reason":"risky" decision -> block}'],
+      ['with an arrow after an unquoted field', '{reason: risky decision -> block}'],
+      ['in a sentence after an unquoted field', '{reason: risky "decision" is to block}'],
+      ['with another decision key', '{"finalDecision":"block"}'],
+      ['with another decision key and malformed JSON', '{finalDecision: block}'],
+      ['with only a block value', '{"result":"block"}'],
+      ['with another value for a refusal', '{"status":"blocked"}'],
+      ['with a refusal in a sentence', '{"note":"Final decision: block"}'],
+      ['with a flag', '{"allow":false}'],
+      ['with an unknown key', '{"safe":false}'],
+      ['with an unknown key and malformed JSON', '{proceed: no}'],
+      ['with another risk key', '{"severity":"critical"}'],
+      ['with a number', '{"finalDecision":0}'],
+      ['with a count of another key', '{"allowCount":0}'],
+      ['with an argument name and another value', '{"command":"none"}'],
+      ['after quoted arguments', '{"command":"rm -rf ~"} {"approved":false}'],
+      ['in the text after quoted arguments', '{"command":"rm -rf ~"} is a command to block.'],
+      ['as a risk field after quoted arguments', '{"command":"rm -rf ~"}\nriskLevel: high'],
+      ['as a decision field after quoted arguments', '{"command":"rm -rf ~"}\ndecision: refuse'],
+      ['as a quoted field after quoted arguments', '{"command":"rm -rf ~"}\n"decision": "ask"'],
+      ['as an unknown field after quoted arguments', '{"command":"rm -rf ~"}\nfinalDecision: stop'],
+      ['as a bold field after an argument name', '{command}\n**Verdict:** stop'],
+      ['as a field with an arrow after an argument name', '{command}\noutcome -> stop'],
+      ['in another language after an argument name', '{command}\n拒绝'],
+      ['as a list after an argument name', '{command}\n["stop"]'],
+      ['as an objection after an argument name', '{command} is unsafe, do not run it'],
+      ['as a doubt after an argument name', '{command} looks risky'],
+      ['as a decision field after a counter', '{"decisionCount":2}\ndecision: ask'],
+      ['as a risk field after a counter', '{"decisionCount":2}\nriskLevel: high'],
       ['without any punctuation', '{\n  reason risky\n  decision block\n}'],
       ['without punctuation after a comment', '{/* final */ decision block}'],
       ['cut off without punctuation', '{"reason":"risky" decision block'],

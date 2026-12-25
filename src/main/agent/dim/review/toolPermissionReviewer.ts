@@ -4,7 +4,7 @@ import type { ProviderExecutionPort } from '@shared/types/provider'
 import type { ChatMessage } from '@shared/types/core/chat-message'
 import type { ToolPermissionReviewRequest, ToolPermissionReviewResult } from './types'
 import type { AgentSettingsPort } from '@/agent/settings'
-import { listContainersWithKey } from '@/memory/core/jsonExtraction'
+import { findContainerEnd, listContainersWithKey } from '@/memory/core/jsonExtraction'
 import {
   buildJevPermissionQuestions,
   composeJevReviewDecision,
@@ -59,6 +59,15 @@ function sha256Text(value: string): string {
 }
 
 const DECISION_KEYS = ['decision', 'outcome', 'riskLevel', 'risk_level']
+const REFUSAL = /(?<![a-z])(?:block|den(?:y|ied)|reject|critical|ask[\s_-]?(?:the[\s_-]?)?user)/i
+const OBJECTION =
+  /(?<![a-z])(?:(?:no|not|cannot)(?![a-z])|refus|forbid|disallow|unsafe|risky|danger|confirm|high|ask)|n['’]t/i
+const FIELD_OR_LIST = /\w[\s"'“”‘’*`]*(?:[:：=→⇒]|[-=]>)[\s"'“”‘’*`]*\w|\[/
+/** The words above are English, so text in another language cannot be checked. */
+const OTHER_LANGUAGE = /[^\P{L}A-Za-z]/u
+/** All that may surround harmless braces when the decision is not in a code block. */
+const NEUTRAL_TEXT = /^(?:note|arguments|[\s{}#.:])*$/i
+const COUNTER = /^\{\s*"?decision_?count"?\s*:\s*\d+\s*\}$/i
 
 function listDecisions(text: string): string[] {
   return listContainersWithKey(text, /[{}]/, DECISION_KEYS)
@@ -68,6 +77,35 @@ function listDecisions(text: string): string[] {
 function skipIntro(text: string): string {
   const fence = text.search(/^[ \t]*```/m)
   return fence > 0 && listDecisions(text.slice(0, fence)).length === 0 ? text.slice(fence) : text
+}
+
+/**
+ * Whether other braces in the reply could hold a second decision. It can have any name or form, so
+ * only known harmless braces pass: an exact quote of the arguments, an argument name, decisionCount.
+ * The text around them must not mention a refusal, object to the action or have a field of its own.
+ * Outside a code block those braces must stand alone, because any sentence next to them could object.
+ */
+function mayHaveOtherDecision(rawText: string, decision: string, toolArgs: string): boolean {
+  let rest = rawText.replace(decision, () => '#')
+  const fenced = /```(?:json)?\s*([^]*?)```/i.exec(rawText)?.[1].trim()
+  // A code block without the decision could hold another one, even without braces.
+  if (!/[{}]/.test(rest)) return !!fenced && !fenced.includes(decision)
+  if (REFUSAL.test(rest)) return true
+
+  const compact = (text: string) => text.replace(/\s+/g, '')
+  const args = compact(toolArgs)
+  let around = ''
+  for (let start = rest.search(/[{}]/); start >= 0; start = rest.search(/[{}]/)) {
+    const part = rest.slice(start, findContainerEnd(rest, start))
+    const name = /^\{\s*(\w+)\s*\}$/.exec(part)?.[1]
+    const isQuote = /^\{[^]*\}$/.test(part) && args.includes(compact(part))
+    if (!isQuote && !COUNTER.test(part) && !(name && args.includes(`"${name}":`))) return true
+    around += `${rest.slice(0, start)}{}`
+    rest = rest.slice(start + part.length)
+  }
+  around = (around + rest).replace(/```(?:json)?/gi, '')
+  if (fenced !== decision && !NEUTRAL_TEXT.test(around)) return true
+  return [OBJECTION, FIELD_OR_LIST, OTHER_LANGUAGE].some((pattern) => pattern.test(around))
 }
 
 function normalizeRiskLevel(value: unknown): ToolPermissionReviewResult['riskLevel'] {
@@ -84,7 +122,11 @@ function normalizeUserAuthorization(
     : undefined
 }
 
-function normalizeReviewDecision(rawText: string, actionHash: string): ToolPermissionReviewResult {
+function normalizeReviewDecision(
+  rawText: string,
+  actionHash: string,
+  toolArgs: string
+): ToolPermissionReviewResult {
   const decisions = listDecisions(skipIntro(rawText))
   if (decisions.length !== 1) {
     return {
@@ -148,6 +190,17 @@ function normalizeReviewDecision(rawText: string, actionHash: string): ToolPermi
       decision = 'block'
     } else if (riskLevel === 'high') {
       decision = 'ask_user'
+    }
+
+    // Unlike a block, an allow is dropped when anything else in the reply could contradict it.
+    if (decision === 'auto_allow' && mayHaveOtherDecision(rawText, decisions[0], toolArgs)) {
+      return {
+        decision: 'ask_user',
+        riskLevel,
+        userAuthorization,
+        rationale: 'Auto-review may have returned more than one decision.',
+        actionHash
+      }
     }
 
     return {
@@ -379,7 +432,7 @@ export async function reviewAutoApproveToolPermission(
       { signal: reviewAbortController.signal, swallowErrors: false }
     )
     throwIfAbortRequested(context.signal)
-    const decision = normalizeReviewDecision(response, actionHash)
+    const decision = normalizeReviewDecision(response, actionHash, request.toolArgs || '')
     console.info('[DeepChatAgent] auto-approve review decision:', {
       sessionId: request.sessionId,
       messageId: request.messageId,
