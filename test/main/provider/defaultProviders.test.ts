@@ -377,4 +377,24 @@ describe('DEFAULT_PROVIDERS', () => {
       })
     )
   })
+
+  it('includes Xindu as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'xindu',
+        name: 'Xindu',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://xindu.xyz/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://xindu.xyz',
+          apiKey: 'https://xindu.xyz/console/token',
+          docs: 'https://xindu.xyz',
+          models: 'https://xindu.xyz/pricing',
+          defaultBaseUrl: 'https://xindu.xyz/v1'
+        })
+      })
+    )
+  })
 })

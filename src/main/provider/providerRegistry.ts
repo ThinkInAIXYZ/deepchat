@@ -14,6 +14,7 @@ import {
   KUNAVO_BASE_URL,
   RUAPI_BASE_URL,
   SCROKROAD_BASE_URL,
+  XINDU_BASE_URL,
   XIUAI_BASE_URL
 } from './defaults'
 
@@ -978,6 +979,16 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
+    'xindu',
+    // GET /v1/models needs a valid key (401 otherwise) and lists supported_endpoint_types per model.
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: XINDU_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
     'cysuo',
     // GET /v1/models needs a valid key (401 otherwise), so the default model-list check validates it.
     createDefinition({
@@ -1250,6 +1261,7 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     'tokenflux',
     createDefinition({
       ...TITLE_SUMMARY_OPENAI,
+      defaultBaseUrl: 'https://tokenflux.ai/v1',
       modelSource: 'tokenflux',
       checkStrategy: 'key-status',
       keyStatusStrategy: 'tokenflux'
