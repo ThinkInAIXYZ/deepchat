@@ -1,4 +1,12 @@
-import { signal, Text, View, type StyleProp, type ViewStyle } from 'nsh'
+import {
+  signal,
+  Text,
+  View,
+  type InputRef,
+  type KeyEvent,
+  type StyleProp,
+  type ViewStyle
+} from 'nsh'
 import { Button as BaseButton, Input as BaseInput } from 'nsh/base'
 import { Icon } from './Icon'
 
@@ -16,8 +24,13 @@ export interface InputProps {
   testID?: string
   class?: string
   style?: StyleProp<ViewStyle>
+  captureKeys?: 'none' | 'all' | 'text' | readonly string[]
+  inputRef?: (ref: InputRef) => void
   onChange?: (value: string) => void
   onSubmit?: (text: string) => void
+  onKeyDown?: (event: KeyEvent) => void
+  onFocus?: () => void
+  onBlur?: () => void
 }
 
 export function Input(props: InputProps) {
@@ -29,11 +42,13 @@ export function Input(props: InputProps) {
         <Text class="text-xs font-medium text-foreground">{props.label}</Text>
       </If>
       <View
+        captureKeys={props.captureKeys}
         class={`flex-row items-center rounded-md border bg-background px-2.5 h-8 ${
           props.error ? 'border-destructive' : 'border-border'
         }`}
       >
         <BaseInput
+          ref={props.inputRef}
           value={props.value}
           defaultValue={props.defaultValue}
           placeholder={props.placeholder}
@@ -44,9 +59,12 @@ export function Input(props: InputProps) {
           autoFocus={props.autoFocus}
           maxLength={props.maxLength}
           testID={props.testID}
-          class="flex-1 text-sm text-foreground"
+          class="flex-1 min-w-0 text-sm text-foreground"
           onChange={(e) => props.onChange?.(e.value)}
           onSubmit={(e) => props.onSubmit?.(e.text)}
+          onKeyDown={(e) => props.onKeyDown?.(e)}
+          onFocus={() => props.onFocus?.()}
+          onBlur={() => props.onBlur?.()}
         />
         <If when={Boolean(props.masked)}>
           <BaseButton

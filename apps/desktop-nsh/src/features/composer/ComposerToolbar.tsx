@@ -1,5 +1,6 @@
-import { Scroll, signal, Text, token, View, WebView } from 'nsh'
+import { effect, Scroll, signal, Text, token, View, WebView, type InputRef } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
+import { currentWindow, windowState, type WindowRef } from 'nsh/desktop'
 import {
   coreStatus,
   createModelClient,
@@ -59,6 +60,7 @@ import {
   TextArea,
   tr
 } from '../../ui'
+import type { PopoverPositionEvent } from '../../ui/Popover'
 import { ComposerToolsConfigSection } from './ComposerToolsConfigSection'
 
 export interface ComposerToolbarProps {
@@ -136,15 +138,137 @@ recBtn.onclick=async()=>{
 cancelBtn.onclick=()=>{cancelled=true;if(recorder&&recorder.state==='recording')recorder.stop();post({type:'cancelled'});};
 </script></body></html>`
 
+const POPOVER_EDGE_MARGIN = 8
+const CONFIG_POPOVER_MIN_SCROLL = 100
+const CONFIG_POPOVER_MAX_SCROLL = 420
+const CONFIG_POPOVER_CHROME = 64
+const MODEL_POPOVER_MIN_SCROLL = 100
+const MODEL_POPOVER_MAX_SCROLL = 280
+const MODEL_POPOVER_CHROME = 64
+
 export function ComposerToolbar(props: ComposerToolbarProps) {
+  let hostWindow: WindowRef | null = null
+  try {
+    hostWindow = currentWindow()
+  } catch {
+    hostWindow = null
+  }
+
+  const getKnownWindowHeight = (): number | null => {
+    try {
+      const h =
+        hostWindow?.state()?.contentBounds.size.height ?? windowState()?.contentBounds.size.height
+      if (typeof h === 'number' && Number.isFinite(h) && h > 0) {
+        return h
+      }
+    } catch {
+      // ignore outside desktop window context
+    }
+    return null
+  }
+
+  const getWindowHeight = (): number => getKnownWindowHeight() ?? 600
+
+  const computeInitialConfigScrollMax = (): number => {
+    const winH = getWindowHeight()
+    return Math.min(CONFIG_POPOVER_MAX_SCROLL, Math.max(120, Math.floor(winH * 0.42) - 56))
+  }
+
+  const computeInitialModelScrollMax = (): number => {
+    const winH = getWindowHeight()
+    return Math.min(
+      MODEL_POPOVER_MAX_SCROLL,
+      Math.max(MODEL_POPOVER_MIN_SCROLL, Math.floor(winH * 0.42) - 60)
+    )
+  }
+
+  const computeNextPopoverScrollMax = (
+    ev: PopoverPositionEvent,
+    current: number,
+    opts: { min: number; max: number; chrome: number }
+  ): number => {
+    const availH =
+      typeof ev.available?.height === 'number' &&
+      Number.isFinite(ev.available.height) &&
+      ev.available.height > 0
+        ? ev.available.height
+        : null
+    const winH = getKnownWindowHeight()
+    const top = ev.bounds.origin.y
+    const height = ev.bounds.size.height
+    const bottom = top + height
+
+    const topOverflow = Math.max(0, POPOVER_EDGE_MARGIN - top)
+    const bottomOverflow = winH !== null ? Math.max(0, bottom - (winH - POPOVER_EDGE_MARGIN)) : 0
+    const availOverflow = availH !== null ? Math.max(0, height - availH) : 0
+    const overflow = Math.max(topOverflow + bottomOverflow, availOverflow)
+
+    const maxFromAvail = availH !== null ? Math.floor(availH - opts.chrome) : opts.max
+    const maxFromWindow =
+      winH !== null ? Math.floor(winH - POPOVER_EDGE_MARGIN * 2 - opts.chrome) : opts.max
+    const baseTarget = Math.max(opts.min, Math.min(opts.max, maxFromAvail, maxFromWindow))
+
+    if (overflow > 0) {
+      const shrunk = current - Math.ceil(overflow) - 4
+      return Math.max(opts.min, Math.min(current, baseTarget, shrunk))
+    }
+
+    if (baseTarget <= current) {
+      return baseTarget
+    }
+
+    // Growing: bound by actual measured headroom so enlarged fonts never overshoot.
+    const availHeadroom = availH !== null ? Math.floor(availH - height) - 4 : opts.max
+    let windowHeadroom = opts.max
+    if (ev.placement === 'top') {
+      windowHeadroom = Math.floor(top - POPOVER_EDGE_MARGIN) - 4
+    } else if (ev.placement === 'bottom' && winH !== null) {
+      windowHeadroom = Math.floor(winH - POPOVER_EDGE_MARGIN - bottom) - 4
+    } else if (winH !== null) {
+      windowHeadroom = Math.floor(winH - POPOVER_EDGE_MARGIN * 2 - height) - 4
+    }
+    const safeHeadroom = Math.max(0, Math.min(availHeadroom, windowHeadroom))
+    const next = Math.min(baseTarget, current + safeHeadroom)
+    return Math.max(opts.min, Math.min(opts.max, next))
+  }
+
   const modelPopoverOpen = signal(false)
   const modelSearch = signal('')
+  const modelScrollMaxHeight = signal(computeInitialModelScrollMax())
   const thinkPopoverOpen = signal(false)
   const configOpen = signal(false)
+  const configScrollMaxHeight = signal(computeInitialConfigScrollMax())
   const voiceOpen = signal(false)
   const voiceTranscribing = signal(false)
   const voiceError = signal<string | null>(null)
   const openAcpOptionId = signal<string | null>(null)
+  let modelSearchRef: InputRef | null = null
+
+  // Re-clamp open popovers immediately when the window shrinks so they stay above the composer.
+  let lastWindowHeight = getKnownWindowHeight()
+  effect(() => {
+    const winH = getKnownWindowHeight()
+    if (winH === null || winH === lastWindowHeight) return
+    const shrunk = lastWindowHeight !== null && winH < lastWindowHeight
+    lastWindowHeight = winH
+    const isConfigOpen = configOpen()
+    const isModelOpen = modelPopoverOpen()
+    if (!isConfigOpen && !isModelOpen) return
+    queueMicrotask(() => {
+      if (configOpen()) {
+        const safeCap = computeInitialConfigScrollMax()
+        if (shrunk || configScrollMaxHeight() > Math.max(CONFIG_POPOVER_MIN_SCROLL, winH - 80)) {
+          configScrollMaxHeight.set(Math.min(configScrollMaxHeight(), safeCap))
+        }
+      }
+      if (modelPopoverOpen()) {
+        const safeCap = computeInitialModelScrollMax()
+        if (shrunk || modelScrollMaxHeight() > Math.max(MODEL_POPOVER_MIN_SCROLL, winH - 80)) {
+          modelScrollMaxHeight.set(Math.min(modelScrollMaxHeight(), safeCap))
+        }
+      }
+    })
+  })
 
   const currentAgent = () => {
     const sess = activeSession()
@@ -481,8 +605,28 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
             placement="top"
             align="start"
             onOpenChange={(open) => {
+              if (open) {
+                modelScrollMaxHeight.set(computeInitialModelScrollMax())
+              }
               modelPopoverOpen.set(open)
-              if (!open) modelSearch.set('')
+              if (!open) {
+                modelSearch.set('')
+                modelSearchRef = null
+              }
+            }}
+            onOpen={() => {
+              modelSearchRef?.focus()
+            }}
+            onPosition={(ev) => {
+              const current = modelScrollMaxHeight()
+              const next = computeNextPopoverScrollMax(ev, current, {
+                min: MODEL_POPOVER_MIN_SCROLL,
+                max: MODEL_POPOVER_MAX_SCROLL,
+                chrome: MODEL_POPOVER_CHROME
+              })
+              if (Math.abs(next - current) >= 2 || next < current) {
+                modelScrollMaxHeight.set(next)
+              }
             }}
             trigger={
               <View
@@ -516,11 +660,15 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
             <View testID="composer-model-popover" class="w-72 gap-2">
               <Input
                 testID="composer-model-search"
+                inputRef={(r) => {
+                  modelSearchRef = r
+                }}
+                autoFocus
                 value={modelSearch()}
                 placeholder={tr('model.search.placeholder')}
                 onChange={(v) => modelSearch.set(v)}
               />
-              <Scroll style={{ maxHeight: 280 }}>
+              <Scroll style={{ maxHeight: modelScrollMaxHeight() }}>
                 <If when={!catalogLoaded()}>
                   <View class="py-2 px-2 gap-2">
                     <Skeleton width="42%" height={11} class="rounded-full" />
@@ -728,7 +876,23 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
             open={configOpen()}
             placement="top"
             align="end"
-            onOpenChange={(open) => configOpen.set(open)}
+            onOpenChange={(open) => {
+              if (open) {
+                configScrollMaxHeight.set(computeInitialConfigScrollMax())
+              }
+              configOpen.set(open)
+            }}
+            onPosition={(ev) => {
+              const current = configScrollMaxHeight()
+              const next = computeNextPopoverScrollMax(ev, current, {
+                min: CONFIG_POPOVER_MIN_SCROLL,
+                max: CONFIG_POPOVER_MAX_SCROLL,
+                chrome: CONFIG_POPOVER_CHROME
+              })
+              if (Math.abs(next - current) >= 2 || next < current) {
+                configScrollMaxHeight.set(next)
+              }
+            }}
             trigger={
               <View
                 testID="composer-config-btn"
@@ -756,7 +920,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                 </BaseButton>
               </View>
 
-              <Scroll style={{ maxHeight: 420 }}>
+              <Scroll style={{ maxHeight: configScrollMaxHeight() }}>
                 <View class="gap-3 pr-1">
                   <If when={activeModelCapabilities().temperatureMode !== 'unsupported'}>
                     <View class="gap-1">

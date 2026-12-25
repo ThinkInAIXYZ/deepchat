@@ -31,6 +31,7 @@ import {
   getComposerDraft,
   getMatchingNewThreadDraftSessionId,
   newThreadDraftSessionId,
+  onActiveSessionChange,
   selectSession,
   sessions,
   updateComposerDraft,
@@ -38,6 +39,7 @@ import {
   type PendingAttachment,
   type SessionSummary
 } from './sessionStore'
+import { chatSearchOpen } from './uiLayoutStore'
 import {
   acpConfigOptions,
   acpDraftSessionId,
@@ -189,6 +191,24 @@ export const scrollToBottomTick = signal(0)
 export const chatSearchQuery = signal('')
 export const chatSearchActiveIndex = signal(0)
 export const chatSearchJumpTick = signal(0)
+
+let lastChatSearchSessionId: string | null = activeSessionId()
+
+export function resetChatSearchState(): void {
+  chatSearchQuery.set('')
+  chatSearchActiveIndex.set(0)
+  chatSearchOpen.set(false)
+}
+
+export function syncChatSearchSession(sessionId: string | null): void {
+  if (sessionId === lastChatSearchSessionId) return
+  lastChatSearchSessionId = sessionId
+  resetChatSearchState()
+}
+
+onActiveSessionChange((sessionId) => {
+  syncChatSearchSession(sessionId)
+})
 export const pendingQueue = signal<string[]>([])
 export const pendingInputsBySession = signal<Record<string, PendingSessionInputRecord[]>>({})
 export const pendingApprovals = signal<PendingApprovalItem[]>([])
@@ -948,8 +968,15 @@ export const activeSearchMatches = computed<ChatSearchMatch[]>(() => {
 
 export function stepChatSearchMatch(delta: 1 | -1): void {
   const total = activeSearchMatches().length
-  if (total === 0) return
-  const next = (chatSearchActiveIndex() + delta + total) % total
+  if (total === 0) {
+    if (chatSearchActiveIndex() !== 0) {
+      chatSearchActiveIndex.set(0)
+    }
+    return
+  }
+  const current = chatSearchActiveIndex()
+  const base = current >= 0 && current < total ? current : 0
+  const next = (base + delta + total) % total
   chatSearchActiveIndex.set(next)
   chatSearchJumpTick.update((n) => n + 1)
 }
@@ -1850,6 +1877,7 @@ export async function sendChatMessage(
               }
               sessions.update((list) => [promoted, ...list.filter((s) => s.id !== promoted.id)])
               activeSessionId.set(targetAcpSessionId)
+              syncChatSearchSession(targetAcpSessionId)
               sessionId = targetAcpSessionId
               promotedAcpDraftSessionId = targetAcpSessionId
               clearAcpDraftSession(targetAcpSessionId)
@@ -1895,6 +1923,7 @@ export async function sendChatMessage(
               }
               sessions.update((list) => [created, ...list.filter((s) => s.id !== created.id)])
               activeSessionId.set(created.id)
+              syncChatSearchSession(created.id)
               sessionId = created.id
               createdViaSessionsCreate = true
               if (newThreadDraftSessionId()) {
@@ -1953,6 +1982,7 @@ export async function sendChatMessage(
             }
             sessions.update((list) => [created, ...list.filter((s) => s.id !== created.id)])
             activeSessionId.set(created.id)
+            syncChatSearchSession(created.id)
             if (matchingDraftSessionId) {
               consumeNewThreadDraftSession(matchingDraftSessionId)
             } else if (newThreadDraftSessionId()) {
@@ -2352,6 +2382,9 @@ export async function clearSessionMessages(sessionId: string): Promise<boolean> 
   bumpSessionMutationRevision(sessionId)
   pruneInteractionKeysForSession(sessionId)
   messagesBySession.update((map) => ({ ...map, [sessionId]: [] }))
+  if (sessionId === activeSessionId() && chatSearchActiveIndex() !== 0) {
+    chatSearchActiveIndex.set(0)
+  }
   messagePaginationBySession.update((map) => ({
     ...map,
     [sessionId]: { nextCursor: null, hasMore: false, loadingOlder: false, error: false }

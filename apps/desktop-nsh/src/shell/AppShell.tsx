@@ -360,13 +360,13 @@ export function AppShell(props: AppShellProps) {
                   class="flex-1"
                   handleClass="w-px bg-border hover:bg-primary/40"
                 >
-                  <ResizablePanel visible={!sidePanelFullscreen()} minSize={420}>
+                  <ResizablePanel visible={!sidePanelFullscreen()} minSize={320}>
                     {renderMainStage()}
                   </ResizablePanel>
 
                   <ResizablePanel
                     size={sidePanelFullscreen() ? null : sidePanelWidth()}
-                    minSize={300}
+                    minSize={260}
                     maxSize={sidePanelFullscreen() ? null : 680}
                   >
                     <View class="flex-1 border-l border-border bg-card">

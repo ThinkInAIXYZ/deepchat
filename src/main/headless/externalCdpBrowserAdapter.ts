@@ -106,6 +106,10 @@ interface PendingSessionInit {
 interface CdpSessionState {
   sessionId: string
   targetId: string
+  ownedTargetIds: Set<string>
+  targetStack: string[]
+  switchingTargetPromise: Promise<void> | null
+  lastPopupSeq: number
   wsUrl: string
   mainFrameId: string | null
   url: string
@@ -174,6 +178,23 @@ const DEFAULT_PREVIEW_INTERVAL_MS = 500
 const DEFAULT_NAV_TIMEOUT_MS = 15_000
 const PROFILE_OWNER_FILE = '.deepchat-cdp-owner.json'
 const TITLE_CHANGE_BINDING = '__deepchatTitleChanged'
+// W17: install an earliest-possible window capture-phase input hook before any page script
+// runs so synchronous page listeners registered in window capture phase cannot rewrite el.value
+// before yo_browser_type snapshots the raw browser-inserted value.
+const INPUT_CAPTURE_OBSERVER_SCRIPT = `(() => {
+  if (window.__deepchatInputCaptureInstalled) return;
+  window.__deepchatInputCaptureInstalled = true;
+  window.addEventListener('input', (ev) => {
+    const tracker = window.__dcTypeProbe;
+    if (!tracker || !ev || tracker.valueAtInputCapture !== null) return;
+    const path = typeof ev.composedPath === 'function' ? ev.composedPath() : null;
+    const isTarget = ev.target === tracker.el || (Array.isArray(path) && path[0] === tracker.el);
+    if (!isTarget) return;
+    try {
+      tracker.valueAtInputCapture = tracker.readSnapshot().value;
+    } catch {}
+  }, true);
+})();`
 const TITLE_OBSERVER_SCRIPT = `(() => {
   if (window.top !== window || window.__deepchatTitleObserverInstalled) return;
   window.__deepchatTitleObserverInstalled = true;
@@ -379,7 +400,8 @@ function createCdpToolDefinitions(): MCPToolDefinition[] {
       type: 'function',
       function: {
         name: 'yo_browser_screenshot',
-        description: 'Capture a base64 PNG screenshot from the active external CDP browser page.',
+        description:
+          'Capture a base64 PNG screenshot from the active external CDP browser page. Note: fullPage screenshots include content below the current viewport; coordinates outside [0, innerWidth) x [0, innerHeight) cannot be clicked directly with yo_browser_click without scrolling first.',
         parameters: {
           type: 'object',
           properties: {
@@ -410,12 +432,13 @@ function createCdpToolDefinitions(): MCPToolDefinition[] {
       type: 'function',
       function: {
         name: 'yo_browser_click',
-        description: 'Click at viewport coordinates (x, y) inside the external CDP browser page.',
+        description:
+          'Click at viewport coordinates (x, y) inside the active external CDP browser page. Coordinates must lie strictly within the current viewport: 0 <= x < window.innerWidth and 0 <= y < window.innerHeight. For elements outside the viewport (e.g. seen in a fullPage screenshot), scroll them into view first and re-measure viewport coordinates.',
         parameters: {
           type: 'object',
           properties: {
-            x: { type: 'number' },
-            y: { type: 'number' }
+            x: { type: 'number', description: 'Viewport X coordinate in [0, innerWidth).' },
+            y: { type: 'number', description: 'Viewport Y coordinate in [0, innerHeight).' }
           },
           required: ['x', 'y']
         }
@@ -440,6 +463,21 @@ function createCdpToolDefinitions(): MCPToolDefinition[] {
       execution: TOOL_EXECUTION.write
     }
   ]
+}
+
+function canBeSelectionReplacement(before: string, after: string, inserted: string): boolean {
+  if (!inserted) return false
+  let idx = after.indexOf(inserted)
+  while (idx !== -1) {
+    if (idx <= before.length && before.slice(0, idx) === after.slice(0, idx)) {
+      const restAfter = after.slice(idx + inserted.length)
+      if (restAfter.length <= before.length - idx && before.endsWith(restAfter)) {
+        return true
+      }
+    }
+    idx = after.indexOf(inserted, idx + 1)
+  }
+  return false
 }
 
 function computeCommonAffixDiff(before: string, after: string): string {
@@ -540,6 +578,7 @@ function evaluateTypeInsertionOutcome(
       typed: 0,
       requestedLength,
       actualText: '',
+      actualValue: afterValue,
       verified: true
     }
   }
@@ -561,6 +600,7 @@ function evaluateTypeInsertionOutcome(
         typed: requestedLength,
         requestedLength,
         actualText: expectedText,
+        actualValue: afterValue,
         verified: true
       }
     }
@@ -574,6 +614,7 @@ function evaluateTypeInsertionOutcome(
         typed: 0,
         requestedLength,
         actualText: '',
+        actualValue: afterValue,
         verified: true
       }
     }
@@ -598,6 +639,7 @@ function evaluateTypeInsertionOutcome(
             typed: 0,
             requestedLength,
             actualText: '',
+            actualValue: afterValue,
             verified: true
           }
         }
@@ -608,6 +650,7 @@ function evaluateTypeInsertionOutcome(
               typed: actualInserted.length,
               requestedLength,
               actualText: actualInserted,
+              actualValue: afterValue,
               verified: true
             }
           }
@@ -616,6 +659,7 @@ function evaluateTypeInsertionOutcome(
             typed: null,
             requestedLength,
             actualText: actualInserted,
+            actualValue: afterValue,
             verified: false
           }
         }
@@ -623,17 +667,24 @@ function evaluateTypeInsertionOutcome(
           status: 'unverified',
           typed: null,
           requestedLength,
+          actualText: afterValue,
+          actualValue: afterValue,
           verified: false
         }
       }
 
+      // W19: here afterValue !== beforeValue (e.g. a selected range was deleted and the page's
+      // oninput filter stripped every inserted character, turning "A-old-Z" into "A--Z" or
+      // clearing "OLD" to ""). Never conflate destructive selection loss with a no-op not_written.
       if (actualInserted.length === 0) {
         return {
-          status: 'not_written',
-          typed: 0,
+          status: 'unverified',
+          typed: null,
           requestedLength,
           actualText: '',
-          verified: true
+          actualValue: afterValue,
+          pageModified: pageModified || after.inputFired,
+          verified: false
         }
       }
       if (actualInserted === expectedText) {
@@ -832,7 +883,7 @@ function evaluateTypeInsertionOutcome(
     beforeValue !== '' &&
     insertedData === expectedText &&
     afterValue.length <= beforeValue.length + requestedLength &&
-    afterValue.includes(expectedText)
+    canBeSelectionReplacement(beforeValue, afterValue, expectedText)
   ) {
     return {
       status: 'written',
@@ -908,6 +959,9 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
   private readonly sessions = new Map<string, CdpSessionState>()
   private readonly sessionGenerations = new Map<string, number>()
   private readonly pendingSessionInits = new Map<string, PendingSessionInit>()
+  private readonly recentWindowOpens: Array<{ sessionId: string; url: string; createdAt: number }> =
+    []
+  private creatingIsolatedTargetCount = 0
   private readonly onProcessExit = () => {
     this.killBrowserChildSync()
   }
@@ -956,7 +1010,7 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
           })
         }
         case 'yo_browser_screenshot': {
-          const state = this.requireActivePageSession(conversationId, toolName)
+          const state = await this.requireReadyActivePageSession(conversationId, toolName, signal)
           const res = await this.sendCdpCommandOnState<{ data?: string }>(
             state,
             'Page.captureScreenshot',
@@ -974,7 +1028,7 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
         }
         case 'yo_browser_evaluate': {
           const expression = String(args.expression ?? '')
-          const state = this.requireActivePageSession(conversationId, toolName)
+          const state = await this.requireReadyActivePageSession(conversationId, toolName, signal)
           beforeMutation?.({ expression })
           const result = await this.sendCdpCommandOnState<CdpEvaluateResponse>(
             state,
@@ -997,13 +1051,51 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
               result.exceptionDetails
             )
           }
+          if (
+            this.sessions.get(conversationId) === state &&
+            (state.switchingTargetPromise || this.hasRecentWindowOpenForSession(conversationId))
+          ) {
+            await this.waitForPendingPopupSwitch(state, signal)
+          }
           return JSON.stringify(result)
         }
         case 'yo_browser_click': {
-          const x = Number(args.x ?? 0)
-          const y = Number(args.y ?? 0)
-          const state = this.requireActivePageSession(conversationId, toolName)
+          const x = Number(args.x)
+          const y = Number(args.y)
+          const state = await this.requireReadyActivePageSession(conversationId, toolName, signal)
+          if (!Number.isFinite(x) || !Number.isFinite(y)) {
+            throw new ExternalCdpToolError(
+              'yobrowser_click_out_of_viewport',
+              `Invalid click coordinates (${String(args.x)}, ${String(args.y)}). Provide finite viewport coordinates within [0, innerWidth) x [0, innerHeight).`,
+              { x: args.x, y: args.y }
+            )
+          }
+          // W22: validate viewport bounds BEFORE dispatching any mouse event so out-of-viewport
+          // or fullPage screenshot coordinates never emit global click events or blur focus.
+          const metrics = await this.readViewportMetrics(state, signal)
+          if (metrics && metrics.width > 0 && metrics.height > 0) {
+            if (x < 0 || y < 0 || x >= metrics.width || y >= metrics.height) {
+              const withinDocument =
+                x >= 0 && y >= 0 && x < metrics.scrollWidth && y < metrics.scrollHeight
+              throw new ExternalCdpToolError(
+                'yobrowser_click_out_of_viewport',
+                `Click coordinates (${x}, ${y}) are outside the current viewport [0, ${metrics.width}) x [0, ${metrics.height}). ${
+                  withinDocument
+                    ? 'Coordinates from a fullPage screenshot cannot be clicked directly; scroll the target into view first (e.g. via yo_browser_evaluate with window.scrollTo or element.scrollIntoView) and re-measure viewport coordinates.'
+                    : 'Scroll the page or adjust coordinates to lie within the visible viewport [0, innerWidth) x [0, innerHeight).'
+                }`,
+                {
+                  x,
+                  y,
+                  viewport: { width: metrics.width, height: metrics.height },
+                  scroll: { x: metrics.scrollX, y: metrics.scrollY },
+                  document: { width: metrics.scrollWidth, height: metrics.scrollHeight }
+                }
+              )
+            }
+          }
           beforeMutation?.({ x, y })
+          const beforePopupSeq = state.lastPopupSeq
           await this.sendCdpCommandOnState(
             state,
             'Input.dispatchMouseEvent',
@@ -1034,16 +1126,31 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
             throw createAbortError(signal)
           }
           if (this.sessions.get(conversationId) === state) {
-            await this.syncNavigationState(conversationId).catch(() => {})
-            if (state.previewMode !== 'stopped') {
-              void this.captureAndEmitPreviewFrame(state)
+            await this.waitForPendingPopupSwitch(state, signal)
+            if (this.sessions.get(conversationId) === state) {
+              await this.syncNavigationState(conversationId).catch(() => {})
+              if (state.previewMode !== 'stopped') {
+                void this.captureAndEmitPreviewFrame(state)
+              }
             }
           }
-          return JSON.stringify({ clicked: true, x, y })
+          const openedNewPage = state.lastPopupSeq !== beforePopupSeq
+          return JSON.stringify(
+            openedNewPage
+              ? {
+                  clicked: true,
+                  x,
+                  y,
+                  openedNewPage: true,
+                  url: state.url,
+                  title: state.title
+                }
+              : { clicked: true, x, y }
+          )
         }
         case 'yo_browser_type': {
           const text = String(args.text ?? '')
-          const state = this.requireActivePageSession(conversationId, toolName)
+          const state = await this.requireReadyActivePageSession(conversationId, toolName, signal)
           beforeMutation?.({ text })
 
           // V01 + W03 + W02: resolve deep active element across ShadowRoot AND same-origin
@@ -1225,8 +1332,9 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
                   if (ev && ev.defaultPrevented) tracker.beforeInputPrevented = true;
                 };
                 const captureTarget = (doc && doc.defaultView) || doc;
+                const targetWindow = (doc && doc.defaultView) || globalThis;
                 const onInputCapture = (ev) => {
-                  if (!ev) return;
+                  if (!ev || tracker.valueAtInputCapture !== null) return;
                   const path = typeof ev.composedPath === 'function' ? ev.composedPath() : null;
                   const isTarget = ev.target === el || (Array.isArray(path) && path[0] === el);
                   if (!isTarget) return;
@@ -1250,8 +1358,18 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
                   if (captureTarget) captureTarget.removeEventListener('input', onInputCapture, true);
                   el.removeEventListener('beforeinput', onBeforeInput, false);
                   el.removeEventListener('input', onInput, false);
+                  try {
+                    if (targetWindow && targetWindow.__dcTypeProbe === tracker) {
+                      delete targetWindow.__dcTypeProbe;
+                    }
+                  } catch {}
                 };
                 globalThis.__dcTypeProbe = tracker;
+                try {
+                  if (targetWindow && targetWindow !== globalThis) {
+                    targetWindow.__dcTypeProbe = tracker;
+                  }
+                } catch {}
                 const snap = readSnapshot();
                 return {
                   editable: true,
@@ -1351,14 +1469,17 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
             )
           }
           if (outcome.status === 'not_written') {
+            const finalValue = outcome.actualValue ?? afterSnapshot?.value
             throw new ExternalCdpToolError(
               'yobrowser_type_rejected',
-              `Input rejected: wrote 0 of ${outcome.requestedLength} characters into ${probeValue.tag}.`,
+              `Input rejected: wrote 0 of ${outcome.requestedLength} characters into ${probeValue.tag} (value unchanged: ${JSON.stringify(finalValue ?? '')}).`,
               {
                 status: outcome.status,
                 typed: 0,
                 requestedLength: outcome.requestedLength,
                 actualText: '',
+                actualValue: finalValue,
+                valueChanged: false,
                 verified: outcome.verified,
                 targetTag: probeValue.tag
               }
@@ -1562,6 +1683,149 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
     return state
   }
 
+  private async requireReadyActivePageSession(
+    sessionId: string,
+    toolName: string,
+    signal?: AbortSignal
+  ): Promise<CdpSessionState> {
+    const existing = this.sessions.get(sessionId)
+    if (existing?.switchingTargetPromise) {
+      await awaitWithSignals(existing.switchingTargetPromise, [signal]).catch(() => {})
+    }
+    return this.requireActivePageSession(sessionId, toolName)
+  }
+
+  private hasRecentWindowOpenForSession(sessionId: string): boolean {
+    const cutoff = Date.now() - 3_000
+    return this.recentWindowOpens.some((e) => e.sessionId === sessionId && e.createdAt >= cutoff)
+  }
+
+  private async waitForPendingPopupSwitch(
+    state: CdpSessionState,
+    signal?: AbortSignal
+  ): Promise<void> {
+    // Allow Page.windowOpen / Target.targetCreated events from a just-dispatched click/script
+    // to land and initiate switchSessionToTarget before returning control to the caller.
+    if (!state.switchingTargetPromise && this.hasRecentWindowOpenForSession(state.sessionId)) {
+      const deadline = Date.now() + 250
+      while (
+        !state.switchingTargetPromise &&
+        this.hasRecentWindowOpenForSession(state.sessionId) &&
+        Date.now() < deadline &&
+        !signal?.aborted &&
+        this.sessions.get(state.sessionId) === state
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 15))
+      }
+    }
+    if (!state.switchingTargetPromise && !signal?.aborted) {
+      // Brief micro-window in case Target.targetCreated arrives right after mouseReleased
+      // on fast local links before Page.windowOpen is processed.
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    while (
+      state.switchingTargetPromise &&
+      !signal?.aborted &&
+      this.sessions.get(state.sessionId) === state
+    ) {
+      const pending = state.switchingTargetPromise
+      await awaitWithSignals(pending, [signal]).catch(() => {})
+      if (state.switchingTargetPromise === pending) break
+    }
+  }
+
+  private async readViewportMetrics(
+    state: CdpSessionState,
+    signal?: AbortSignal
+  ): Promise<{
+    width: number
+    height: number
+    scrollX: number
+    scrollY: number
+    scrollWidth: number
+    scrollHeight: number
+  } | null> {
+    const evalRes = await this.sendCdpCommandOnState<CdpEvaluateResponse>(
+      state,
+      'Runtime.evaluate',
+      {
+        expression: `(() => ({
+          width: typeof window.innerWidth === 'number' ? window.innerWidth : 0,
+          height: typeof window.innerHeight === 'number' ? window.innerHeight : 0,
+          scrollX: typeof window.scrollX === 'number' ? window.scrollX : 0,
+          scrollY: typeof window.scrollY === 'number' ? window.scrollY : 0,
+          scrollWidth: document.documentElement ? document.documentElement.scrollWidth : 0,
+          scrollHeight: document.documentElement ? document.documentElement.scrollHeight : 0
+        }))()`,
+        returnByValue: true
+      },
+      3_000,
+      signal
+    ).catch(() => null)
+    const val = evalRes?.result?.value as
+      | {
+          width?: number
+          height?: number
+          scrollX?: number
+          scrollY?: number
+          scrollWidth?: number
+          scrollHeight?: number
+        }
+      | undefined
+    if (
+      val &&
+      typeof val === 'object' &&
+      typeof val.width === 'number' &&
+      typeof val.height === 'number' &&
+      val.width > 0 &&
+      val.height > 0
+    ) {
+      return {
+        width: val.width,
+        height: val.height,
+        scrollX: typeof val.scrollX === 'number' ? val.scrollX : 0,
+        scrollY: typeof val.scrollY === 'number' ? val.scrollY : 0,
+        scrollWidth: typeof val.scrollWidth === 'number' ? val.scrollWidth : val.width,
+        scrollHeight: typeof val.scrollHeight === 'number' ? val.scrollHeight : val.height
+      }
+    }
+    const layout = await this.sendCdpCommandOnState<{
+      cssLayoutViewport?: {
+        clientWidth?: number
+        clientHeight?: number
+        pageX?: number
+        pageY?: number
+      }
+      cssContentSize?: { width?: number; height?: number }
+      layoutViewport?: {
+        clientWidth?: number
+        clientHeight?: number
+        pageX?: number
+        pageY?: number
+      }
+      contentSize?: { width?: number; height?: number }
+    }>(state, 'Page.getLayoutMetrics', {}, 2_000, signal).catch(() => null)
+    const vp = layout?.cssLayoutViewport ?? layout?.layoutViewport
+    const cs = layout?.cssContentSize ?? layout?.contentSize
+    if (
+      vp &&
+      typeof vp.clientWidth === 'number' &&
+      typeof vp.clientHeight === 'number' &&
+      vp.clientWidth > 0 &&
+      vp.clientHeight > 0
+    ) {
+      return {
+        width: vp.clientWidth,
+        height: vp.clientHeight,
+        scrollX: vp.pageX ?? 0,
+        scrollY: vp.pageY ?? 0,
+        scrollWidth: cs?.width ?? vp.clientWidth,
+        scrollHeight: cs?.height ?? vp.clientHeight
+      }
+    }
+    return null
+  }
+
   private emitStatusChanged(
     sessionId: string,
     reason: 'created' | 'updated' | 'closed' | 'focused' | 'visibility',
@@ -1747,7 +2011,49 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
               params?: Record<string, unknown>
             }
             if (!msg.method) return
-            if (msg.method === 'Target.targetInfoChanged') {
+            if (msg.method === 'Target.targetCreated') {
+              const targetInfo = msg.params?.targetInfo as
+                | {
+                    targetId?: string
+                    type?: string
+                    title?: string
+                    url?: string
+                    openerId?: string
+                  }
+                | undefined
+              if (!targetInfo?.targetId || targetInfo.type !== 'page') return
+              if (this.findSessionByOwnedTargetId(targetInfo.targetId)) return
+
+              // W21: attribute popup pages (<a target="_blank">, window.open) strictly to their
+              // owning session via openerId (or a matching recent Page.windowOpen for noopener),
+              // never claiming unrelated sessions or external Chrome tabs.
+              let ownerState =
+                typeof targetInfo.openerId === 'string'
+                  ? this.findSessionByOwnedTargetId(targetInfo.openerId)
+                  : null
+              let expectedUrl = typeof targetInfo.url === 'string' ? targetInfo.url : ''
+              if (!ownerState && this.creatingIsolatedTargetCount === 0) {
+                const matched = this.consumeMatchingWindowOpen(expectedUrl)
+                if (matched) {
+                  ownerState = this.sessions.get(matched.sessionId) ?? null
+                  if (!expectedUrl || expectedUrl === 'about:blank') {
+                    expectedUrl = matched.url
+                  }
+                }
+              } else if (ownerState) {
+                // Consume any matching Page.windowOpen record for this session so it cannot
+                // later match an unrelated target.
+                this.consumeMatchingWindowOpen(expectedUrl, ownerState.sessionId)
+              }
+
+              if (ownerState && this.sessions.get(ownerState.sessionId) === ownerState) {
+                ownerState.ownedTargetIds.add(targetInfo.targetId)
+                void this.switchSessionToTarget(ownerState, targetInfo.targetId, {
+                  pushCurrentToStack: true,
+                  expectedUrl
+                })
+              }
+            } else if (msg.method === 'Target.targetInfoChanged') {
               const targetInfo = msg.params?.targetInfo as
                 | { targetId?: string; type?: string; title?: string; url?: string }
                 | undefined
@@ -1761,9 +2067,15 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
             } else if (msg.method === 'Target.targetDestroyed') {
               const targetId = typeof msg.params?.targetId === 'string' ? msg.params.targetId : null
               if (!targetId) return
-              const state = this.findSessionByTargetId(targetId)
-              if (state) {
-                this.handleSessionTargetClosed(state)
+              const state = this.findSessionByOwnedTargetId(targetId)
+              if (!state) return
+              state.ownedTargetIds.delete(targetId)
+              const stackIdx = state.targetStack.indexOf(targetId)
+              if (stackIdx !== -1) {
+                state.targetStack.splice(stackIdx, 1)
+              }
+              if (state.targetId === targetId) {
+                this.handleActiveTargetLost(state)
               }
             }
           } catch {
@@ -1804,6 +2116,299 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
       }
     }
     return null
+  }
+
+  private findSessionByOwnedTargetId(targetId: string): CdpSessionState | null {
+    for (const state of this.sessions.values()) {
+      if (state.targetId === targetId || state.ownedTargetIds.has(targetId)) {
+        return state
+      }
+    }
+    return null
+  }
+
+  private consumeMatchingWindowOpen(
+    targetUrl: string,
+    restrictSessionId?: string
+  ): { sessionId: string; url: string } | null {
+    const now = Date.now()
+    for (let i = this.recentWindowOpens.length - 1; i >= 0; i -= 1) {
+      if (now - this.recentWindowOpens[i].createdAt > 4_000) {
+        this.recentWindowOpens.splice(i, 1)
+      }
+    }
+    const idx = this.recentWindowOpens.findIndex((entry) => {
+      if (restrictSessionId && entry.sessionId !== restrictSessionId) return false
+      if (!targetUrl || targetUrl === 'about:blank') {
+        return now - entry.createdAt <= 1_500
+      }
+      return (
+        entry.url === targetUrl ||
+        targetUrl.startsWith(entry.url) ||
+        entry.url.startsWith(targetUrl)
+      )
+    })
+    if (idx === -1) return null
+    const [matched] = this.recentWindowOpens.splice(idx, 1)
+    return { sessionId: matched.sessionId, url: matched.url }
+  }
+
+  private handleActiveTargetLost(state: CdpSessionState): void {
+    if (this.sessions.get(state.sessionId) !== state) return
+    const lostTargetId = state.targetId
+    state.ownedTargetIds.delete(lostTargetId)
+    while (state.targetStack.length > 0) {
+      const fallbackTargetId = state.targetStack.pop()!
+      if (!state.ownedTargetIds.has(fallbackTargetId)) continue
+      const oldWs = state.ws
+      state.ws = null
+      state.targetId = fallbackTargetId
+      if (oldWs) {
+        try {
+          oldWs.close()
+        } catch {
+          // ignore
+        }
+      }
+      void this.switchSessionToTarget(state, fallbackTargetId, {
+        pushCurrentToStack: false
+      })
+      return
+    }
+    this.handleSessionTargetClosed(state)
+  }
+
+  private attachPageSessionWebSocket(state: CdpSessionState, ws: WebSocket): void {
+    ws.addEventListener('message', (event) => {
+      if (state.ws !== ws) return
+      try {
+        const msg = JSON.parse(String(event.data)) as {
+          id?: number
+          method?: string
+          params?: Record<string, unknown>
+          result?: unknown
+          error?: { message?: string }
+        }
+        if (typeof msg.id === 'number') {
+          const waiter = state.pending.get(msg.id)
+          if (waiter) {
+            state.pending.delete(msg.id)
+            if (msg.error) {
+              waiter.reject(new Error(msg.error.message ?? 'CDP command failed'))
+            } else {
+              waiter.resolve(msg.result)
+            }
+          }
+          return
+        }
+        if (typeof msg.method === 'string') {
+          this.handleCdpEvent(state, msg.method, msg.params ?? {})
+        }
+      } catch {
+        // ignore malformed CDP message
+      }
+    })
+
+    ws.addEventListener('close', () => {
+      // Ignore detach of an old tab's WS after switching active targets within the same session.
+      if (state.ws !== ws) return
+      this.handleActiveTargetLost(state)
+    })
+  }
+
+  private async initializePageSessionProtocol(
+    state: CdpSessionState,
+    signal?: AbortSignal
+  ): Promise<void> {
+    await this.sendCdpCommandOnState(state, 'Page.enable', {}, 5_000, signal).catch(() => {})
+    await this.sendCdpCommandOnState(state, 'Runtime.enable', {}, 5_000, signal).catch(() => {})
+    await this.sendCdpCommandOnState(
+      state,
+      'Runtime.addBinding',
+      { name: TITLE_CHANGE_BINDING },
+      5_000,
+      signal
+    ).catch(() => {})
+    await this.sendCdpCommandOnState(
+      state,
+      'Page.addScriptToEvaluateOnNewDocument',
+      { source: TITLE_OBSERVER_SCRIPT },
+      5_000,
+      signal
+    ).catch(() => {})
+    await this.sendCdpCommandOnState(
+      state,
+      'Page.addScriptToEvaluateOnNewDocument',
+      { source: INPUT_CAPTURE_OBSERVER_SCRIPT },
+      5_000,
+      signal
+    ).catch(() => {})
+  }
+
+  private async resolveTargetWsUrl(origin: string, targetId: string): Promise<string> {
+    try {
+      const resp = await fetch(`${origin}/json/list`)
+      if (resp.ok) {
+        const list = (await resp.json()) as Array<{ id?: string; webSocketDebuggerUrl?: string }>
+        const found = list.find((item) => item.id === targetId && item.webSocketDebuggerUrl)
+        if (found?.webSocketDebuggerUrl) {
+          return found.webSocketDebuggerUrl
+        }
+      }
+    } catch {
+      // fall back to conventional CDP page WS URL
+    }
+    return `${origin.replace(/^http/i, 'ws')}/devtools/page/${encodeURIComponent(targetId)}`
+  }
+
+  private async switchSessionToTarget(
+    state: CdpSessionState,
+    nextTargetId: string,
+    options: { pushCurrentToStack: boolean; expectedUrl?: string }
+  ): Promise<void> {
+    const prevSwitch = state.switchingTargetPromise
+    const runSwitch = (async () => {
+      if (prevSwitch) {
+        await prevSwitch.catch(() => {})
+      }
+      if (this.sessions.get(state.sessionId) !== state) return
+      if (!state.ownedTargetIds.has(nextTargetId)) return
+      if (state.targetId === nextTargetId && state.ws && state.ws.readyState === WebSocket.OPEN) {
+        return
+      }
+
+      const origin = this.fixedEndpointUrl || this.debugHttpOrigin
+      if (!origin) return
+
+      const previousTargetId = state.targetId
+      if (
+        options.pushCurrentToStack &&
+        previousTargetId &&
+        previousTargetId !== nextTargetId &&
+        state.ownedTargetIds.has(previousTargetId)
+      ) {
+        const existingIdx = state.targetStack.indexOf(previousTargetId)
+        if (existingIdx !== -1) state.targetStack.splice(existingIdx, 1)
+        state.targetStack.push(previousTargetId)
+      }
+
+      const nextWsUrl = await this.resolveTargetWsUrl(origin, nextTargetId)
+      if (this.sessions.get(state.sessionId) !== state) return
+
+      const newWs = new WebSocket(nextWsUrl)
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error('Popup CDP WebSocket open timed out')),
+            5_000
+          )
+          newWs.addEventListener('open', () => {
+            clearTimeout(timer)
+            resolve()
+          })
+          newWs.addEventListener('error', () => {
+            clearTimeout(timer)
+            reject(new Error('Popup CDP WebSocket connection failed'))
+          })
+        })
+      } catch {
+        try {
+          newWs.close()
+        } catch {
+          // ignore
+        }
+        return
+      }
+
+      if (this.sessions.get(state.sessionId) !== state) {
+        try {
+          newWs.close()
+        } catch {
+          // ignore
+        }
+        return
+      }
+
+      const oldWs = state.ws
+      state.ws = null
+      this.settleNavWaiter(state, { superseded: true })
+      for (const waiter of state.pending.values()) {
+        waiter.reject(new Error('Switched active browser tab'))
+      }
+      state.pending.clear()
+      if (oldWs) {
+        try {
+          oldWs.close()
+        } catch {
+          // ignore
+        }
+      }
+
+      state.targetId = nextTargetId
+      state.wsUrl = nextWsUrl
+      state.mainFrameId = null
+      state.frameLoading = false
+      state.documentLoading = false
+      state.loading = false
+      state.lastError = null
+      state.pageStatus = BrowserPageStatus.Ready
+      if (options.expectedUrl && options.expectedUrl !== 'about:blank') {
+        state.url = options.expectedUrl
+      }
+      if (options.pushCurrentToStack) {
+        state.lastPopupSeq += 1
+      }
+      state.ws = newWs
+      this.attachPageSessionWebSocket(state, newWs)
+      await this.initializePageSessionProtocol(state)
+
+      // Give a freshly opened popup target a short window to finish initial navigation/load.
+      if (options.pushCurrentToStack) {
+        const expectRealUrl = Boolean(options.expectedUrl && options.expectedUrl !== 'about:blank')
+        const deadline = Date.now() + (expectRealUrl ? 4_000 : 200)
+        while (
+          this.sessions.get(state.sessionId) === state &&
+          state.targetId === nextTargetId &&
+          state.ws === newWs &&
+          Date.now() < deadline
+        ) {
+          const snap = await this.sendCdpCommandOnState<CdpEvaluateResponse>(
+            state,
+            'Runtime.evaluate',
+            {
+              expression: '({ href: location.href || "", readyState: document.readyState || "" })',
+              returnByValue: true
+            },
+            1_000
+          ).catch(() => null)
+          const val = snap?.result?.value as { href?: string; readyState?: string } | undefined
+          if (val && typeof val === 'object') {
+            const hrefReady = !expectRealUrl || (Boolean(val.href) && val.href !== 'about:blank')
+            if (hrefReady && val.readyState === 'complete') {
+              break
+            }
+          }
+          await new Promise((resolve) => setTimeout(resolve, 25))
+        }
+      }
+
+      if (this.sessions.get(state.sessionId) === state && state.targetId === nextTargetId) {
+        await this.syncNavigationState(state.sessionId).catch(() => {})
+        this.emitStatusChanged(state.sessionId, 'updated', this.toStatus(state.sessionId))
+        if (state.previewMode !== 'stopped') {
+          void this.captureAndEmitPreviewFrame(state)
+        }
+      }
+    })()
+
+    state.switchingTargetPromise = runSwitch
+    try {
+      await runSwitch
+    } finally {
+      if (state.switchingTargetPromise === runSwitch) {
+        state.switchingTargetPromise = null
+      }
+    }
   }
 
   private async refreshLiveTitle(state: CdpSessionState): Promise<void> {
@@ -1855,55 +2460,60 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
     title: string
     webSocketDebuggerUrl: string
   }> {
-    const newUrl = `${origin}/json/new?about:blank`
-    let resp = await fetch(newUrl, { method: 'PUT' })
-    if (resp.status === 405) {
-      resp = await fetch(newUrl, { method: 'GET' })
-    }
-    if (resp.ok) {
-      const created = (await resp.json()) as {
+    this.creatingIsolatedTargetCount += 1
+    try {
+      const newUrl = `${origin}/json/new?about:blank`
+      let resp = await fetch(newUrl, { method: 'PUT' })
+      if (resp.status === 405) {
+        resp = await fetch(newUrl, { method: 'GET' })
+      }
+      if (resp.ok) {
+        const created = (await resp.json()) as {
+          id?: string
+          url?: string
+          title?: string
+          webSocketDebuggerUrl?: string
+        }
+        if (created?.id && created.webSocketDebuggerUrl) {
+          return {
+            id: created.id,
+            url: created.url ?? 'about:blank',
+            title: created.title ?? '',
+            webSocketDebuggerUrl: created.webSocketDebuggerUrl
+          }
+        }
+      }
+
+      // Fallback for minimal CDP endpoints that do not expose /json/new: pick an unclaimed page target.
+      const listResp = await fetch(`${origin}/json/list`)
+      if (!listResp.ok) {
+        throw new Error(`CDP target discovery failed with HTTP ${listResp.status}`)
+      }
+      const targets = (await listResp.json()) as Array<{
         id?: string
+        type?: string
         url?: string
         title?: string
         webSocketDebuggerUrl?: string
+      }>
+      const claimed = new Set(Array.from(this.sessions.values()).map((s) => s.targetId))
+      const pageTarget =
+        targets.find(
+          (t) => t.type === 'page' && t.webSocketDebuggerUrl && (!t.id || !claimed.has(t.id))
+        ) ??
+        targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl) ??
+        targets[0]
+      if (!pageTarget?.webSocketDebuggerUrl) {
+        throw new Error('No debuggable page target available on external Chromium CDP endpoint')
       }
-      if (created?.id && created.webSocketDebuggerUrl) {
-        return {
-          id: created.id,
-          url: created.url ?? 'about:blank',
-          title: created.title ?? '',
-          webSocketDebuggerUrl: created.webSocketDebuggerUrl
-        }
+      return {
+        id: pageTarget.id ?? `target-${Date.now()}`,
+        url: pageTarget.url ?? 'about:blank',
+        title: pageTarget.title ?? '',
+        webSocketDebuggerUrl: pageTarget.webSocketDebuggerUrl
       }
-    }
-
-    // Fallback for minimal CDP endpoints that do not expose /json/new: pick an unclaimed page target.
-    const listResp = await fetch(`${origin}/json/list`)
-    if (!listResp.ok) {
-      throw new Error(`CDP target discovery failed with HTTP ${listResp.status}`)
-    }
-    const targets = (await listResp.json()) as Array<{
-      id?: string
-      type?: string
-      url?: string
-      title?: string
-      webSocketDebuggerUrl?: string
-    }>
-    const claimed = new Set(Array.from(this.sessions.values()).map((s) => s.targetId))
-    const pageTarget =
-      targets.find(
-        (t) => t.type === 'page' && t.webSocketDebuggerUrl && (!t.id || !claimed.has(t.id))
-      ) ??
-      targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl) ??
-      targets[0]
-    if (!pageTarget?.webSocketDebuggerUrl) {
-      throw new Error('No debuggable page target available on external Chromium CDP endpoint')
-    }
-    return {
-      id: pageTarget.id ?? `target-${Date.now()}`,
-      url: pageTarget.url ?? 'about:blank',
-      title: pageTarget.title ?? '',
-      webSocketDebuggerUrl: pageTarget.webSocketDebuggerUrl
+    } finally {
+      this.creatingIsolatedTargetCount = Math.max(0, this.creatingIsolatedTargetCount - 1)
     }
   }
 
@@ -2005,8 +2615,12 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
       throw createAbortError(signal)
     }
     const existing = this.sessions.get(sessionId)
-    if (existing && existing.ws && existing.ws.readyState === WebSocket.OPEN) {
-      return existing
+    if (existing?.switchingTargetPromise) {
+      await awaitWithSignals(existing.switchingTargetPromise, [signal]).catch(() => {})
+    }
+    const afterSwitch = this.sessions.get(sessionId)
+    if (afterSwitch && afterSwitch.ws && afterSwitch.ws.readyState === WebSocket.OPEN) {
+      return afterSwitch
     }
     const currentGen = this.getSessionGeneration(sessionId)
     const inflight = this.pendingSessionInits.get(sessionId)
@@ -2078,6 +2692,10 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
         const state: CdpSessionState = {
           sessionId,
           targetId: target.id,
+          ownedTargetIds: new Set([target.id]),
+          targetStack: [],
+          switchingTargetPromise: null,
+          lastPopupSeq: 0,
           wsUrl: target.webSocketDebuggerUrl,
           mainFrameId: null,
           url: target.url,
@@ -2128,65 +2746,9 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
           throw signal?.aborted ? createAbortError(signal) : new Error('Session browser destroyed')
         }
 
-        ws.addEventListener('message', (event) => {
-          try {
-            const msg = JSON.parse(String(event.data)) as {
-              id?: number
-              method?: string
-              params?: Record<string, unknown>
-              result?: unknown
-              error?: { message?: string }
-            }
-            if (typeof msg.id === 'number') {
-              const waiter = state.pending.get(msg.id)
-              if (waiter) {
-                state.pending.delete(msg.id)
-                if (msg.error) {
-                  waiter.reject(new Error(msg.error.message ?? 'CDP command failed'))
-                } else {
-                  waiter.resolve(msg.result)
-                }
-              }
-              return
-            }
-            if (typeof msg.method === 'string') {
-              this.handleCdpEvent(state, msg.method, msg.params ?? {})
-            }
-          } catch {
-            // ignore malformed CDP message
-          }
-        })
-
-        ws.addEventListener('close', () => {
-          this.handleSessionTargetClosed(state)
-        })
-
         state.ws = ws
-
-        await this.sendCdpCommandOnState(state, 'Page.enable', {}, 5_000, initAbort.signal).catch(
-          () => {}
-        )
-        await this.sendCdpCommandOnState(
-          state,
-          'Runtime.enable',
-          {},
-          5_000,
-          initAbort.signal
-        ).catch(() => {})
-        await this.sendCdpCommandOnState(
-          state,
-          'Runtime.addBinding',
-          { name: TITLE_CHANGE_BINDING },
-          5_000,
-          initAbort.signal
-        ).catch(() => {})
-        await this.sendCdpCommandOnState(
-          state,
-          'Page.addScriptToEvaluateOnNewDocument',
-          { source: TITLE_OBSERVER_SCRIPT },
-          5_000,
-          initAbort.signal
-        ).catch(() => {})
+        this.attachPageSessionWebSocket(state, ws)
+        await this.initializePageSessionProtocol(state, initAbort.signal)
 
         // V02: final generation check before registering session or emitting created event
         if (isDestroyed() || signal?.aborted) {
@@ -2195,7 +2757,7 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
         }
 
         this.sessions.set(sessionId, state)
-        void this.ensureBrowserTargetMonitor(origin)
+        await this.ensureBrowserTargetMonitor(origin).catch(() => {})
         this.emitStatusChanged(sessionId, 'created', this.toStatus(sessionId))
         return state
       } catch (err) {
@@ -2221,7 +2783,20 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
     params: Record<string, unknown>
   ): void {
     if (method === 'Inspector.detached') {
-      this.handleSessionTargetClosed(state)
+      this.handleActiveTargetLost(state)
+      return
+    }
+
+    if (method === 'Page.windowOpen') {
+      const url = typeof params.url === 'string' ? params.url : ''
+      this.recentWindowOpens.push({
+        sessionId: state.sessionId,
+        url,
+        createdAt: Date.now()
+      })
+      if (this.recentWindowOpens.length > 32) {
+        this.recentWindowOpens.splice(0, this.recentWindowOpens.length - 32)
+      }
       return
     }
 
@@ -2312,6 +2887,11 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
           state.pageStatus = BrowserPageStatus.Loading
         }
         this.emitStatusChanged(state.sessionId, 'updated', this.toStatus(state.sessionId))
+        if (navType !== 'BackForwardCacheRestore') {
+          // W20: refresh canGoBack / canGoForward immediately upon commit so sidebar buttons
+          // reflect the new history position while slow subresources are still loading.
+          void this.refreshNavigationHistoryFlags(state)
+        }
       }
       if (navType === 'BackForwardCacheRestore') {
         if (state.navWaiter?.checkReadyOnFrameNavigated) {
@@ -2358,12 +2938,20 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
       if (url && (!state.mainFrameId || !frameId || frameId === state.mainFrameId)) {
         state.url = url
         state.updatedAt = Date.now()
-        // W11 + W14: if a cross-document commit is still actively loading resources
-        // (documentLoading === true), preserve Loading while updating the URL. For same-document
-        // history back/forward on an already-loaded SPA (documentLoading === false), Chrome may
-        // emit frameStartedLoading right before navigatedWithinDocument; settle immediately.
+        // W11 + W14 + W18 + W20: if a cross-document commit is still actively loading resources
+        // (documentLoading === true), preserve Loading while updating the URL and history flags.
+        // When a goBack/goForward waiter triggered this same-document switch during loading (W18),
+        // mark sawTargetCommit so Page.loadEventFired / frameStoppedLoading settles it promptly
+        // once resources finish (instead of waiting until the 15s navigation timeout).
         if (state.documentLoading) {
+          const sameDocWaiter = state.navWaiter?.resolveOnSameDocument ? state.navWaiter : null
+          if (sameDocWaiter) {
+            sameDocWaiter.sawTargetCommit = true
+          }
           this.emitStatusChanged(state.sessionId, 'updated', this.toStatus(state.sessionId))
+          void this.refreshNavigationHistoryFlags(state, {
+            checkReadyForSameDocWaiter: sameDocWaiter
+          })
           return
         }
         state.lastError = null
@@ -2476,6 +3064,63 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
       })
       state.ws!.send(JSON.stringify({ id, method, params }))
     })
+  }
+
+  private async refreshNavigationHistoryFlags(
+    state: CdpSessionState,
+    options?: { checkReadyForSameDocWaiter?: NavigationWaiter | null }
+  ): Promise<void> {
+    if (
+      this.sessions.get(state.sessionId) !== state ||
+      !state.ws ||
+      state.ws.readyState !== WebSocket.OPEN
+    ) {
+      return
+    }
+    const history = await this.sendCdpCommandOnState<CdpNavigationHistoryResult>(
+      state,
+      'Page.getNavigationHistory',
+      {},
+      3_000
+    ).catch(() => null)
+    if (this.sessions.get(state.sessionId) !== state) return
+    if (history && Array.isArray(history.entries) && typeof history.currentIndex === 'number') {
+      const idx = history.currentIndex
+      const entries = history.entries
+      const firstRealIdx = entries.findIndex((e) => e.url && e.url !== 'about:blank')
+      const minBackIdx = firstRealIdx >= 0 ? firstRealIdx : 0
+      const nextCanGoBack = idx > minBackIdx
+      const nextCanGoForward = idx >= 0 && idx < entries.length - 1
+      if (state.canGoBack !== nextCanGoBack || state.canGoForward !== nextCanGoForward) {
+        state.canGoBack = nextCanGoBack
+        state.canGoForward = nextCanGoForward
+        state.updatedAt = Date.now()
+        this.emitStatusChanged(state.sessionId, 'updated', this.toStatus(state.sessionId))
+      }
+    }
+
+    const waiter = options?.checkReadyForSameDocWaiter
+    if (waiter && state.navWaiter === waiter && state.documentLoading) {
+      const readyRes = await this.sendCdpCommandOnState<CdpEvaluateResponse>(
+        state,
+        'Runtime.evaluate',
+        { expression: 'document.readyState', returnByValue: true },
+        1_500
+      ).catch(() => null)
+      if (
+        this.sessions.get(state.sessionId) === state &&
+        state.navWaiter === waiter &&
+        readyRes?.result?.value === 'complete'
+      ) {
+        state.frameLoading = false
+        state.documentLoading = false
+        state.loading = false
+        if (!state.lastError && state.pageStatus !== BrowserPageStatus.Error) {
+          state.pageStatus = BrowserPageStatus.Ready
+        }
+        this.settleNavWaiter(state, {})
+      }
+    }
   }
 
   private async syncNavigationState(sessionId: string): Promise<void> {
@@ -2616,7 +3261,11 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
 
   async getBrowserStatus(sessionId: string): Promise<YoBrowserStatus> {
     const state = this.sessions.get(sessionId)
-    if (state && state.ws && state.ws.readyState === WebSocket.OPEN) {
+    if (state?.switchingTargetPromise) {
+      await state.switchingTargetPromise.catch(() => {})
+    }
+    const latest = this.sessions.get(sessionId)
+    if (latest && latest.ws && latest.ws.readyState === WebSocket.OPEN) {
       await this.syncNavigationState(sessionId).catch(() => {})
     }
     return this.toStatus(sessionId)
@@ -3023,16 +3672,33 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
     this.stopPreviewLoop(state)
     this.settleNavWaiter(state, { errorText: 'Session browser destroyed' })
     this.sessions.delete(sessionId)
+    for (let i = this.recentWindowOpens.length - 1; i >= 0; i -= 1) {
+      if (this.recentWindowOpens[i].sessionId === sessionId) {
+        this.recentWindowOpens.splice(i, 1)
+      }
+    }
 
+    const targetsToClose = new Set<string>(state.ownedTargetIds)
+    if (state.targetId) targetsToClose.add(state.targetId)
+    for (const id of state.targetStack) {
+      if (id) targetsToClose.add(id)
+    }
+
+    const oldWs = state.ws
+    state.ws = null
     try {
-      state.ws?.close()
+      oldWs?.close()
     } catch {
       // ignore
     }
 
     const origin = this.fixedEndpointUrl || this.debugHttpOrigin
-    if (origin && state.targetId) {
-      await fetch(`${origin}/json/close/${encodeURIComponent(state.targetId)}`).catch(() => {})
+    if (origin && targetsToClose.size > 0) {
+      await Promise.allSettled(
+        Array.from(targetsToClose).map((targetId) =>
+          fetch(`${origin}/json/close/${encodeURIComponent(targetId)}`).catch(() => {})
+        )
+      )
     }
     this.emitStatusChanged(sessionId, 'closed', null)
   }

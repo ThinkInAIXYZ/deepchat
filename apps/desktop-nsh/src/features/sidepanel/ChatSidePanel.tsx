@@ -4,6 +4,7 @@ import {
   effect,
   LayoutAnimation,
   reduceMotion,
+  Scroll,
   signal,
   Text,
   View,
@@ -63,6 +64,7 @@ export function ChatSidePanel() {
   const displayedPanel = signal<RenderedSidePanelKind>(normalizePanelKind(sidePanelMode()))
   const transitioningOut = signal(false)
   const unsavedGuardSaving = signal(false)
+  const headerWidth = signal(0)
 
   const contentOpacity = createAnimatedValue(1)
   let panelRootRef: ViewRef | null = null
@@ -195,6 +197,12 @@ export function ChatSidePanel() {
   }
 
   const fullscreenLabel = () => (sidePanelFullscreen() ? tr('common.restore') : tr('common.expand'))
+  const isTightHeader = () => headerWidth() > 0 && headerWidth() < 320
+  const headerTabsCompact = (): boolean | 'tight' => {
+    if (isTightHeader()) return 'tight'
+    return headerWidth() === 0 || headerWidth() < 440
+  }
+  const shouldHideTabIcons = () => headerWidth() > 0 && headerWidth() < 390
 
   return (
     <View
@@ -204,18 +212,36 @@ export function ChatSidePanel() {
       }}
       class="flex-1 bg-background"
     >
-      <View class="h-10 px-2 border-b border-border bg-sidebar flex-row items-center justify-between gap-1">
-        <Tabs
-          value={normalizePanelKind(sidePanelMode())}
-          onChange={(val) => sidePanelMode.set(val as SidePanelMode)}
-          items={[
-            { id: 'workspace', label: tr('chat.workspace.sections.files'), icon: 'folder' },
-            { id: 'terminal', label: tr('chat.workspace.terminal.section'), icon: 'terminal' },
-            { id: 'delegation', label: tr('chat.workspace.sections.subagents'), icon: 'layers' },
-            { id: 'browser', label: tr('chat.workspace.browser.section'), icon: 'globe' }
-          ]}
-        />
-        <View class="flex-row items-center gap-0.5">
+      <View
+        class={`h-10 ${isTightHeader() ? 'px-1' : 'px-2'} border-b border-border bg-sidebar flex-row items-center justify-between gap-1`}
+        onLayout={(ev) => {
+          const w = Math.floor(ev.bounds.size.width)
+          if (Number.isFinite(w) && w > 0 && w !== headerWidth()) {
+            headerWidth.set(w)
+          }
+        }}
+      >
+        <Scroll
+          horizontal
+          scrollbar={false}
+          class="flex-1 min-w-0"
+          contentClass="flex-row items-center"
+        >
+          <Tabs
+            compact={headerTabsCompact()}
+            hideIcons={shouldHideTabIcons()}
+            testIdPrefix="sidepanel-tab"
+            value={normalizePanelKind(sidePanelMode())}
+            onChange={(val) => sidePanelMode.set(val as SidePanelMode)}
+            items={[
+              { id: 'workspace', label: tr('chat.workspace.sections.files'), icon: 'folder' },
+              { id: 'terminal', label: tr('chat.workspace.terminal.section'), icon: 'terminal' },
+              { id: 'delegation', label: tr('chat.workspace.sections.subagents'), icon: 'layers' },
+              { id: 'browser', label: tr('chat.workspace.browser.section'), icon: 'globe' }
+            ]}
+          />
+        </Scroll>
+        <View class="flex-row items-center gap-0.5 shrink-0" style={{ flexShrink: 0 }}>
           <View
             tooltip={
               <BaseTooltip
@@ -230,6 +256,7 @@ export function ChatSidePanel() {
               testID="sidepanel-fullscreen-btn"
               variant={sidePanelFullscreen() ? 'secondary' : 'ghost'}
               size="icon"
+              class={headerWidth() > 0 && headerWidth() < 340 ? 'h-7 w-7' : undefined}
               icon={sidePanelFullscreen() ? 'minimize-2' : 'maximize-2'}
               selected={sidePanelFullscreen()}
               accessibilityLabel={fullscreenLabel()}
@@ -250,6 +277,7 @@ export function ChatSidePanel() {
               testID="sidepanel-close-btn"
               variant="ghost"
               size="icon"
+              class={headerWidth() > 0 && headerWidth() < 340 ? 'h-7 w-7' : undefined}
               icon="x"
               accessibilityLabel={tr('common.close')}
               onPress={handleClosePanel}

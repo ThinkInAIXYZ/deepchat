@@ -2514,4 +2514,626 @@ describe('ExternalCdpBrowserAdapter (Electron-free YoBrowser CDP)', () => {
     },
     35_000
   )
+
+  it.skipIf(!hasChrome)(
+    'W17/W19/W22 (real Chrome): detects window-capture oninput clamping, distinguishes destructive selection filtering from beforeinput rejection, and rejects out-of-viewport clicks with zero DOM side effects',
+    async () => {
+      const userDataPath = fs.mkdtempSync(path.join(os.tmpdir(), 'deepchat-real-cdp-w17w22-'))
+      cleanups.push(async () => {
+        fs.rmSync(userDataPath, { recursive: true, force: true })
+      })
+
+      const server = http.createServer((req, res) => {
+        const reqPath = (req.url || '/').split('?')[0]
+        if (reqPath === '/w17-win-capture') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(`<!doctype html><html><body>
+            <input id="t" type="number" min="100" value="250" />
+            <script>
+              window.addEventListener('input', (ev) => {
+                if (ev.target && ev.target.validity && ev.target.validity.rangeUnderflow) {
+                  ev.target.value = ev.target.min;
+                }
+              }, { capture: true, once: true });
+            </script>
+          </body></html>`)
+          return
+        }
+        if (reqPath === '/w19-filter') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(`<!doctype html><html><body>
+            <input id="filtered" value="A-old-Z" oninput="this.value=this.value.replace(/[0-9]/g,'')" />
+            <input id="filtered-all" value="OLD" oninput="this.value=this.value.replace(/[0-9]/g,'')" />
+            <input id="filtered-empty" value="" oninput="this.value=this.value.replace(/[0-9]/g,'')" />
+            <textarea id="filtered-ta" oninput="this.value=this.value.replace(/[0-9]/g,'')">OLD</textarea>
+            <input id="prevented" value="A-old-Z" onbeforeinput="event.preventDefault()" />
+            <input id="normal" value="A-old-Z" />
+          </body></html>`)
+          return
+        }
+        if (reqPath === '/w22-tall') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(`<!doctype html><html><body style="margin:0;padding:0;height:2950px">
+            <button id="top-btn" style="position:absolute;top:60px;left:0;width:120px;height:60px">Top</button>
+            <button id="bottom-btn" style="position:absolute;top:2800px;left:0;width:120px;height:60px">Bottom</button>
+            <script>
+              window.__topClicks = 0;
+              window.__bottomClicks = 0;
+              window.__docClicks = [];
+              document.getElementById('top-btn').addEventListener('click', () => { window.__topClicks += 1; });
+              document.getElementById('bottom-btn').addEventListener('click', () => { window.__bottomClicks += 1; });
+              document.addEventListener('click', (e) => { window.__docClicks.push([e.clientX, e.clientY]); });
+            </script>
+          </body></html>`)
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end('<!doctype html><html><body>ok</body></html>')
+      })
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+      const addr = server.address()
+      const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`
+      cleanups.push(async () => {
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+      })
+
+      const browser = createExternalCdpBrowserAdapter({
+        userDataPath,
+        previewCaptureIntervalMs: 250
+      })
+      cleanups.push(() => browser.shutdown())
+
+      const manager = new AgentToolManager({
+        providerSettings: { getModelConfig: vi.fn(), isKnownModel: vi.fn() } as never,
+        agentSettings: { resolveDeepChatAgentConfig: vi.fn().mockResolvedValue({}) } as never,
+        skillSettings: { isEnabled: () => false } as never,
+        desktopSettings: {} as never,
+        dependencies: createAgentToolDependencies({
+          resolveConversationSessionInfo: vi.fn().mockResolvedValue({
+            agentType: 'deepchat',
+            sessionKind: 'regular'
+          }),
+          browser: {
+            getToolDefinitions: () => browser.toolHandler.getToolDefinitions(),
+            callTool: (toolName, args, conversationId, runId, beforeMutation, signal) =>
+              browser.toolHandler.callTool(
+                toolName,
+                args,
+                conversationId,
+                runId,
+                beforeMutation,
+                signal
+              )
+          } as never
+        })
+      })
+      const dimResolver = createDimDesktopTools({
+        desktop: manager,
+        mcp: {
+          getAllToolDefinitions: vi.fn(async () => []),
+          callTool: vi.fn(async () => ({ content: '', rawData: { content: '' } }))
+        } as never,
+        cacheImage: vi.fn(async () => 'imgcache://mock'),
+        supportsVision: vi.fn(async () => true),
+        selection: vi.fn(async () => ({ agentId: 'deepchat', disabled: [], bridgeServerNames: [] }))
+      })
+      const dimTools = await dimResolver({ sessionId: 'w17-sess' } as never)
+      const dimType = dimTools.find((t) => t.definition.function.name === 'yo_browser_type')!
+      const dimClick = dimTools.find((t) => t.definition.function.name === 'yo_browser_click')!
+
+      const evalVal = async (sid: string, expression: string) => {
+        const res = await browser.toolHandler.callTool('yo_browser_evaluate', { expression }, sid)
+        return (JSON.parse(res) as { result?: { value?: unknown } }).result?.value
+      }
+
+      // W17: page registers window capture-phase input listener before yo_browser_type
+      await browser.loadUrl('w17-sess', `${baseUrl}/w17-win-capture`)
+      await evalVal(
+        'w17-sess',
+        '(() => { const el=document.getElementById("t"); el.focus(); el.select(); })()'
+      )
+      const w17Clamped = await dimType.execute(
+        {
+          id: 'w17-10',
+          name: 'yo_browser_type',
+          arguments: { text: '10' },
+          sessionId: 'w17-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(w17Clamped.isError).toBe(true)
+      expect(String(w17Clamped.content)).toContain('yobrowser_type_unverified')
+      expect(String(w17Clamped.content)).toContain('"pageModified":true')
+      expect(String(w17Clamped.content)).toContain('"actualValue":"100"')
+      expect(await evalVal('w17-sess', 'document.getElementById("t").value')).toBe('100')
+
+      // W17 control: valid value 101 still succeeds as written (3/3)
+      await browser.loadUrl('w17-sess', `${baseUrl}/w17-win-capture`)
+      await evalVal(
+        'w17-sess',
+        '(() => { const el=document.getElementById("t"); el.focus(); el.select(); })()'
+      )
+      const w17Valid = await dimType.execute(
+        {
+          id: 'w17-101',
+          name: 'yo_browser_type',
+          arguments: { text: '101' },
+          sessionId: 'w17-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(w17Valid.isError).toBeFalsy()
+      expect(JSON.parse(String(w17Valid.content))).toMatchObject({
+        typed: 3,
+        requestedLength: 3,
+        status: 'written',
+        verified: true
+      })
+      expect(await evalVal('w17-sess', 'document.getElementById("t").value')).toBe('101')
+
+      // W19: destructive oninput filtering (losing selection) vs preserved beforeinput rejection
+      await browser.loadUrl('w17-sess', `${baseUrl}/w19-filter`)
+
+      // Partial selection deleted: "A-old-Z" -> "A--Z" => unverified with pageModified=true & actualValue="A--Z"
+      await evalVal(
+        'w17-sess',
+        '(() => { const el=document.getElementById("filtered"); el.focus(); el.setSelectionRange(2, 5); })()'
+      )
+      const w19PartialDel = await dimType.execute(
+        {
+          id: 'w19-partial',
+          name: 'yo_browser_type',
+          arguments: { text: '123' },
+          sessionId: 'w17-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(w19PartialDel.isError).toBe(true)
+      expect(String(w19PartialDel.content)).toContain('yobrowser_type_unverified')
+      expect(String(w19PartialDel.content)).toContain('"pageModified":true')
+      expect(String(w19PartialDel.content)).toContain('"actualValue":"A--Z"')
+      expect(await evalVal('w17-sess', 'document.getElementById("filtered").value')).toBe('A--Z')
+
+      // Select-all deleted on input & textarea: "OLD" -> "" => unverified with pageModified=true & actualValue=""
+      for (const elId of ['filtered-all', 'filtered-ta'] as const) {
+        await evalVal(
+          'w17-sess',
+          `(() => { const el=document.getElementById(${JSON.stringify(elId)}); el.focus(); el.select(); })()`
+        )
+        const r = await dimType.execute(
+          {
+            id: `w19-${elId}`,
+            name: 'yo_browser_type',
+            arguments: { text: '123' },
+            sessionId: 'w17-sess',
+            turnId: 't1'
+          },
+          new AbortController().signal
+        )
+        expect(r.isError).toBe(true)
+        expect(String(r.content)).toContain('yobrowser_type_unverified')
+        expect(String(r.content)).toContain('"pageModified":true')
+        expect(String(r.content)).toContain('"actualValue":""')
+      }
+
+      // beforeinput prevented: "A-old-Z" preserved unchanged => rejected with valueChanged=false & actualValue="A-old-Z"
+      await evalVal(
+        'w17-sess',
+        '(() => { const el=document.getElementById("prevented"); el.focus(); el.setSelectionRange(2, 5); })()'
+      )
+      const w19Prevented = await dimType.execute(
+        {
+          id: 'w19-prevented',
+          name: 'yo_browser_type',
+          arguments: { text: '123' },
+          sessionId: 'w17-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(w19Prevented.isError).toBe(true)
+      expect(String(w19Prevented.content)).toContain('yobrowser_type_rejected')
+      expect(String(w19Prevented.content)).toContain('"valueChanged":false')
+      expect(String(w19Prevented.content)).toContain('"actualValue":"A-old-Z"')
+      expect(await evalVal('w17-sess', 'document.getElementById("prevented").value')).toBe(
+        'A-old-Z'
+      )
+
+      // Empty field filtered: "" stays "" => rejected with valueChanged=false
+      await evalVal('w17-sess', 'document.getElementById("filtered-empty").focus()')
+      const w19Empty = await dimType.execute(
+        {
+          id: 'w19-empty',
+          name: 'yo_browser_type',
+          arguments: { text: '123' },
+          sessionId: 'w17-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(w19Empty.isError).toBe(true)
+      expect(String(w19Empty.content)).toContain('yobrowser_type_rejected')
+      expect(String(w19Empty.content)).toContain('"valueChanged":false')
+
+      // Normal partial replacement control: "A-old-Z" -> "A-123-Z"
+      await evalVal(
+        'w17-sess',
+        '(() => { const el=document.getElementById("normal"); el.focus(); el.setSelectionRange(2, 5); })()'
+      )
+      const w19Normal = await dimType.execute(
+        {
+          id: 'w19-normal',
+          name: 'yo_browser_type',
+          arguments: { text: '123' },
+          sessionId: 'w17-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(w19Normal.isError).toBeFalsy()
+      expect(await evalVal('w17-sess', 'document.getElementById("normal").value')).toBe('A-123-Z')
+
+      // W22: reject out-of-viewport / negative / exact-edge / fullPage coordinates without DOM side effects
+      await browser.loadUrl('w17-sess', `${baseUrl}/w22-tall`)
+      const vp = (await evalVal(
+        'w17-sess',
+        '({ w: window.innerWidth, h: window.innerHeight })'
+      )) as { w: number; h: number }
+      expect(vp.w).toBeGreaterThan(100)
+      expect(vp.h).toBeGreaterThan(100)
+
+      // Valid in-viewport click hits top button and focuses it
+      const validClick = await dimClick.execute(
+        {
+          id: 'w22-ok',
+          name: 'yo_browser_click',
+          arguments: { x: 10, y: 90 },
+          sessionId: 'w17-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(validClick.isError).toBeFalsy()
+      expect(await evalVal('w17-sess', 'window.__topClicks')).toBe(1)
+      expect(await evalVal('w17-sess', 'document.activeElement.id')).toBe('top-btn')
+      const docClicksBefore = (await evalVal('w17-sess', 'window.__docClicks.length')) as number
+
+      // Out-of-viewport coordinates (negative, fullPage Y, exact width/height, huge X) must fail with zero clicks and preserve focus
+      for (const [cx, cy] of [
+        [-15, 90],
+        [10, -1],
+        [vp.w, 10],
+        [10, vp.h],
+        [10, 2830],
+        [9999, 10]
+      ]) {
+        const bad = await dimClick.execute(
+          {
+            id: `w22-bad-${cx}-${cy}`,
+            name: 'yo_browser_click',
+            arguments: { x: cx, y: cy },
+            sessionId: 'w17-sess',
+            turnId: 't1'
+          },
+          new AbortController().signal
+        )
+        expect(bad.isError, `(${cx}, ${cy}) => ${bad.content}`).toBe(true)
+        expect(String(bad.content)).toContain('yobrowser_click_out_of_viewport')
+      }
+      expect(await evalVal('w17-sess', 'window.__docClicks.length')).toBe(docClicksBefore)
+      expect(await evalVal('w17-sess', 'document.activeElement.id')).toBe('top-btn')
+
+      // Inside bottom-right corner (w-1, h-1) is valid
+      const edgeOk = await dimClick.execute(
+        {
+          id: 'w22-edge-ok',
+          name: 'yo_browser_click',
+          arguments: { x: vp.w - 1, y: vp.h - 1 },
+          sessionId: 'w17-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(edgeOk.isError).toBeFalsy()
+
+      // Scrolling bottom button into view and clicking its viewport coordinates succeeds
+      const btnRect = (await evalVal(
+        'w17-sess',
+        '(() => { const b=document.getElementById("bottom-btn"); b.scrollIntoView({block:"center"}); const r=b.getBoundingClientRect(); return { x: Math.round(r.left + r.width/2), y: Math.round(r.top + r.height/2) }; })()'
+      )) as { x: number; y: number }
+      const afterScrollClick = await dimClick.execute(
+        {
+          id: 'w22-scrolled',
+          name: 'yo_browser_click',
+          arguments: { x: btnRect.x, y: btnRect.y },
+          sessionId: 'w17-sess',
+          turnId: 't1'
+        },
+        new AbortController().signal
+      )
+      expect(afterScrollClick.isError).toBeFalsy()
+      expect(await evalVal('w17-sess', 'window.__bottomClicks')).toBe(1)
+    },
+    35_000
+  )
+
+  it.skipIf(!hasChrome)(
+    'W18/W20/W21 (real Chrome): settles loading-phase same-document goBack on load finish, refreshes canGoBack/canGoForward during slow load, and follows/cleans popup tabs per session without affecting other sessions',
+    async () => {
+      const userDataPath = fs.mkdtempSync(path.join(os.tmpdir(), 'deepchat-real-cdp-w18w21-'))
+      cleanups.push(async () => {
+        fs.rmSync(userDataPath, { recursive: true, force: true })
+      })
+
+      const slowAssets: http.ServerResponse[] = []
+      const server = http.createServer((req, res) => {
+        const reqPath = (req.url || '/').split('?')[0]
+        if (reqPath === '/w20-links') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(`<!doctype html><html><head><title>Links</title></head>
+            <body style="margin:0;padding:0">
+              <a id="go" href="/w20-article" style="display:block;width:120px;height:60px;background:#2563eb;color:#fff">Go</a>
+            </body></html>`)
+          return
+        }
+        if (reqPath === '/w20-second') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><head><title>Second</title></head><body>SECOND</body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w20-article') {
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store'
+          })
+          res.end(`<!doctype html><html><head><title>Article</title></head><body>
+            <h1 id="state">WAIT</h1>
+            <img src="/w20-big.svg?t=${Date.now()}-${Math.random()}" />
+            <script>
+              setTimeout(() => history.replaceState(null, '', '/w20-alias'), 100)
+              setTimeout(() => history.pushState(null, '', '/w20-next'), 220)
+              window.addEventListener('load', () => {
+                document.getElementById('state').textContent = 'DONE ' + location.pathname
+              })
+            </script>
+          </body></html>`)
+          return
+        }
+        if (reqPath === '/w20-big.svg') {
+          res.writeHead(200, {
+            'Content-Type': 'image/svg+xml',
+            'Cache-Control': 'no-store'
+          })
+          slowAssets.push(res)
+          return
+        }
+        if (reqPath === '/w21-a') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(`<!doctype html><html><head><title>Page A</title></head>
+            <body style="margin:0;padding:0">
+              <a id="blank" href="/w21-pop" target="_blank" style="display:block;width:250px;height:60px;background:#0ea5e9;color:#fff">popup</a>
+            </body></html>`)
+          return
+        }
+        if (reqPath === '/w21-pop') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(`<!doctype html><html><head><title>Popup 1</title></head>
+            <body style="margin:0;padding:0">
+              <a id="blank2" href="/w21-pop2" target="_blank" rel="noopener" style="display:block;width:250px;height:60px;background:#10b981;color:#fff">popup2</a>
+              <button id="winopen" onclick="window.open('/w21-pop2', '_blank')" style="display:block;width:250px;height:60px;background:#f59e0b;color:#fff">winopen</button>
+            </body></html>`)
+          return
+        }
+        if (reqPath === '/w21-pop2') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><head><title>Popup 2</title></head><body><h1>POP2</h1></body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w21-b') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><head><title>Page B</title></head><body><h1>PAGE B</h1></body></html>'
+          )
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end('<!doctype html><html><body>ok</body></html>')
+      })
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+      const addr = server.address()
+      const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`
+      cleanups.push(async () => {
+        for (const r of slowAssets) {
+          try {
+            r.end('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>')
+          } catch {
+            // ignore
+          }
+        }
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+      })
+
+      const emitted: Array<{ name: string; payload: unknown }> = []
+      const browser = createExternalCdpBrowserAdapter({
+        userDataPath,
+        previewCaptureIntervalMs: 250,
+        emitEvent: (name, payload) => emitted.push({ name, payload })
+      })
+      cleanups.push(() => browser.shutdown())
+
+      const evalVal = async (sid: string, expression: string) => {
+        const res = await browser.toolHandler.callTool('yo_browser_evaluate', { expression }, sid)
+        return (JSON.parse(res) as { result?: { value?: unknown } }).result?.value
+      }
+
+      // W20: Case 1 (fresh /w20-links -> click -> /w20-article -> /w20-next): events refresh canGoBack=true, canGoForward=false while still Loading
+      // AND W18: calling goBack while /w20-big.svg is pending stays loading until SVG completes, then settles immediately (< 1.5s, NOT 6.2s timeout!)
+      await browser.loadUrl('w18-sess', `${baseUrl}/w20-links`)
+      const startIdx1 = emitted.length
+      await browser.toolHandler.callTool('yo_browser_click', { x: 24, y: 20 }, 'w18-sess')
+
+      await vi.waitFor(
+        () => {
+          const latest = emitted
+            .slice(startIdx1)
+            .filter(
+              (e) =>
+                e.name === 'browser.status.changed' &&
+                (e.payload as { sessionId?: string }).sessionId === 'w18-sess'
+            )
+            .map(
+              (e) =>
+                (
+                  e.payload as {
+                    status?: {
+                      loading?: boolean
+                      canGoBack?: boolean
+                      canGoForward?: boolean
+                      page?: { url?: string; status?: string }
+                    }
+                  }
+                ).status
+            )
+            .pop()
+          expect(latest?.page?.url).toBe(`${baseUrl}/w20-next`)
+          expect(latest?.loading).toBe(true)
+          expect(latest?.page?.status).toBe(BrowserPageStatus.Loading)
+          expect(latest?.canGoBack).toBe(true)
+          expect(latest?.canGoForward).toBe(false)
+        },
+        { timeout: 4_000 }
+      )
+
+      // W18: invoke goBack during pending slow image; finish image after 350ms -> must settle right after load (not wait 6200ms timeout!)
+      const goBackStart = Date.now()
+      const backPromise = browser.goBack('w18-sess', 6_200)
+      await new Promise((resolve) => setTimeout(resolve, 350))
+      // While slow image is still open, page is still loading and backPromise hasn't falsely claimed Ready
+      expect((await browser.getBrowserStatus('w18-sess')).loading).toBe(true)
+      const finishTime = Date.now()
+      slowAssets.pop()?.end('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>')
+      await backPromise
+      const afterFinishMs = Date.now() - finishTime
+      const totalBackMs = Date.now() - goBackStart
+      expect(afterFinishMs).toBeLessThan(1_500)
+      expect(totalBackMs).toBeLessThan(3_000)
+
+      const settledW18 = await browser.getBrowserStatus('w18-sess')
+      expect(settledW18.loading).toBe(false)
+      expect(settledW18.page?.status).toBe(BrowserPageStatus.Ready)
+      expect(settledW18.page?.url).toBe(`${baseUrl}/w20-alias`)
+      expect(await evalVal('w18-sess', 'document.getElementById("state").textContent')).toBe(
+        'DONE /w20-alias'
+      )
+
+      // W20: Case 2 (/w20-links -> /w20-second -> goBack to /w20-links [canGoForward=true] -> click link): forward history must clear to false in events during loading!
+      await browser.loadUrl('w20-sess', `${baseUrl}/w20-links`)
+      await browser.loadUrl('w20-sess', `${baseUrl}/w20-second`)
+      await browser.goBack('w20-sess', 4_000)
+      const beforeClickStatus = await browser.getBrowserStatus('w20-sess')
+      expect(beforeClickStatus.canGoForward).toBe(true)
+      expect(beforeClickStatus.canGoBack).toBe(false)
+
+      const startIdx2 = emitted.length
+      await browser.toolHandler.callTool('yo_browser_click', { x: 24, y: 20 }, 'w20-sess')
+      await vi.waitFor(
+        () => {
+          const latest = emitted
+            .slice(startIdx2)
+            .filter(
+              (e) =>
+                e.name === 'browser.status.changed' &&
+                (e.payload as { sessionId?: string }).sessionId === 'w20-sess'
+            )
+            .map(
+              (e) =>
+                (
+                  e.payload as {
+                    status?: {
+                      loading?: boolean
+                      canGoBack?: boolean
+                      canGoForward?: boolean
+                      page?: { url?: string }
+                    }
+                  }
+                ).status
+            )
+            .pop()
+          expect(latest?.page?.url).toBe(`${baseUrl}/w20-next`)
+          expect(latest?.loading).toBe(true)
+          expect(latest?.canGoBack).toBe(true)
+          expect(latest?.canGoForward).toBe(false)
+        },
+        { timeout: 4_000 }
+      )
+      const polledW20 = await browser.getBrowserStatus('w20-sess')
+      expect(polledW20.canGoBack).toBe(true)
+      expect(polledW20.canGoForward).toBe(false)
+      slowAssets.pop()?.end('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>')
+
+      // W21: target="_blank" and consecutive popups follow active page in session A, close fallback restores parent, and destroySessionBrowser('a') closes ALL A-owned tabs while keeping session B intact
+      await browser.loadUrl('w21-a', `${baseUrl}/w21-a`)
+      await browser.loadUrl('w21-b', `${baseUrl}/w21-b`)
+
+      const clickPop1 = JSON.parse(
+        await browser.toolHandler.callTool('yo_browser_click', { x: 22, y: 20 }, 'w21-a')
+      ) as { clicked?: boolean; openedNewPage?: boolean; url?: string }
+      expect(clickPop1.clicked).toBe(true)
+      expect(clickPop1.openedNewPage).toBe(true)
+      expect(clickPop1.url).toBe(`${baseUrl}/w21-pop`)
+      expect(await evalVal('w21-a', 'location.pathname')).toBe('/w21-pop')
+      expect(await evalVal('w21-b', 'location.pathname')).toBe('/w21-b')
+
+      // Consecutive popup from /w21-pop -> /w21-pop2
+      const clickPop2 = JSON.parse(
+        await browser.toolHandler.callTool('yo_browser_click', { x: 22, y: 20 }, 'w21-a')
+      ) as { clicked?: boolean; openedNewPage?: boolean; url?: string }
+      expect(clickPop2.openedNewPage).toBe(true)
+      expect(await evalVal('w21-a', 'location.pathname')).toBe('/w21-pop2')
+
+      // Closing child popup via window.close() falls back cleanly to parent (/w21-pop)
+      await evalVal('w21-a', 'window.close()').catch(() => {})
+      await vi.waitFor(
+        async () => {
+          expect(await evalVal('w21-a', 'location.pathname')).toBe('/w21-pop')
+        },
+        { timeout: 4_000 }
+      )
+
+      // Open another popup via window.open('/w21-pop2') button click and then destroy session A -> ALL A tabs (/w21-a, /w21-pop, /w21-pop2) must be gone while session B stays alive!
+      const clickWinOpen = JSON.parse(
+        await browser.toolHandler.callTool('yo_browser_click', { x: 22, y: 80 }, 'w21-a')
+      ) as { clicked?: boolean; openedNewPage?: boolean; url?: string }
+      expect(clickWinOpen.clicked).toBe(true)
+      expect(clickWinOpen.openedNewPage).toBe(true)
+      expect(await evalVal('w21-a', 'location.pathname')).toBe('/w21-pop2')
+
+      const debugOrigin = (browser as unknown as { debugHttpOrigin?: string }).debugHttpOrigin
+      expect(debugOrigin).toBeTruthy()
+
+      await browser.destroySessionBrowser('w21-a')
+      await vi.waitFor(
+        async () => {
+          const listResp = await fetch(`${debugOrigin}/json/list`)
+          const pages = ((await listResp.json()) as Array<{ type?: string; url?: string }>).filter(
+            (t) => t.type === 'page' && t.url?.startsWith(baseUrl)
+          )
+          const urls = pages.map((p) => p.url)
+          expect(urls.some((u) => u?.includes('/w21-a'))).toBe(false)
+          expect(urls.some((u) => u?.includes('/w21-pop'))).toBe(false)
+          expect(urls.some((u) => u?.includes('/w21-b'))).toBe(true)
+        },
+        { timeout: 4_000 }
+      )
+      expect(await evalVal('w21-b', 'location.pathname')).toBe('/w21-b')
+    },
+    40_000
+  )
 })

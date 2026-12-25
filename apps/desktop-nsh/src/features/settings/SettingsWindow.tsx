@@ -16,7 +16,12 @@ import { GeneralSettingsPage } from './pages/GeneralSettingsPage'
 import { McpSettingsPage } from './pages/McpSettingsPage'
 import { PromptsPage } from './pages/PromptsPage'
 import { ProvidersPage } from './pages/ProvidersPage'
-import { SettingsOverviewPage } from './pages/SettingsOverviewPage'
+import {
+  getSettingsSectionTitleKeys,
+  matchesSettingsSearchQuery,
+  mergeSettingsSectionKeywords,
+  SettingsOverviewPage
+} from './pages/SettingsOverviewPage'
 import { ShortcutsPage } from './pages/ShortcutsPage'
 
 export { hasUnsavedSettingsChanges, requestCloseSettingsWindow }
@@ -27,6 +32,7 @@ export const advancedSettingsPageSlot = signal<AdvancedSettingsRenderer | null>(
 interface NavItem {
   id: string
   titleKey: string
+  titleKeys: string[]
   icon: IconName
   keywords: string[]
 }
@@ -37,173 +43,95 @@ interface NavGroup {
   items: NavItem[]
 }
 
+function buildNavItem(
+  id: string,
+  titleKey: string,
+  icon: IconName,
+  extraKeywords: readonly string[] = []
+): NavItem {
+  return {
+    id,
+    titleKey,
+    titleKeys: getSettingsSectionTitleKeys(id, titleKey),
+    icon,
+    keywords: mergeSettingsSectionKeywords(id, extraKeywords)
+  }
+}
+
 const SETTINGS_NAV_GROUPS: NavGroup[] = [
   {
     key: 'overview',
     titleKey: 'settings.controlCenter.groups.overview',
     items: [
-      {
-        id: 'overview',
-        titleKey: 'routes.settings-overview',
-        icon: 'layout-dashboard',
-        keywords: ['overview', 'home', 'summary', 'control center', '概览', '总览']
-      }
+      buildNavItem('overview', 'routes.settings-overview', 'layout-dashboard', [
+        'overview',
+        'home',
+        'summary',
+        'control center',
+        '概览',
+        '总览',
+        '控制台',
+        '设置中心'
+      ])
     ]
   },
   {
     key: 'setup',
     titleKey: 'settings.controlCenter.groups.setup',
     items: [
-      {
-        id: 'common',
-        titleKey: 'routes.settings-common',
-        icon: 'settings',
-        keywords: [
-          'general',
-          'common',
-          'display',
-          'theme',
-          'language',
-          'font',
-          'privacy',
-          'shell',
-          '通用',
-          '显示',
-          '主题',
-          '语言',
-          '字体',
-          '隐私'
-        ]
-      },
-      {
-        id: 'environments',
-        titleKey: 'routes.settings-environments',
-        icon: 'folder-open',
-        keywords: [
-          'environment',
-          'project',
-          'workspace',
-          'folder',
-          'directory',
-          '环境',
-          '项目',
-          '目录'
-        ]
-      },
-      {
-        id: 'shortcuts',
-        titleKey: 'routes.settings-shortcut',
-        icon: 'command',
-        keywords: ['shortcut', 'hotkey', '快捷键']
-      }
+      buildNavItem('common', 'routes.settings-common', 'settings', [
+        'language',
+        'privacy',
+        'shell',
+        '语言',
+        '隐私'
+      ]),
+      buildNavItem('environments', 'routes.settings-environments', 'folder-open', [
+        'directory',
+        '项目'
+      ]),
+      buildNavItem('shortcuts', 'routes.settings-shortcut', 'command', ['keyboard'])
     ]
   },
   {
     key: 'models',
     titleKey: 'settings.controlCenter.groups.models',
     items: [
-      {
-        id: 'providers',
-        titleKey: 'routes.settings-provider',
-        icon: 'cpu',
-        keywords: ['provider', 'model', 'llm', 'openai', '服务商', '模型']
-      },
-      {
-        id: 'agents',
-        titleKey: 'routes.settings-deepchat-agents',
-        icon: 'bot',
-        keywords: ['agent', 'deepchat', '智能体']
-      },
-      {
-        id: 'acp',
-        titleKey: 'routes.settings-acp',
-        icon: 'shield-check',
-        keywords: ['acp', 'agent client protocol', 'cli']
-      },
-      {
-        id: 'dashboard',
-        titleKey: 'routes.settings-dashboard',
-        icon: 'activity',
-        keywords: ['dashboard', 'usage', 'debug', '看板', '用量']
-      }
+      buildNavItem('providers', 'routes.settings-provider', 'cpu', ['api key']),
+      buildNavItem('agents', 'routes.settings-deepchat-agents', 'bot'),
+      buildNavItem('acp', 'routes.settings-acp', 'shield-check', ['cli']),
+      buildNavItem('dashboard', 'routes.settings-dashboard', 'activity', ['看板', '数据看板'])
     ]
   },
   {
     key: 'tools',
     titleKey: 'settings.controlCenter.groups.tools',
     items: [
-      {
-        id: 'mcp',
-        titleKey: 'routes.settings-mcp',
-        icon: 'puzzle',
-        keywords: ['mcp', 'server', '工具']
-      },
-      {
-        id: 'ocr',
-        titleKey: 'routes.settings-ocr',
-        icon: 'wrench',
-        keywords: ['ocr', 'toolchain', '文字识别', '工具链']
-      },
-      {
-        id: 'remote',
-        titleKey: 'routes.settings-remote',
-        icon: 'globe',
-        keywords: ['remote', 'telegram', 'feishu', '远程']
-      },
-      {
-        id: 'cron',
-        titleKey: 'routes.settings-scheduled-tasks',
-        icon: 'clock',
-        keywords: ['cron', 'schedule', '定时任务']
-      },
-      {
-        id: 'notifications',
-        titleKey: 'routes.settings-notifications-hooks',
-        icon: 'bell',
-        keywords: ['hooks', 'notification', '通知']
-      }
+      buildNavItem('mcp', 'routes.settings-mcp', 'puzzle'),
+      buildNavItem('ocr', 'routes.settings-ocr', 'wrench', ['toolchains']),
+      buildNavItem('remote', 'routes.settings-remote', 'globe'),
+      buildNavItem('cron', 'routes.settings-scheduled-tasks', 'clock'),
+      buildNavItem('notifications', 'routes.settings-notifications-hooks', 'bell', [
+        'hooks',
+        '钩子'
+      ])
     ]
   },
   {
     key: 'knowledge',
     titleKey: 'settings.controlCenter.groups.knowledge',
     items: [
-      {
-        id: 'prompts',
-        titleKey: 'routes.settings-prompt',
-        icon: 'sparkles',
-        keywords: ['prompt', 'system', '提示词']
-      },
-      {
-        id: 'memory',
-        titleKey: 'routes.settings-memory',
-        icon: 'brain',
-        keywords: ['memory', '记忆']
-      },
-      {
-        id: 'knowledge',
-        titleKey: 'routes.settings-knowledge-base',
-        icon: 'book-open',
-        keywords: ['knowledge', 'rag', '知识库']
-      }
+      buildNavItem('prompts', 'routes.settings-prompt', 'sparkles', ['system']),
+      buildNavItem('memory', 'routes.settings-memory', 'brain'),
+      buildNavItem('knowledge', 'routes.settings-knowledge-base', 'book-open')
     ]
   },
   {
     key: 'system',
     titleKey: 'settings.controlCenter.groups.system',
     items: [
-      {
-        id: 'data',
-        titleKey: 'routes.settings-database',
-        icon: 'database',
-        keywords: ['data', 'sync', 'backup', '数据', '同步']
-      },
-      {
-        id: 'about',
-        titleKey: 'routes.settings-about',
-        icon: 'info',
-        keywords: ['about', 'version', 'update', '关于', '更新']
-      }
+      buildNavItem('data', 'routes.settings-database', 'database', ['sync', '同步']),
+      buildNavItem('about', 'routes.settings-about', 'info', ['update', '更新'])
     ]
   }
 ]
@@ -264,14 +192,16 @@ export function SettingsWindow() {
   }
 
   const filteredGroups = () => {
-    const q = navQuery().trim().toLowerCase()
+    const q = navQuery().trim()
     if (!q) return SETTINGS_NAV_GROUPS
     return SETTINGS_NAV_GROUPS.map((group) => ({
       ...group,
-      items: group.items.filter(
-        (item) =>
-          tr(item.titleKey).toLowerCase().includes(q) ||
-          item.keywords.some((kw) => kw.toLowerCase().includes(q))
+      items: group.items.filter((item) =>
+        matchesSettingsSearchQuery(
+          q,
+          item.titleKeys.map((titleKey) => tr(titleKey)),
+          item.keywords
+        )
       )
     })).filter((group) => group.items.length > 0)
   }

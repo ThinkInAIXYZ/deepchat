@@ -119,11 +119,55 @@ function decodePreviewFrameToDataUri(mimeType: string, data: unknown): string | 
   return null
 }
 
+function isValidDomainHostname(hostname: string): boolean {
+  if (!hostname || hostname.startsWith('.') || hostname.endsWith('.')) return false
+  if (!hostname.includes('.')) return false
+  const labels = hostname.split('.')
+  return labels.every((label) => label.length > 0 && !label.startsWith('-') && !label.endsWith('-'))
+}
+
 function normalizeUrlInput(raw: string): string | null {
   const target = raw.trim()
-  if (!target) return null
-  if (/^https?:\/\//i.test(target)) return target
-  return null
+  if (!target || /\s/.test(target)) return null
+
+  if (/^https?:\/\//i.test(target)) {
+    try {
+      const parsed = new URL(target)
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+        return null
+      }
+      return parsed.toString()
+    } catch {
+      return null
+    }
+  }
+
+  if (/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?(?:[/?#].*)?$/i.test(target)) {
+    try {
+      const parsed = new URL(`http://${target}`)
+      if (parsed.protocol !== 'http:' || !parsed.hostname) return null
+      return parsed.toString()
+    } catch {
+      return null
+    }
+  }
+
+  if (target.startsWith('/')) return null
+
+  const isHostWithPort = /^[^/:?#]+\.[^/:?#]+:\d{1,5}(?:[/?#].*)?$/.test(target)
+  if (!isHostWithPort && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(target)) {
+    return null
+  }
+
+  try {
+    const parsed = new URL(`https://${target}`)
+    if (parsed.protocol !== 'https:' || !isValidDomainHostname(parsed.hostname)) {
+      return null
+    }
+    return parsed.toString()
+  } catch {
+    return null
+  }
 }
 
 export function BrowserPanel() {
@@ -147,6 +191,7 @@ export function BrowserPanel() {
   const cdpPageStatus = signal<BrowserPageStatus | null>(null)
   const cdpLoadingStatus = signal(false)
   const loading = signal(false)
+  const toolbarWidth = signal(0)
   const stageSize = signal<MeasuredBox | null>(null)
   const previewViewportSize = signal<MeasuredBox | null>(null)
 
@@ -765,11 +810,69 @@ export function BrowserPanel() {
     return { label: tr('common.browser.statusLive'), variant: 'info' as const }
   }
 
+  const isNarrowToolbar = () => toolbarWidth() === 0 || toolbarWidth() < 460
+  const showZeroChromiumBadge = () => toolbarWidth() === 0 || toolbarWidth() >= 360
+
+  const renderCdpNavButtons = (compact = false) => (
+    <View class="flex-row items-center gap-1 shrink-0" style={{ flexShrink: 0 }}>
+      <Button
+        variant="ghost"
+        size="icon"
+        class={compact ? 'h-7 w-7' : undefined}
+        icon="arrow-left"
+        accessibilityLabel={tr('common.browser.back')}
+        disabled={!canGoBack() || loading()}
+        onPress={() => void runNavAction('back')}
+      />
+      <Button
+        variant="ghost"
+        size="icon"
+        class={compact ? 'h-7 w-7' : undefined}
+        icon="arrow-right"
+        accessibilityLabel={tr('common.browser.forward')}
+        disabled={!canGoForward() || loading()}
+        onPress={() => void runNavAction('forward')}
+      />
+      <Button
+        variant="ghost"
+        size="icon"
+        class={compact ? 'h-7 w-7' : undefined}
+        icon="refresh-cw"
+        accessibilityLabel={tr('common.browser.reload')}
+        disabled={!cdpInitialized() || loading()}
+        onPress={() => void runNavAction('reload')}
+      />
+    </View>
+  )
+
+  const renderPauseButton = () => (
+    <Button
+      testID="browser-pause-btn"
+      variant={cdpPaused() ? 'secondary' : 'outline'}
+      size="sm"
+      class="shrink-0"
+      icon={cdpPaused() ? 'play' : 'pause'}
+      label={cdpPaused() ? tr('common.browser.resume') : tr('common.browser.pause')}
+      loading={cdpPausePending()}
+      onPress={() => void togglePause()}
+    />
+  )
+
   return (
     <View testID="external-browser-panel" class="flex-1 min-w-0 overflow-hidden bg-background">
-      <View class="p-2 border-b border-border bg-card gap-2">
-        <View class="flex-row flex-wrap items-center justify-between gap-2">
+      <View
+        class="p-2 border-b border-border bg-card gap-2"
+        onLayout={(ev) => {
+          const w = Math.floor(ev.bounds.size.width)
+          if (Number.isFinite(w) && w > 0 && w !== toolbarWidth()) {
+            toolbarWidth.set(w)
+          }
+        }}
+      >
+        <View class="flex-row flex-wrap items-center justify-between gap-1.5">
           <Tabs
+            compact={isNarrowToolbar()}
+            hideIcons={toolbarWidth() > 0 && toolbarWidth() < 320}
             value={mode()}
             onChange={(id) => handleModeChange(id as 'cdp' | 'webview')}
             items={[
@@ -777,67 +880,66 @@ export function BrowserPanel() {
               { id: 'webview', label: tr('common.browser.modeQuickWebView'), icon: 'eye' }
             ]}
           />
-          <Badge label={tr('common.browser.zeroBundledChromium')} variant="outline" />
+          <If when={showZeroChromiumBadge()}>
+            <Badge label={tr('common.browser.zeroBundledChromium')} variant="outline" />
+          </If>
         </View>
 
-        <View class="flex-row items-center gap-1.5">
-          <If when={mode() === 'cdp'}>
-            <View class="flex-row items-center gap-1">
+        <If when={isNarrowToolbar()}>
+          <View class="gap-1.5">
+            <View class="flex-row items-center gap-1.5">
+              <View class="flex-1 min-w-0">
+                <Input
+                  testID="browser-url-input"
+                  value={currentUrlDraft()}
+                  placeholder={tr('common.browser.addressPlaceholder')}
+                  onChange={(v) => handleUrlDraftChange(v)}
+                  onSubmit={() => void navigate()}
+                />
+              </View>
               <Button
-                variant="ghost"
-                size="icon"
-                icon="arrow-left"
-                accessibilityLabel={tr('common.browser.back')}
-                disabled={!canGoBack() || loading()}
-                onPress={() => void runNavAction('back')}
-              />
-              <Button
-                variant="ghost"
-                size="icon"
-                icon="arrow-right"
-                accessibilityLabel={tr('common.browser.forward')}
-                disabled={!canGoForward() || loading()}
-                onPress={() => void runNavAction('forward')}
-              />
-              <Button
-                variant="ghost"
-                size="icon"
-                icon="refresh-cw"
-                accessibilityLabel={tr('common.browser.reload')}
-                disabled={!cdpInitialized() || loading()}
-                onPress={() => void runNavAction('reload')}
+                testID="browser-go-btn"
+                variant="primary"
+                size="sm"
+                class="shrink-0"
+                label={tr('common.browser.go')}
+                loading={loading()}
+                onPress={() => void navigate()}
               />
             </View>
-          </If>
-          <View class="flex-1 min-w-0">
-            <Input
-              testID="browser-url-input"
-              value={currentUrlDraft()}
-              placeholder={tr('common.browser.addressPlaceholder')}
-              onChange={(v) => handleUrlDraftChange(v)}
-              onSubmit={() => void navigate()}
-            />
+            <If when={mode() === 'cdp'}>
+              <View class="flex-row items-center justify-between gap-1">
+                {renderCdpNavButtons(true)}
+                {renderPauseButton()}
+              </View>
+            </If>
           </View>
-          <Button
-            testID="browser-go-btn"
-            variant="primary"
-            size="sm"
-            label={tr('common.browser.go')}
-            loading={loading()}
-            onPress={() => void navigate()}
-          />
-          <If when={mode() === 'cdp'}>
+        </If>
+
+        <If when={!isNarrowToolbar()}>
+          <View class="flex-row items-center gap-1.5">
+            <If when={mode() === 'cdp'}>{renderCdpNavButtons(false)}</If>
+            <View class="flex-1 min-w-0">
+              <Input
+                testID="browser-url-input"
+                value={currentUrlDraft()}
+                placeholder={tr('common.browser.addressPlaceholder')}
+                onChange={(v) => handleUrlDraftChange(v)}
+                onSubmit={() => void navigate()}
+              />
+            </View>
             <Button
-              testID="browser-pause-btn"
-              variant={cdpPaused() ? 'secondary' : 'outline'}
+              testID="browser-go-btn"
+              variant="primary"
               size="sm"
-              icon={cdpPaused() ? 'play' : 'pause'}
-              label={cdpPaused() ? tr('common.browser.resume') : tr('common.browser.pause')}
-              loading={cdpPausePending()}
-              onPress={() => void togglePause()}
+              class="shrink-0"
+              label={tr('common.browser.go')}
+              loading={loading()}
+              onPress={() => void navigate()}
             />
-          </If>
-        </View>
+            <If when={mode() === 'cdp'}>{renderPauseButton()}</If>
+          </View>
+        </If>
 
         <If when={mode() === 'cdp' && Boolean(cdpFrameDataUri()) && Boolean(activeError())}>
           <InlineError message={activeError()!} />

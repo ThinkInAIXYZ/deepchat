@@ -610,3 +610,191 @@ test('preserves straight ASCII quotes and double-dashes on type and paste in com
   await app.waitUntil(() => app.value('id:chat-composer-input') === explicitSmart)
   expect(app.value('id:chat-composer-input')).toBe(explicitSmart)
 })
+
+test('keeps composer config popover inside viewport bounds across window sizes and filters models via model search (R21 / R25)', async () => {
+  await using app = await open('./src/TestApp.tsx', {
+    platform: 'macos',
+    width: 1200,
+    height: 800
+  })
+
+  await app.press('id:composer-config-btn')
+  await app.waitUntil(() => app.shows('id:composer-config-popover'))
+
+  for (const [w, h] of [
+    [1200, 800],
+    [960, 660],
+    [880, 600]
+  ] as const) {
+    await app.setViewport(w, h)
+    await app.waitUntil(() => {
+      const box = app.layout('id:composer-config-popover')
+      return Boolean(box && box.height > 80 && box.y >= 0 && box.y + box.height <= h + 1)
+    })
+    const box = app.layout('id:composer-config-popover')!
+    expect(box.y).toBeGreaterThanOrEqual(0)
+    expect(box.y + box.height).toBeLessThanOrEqual(h + 1)
+  }
+
+  // Close config popover and verify model search filtering works identically on default and macOS AppKit hosts (R25)
+  await app.press('id:composer-config-btn')
+  await app.waitUntil(() => !app.shows('id:composer-config-popover'))
+  await app.setViewport(1200, 800)
+
+  await app.press('id:composer-model-select')
+  await app.waitUntil(() => app.shows('id:composer-model-search'))
+
+  await app.clear('id:composer-model-search')
+  await app.type('id:composer-model-search', 'NotFound922')
+  await app.waitUntil(() => app.value('id:composer-model-search') === 'NotFound922')
+  await app.waitUntil(() => !app.shows('id:model-option-openai-gpt-5'))
+  expect(app.shows('id:model-option-anthropic-claude-sonnet-4-5')).toBe(false)
+
+  await app.clear('id:composer-model-search')
+  await app.type('id:composer-model-search', 'Claude')
+  await app.waitUntil(() => app.value('id:composer-model-search') === 'Claude')
+  await app.waitUntil(() => app.shows('id:model-option-anthropic-claude-sonnet-4-5'))
+  expect(app.shows('id:model-option-openai-gpt-5')).toBe(false)
+
+  await app.clear('id:composer-model-search')
+  await app.paste('id:composer-model-search', { text: 'GPT' })
+  await app.waitUntil(() => app.value('id:composer-model-search') === 'GPT')
+  await app.waitUntil(() => app.shows('id:model-option-openai-gpt-5'))
+  expect(app.shows('id:model-option-anthropic-claude-sonnet-4-5')).toBe(false)
+})
+
+test('keeps sidepanel tabs, controls, and browser URL bar usable at narrow widths and normalizes bare domains (R24 / W23 / W24)', async () => {
+  await using app = await open('./src/TestApp.tsx', {
+    platform: 'macos',
+    width: 1200,
+    height: 700,
+    storage: {
+      'deepchat.nsh.test.seedBrowserFrame': '1'
+    }
+  })
+
+  await app.press('id:new-thread-workspace-toggle')
+  await app.waitUntil(() => app.shows('id:chat-side-panel'))
+  await app.press('id:sidepanel-tab-browser')
+  await app.waitUntil(() => app.shows('id:browser-url-input'))
+
+  for (const w of [1200, 1100, 1024, 960, 880]) {
+    await app.setViewport(w, 700)
+    await app.waitUntil(() => {
+      const panel = app.layout('id:chat-side-panel')
+      const browserTab = app.layout('id:sidepanel-tab-browser')
+      const expandBtn = app.layout('id:sidepanel-fullscreen-btn')
+      const closeBtn = app.layout('id:sidepanel-close-btn')
+      const urlInput = app.layout('id:browser-url-input')
+      if (!panel || !browserTab || !expandBtn || !closeBtn || !urlInput) return false
+      return (
+        expandBtn.width >= 24 &&
+        closeBtn.width >= 24 &&
+        closeBtn.x + closeBtn.width <= panel.x + panel.width + 1 &&
+        browserTab.x + browserTab.width <= expandBtn.x + 1 &&
+        urlInput.width >= 120
+      )
+    })
+  }
+
+  // W24: bare domain normalization in both External CDP and Quick WebView, while non-HTTP schemes remain blocked
+  await app.clear('id:browser-url-input')
+  await app.type('id:browser-url-input', 'example.com/docs?q=1')
+  await app.press('id:browser-go-btn')
+  await app.waitUntil(() => app.value('id:browser-url-input') === 'https://example.com/docs?q=1')
+
+  await app.clear('id:browser-url-input')
+  await app.type('id:browser-url-input', 'javascript:alert(1)')
+  await app.press('id:browser-go-btn')
+  await app.waitUntil(() => app.shows('id:toast-viewport'))
+
+  await app.press('id:external-browser-panel >> text:Quick WebView')
+  await app.waitUntil(() => app.shows('id:browser-webview-url'))
+  await app.clear('id:browser-url-input')
+  await app.type('id:browser-url-input', '  example.com  ')
+  await app.press('id:browser-go-btn')
+  await app.waitUntil(() => app.value('id:browser-url-input') === 'https://example.com/')
+  expect(app.texts().some((line) => line.includes('https://example.com/'))).toBe(true)
+
+  // Verify Expand / Restore / Close all remain clickable at 880w
+  await app.press('id:sidepanel-fullscreen-btn')
+  await app.waitUntil(() => (app.layout('id:chat-side-panel')?.width ?? 0) > 500)
+  await app.press('id:sidepanel-fullscreen-btn')
+  await app.waitUntil(() => (app.layout('id:chat-side-panel')?.width ?? 999) < 400)
+  await app.press('id:sidepanel-close-btn')
+  await app.waitUntil(() => !app.shows('id:chat-side-panel'))
+})
+
+test('supports chat search shortcuts with consistent close cleanup and aligns settings overview keywords (R22 / R23)', async () => {
+  await using app = await open('./src/TestApp.tsx', {
+    platform: 'macos',
+    width: 1200,
+    height: 800
+  })
+
+  // Create a chat session with 2 matching messages
+  await app.type('id:chat-composer-input', 'probe alpha one')
+  await app.press('id:composer-send-btn')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('Echo (')))
+
+  await app.type('id:chat-composer-input', 'probe alpha two')
+  await app.press('id:composer-send-btn')
+  await app.waitUntil(() => app.texts().filter((line) => line.includes('probe alpha')).length >= 2)
+
+  // R22: Meta+F opens search, Enter steps forward, Shift+Enter steps backward, Escape closes & clears
+  await app.keyboard.press('Meta+f')
+  await app.waitUntil(() => app.shows('id:chat-search-input'))
+  await app.type('id:chat-search-input', 'alpha')
+  await app.waitUntil(() => app.texts().includes('1 / 4') || app.texts().includes('1 / 2'))
+  const initialCount = app.texts().find((line) => /^1 \/ \d+$/.test(line))!
+  const total = Number(initialCount.split('/')[1].trim())
+  expect(total).toBeGreaterThanOrEqual(2)
+
+  await app.keyboard.press('Enter')
+  await app.waitUntil(() => app.texts().includes(`2 / ${total}`))
+
+  await app.keyboard.press('Shift+Enter')
+  await app.waitUntil(() => app.texts().includes(`1 / ${total}`))
+
+  await app.keyboard.press('Escape')
+  await app.waitUntil(() => !app.shows('id:chat-search-bar'))
+
+  // Reopen via magnifying glass -> previous query must be cleared; closing via magnifying glass must also clear
+  await app.press('id:chat-search-btn')
+  await app.waitUntil(() => app.shows('id:chat-search-input'))
+  expect(app.value('id:chat-search-input')).toBe('')
+  await app.type('id:chat-search-input', 'alpha')
+  await app.waitUntil(() => app.texts().includes(`1 / ${total}`))
+  await app.press('id:chat-search-btn')
+  await app.waitUntil(() => !app.shows('id:chat-search-bar'))
+  await app.press('id:chat-search-btn')
+  await app.waitUntil(() => app.shows('id:chat-search-input'))
+  expect(app.value('id:chat-search-input')).toBe('')
+  await app.keyboard.press('Escape')
+  await app.waitUntil(() => !app.shows('id:chat-search-bar'))
+
+  // R23: Settings overview search matches shared navigation keywords and does not map debug to Dashboard
+  await app.press('id:sidebar-settings-btn')
+  await app.waitUntil(() => app.shows('id:settings-overview-search'))
+
+  for (const [query, expectedLabel] of [
+    ['工作区', 'Environments'],
+    ['anthropic', 'Providers'],
+    ['人格', 'Memory'],
+    ['提醒', 'Scheduled'],
+    ['webhook', 'Hooks'],
+    ['keybinding', 'Shortcuts']
+  ] as const) {
+    await app.clear('id:settings-overview-search')
+    await app.type('id:settings-overview-search', query)
+    await app.waitUntil(() =>
+      app.shows(`id:settings-overview-search-results >> text:${expectedLabel}`)
+    )
+    expect(app.shows(`id:settings-overview-search-results >> text:${expectedLabel}`)).toBe(true)
+  }
+
+  await app.clear('id:settings-overview-search')
+  await app.type('id:settings-overview-search', 'debug')
+  await app.waitUntil(() => app.shows('id:settings-overview-search-empty'))
+  expect(app.shows('id:settings-overview-search-results')).toBe(false)
+})

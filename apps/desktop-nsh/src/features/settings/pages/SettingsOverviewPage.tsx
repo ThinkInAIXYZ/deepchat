@@ -1,6 +1,7 @@
 import { effect, signal, Text, token, View } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
 import type { SettingsActivityRecord } from '@shared/contracts/routes'
+import { SETTINGS_NAVIGATION_ITEMS, type SettingsNavigationItem } from '@shared/settingsNavigation'
 import {
   coreStatus,
   createConfigClient,
@@ -26,128 +27,12 @@ export interface SettingsOverviewPageProps {
 interface OverviewSearchItem {
   id: string
   titleKey: string
+  titleKeys: string[]
   icon: IconName
   keywords: string[]
 }
 
-const OVERVIEW_SEARCH_ITEMS: OverviewSearchItem[] = [
-  {
-    id: 'common',
-    titleKey: 'routes.settings-common',
-    icon: 'settings',
-    keywords: [
-      'general',
-      'common',
-      'display',
-      'theme',
-      'language',
-      'font',
-      'privacy',
-      '通用',
-      '显示',
-      '字体',
-      '隐私'
-    ]
-  },
-  {
-    id: 'environments',
-    titleKey: 'routes.settings-environments',
-    icon: 'folder-open',
-    keywords: ['environment', 'project', 'workspace', 'folder', 'directory', '环境', '项目', '目录']
-  },
-  {
-    id: 'shortcuts',
-    titleKey: 'routes.settings-shortcut',
-    icon: 'command',
-    keywords: ['shortcut', 'hotkey', '快捷键']
-  },
-  {
-    id: 'providers',
-    titleKey: 'routes.settings-provider',
-    icon: 'cpu',
-    keywords: ['provider', 'model', 'llm', 'openai', 'api key', '服务商', '模型']
-  },
-  {
-    id: 'agents',
-    titleKey: 'routes.settings-deepchat-agents',
-    icon: 'bot',
-    keywords: ['agent', 'deepchat', '智能体']
-  },
-  {
-    id: 'acp',
-    titleKey: 'routes.settings-acp',
-    icon: 'shield-check',
-    keywords: ['acp', 'agent client protocol', 'cli']
-  },
-  {
-    id: 'dashboard',
-    titleKey: 'routes.settings-dashboard',
-    icon: 'activity',
-    keywords: ['dashboard', 'usage', 'debug', '看板', '用量']
-  },
-  {
-    id: 'mcp',
-    titleKey: 'routes.settings-mcp',
-    icon: 'puzzle',
-    keywords: ['mcp', 'server', '工具']
-  },
-  {
-    id: 'ocr',
-    titleKey: 'routes.settings-ocr',
-    icon: 'wrench',
-    keywords: ['ocr', 'toolchain', '文字识别', '工具链']
-  },
-  {
-    id: 'remote',
-    titleKey: 'routes.settings-remote',
-    icon: 'globe',
-    keywords: ['remote', 'telegram', 'feishu', '远程']
-  },
-  {
-    id: 'cron',
-    titleKey: 'routes.settings-scheduled-tasks',
-    icon: 'clock',
-    keywords: ['cron', 'schedule', '定时任务']
-  },
-  {
-    id: 'notifications',
-    titleKey: 'routes.settings-notifications-hooks',
-    icon: 'bell',
-    keywords: ['hooks', 'notification', '通知']
-  },
-  {
-    id: 'prompts',
-    titleKey: 'routes.settings-prompt',
-    icon: 'sparkles',
-    keywords: ['prompt', 'system', '提示词']
-  },
-  {
-    id: 'memory',
-    titleKey: 'routes.settings-memory',
-    icon: 'brain',
-    keywords: ['memory', '记忆']
-  },
-  {
-    id: 'knowledge',
-    titleKey: 'routes.settings-knowledge-base',
-    icon: 'book-open',
-    keywords: ['knowledge', 'rag', '知识库']
-  },
-  {
-    id: 'data',
-    titleKey: 'routes.settings-database',
-    icon: 'database',
-    keywords: ['data', 'sync', 'backup', '数据', '同步', '备份']
-  },
-  {
-    id: 'about',
-    titleKey: 'routes.settings-about',
-    icon: 'info',
-    keywords: ['about', 'version', 'update', '关于', '更新']
-  }
-]
-
-const ROUTE_TO_SECTION: Record<string, string> = {
+export const SETTINGS_ROUTE_TO_SECTION: Record<string, string> = {
   'settings-overview': 'overview',
   'settings-common': 'common',
   'settings-display': 'common',
@@ -159,6 +44,7 @@ const ROUTE_TO_SECTION: Record<string, string> = {
   'settings-dashboard': 'dashboard',
   'settings-mcp': 'mcp',
   'settings-ocr': 'ocr',
+  'settings-toolchains': 'ocr',
   'settings-remote': 'remote',
   'settings-scheduled-tasks': 'cron',
   'settings-notifications-hooks': 'notifications',
@@ -168,6 +54,135 @@ const ROUTE_TO_SECTION: Record<string, string> = {
   'settings-database': 'data',
   'settings-about': 'about'
 }
+
+const SKIPPED_SHARED_ROUTES = new Set<SettingsNavigationItem['routeName']>([
+  'settings-overview',
+  'settings-plugins'
+])
+
+const SHARED_KEYWORDS_BY_SECTION = new Map<string, string[]>()
+const SHARED_TITLE_KEYS_BY_SECTION = new Map<string, string[]>()
+
+for (const item of SETTINGS_NAVIGATION_ITEMS) {
+  if (item.developmentOnly || SKIPPED_SHARED_ROUTES.has(item.routeName)) continue
+  const sectionId = SETTINGS_ROUTE_TO_SECTION[item.routeName]
+  if (!sectionId) continue
+
+  const existingKeywords = SHARED_KEYWORDS_BY_SECTION.get(sectionId) ?? []
+  for (const kw of item.keywords) {
+    const trimmed = kw.trim()
+    if (trimmed && !existingKeywords.some((k) => k.toLowerCase() === trimmed.toLowerCase())) {
+      existingKeywords.push(trimmed)
+    }
+  }
+  SHARED_KEYWORDS_BY_SECTION.set(sectionId, existingKeywords)
+
+  const existingTitleKeys = SHARED_TITLE_KEYS_BY_SECTION.get(sectionId) ?? []
+  if (!existingTitleKeys.includes(item.titleKey)) {
+    existingTitleKeys.push(item.titleKey)
+  }
+  SHARED_TITLE_KEYS_BY_SECTION.set(sectionId, existingTitleKeys)
+}
+
+export function mergeSettingsSectionKeywords(
+  sectionId: string,
+  extraKeywords: readonly string[] = []
+): string[] {
+  const merged: string[] = []
+  const appendUnique = (list: readonly string[]) => {
+    for (const kw of list) {
+      const trimmed = kw.trim()
+      if (trimmed && !merged.some((k) => k.toLowerCase() === trimmed.toLowerCase())) {
+        merged.push(trimmed)
+      }
+    }
+  }
+  appendUnique(SHARED_KEYWORDS_BY_SECTION.get(sectionId) ?? [])
+  appendUnique(extraKeywords)
+  return merged
+}
+
+export function getSettingsSectionTitleKeys(sectionId: string, primaryTitleKey: string): string[] {
+  const keys = [primaryTitleKey]
+  for (const titleKey of SHARED_TITLE_KEYS_BY_SECTION.get(sectionId) ?? []) {
+    if (!keys.includes(titleKey)) {
+      keys.push(titleKey)
+    }
+  }
+  return keys
+}
+
+export function matchesSettingsSearchQuery(
+  rawQuery: string,
+  titles: readonly string[],
+  keywords: readonly string[]
+): boolean {
+  const normalized = rawQuery.trim().toLowerCase()
+  if (!normalized) return false
+
+  const haystacks = [
+    ...titles.map((title) => title.toLowerCase()),
+    ...keywords.map((kw) => kw.toLowerCase())
+  ]
+
+  if (haystacks.some((entry) => entry.includes(normalized))) {
+    return true
+  }
+
+  const tokens = normalized.split(/\s+/).filter(Boolean)
+  if (tokens.length <= 1) return false
+  return tokens.every((tok) => haystacks.some((entry) => entry.includes(tok)))
+}
+
+function buildOverviewSearchItem(
+  id: string,
+  titleKey: string,
+  icon: IconName,
+  extraKeywords: readonly string[] = []
+): OverviewSearchItem {
+  return {
+    id,
+    titleKey,
+    titleKeys: getSettingsSectionTitleKeys(id, titleKey),
+    icon,
+    keywords: mergeSettingsSectionKeywords(id, extraKeywords)
+  }
+}
+
+const OVERVIEW_SEARCH_ITEMS: OverviewSearchItem[] = [
+  buildOverviewSearchItem('common', 'routes.settings-common', 'settings', [
+    'language',
+    'privacy',
+    'shell',
+    '语言',
+    '隐私'
+  ]),
+  buildOverviewSearchItem('environments', 'routes.settings-environments', 'folder-open', [
+    'directory',
+    '项目'
+  ]),
+  buildOverviewSearchItem('shortcuts', 'routes.settings-shortcut', 'command', ['keyboard']),
+  buildOverviewSearchItem('providers', 'routes.settings-provider', 'cpu', ['api key']),
+  buildOverviewSearchItem('agents', 'routes.settings-deepchat-agents', 'bot'),
+  buildOverviewSearchItem('acp', 'routes.settings-acp', 'shield-check', ['cli']),
+  buildOverviewSearchItem('dashboard', 'routes.settings-dashboard', 'activity', [
+    '看板',
+    '数据看板'
+  ]),
+  buildOverviewSearchItem('mcp', 'routes.settings-mcp', 'puzzle'),
+  buildOverviewSearchItem('ocr', 'routes.settings-ocr', 'wrench', ['toolchains']),
+  buildOverviewSearchItem('remote', 'routes.settings-remote', 'globe'),
+  buildOverviewSearchItem('cron', 'routes.settings-scheduled-tasks', 'clock'),
+  buildOverviewSearchItem('notifications', 'routes.settings-notifications-hooks', 'bell', [
+    'hooks',
+    '钩子'
+  ]),
+  buildOverviewSearchItem('prompts', 'routes.settings-prompt', 'sparkles', ['system']),
+  buildOverviewSearchItem('memory', 'routes.settings-memory', 'brain'),
+  buildOverviewSearchItem('knowledge', 'routes.settings-knowledge-base', 'book-open'),
+  buildOverviewSearchItem('data', 'routes.settings-database', 'database', ['sync', '同步']),
+  buildOverviewSearchItem('about', 'routes.settings-about', 'info', ['update', '更新'])
+]
 
 const ACTIVITY_CATEGORY_KEYS: Record<SettingsActivityRecord['category'], string> = {
   provider: 'routes.settings-provider',
@@ -266,14 +281,18 @@ export function SettingsOverviewPage(props: SettingsOverviewPageProps) {
   })
 
   const searchResults = () => {
-    const q = searchQuery().trim().toLowerCase()
+    const q = searchQuery().trim()
     if (!q) return []
-    return OVERVIEW_SEARCH_ITEMS.filter(
-      (item) =>
-        tr(item.titleKey).toLowerCase().includes(q) ||
-        item.keywords.some((kw) => kw.toLowerCase().includes(q))
+    return OVERVIEW_SEARCH_ITEMS.filter((item) =>
+      matchesSettingsSearchQuery(
+        q,
+        item.titleKeys.map((titleKey) => tr(titleKey)),
+        item.keywords
+      )
     ).slice(0, 8)
   }
+
+  const hasEmptySearchResults = () => Boolean(searchQuery().trim()) && searchResults().length === 0
 
   const deepchatAgentsCount = () =>
     enabledAgents().filter((agent) => agent.type === 'deepchat').length
@@ -341,6 +360,7 @@ export function SettingsOverviewPage(props: SettingsOverviewPageProps) {
           <Each of={searchResults()}>
             {(item) => (
               <Button
+                testID={`settings-overview-result-${item().id}`}
                 variant="outline"
                 size="sm"
                 icon={item().icon}
@@ -350,6 +370,12 @@ export function SettingsOverviewPage(props: SettingsOverviewPageProps) {
             )}
           </Each>
         </View>
+      </If>
+
+      <If when={hasEmptySearchResults()}>
+        <Text testID="settings-overview-search-empty" class="text-xs text-muted-foreground px-1">
+          {tr('settings.common.navigationSearchEmpty')}
+        </Text>
       </If>
 
       <View class="flex-row flex-wrap gap-3">
@@ -511,7 +537,7 @@ export function SettingsOverviewPage(props: SettingsOverviewPageProps) {
             <Each of={activities()}>
               {(act) => {
                 const targetSection = () =>
-                  act().routeName ? (ROUTE_TO_SECTION[act().routeName!] ?? null) : null
+                  act().routeName ? (SETTINGS_ROUTE_TO_SECTION[act().routeName!] ?? null) : null
                 return (
                   <BaseButton
                     onPress={() => {

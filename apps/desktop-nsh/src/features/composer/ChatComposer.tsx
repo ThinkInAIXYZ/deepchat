@@ -1,4 +1,4 @@
-import { computed, effect, keymap, Picker, signal, View, type InputRef } from 'nsh'
+import { cleanup, computed, effect, keymap, Picker, signal, View, type InputRef } from 'nsh'
 import { Input as BaseInput } from 'nsh/base'
 import type { UserMessageInlineItem } from '@shared/types/agent-interface'
 import {
@@ -150,6 +150,11 @@ function isPastedTextOnlyFilePaths(
 }
 
 const registeredMentionWorkspaces = new Set<string>()
+let activeComposerInputRef: InputRef | null = null
+
+export function focusChatComposerInput(): void {
+  activeComposerInputRef?.focus()
+}
 
 /**
  * Multi-line chat composer matching DeepChat's ChatInputBox.vue with IME composition guard,
@@ -167,6 +172,13 @@ export function ChatComposer(props: ChatComposerProps = {}) {
   let lastHandledNavKey = ''
   let lastHandledNavAt = 0
   let composerInputRef: InputRef | null = null
+
+  cleanup(() => {
+    if (activeComposerInputRef === composerInputRef) {
+      activeComposerInputRef = null
+    }
+    composerInputRef = null
+  })
 
   const currentAgentId = () => activeSession()?.agentId ?? selectedAgentId() ?? 'deepchat'
   const currentProjectDir = () => activeSession()?.projectDir ?? selectedProjectPath() ?? null
@@ -966,6 +978,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
             <BaseInput
               ref={(r) => {
                 composerInputRef = r
+                activeComposerInputRef = r
               }}
               testID="chat-composer-input"
               multiline

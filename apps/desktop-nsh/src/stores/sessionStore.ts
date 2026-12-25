@@ -61,6 +61,23 @@ export interface SessionGroupBatch {
 export const sessions = signal<SessionSummary[]>([])
 export const activeSessionId = signal<string | null>(null)
 export const newThreadDraftSessionId = signal<string | null>(null)
+
+const activeSessionChangeListeners = new Set<(sessionId: string | null) => void>()
+
+export function onActiveSessionChange(listener: (sessionId: string | null) => void): () => void {
+  activeSessionChangeListeners.add(listener)
+  return () => {
+    activeSessionChangeListeners.delete(listener)
+  }
+}
+
+function setActiveSessionId(sessionId: string | null): void {
+  if (activeSessionId() === sessionId) return
+  activeSessionId.set(sessionId)
+  for (const listener of activeSessionChangeListeners) {
+    listener(sessionId)
+  }
+}
 export const sessionSearchQuery = signal('')
 export const sessionsLoading = signal(false)
 export const sessionsLoaded = signal(false)
@@ -627,7 +644,7 @@ export async function discardNewThreadDraftSession(): Promise<boolean> {
 
 export function startNewThread(projectDir?: string | null): void {
   void discardNewThreadDraftSession()
-  activeSessionId.set(null)
+  setActiveSessionId(null)
   if (projectDir !== undefined) {
     selectProject(projectDir)
   }
@@ -880,7 +897,7 @@ export async function createNewSession(options?: {
       }
       animateSingleRowMutation()
       sessions.update((list) => [created, ...list.filter((s) => s.id !== created.id)])
-      activeSessionId.set(created.id)
+      setActiveSessionId(created.id)
       return created
     } catch (error) {
       pushToast({
@@ -912,12 +929,12 @@ export async function createNewSession(options?: {
   }
   animateSingleRowMutation()
   sessions.update((list) => [local, ...list])
-  activeSessionId.set(local.id)
+  setActiveSessionId(local.id)
   return local
 }
 
 export function selectSession(sessionId: string | null): void {
-  activeSessionId.set(sessionId)
+  setActiveSessionId(sessionId)
   if (sessionId) {
     sessions.update((list) =>
       list.map((s) =>
@@ -1025,7 +1042,7 @@ export async function deleteSession(sessionId: string): Promise<boolean> {
   sessions.update((list) => list.filter((s) => s.id !== sessionId))
   if (activeSessionId() === sessionId) {
     void discardNewThreadDraftSession()
-    activeSessionId.set(null)
+    setActiveSessionId(null)
   }
   return true
 }

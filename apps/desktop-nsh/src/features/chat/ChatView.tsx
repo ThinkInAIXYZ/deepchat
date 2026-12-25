@@ -1,4 +1,4 @@
-import { effect, signal, Text, token, View } from 'nsh'
+import { cleanup, effect, keymap, signal, Text, token, View } from 'nsh'
 import { Button as BaseButton, Input as BaseInput } from 'nsh/base'
 import {
   coreStatus,
@@ -16,7 +16,8 @@ import {
   deleteQueuedInputItem,
   moveQueuedInputItem,
   retryQueuedInputItem,
-  steerQueuedInputItem
+  steerQueuedInputItem,
+  syncChatSearchSession
 } from '../../stores/chatStreamStore'
 import {
   basenameOfPath,
@@ -26,6 +27,7 @@ import {
 } from '../../stores/projectStore'
 import {
   activeSession,
+  activeSessionId,
   deleteSession,
   moveSessionToProject,
   renameSession,
@@ -42,7 +44,7 @@ import { Badge, Button, ConfirmDialog, Dialog, DropdownMenu, Icon, pushToast, tr
 import { ChatComposer } from '../composer/ChatComposer'
 import { ChatInteractionDock } from './ChatInteractionDock'
 import { MessageList } from './MessageList'
-import { MessageSearchBar } from './MessageSearchBar'
+import { closeChatSearch, MessageSearchBar, openChatSearch } from './MessageSearchBar'
 
 /**
  * Active conversation view matching DeepChat's ChatTopBar.vue + ChatPage:
@@ -90,6 +92,38 @@ export function ChatView() {
     if (req.nonce === handledClearNonce) return
     handledClearNonce = req.nonce
     queueMicrotask(() => clearConfirmOpen.set(true))
+  })
+
+  // Open & focus in-chat search via Cmd+F / Ctrl+F in the main chat window.
+  effect(() => {
+    try {
+      return keymap.bind(
+        {
+          'cmd+f': () => openChatSearch(),
+          'ctrl+f': () => openChatSearch()
+        },
+        { when: 'always', scope: 'window' }
+      )
+    } catch {
+      return undefined
+    }
+  })
+
+  // Reset search state on any active session transition or when leaving ChatView.
+  let lastObservedSearchSessionId = activeSessionId()
+  effect(() => {
+    const sid = activeSessionId()
+    if (sid === lastObservedSearchSessionId) return
+    lastObservedSearchSessionId = sid
+    queueMicrotask(() => syncChatSearchSession(sid))
+  })
+
+  cleanup(() => {
+    queueMicrotask(() => {
+      if (!activeSessionId()) {
+        syncChatSearchSession(null)
+      }
+    })
   })
 
   const beginInlineRename = () => {
@@ -259,8 +293,18 @@ export function ChatView() {
           <BaseButton
             testID="chat-search-btn"
             accessibilityLabel={tr('chat.sidebar.searchCommand')}
-            onPress={() => chatSearchOpen.update((v) => !v)}
-            class="h-7 w-7 rounded-md items-center justify-center hover:bg-accent"
+            onPress={() => {
+              if (chatSearchOpen()) {
+                closeChatSearch()
+              } else {
+                openChatSearch()
+              }
+            }}
+            class={
+              chatSearchOpen()
+                ? 'h-7 w-7 rounded-md items-center justify-center bg-accent'
+                : 'h-7 w-7 rounded-md items-center justify-center hover:bg-accent'
+            }
           >
             <Icon name="search" size={15} color={token('muted-foreground')} />
           </BaseButton>
