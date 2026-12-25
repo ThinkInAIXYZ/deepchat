@@ -142,6 +142,53 @@ pub(crate) fn active_user_message_index(request: &ModelRequest) -> Option<usize>
     })
 }
 
+/// Moves the runtime-stamped trailing product context to directly after the active user
+/// message so that a tool continuation keeps every earlier message of the same turn in
+/// place: the previous request's input becomes a strict prefix of the next one instead of
+/// having its temporary tail overwritten by the new assistant/tool items.
+///
+/// The context messages stay synthetic user messages: they are recorded as synthetic user
+/// indices and the trailing marker is dropped, so `active_user_message_index` and the image
+/// policies keep resolving the real user turn.
+pub(crate) fn anchor_trailing_context(request: &ModelRequest) -> Option<ModelRequest> {
+    let count = trailing_context_message_count(request);
+    if count == 0 {
+        return None;
+    }
+    let anchor = active_user_message_index(request)?;
+    let split = request.messages.len() - count;
+    if anchor + 1 == split {
+        return None;
+    }
+    let mut messages = Vec::with_capacity(request.messages.len());
+    messages.extend_from_slice(&request.messages[..=anchor]);
+    messages.extend_from_slice(&request.messages[split..]);
+    messages.extend_from_slice(&request.messages[anchor + 1..split]);
+    let mut anchored = request.clone();
+    anchored.messages = messages;
+    let metadata = anchored.metadata.get_or_insert_with(Default::default);
+    metadata.extensions.remove(DEEPCHAT_CONTEXT_COUNT_EXT);
+    let mut synthetic: Vec<usize> = synthetic_user_indices(request)
+        .into_iter()
+        .filter(|index| *index < request.messages.len())
+        .map(|index| {
+            if index <= anchor {
+                index
+            } else if index < split {
+                index + count
+            } else {
+                anchor + 1 + (index - split)
+            }
+        })
+        .collect();
+    synthetic.extend(anchor + 1..=anchor + count);
+    synthetic.sort_unstable();
+    metadata
+        .extensions
+        .insert(SYNTHETIC_USER_INDICES_EXT.into(), serde_json::json!(synthetic));
+    Some(anchored)
+}
+
 pub(crate) fn prepare(request: &ModelRequest) -> Option<ModelRequest> {
     let trailing_context = trailing_context_message_count(request);
     let rewritable_end = request.messages.len().saturating_sub(trailing_context);
@@ -1119,6 +1166,110 @@ impl ContextCounter for VisionContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn context(text: &str) -> Message {
+        Message::text(
+            Role::User,
+            format!("<deepchat-context>\n{text}\n</deepchat-context>"),
+        )
+    }
+
+    fn with_context(messages: Vec<Message>, count: usize) -> ModelRequest {
+        let mut request = ModelRequest::new("fixture", "vision", messages);
+        request
+            .metadata
+            .get_or_insert_with(Default::default)
+            .extensions
+            .insert(DEEPCHAT_CONTEXT_COUNT_EXT.into(), serde_json::json!(count));
+        request
+    }
+
+    #[test]
+    fn anchors_trailing_context_after_the_active_user_message() {
+        let request = with_context(
+            vec![
+                Message::text(Role::User, "first"),
+                Message::text(Role::Assistant, "done"),
+                Message::text(Role::User, "second"),
+                Message::text(Role::Assistant, "calling"),
+                Message::text(Role::ToolResult, "tool output"),
+                context("skills"),
+                context("rules"),
+            ],
+            2,
+        );
+        let anchored = anchor_trailing_context(&request).expect("context moves");
+        let texts: Vec<_> = anchored
+            .messages
+            .iter()
+            .map(|message| match &message.content {
+                MessageContent::Text(text) => {
+                    if text.starts_with("<deepchat-context>") {
+                        "context"
+                    } else {
+                        text.as_str()
+                    }
+                }
+                MessageContent::Parts(_) => "parts",
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "first",
+                "done",
+                "second",
+                "context",
+                "context",
+                "calling",
+                "tool output"
+            ]
+        );
+        assert_eq!(trailing_context_message_count(&anchored), 0);
+        assert_eq!(synthetic_user_indices(&anchored), [3, 4]);
+        assert_eq!(active_user_message_index(&anchored), Some(2));
+    }
+
+    #[test]
+    fn keeps_the_first_step_layout_and_leaves_absent_context_untouched() {
+        let first = with_context(
+            vec![Message::text(Role::User, "question"), context("skills")],
+            1,
+        );
+        assert!(anchor_trailing_context(&first).is_none());
+        let none = ModelRequest::new(
+            "fixture",
+            "vision",
+            vec![Message::text(Role::User, "question")],
+        );
+        assert!(anchor_trailing_context(&none).is_none());
+    }
+
+    #[test]
+    fn remaps_synthetic_user_indices_when_anchoring() {
+        let mut request = with_context(
+            vec![
+                Message::text(Role::User, "first"),
+                Message::text(Role::User, "synthetic receipt"),
+                Message::text(Role::Assistant, "answer"),
+                Message::text(Role::User, "second"),
+                Message::text(Role::Assistant, "calling"),
+                context("skills"),
+                context("rules"),
+            ],
+            2,
+        );
+        request
+            .metadata
+            .as_mut()
+            .unwrap()
+            .extensions
+            .insert(SYNTHETIC_USER_INDICES_EXT.into(), serde_json::json!([1]));
+        let anchored = anchor_trailing_context(&request).expect("context moves");
+        assert_eq!(synthetic_user_indices(&anchored), [1, 4, 5]);
+        assert_eq!(trailing_context_message_count(&anchored), 0);
+        assert_eq!(active_user_message_index(&anchored), Some(3));
+    }
 
     #[test]
     fn native_budget_counts_referenced_images_with_declared_limits() {

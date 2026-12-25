@@ -510,7 +510,9 @@ impl ModelDriver for Driver {
                 model_id: request.model_id.clone(),
             };
             let Some(plan) = conversation(&state, &model)? else {
-                let mut current = rewrite(&state, request, &cancel).await?;
+                let rewritten = rewrite(&state, request, &cancel).await?;
+                let mut current = crate::media_history::anchor_trailing_context(&rewritten)
+                    .map_or(rewritten, Arc::new);
                 let mut attempts = 0usize;
                 let (buffered, stream, emitted_output) = loop {
                     if cancel.is_cancelled() {
