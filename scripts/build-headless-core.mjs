@@ -116,7 +116,7 @@ export async function buildHeadlessCore(options = {}) {
     (name) => !FORBIDDEN_EXTERNAL_PACKAGES.has(name) && name !== 'mermaid'
   )
   // Always keep native/optional packages external so Node resolves platform binaries at runtime.
-  runtimeDeps.push('sharp', '@duckdb/node-api')
+  runtimeDeps.push('@duckdb/node-api')
 
   await build({
     configFile: false,
@@ -149,19 +149,12 @@ export async function buildHeadlessCore(options = {}) {
             'main',
             'backgroundExecUtilityHostEntry.ts'
           ),
-          fileWatcherUtilityHost: path.join(
-            repositoryRoot,
-            'src',
-            'main',
-            'fileWatcherUtilityHostEntry.ts'
-          ),
           schedulerUtilityHost: path.join(
             repositoryRoot,
             'src',
             'main',
             'schedulerUtilityHostEntry.ts'
-          ),
-          lightOcrHelper: path.join(repositoryRoot, 'src', 'main', 'lightOcrHelperEntry.ts')
+          )
         },
         external: buildExternalMatcher(runtimeDeps),
         output: {

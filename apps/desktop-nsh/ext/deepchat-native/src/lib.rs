@@ -1,6 +1,7 @@
 mod host_callbacks;
 mod media_cache;
 mod protocol;
+mod router;
 mod sandbox_http;
 mod secret_store;
 mod stream_coalescer;

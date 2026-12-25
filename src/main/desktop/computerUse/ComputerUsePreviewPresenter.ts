@@ -1,6 +1,6 @@
 import { BrowserWindow } from 'electron'
 import { performance } from 'node:perf_hooks'
-import sharp from 'sharp'
+import { probeImageMetadata, transformPreviewFrameNative } from '@/platform/nativeImage'
 import { DEEPCHAT_EVENT_CHANNEL } from '@shared/contracts/channels'
 import { createDeepchatEventEnvelope } from '@shared/contracts/events'
 import logger from '@shared/logger'
@@ -428,11 +428,7 @@ export class ComputerUsePreviewPresenter
     const startedAt = performance.now()
     try {
       const source = this.decodeBase64(snapshot.image.data)
-      const image = sharp(source, {
-        failOn: 'warning',
-        limitInputPixels: INPUT_MAX_PIXELS
-      })
-      const metadata = await image.metadata()
+      const metadata = await probeImageMetadata(source)
       const mimeType = snapshot.image.mimeType.toLowerCase()
       const expectedFormat = mimeType === 'image/png' ? 'png' : 'jpeg'
       if (
@@ -440,7 +436,8 @@ export class ComputerUsePreviewPresenter
         !metadata.width ||
         !metadata.height ||
         metadata.width > INPUT_MAX_DIMENSION ||
-        metadata.height > INPUT_MAX_DIMENSION
+        metadata.height > INPUT_MAX_DIMENSION ||
+        metadata.width * metadata.height > INPUT_MAX_PIXELS
       ) {
         throw new Error('unsupported image metadata')
       }
@@ -452,45 +449,16 @@ export class ComputerUsePreviewPresenter
       )
       const width = Math.max(1, Math.round(metadata.width * scale))
       const height = Math.max(1, Math.round(metadata.height * scale))
-      image.resize(width, height, { fit: 'fill' })
-      const hotspot = snapshot.pointer
-      if (
-        hotspot &&
-        hotspot.width === metadata.width &&
-        hotspot.height === metadata.height &&
-        Number.isSafeInteger(hotspot.x) &&
-        hotspot.x >= 0 &&
-        hotspot.x < hotspot.width &&
-        Number.isSafeInteger(hotspot.y) &&
-        hotspot.y >= 0 &&
-        hotspot.y < hotspot.height
-      ) {
-        // Draw only on the resized PiP frame. The source JPEG remains the model's observation.
-        const cx = ((hotspot.x + 0.5) * width) / hotspot.width
-        const cy = ((hotspot.y + 0.5) * height) / hotspot.height
-        // Point at the same pixel from inside the frame when the click is near an edge.
-        const directionX = width - cx < 23 && cx > width / 2 ? -1 : 1
-        const directionY = height - cy < 26 && cy > height / 2 ? -1 : 1
-        const ring = hotspot.clicked
-          ? '<circle r="7" stroke="white" stroke-width="4"/><circle r="7" stroke="#087dff" stroke-width="2"/>'
-          : ''
-        const pointer =
-          Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
-          <g transform="translate(${cx} ${cy}) scale(${directionX} ${directionY})" fill="none">
-            ${ring}<path d="M0 0 L2 19 L7 13 L12 22 L16 20 L11 11 L19 11 Z"
-              fill="#087dff" stroke="white" stroke-width="2" stroke-linejoin="round"/>
-          </g>
-        </svg>`)
-        image.composite([{ input: pointer }])
-      }
-      const transformed = await image
-        .jpeg({ quality: JPEG_QUALITY })
-        .toBuffer({ resolveWithObject: true })
+      const transformed = await transformPreviewFrameNative(source, {
+        maxWidth: width,
+        maxHeight: height,
+        quality: JPEG_QUALITY
+      })
       if (
         transformed.data.byteLength === 0 ||
         transformed.data.byteLength > FRAME_MAX_BYTES ||
-        transformed.info.width <= 0 ||
-        transformed.info.height <= 0
+        transformed.width <= 0 ||
+        transformed.height <= 0
       ) {
         throw new Error('invalid transformed image')
       }
@@ -510,8 +478,8 @@ export class ComputerUsePreviewPresenter
       state.nextFrameSequence += 1
       state.frame = {
         data: transformed.data,
-        width: transformed.info.width,
-        height: transformed.info.height,
+        width: transformed.width,
+        height: transformed.height,
         sequence: state.nextFrameSequence,
         timestamp: Date.now()
       }

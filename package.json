@@ -75,7 +75,6 @@
     "plugin:cua:build:win:x64": "node scripts/build-cua-plugin-runtime.mjs --platform win32 --arch x64",
     "plugin:cua:build:win:arm64": "node scripts/build-cua-plugin-runtime.mjs --platform win32 --arch arm64",
     "plugin:cua:build:linux:x64": "node scripts/build-cua-plugin-runtime.mjs --platform linux --arch x64",
-    "install:sharp": "node scripts/install-sharp-for-platform.js",
     "build:mac": "pnpm run build && pnpm run plugin:bundle:clean && pnpm run plugin:bundle -- --name freefall --platform darwin && pnpm run plugin:bundle -- --name feishu --platform darwin && pnpm run plugin:bundle -- --name nowledge-mem --platform darwin && pnpm run plugin:bundle -- --name memcode --platform darwin && pnpm run installRuntime:duckdb:vss:mac && electron-builder --mac",
     "build:mac:arm64": "pnpm run build && pnpm run plugin:bundle:clean && pnpm run plugin:bundle -- --name freefall --platform darwin --arch arm64 && pnpm run plugin:bundle -- --name feishu --platform darwin --arch arm64 && pnpm run plugin:bundle -- --name nowledge-mem --platform darwin --arch arm64 && pnpm run plugin:bundle -- --name memcode --platform darwin --arch arm64 && pnpm run installRuntime:duckdb:vss:mac:arm64 && electron-builder --mac --arm64",
     "build:mac:x64": "pnpm run build && pnpm run plugin:bundle:clean && pnpm run plugin:bundle -- --name freefall --platform darwin --arch x64 && pnpm run plugin:bundle -- --name feishu --platform darwin --arch x64 && pnpm run plugin:bundle -- --name nowledge-mem --platform darwin --arch x64 && pnpm run plugin:bundle -- --name memcode --platform darwin --arch x64 && pnpm run installRuntime:duckdb:vss:mac:x64 && electron-builder --mac --x64",
@@ -108,7 +107,6 @@
     "installRuntime:duckdb:vss:linux:x64": "node scripts/installVss.js --platform linux --arch x64",
     "installRuntime:duckdb:vss:linux:arm64": "node scripts/installVss.js --platform linux --arch arm64",
     "smoke:duckdb:vss": "node scripts/smoke-duckdb-vss.js",
-    "smoke:light-ocr": "node scripts/smoke-light-ocr.js",
     "smoke:dim:package": "node scripts/smoke-dim-runtime.mjs",
     "smoke:dim": "cross-env DEEPCHAT_DIM_SMOKE=1 vitest run --project main --no-file-parallelism test/main/agent/dim/runtimeIntegration.test.ts test/main/agent/dim/legacyAttachmentsIntegration.test.ts test/main/agent/dim/reasoningIntegration.test.ts test/main/agent/dim/mediaIntegration.test.ts test/main/agent/dim/anonymousIntegration.test.ts test/main/agent/dim/skillIntegration.test.ts test/main/agent/dim/profileReadinessIntegration.test.ts test/main/agent/dim/legacyQueueIntegration.test.ts test/main/agent/dim/payloadIntegration.test.ts test/main/agent/dim/profileArchiveIntegration.test.ts test/main/agent/dim/nativeSyncIntegration.test.ts test/main/agent/dim/titleModelIntegration.test.ts test/main/agent/dim/decisionIntegration.test.ts test/main/agent/dim/pluginHooksIntegration.test.ts",
     "smoke:backup": "cross-env DEEPCHAT_LARGE_BACKUP_SMOKE=1 vitest run --project main --no-file-parallelism test/main/sync/backupArchive.test.ts",
@@ -122,19 +120,16 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "1.4.0",
-    "@arcships/light-ocr": "0.5.7",
     "@aws-sdk/client-bedrock": "^3.1128.0",
     "@aws-sdk/credential-providers": "^3.1128.0",
     "@duckdb/node-api": "1.5.5-r.4",
     "@electron-toolkit/utils": "^4.0.0",
-    "@ff-labs/fff-node": "^0.10.6",
     "@jxa/run": "^1.4.0",
     "@larksuiteoapi/node-sdk": "^1.73.3",
     "@modelcontextprotocol/client": "2.3.1",
     "@modelcontextprotocol/ext-apps": "2.0.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@modelcontextprotocol/server": "2.3.1",
-    "@parcel/watcher": "^2.6.0",
     "@zerob13/nativekit": "0.6.3",
     "acp-extension-core": "0.1.9",
     "axios": "^1.20.0",
@@ -157,14 +152,11 @@
     "level": "^10.0.0",
     "mammoth": "^1.12.3",
     "nanoid": "^6.0.1",
-    "node-pty": "1.2.0-beta.14",
     "ollama": "^0.6.3",
-    "opendal": "0.49.9",
     "pdf-parse-new": "^2.1.0",
     "qrcode": "^1.5.4",
     "run-applescript": "^7.1.0",
     "safe-regex2": "^5.1.1",
-    "sharp": "^0.35.5",
     "tokenx": "2.1.0",
     "turndown": "^7.2.4",
     "undici": "^8.12.2",
@@ -254,16 +246,6 @@
     "vuedraggable": "^4.1.0",
     "yaml": "^2.9.0"
   },
-  "optionalDependencies": {
-    "@opendal/lib-darwin-arm64": "0.49.9",
-    "@opendal/lib-darwin-x64": "0.49.9",
-    "@opendal/lib-linux-arm64-gnu": "0.49.9",
-    "@opendal/lib-linux-arm64-musl": "0.49.9",
-    "@opendal/lib-linux-x64-gnu": "0.49.9",
-    "@opendal/lib-linux-x64-musl": "0.49.9",
-    "@opendal/lib-win32-arm64-msvc": "0.49.9",
-    "@opendal/lib-win32-x64-msvc": "0.49.9"
-  },
   "pnpm": {
     "overrides": {
       "@electron/get>undici": "7.30.1",
@@ -289,11 +271,9 @@
       "lzo"
     ],
     "ignoredBuiltDependencies": [
-      "node-pty",
       "better-sqlite3-multiple-ciphers",
       "esbuild",
       "maplibre-gl",
-      "sharp",
       "vue-demi"
     ],
     "patchedDependencies": {

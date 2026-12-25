@@ -1,6 +1,7 @@
 use crate::host_callbacks::try_handle_native_host_callback;
 use crate::media_cache::default_user_data_dir;
 use crate::protocol::{read_frame, write_frame, PROTOCOL_VERSION};
+use crate::router::StranglerRouter;
 use crate::sandbox_http::SandboxHttpServer;
 use crate::secret_store::{load_or_create_master_key, run_atomic_migration};
 use crate::stream_coalescer::{StreamCoalescer, COALESCE_WINDOW};
@@ -99,6 +100,7 @@ impl Drop for ActiveSession {
 
 pub struct CoreSupervisor {
     session: Mutex<Option<Arc<ActiveSession>>>,
+    router: Mutex<Option<Arc<StranglerRouter>>>,
     status: Mutex<CoreStatusSnapshot>,
     event_listeners: Arc<Mutex<HashMap<u64, EventSink>>>,
     host_req_listeners: Arc<Mutex<HashMap<u64, EventSink>>>,
@@ -116,6 +118,7 @@ impl CoreSupervisor {
     pub fn new() -> Self {
         Self {
             session: Mutex::new(None),
+            router: Mutex::new(None),
             status: Mutex::new(CoreStatusSnapshot {
                 state: "stopped".into(),
                 pid: None,
@@ -321,7 +324,20 @@ impl CoreSupervisor {
                 "clientId": "nsh-native-host",
                 "windowId": 1,
                 "windowKind": "main",
-                "capabilities": ["host_callbacks", "sandbox_http", "shell", "dialog", "database_unlock", "lifecycle"]
+                "capabilities": [
+                    "host_callbacks",
+                    "sandbox_http",
+                    "shell",
+                    "dialog",
+                    "database_unlock",
+                    "lifecycle",
+                    "infra_pty",
+                    "infra_watcher",
+                    "infra_search",
+                    "infra_cloud_storage",
+                    "infra_image",
+                    "infra_ocr"
+                ]
             }),
         )
         .map_err(|e| format!("failed to send hello frame: {e}"))?;
@@ -351,6 +367,35 @@ impl CoreSupervisor {
         });
 
         let coalescer = Arc::new(Mutex::new(StreamCoalescer::new()));
+
+        let router_coalescer = Arc::clone(&coalescer);
+        let router_listeners = Arc::clone(&self.event_listeners);
+        let router = Arc::new(StranglerRouter::new(
+            user_data.clone(),
+            Some(master_key),
+            Arc::new(move |frame| {
+                let batch = match router_coalescer.lock() {
+                    Ok(mut c) => c.push(frame),
+                    Err(_) => vec![frame],
+                };
+                dispatch_events(&router_listeners, batch);
+            }),
+        ));
+        {
+            let mut rguard = self.router.lock().map_err(|_| "router lock poisoned")?;
+            *rguard = Some(Arc::clone(&router));
+        }
+
+        let infra_rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .thread_name("deepchat-infra-rpc")
+                .build()
+                .map_err(|e| format!("failed to build infra runtime: {e}"))?,
+        );
+        let reader_infra = router.infra();
+        let reader_infra_rt = Arc::clone(&infra_rt);
 
         // Background flusher ensuring <=16ms coalescing latency even when stream pauses.
         let flusher_running = Arc::clone(&running);
@@ -434,7 +479,39 @@ impl CoreSupervisor {
                                 .unwrap_or("")
                                 .to_string();
                             let params = frame.get("params").cloned().unwrap_or(Value::Null);
-                            if method.starts_with("dialog.") {
+                            if method.starts_with("pty.")
+                                || method.starts_with("watcher.")
+                                || method.starts_with("search.")
+                                || method.starts_with("cloudStorage.")
+                                || method.starts_with("image.")
+                                || method.starts_with("ocr.")
+                            {
+                                let writer_clone = Arc::clone(&reader_writer);
+                                let infra_clone = Arc::clone(&reader_infra);
+                                reader_infra_rt.spawn(async move {
+                                    let res = infra_clone
+                                        .handle_host_request(&method, &params)
+                                        .await
+                                        .unwrap_or_else(|| Err(format!("unhandled infra method {method}")));
+                                    let reply = match res {
+                                        Ok(result) => json!({
+                                            "type": "host_res",
+                                            "id": id,
+                                            "ok": true,
+                                            "result": result
+                                        }),
+                                        Err(message) => json!({
+                                            "type": "host_res",
+                                            "id": id,
+                                            "ok": false,
+                                            "error": { "code": "HOST_INFRA_ERROR", "message": message }
+                                        }),
+                                    };
+                                    if let Ok(mut w) = writer_clone.lock() {
+                                        let _ = write_frame(&mut *w, &reply);
+                                    }
+                                });
+                            } else if method.starts_with("dialog.") {
                                 let writer_clone = Arc::clone(&reader_writer);
                                 thread::Builder::new()
                                     .name("deepchat-native-dialog".into())
@@ -546,16 +623,42 @@ impl CoreSupervisor {
         input_json: String,
         window_id: Option<i32>,
     ) -> Result<String, String> {
+        let input: Value = if input_json.trim().is_empty() {
+            json!({})
+        } else {
+            serde_json::from_str(&input_json).map_err(|e| format!("invalid input JSON: {e}"))?
+        };
+        let eff_window_id = window_id.unwrap_or(1);
+
+        let router = self.router.lock().ok().and_then(|g| g.clone());
+        if let Some(router) = router {
+            if let Some(result) = router
+                .try_handle(&route, &input, eff_window_id, |sub_route, sub_input| async move {
+                    self.invoke_node_value(sub_route, sub_input, eff_window_id)
+                        .await
+                })
+                .await
+            {
+                let value = result?;
+                return serde_json::to_string(&value).map_err(|e| e.to_string());
+            }
+        }
+
+        let value = self.invoke_node_value(route, input, eff_window_id).await?;
+        serde_json::to_string(&value).map_err(|e| e.to_string())
+    }
+
+    async fn invoke_node_value(
+        &self,
+        route: String,
+        input: Value,
+        window_id: i32,
+    ) -> Result<Value, String> {
         let session = {
             let guard = self.session.lock().map_err(|_| "session lock poisoned")?;
             guard
                 .clone()
                 .ok_or_else(|| "Headless Core is not started".to_string())?
-        };
-        let input: Value = if input_json.trim().is_empty() {
-            json!({})
-        } else {
-            serde_json::from_str(&input_json).map_err(|e| format!("invalid input JSON: {e}"))?
         };
 
         let id = format!(
@@ -576,7 +679,7 @@ impl CoreSupervisor {
             "id": id,
             "route": route,
             "input": input,
-            "windowId": window_id.unwrap_or(1)
+            "windowId": window_id
         });
 
         let write_result = {
@@ -593,10 +696,8 @@ impl CoreSupervisor {
             return Err(format!("failed to write RPC frame: {err}"));
         }
 
-        let value = rx
-            .await
-            .map_err(|_| "Headless Core RPC channel dropped".to_string())??;
-        serde_json::to_string(&value).map_err(|e| e.to_string())
+        rx.await
+            .map_err(|_| "Headless Core RPC channel dropped".to_string())?
     }
 
     pub fn reply_host_request(
@@ -645,6 +746,11 @@ impl CoreSupervisor {
     }
 
     pub fn shutdown_blocking(&self) -> Result<(), String> {
+        if let Ok(mut rguard) = self.router.lock() {
+            if let Some(router) = rguard.take() {
+                router.shutdown();
+            }
+        }
         let session = {
             let mut guard = self.session.lock().map_err(|_| "session lock poisoned")?;
             guard.take()
@@ -901,6 +1007,66 @@ mod tests {
             .unwrap();
         let sessions: Value = serde_json::from_str(&sessions_json).unwrap();
         assert!(sessions["items"].is_array());
+
+        // M11 Strangler Router verification: terminal, workspace search/watch, and OCR handled natively in Rust
+        let ocr_json = sup
+            .invoke("ocr.getRuntimeStatus".into(), "{}".into(), Some(1))
+            .await
+            .unwrap();
+        let ocr: Value = serde_json::from_str(&ocr_json).unwrap();
+        assert!(ocr["availability"].is_object());
+        assert!(ocr["process"]["nodeVersion"].is_null());
+
+        let search_dir = tmp.path().join("ws-search");
+        std::fs::create_dir_all(&search_dir).unwrap();
+        std::fs::write(search_dir.join("hello_m11.ts"), "export const m11 = true\n").unwrap();
+        let search_json = sup
+            .invoke(
+                "workspace.searchFiles".into(),
+                json!({ "workspacePath": search_dir.display().to_string(), "query": "hello_m11" }).to_string(),
+                Some(1),
+            )
+            .await
+            .unwrap();
+        let search: Value = serde_json::from_str(&search_json).unwrap();
+        assert_eq!(search["nodes"].as_array().unwrap().len(), 1);
+        assert_eq!(search["nodes"][0]["name"], "hello_m11.ts");
+
+        let term_json = sup
+            .invoke(
+                "terminal.attach".into(),
+                json!({
+                    "sessionId": "m11-live-test",
+                    "draftWorkdir": search_dir.display().to_string(),
+                    "cols": 80,
+                    "rows": 24
+                })
+                .to_string(),
+                Some(1),
+            )
+            .await
+            .unwrap();
+        let term: Value = serde_json::from_str(&term_json).unwrap();
+        let tid = term["terminalId"].as_str().unwrap().to_string();
+        assert_eq!(term["status"], "running");
+        let resize_json = sup
+            .invoke(
+                "terminal.resize".into(),
+                json!({ "terminalId": tid, "cols": 100, "rows": 30 }).to_string(),
+                Some(1),
+            )
+            .await
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&resize_json).unwrap()["resized"], true);
+        let kill_json = sup
+            .invoke(
+                "terminal.kill".into(),
+                json!({ "terminalId": tid }).to_string(),
+                Some(1),
+            )
+            .await
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&kill_json).unwrap()["killed"], true);
 
         sup.shutdown_blocking().unwrap();
         assert_eq!(sup.status().state, "stopped");

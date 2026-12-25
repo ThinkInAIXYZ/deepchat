@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { spawn, type IPty } from 'node-pty'
+import { spawnPty as spawn, type IPty } from '@/terminal/nativePty'
 import type { AcpMaterializedLaunch } from '../runtime/acpProcessManager'
 
 const AUTH_RUN_TIMEOUT_MS = 10 * 60 * 1000

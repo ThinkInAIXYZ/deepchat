@@ -20,8 +20,6 @@ import {
   type LightOcrRecognitionStrategy
 } from './lightOcrProtocol'
 
-const LIGHT_OCR_MODULE_NAME = '@arcships/light-ocr'
-
 interface UpstreamEngine {
   readonly info: {
     coreVersion: string
@@ -185,24 +183,17 @@ export async function resolvePrivateInputPath(
 }
 
 async function loadCreateEngine(): Promise<CreateEngine> {
-  const lightOcr = (await import(LIGHT_OCR_MODULE_NAME)) as { createEngine?: CreateEngine }
-  if (typeof lightOcr.createEngine !== 'function') {
-    throw helperError('package_load_failed', 'Light OCR facade does not export createEngine')
-  }
-  return lightOcr.createEngine
+  throw helperError(
+    'package_load_failed',
+    '@arcships/light-ocr has been retired in favor of native Rust OCR (deepchat-infra)'
+  )
 }
 
 async function loadCreateDocumentEngine(): Promise<CreateDocumentEngine> {
-  const lightOcr = (await import(LIGHT_OCR_MODULE_NAME)) as {
-    createDocumentEngine?: CreateDocumentEngine
-  }
-  if (typeof lightOcr.createDocumentEngine !== 'function') {
-    throw helperError(
-      'package_load_failed',
-      'Light OCR facade does not export createDocumentEngine'
-    )
-  }
-  return lightOcr.createDocumentEngine
+  throw helperError(
+    'package_load_failed',
+    '@arcships/light-ocr has been retired in favor of native Rust OCR (deepchat-infra)'
+  )
 }
 
 export async function validateConfiguredPdfiumModule(tempRoot: string): Promise<void> {

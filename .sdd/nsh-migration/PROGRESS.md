@@ -8,14 +8,14 @@
 ## 总体进度汇总
 
 - **当前分支**：`feat/nsh-migration`（基线 `origin/dev@8cab92f58`）
-- **总体完成度**：`11 / 16` 模块已完成，`11 / 16` 模块文档已清理
-- **当前所处阶段**：`Phase 3 已完成（准备进入 Phase 4 / M11，按约定在此停机等待确认）`
+- **总体完成度**：`12 / 16` 模块已完成，`12 / 16` 模块文档已清理
+- **当前所处阶段**：`Phase 4 进行中（已完成 M11 Wave 1，正在推进 M12–M15）`
 - **关键门禁状态**：
   - Gate 0（PoC 三端风险验证）：`✅ macOS arm64 通过（Win/Linux 实机项登记于阻塞/待验表，待 CI/实机补签）`
   - Gate 1（Headless Core 无 Electron 化）：`✅ 通过（864 核心模块零 Electron，out/headless 独立 Node 进程鉴权/10+ 路由/事件推送/优雅及断连退出全绿）`
   - Gate 2（NSH Alpha 核心对话与性能红线）：`✅ macOS arm64 Alpha 通过（nsh test 16/16 含多窗/对话/工作区/Diff/终端/设置全链路、nsh build --release ~400ms、核心守护进程冷启 ~800ms；Win/Linux 真机对标待 CI 补签）`
   - Gate 3（Beta 全量追平、无损升级与三端发布）：`✅ macOS arm64 本地验收通过（nsh/updater 接入、scripts/package-nsh.mjs 后置组装与由内向外 codesign --verify --deep --strict 通过、Electron 1.2.x 原地升级与旧悬浮球容错回归全绿；Win/Linux 实机签公证、Apple notarytool 公证与正式 Beta 转正退役旧 Electron 壳待发布 CI / 公测签收）`
-  - Gate 4（Phase 4 去 Node 化终态）：`⬜ 未开始（待启动 M11–M15）`
+  - Gate 4（Phase 4 去 Node 化终态）：`🚧 进行中（已完成 M11 Wave 1；待推进 M12–M15）`
 
 ---
 
@@ -41,7 +41,7 @@
 
 | 编号 | 波次 | 模块名称 | 开工文档（完工即删） | 前置依赖 | 负责人 | 状态 | 文档状态 | 合入 PR / Commit |
 |---|---|---|---|---|---|---|---|---|
-| **M11** | Wave 1 | 零存储耦合基础设施与媒体（PTY/Watcher/OpenDAL/Image/OCR） | [M11-rust-wave1-infra-media.md](./modules/M11-rust-wave1-infra-media.md) | M10 | - | `⬜ Todo` | `待开发` | - |
+| **M11** | Wave 1 | 零存储耦合基础设施与媒体（PTY/Watcher/OpenDAL/Image/OCR） | ~~`M11-rust-wave1-infra-media.md`~~ | M10 | Agent | `✅ Done（文档已清理）` | `已删除` | Phase 4 M11 |
 | **M12** | Wave 2 | 统一加密存储、FTS 与精确向量扫描（淘汰 DuckDB） | [M12-rust-wave2-storage-vector.md](./modules/M12-rust-wave2-storage-vector.md) | M11 | - | `⬜ Todo` | `待开发` | - |
 | **M13** | Wave 3 | 会话投影、服务商/OAuth、记忆引擎、设备同步与合并 `dim-host` | [M13-rust-wave3-domain-sync.md](./modules/M13-rust-wave3-domain-sync.md) | M12 | - | `⬜ Todo` | `待开发` | - |
 | **M14** | Wave 4 | CLI 控制面、定时调度、技能门禁、ACP、插件监督与远控 | [M14-rust-wave4-control-channels.md](./modules/M14-rust-wave4-control-channels.md) | M13 | - | `⬜ Todo` | `待开发` | - |
@@ -60,6 +60,7 @@
 | 基线 Electron 1.2.1 | Linux x64 | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ |
 | Gate 2 (NSH Alpha) | macOS arm64 | ~800ms Core + 382ms NSH Release | _待真机采样_ | _待真机采样_ | _待真机采样_ | 16.9 MB bytecode + 31 MB shell | 2 (NSH + Core) |
 | Gate 3 (NSH Beta) | macOS arm64 (本地实测) | ~900ms 实机拉起 Core | _待 GUI 真机采样_ | _待 GUI 真机采样_ | _待 GUI 真机采样_ | 17.0 MB bytecode；整包 `.tar.gz` 411 MB（含本地双架构 dev `runtime/` 缓存，单架构 CI 将显著缩小） | 2 (NSH + Core) |
+| Wave 1 (M11 Infra/Media) | macOS arm64 | ~800ms Core + Rust Strangler Router 零跳直达 | 减免 `fileWatcherUtilityHost` + `lightOcrHelper` 两进程 | 零 N-API 插件常驻 | 60 FPS | `package.json` 剔除 6 组原生 N-API 包 + 8 个 `@opendal/lib-*` 平台包；`out/headless/` 12→9 文件 | 2 (NSH + Core；减少 2 个后台子进程) |
 | Wave 5 (去 Node 终态) | macOS / Win / Linux | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ | _待测_ |
 
 ---
@@ -87,3 +88,4 @@
 - `2026-12-21`：完成 `M08`（补齐全部 9 大长尾设置页：记忆与无内容健康诊断/NowledgeMem、知识库、DeepChat Agents & ACP 含终端登录、远程通道、定时任务、通知钩子、数据备份/SQLCipher/迁移状态、OCR 与工具链、基于 `nsh/base/plot` 的用量仪表盘与调试；实现 `PluginsHubView`（用户插件安装默认禁用审查、3 层技能授权、macOS Freefall vs Win/Linux CUA 平台门禁、受控 `PluginSettingsDialog`）以及 `TapeInspectorPanel` & `TraceDialog`；`nsh test` 16/16 与仓库全检通过），清理 `M08-nsh-ui-settings-advanced.md`，进入 `M09`。
 - `2026-12-21`：完成 `M09`（改造 `src/main/mcp/apps/appHost.ts` 接入 `PreviewOriginPort` 双层沙箱外源注册与 `McpAppView`/`McpOverlaysHost`（Consent/Elicitation/Sampling）；实现内容哈希静态 SVG `MermaidBlock` 与独立 `<Window id="artifact-preview">` 交互预览窗；实现零 Electron 的 `ExternalCdpBrowserAdapter` 并接入 `Headless Core` 与 `BrowserPanel`；实现 `FreefallPermissionGuideDialog`、`AgentPreviewPip` 与 `CliApprovalDialog`；`check:core-no-electron` 864 模块、`build:headless` 12 产物、`externalCdpBrowserAdapter.test.ts` + `headlessDaemon.test.ts` 6/6、`nsh test` 16/16 全绿），清理 `M09-nsh-sandbox-browser-plugins.md`，进入 `M10`。
 - `2026-12-21`：完成 `M10` 并收官 **Phase 0 – Phase 3**（实现 `scripts/package-nsh.mjs` 三端后置组装/由内向外签名/Inno Setup & Flatpak 扩展、`.github/workflows/nsh-build.yml` 无密钥 PR 校验流、`UpdateManager` 接入 `nsh/updater` 与 `electronUpgradeMigration.test.ts`；实机完成 macOS arm64 `DeepChat.app` 全资产组装与 `codesign --verify --deep --strict` 及 `.tar.gz` 归档，全仓 `format:check`/`i18n`/`nsh:locales:check`/`nsh:icons:check`/`check:core-no-electron`/`lint`/`typecheck`/`vitest`/`nsh test` 16/16 全绿；旧 Electron 壳按规范保留至三端 Beta 公测签收后退役），清理 `M10-packaging-upgrade-cutover.md`，**按约定在 Phase 4（`M11`–`M15`）之前停机等待下一步指令**。
+- `2026-12-25`：完成 `M11`（Phase 4 Wave 1：新建 `native/deepchat-infra/` 实现 `portable-pty` 会话与 ACP PTY、`notify` 去抖/防原子保存误删监听、`ignore`/`globset`/`regex` 快速文件搜索、`opendal` 0.60 S3/WebDAV 云存储、`image`+`resvg` 图像与水印处理及整合 `dim-ocr` 的有界优先/AES-256-GCM 加密缓存离线 OCR；在 `ext/deepchat-native` 落地 `StranglerRouter` 与 `HostPorts.nativeBridge` 反向通道；退役 `fileWatcherUtilityHost` 与 `lightOcrHelper` 子进程，从 `package.json` 彻底移除 `node-pty`、`@parcel/watcher`、`opendal`、`@opendal/lib-*`、`sharp`、`@arcships/light-ocr`、`@ff-labs/fff-node` 及对应脚本；`deepchat-infra` 10/10、`deepchat-native` 13/13、`nsh test` 34/34、Vitest 回归与全仓 `typecheck`/`lint`/`i18n`/`format:check` 全绿），清理 `M11-rust-wave1-infra-media.md`，进入 `M12`。

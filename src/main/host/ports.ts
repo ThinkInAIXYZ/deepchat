@@ -228,6 +228,15 @@ export interface ThemePort {
   onUpdated(listener: () => void): void
 }
 
+export interface NativeBridgePort {
+  isAvailable(capability?: string): boolean
+  request<TResult = unknown>(
+    method: string,
+    params?: unknown,
+    options?: { timeoutMs?: number; capability?: string }
+  ): Promise<TResult>
+}
+
 export interface HostPorts {
   readonly kind: 'electron' | 'headless' | 'node'
   readonly paths: AppPathsPort
@@ -245,4 +254,5 @@ export interface HostPorts {
   readonly previewOrigin?: PreviewOriginPort
   readonly authWindow?: AuthWindowPort
   readonly updaterBackend?: () => UpdaterBackendPort | null
+  readonly nativeBridge?: NativeBridgePort
 }

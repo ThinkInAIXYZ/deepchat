@@ -3,6 +3,7 @@ import type {
   ClipboardPort,
   DialogPort,
   MessageBoxOptions,
+  NativeBridgePort,
   OpenDialogOptions,
   PreviewOriginPort,
   SaveDialogOptions,
@@ -257,6 +258,22 @@ export class HeadlessHostCallbackClient {
         }
         await this.request('sandbox.unregisterView', { viewId }, { capability: 'sandbox_http' })
       }
+    }
+  }
+
+  createNativeBridgePort(): NativeBridgePort {
+    return {
+      isAvailable: (capability?: string) => {
+        if (!capability) {
+          return this.hasHostClient()
+        }
+        return this.fanout.listClients().some((client) => client.capabilities.has(capability))
+      },
+      request: async <TResult = unknown>(
+        method: string,
+        params?: unknown,
+        options?: { timeoutMs?: number; capability?: string }
+      ): Promise<TResult> => await this.request<TResult>(method, params, options)
     }
   }
 

@@ -131,6 +131,14 @@ function assembleCoreAssets(coreDestDir, meta, opts) {
     throw new Error('Missing out/headless bundle. Run `pnpm run build:headless` before packaging.')
   }
 
+  // Wave 1 (M11) guard: retired utility hosts must never reappear in packaged core assets.
+  for (const retired of ['fileWatcherUtilityHost.js', 'lightOcrHelper.js']) {
+    const retiredPath = path.join(coreDestDir, 'headless', retired)
+    if (fs.existsSync(retiredPath)) {
+      throw new Error(`Retired M11 helper unexpectedly present in bundle: ${retiredPath}`)
+    }
+  }
+
   const provenance = {
     schemaVersion: 1,
     appName: meta.name,

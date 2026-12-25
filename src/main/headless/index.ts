@@ -186,6 +186,7 @@ export async function startHeadlessCoreDaemon(
     shell: hostCallbacks.createShellPort(fallbackHost.shell),
     clipboard: hostCallbacks.createClipboardPort(fallbackHost.clipboard),
     previewOrigin: hostCallbacks.createPreviewOriginPort(options.previewOriginBase),
+    nativeBridge: hostCallbacks.createNativeBridgePort(),
     onQuit: () => {
       void performShutdown('host-quit')
     },

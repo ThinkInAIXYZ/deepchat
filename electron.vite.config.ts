@@ -25,11 +25,9 @@ export default defineConfig({
         input: {
           index: resolve('src/main/index.ts'),
           backgroundExecUtilityHost: resolve('src/main/backgroundExecUtilityHostEntry.ts'),
-          fileWatcherUtilityHost: resolve('src/main/fileWatcherUtilityHostEntry.ts'),
-          schedulerUtilityHost: resolve('src/main/schedulerUtilityHostEntry.ts'),
-          lightOcrHelper: resolve('src/main/lightOcrHelperEntry.ts')
+          schedulerUtilityHost: resolve('src/main/schedulerUtilityHostEntry.ts')
         },
-        external: ['sharp', '@duckdb/node-api'],
+        external: ['@duckdb/node-api'],
         output: {
           entryFileNames: '[name].js',
           chunkFileNames: 'chunks/[name]-[hash].js',

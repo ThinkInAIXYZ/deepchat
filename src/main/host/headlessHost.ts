@@ -4,6 +4,7 @@ import type {
   ClipboardPort,
   DialogPort,
   HostPorts,
+  NativeBridgePort,
   PowerEventName,
   PreviewOriginPort,
   SecretCryptoPort,
@@ -21,6 +22,7 @@ export interface HeadlessHostOptions {
   dialog?: DialogPort
   clipboard?: ClipboardPort
   previewOrigin?: PreviewOriginPort
+  nativeBridge?: NativeBridgePort
   onQuit?: () => void
   onRelaunch?: () => void
 }
@@ -48,6 +50,7 @@ export function createHeadlessHost(options: HeadlessHostOptions): HeadlessHostCo
     dialog: options.dialog ?? base.dialog,
     clipboard: options.clipboard ?? base.clipboard,
     previewOrigin: options.previewOrigin,
+    nativeBridge: options.nativeBridge,
     power: {
       on(event, listener) {
         powerEmitter.on(event, listener)

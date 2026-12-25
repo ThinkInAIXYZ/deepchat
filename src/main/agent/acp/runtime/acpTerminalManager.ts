@@ -1,7 +1,6 @@
 import fs from 'fs'
 import path from 'path'
-import { spawn } from 'node-pty'
-import type { IPty } from 'node-pty'
+import { spawnPty as spawn, type IPty } from '@/terminal/nativePty'
 import { nanoid } from 'nanoid'
 import { getHostPorts } from '@/host/runtime'
 import { RequestError } from '@agentclientprotocol/sdk'

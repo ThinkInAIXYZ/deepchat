@@ -2,6 +2,7 @@ import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 
 import type { ToolchainKind } from '@shared/types/toolchains'
+import { getHostPorts } from '@/host/runtime'
 import runtimeVersions from '../../../resources/runtime-versions.json'
 import {
   DocumentTextExtractionService,
@@ -115,18 +116,67 @@ export class OcrRuntimeService {
   }
 
   async extract(input: ImageTextExtractionInput): Promise<ImageTextExtractionResult> {
+    const bridge = getHostPorts().nativeBridge
+    if (bridge?.isAvailable('infra_ocr')) {
+      const raw = await bridge.request<Record<string, unknown>>(
+        'ocr.extractImage',
+        {
+          filePath: input.filePath,
+          backend: input.backend,
+          priority: input.priority ?? 'interactive'
+        },
+        { timeoutMs: 120_000, capability: 'infra_ocr' }
+      )
+      return normalizeNativeImageResult(raw)
+    }
     return await (await this.getResources()).extraction.extract(input)
   }
 
   async extractBatch(inputs: ImageTextExtractionInput[]): Promise<ImageTextExtractionBatchItem[]> {
+    const bridge = getHostPorts().nativeBridge
+    if (bridge?.isAvailable('infra_ocr')) {
+      const results: ImageTextExtractionBatchItem[] = []
+      for (const item of inputs) {
+        try {
+          const value = await this.extract(item)
+          results.push({ status: 'fulfilled', value })
+        } catch (reason) {
+          results.push({ status: 'rejected', reason })
+        }
+      }
+      return results
+    }
     return await (await this.getResources()).extraction.extractBatch(inputs)
   }
 
   async extractDocument(input: DocumentTextExtractionInput): Promise<DocumentTextExtractionResult> {
+    const bridge = getHostPorts().nativeBridge
+    if (bridge?.isAvailable('infra_ocr')) {
+      const raw = await bridge.request<Record<string, unknown>>(
+        'ocr.extractDocument',
+        {
+          filePath: input.filePath,
+          backend: input.backend,
+          generationTokenLimit: input.generationTokenLimit,
+          priority: input.priority ?? 'interactive'
+        },
+        { timeoutMs: 180_000, capability: 'infra_ocr' }
+      )
+      return normalizeNativeDocumentResult(raw, input.generationTokenLimit ?? 32_000)
+    }
     return await (await this.getResources()).documentExtraction.extractDocument(input)
   }
 
   async getStatus(): Promise<OcrRuntimeServiceStatus> {
+    const bridge = getHostPorts().nativeBridge
+    if (bridge?.isAvailable('infra_ocr')) {
+      const raw = await bridge.request<Record<string, unknown>>(
+        'ocr.getRuntimeStatus',
+        {},
+        { capability: 'infra_ocr' }
+      )
+      return normalizeNativeStatus(raw)
+    }
     const availability = await this.getAvailability()
     const resources = await this.resourcesPromise?.catch(() => null)
     return {
@@ -137,6 +187,11 @@ export class OcrRuntimeService {
   }
 
   async clearCache(): Promise<void> {
+    const bridge = getHostPorts().nativeBridge
+    if (bridge?.isAvailable('infra_ocr')) {
+      await bridge.request('ocr.clearCache', {}, { capability: 'infra_ocr' })
+      return
+    }
     const resources = await this.getResources()
     if (this.isResourcesBusy(resources)) {
       throw new OcrRuntimeBusyError()
@@ -259,5 +314,137 @@ export class OcrRuntimeService {
     resources.documentExtraction.close()
     resources.scheduler.close()
     await Promise.allSettled([resources.host.close(), resources.store.close()])
+  }
+}
+
+function toLightOcrEngineFromNative(raw: Record<string, unknown> | undefined) {
+  const det = (raw?.detection as Record<string, unknown> | undefined) ?? {}
+  const rec = (raw?.recognition as Record<string, unknown> | undefined) ?? {}
+  return {
+    coreVersion: String(raw?.coreVersion ?? 'dim-ocr-native-1.0.0'),
+    modelBundleId: String(raw?.modelBundleId ?? 'deepchat-native-ocr-v1'),
+    requestedProvider: (raw?.requestedBackend === 'cpu' ? 'cpu' : 'auto') as 'auto' | 'cpu',
+    strategy: (raw?.strategy === 'tiled-v1' ? 'tiled-v1' : 'bounded-960') as
+      | 'bounded-960'
+      | 'tiled-v1',
+    detection: {
+      actualProviderChain: Array.isArray(det.providerChain)
+        ? det.providerChain.map(String)
+        : ['apple-vision'],
+      precision: String(det.precision ?? 'auto'),
+      qualificationId: 'native'
+    },
+    recognition: {
+      actualProviderChain: Array.isArray(rec.providerChain)
+        ? rec.providerChain.map(String)
+        : ['apple-vision'],
+      precision: String(rec.precision ?? 'auto'),
+      qualificationId: 'native'
+    }
+  }
+}
+
+function normalizeNativeImageResult(raw: Record<string, unknown>): ImageTextExtractionResult {
+  const timing = (raw.timingMs as Record<string, unknown> | undefined) ?? {}
+  return {
+    text: String(raw.text ?? ''),
+    tokenCount: Number(raw.tokenCount ?? 0),
+    truncated: Boolean(raw.truncated),
+    mimeType: String(raw.mimeType ?? 'image/png'),
+    imageWidth: Number(raw.imageWidth ?? 1),
+    imageHeight: Number(raw.imageHeight ?? 1),
+    strategy: raw.strategy === 'tiled-v1' ? 'tiled-v1' : 'bounded-960',
+    engine: toLightOcrEngineFromNative(raw.engine as Record<string, unknown> | undefined),
+    cacheHit: Boolean(raw.cacheHit),
+    timingMs: {
+      snapshot: Number(timing.snapshot ?? 0),
+      preprocessing: Number(timing.preprocessing ?? 0),
+      recognition: Number(timing.recognition ?? 0),
+      total: Number(timing.total ?? 0)
+    }
+  }
+}
+
+function normalizeNativeDocumentResult(
+  raw: Record<string, unknown>,
+  fallbackLimit: number
+): DocumentTextExtractionResult {
+  const timing = (raw.timingMs as Record<string, unknown> | undefined) ?? {}
+  const spans = Array.isArray(raw.pageSpans)
+    ? (raw.pageSpans as DocumentTextExtractionResult['pageSpans'])
+    : []
+  return {
+    text: String(raw.text ?? ''),
+    tokenCount: Number(raw.tokenCount ?? 0),
+    pageSpans: spans,
+    artifactTermination:
+      raw.artifactTermination === 'stopped_by_output_limit' ||
+      raw.artifactTermination === 'resource_limited'
+        ? raw.artifactTermination
+        : 'request_complete',
+    generationOutputLimitReached: Boolean(raw.generationOutputLimitReached),
+    generationTokenLimit: Number(raw.generationTokenLimit ?? fallbackLimit),
+    emittedPages: Number(raw.emittedPages ?? spans.length),
+    engine: toLightOcrEngineFromNative(raw.engine as Record<string, unknown> | undefined),
+    cacheHit: Boolean(raw.cacheHit),
+    timingMs: {
+      snapshot: Number(timing.snapshot ?? 0),
+      recognition: Number(timing.recognition ?? 0),
+      total: Number(timing.total ?? 0)
+    }
+  }
+}
+
+function normalizeNativeStatus(raw: Record<string, unknown>): OcrRuntimeServiceStatus {
+  const avail = (raw.availability as Record<string, unknown> | undefined) ?? {}
+  const proc = raw.process as Record<string, unknown> | null | undefined
+  const cache = raw.cache as OcrArtifactStoreStats | null | undefined
+  const version = String(avail.lightOcrVersion ?? 'dim-ocr-native-1.0.0')
+  const bundleId = String(avail.bundleId ?? 'deepchat-native-ocr-v1')
+
+  const availability: OcrRuntimeAvailability =
+    avail.status === 'available'
+      ? {
+          status: 'available',
+          assets: {
+            nodeExecutable: '',
+            helperEntryPath: '',
+            facadeDir: '',
+            runtimeDir: '',
+            bundlePath: '',
+            nativePackageDir: '',
+            nativePayloadEncoding: 'direct',
+            nativePackage: 'deepchat-native-ocr',
+            lightOcrVersion: version,
+            bundleId
+          }
+        }
+      : {
+          status: 'unavailable',
+          reason:
+            (avail.reason as Extract<
+              OcrRuntimeAvailability,
+              { status: 'unavailable' }
+            >['reason']) ?? 'unsupported_platform',
+          lightOcrVersion: version,
+          bundleId
+        }
+
+  return {
+    availability,
+    process: proc
+      ? {
+          state: (proc.state as LightOcrProcessHostStatus['state']) ?? 'ready',
+          pid: null,
+          nodeVersion: typeof proc.nodeVersion === 'string' ? proc.nodeVersion : null,
+          queuedRequests: Number(proc.queuedRequests ?? 0),
+          pendingInputBytes: Number(proc.pendingInputBytes ?? 0),
+          engine: proc.engine
+            ? toLightOcrEngineFromNative(proc.engine as Record<string, unknown>)
+            : null,
+          stderrBytesCaptured: 0
+        }
+      : null,
+    cache: cache ?? null
   }
 }

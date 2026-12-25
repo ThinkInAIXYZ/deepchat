@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
-import { spawn, type IPty } from 'node-pty'
+import { spawnPty as spawn, type IPty } from './nativePty'
 import { TERMINAL_OUTPUT_CHUNK_MAX } from '@shared/contracts/routes'
 
 export const TERMINAL_REPLAY_LIMIT = 256 * 1024

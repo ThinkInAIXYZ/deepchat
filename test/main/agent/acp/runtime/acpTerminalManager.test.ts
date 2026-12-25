@@ -1,10 +1,10 @@
 import fs from 'fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AcpTerminalManager } from '@/agent/acp/runtime/acpTerminalManager'
-import { spawn } from 'node-pty'
+import { spawnPty as spawn } from '@/terminal/nativePty'
 
-vi.mock('node-pty', () => ({
-  spawn: vi.fn()
+vi.mock('@/terminal/nativePty', () => ({
+  spawnPty: vi.fn()
 }))
 
 vi.mock('electron', () => ({

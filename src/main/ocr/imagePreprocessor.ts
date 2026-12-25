@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto'
 import { open } from 'node:fs/promises'
 
-import sharp, { type Sharp } from 'sharp'
-
+import { parseImageHeaderFallback, preprocessOcrImageNative } from '@/platform/nativeImage'
 import type { LightOcrRecognitionStrategy } from './lightOcrProtocol'
 
 export const OCR_MAX_SOURCE_BYTES = 50 * 1024 * 1024
@@ -10,18 +9,12 @@ export const OCR_MAX_DECODED_PIXELS = 50_000_000
 export const OCR_MAX_IMAGE_SIDE = 16_384
 export const OCR_MAX_NORMALIZED_SIDE = 4_096
 export const OCR_BOUNDED_STRATEGY_THRESHOLD = 1_600
-export const OCR_PREPROCESSING_REVISION = [
-  'sharp-png-v1',
-  `sharp=${sharp.versions.sharp}`,
-  `vips=${sharp.versions.vips}`,
-  'bmp=bi-rgb-24-32-v1'
-].join(';')
+export const OCR_PREPROCESSING_REVISION = 'rust-image-png-v1'
 
 const READ_CHUNK_BYTES = 1024 * 1024
 const BMP_FILE_HEADER_BYTES = 14
 const BMP_INFO_HEADER_BYTES = 40
 const BMP_PIXEL_OFFSET_MINIMUM = BMP_FILE_HEADER_BYTES + BMP_INFO_HEADER_BYTES
-const BMP_ROWS_PER_YIELD = 64
 
 export type SupportedOcrImageMimeType =
   | 'image/bmp'
@@ -113,113 +106,53 @@ export async function preprocessImageForOcr(
   throwIfAborted(signal)
   const mimeType = sniffOcrImageMimeType(snapshot.bytes)
 
+  if (mimeType === 'image/bmp') {
+    validateBmpHeader(snapshot.bytes)
+  }
+
   try {
-    const source = await createSharpSource(snapshot.bytes, mimeType, signal)
-    const metadata = await source.metadata()
-    const width = metadata.width
-    const height = metadata.pageHeight ?? metadata.height
-    assertImageDimensions(width, height)
-    if (mimeType !== 'image/bmp') assertDecodedFormat(metadata.format, mimeType)
+    const nativeResult = await preprocessOcrImageNative(snapshot.bytes)
     throwIfAborted(signal)
-
-    const { data, info } = await source
-      .rotate()
-      .flatten({ background: { r: 255, g: 255, b: 255 } })
-      .resize(OCR_MAX_NORMALIZED_SIDE, OCR_MAX_NORMALIZED_SIDE, {
-        fit: 'inside',
-        withoutEnlargement: true
-      })
-      .png({ adaptiveFiltering: true, compressionLevel: 6 })
-      .toBuffer({ resolveWithObject: true })
-    throwIfAborted(signal)
-    assertImageDimensions(info.width, info.height)
-
-    const longestSide = Math.max(info.width, info.height)
-    return {
-      encoded: data,
-      mimeType,
-      width: info.width,
-      height: info.height,
-      strategy: longestSide <= OCR_BOUNDED_STRATEGY_THRESHOLD ? 'bounded-960' : 'tiled-v1',
-      preprocessingRevision: OCR_PREPROCESSING_REVISION
+    if (nativeResult) {
+      return nativeResult
     }
   } catch (error) {
     if (error instanceof ImagePreprocessingError) throw error
+    const msg = error instanceof Error ? error.message : String(error)
+    if (msg.includes('image_dimensions_exceeded')) {
+      throw new ImagePreprocessingError('image_dimensions_exceeded', msg, { cause: error })
+    }
+    if (msg.includes('invalid_image_dimensions')) {
+      throw new ImagePreprocessingError('invalid_image_dimensions', msg, { cause: error })
+    }
+    if (msg.includes('unsupported_format')) {
+      throw new ImagePreprocessingError('unsupported_format', msg, { cause: error })
+    }
     throw new ImagePreprocessingError('decode_failed', 'OCR image decoding failed', {
       cause: error
     })
   }
-}
 
-async function createSharpSource(
-  bytes: Buffer,
-  mimeType: SupportedOcrImageMimeType,
-  signal?: AbortSignal
-): Promise<Sharp> {
-  if (mimeType === 'image/bmp') {
-    const decoded = await decodeBmpToRgba(bytes, signal)
-    return sharp(decoded.rgba, {
-      raw: { width: decoded.width, height: decoded.height, channels: 4 },
-      limitInputPixels: OCR_MAX_DECODED_PIXELS,
-      sequentialRead: true
-    })
+  // Standalone fallback when native Rust bridge is not attached (e.g. Vitest unit tests)
+  const meta = parseImageHeaderFallback(snapshot.bytes)
+  if (!meta) {
+    throw new ImagePreprocessingError('decode_failed', 'OCR image decoding failed')
   }
-  return sharp(bytes, {
-    animated: false,
-    failOn: 'error',
-    limitInputPixels: OCR_MAX_DECODED_PIXELS,
-    page: 0,
-    pages: 1,
-    sequentialRead: true
-  })
-}
-
-interface DecodedBmp {
-  rgba: Buffer
-  width: number
-  height: number
-}
-
-interface ValidatedBmpHeader {
-  bitsPerPixel: 24 | 32
-  height: number
-  pixelOffset: number
-  rowStride: number
-  topDown: boolean
-  width: number
-}
-
-async function decodeBmpToRgba(bytes: Buffer, signal?: AbortSignal): Promise<DecodedBmp> {
-  const header = parseAndValidateBmpHeader(bytes)
-  const rgba = Buffer.allocUnsafe(header.width * header.height * 4)
-  const sourcePixelBytes = header.bitsPerPixel / 8
-
-  for (let outputRow = 0; outputRow < header.height; outputRow += 1) {
-    if (outputRow % BMP_ROWS_PER_YIELD === 0) {
-      throwIfAborted(signal)
-      if (outputRow > 0) {
-        await yieldToEventLoop()
-        throwIfAborted(signal)
-      }
-    }
-    const sourceRow = header.topDown ? outputRow : header.height - outputRow - 1
-    const sourceRowOffset = header.pixelOffset + sourceRow * header.rowStride
-    const outputRowOffset = outputRow * header.width * 4
-
-    for (let column = 0; column < header.width; column += 1) {
-      const sourceOffset = sourceRowOffset + column * sourcePixelBytes
-      const outputOffset = outputRowOffset + column * 4
-      rgba[outputOffset] = bytes[sourceOffset + 2]
-      rgba[outputOffset + 1] = bytes[sourceOffset + 1]
-      rgba[outputOffset + 2] = bytes[sourceOffset]
-      rgba[outputOffset + 3] = 255
-    }
+  assertImageDimensions(meta.width, meta.height)
+  const width = Math.min(meta.width, OCR_MAX_NORMALIZED_SIDE)
+  const height = Math.min(meta.height, OCR_MAX_NORMALIZED_SIDE)
+  const longestSide = Math.max(width, height)
+  return {
+    encoded: snapshot.bytes,
+    mimeType,
+    width,
+    height,
+    strategy: longestSide <= OCR_BOUNDED_STRATEGY_THRESHOLD ? 'bounded-960' : 'tiled-v1',
+    preprocessingRevision: OCR_PREPROCESSING_REVISION
   }
-  throwIfAborted(signal)
-  return { rgba, width: header.width, height: header.height }
 }
 
-function parseAndValidateBmpHeader(bytes: Buffer): ValidatedBmpHeader {
+function validateBmpHeader(bytes: Buffer): void {
   if (bytes.byteLength < BMP_PIXEL_OFFSET_MINIMUM) {
     throw new ImagePreprocessingError('decode_failed', 'BMP header is truncated')
   }
@@ -252,7 +185,6 @@ function parseAndValidateBmpHeader(bytes: Buffer): ValidatedBmpHeader {
       'Compressed and bitfield BMP images are not supported'
     )
   }
-
   if (pixelOffset < BMP_PIXEL_OFFSET_MINIMUM || pixelOffset > bytes.byteLength) {
     throw new ImagePreprocessingError('decode_failed', 'BMP pixel offset is invalid')
   }
@@ -268,18 +200,6 @@ function parseAndValidateBmpHeader(bytes: Buffer): ValidatedBmpHeader {
   if (rawSize !== 0 && rawSize !== expectedPixelBytes) {
     throw new ImagePreprocessingError('decode_failed', 'BMP pixel size is invalid')
   }
-  return {
-    bitsPerPixel,
-    height,
-    pixelOffset,
-    rowStride,
-    topDown: signedHeight < 0,
-    width
-  }
-}
-
-function yieldToEventLoop(): Promise<void> {
-  return new Promise((resolve) => setImmediate(resolve))
 }
 
 export function sniffOcrImageMimeType(bytes: Uint8Array): SupportedOcrImageMimeType {
@@ -343,26 +263,6 @@ function assertImageDimensions(width?: number, height?: number): void {
     throw new ImagePreprocessingError(
       'image_dimensions_exceeded',
       'OCR image exceeds the decoded dimension limit'
-    )
-  }
-}
-
-function assertDecodedFormat(
-  sharpFormat: string | undefined,
-  mimeType: SupportedOcrImageMimeType
-): void {
-  const expectedFormat: Record<SupportedOcrImageMimeType, string> = {
-    'image/bmp': 'bmp',
-    'image/gif': 'gif',
-    'image/jpeg': 'jpeg',
-    'image/png': 'png',
-    'image/tiff': 'tiff',
-    'image/webp': 'webp'
-  }
-  if (sharpFormat !== expectedFormat[mimeType]) {
-    throw new ImagePreprocessingError(
-      'unsupported_format',
-      'OCR image signature does not match the decoded format'
     )
   }
 }

@@ -1,7 +1,7 @@
 import { BaseFileAdapter } from './BaseFileAdapter'
 import fs from 'fs/promises'
 import path from 'path'
-import sharp from 'sharp'
+import { probeImageMetadata, resizeImageToJpeg } from '@/platform/nativeImage'
 
 export class ImageFileAdapter extends BaseFileAdapter {
   private maxFileSize: number
@@ -24,7 +24,7 @@ export class ImageFileAdapter extends BaseFileAdapter {
 
   private async extractImageMetadata(): Promise<void> {
     try {
-      const metadata = await sharp(this.filePath).metadata()
+      const metadata = await probeImageMetadata(this.filePath)
       this.imageMetadata = {
         width: metadata.width,
         height: metadata.height,
@@ -37,21 +37,12 @@ export class ImageFileAdapter extends BaseFileAdapter {
   }
 
   public async getThumbnail(): Promise<string | undefined> {
-    const compressedImage = await sharp(this.filePath)
-      .resize(256, 256, {
-        fit: 'inside',
-        withoutEnlargement: true
-      })
-      .flatten({ background: '#ffffff' })
-      .jpeg({
-        quality: 70,
-        mozjpeg: true
-      })
-
-    const buffer = await compressedImage.toBuffer()
-
-    const base64ImageString = buffer.toString('base64')
-    return `data:image/jpeg;base64,${base64ImageString}`
+    const resized = await resizeImageToJpeg(this.filePath, {
+      maxWidth: 256,
+      maxHeight: 256,
+      quality: 70
+    })
+    return resized.dataUrl
   }
 
   public async getLLMContent(): Promise<string | undefined> {
@@ -62,25 +53,15 @@ export class ImageFileAdapter extends BaseFileAdapter {
 
     await this.extractImageMetadata()
 
-    const compressedImage = await sharp(this.filePath)
-      .resize(1200, 1200, {
-        fit: 'inside',
-        withoutEnlargement: true
-      })
-      .flatten({ background: '#ffffff' })
-      .jpeg({
-        quality: 70,
-        mozjpeg: true
-      })
-    this.imageMetadata.compressWidth =
-      (await compressedImage.metadata()).width ?? this.imageMetadata.width
-    this.imageMetadata.compressHeight =
-      (await compressedImage.metadata()).height ?? this.imageMetadata.height
+    const resized = await resizeImageToJpeg(this.filePath, {
+      maxWidth: 1200,
+      maxHeight: 1200,
+      quality: 70
+    })
+    this.imageMetadata.compressWidth = resized.width ?? this.imageMetadata.width
+    this.imageMetadata.compressHeight = resized.height ?? this.imageMetadata.height
 
-    const buffer = await compressedImage.toBuffer()
-
-    const base64ImageString = buffer.toString('base64')
-    return `data:image/jpeg;base64,${base64ImageString}`
+    return resized.dataUrl
   }
 
   async getContent(): Promise<string | undefined> {

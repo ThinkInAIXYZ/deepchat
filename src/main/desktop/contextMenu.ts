@@ -1,7 +1,7 @@
 import logger from '@shared/logger'
 import { BrowserWindow, Menu, MenuItemConstructorOptions, WebContents, dialog, net } from 'electron'
+import fs from 'node:fs/promises'
 import path from 'path'
-import sharp from 'sharp'
 import type { DeepchatEventPublisher } from '@shared/contracts/events'
 
 interface ContextMenuOptions {
@@ -147,21 +147,7 @@ export default function contextMenu(options: ContextMenuOptions): () => void {
               throw new Error('无法获取图片数据')
             }
 
-            const fileExt = path.extname(filePath).toLowerCase().substring(1)
-
-            const sharpInstance = sharp(imageBuffer)
-
-            if (fileExt === 'jpg' || fileExt === 'jpeg') {
-              await sharpInstance.jpeg({ quality: 90 }).toFile(filePath)
-            } else if (fileExt === 'png') {
-              await sharpInstance.png().toFile(filePath)
-            } else if (fileExt === 'webp') {
-              await sharpInstance.webp().toFile(filePath)
-            } else if (fileExt === 'gif') {
-              await sharpInstance.gif().toFile(filePath)
-            } else {
-              await sharpInstance.toFile(filePath)
-            }
+            await fs.writeFile(filePath, imageBuffer)
 
             logger.info('contextMenu: pic saved ', filePath)
           } catch (error) {

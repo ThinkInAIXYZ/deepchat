@@ -1,6 +1,6 @@
 import logger from '@shared/logger'
 import { NativeImage, WebContentsView, nativeImage } from 'electron'
-import sharp from 'sharp'
+import { stitchImagesVerticallyNative } from '@/platform/nativeImage'
 
 export interface ScrollCaptureOptions {
   hideElements?: string[]
@@ -252,64 +252,6 @@ export async function stitchImagesVertically(imageBuffers: Buffer[]): Promise<Na
     return nativeImage.createFromBuffer(imageBuffers[0])
   }
 
-  logger.info(`Starting to stitch ${imageBuffers.length} images using Sharp`)
-
-  const imageInfos = await Promise.all(
-    imageBuffers.map(async (buffer, index) => {
-      try {
-        const metadata = await sharp(buffer).metadata()
-        logger.info(`Image ${index + 1} dimensions: ${metadata.width}x${metadata.height}`)
-        return {
-          buffer,
-          width: metadata.width || 0,
-          height: metadata.height || 0,
-          index
-        }
-      } catch (error) {
-        console.error(`Failed to get metadata for image ${index + 1}:`, error)
-        throw error
-      }
-    })
-  )
-
-  const maxWidth = Math.max(...imageInfos.map((info) => info.width))
-  const totalHeight = imageInfos.reduce((sum, info) => sum + info.height, 0)
-
-  logger.info(`Stitched image dimensions: ${maxWidth}x${totalHeight}`)
-
-  const canvas = sharp({
-    create: {
-      width: maxWidth,
-      height: totalHeight,
-      channels: 4,
-      background: { r: 255, g: 255, b: 255, alpha: 1 }
-    }
-  })
-
-  const composite: Array<{
-    input: Buffer
-    top: number
-    left: number
-  }> = []
-  let currentTop = 0
-
-  for (const imageInfo of imageInfos) {
-    const left = Math.floor((maxWidth - imageInfo.width) / 2)
-
-    composite.push({
-      input: imageInfo.buffer,
-      top: currentTop,
-      left: left
-    })
-
-    logger.info(`Image ${imageInfo.index + 1} will be placed at position (${left}, ${currentTop})`)
-    currentTop += imageInfo.height
-  }
-
-  const stitchedBuffer = await canvas.composite(composite).png().toBuffer()
-
-  const stitchedImage = nativeImage.createFromBuffer(stitchedBuffer)
-
-  logger.info(`Successfully stitched ${imageBuffers.length} images using Sharp`)
-  return stitchedImage
+  const stitchedBuffer = await stitchImagesVerticallyNative(imageBuffers)
+  return nativeImage.createFromBuffer(stitchedBuffer)
 }
