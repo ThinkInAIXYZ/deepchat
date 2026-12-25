@@ -79,6 +79,10 @@ export class DimProductContext {
       ? await this.options.ownedPaths(request.sessionId, signal)
       : (resolved?.description.ownedPaths ?? [])
     check()
+    // The roots read is the last asynchronous step of the preparation: authorize again so a
+    // Session or Agent disabled while it ran cannot still receive a contribution.
+    await this.options.authorize(scope, signal)
+    check()
     const roots = [
       ...new Set(
         ownedPaths.flatMap((value) => {

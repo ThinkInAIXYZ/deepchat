@@ -43,7 +43,10 @@ it('requires the current native step before reading product context and fences a
     ).rejects.toThrow('no longer current')
     expect(prepare).not.toHaveBeenCalled()
     expect(await context.prepare(request, signal)).toEqual({
-      messages: [{ role: 'user', content: 'authorized context' }]
+      messages: [{ role: 'user', content: 'authorized context' }],
+      // Without a scope resolution the binding's branch is the best available answer; the
+      // outbound position table keys on it.
+      branchId: 'main'
     })
     expect(latest.mock.calls[0][0]).toEqual({ sessionId: 'native', branchId: 'main' })
     const ownedPaths = [
@@ -72,7 +75,7 @@ it('requires the current native step before reading product context and fences a
           titleRevision: '0',
           ownedPaths
         },
-        ref: { sessionId: 'native', branchId: 'main' },
+        ref: { sessionId: 'native', branchId: 'line-1' },
         acceptedInput: {
           query: 'accepted input',
           hookPrompt: 'accepted input',
@@ -87,6 +90,9 @@ it('requires the current native step before reading product context and fences a
       expect.objectContaining({ query: 'accepted input', hookPrompt: 'accepted input' }),
       signal
     )
+    // The prepared branch travels with the contribution so the outbound position table can key
+    // on it; the resolved scope is authoritative over the binding.
+    expect(withFiles.branchId).toBe('line-1')
     expect(withFiles.messages).toHaveLength(2)
     expect(withFiles.messages[0]).toEqual({ role: 'user', content: 'authorized context' })
     expect(withFiles.messages[1]).toMatchObject({
@@ -127,6 +133,24 @@ it('requires the current native step before reading product context and fences a
     expect(firstStep.messages[1]).toMatchObject({
       content: expect.stringContaining(JSON.stringify(['/current/dimcode.sqlite.session-files']))
     })
+
+    // The Agent can be disabled while a root read is in flight; the last authorization has to run
+    // after it, or the prepared contribution is returned to a Session that is no longer allowed
+    // to receive it.
+    let enabled = true
+    const late = new DimProductContext({
+      database: database.data,
+      content: { latest },
+      authorize: () => {
+        if (!enabled) throw new Error('Desktop agent is unavailable')
+      },
+      prepare: publishingPrepare,
+      ownedPaths: async () => {
+        enabled = false
+        return ['/current/dimcode.sqlite.session-files/11111111-1111-4111-8111-111111111111']
+      }
+    })
+    await expect(late.prepare(request, signal)).rejects.toThrow('Desktop agent is unavailable')
 
     prepare.mockImplementation(async () => {
       database.data.dimSessionBindingsTable.replace(binding, {
