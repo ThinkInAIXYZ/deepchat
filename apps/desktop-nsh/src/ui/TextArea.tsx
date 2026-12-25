@@ -30,6 +30,8 @@ export function TextArea(props: TextAreaProps) {
       >
         <BaseInput
           multiline
+          autoCorrect={false}
+          autoCapitalize="none"
           value={props.value}
           defaultValue={props.defaultValue}
           placeholder={props.placeholder}

@@ -585,3 +585,28 @@ test('preserves independent URLs and mid-edit drafts when switching between Exte
   await app.waitUntil(() => app.shows('id:browser-cdp-frame-image'))
   expect(app.value('id:browser-url-input')).toBe('https://draft-cdp.example')
 })
+
+test('preserves straight ASCII quotes and double-dashes on type and paste in composer input without smart-punctuation substitution (R07)', async () => {
+  await using app = await open('./src/TestApp.tsx', {
+    platform: 'macos',
+    width: 1200,
+    height: 800
+  })
+
+  const pasted = '{"name":"paste"} --help <p style="color:red">Hello</p>'
+  await app.paste('id:chat-composer-input', { text: pasted })
+  await app.waitUntil(() => app.value('id:chat-composer-input') === pasted)
+  expect(app.value('id:chat-composer-input')).toBe(pasted)
+
+  const typed = '{"name":"typed"} --version'
+  await app.clear('id:chat-composer-input')
+  await app.type('id:chat-composer-input', typed)
+  await app.waitUntil(() => app.value('id:chat-composer-input') === typed)
+  expect(app.value('id:chat-composer-input')).toBe(typed)
+
+  const explicitSmart = '“smart” — dash'
+  await app.clear('id:chat-composer-input')
+  await app.type('id:chat-composer-input', explicitSmart)
+  await app.waitUntil(() => app.value('id:chat-composer-input') === explicitSmart)
+  expect(app.value('id:chat-composer-input')).toBe(explicitSmart)
+})

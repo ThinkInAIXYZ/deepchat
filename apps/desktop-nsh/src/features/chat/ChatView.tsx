@@ -238,6 +238,8 @@ export function ChatView() {
               <BaseInput
                 testID="chat-title-inline-input"
                 value={titleDraft()}
+                autoCorrect={false}
+                autoCapitalize="none"
                 autoFocus
                 class="flex-1 h-7 px-2 rounded-md border border-primary bg-background text-sm text-foreground"
                 onChange={(ev) => titleDraft.set(ev.value)}

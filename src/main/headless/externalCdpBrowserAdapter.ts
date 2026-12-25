@@ -83,6 +83,7 @@ interface TypeAfterSnapshot {
   inputFired: boolean
   beforeInputPrevented: boolean
   inputEvents?: TypeInputEventRecord[]
+  valueAtInputCapture?: string | null
 }
 
 interface TypeVerificationOutcome {
@@ -90,6 +91,8 @@ interface TypeVerificationOutcome {
   typed: number | null
   requestedLength: number
   actualText?: string
+  actualValue?: string
+  pageModified?: boolean
   verified: boolean
   nbspConvertedCount?: number
 }
@@ -109,6 +112,7 @@ interface CdpSessionState {
   title: string
   loading: boolean
   frameLoading: boolean
+  documentLoading: boolean
   pageStatus: BrowserPageStatus
   lastError: string | null
   canGoBack: boolean
@@ -527,6 +531,8 @@ function evaluateTypeInsertionOutcome(
   const beforeValue = before.value ?? ''
   const afterValue = after.value ?? ''
   const insertedData = extractInsertedInputData(after.inputEvents, isMultiline)
+  const pageModified =
+    typeof after.valueAtInputCapture === 'string' && after.valueAtInputCapture !== afterValue
 
   if (after.beforeInputPrevented && !after.inputFired) {
     return {
@@ -654,12 +660,16 @@ function evaluateTypeInsertionOutcome(
           }
         }
       }
-      if (actualInserted.length < requestedLength) {
+      if (
+        actualInserted.length < requestedLength &&
+        (!pageModified || expectedText.startsWith(actualInserted))
+      ) {
         return {
           status: 'partial',
           typed: actualInserted.length,
           requestedLength,
           actualText: actualInserted,
+          actualValue: afterValue,
           verified: true
         }
       }
@@ -668,6 +678,19 @@ function evaluateTypeInsertionOutcome(
         typed: null,
         requestedLength,
         actualText: actualInserted,
+        actualValue: afterValue,
+        pageModified,
+        verified: false
+      }
+    }
+    if (pageModified) {
+      return {
+        status: 'unverified',
+        typed: null,
+        requestedLength,
+        actualText: afterValue,
+        actualValue: afterValue,
+        pageModified: true,
         verified: false
       }
     }
@@ -678,6 +701,7 @@ function evaluateTypeInsertionOutcome(
         typed: diff.length,
         requestedLength,
         actualText: diff,
+        actualValue: afterValue,
         verified: true
       }
     }
@@ -686,13 +710,15 @@ function evaluateTypeInsertionOutcome(
       typed: null,
       requestedLength,
       actualText: diff,
+      actualValue: afterValue,
       verified: false
     }
   }
 
-  // W06 / W10: controls that do not expose selectionStart/selectionEnd (e.g. <input type="email">,
-  // <input type="number">). Guard against synchronous oninput reversion before checking substring
-  // containment so reverted values that happen to contain expectedText never report verified write.
+  // W06 / W10 / W15 / W16: controls that do not expose selectionStart/selectionEnd (e.g.
+  // <input type="email">, <input type="number">). Compare capture-phase raw value against final
+  // DOM value so synchronous oninput rewrites (clamping 10 -> 100, lowercasing QA@X.COM ->
+  // qa@x.com, reverting 12 -> 123) never report verified write or fake suffix-diff truncation.
   if (after.badInput) {
     if (afterValue === beforeValue || afterValue === '') {
       return {
@@ -700,8 +726,31 @@ function evaluateTypeInsertionOutcome(
         typed: 0,
         requestedLength,
         actualText: '',
+        actualValue: afterValue,
         verified: true
       }
+    }
+  }
+
+  if (pageModified) {
+    if (afterValue === expectedText) {
+      return {
+        status: 'written',
+        typed: requestedLength,
+        requestedLength,
+        actualText: expectedText,
+        actualValue: afterValue,
+        verified: true
+      }
+    }
+    return {
+      status: 'unverified',
+      typed: null,
+      requestedLength,
+      actualText: afterValue,
+      actualValue: afterValue,
+      pageModified: true,
+      verified: false
     }
   }
 
@@ -712,6 +761,7 @@ function evaluateTypeInsertionOutcome(
         typed: 0,
         requestedLength,
         actualText: '',
+        actualValue: afterValue,
         verified: true
       }
     }
@@ -721,6 +771,7 @@ function evaluateTypeInsertionOutcome(
         typed: requestedLength,
         requestedLength,
         actualText: expectedText,
+        actualValue: afterValue,
         verified: true
       }
     }
@@ -735,6 +786,7 @@ function evaluateTypeInsertionOutcome(
         typed: insertedData.length,
         requestedLength,
         actualText: insertedData,
+        actualValue: afterValue,
         verified: true
       }
     }
@@ -743,6 +795,7 @@ function evaluateTypeInsertionOutcome(
       typed: null,
       requestedLength,
       actualText: afterValue,
+      actualValue: afterValue,
       verified: false
     }
   }
@@ -753,27 +806,40 @@ function evaluateTypeInsertionOutcome(
       typed: requestedLength,
       requestedLength,
       actualText: expectedText,
-      verified: true
-    }
-  }
-
-  if (insertedData === expectedText && afterValue.includes(expectedText)) {
-    return {
-      status: 'written',
-      typed: requestedLength,
-      requestedLength,
-      actualText: expectedText,
+      actualValue: afterValue,
       verified: true
     }
   }
 
   const diff = computeCommonAffixDiff(beforeValue, afterValue)
-  if (diff === expectedText) {
+  if (
+    beforeValue !== '' &&
+    afterValue.length === beforeValue.length + requestedLength &&
+    diff === expectedText
+  ) {
     return {
       status: 'written',
       typed: requestedLength,
       requestedLength,
       actualText: expectedText,
+      actualValue: afterValue,
+      verified: true
+    }
+  }
+
+  // Legitimate partial-selection replacement on a selectionless input (no page script rewrite).
+  if (
+    beforeValue !== '' &&
+    insertedData === expectedText &&
+    afterValue.length <= beforeValue.length + requestedLength &&
+    afterValue.includes(expectedText)
+  ) {
+    return {
+      status: 'written',
+      typed: requestedLength,
+      requestedLength,
+      actualText: expectedText,
+      actualValue: afterValue,
       verified: true
     }
   }
@@ -789,32 +855,23 @@ function evaluateTypeInsertionOutcome(
       typed: insertedData.length,
       requestedLength,
       actualText: insertedData,
-      verified: true
-    }
-  }
-
-  if (beforeValue === '' && afterValue.length > 0 && afterValue.length < requestedLength) {
-    return {
-      status: 'partial',
-      typed: afterValue.length,
-      requestedLength,
-      actualText: afterValue,
+      actualValue: afterValue,
       verified: true
     }
   }
 
   if (
-    insertedData !== null &&
-    insertedData.length === requestedLength &&
-    !afterValue.includes(expectedText) &&
-    diff.length > 0 &&
-    diff.length < requestedLength
+    beforeValue === '' &&
+    afterValue.length > 0 &&
+    afterValue.length < requestedLength &&
+    expectedText.startsWith(afterValue)
   ) {
     return {
       status: 'partial',
-      typed: diff.length,
+      typed: afterValue.length,
       requestedLength,
-      actualText: diff,
+      actualText: afterValue,
+      actualValue: afterValue,
       verified: true
     }
   }
@@ -823,7 +880,8 @@ function evaluateTypeInsertionOutcome(
     status: 'unverified',
     typed: null,
     requestedLength,
-    actualText: diff,
+    actualText: afterValue,
+    actualValue: afterValue,
     verified: false
   }
 }
@@ -1159,11 +1217,22 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
                   inputFired: false,
                   beforeInputPrevented: false,
                   inputEvents: [],
+                  valueAtInputCapture: null,
                   readSnapshot,
                   cleanup: () => {}
                 };
                 const onBeforeInput = (ev) => {
                   if (ev && ev.defaultPrevented) tracker.beforeInputPrevented = true;
+                };
+                const captureTarget = (doc && doc.defaultView) || doc;
+                const onInputCapture = (ev) => {
+                  if (!ev) return;
+                  const path = typeof ev.composedPath === 'function' ? ev.composedPath() : null;
+                  const isTarget = ev.target === el || (Array.isArray(path) && path[0] === el);
+                  if (!isTarget) return;
+                  try {
+                    tracker.valueAtInputCapture = readSnapshot().value;
+                  } catch {}
                 };
                 const onInput = (ev) => {
                   tracker.inputFired = true;
@@ -1174,9 +1243,11 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
                     });
                   }
                 };
+                if (captureTarget) captureTarget.addEventListener('input', onInputCapture, true);
                 el.addEventListener('beforeinput', onBeforeInput, false);
                 el.addEventListener('input', onInput, false);
                 tracker.cleanup = () => {
+                  if (captureTarget) captureTarget.removeEventListener('input', onInputCapture, true);
                   el.removeEventListener('beforeinput', onBeforeInput, false);
                   el.removeEventListener('input', onInput, false);
                 };
@@ -1242,7 +1313,11 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
                     badInput: snap.badInput,
                     inputFired: Boolean(tracker.inputFired),
                     beforeInputPrevented: Boolean(tracker.beforeInputPrevented),
-                    inputEvents: Array.isArray(tracker.inputEvents) ? tracker.inputEvents : []
+                    inputEvents: Array.isArray(tracker.inputEvents) ? tracker.inputEvents : [],
+                    valueAtInputCapture:
+                      typeof tracker.valueAtInputCapture === 'string'
+                        ? tracker.valueAtInputCapture
+                        : null
                   };
                 })()`,
                 returnByValue: true
@@ -1290,18 +1365,20 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
             )
           }
           if (outcome.status === 'unverified') {
-            throw new ExternalCdpToolError(
-              'yobrowser_type_unverified',
-              `Could not verify that ${outcome.requestedLength} characters were written into ${probeValue.tag}.`,
-              {
-                status: outcome.status,
-                typed: null,
-                requestedLength: outcome.requestedLength,
-                actualText: outcome.actualText,
-                verified: false,
-                targetTag: probeValue.tag
-              }
-            )
+            const finalValue = outcome.actualValue ?? afterSnapshot?.value
+            const message = outcome.pageModified
+              ? `Input value was modified by page script: requested ${outcome.requestedLength} character(s), final value is ${JSON.stringify(finalValue ?? '')} in ${probeValue.tag}.`
+              : `Could not verify that ${outcome.requestedLength} characters were written into ${probeValue.tag}${typeof finalValue === 'string' ? ` (current value: ${JSON.stringify(finalValue)})` : ''}.`
+            throw new ExternalCdpToolError('yobrowser_type_unverified', message, {
+              status: outcome.status,
+              typed: null,
+              requestedLength: outcome.requestedLength,
+              actualText: outcome.actualText,
+              actualValue: finalValue,
+              pageModified: Boolean(outcome.pageModified),
+              verified: false,
+              targetTag: probeValue.tag
+            })
           }
 
           if (outcome.status === 'written_normalized_whitespace') {
@@ -2007,6 +2084,7 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
           title: target.title === target.url ? '' : target.title,
           loading: false,
           frameLoading: false,
+          documentLoading: false,
           pageStatus: BrowserPageStatus.Idle,
           lastError: null,
           canGoBack: false,
@@ -2200,6 +2278,7 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
           return
         }
         state.frameLoading = false
+        state.documentLoading = false
         state.loading = false
         state.pageStatus = BrowserPageStatus.Error
         if (!state.lastError) {
@@ -2220,13 +2299,15 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
         }
         if (navType === 'BackForwardCacheRestore') {
           state.frameLoading = false
+          state.documentLoading = false
           state.loading = false
           state.pageStatus = BrowserPageStatus.Ready
         } else {
-          // W05 / W09: a cross-document main-frame commit (from click, script, or loadUrl) is
-          // still loading until loadEventFired / frameStoppedLoading; never emit stale Ready.
+          // W05 / W09 / W11: a cross-document main-frame commit (from click, script, or loadUrl)
+          // starts an active document load until loadEventFired / frameStoppedLoading.
           state.title = ''
           state.frameLoading = true
+          state.documentLoading = true
           state.loading = true
           state.pageStatus = BrowserPageStatus.Loading
         }
@@ -2277,9 +2358,11 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
       if (url && (!state.mainFrameId || !frameId || frameId === state.mainFrameId)) {
         state.url = url
         state.updatedAt = Date.now()
-        // W11: history.replaceState / pushState during an in-flight cross-document load must
-        // update the URL without clearing frameLoading/loading or flipping to Ready prematurely.
-        if (state.frameLoading || (state.loading && !state.navWaiter?.resolveOnSameDocument)) {
+        // W11 + W14: if a cross-document commit is still actively loading resources
+        // (documentLoading === true), preserve Loading while updating the URL. For same-document
+        // history back/forward on an already-loaded SPA (documentLoading === false), Chrome may
+        // emit frameStartedLoading right before navigatedWithinDocument; settle immediately.
+        if (state.documentLoading) {
           this.emitStatusChanged(state.sessionId, 'updated', this.toStatus(state.sessionId))
           return
         }
@@ -2287,8 +2370,10 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
         state.frameLoading = false
         state.loading = false
         state.pageStatus = BrowserPageStatus.Ready
-        if (state.navWaiter?.resolveOnSameDocument) {
+        const settledSameDocWaiter = Boolean(state.navWaiter?.resolveOnSameDocument)
+        if (settledSameDocWaiter) {
           this.settleNavWaiter(state, {})
+          return
         }
         void this.syncNavigationState(state.sessionId)
           .then(() => {
@@ -2317,6 +2402,7 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
         return
       }
       state.frameLoading = false
+      state.documentLoading = false
       state.loading = false
       state.updatedAt = Date.now()
       if (!state.lastError && state.pageStatus !== BrowserPageStatus.Error) {
@@ -2597,6 +2683,7 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
       if (navRes?.errorText) {
         this.settleNavWaiter(state, { errorText: navRes.errorText })
         state.frameLoading = false
+        state.documentLoading = false
         state.loading = false
         state.pageStatus = BrowserPageStatus.Error
         state.lastError = navRes.errorText
@@ -2624,6 +2711,7 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
         if (state.navigationSeq === navSeq) {
           state.navigationSeq += 1
           state.frameLoading = false
+          state.documentLoading = false
           state.loading = false
           if (state.pageStatus === BrowserPageStatus.Loading) {
             state.pageStatus = BrowserPageStatus.Idle
@@ -2648,6 +2736,7 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
 
       if (outcome.unreachableUrl || outcome.errorText || state.lastError) {
         state.frameLoading = false
+        state.documentLoading = false
         state.loading = false
         state.pageStatus = BrowserPageStatus.Error
         state.lastError = state.lastError || outcome.errorText || `Failed to load ${url}`
@@ -2701,6 +2790,7 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
       }
 
       state.frameLoading = false
+      state.documentLoading = false
       state.loading = false
       if (!this.isSessionInErrorState(state)) {
         state.pageStatus = BrowserPageStatus.Ready
@@ -2729,6 +2819,7 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
         if (state.navigationSeq === navSeq) {
           state.navigationSeq += 1
           state.frameLoading = false
+          state.documentLoading = false
           state.loading = false
           if (state.pageStatus === BrowserPageStatus.Loading) {
             state.pageStatus = BrowserPageStatus.Idle
@@ -2746,6 +2837,7 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
           errorText: error instanceof Error ? error.message : String(error)
         })
         state.frameLoading = false
+        state.documentLoading = false
         state.loading = false
         state.pageStatus = BrowserPageStatus.Error
         state.lastError = error instanceof Error ? error.message : String(error)
@@ -2960,6 +3052,8 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
     }
 
     if (outcome.unreachableUrl || outcome.errorText || state.lastError) {
+      state.frameLoading = false
+      state.documentLoading = false
       state.loading = false
       state.pageStatus = BrowserPageStatus.Error
       state.lastError = state.lastError || outcome.errorText || `Failed to load ${state.url}`
@@ -2996,6 +3090,8 @@ export class ExternalCdpBrowserAdapter implements IYoBrowserPresenter {
       }
     }
 
+    state.frameLoading = false
+    state.documentLoading = false
     state.loading = false
     if (!this.isSessionInErrorState(state)) {
       state.pageStatus = BrowserPageStatus.Ready

@@ -2230,4 +2230,288 @@ describe('ExternalCdpBrowserAdapter (Electron-free YoBrowser CDP)', () => {
     },
     35_000
   )
+
+  it.skipIf(!hasChrome)(
+    'W14/W15/W16 (real Chrome): settles SPA pushState back/forward immediately without timeout, and classifies oninput clamping or casing rewrites as unverified rather than written or fake partial',
+    async () => {
+      const userDataPath = fs.mkdtempSync(path.join(os.tmpdir(), 'deepchat-real-cdp-w14w16-'))
+      cleanups.push(async () => {
+        fs.rmSync(userDataPath, { recursive: true, force: true })
+      })
+
+      const server = http.createServer((req, res) => {
+        const reqPath = (req.url || '/').split('?')[0]
+        if (reqPath === '/w14-prev') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><head><title>Prev</title></head><body><h1>PREV</h1></body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w14-spa' || reqPath === '/w14-one' || reqPath === '/w14-two') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(`<!doctype html><html><head><title>SPA Home</title></head><body>
+            <h1 id="view">HOME</h1>
+            <script>
+              const render = () => {
+                const p = location.pathname;
+                const h = location.hash;
+                if (h === '#sec1') { document.title = 'Sec 1'; document.getElementById('view').textContent = 'SEC1'; return; }
+                if (h === '#sec2') { document.title = 'Sec 2'; document.getElementById('view').textContent = 'SEC2'; return; }
+                if (p === '/w14-one') { document.title = 'Step One'; document.getElementById('view').textContent = 'ONE'; return; }
+                if (p === '/w14-two') { document.title = 'Step Two'; document.getElementById('view').textContent = 'TWO'; return; }
+                document.title = 'SPA Home';
+                document.getElementById('view').textContent = 'HOME';
+              };
+              window.__go = (next) => { history.pushState({ next }, '', next); render(); };
+              window.addEventListener('popstate', render);
+              window.addEventListener('hashchange', render);
+              render();
+            </script>
+          </body></html>`)
+          return
+        }
+        if (reqPath === '/w15-clamp') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><body><input id="t" type="number" min="100" value="250" oninput="if(this.validity.rangeUnderflow)this.value=this.min" /></body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w15-clamp-empty') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><body><input id="t" type="number" min="100" value="" oninput="if(this.validity.rangeUnderflow)this.value=this.min" /></body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w16-email') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><body><input id="t" type="email" value="abc@x.com" oninput="this.value=this.value.toLowerCase()" /></body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w16-email-xyz') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><body><input id="t" type="email" value="qa@xyz.com" oninput="this.value=this.value.toLowerCase()" /></body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w16-email-empty') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><body><input id="t" type="email" value="" oninput="this.value=this.value.toLowerCase()" /></body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w16-max') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><body><input id="t" type="number" max="100" value="50" oninput="if(this.validity.rangeOverflow)this.value=this.max" /></body></html>'
+          )
+          return
+        }
+        if (reqPath === '/w16-max-empty') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(
+            '<!doctype html><html><body><input id="t" type="number" max="100" value="" oninput="if(this.validity.rangeOverflow)this.value=this.max" /></body></html>'
+          )
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end('<!doctype html><html><body>ok</body></html>')
+      })
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+      const addr = server.address()
+      const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`
+      cleanups.push(async () => {
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+      })
+
+      const browser = createExternalCdpBrowserAdapter({
+        userDataPath,
+        previewCaptureIntervalMs: 250
+      })
+      cleanups.push(() => browser.shutdown())
+
+      const manager = new AgentToolManager({
+        providerSettings: { getModelConfig: vi.fn(), isKnownModel: vi.fn() } as never,
+        agentSettings: { resolveDeepChatAgentConfig: vi.fn().mockResolvedValue({}) } as never,
+        skillSettings: { isEnabled: () => false } as never,
+        desktopSettings: {} as never,
+        dependencies: createAgentToolDependencies({
+          resolveConversationSessionInfo: vi.fn().mockResolvedValue({
+            agentType: 'deepchat',
+            sessionKind: 'regular'
+          }),
+          browser: {
+            getToolDefinitions: () => browser.toolHandler.getToolDefinitions(),
+            callTool: (toolName, args, conversationId, runId, beforeMutation, signal) =>
+              browser.toolHandler.callTool(
+                toolName,
+                args,
+                conversationId,
+                runId,
+                beforeMutation,
+                signal
+              )
+          } as never
+        })
+      })
+      const dimResolver = createDimDesktopTools({
+        desktop: manager,
+        mcp: {
+          getAllToolDefinitions: vi.fn(async () => []),
+          callTool: vi.fn(async () => ({ content: '', rawData: { content: '' } }))
+        } as never,
+        cacheImage: vi.fn(async () => 'imgcache://mock'),
+        supportsVision: vi.fn(async () => true),
+        selection: vi.fn(async () => ({ agentId: 'deepchat', disabled: [], bridgeServerNames: [] }))
+      })
+      const dimTools = await dimResolver({ sessionId: 'w15-sess' } as never)
+      const dimType = dimTools.find((t) => t.definition.function.name === 'yo_browser_type')!
+
+      const evalVal = async (sid: string, expression: string) => {
+        const res = await browser.toolHandler.callTool('yo_browser_evaluate', { expression }, sid)
+        return (JSON.parse(res) as { result?: { value?: unknown } }).result?.value
+      }
+
+      // W14: SPA history.pushState back/forward settles immediately without waiting for timeout
+      await browser.loadUrl('w14-sess', `${baseUrl}/w14-prev`)
+      await browser.loadUrl('w14-sess', `${baseUrl}/w14-spa`)
+      await evalVal('w14-sess', "window.__go('/w14-one')")
+      await evalVal('w14-sess', "window.__go('/w14-two')")
+      expect(await evalVal('w14-sess', 'document.getElementById("view").textContent')).toBe('TWO')
+
+      const tBack1 = Date.now()
+      await browser.goBack('w14-sess', 4_500)
+      expect(Date.now() - tBack1).toBeLessThan(1_500)
+      const stBack1 = await browser.getBrowserStatus('w14-sess')
+      expect(stBack1.loading).toBe(false)
+      expect(stBack1.page?.status).toBe(BrowserPageStatus.Ready)
+      expect(stBack1.page?.url).toBe(`${baseUrl}/w14-one`)
+      expect(stBack1.page?.title).toBe('Step One')
+      expect(stBack1.canGoBack).toBe(true)
+      expect(stBack1.canGoForward).toBe(true)
+      expect(await evalVal('w14-sess', 'document.getElementById("view").textContent')).toBe('ONE')
+
+      const tFwd1 = Date.now()
+      await browser.goForward('w14-sess', 4_500)
+      expect(Date.now() - tFwd1).toBeLessThan(1_500)
+      const stFwd1 = await browser.getBrowserStatus('w14-sess')
+      expect(stFwd1.loading).toBe(false)
+      expect(stFwd1.page?.status).toBe(BrowserPageStatus.Ready)
+      expect(stFwd1.page?.url).toBe(`${baseUrl}/w14-two`)
+      expect(stFwd1.page?.title).toBe('Step Two')
+      expect(stFwd1.canGoBack).toBe(true)
+      expect(stFwd1.canGoForward).toBe(false)
+      expect(await evalVal('w14-sess', 'document.getElementById("view").textContent')).toBe('TWO')
+
+      const tBack2 = Date.now()
+      await browser.goBack('w14-sess', 4_500)
+      await browser.goBack('w14-sess', 4_500)
+      expect(Date.now() - tBack2).toBeLessThan(2_000)
+      expect((await browser.getBrowserStatus('w14-sess')).page?.url).toBe(`${baseUrl}/w14-spa`)
+
+      // W14 hash navigation control
+      await evalVal('w14-sess', "location.hash = '#sec1'")
+      await evalVal('w14-sess', "location.hash = '#sec2'")
+      const tHashBack = Date.now()
+      await browser.goBack('w14-sess', 4_500)
+      expect(Date.now() - tHashBack).toBeLessThan(1_500)
+      expect((await browser.getBrowserStatus('w14-sess')).page?.url).toBe(`${baseUrl}/w14-spa#sec1`)
+      const tHashFwd = Date.now()
+      await browser.goForward('w14-sess', 4_500)
+      expect(Date.now() - tHashFwd).toBeLessThan(1_500)
+      expect((await browser.getBrowserStatus('w14-sess')).page?.url).toBe(`${baseUrl}/w14-spa#sec2`)
+
+      // W14 cross-document back control after same-document history
+      await browser.goBack('w14-sess', 4_500)
+      await browser.goBack('w14-sess', 4_500)
+      await browser.goBack('w14-sess', 4_500)
+      const stPrev = await browser.getBrowserStatus('w14-sess')
+      expect(stPrev.loading).toBe(false)
+      expect(stPrev.page?.status).toBe(BrowserPageStatus.Ready)
+      expect(stPrev.page?.url).toBe(`${baseUrl}/w14-prev`)
+
+      // W15: oninput min-clamping (e.g. "10" -> "100", "1" -> "100", "23" -> "100") must NEVER report written
+      for (const [pagePath, selectAll, inputText, expectErr, expectedValue] of [
+        ['/w15-clamp', true, '10', true, '100'],
+        ['/w15-clamp-empty', false, '10', true, '100'],
+        ['/w15-clamp', true, '1', true, '100'],
+        ['/w15-clamp', true, '23', true, '100'],
+        ['/w15-clamp', true, '101', false, '101']
+      ] as const) {
+        await browser.loadUrl('w15-sess', `${baseUrl}${pagePath}`)
+        await evalVal(
+          'w15-sess',
+          selectAll
+            ? '(() => { const el=document.getElementById("t"); el.focus(); el.select(); })()'
+            : 'document.getElementById("t").focus()'
+        )
+        const res = await dimType.execute(
+          {
+            id: `w15-${pagePath}-${inputText}`,
+            name: 'yo_browser_type',
+            arguments: { text: inputText },
+            sessionId: 'w15-sess',
+            turnId: 't1'
+          },
+          new AbortController().signal
+        )
+        expect(Boolean(res.isError), `${pagePath} ${inputText} => ${res.content}`).toBe(expectErr)
+        expect(await evalVal('w15-sess', 'document.getElementById("t").value')).toBe(expectedValue)
+        if (expectErr) {
+          expect(String(res.content)).toContain('yobrowser_type_unverified')
+          expect(String(res.content)).toContain('"status":"unverified"')
+          expect(String(res.content)).toContain('"pageModified":true')
+          expect(String(res.content)).toContain(`"actualValue":"${expectedValue}"`)
+        } else {
+          expect(JSON.parse(String(res.content))).toMatchObject({
+            typed: inputText.length,
+            requestedLength: inputText.length,
+            status: 'written',
+            verified: true
+          })
+        }
+      }
+
+      // W16: oninput lowercasing or max-clamping must report unverified consistently regardless of prior value (never fake partial)
+      for (const [pagePath, selectAll, inputText, expectedValue] of [
+        ['/w16-email', true, 'QA@X.COM', 'qa@x.com'],
+        ['/w16-email-empty', false, 'QA@X.COM', 'qa@x.com'],
+        ['/w16-email-xyz', true, 'TEST@XYZ.COM', 'test@xyz.com'],
+        ['/w16-max', true, '999', '100'],
+        ['/w16-max-empty', false, '999', '100']
+      ] as const) {
+        await browser.loadUrl('w15-sess', `${baseUrl}${pagePath}`)
+        await evalVal(
+          'w15-sess',
+          selectAll
+            ? '(() => { const el=document.getElementById("t"); el.focus(); el.select(); })()'
+            : 'document.getElementById("t").focus()'
+        )
+        const res = await dimType.execute(
+          {
+            id: `w16-${pagePath}-${inputText}`,
+            name: 'yo_browser_type',
+            arguments: { text: inputText },
+            sessionId: 'w15-sess',
+            turnId: 't1'
+          },
+          new AbortController().signal
+        )
+        expect(res.isError, `${pagePath} ${inputText} => ${res.content}`).toBe(true)
+        expect(String(res.content)).toContain('yobrowser_type_unverified')
+        expect(String(res.content)).not.toContain('yobrowser_type_partial')
+        expect(String(res.content)).toContain('"status":"unverified"')
+        expect(String(res.content)).toContain('"pageModified":true')
+        expect(String(res.content)).toContain(`"actualValue":"${expectedValue}"`)
+        expect(await evalVal('w15-sess', 'document.getElementById("t").value')).toBe(expectedValue)
+      }
+    },
+    35_000
+  )
 })

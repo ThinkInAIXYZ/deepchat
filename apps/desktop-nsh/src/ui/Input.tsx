@@ -38,6 +38,8 @@ export function Input(props: InputProps) {
           defaultValue={props.defaultValue}
           placeholder={props.placeholder}
           masked={Boolean(props.masked && !revealed())}
+          autoCorrect={false}
+          autoCapitalize="none"
           readonly={props.readonly}
           autoFocus={props.autoFocus}
           maxLength={props.maxLength}

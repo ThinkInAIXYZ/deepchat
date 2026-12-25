@@ -969,6 +969,8 @@ export function ChatComposer(props: ChatComposerProps = {}) {
               }}
               testID="chat-composer-input"
               multiline
+              autoCorrect={false}
+              autoCapitalize="none"
               readonly={isNewTurnLocked()}
               pasteBehavior="report"
               value={text()}
