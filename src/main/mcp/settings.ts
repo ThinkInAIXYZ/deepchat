@@ -519,14 +519,11 @@ const DEFAULT_MCP_SERVERS = {
       args: [],
       env: {},
       descriptions:
-        'FeedMCP MCP: read-only public data from 21 social platforms, including Xiaohongshu, Douyin, WeChat Official Accounts, Weibo, Bilibili, Zhihu, Kuaishou, TikTok, YouTube, X, Instagram and Reddit: posts, comments, creator profiles, trends, video transcripts and ad libraries. Four tools: find picks an endpoint, describe shows its parameters and price, call runs it, account shows the balance. Requires a FeedMCP API key from https://feedmcp.com/console/keys/, set as an Authorization: Bearer header. Only call is billed, to your FeedMCP balance; failed calls are free, and new accounts get $0.10 of trial credit. Docs: https://feedmcp.com/docs/mcp/',
+        'FeedMCP MCP: read-only public data from 21 social platforms, including Xiaohongshu, Douyin, WeChat Official Accounts, Weibo, Bilibili, Zhihu, Kuaishou, TikTok, YouTube, X, Instagram and Reddit: posts, comments, creator profiles, trends, video transcripts and ad libraries. Four tools: find picks an endpoint, describe shows its parameters and price, call runs it, account shows the balance. Sign in with your FeedMCP account in the browser (OAuth); no API key needed. To use an API key instead, add the header Authorization: Bearer YOUR_FEEDMCP_API_KEY (keys at https://feedmcp.com/console/keys/). Only call is billed, to your FeedMCP balance; failed calls are free, and new accounts get $0.10 of trial credit. Docs: https://feedmcp.com/docs/mcp/',
       icons: '📡',
       disable: false,
       type: 'http' as MCPServerType,
-      baseUrl: 'https://api.feedmcp.com/mcp',
-      customHeaders: {
-        Authorization: 'Bearer YOUR_FEEDMCP_API_KEY'
-      }
+      baseUrl: 'https://api.feedmcp.com/mcp/login'
     },
     makersmcp: {
       command: 'npx',
