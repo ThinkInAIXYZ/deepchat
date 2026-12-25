@@ -580,6 +580,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://app.questionpunk.com/api/v1'
+    },
+    'roam-virtual-office': {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Roam Virtual Office MCP: search and read your Roam meetings, transcripts and chats, check your calendar, and post messages or create events as you. Sign in with your Roam account in the browser (OAuth). No API key needed. A Roam admin may have to approve the connection before tools return data. Docs: https://developer.ro.am/docs/integrations/mcp',
+      icons: '🏢',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://api.ro.am/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
