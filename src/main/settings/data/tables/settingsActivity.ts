@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3-multiple-ciphers'
+import Database from '@/data/sqlite'
 import { nanoid } from 'nanoid'
 import type { SettingsActivityInput, SettingsActivityRecord } from '@shared/contracts/routes'
 import { BaseTable } from '@/data/baseTable'

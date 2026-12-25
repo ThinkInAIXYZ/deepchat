@@ -1,6 +1,6 @@
 import { resolveWorkerParentPort, type WorkerParentPort as ParentPort } from '@/host/workerProcess'
 import { randomUUID } from 'node:crypto'
-import type Database from 'better-sqlite3-multiple-ciphers'
+import type Database from '@/data/sqlite'
 import { openSQLiteDatabase } from '@/data/databaseConnection'
 import type {
   CronJobMisfirePolicy,

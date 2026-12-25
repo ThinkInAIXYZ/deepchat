@@ -1,5 +1,5 @@
 import { SYNC_PORTABLE_SETTINGS } from '@shared/types/syncPortableSettings'
-import Database from 'better-sqlite3-multiple-ciphers'
+import Database from '@/data/sqlite'
 import { BaseTable } from '@/data/baseTable'
 
 type AppSettingRow = {

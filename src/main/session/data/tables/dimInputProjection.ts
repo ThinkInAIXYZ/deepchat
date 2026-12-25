@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3-multiple-ciphers'
+import type Database from '@/data/sqlite'
 import { BaseTable } from '@/data/baseTable'
 import type { DimEvent } from '@/agent/dim/sessionConnection'
 

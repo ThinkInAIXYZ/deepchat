@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'os'
 import { join } from 'path'
 import { promisify } from 'util'
 import type { CookiesSetDetails, Session } from 'electron'
-import Database from 'better-sqlite3-multiple-ciphers'
+import Database from '@/data/sqlite'
 import { nanoid } from 'nanoid'
 import type {
   BrowserImportApplyResult,

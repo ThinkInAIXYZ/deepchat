@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3-multiple-ciphers'
+import type Database from '@/data/sqlite'
 import { BaseTable } from '@/data/baseTable'
 import type { DeepChatTapeEntryRow } from '@/tape/domain/entry'
 import type { TapeMutationProjection } from '@/tape/ports/storage'

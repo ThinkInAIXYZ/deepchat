@@ -4,7 +4,7 @@ import type { AgentMemoryRow } from '@/memory/domain/types'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import type Database from 'better-sqlite3-multiple-ciphers'
+import type Database from '@/data/sqlite'
 import {
   configureDatabaseChangeNotification,
   subscribeDatabaseChanges
@@ -343,7 +343,10 @@ export class SyncReplicaStore {
         units.push(unit)
         through = change.revision
       }
-      return { batch: { protocol: 2, replicaId: this.replicaId, after, through, units }, blocked }
+      return {
+        batch: { protocol: 2 as const, replicaId: this.replicaId, after, through, units },
+        blocked
+      }
     })()
   }
 

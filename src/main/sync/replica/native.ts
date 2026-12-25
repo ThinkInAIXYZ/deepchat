@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3-multiple-ciphers'
+import type Database from '@/data/sqlite'
 import type { SyncBatch, SyncUnit } from '@shared/contracts/syncReplica'
 import type { DimRuntimeSupervisor } from '../../agent/dim/runtimeSupervisor'
 import type { DimSessionRuntime } from '../../agent/dim/sessionRuntime'

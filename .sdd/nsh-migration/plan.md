@@ -193,7 +193,7 @@
   - **前置依赖**：3.6。
   - **完成条件**：对应跨平台 Node 原生编译依赖全部从核心包移除，终端、文件监听、同步云传输与 OCR 回归通过且内存与延迟下降。
 
-- [ ] **4.2 Wave 2：迁移统一持久化存储、加密数据库与记忆精确扫描层**
+- [x] **4.2 Wave 2：迁移统一持久化存储、加密数据库与记忆精确扫描层**（已完成 `native/deepchat-storage` 统一 SQLCipher 4 单写入者引擎、FTS5 与 `f32` BLOB 精确向量扫描、ZIP64 流式备份与 `StorageProxyServer`；移除 `better-sqlite3-multiple-ciphers`、`@duckdb/node-api`、`level` 及 DuckDB VSS 分发；`deepchat-storage` 9/9、`deepchat-native` 13/13、`test:memory:eval`、`smoke:backup` 与 `nsh test` 34/34 全绿）
   - **目标**：将主加密 SQLite 数据库、设置与凭据持久层、全文检索、记忆向量精确扫描、备份恢复与启动诊断修复统一迁入 Rust 存储引擎，淘汰独立列存向量库与 Node 数据库绑定。
   - **归属边界**：统一 Rust 持久层与启动恢复协调者。
   - **关键约束**：严格遵守单写入者铁律——切换当次即由 Rust 独占数据库文件写权限，剩余尚未迁入 Rust 的 Node 领域在该过渡窗口内通过本机存储内部接口读写，禁止 Node 与 Rust 并发直连同一库文件；保留旧向量格式兼容窗口读取与损坏隔离机制。

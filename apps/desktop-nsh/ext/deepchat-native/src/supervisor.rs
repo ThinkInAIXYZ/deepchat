@@ -215,6 +215,10 @@ impl CoreSupervisor {
         let (master_key, secret_backend) = load_or_create_master_key(&user_data)?;
         let secret_key_b64 = BASE64.encode(master_key);
 
+        // Start unified Rust StorageRuntime + authenticated StorageProxy BEFORE spawning Headless Core
+        // so Rust is the sole opener & writer of all SQLite/SQLCipher DBs (Wave 2 Single-Writer Rule).
+        let storage = Arc::new(deepchat_storage::StorageRuntime::start(user_data.clone())?);
+
         let sandbox_server = self.ensure_sandbox().ok();
         let preview_origin = opts
             .preview_origin
@@ -242,7 +246,9 @@ impl CoreSupervisor {
             // Secrets passed ONLY via env (scrubbed immediately by Headless Core on boot), NEVER argv!
             .env("DEEPCHAT_CORE_AUTH_TOKEN", &auth_token)
             .env("DEEPCHAT_HOST_SECRET_KEY", &secret_key_b64)
-            .env("DEEPCHAT_HOST_SECRET_BACKEND", &secret_backend);
+            .env("DEEPCHAT_HOST_SECRET_BACKEND", &secret_backend)
+            .env("DEEPCHAT_STORAGE_PROXY_ADDR", storage.proxy.addr())
+            .env("DEEPCHAT_STORAGE_PROXY_TOKEN", storage.proxy.token());
 
         if let Some(res_path) = opts.resources_path.as_deref() {
             cmd.arg("--resources-path").arg(res_path);
@@ -336,7 +342,8 @@ impl CoreSupervisor {
                     "infra_search",
                     "infra_cloud_storage",
                     "infra_image",
-                    "infra_ocr"
+                    "infra_ocr",
+                    "storage_proxy"
                 ]
             }),
         )
@@ -373,6 +380,7 @@ impl CoreSupervisor {
         let router = Arc::new(StranglerRouter::new(
             user_data.clone(),
             Some(master_key),
+            Arc::clone(&storage),
             Arc::new(move |frame| {
                 let batch = match router_coalescer.lock() {
                     Ok(mut c) => c.push(frame),
@@ -1067,6 +1075,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(serde_json::from_str::<Value>(&kill_json).unwrap()["killed"], true);
+
+        // M12 Strangler Router + StorageProxy verification
+        let db_sec_json = sup
+            .invoke("databaseSecurity.getStatus".into(), "{}".into(), Some(1))
+            .await
+            .unwrap();
+        let db_sec: Value = serde_json::from_str(&db_sec_json).unwrap();
+        assert_eq!(db_sec["status"]["cipher"], "sqlcipher");
 
         sup.shutdown_blocking().unwrap();
         assert_eq!(sup.status().state, "stopped");

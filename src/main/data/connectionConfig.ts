@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3-multiple-ciphers'
+import type Database from '@/data/sqlite'
 import { configureDatabaseChangeNotification } from './databaseChanges'
 
 export const SQLCIPHER_COMPATIBILITY_VERSION = 4

@@ -27,7 +27,7 @@ export default defineConfig({
           backgroundExecUtilityHost: resolve('src/main/backgroundExecUtilityHostEntry.ts'),
           schedulerUtilityHost: resolve('src/main/schedulerUtilityHostEntry.ts')
         },
-        external: ['@duckdb/node-api'],
+        external: [],
         output: {
           entryFileNames: '[name].js',
           chunkFileNames: 'chunks/[name]-[hash].js',

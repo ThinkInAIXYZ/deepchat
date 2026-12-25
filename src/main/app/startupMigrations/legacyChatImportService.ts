@@ -1,7 +1,7 @@
 import { getHostPorts } from '@/host/runtime'
 import path from 'path'
 import fs from 'fs'
-import Database from 'better-sqlite3-multiple-ciphers'
+import Database from '@/data/sqlite'
 import type {
   AssistantMessageBlock,
   LegacyImportStatus,

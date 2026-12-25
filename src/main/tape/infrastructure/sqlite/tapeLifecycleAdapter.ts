@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3-multiple-ciphers'
+import type Database from '@/data/sqlite'
 import type { TapeEntryLifecycleStore, TapeMutationProjection } from '../../ports/storage'
 
 export class SqliteTapeLifecycleAdapter implements TapeEntryLifecycleStore {

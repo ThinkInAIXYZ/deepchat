@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3-multiple-ciphers'
+import Database from '@/data/sqlite'
 import { BaseTable } from '@/data/baseTable'
 import {
   LIVE_DELEGATION_MAX_EFFECT_EVIDENCE_BYTES,

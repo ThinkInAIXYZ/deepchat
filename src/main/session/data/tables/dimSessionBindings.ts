@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3-multiple-ciphers'
+import type Database from '@/data/sqlite'
 import { BaseTable } from '@/data/baseTable'
 import type { SessionStatus } from '@shared/types/agent-interface'
 import { DimSessionScopesTable } from './dimSessionScopes'

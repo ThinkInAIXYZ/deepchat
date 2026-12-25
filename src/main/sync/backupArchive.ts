@@ -6,6 +6,7 @@ import { finished, pipeline } from 'node:stream/promises'
 import { crc32 } from 'node:zlib'
 import { ZipFile } from 'yazl'
 import { openPromise, type Entry } from 'yauzl'
+import { callStorageProxyAsync } from '@/data/storageProxyDatabase'
 
 export type BackupArchiveEntry = {
   name: string
@@ -47,6 +48,28 @@ export async function writeBackupArchive(
   entries: Iterable<BackupArchiveEntry>,
   options: { forceZip64?: boolean } = {}
 ): Promise<void> {
+  const materialEntries = Array.from(entries)
+  if (!options.forceZip64) {
+    const rustAttempt = await callStorageProxyAsync('backup.writeArchive', {
+      target: path.resolve(target),
+      entries: materialEntries.map((entry) => ({
+        name: entry.name,
+        ...('file' in entry.source
+          ? { file: path.resolve(entry.source.file) }
+          : {
+              dataBase64: Buffer.from(
+                entry.source.data.buffer,
+                entry.source.data.byteOffset,
+                entry.source.data.byteLength
+              ).toString('base64')
+            })
+      }))
+    }).catch(() => null)
+    if (rustAttempt) {
+      return
+    }
+  }
+
   const zip = new ZipFile()
   const output = fs.createWriteStream(target, { mode: 0o600 })
   const writing = pipeline(zip.outputStream, output)
@@ -55,7 +78,7 @@ export async function writeBackupArchive(
   zip.on('error', (error: Error) => output.destroy(error))
   try {
     const names = new Set<string>()
-    for (const entry of entries) {
+    for (const entry of materialEntries) {
       const name = entryPath(entry.name)
       if (names.has(name)) throw new Error('Duplicate backup entry')
       names.add(name)
@@ -105,6 +128,14 @@ export async function writeBackupArchive(
 }
 
 export async function extractBackupArchive(file: string, directory: string): Promise<void> {
+  const rustAttempt = await callStorageProxyAsync('backup.extractArchive', {
+    file: path.resolve(file),
+    directory: path.resolve(directory)
+  }).catch(() => null)
+  if (rustAttempt) {
+    return
+  }
+
   const zip = await openPromise(file, {
     lazyEntries: true,
     autoClose: false,
@@ -147,6 +178,14 @@ export async function extractBackupArchive(file: string, directory: string): Pro
 }
 
 export async function readBackupManifest(file: string): Promise<Record<string, unknown> | null> {
+  const rustAttempt = await callStorageProxyAsync<{ manifest?: Record<string, unknown> | null }>(
+    'backup.readManifest',
+    { file: path.resolve(file) }
+  ).catch(() => null)
+  if (rustAttempt && 'manifest' in rustAttempt) {
+    return rustAttempt.manifest ?? null
+  }
+
   const limit = 1024 * 1024
   let zip: Awaited<ReturnType<typeof openPromise>> | undefined
   try {

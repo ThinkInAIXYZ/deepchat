@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3-multiple-ciphers'
+import type Database from '@/data/sqlite'
 
 export type BackupReadLockOutcome<T> =
   | { acquired: true; result: T }

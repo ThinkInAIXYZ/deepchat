@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3-multiple-ciphers'
+import type Database from '@/data/sqlite'
 import fs from 'fs'
 import type { DatabaseRepairReport, DatabaseSchemaDiagnosis } from '@shared/types/databaseSchema'
 import { DatabaseRepairService, SchemaInspector } from '@/data/schemaRepair'

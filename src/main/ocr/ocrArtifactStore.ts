@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 
-import type Database from 'better-sqlite3-multiple-ciphers'
+import type Database from '@/data/sqlite'
 
 import { openSQLiteDatabase } from '@/data/databaseConnection'
 import { OrphanWalDatabaseError } from '@/data/databaseStartupRecovery'

@@ -115,8 +115,6 @@ export async function buildHeadlessCore(options = {}) {
   const runtimeDeps = Object.keys(packageJson.dependencies ?? {}).filter(
     (name) => !FORBIDDEN_EXTERNAL_PACKAGES.has(name) && name !== 'mermaid'
   )
-  // Always keep native/optional packages external so Node resolves platform binaries at runtime.
-  runtimeDeps.push('@duckdb/node-api')
 
   await build({
     configFile: false,

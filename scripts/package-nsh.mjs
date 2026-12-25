@@ -131,12 +131,16 @@ function assembleCoreAssets(coreDestDir, meta, opts) {
     throw new Error('Missing out/headless bundle. Run `pnpm run build:headless` before packaging.')
   }
 
-  // Wave 1 (M11) guard: retired utility hosts must never reappear in packaged core assets.
+  // Wave 1 (M11) & Wave 2 (M12) guard: retired helpers & DuckDB assets must never reappear.
   for (const retired of ['fileWatcherUtilityHost.js', 'lightOcrHelper.js']) {
     const retiredPath = path.join(coreDestDir, 'headless', retired)
     if (fs.existsSync(retiredPath)) {
       throw new Error(`Retired M11 helper unexpectedly present in bundle: ${retiredPath}`)
     }
+  }
+  const retiredDuckdbDir = path.join(coreDestDir, 'runtime', 'duckdb')
+  if (fs.existsSync(retiredDuckdbDir)) {
+    fs.rmSync(retiredDuckdbDir, { recursive: true, force: true })
   }
 
   const provenance = {

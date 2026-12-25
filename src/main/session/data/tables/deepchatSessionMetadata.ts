@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3-multiple-ciphers'
+import Database from '@/data/sqlite'
 import type { SessionMetadata } from '@shared/types/agent-interface'
 import { BaseTable } from '@/data/baseTable'
 

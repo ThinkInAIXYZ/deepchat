@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
-import type Database from 'better-sqlite3-multiple-ciphers'
+import type Database from '@/data/sqlite'
 import { syncDirectory, writeDurableJson } from '../../data/durableFile'
 import { profileExists, recoverDimProfile } from '../../agent/dim/profileRecovery'
 

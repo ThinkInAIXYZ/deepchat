@@ -1,4 +1,4 @@
-import { Database } from 'better-sqlite3-multiple-ciphers'
+import Database from '@/data/sqlite'
 import { BaseTable } from '@/data/baseTable'
 import type { SQLITE_MESSAGE } from '@shared/types/session'
 import { nanoid } from 'nanoid'

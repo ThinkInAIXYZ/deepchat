@@ -1,5 +1,5 @@
 import { nanoid } from 'nanoid'
-import type Database from 'better-sqlite3-multiple-ciphers'
+import type Database from '@/data/sqlite'
 
 export type DebugMockChatDatabase = Pick<Database.Database, 'prepare' | 'transaction'>
 

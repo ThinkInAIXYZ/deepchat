@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3-multiple-ciphers'
+import type Database from '@/data/sqlite'
 
 type Row = Record<string, unknown>
 const scopeKey = (row: Row) => JSON.stringify([row.dim_session_id, row.branch_id])

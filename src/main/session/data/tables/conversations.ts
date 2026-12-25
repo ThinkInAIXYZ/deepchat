@@ -1,5 +1,5 @@
 import { BaseTable } from '@/data/baseTable'
-import type Database from 'better-sqlite3-multiple-ciphers'
+import type Database from '@/data/sqlite'
 import type { CONVERSATION, CONVERSATION_SETTINGS } from '@shared/types/session'
 import { isReasoningEffort, isVerbosity } from '@shared/types/model-db'
 import { nanoid } from 'nanoid'

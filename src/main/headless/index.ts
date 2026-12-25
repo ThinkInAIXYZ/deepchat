@@ -16,6 +16,7 @@ import { AgentDatabase } from '@/agent/data/database'
 import { migrateConfigStorage } from '@/config/migration'
 import { SecretStore } from '@/config/secretStore'
 import { createSettingsStore } from '@/config/settingsStore'
+import { captureAndScrubStorageProxyEnv } from '@/data/storageProxyConfig'
 import { installHeadlessHost } from '@/host/headlessHost'
 import type { SecretStorageBackend } from '@/host/ports'
 import { createDefaultNodeHostPorts, resolveDefaultUserDataDir } from '@/host/runtime'
@@ -502,6 +503,8 @@ async function readBootstrapSecretsFromStdin(): Promise<{
 
 async function runCliEntrypoint(): Promise<void> {
   const args = parseCliArgs(process.argv.slice(2))
+  // Capture and immediately scrub Rust StorageProxy address & auth token before any child spawns.
+  captureAndScrubStorageProxyEnv()
 
   // Read sensitive bootstrap credentials and immediately scrub them from process.env
   // so no child process (MCP, PTY, dim-host, workers) can inherit them.

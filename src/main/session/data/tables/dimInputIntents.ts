@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3-multiple-ciphers'
+import type Database from '@/data/sqlite'
 import { createHash } from 'node:crypto'
 import { BaseTable } from '@/data/baseTable'
 import type { JsonValue } from '@shared/contracts/json'

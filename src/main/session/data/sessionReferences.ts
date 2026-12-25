@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { ChatMessageRecord } from '@shared/types/agent-interface'
-import type Database from 'better-sqlite3-multiple-ciphers'
+import type Database from '@/data/sqlite'
 import { z } from 'zod'
 import {
   ReadSessionInputSchema,

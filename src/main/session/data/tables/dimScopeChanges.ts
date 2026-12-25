@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3-multiple-ciphers'
+import type Database from '@/data/sqlite'
 import type { JsonValue } from '@shared/contracts/json'
 import { BaseTable } from '@/data/baseTable'
 import type { DimSessionBinding } from './dimSessionBindings'

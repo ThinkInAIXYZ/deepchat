@@ -2,6 +2,7 @@ use deepchat_infra::InfraServices;
 use deepchat_infra::pty::TerminalEvent;
 use deepchat_infra::search::search_workspace_nodes;
 use deepchat_infra::watcher::{WatchRequest, WatcherEventType, WatcherNotification};
+use deepchat_storage::StorageRuntime;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::future::Future;
@@ -33,6 +34,7 @@ pub type RouterEventDispatch = Arc<dyn Fn(Value) + Send + Sync + 'static>;
 /// NSH TSX callers invoke routes identically via `CoreBridge.invoke` and receive identical events.
 pub struct StranglerRouter {
     infra: Arc<InfraServices>,
+    storage: Arc<StorageRuntime>,
     active_workspace_watches: Mutex<HashMap<String, usize>>,
 }
 
@@ -40,6 +42,7 @@ impl StranglerRouter {
     pub fn new(
         user_data_dir: PathBuf,
         master_key: Option<[u8; 32]>,
+        storage: Arc<StorageRuntime>,
         dispatch_event: RouterEventDispatch,
     ) -> Self {
         let seq = Arc::new(AtomicU64::new(1_000_000));
@@ -161,6 +164,7 @@ impl StranglerRouter {
         ));
         Self {
             infra,
+            storage,
             active_workspace_watches: Mutex::new(HashMap::new()),
         }
     }
@@ -169,8 +173,14 @@ impl StranglerRouter {
         Arc::clone(&self.infra)
     }
 
+    #[allow(dead_code)]
+    pub fn storage(&self) -> Arc<StorageRuntime> {
+        Arc::clone(&self.storage)
+    }
+
     pub fn shutdown(&self) {
         self.infra.shutdown();
+        self.storage.shutdown();
     }
 
     /// Returns `Some(result)` when `route` has been migrated to Rust (Wave 1),
@@ -207,6 +217,15 @@ impl StranglerRouter {
                     .ocr
                     .clear_cache()
                     .map(|cache| json!({ "cache": cache })),
+            ),
+            "databaseSecurity.getStatus" => {
+                Some(Ok(json!({ "status": self.storage.security.get_status() })))
+            }
+            "databaseSecurity.repairSchema" => Some(
+                self.storage
+                    .security
+                    .repair_main_schema(None)
+                    .map(|report| json!({ "report": report })),
             ),
             _ => None,
         }

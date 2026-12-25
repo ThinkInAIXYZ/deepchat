@@ -9,6 +9,7 @@ aes-gcm = "0.10"
 base64 = "0.22"
 cbc = "0.1"
 deepchat-infra = { path = "../../../../native/deepchat-infra" }
+deepchat-storage = { path = "../../../../native/deepchat-storage" }
 hmac = "0.12"
 nsh-core = "0.10"
 pbkdf2 = "0.12"

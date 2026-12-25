@@ -4,7 +4,7 @@ import type { HostPorts } from '@/host/ports'
 import { getHostPorts } from '@/host/runtime'
 import fs from 'fs'
 import path from 'path'
-import Database from 'better-sqlite3-multiple-ciphers'
+import Database from '@/data/sqlite'
 
 import type { DatabaseSecurityStatus } from '@shared/contracts/routes'
 import type { DatabaseUnlockReason } from '@shared/contracts/databaseSecurity'
