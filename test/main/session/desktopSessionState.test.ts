@@ -248,6 +248,28 @@ it('keeps an explicit model output when its session window expands', async () =>
   })
 })
 
+it.each([
+  { contextLength: 8192, maxTokens: 32_000, expectedMaxTokens: 4096 },
+  { contextLength: 2048, maxTokens: 8192, expectedMaxTokens: 1024 }
+])(
+  'caps a source-conflict model $contextLength/$maxTokens request to $expectedMaxTokens',
+  async ({ contextLength, maxTokens, expectedMaxTokens }) => {
+    const { state } = fixture({ contextLength, maxTokens })
+    const sessionId = `source-conflict-${contextLength}`
+
+    await state.initSession(sessionId, {
+      providerId: 'openrouter',
+      modelId: 'catalog-model',
+      permissionMode: 'default'
+    })
+
+    expect(await state.getGenerationSettings(sessionId)).toMatchObject({
+      contextLength,
+      maxTokens: expectedMaxTokens
+    })
+  }
+)
+
 it('restores a legacy window-only row with the output derived from its window', async () => {
   const { data, state } = fixture()
 

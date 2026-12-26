@@ -486,6 +486,35 @@ it('configures an expanded window from the derived default output, not the model
   expect(fixture.latestConfigureConfig().maxTokens).toBe(16384)
 })
 
+it.each([
+  { contextLength: 8192, maxTokens: 32_000, expectedMaxTokens: 4096 },
+  { contextLength: 2048, maxTokens: 8192, expectedMaxTokens: 1024 }
+])(
+  'configures a source-conflict model $contextLength/$maxTokens request as $expectedMaxTokens',
+  async ({ contextLength, maxTokens, expectedMaxTokens }) => {
+    const fixture = createFixture('anthropic', 'anthropic', 'source-conflict', {
+      contextLength,
+      maxTokens
+    })
+    await fixture.sessionSettings.initSession('source-conflict', {
+      providerId: fixture.providerId,
+      modelId: 'source-conflict'
+    })
+    const binding = fixture.database.data.dimSessionBindingsTable.bind(
+      'source-conflict',
+      `native-source-conflict-${contextLength}`
+    )
+    await fixture.sessionSettings.prepare(binding)
+
+    expect(fixture.latestConfigureLimits()).toEqual({
+      contextWindow: contextLength,
+      maxOutputTokens: expectedMaxTokens
+    })
+    expect(fixture.latestConfigureConfig().maxTokens).toBe(expectedMaxTokens)
+    expect(fixture.settings.getModelConfig()).toMatchObject({ contextLength, maxTokens })
+  }
+)
+
 it('keeps an explicit model output when an expanded window is configured', async () => {
   const fixture = createFixture('anthropic', 'anthropic', 'explicit-window', {
     contextLength: 8192,

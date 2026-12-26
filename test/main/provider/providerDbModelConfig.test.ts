@@ -425,6 +425,30 @@ describe('Provider DB strict matching and user overrides', () => {
     expect(config.derivedMaxTokens).toBe(true)
   })
 
+  it.each([
+    { contextLength: 8192, maxTokens: 32_000 },
+    { contextLength: 2048, maxTokens: 8192 }
+  ])(
+    're-reads source-conflict limits $contextLength/$maxTokens without rewriting them',
+    ({ contextLength, maxTokens }) => {
+      const helper = new ModelConfigHelper()
+      helper.setModelConfig('source-conflict', 'openrouter', {
+        contextLength,
+        maxTokens,
+        vision: false,
+        functionCall: true,
+        reasoning: false,
+        type: ModelType.Chat,
+        isUserDefined: true
+      })
+
+      const config = helper.getModelConfig('source-conflict', 'openrouter')
+
+      expect(config).toMatchObject({ contextLength, maxTokens })
+      expect(config.derivedMaxTokens).toBeUndefined()
+    }
+  )
+
   it('uses the effective context only for missing output limits', () => {
     const helper = new ModelConfigHelper()
     const resolve = (id: string, contextLength: number) =>

@@ -1555,6 +1555,7 @@ const validateForm = () => {
     } else if (config.value.maxTokens > 1000000) {
       errors.value.maxTokens = t('settings.model.modelConfig.validation.maxTokensMax')
     } else if (
+      (maxTokensEdited.value || contextLengthEdited.value) &&
       config.value.contextLength > 0 &&
       config.value.maxTokens > config.value.contextLength
     ) {

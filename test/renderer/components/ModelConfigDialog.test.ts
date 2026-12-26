@@ -1755,3 +1755,107 @@ describe('ModelConfigDialog new-api endpoint normalization', () => {
     expect((wrapper.vm as any).config.type).toBe(ModelType.Chat)
   })
 })
+
+describe('ModelConfigDialog source limit conflicts', () => {
+  it('creates a catalog-matched custom model with a source conflict', async () => {
+    const { wrapper, modelStore } = await setup({
+      providerId: 'openrouter',
+      providerApiType: 'openai-compatible',
+      modelId: '',
+      modelName: '',
+      mode: 'create',
+      useRealInput: true,
+      getModelConfig: () => ({
+        contextLength: 8192,
+        maxTokens: 32_000,
+        derivedMaxTokens: false
+      })
+    })
+    const vm = wrapper.vm as any
+    vm.modelIdField = 'typesafe/jev-router'
+    vm.modelNameField = 'TypeSafe: Jev Router'
+    await vi.waitFor(() => expect(vm.limitResolutionStatus).toBe('ready'))
+
+    expect(vm.config).toMatchObject({ contextLength: 8192, maxTokens: 32_000 })
+    expect(wrapper.text()).not.toContain(
+      'chat.advancedSettings.validation.maxTokensWithinContextLength'
+    )
+
+    await vm.handleSave()
+    expect(modelStore.saveCustomModel).toHaveBeenCalledWith(
+      'openrouter',
+      undefined,
+      expect.objectContaining({
+        id: 'typesafe/jev-router',
+        contextLength: 8192,
+        maxTokens: 32_000
+      }),
+      expect.objectContaining({ contextLength: 8192, maxTokens: 32_000 })
+    )
+  })
+
+  it('saves a source-conflict model when only timeout changes', async () => {
+    const { wrapper, modelConfigStore } = await setup({
+      providerId: 'poe',
+      providerApiType: 'openai-compatible',
+      modelId: 'trytako/tako',
+      modelName: 'Tako',
+      modelConfig: {
+        contextLength: 2048,
+        maxTokens: 8192,
+        timeout: 600_000,
+        derivedMaxTokens: false,
+        isUserDefined: false
+      },
+      useRealInput: true
+    })
+    const vm = wrapper.vm as any
+    await vi.waitFor(() => expect(vm.limitResolutionStatus).toBe('ready'))
+
+    await wrapper.find('#timeout').setValue('120000')
+    expect(wrapper.text()).not.toContain(
+      'chat.advancedSettings.validation.maxTokensWithinContextLength'
+    )
+
+    await vm.handleSave()
+    expect(modelConfigStore.setModelConfig).toHaveBeenCalledWith(
+      'trytako/tako',
+      'poe',
+      expect.objectContaining({
+        contextLength: 2048,
+        maxTokens: 8192,
+        timeout: 120_000
+      })
+    )
+  })
+
+  it('still blocks a user-entered conflict and keeps the original output', async () => {
+    const { wrapper, modelStore } = await setup({
+      providerId: 'openrouter',
+      providerApiType: 'openai-compatible',
+      modelId: '',
+      modelName: '',
+      mode: 'create',
+      useRealInput: true,
+      getModelConfig: () => ({
+        contextLength: 8192,
+        maxTokens: 32_000,
+        derivedMaxTokens: false
+      })
+    })
+    const vm = wrapper.vm as any
+    vm.modelIdField = 'typesafe/jev-router'
+    vm.modelNameField = 'TypeSafe: Jev Router'
+    await vi.waitFor(() => expect(vm.limitResolutionStatus).toBe('ready'))
+
+    await typeContextLength(wrapper, '4096', { mode: 'digits' })
+    expect(vm.config.contextLength).toBe(4096)
+    expect(vm.config.maxTokens).toBe(32_000)
+    expect(wrapper.text()).toContain(
+      'chat.advancedSettings.validation.maxTokensWithinContextLength'
+    )
+
+    await vm.handleSave()
+    expect(modelStore.saveCustomModel).not.toHaveBeenCalled()
+  })
+})
