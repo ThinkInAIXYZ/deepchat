@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildDecisionPrompt, parseDecision } from '@/memory/core/decision'
+import { buildDecisionPrompt, parseDecision, parseDecisionResult } from '@/memory/core/decision'
 import { ATEMPORAL_MEMORY_METADATA } from '@/memory/core/temporal'
 
 describe('buildDecisionPrompt', () => {
@@ -63,5 +63,48 @@ describe('parseDecision', () => {
     expect(parseDecision('{"decision":"SUPERSEDE","targetIndex":5}', 3).decision).toBe('ADD')
     expect(parseDecision('{"decision":"NOOP","targetIndex":-1}', 3).decision).toBe('ADD')
     expect(parseDecision('{"decision":"UPDATE","targetIndex":1.5}', 3).decision).toBe('ADD')
+  })
+
+  it.each([
+    '{"decis\\u0069on":"NOOP","targetIndex":0}',
+    '{"decision" "NOOP"}',
+    '{reason: same decision:',
+    '{reason: same decision',
+    "{'reason': '}', 'decision': 'NOOP'}"
+  ])('rejects a decision followed by %s', (second) => {
+    const reply = `{"decision":"UPDATE","targetIndex":1,"mergedContent":"new"}\n${second}`
+    expect(parseDecisionResult(reply, 3).valid).toBe(false)
+  })
+
+  it('rejects a fenced decision with a conflicting one outside the fence', () => {
+    const reply =
+      '```json\n{"decision":"NOOP","targetIndex":1}\n```\n{"decision":"UPDATE","targetIndex":1,"mergedContent":"new"}'
+    expect(parseDecisionResult(reply, 3).valid).toBe(false)
+  })
+
+  it('rejects a fenced decision preceded by an unfinished malformed container', () => {
+    const reply =
+      '{reason: same decision =>\n```json\n{"decision":"UPDATE","targetIndex":1,"mergedContent":"new"}\n```'
+    expect(parseDecisionResult(reply, 3)).toMatchObject({
+      valid: false,
+      decision: { decision: 'ADD' }
+    })
+  })
+
+  it.each(['Note: {"decisionCount":1}', 'This decision concerns the literal } character.'])(
+    'reads a decision followed by %s',
+    (note) => {
+      const reply = `{"decision":"NOOP","targetIndex":1}\n${note}`
+      expect(parseDecisionResult(reply, 3)).toMatchObject({
+        valid: true,
+        decision: { decision: 'NOOP', targetIndex: 1 }
+      })
+    }
+  )
+
+  it('reads the decision when the text around it has braces', () => {
+    const reply =
+      'Known: {"content":"x"}\n{"decision":"NOOP","targetIndex":1}\nNote: {targetIndex} matches.'
+    expect(parseDecision(reply, 3)).toMatchObject({ decision: 'NOOP', targetIndex: 1 })
   })
 })
