@@ -173,7 +173,11 @@ function harness() {
     ...(fresh !== undefined ? { promptFreshInStep: fresh } : {})
   })
   const makeContext = (
-    resolve: (request: DimProductContextRequest) => Promise<DimAuthorizedScope> = async () => scope
+    resolve: (request: DimProductContextRequest) => Promise<DimAuthorizedScope> = async () => scope,
+    tail?: {
+      ownedPaths?: () => Promise<string[]>
+      memory?: () => Promise<{ messages: Array<{ role: 'user'; content: string }> }>
+    }
   ) => {
     const native = new DimPluginHooks({
       database: data,
@@ -201,6 +205,8 @@ function harness() {
       resolve,
       promptHooks: () => hooks.promptHookKeys(),
       authorize: () => {},
+      ...(tail?.ownedPaths ? { ownedPaths: tail.ownedPaths } : {}),
+      ...(tail?.memory ? { memory: tail.memory } : {}),
       prepare: (binding, request, signal, resolved, allowed) =>
         native.contribute(binding, request, signal, resolved, allowed)
     })
@@ -426,6 +432,120 @@ it('does not carry an earlier authorization snapshot into a later plugin history
     expect(result.messages[0].content).not.toContain('old context:C')
     expect(JSON.stringify(result.receipts)).toContain('"pluginId":"A"')
     expect(JSON.stringify(result.receipts)).not.toContain('"pluginId":"C"')
+  } finally {
+    fixture.sqlite.close()
+  }
+})
+
+it('drops an earlier reused result when its plugin is disabled while another history is pending', async () => {
+  const fixture = harness()
+  try {
+    fixture.register('A', 'a-v1', [promptHook()])
+    fixture.register('C', 'c-v1', [promptHook()])
+    fixture.setPrevious('A', 'q1')
+    fixture.setPrevious('C', 'q1')
+    fixture.setHistoryGate('C')
+    const context = fixture.makeContext()
+    const prepared = context.prepare(fixture.request('q1', false), new AbortController().signal)
+    await fixture.historyStarted.promise
+    fixture.hooks.unregister('A')
+    fixture.releaseHistory()
+    const result = await prepared
+    expect(fixture.runs).toHaveLength(0)
+    expect(result.messages).toHaveLength(1)
+    expect(result.messages[0].content).toContain('old context:C')
+    expect(result.messages[0].content).not.toContain('old context:A')
+    expect(JSON.stringify(result.receipts)).toContain('"pluginId":"C"')
+    expect(JSON.stringify(result.receipts)).not.toContain('"pluginId":"A"')
+  } finally {
+    fixture.sqlite.close()
+  }
+})
+
+it('does not reuse an old registration after same-digest re-registration', async () => {
+  const fixture = harness()
+  try {
+    fixture.register('A', 'a-v1', [promptHook()])
+    fixture.register('C', 'c-v1', [promptHook()])
+    fixture.setPrevious('A', 'q1')
+    fixture.setPrevious('C', 'q1')
+    fixture.setHistoryGate('C')
+    const context = fixture.makeContext()
+    const prepared = context.prepare(fixture.request('q1', false), new AbortController().signal)
+    await fixture.historyStarted.promise
+    fixture.hooks.unregister('A')
+    fixture.register('A', 'a-v1', [promptHook()])
+    fixture.releaseHistory()
+    const result = await prepared
+    expect(fixture.runs).toHaveLength(0)
+    expect(result.messages).toHaveLength(1)
+    expect(result.messages[0].content).toContain('old context:C')
+    expect(result.messages[0].content).not.toContain('old context:A')
+  } finally {
+    fixture.sqlite.close()
+  }
+})
+
+it('drops A when it is disabled while C is being verified', async () => {
+  const fixture = harness()
+  try {
+    const verifyStarted = deferred()
+    const verifyGate = deferred()
+    let firstVerify = true
+    fixture.register('A', 'a-v1', [promptHook()])
+    fixture.register('C', 'c-v1', [promptHook()], async () => {
+      if (!firstVerify) return
+      firstVerify = false
+      verifyStarted.resolve()
+      await verifyGate.promise
+    })
+    fixture.setPrevious('A', 'q1')
+    fixture.setPrevious('C', 'q1')
+    const context = fixture.makeContext()
+    const prepared = context.prepare(fixture.request('q1', false), new AbortController().signal)
+    await verifyStarted.promise
+    fixture.hooks.unregister('A')
+    verifyGate.resolve()
+    const result = await prepared
+    expect(fixture.runs).toHaveLength(0)
+    expect(result.messages).toHaveLength(1)
+    expect(result.messages[0].content).toContain('old context:C')
+    expect(result.messages[0].content).not.toContain('old context:A')
+  } finally {
+    fixture.sqlite.close()
+  }
+})
+
+it('finalizes reused sources after the product-context tail waits', async () => {
+  const fixture = harness()
+  try {
+    fixture.register('A', 'a-v1', [promptHook()])
+    fixture.register('C', 'c-v1', [promptHook()])
+    fixture.setPrevious('A', 'q1')
+    fixture.setPrevious('C', 'q1')
+    const tailStarted = deferred()
+    const tailGate = deferred()
+    const context = fixture.makeContext(async () => fixture.scope, {
+      ownedPaths: async () => {
+        tailStarted.resolve()
+        await tailGate.promise
+        return []
+      },
+      memory: async () => ({
+        messages: [{ role: 'user', content: 'memory contribution' }]
+      })
+    })
+    const prepared = context.prepare(fixture.request('q1', false), new AbortController().signal)
+    await tailStarted.promise
+    fixture.hooks.unregister('A')
+    tailGate.resolve()
+    const result = await prepared
+    expect(fixture.runs).toHaveLength(0)
+    const content = result.messages.map((message) => message.content).join('\n')
+    expect(content).toContain('old context:C')
+    expect(content).toContain('memory contribution')
+    expect(content).not.toContain('old context:A')
+    expect(JSON.stringify(result.receipts)).not.toContain('"pluginId":"A"')
   } finally {
     fixture.sqlite.close()
   }

@@ -1,7 +1,11 @@
 import type { SessionDatabase } from '@/session/data/database'
 import type { DimSessionBinding } from '@/session/data/tables/dimSessionBindings'
 import type { DimContent } from './content'
-import type { DimProductContextRequest, DimProductContextReply } from './productGateway'
+import {
+  dimContextFinalize,
+  type DimProductContextRequest,
+  type DimProductContextReply
+} from './productGateway'
 import { dimSequence } from './sessionConnection'
 import type { DimAuthorizedScope } from './scopes'
 
@@ -108,8 +112,11 @@ export class DimProductContext {
     check()
     await this.options.authorize(scope, signal)
     check()
-    const messages = [...prepared.messages, ...(memory?.messages ?? [])]
-    const receipts = [...(prepared.receipts ?? []), ...(memory?.receipts ?? [])]
+    // No asynchronous step may follow this synchronous finalization: a plugin disabled or
+    // replaced during the owned-root/memory reads must not contribute a stale cached result.
+    const finalized = prepared[dimContextFinalize]?.() ?? prepared
+    const messages = [...finalized.messages, ...(memory?.messages ?? [])]
+    const receipts = [...(finalized.receipts ?? []), ...(memory?.receipts ?? [])]
     const roots = [
       ...new Set(
         ownedPaths.flatMap((value) => {

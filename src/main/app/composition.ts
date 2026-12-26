@@ -201,7 +201,7 @@ import { SessionTurn } from '@/session/turn'
 import { SessionLifecycle } from '@/session/lifecycle'
 import { createDimAgent } from '@/agent/dim/createDimAgent'
 import { DimRuntimeSupervisor } from '@/agent/dim/runtimeSupervisor'
-import { DimProductGateway } from '@/agent/dim/productGateway'
+import { DimProductGateway, dimContextFinalize } from '@/agent/dim/productGateway'
 import { DimProductTools } from '@/agent/dim/productTools'
 import { DimProductContext } from '@/agent/dim/productContext'
 import { DimPluginHooks } from '@/agent/dim/pluginHooks'
@@ -2492,9 +2492,21 @@ export async function createMainProcessControl(dependencies: {
         scope,
         allowedPromptHooks
       )
+      const finalize = hooks?.[dimContextFinalize]
       return {
         messages: [...skills.messages, ...(hooks?.messages ?? [])],
-        receipts: [...(skills.receipts ?? []), ...(hooks?.receipts ?? [])]
+        receipts: [...(skills.receipts ?? []), ...(hooks?.receipts ?? [])],
+        ...(finalize
+          ? {
+              [dimContextFinalize]: () => {
+                const current = finalize()
+                return {
+                  messages: [...skills.messages, ...current.messages],
+                  receipts: [...(skills.receipts ?? []), ...(current.receipts ?? [])]
+                }
+              }
+            }
+          : {})
       }
     },
     // Memory is assembled after the owned-root read, so it is the last authority of the request:

@@ -15,6 +15,11 @@ interface HookOwner {
   controller: AbortController
 }
 
+export interface UserPluginHookLease {
+  isCurrent(): boolean
+  revalidate(signal: AbortSignal): Promise<boolean>
+}
+
 export class UserPluginHooks {
   private readonly owners = new Map<string, HookOwner>()
   private activeRuns = new Map<string, number>()
@@ -59,12 +64,52 @@ export class UserPluginHooks {
 
   register(input: Omit<HookOwner, 'controller'>): void {
     this.unregister(input.pluginId)
-    this.owners.set(input.pluginId, { ...input, controller: new AbortController() })
+    this.owners.set(input.pluginId, {
+      ...input,
+      hooks: input.hooks.map((hook) => ({ ...hook })),
+      controller: new AbortController()
+    })
   }
 
   unregister(pluginId: string): void {
-    this.owners.get(pluginId)?.controller.abort()
+    const owner = this.owners.get(pluginId)
+    if (!owner) return
+    owner.controller.abort(new Error('Plugin hook registration revoked'))
     this.owners.delete(pluginId)
+  }
+
+  /** A lease is tied to the registration instance, not just its digest. */
+  lease(source: Pick<UserPluginHookSource, 'pluginId' | 'digest'>, hook: UserPluginHook) {
+    const owner = this.owners.get(source.pluginId)
+    if (!owner || owner.digest !== source.digest) return undefined
+    if (!owner.hooks.some((item) => item.id === hook.id && item.event === hook.event))
+      return undefined
+    const isCurrent = () =>
+      this.owners.get(source.pluginId) === owner &&
+      !owner.controller.signal.aborted &&
+      owner.digest === source.digest &&
+      owner.hooks.some((item) => item.id === hook.id && item.event === hook.event)
+    if (!isCurrent()) return undefined
+    return {
+      isCurrent,
+      revalidate: async (signal: AbortSignal): Promise<boolean> => {
+        if (!isCurrent()) return false
+        signal.throwIfAborted()
+        const active = AbortSignal.any([signal, owner.controller.signal])
+        try {
+          await owner.verify?.(active)
+        } catch (error) {
+          signal.throwIfAborted()
+          if (
+            this.owners.get(source.pluginId) !== owner &&
+            error === owner.controller.signal.reason
+          )
+            return false
+          throw error
+        }
+        return isCurrent()
+      }
+    } satisfies UserPluginHookLease
   }
 
   hasHooks(): boolean {

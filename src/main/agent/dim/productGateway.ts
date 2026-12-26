@@ -64,12 +64,15 @@ export interface DimProductContextRequest {
   promptFreshInStep?: boolean
   nativeAgentId?: string
 }
+export const dimContextFinalize = Symbol('dimContextFinalize')
 export interface DimProductContextReply {
   messages: Array<{ role: 'user'; content: string }>
   receipts?: JsonValue[]
   maxProviderRoundsReached?: number
   /** The native branch this contribution was prepared for. */
   branchId?: string
+  /** Internal-only synchronous finalizer; never serialized to the native protocol. */
+  [dimContextFinalize]?: () => DimProductContextReply
 }
 export interface DimPluginHooksRequest {
   sessionId: string
