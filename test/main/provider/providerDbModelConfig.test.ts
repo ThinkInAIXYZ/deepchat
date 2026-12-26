@@ -362,6 +362,50 @@ describe('Provider DB strict matching and user overrides', () => {
     expect(resolve('test-model', 1_000_000).maxTokens).toBe(2000)
   })
 
+  it('derives an unmatched Anthropic fallback output from the supplied context', () => {
+    const helper = new ModelConfigHelper()
+    const anthropicFallback = helper.getModelConfig(
+      'claude-unmatched-window',
+      'anthropic',
+      undefined,
+      undefined,
+      {
+        id: 'claude-unmatched-window',
+        name: 'Claude unmatched window',
+        providerId: 'anthropic',
+        group: 'default',
+        contextLength: 16384
+      }
+    )
+
+    expect(anthropicFallback).toMatchObject({
+      contextLength: 16384,
+      maxTokens: 8192
+    })
+    expect(helper.getModelConfig('claude-unmatched-window', 'anthropic')).toMatchObject({
+      contextLength: 200_000,
+      maxTokens: 32_000
+    })
+  })
+
+  it('keeps resolved custom model facts above the generic fallback', () => {
+    const helper = new ModelConfigHelper()
+
+    expect(
+      helper.getModelConfig('gpt-4o-mini', 'new-api', undefined, undefined, {
+        id: 'gpt-4o-mini',
+        name: 'GPT-4o mini',
+        providerId: 'new-api',
+        group: 'custom',
+        contextLength: 128_000,
+        maxTokens: 16_384
+      })
+    ).toMatchObject({
+      contextLength: 128_000,
+      maxTokens: 16_384
+    })
+  })
+
   it('uses the dominant catalog profile when limits differ but capabilities agree', () => {
     const helper = new ModelConfigHelper()
 

@@ -38,7 +38,6 @@ const SPECIAL_CONCAT_CHAR = '-_-'
 
 const MINIMAX_M3_CONTEXT_LENGTH = 1_000_000
 const ANTHROPIC_FALLBACK_CONTEXT_LENGTH = 200_000
-const ANTHROPIC_FALLBACK_MAX_TOKENS = 64_000
 const ACP_FALLBACK_CONTEXT_LENGTH = 8192
 const ACP_FALLBACK_MAX_TOKENS = 4096
 
@@ -193,8 +192,7 @@ export class ModelConfigHelper {
     ) {
       return {
         ...DEFAULT_MODEL_CAPABILITY_FALLBACKS,
-        contextLength: ANTHROPIC_FALLBACK_CONTEXT_LENGTH,
-        maxTokens: resolveDerivedModelMaxTokens(ANTHROPIC_FALLBACK_MAX_TOKENS)
+        contextLength: ANTHROPIC_FALLBACK_CONTEXT_LENGTH
       }
     }
 

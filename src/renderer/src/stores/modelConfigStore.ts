@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import type { ModelConfig, IModelConfig } from '@shared/types/provider'
+import type { CapabilityRouteOverride } from '@shared/types/model-capabilities'
 import { createModelClient } from '../../api/ModelClient'
 
 export const useModelConfigStore = defineStore('modelConfig', () => {
@@ -19,6 +20,14 @@ export const useModelConfigStore = defineStore('modelConfig', () => {
     const config = await modelClient.getModelConfig(modelId, providerId)
     cache.value[key] = config
     return config
+  }
+
+  const getModelConfigFresh = async (
+    modelId: string,
+    providerId: string,
+    routeOverride?: CapabilityRouteOverride
+  ): Promise<ModelConfig> => {
+    return await modelClient.getModelConfig(modelId, providerId, routeOverride)
   }
 
   const setModelConfig = async (modelId: string, providerId: string, config: ModelConfig) => {
@@ -53,6 +62,7 @@ export const useModelConfigStore = defineStore('modelConfig', () => {
 
   return {
     getModelConfig,
+    getModelConfigFresh,
     setModelConfig,
     resetModelConfig,
     invalidateModelConfig,

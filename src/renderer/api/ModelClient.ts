@@ -3,7 +3,10 @@ import * as events from '@shared/contracts/events/models.events'
 import * as routes from '@shared/contracts/routes/models.routes'
 
 import type { IModelConfig, ModelConfig, RENDERER_MODEL_META } from '@shared/types/provider'
-import type { CapabilitySnapshotQuery } from '@shared/types/model-capabilities'
+import type {
+  CapabilityRouteOverride,
+  CapabilitySnapshotQuery
+} from '@shared/types/model-capabilities'
 import { getDeepchatBridge } from './core'
 
 export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) {
@@ -79,8 +82,16 @@ export function createModelClient(bridge: DeepchatBridge = getDeepchatBridge()) 
     return result.updated
   }
 
-  async function getModelConfig(modelId: string, providerId?: string) {
-    const result = await bridge.invoke(routes.modelsGetConfigRoute.name, { modelId, providerId })
+  async function getModelConfig(
+    modelId: string,
+    providerId?: string,
+    routeOverride?: CapabilityRouteOverride
+  ) {
+    const result = await bridge.invoke(routes.modelsGetConfigRoute.name, {
+      modelId,
+      providerId,
+      ...(routeOverride ? { routeOverride } : {})
+    })
     return result.config
   }
 

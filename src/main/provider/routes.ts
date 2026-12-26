@@ -580,7 +580,13 @@ export function createProviderRoutes(deps: {
     routeEntry(modelsGetConfigRoute, async (rawInput) => {
       const input = modelsGetConfigRoute.input.parse(rawInput)
       return modelsGetConfigRoute.output.parse({
-        config: providerSettings.getModelConfig(input.modelId, input.providerId)
+        config: providerSettings.getModelConfig(
+          input.modelId,
+          input.providerId,
+          undefined,
+          undefined,
+          input.routeOverride
+        )
       })
     }),
     routeEntry(modelsSetConfigRoute, async (rawInput) => {

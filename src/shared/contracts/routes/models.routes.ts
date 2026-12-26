@@ -7,7 +7,10 @@ import {
   ProviderModelCatalogSchema,
   ProviderModelConfigEntrySchema
 } from '../domainSchemas'
-import { CapabilitySnapshotQuerySchema } from '../../types/model-capabilities'
+import {
+  CapabilityRouteOverrideSchema,
+  CapabilitySnapshotQuerySchema
+} from '../../types/model-capabilities'
 
 export const MODEL_INVOKE_MAX_TOTAL_INPUT_CHARACTERS = 4 * 1024 * 1024
 export const MODEL_INVOKE_MAX_OUTPUT_CHARACTERS = 3 * 1024 * 1024
@@ -220,7 +223,8 @@ export const modelsGetConfigRoute = defineRouteContract({
   name: 'models.getConfig',
   input: z.object({
     modelId: z.string().min(1),
-    providerId: z.string().min(1).optional()
+    providerId: z.string().min(1).optional(),
+    routeOverride: CapabilityRouteOverrideSchema.optional()
   }),
   output: z.object({
     config: ModelConfigSchema
