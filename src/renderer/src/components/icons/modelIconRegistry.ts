@@ -81,6 +81,7 @@ import xiuaiIcon from '@/assets/llm-icons/xiuai.svg?url'
 import fluenceIcon from '@/assets/llm-icons/fluence.svg?url'
 import heabsyIcon from '@/assets/llm-icons/heabsy.svg?url'
 import hopscotchIcon from '@/assets/llm-icons/hopscotch.svg?url'
+import bullmodelIcon from '@/assets/llm-icons/bullmodel.svg?url'
 import amuxaiIcon from '@/assets/llm-icons/amuxai.svg?url'
 import inferencenetIcon from '@/assets/llm-icons/inferencenet.svg?url'
 import bf16Icon from '@/assets/llm-icons/bf16.svg?url'
@@ -282,6 +283,7 @@ export const modelIcons = {
   fluence: fluenceIcon,
   heabsy: heabsyIcon,
   hopscotch: hopscotchIcon,
+  bullmodel: bullmodelIcon,
   amuxai: amuxaiIcon,
   inferencenet: inferencenetIcon,
   bf16: bf16Icon,
