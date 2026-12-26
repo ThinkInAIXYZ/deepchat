@@ -409,6 +409,22 @@ describe('Provider DB strict matching and user overrides', () => {
     expect(config.derivedMaxTokens).toBe(true)
   })
 
+  it('derives a custom model output after its user config is removed', () => {
+    const helper = new ModelConfigHelper()
+
+    const config = helper.getModelConfig('custom-reset', 'test-provider', undefined, undefined, {
+      id: 'custom-reset',
+      name: 'Custom reset',
+      providerId: 'test-provider',
+      group: 'custom',
+      isCustom: true,
+      contextLength: 8192
+    })
+
+    expect(config).toMatchObject({ contextLength: 8192, maxTokens: 4096 })
+    expect(config.derivedMaxTokens).toBe(true)
+  })
+
   it('uses the effective context only for missing output limits', () => {
     const helper = new ModelConfigHelper()
     const resolve = (id: string, contextLength: number) =>

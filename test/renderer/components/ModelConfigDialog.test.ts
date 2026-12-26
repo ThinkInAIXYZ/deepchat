@@ -345,9 +345,10 @@ describe('ModelConfigDialog limit resolution for create mode', () => {
       expect(modelStore.saveCustomModel).toHaveBeenCalledWith(
         'ollama',
         undefined,
-        expect.objectContaining({ contextLength, maxTokens }),
-        expect.objectContaining({ contextLength, maxTokens })
+        expect.objectContaining({ contextLength }),
+        expect.objectContaining({ contextLength, maxTokens, derivedMaxTokens: true })
       )
+      expect(modelStore.saveCustomModel.mock.calls[0]![2]).not.toHaveProperty('maxTokens')
     }
   )
 
@@ -640,6 +641,73 @@ describe('ModelConfigDialog typed context limits', () => {
       'mistral',
       expect.objectContaining({ contextLength: 16_384, maxTokens: 8192 })
     )
+  })
+
+  it('does not copy a derived output into custom model metadata', async () => {
+    const { wrapper, modelStore } = await setup({
+      providerId: 'ollama',
+      modelId: '',
+      modelName: '',
+      mode: 'create',
+      useRealInput: true,
+      getModelConfig: () => ({
+        contextLength: 1_000_000,
+        maxTokens: 32_000,
+        derivedMaxTokens: true
+      })
+    })
+    const vm = wrapper.vm as any
+    vm.modelIdField = 'derived-custom-model'
+    vm.modelNameField = 'Derived custom model'
+    await vi.waitFor(() => expect(vm.limitResolutionStatus).toBe('ready'))
+
+    await typeContextLength(wrapper, '8192', { mode: 'paste' })
+    await vm.handleSave()
+
+    const modelPayload = modelStore.saveCustomModel.mock.calls[0]![2]
+    expect(modelPayload).toMatchObject({ contextLength: 8192 })
+    expect(modelPayload).not.toHaveProperty('maxTokens')
+    expect(modelStore.saveCustomModel).toHaveBeenCalledWith(
+      'ollama',
+      undefined,
+      modelPayload,
+      expect.objectContaining({
+        contextLength: 8192,
+        maxTokens: 4096,
+        derivedMaxTokens: true
+      })
+    )
+  })
+
+  it('keeps an explicit custom output in model metadata', async () => {
+    const { wrapper, modelStore } = await setup({
+      providerId: 'ollama',
+      modelId: '',
+      modelName: '',
+      mode: 'create',
+      useRealInput: true,
+      getModelConfig: () => ({
+        contextLength: 1_000_000,
+        maxTokens: 32_000,
+        derivedMaxTokens: true
+      })
+    })
+    const vm = wrapper.vm as any
+    vm.modelIdField = 'explicit-custom-model'
+    vm.modelNameField = 'Explicit custom model'
+    await vi.waitFor(() => expect(vm.limitResolutionStatus).toBe('ready'))
+
+    const outputInput = wrapper.find('#maxTokens')
+    await outputInput.trigger('focus')
+    await outputInput.setValue('4096')
+    await outputInput.trigger('blur')
+    await vm.handleSave()
+
+    const modelPayload = modelStore.saveCustomModel.mock.calls[0]![2]
+    expect(modelPayload).toMatchObject({ contextLength: 1_000_000, maxTokens: 4096 })
+    const configPayload = modelStore.saveCustomModel.mock.calls[0]![3]
+    expect(configPayload.maxTokens).toBe(4096)
+    expect(configPayload).not.toHaveProperty('derivedMaxTokens')
   })
 
   it.each(['digits', 'paste'] as const)(

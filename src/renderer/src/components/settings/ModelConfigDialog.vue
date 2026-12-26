@@ -1288,12 +1288,14 @@ const hasModelIdConflict = (modelId: string, excludeId?: string) => {
 
 const buildCustomModelPayload = (id: string, name: string, enabled?: boolean) => {
   const reasoningPolicy = capabilityRequestPolicy.value?.reasoning
+  const limits = resolveModelTokenLimits(config.value.contextLength, config.value.maxTokens)
 
   return {
     id,
     name,
     enabled: enabled ?? true,
-    ...resolveModelTokenLimits(config.value.contextLength, config.value.maxTokens),
+    contextLength: limits.contextLength,
+    ...(config.value.derivedMaxTokens === true ? {} : { maxTokens: limits.maxTokens }),
     vision: config.value.vision ?? DEFAULT_MODEL_VISION,
     functionCall: config.value.functionCall ?? DEFAULT_MODEL_FUNCTION_CALL,
     reasoning:
