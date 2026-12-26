@@ -39,15 +39,21 @@ function harness() {
   const hooks = new UserPluginHooks(() => ({}))
   const runs: Array<{ params: Record<string, any> }> = []
   const observes: Array<Record<string, any>> = []
-  let previous: Record<string, any> | undefined
+  const previous = new Map<string, Record<string, any>>()
   let historyGate: ReturnType<typeof deferred> | undefined
+  let gatedPlugin: string | undefined
   let verifyFailure = false
   const historyStarted = deferred()
   const client = {
     call: vi.fn(async (method: string, params: Record<string, any>) => {
       if (method === 'session.deepchat_storage.query') {
-        if (JSON.stringify(params).includes('"deepchat/plugin-hook"') && previous) {
-          if (historyGate) {
+        const encoded = JSON.stringify(params)
+        const pluginId = [...previous.keys()].find((key) =>
+          encoded.includes(`"value":${JSON.stringify(key)}`)
+        )
+        const invocation = pluginId ? previous.get(pluginId) : undefined
+        if (encoded.includes('"deepchat/plugin-hook"') && invocation) {
+          if (historyGate && gatedPlugin === pluginId) {
             historyStarted.resolve()
             await historyGate.promise
           }
@@ -57,12 +63,12 @@ function harness() {
               events: [
                 {
                   event: {
-                    id: 'previous',
+                    id: `previous-${pluginId}`,
                     sequence: '90',
                     type: 'deepchat',
                     name: 'plugin-hook',
                     create_at: 1,
-                    data: previous
+                    data: invocation
                   },
                   position: { branch_id: 'main', sequence: '90' }
                 }
@@ -127,11 +133,11 @@ function harness() {
       ...(verify ? { verify } : {})
     })
   }
-  const setPrevious = (input: string, query = 'question', digest = 'a-v1') => {
-    previous = {
-      invocationId: 'previous-invocation',
-      pluginId: 'A',
-      digest,
+  const setPrevious = (pluginId: string, input: string, query = 'question') => {
+    previous.set(pluginId, {
+      invocationId: `previous-${pluginId}`,
+      pluginId,
+      digest: `${pluginId.toLowerCase()}-v1`,
       hookId: 'prompt',
       boundaryId: `input:${input}:${createHash('sha256').update(query).digest('hex')}`,
       messageId: input,
@@ -140,10 +146,11 @@ function harness() {
       matcher: '',
       status: 'completed',
       at: 1,
-      content: 'old context'
-    }
+      content: `old context:${pluginId}`
+    })
   }
-  const setHistoryGate = () => {
+  const setHistoryGate = (pluginId: string) => {
+    gatedPlugin = pluginId
     historyGate = deferred()
   }
   const setVerifyFailure = () => {
@@ -313,7 +320,7 @@ it('reuses a completed result only after revalidating the current source', async
   const fixture = harness()
   try {
     fixture.register('A', 'a-v1', [promptHook()])
-    fixture.setPrevious('q1')
+    fixture.setPrevious('A', 'q1')
     const context = fixture.makeContext()
     const result = await context.prepare(fixture.request('q1', false), new AbortController().signal)
     expect(fixture.runs).toHaveLength(0)
@@ -329,8 +336,8 @@ it('drops a completed result when the source is disabled during the history read
   const fixture = harness()
   try {
     fixture.register('A', 'a-v1', [promptHook()])
-    fixture.setPrevious('q1')
-    fixture.setHistoryGate()
+    fixture.setPrevious('A', 'q1')
+    fixture.setHistoryGate('A')
     const context = fixture.makeContext()
     const prepared = context.prepare(fixture.request('q1', false), new AbortController().signal)
     await fixture.historyStarted.promise
@@ -349,8 +356,8 @@ it('drops a completed result when the source version changes during the history 
   const fixture = harness()
   try {
     fixture.register('A', 'a-v1', [promptHook()])
-    fixture.setPrevious('q1')
-    fixture.setHistoryGate()
+    fixture.setPrevious('A', 'q1')
+    fixture.setHistoryGate('A')
     const context = fixture.makeContext()
     const prepared = context.prepare(fixture.request('q1', false), new AbortController().signal)
     await fixture.historyStarted.promise
@@ -371,8 +378,8 @@ it('propagates a real authorization failure during a completed-history reuse', a
     fixture.register('A', 'a-v1', [promptHook()], async () => {
       if (fixture.verifyFailure()) throw new Error('snapshot authorization failed')
     })
-    fixture.setPrevious('q1')
-    fixture.setHistoryGate()
+    fixture.setPrevious('A', 'q1')
+    fixture.setHistoryGate('A')
     const context = fixture.makeContext()
     const prepared = context.prepare(fixture.request('q1', false), new AbortController().signal)
     await fixture.historyStarted.promise
@@ -394,6 +401,31 @@ it('does not fabricate a completed result when no matching history exists', asyn
     expect(fixture.runs).toHaveLength(0)
     expect(result.messages).toHaveLength(0)
     expect(result.receipts ?? []).toHaveLength(0)
+  } finally {
+    fixture.sqlite.close()
+  }
+})
+
+it('does not carry an earlier authorization snapshot into a later plugin history read', async () => {
+  const fixture = harness()
+  try {
+    fixture.register('A', 'a-v1', [promptHook()])
+    fixture.register('C', 'c-v1', [promptHook()])
+    fixture.setPrevious('A', 'q1')
+    fixture.setPrevious('C', 'q1')
+    fixture.setHistoryGate('C')
+    const context = fixture.makeContext()
+    const prepared = context.prepare(fixture.request('q1', false), new AbortController().signal)
+    await fixture.historyStarted.promise
+    fixture.hooks.unregister('C')
+    fixture.releaseHistory()
+    const result = await prepared
+    expect(fixture.runs).toHaveLength(0)
+    expect(result.messages).toHaveLength(1)
+    expect(result.messages[0].content).toContain('old context:A')
+    expect(result.messages[0].content).not.toContain('old context:C')
+    expect(JSON.stringify(result.receipts)).toContain('"pluginId":"A"')
+    expect(JSON.stringify(result.receipts)).not.toContain('"pluginId":"C"')
   } finally {
     fixture.sqlite.close()
   }

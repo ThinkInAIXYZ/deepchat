@@ -61,7 +61,6 @@ export class DimPluginHooks {
     )
     scope.assertCurrent()
     const reply: DimProductContextReply = { messages: [], receipts: [] }
-    let currentSources: Promise<UserPluginHookSource[]> | undefined
     const caller = signal
     const deadline = AbortSignal.timeout(55_000)
     signal = AbortSignal.any([signal, deadline])
@@ -136,8 +135,7 @@ export class DimPluginHooks {
                 // The initial admission list predates the history read. Re-verify before
                 // reusing a completed result so a disable, version change or authorization
                 // failure during that wait cannot leak the old context or receipt.
-                currentSources ??= this.options.hooks.nativeSources(signal)
-                const current = await currentSources
+                const current = await this.options.hooks.nativeSources(signal)
                 if (
                   current.some(
                     (candidate) =>
