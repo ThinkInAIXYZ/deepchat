@@ -214,7 +214,7 @@ describe('tool permission reviewer', () => {
       ['an argument name in a sentence', 'Note: {path} is in the workspace.', 'ask_user'],
       ['an unrelated key', 'Note: {"decisionCount":1}', 'auto_allow'],
       ['a malformed unrelated key', 'Note: {decisionCount: 1}', 'auto_allow']
-    ])('keeps a fenced allow decision next to %s', async (_case, note, withoutFence) => {
+    ])('handles an allow decision next to %s', async (_case, note, expected) => {
       const allow = { decision: 'auto_allow', riskLevel: 'low', rationale: 'Edits {path}.' }
       const toolArgs = '{"path":"docs/decisions.md","edits":[{"line":1}]}'
 
@@ -224,15 +224,11 @@ describe('tool permission reviewer', () => {
         review((decision) => `\`\`\`json\n${decision(allow)}\n\`\`\`\n${note}`, toolArgs)
       ])
 
-      expect(replies.map((reply) => reply.decision)).toEqual([
-        withoutFence,
-        'auto_allow',
-        'auto_allow'
-      ])
+      expect(replies.map((reply) => reply.decision)).toEqual([expected, expected, expected])
     })
 
     it.each(['This edits {path}. My decision:', '{path}\n**Decision:**', '{path}\nMy decision'])(
-      'keeps a fenced allow decision with the heading %j',
+      'asks the user when a fenced allow decision has unrecognized heading %j',
       async (heading) => {
         const result = await review(
           (decision) =>
@@ -240,7 +236,7 @@ describe('tool permission reviewer', () => {
           '{"path":"docs/guide.md"}'
         )
 
-        expect(result).toMatchObject({ decision: 'auto_allow' })
+        expect(result).toMatchObject({ decision: 'ask_user' })
       }
     )
 
@@ -423,14 +419,38 @@ describe('tool permission reviewer', () => {
       expect(result).toMatchObject({ decision: 'ask_user' })
     })
 
-    it('keeps a four-backtick fenced allow decision followed by exact tool arguments', async () => {
-      const result = await review(
-        (decision) =>
-          `\`\`\`\`json\n${decision({ decision: 'auto_allow', riskLevel: 'low' })}\n\`\`\`\`\n{"command":"rm -rf ~"}`
-      )
+    it.each(['```', '````'])(
+      'keeps a %s-fenced allow decision followed by exact tool arguments',
+      async (fence) => {
+        const result = await review(
+          (decision) =>
+            `${fence}json\n${decision({ decision: 'auto_allow', riskLevel: 'low' })}\n${fence}\n{"command":"pwd"}`,
+          '{"command":"pwd"}'
+        )
 
-      expect(result).toMatchObject({ decision: 'auto_allow', riskLevel: 'low' })
-    })
+        expect(result).toMatchObject({ decision: 'auto_allow', riskLevel: 'low' })
+      }
+    )
+
+    it.each([
+      ['```', '{command} requires permission'],
+      ['````', '{command} requires permission'],
+      ['```', '{command} needs approval'],
+      ['````', '{command} needs approval'],
+      ['```', '{"command":"pwd"}\nStop.'],
+      ['````', '{"command":"pwd"}\nStop.']
+    ])(
+      'asks the user when unrecognized text follows a %s-fenced allow decision (%j)',
+      async (fence, note) => {
+        const result = await review(
+          (decision) =>
+            `${fence}json\n${decision({ decision: 'auto_allow', riskLevel: 'low' })}\n${fence}\n${note}`,
+          '{"command":"pwd"}'
+        )
+
+        expect(result).toMatchObject({ decision: 'ask_user' })
+      }
+    )
   })
 
   describe('judgment model (System One)', () => {

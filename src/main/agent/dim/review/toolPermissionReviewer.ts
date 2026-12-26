@@ -60,12 +60,7 @@ function sha256Text(value: string): string {
 
 const DECISION_KEYS = ['decision', 'outcome', 'riskLevel', 'risk_level']
 const REFUSAL = /(?<![a-z])(?:block|den(?:y|ied)|reject|critical|ask[\s_-]?(?:the[\s_-]?)?user)/i
-const OBJECTION =
-  /(?<![a-z])(?:(?:no|not|cannot)(?![a-z])|refus|forbid|disallow|unsafe|risky|danger|confirm|high|ask)|n['’]t/i
-const FIELD_OR_LIST = /\w[\s"'“”‘’*`]*(?:[:：=→⇒]|[-=]>)[\s"'“”‘’*`]*\w|\[/
-/** The words above are English, so text in another language cannot be checked. */
-const OTHER_LANGUAGE = /[^\P{L}A-Za-z]/u
-/** All that may surround harmless braces when the decision is not in a code block. */
+/** All that may surround harmless braces next to an auto-allow decision. */
 const NEUTRAL_TEXT = /^(?:note|arguments|[\s{}#.:])*$/i
 const COUNTER = /^\{\s*"?decision_?count"?\s*:\s*\d+\s*\}$/i
 
@@ -102,8 +97,7 @@ function isJsonObject(text: string): boolean {
 /**
  * Whether other braces in the reply could hold a second decision. It can have any name or form, so
  * only known harmless braces pass: an exact quote of the arguments, an argument name, decisionCount.
- * The text around them must not mention a refusal, object to the action or have a field of its own.
- * Outside a code block those braces must stand alone, because any sentence next to them could object.
+ * Unrecognized text around those braces fails closed, whether or not the decision is fenced.
  */
 function mayHaveOtherDecision(rawText: string, decision: string, toolArgs: string): boolean {
   let rest = rawText.replace(decision, () => '#')
@@ -126,8 +120,7 @@ function mayHaveOtherDecision(rawText: string, decision: string, toolArgs: strin
     rest = rest.slice(start + part.length)
   }
   around = (around + rest).replace(/`{3,}(?:json)?/gi, '')
-  if (!isFenced && !NEUTRAL_TEXT.test(around)) return true
-  return [REFUSAL, OBJECTION, FIELD_OR_LIST, OTHER_LANGUAGE].some((pattern) => pattern.test(around))
+  return !NEUTRAL_TEXT.test(around)
 }
 
 function normalizeRiskLevel(value: unknown): ToolPermissionReviewResult['riskLevel'] {
