@@ -1,4 +1,6 @@
-export const AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP = 131_072
+import { AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP } from '@shared/modelConfigDefaults'
+
+export { AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP }
 export const AGENT_MIN_EFFECTIVE_OUTPUT_TOKENS = 1
 
 export function capAgentRequestMaxTokens(

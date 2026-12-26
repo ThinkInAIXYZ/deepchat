@@ -68,6 +68,7 @@
               :max="1000000"
               :placeholder="t('settings.model.modelConfig.maxTokens.label')"
               :class="{ 'border-destructive': errors.maxTokens }"
+              @input="handleMaxTokensInput"
             />
             <p class="text-xs text-muted-foreground">
               {{ t('settings.model.modelConfig.maxTokens.description') }}
@@ -89,6 +90,7 @@
               :max="10000000"
               :placeholder="t('settings.model.modelConfig.contextLength.label')"
               :class="{ 'border-destructive': errors.contextLength }"
+              @input="handleContextLengthInput"
             />
             <p class="text-xs text-muted-foreground">
               {{ t('settings.model.modelConfig.contextLength.description') }}
@@ -566,6 +568,7 @@ import {
   MODEL_TIMEOUT_MIN_MS,
   resolveModelTokenLimits
 } from '@shared/modelConfigDefaults'
+import type { CapabilityRouteOverride } from '@shared/types/model-capabilities'
 import { normalizeImageGenerationOptions } from '@shared/imageGenerationSettings'
 import { normalizeVideoGenerationOptions } from '@shared/videoGenerationSettings'
 import { normalizeTtsSettings } from '@shared/ttsSettings'
@@ -692,7 +695,14 @@ const createDefaultConfig = (modelConfig?: ModelConfig): ModelConfig => ({
 const DEFAULT_VERBOSITY_OPTIONS: Array<'low' | 'medium' | 'high'> = ['low', 'medium', 'high']
 
 const config = ref<ModelConfig>(createDefaultConfig())
+const contextLengthEdited = ref(false)
+const maxTokensEdited = ref(false)
+const limitResolutionStatus = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+let limitResolutionToken = 0
+let resolvedLimitQueryKey = ''
+let pendingLimitQueryKey = ''
 const isLoadingModelConfig = ref(false)
+const modelConfigLoadFailed = ref(false)
 const modelConfigIsUserDefined = ref(false)
 const modelConfigHasExplicitType = ref(false)
 const hasManualModelTypeSelection = ref(false)
@@ -890,15 +900,8 @@ const shouldUseDraftCapabilityRoute = computed(
     (canEditModelIdentity.value && currentModelLookupId.value !== originalModelId.value)
 )
 
-const fetchCapabilities = async () => {
-  const targetModelId = currentModelLookupId.value
-
-  if (!props.providerId || !targetModelId) {
-    modelCapabilities.clear()
-    return
-  }
-
-  const routeOverride = shouldUseDraftCapabilityRoute.value
+const buildDraftRouteOverride = (): CapabilityRouteOverride | undefined =>
+  shouldUseDraftCapabilityRoute.value
     ? {
         apiEndpoint: config.value.apiEndpoint,
         endpointType: isNewApiEndpointType(config.value.endpointType)
@@ -908,6 +911,16 @@ const fetchCapabilities = async () => {
       }
     : undefined
 
+const fetchCapabilities = async () => {
+  const targetModelId = currentModelLookupId.value
+
+  if (!props.providerId || !targetModelId) {
+    modelCapabilities.clear()
+    return
+  }
+
+  const routeOverride = buildDraftRouteOverride()
+
   await modelCapabilities.load({
     providerId: props.providerId,
     modelId: targetModelId,
@@ -916,15 +929,138 @@ const fetchCapabilities = async () => {
   })
 }
 
+const resetLimitTracking = () => {
+  limitResolutionToken += 1
+  contextLengthEdited.value = false
+  maxTokensEdited.value = false
+  limitResolutionStatus.value = 'idle'
+  resolvedLimitQueryKey = ''
+  pendingLimitQueryKey = ''
+}
+
+const buildLimitQueryKey = () =>
+  JSON.stringify([
+    props.providerId,
+    currentModelLookupId.value,
+    config.value.apiEndpoint ?? null,
+    config.value.endpointType ?? null,
+    effectiveNewApiModelType.value ?? null
+  ])
+
+const applyResolvedLimits = (resolved: ModelConfig) => {
+  const resolvedContextLength = Number(resolved.contextLength)
+  const resolvedMaxTokens = Number(resolved.maxTokens)
+  if (
+    !Number.isInteger(resolvedContextLength) ||
+    resolvedContextLength <= 0 ||
+    !Number.isInteger(resolvedMaxTokens) ||
+    resolvedMaxTokens <= 0
+  ) {
+    throw new Error('Resolved model limits are invalid')
+  }
+
+  if (!contextLengthEdited.value) {
+    config.value.contextLength = resolvedContextLength
+  }
+  if (!maxTokensEdited.value) {
+    config.value.derivedMaxTokens = resolved.derivedMaxTokens === true ? true : undefined
+    const contextLength =
+      config.value.contextLength > 0 ? config.value.contextLength : resolvedContextLength
+    config.value.maxTokens =
+      contextLengthEdited.value && resolved.derivedMaxTokens === true
+        ? (deriveMaxTokensForContext(contextLength) ?? resolvedMaxTokens)
+        : resolvedMaxTokens
+  }
+}
+
+const fetchResolvedLimits = async () => {
+  if (!isCreateMode.value) return
+  const targetModelId = currentModelLookupId.value
+  if (!props.providerId || !targetModelId) {
+    limitResolutionToken += 1
+    limitResolutionStatus.value = 'idle'
+    pendingLimitQueryKey = ''
+    return
+  }
+
+  const queryKey = buildLimitQueryKey()
+  if (limitResolutionStatus.value === 'ready' && resolvedLimitQueryKey === queryKey) return
+  if (limitResolutionStatus.value === 'loading' && pendingLimitQueryKey === queryKey) return
+
+  const token = ++limitResolutionToken
+  pendingLimitQueryKey = queryKey
+  limitResolutionStatus.value = 'loading'
+
+  try {
+    const resolved = await modelConfigStore.getModelConfigFresh(
+      targetModelId,
+      props.providerId,
+      buildDraftRouteOverride()
+    )
+    if (
+      token !== limitResolutionToken ||
+      currentModelLookupId.value !== targetModelId ||
+      queryKey !== buildLimitQueryKey()
+    ) {
+      return
+    }
+    applyResolvedLimits(resolved)
+    resolvedLimitQueryKey = queryKey
+    pendingLimitQueryKey = ''
+    limitResolutionStatus.value = 'ready'
+  } catch {
+    if (token !== limitResolutionToken || currentModelLookupId.value !== targetModelId) return
+    pendingLimitQueryKey = ''
+    resolvedLimitQueryKey = ''
+    limitResolutionStatus.value = 'error'
+  }
+}
+
+const queueResolvedLimitRefresh = () => {
+  if (!isCreateMode.value || !props.open || isLoadingModelConfig.value) return
+  if (!currentModelLookupId.value) {
+    limitResolutionToken += 1
+    limitResolutionStatus.value = 'idle'
+    pendingLimitQueryKey = ''
+    resolvedLimitQueryKey = ''
+    return
+  }
+  const queryKey = buildLimitQueryKey()
+  if (
+    (limitResolutionStatus.value === 'ready' && resolvedLimitQueryKey === queryKey) ||
+    (limitResolutionStatus.value === 'loading' && pendingLimitQueryKey === queryKey)
+  ) {
+    return
+  }
+  limitResolutionToken += 1
+  limitResolutionStatus.value = 'loading'
+  pendingLimitQueryKey = ''
+  void nextTick().then(() => {
+    if (props.open && !isLoadingModelConfig.value) {
+      void fetchResolvedLimits()
+    }
+  })
+}
+
 let capabilityRefreshQueued = false
 const queueCapabilityRefresh = () => {
   if (capabilityRefreshQueued || !props.open || isLoadingModelConfig.value) return
+  if (isCreateMode.value && currentModelLookupId.value) {
+    const nextLimitQueryKey = buildLimitQueryKey()
+    if (nextLimitQueryKey !== resolvedLimitQueryKey) {
+      limitResolutionToken += 1
+      limitResolutionStatus.value = 'loading'
+      pendingLimitQueryKey = ''
+      resolvedLimitQueryKey = ''
+    }
+  }
   capabilityRefreshQueued = true
   modelCapabilities.beginLoading()
   void nextTick().then(() => {
     capabilityRefreshQueued = false
     if (props.open && !isLoadingModelConfig.value) {
       void fetchCapabilities()
+      queueResolvedLimitRefresh()
     } else {
       modelCapabilities.clear()
     }
@@ -1152,12 +1288,14 @@ const hasModelIdConflict = (modelId: string, excludeId?: string) => {
 
 const buildCustomModelPayload = (id: string, name: string, enabled?: boolean) => {
   const reasoningPolicy = capabilityRequestPolicy.value?.reasoning
+  const limits = resolveModelTokenLimits(config.value.contextLength, config.value.maxTokens)
 
   return {
     id,
     name,
     enabled: enabled ?? true,
-    ...resolveModelTokenLimits(config.value.contextLength, config.value.maxTokens),
+    contextLength: limits.contextLength,
+    ...(config.value.derivedMaxTokens === true ? {} : { maxTokens: limits.maxTokens }),
     vision: config.value.vision ?? DEFAULT_MODEL_VISION,
     functionCall: config.value.functionCall ?? DEFAULT_MODEL_FUNCTION_CALL,
     reasoning:
@@ -1220,6 +1358,42 @@ const initializeIdentityFields = () => {
   originalModelId.value = props.modelId ?? ''
 }
 
+const deriveMaxTokensForContext = (contextLength: number): number | undefined => {
+  if (!Number.isFinite(contextLength) || contextLength <= 0) {
+    return undefined
+  }
+  return resolveModelTokenLimits(contextLength, undefined).maxTokens
+}
+
+const handleContextLengthInput = (event: Event) => {
+  contextLengthEdited.value = true
+  if (maxTokensEdited.value || config.value.derivedMaxTokens !== true) {
+    return
+  }
+
+  const contextLength = Number((event.target as HTMLInputElement | null)?.value)
+  const nextMaxTokens = deriveMaxTokensForContext(contextLength)
+  if (nextMaxTokens !== undefined) {
+    config.value.maxTokens = nextMaxTokens
+  }
+}
+
+const handleMaxTokensInput = () => {
+  maxTokensEdited.value = true
+  config.value.derivedMaxTokens = undefined
+}
+
+const reconcileLimitsBeforeSave = () => {
+  if (maxTokensEdited.value || config.value.derivedMaxTokens !== true) {
+    return
+  }
+
+  const nextMaxTokens = deriveMaxTokensForContext(config.value.contextLength)
+  if (nextMaxTokens !== undefined) {
+    config.value.maxTokens = nextMaxTokens
+  }
+}
+
 let loadConfigRequestId = 0
 
 const loadConfig = async () => {
@@ -1227,12 +1401,14 @@ const loadConfig = async () => {
 
   const requestId = ++loadConfigRequestId
   isLoadingModelConfig.value = true
+  modelConfigLoadFailed.value = false
   modelCapabilities.beginLoading()
   hasManualModelTypeSelection.value = false
   capabilityRouteWasEdited.value = false
   modelConfigIsUserDefined.value = false
   modelConfigHasExplicitType.value = false
   initializeIdentityFields()
+  resetLimitTracking()
 
   try {
     if (isCreateMode.value) {
@@ -1240,6 +1416,8 @@ const loadConfig = async () => {
       syncTopPDraftFromConfig()
       syncNewApiDerivedFields()
       await fetchCapabilities()
+      if (requestId !== loadConfigRequestId) return
+      await fetchResolvedLimits()
       if (requestId !== loadConfigRequestId) return
       return
     }
@@ -1249,11 +1427,15 @@ const loadConfig = async () => {
     }
 
     try {
-      const modelConfig = await modelConfigStore.getModelConfig(props.modelId, props.providerId)
+      const modelConfig = await modelConfigStore.getModelConfigFresh(
+        props.modelId,
+        props.providerId
+      )
       if (requestId !== loadConfigRequestId) return
       modelConfigIsUserDefined.value = modelConfig?.isUserDefined === true
       modelConfigHasExplicitType.value = isModelType(modelConfig?.type)
       config.value = createDefaultConfig(modelConfig)
+      limitResolutionStatus.value = 'ready'
       syncTopPDraftFromConfig()
 
       if (showEndpointTypeSelector.value && !isNewApiEndpointType(config.value.endpointType)) {
@@ -1274,7 +1456,9 @@ const loadConfig = async () => {
     } catch (error) {
       if (requestId !== loadConfigRequestId) return
       console.error('Failed to load model config:', error)
+      modelConfigLoadFailed.value = true
       config.value = createDefaultConfig()
+      limitResolutionStatus.value = 'ready'
       syncTopPDraftFromConfig()
     }
 
@@ -1370,6 +1554,12 @@ const validateForm = () => {
       errors.value.maxTokens = t('settings.model.modelConfig.validation.maxTokensMin')
     } else if (config.value.maxTokens > 1000000) {
       errors.value.maxTokens = t('settings.model.modelConfig.validation.maxTokensMax')
+    } else if (
+      (maxTokensEdited.value || contextLengthEdited.value) &&
+      config.value.contextLength > 0 &&
+      config.value.maxTokens > config.value.contextLength
+    ) {
+      errors.value.maxTokens = t('chat.advancedSettings.validation.maxTokensWithinContextLength')
     }
 
     if (!config.value.contextLength || config.value.contextLength <= 0) {
@@ -1420,17 +1610,29 @@ const validateForm = () => {
   }
 }
 
+const limitResolutionSettledForCurrentModel = computed(() => {
+  if (!isCreateMode.value || !currentModelLookupId.value) return true
+  if (limitResolutionStatus.value === 'ready') return true
+  return (
+    limitResolutionStatus.value === 'error' && contextLengthEdited.value && maxTokensEdited.value
+  )
+})
+
 const isValid = computed(() => {
   validateForm()
   return (
     Object.keys(errors.value).length === 0 &&
     !genericThinkingBudgetError.value &&
-    capabilityResolutionSettledForCurrentModel.value
+    !modelConfigLoadFailed.value &&
+    capabilityResolutionSettledForCurrentModel.value &&
+    limitResolutionSettledForCurrentModel.value
   )
 })
 
 const handleSave = async () => {
-  if (!isValid.value || !props.providerId || isSaving.value) return
+  if (!props.providerId || isSaving.value) return
+  reconcileLimitsBeforeSave()
+  if (!isValid.value) return
   isSaving.value = true
   saveError.value = ''
 
@@ -1459,6 +1661,9 @@ const handleSave = async () => {
       ? normalizeVideoGenerationOptions(config.value.videoGeneration)
       : config.value.videoGeneration,
     tts: showTtsSettings.value ? normalizeTtsSettings(config.value.tts) : undefined
+  }
+  if (maxTokensEdited.value || configToSave.derivedMaxTokens !== true) {
+    delete configToSave.derivedMaxTokens
   }
 
   try {
@@ -1496,6 +1701,7 @@ const confirmReset = async () => {
   try {
     if (isCreateMode.value) {
       config.value = createDefaultConfig()
+      resetLimitTracking()
       syncTopPDraftFromConfig()
       modelNameField.value = ''
       modelIdField.value = ''
@@ -1520,6 +1726,7 @@ watch(
       loadConfig()
     } else {
       loadConfigRequestId += 1
+      limitResolutionToken += 1
       modelCapabilities.clear()
     }
   },
@@ -1535,6 +1742,10 @@ watch(currentModelLookupId, (nextModelId, previousModelId) => {
     queueCapabilityRefreshForIdentityChange()
   } else {
     modelCapabilities.clear()
+    limitResolutionToken += 1
+    limitResolutionStatus.value = 'idle'
+    resolvedLimitQueryKey = ''
+    pendingLimitQueryKey = ''
   }
 })
 

@@ -15,7 +15,12 @@ afterEach(() => {
   for (const database of databases.splice(0)) database.sqlite.close()
 })
 
-function createFixture(providerId: string, apiType: 'anthropic' | 'gemini', modelId: string) {
+function createFixture(
+  providerId: string,
+  apiType: 'anthropic' | 'gemini',
+  modelId: string,
+  modelConfigOverrides: Partial<ModelConfig> = {}
+) {
   const database = dimDatabase()
   databases.push(database)
   const provider: LLM_PROVIDER = {
@@ -34,7 +39,8 @@ function createFixture(providerId: string, apiType: 'anthropic' | 'gemini', mode
     topP: 0.9,
     functionCall: true,
     vision: false,
-    reasoning: true
+    reasoning: true,
+    ...modelConfigOverrides
   } as ModelConfig
   const settings = {
     getProviderById: (id: string) => (id === providerId ? provider : undefined),
@@ -104,7 +110,21 @@ function createFixture(providerId: string, apiType: 'anthropic' | 'gemini', mode
     nativeConfigure,
     profilesEnsure,
     provider,
-    providerId
+    providerId,
+    latestConfigureLimits: () => {
+      const call = [...controlsCall.mock.calls]
+        .reverse()
+        .find(([operation]) => operation === 'native_configure')
+      expect(call).toBeDefined()
+      return (call![2] as { limits: Record<string, unknown> }).limits
+    },
+    latestConfigureConfig: () => {
+      const call = [...controlsCall.mock.calls]
+        .reverse()
+        .find(([operation]) => operation === 'native_configure')
+      expect(call).toBeDefined()
+      return (call![2] as { config: Record<string, unknown> }).config
+    }
   }
 }
 
@@ -273,6 +293,14 @@ function createUnsetDefaultEffortFixture(options: {
     return (call![2] as { config: Record<string, unknown> }).config
   }
 
+  const latestConfigureLimits = () => {
+    const call = [...controlsCall.mock.calls]
+      .reverse()
+      .find(([operation]) => operation === 'native_configure')
+    expect(call).toBeDefined()
+    return (call![2] as { limits: Record<string, unknown> }).limits
+  }
+
   const persistedReasoningEffort = (sessionId: string) =>
     database.sqlite
       .prepare('SELECT reasoning_effort AS value FROM deepchat_sessions WHERE id = ?')
@@ -283,6 +311,7 @@ function createUnsetDefaultEffortFixture(options: {
     modelConfig,
     sessionSettings,
     latestConfigureConfig,
+    latestConfigureLimits,
     persistedReasoningEffort
   }
 }
@@ -378,4 +407,133 @@ it('keeps cleared reasoning effort unset across reload while preserving untouche
   )
   await fixture.sessionSettings.prepare(draftBinding)
   expect(fixture.latestConfigureConfig()).not.toHaveProperty('reasoning')
+})
+
+it('applies a window-only session budget to the native configuration', async () => {
+  const providerId = 'anthropic'
+  const modelId = 'claude-window-only'
+  const fixture = createFixture(providerId, 'anthropic', modelId)
+  const modelConfig = fixture.settings.getModelConfig() as ModelConfig
+  modelConfig.contextLength = 1_000_000
+  modelConfig.maxTokens = 32_000
+
+  await fixture.sessionSettings.initSession('window-only', {
+    providerId,
+    modelId,
+    generationSettings: { contextLength: 8192 }
+  })
+  const binding = fixture.database.data.dimSessionBindingsTable.bind(
+    'window-only',
+    'native-window-only'
+  )
+  await fixture.sessionSettings.prepare(binding)
+  expect(fixture.latestConfigureLimits()).toEqual({ contextWindow: 8192, maxOutputTokens: 4096 })
+
+  await fixture.sessionSettings.updateGenerationSettings('window-only', {
+    contextLength: 32768
+  })
+  expect(fixture.latestConfigureLimits()).toEqual({
+    contextWindow: 32768,
+    maxOutputTokens: 16384
+  })
+
+  await fixture.sessionSettings.updateGenerationSettings('window-only', {
+    contextLength: 48000
+  })
+  expect(fixture.latestConfigureLimits()).toEqual({
+    contextWindow: 48000,
+    maxOutputTokens: 24000
+  })
+
+  await fixture.sessionSettings.updateGenerationSettings('window-only', {
+    contextLength: 2048
+  })
+  expect(fixture.latestConfigureLimits()).toEqual({
+    contextWindow: 2048,
+    maxOutputTokens: 1024
+  })
+})
+
+it('configures an expanded window from the derived default output, not the model window', async () => {
+  const fixture = createFixture('anthropic', 'anthropic', 'derived-window', {
+    contextLength: 8192,
+    maxTokens: 4096,
+    derivedMaxTokens: true
+  })
+  await fixture.sessionSettings.initSession('derived-window', {
+    providerId: fixture.providerId,
+    modelId: 'derived-window',
+    generationSettings: { contextLength: 48000 }
+  })
+  const binding = fixture.database.data.dimSessionBindingsTable.bind(
+    'derived-window',
+    'native-derived-window'
+  )
+  await fixture.sessionSettings.prepare(binding)
+  expect(fixture.latestConfigureLimits()).toEqual({
+    contextWindow: 48000,
+    maxOutputTokens: 24000
+  })
+  expect(fixture.latestConfigureConfig().maxTokens).toBe(24000)
+
+  await fixture.sessionSettings.updateGenerationSettings('derived-window', {
+    contextLength: 32768
+  })
+  expect(fixture.latestConfigureLimits()).toEqual({
+    contextWindow: 32768,
+    maxOutputTokens: 16384
+  })
+  expect(fixture.latestConfigureConfig().maxTokens).toBe(16384)
+})
+
+it.each([
+  { contextLength: 8192, maxTokens: 32_000, expectedMaxTokens: 4096 },
+  { contextLength: 2048, maxTokens: 8192, expectedMaxTokens: 1024 }
+])(
+  'configures a source-conflict model $contextLength/$maxTokens request as $expectedMaxTokens',
+  async ({ contextLength, maxTokens, expectedMaxTokens }) => {
+    const fixture = createFixture('anthropic', 'anthropic', 'source-conflict', {
+      contextLength,
+      maxTokens
+    })
+    await fixture.sessionSettings.initSession('source-conflict', {
+      providerId: fixture.providerId,
+      modelId: 'source-conflict'
+    })
+    const binding = fixture.database.data.dimSessionBindingsTable.bind(
+      'source-conflict',
+      `native-source-conflict-${contextLength}`
+    )
+    await fixture.sessionSettings.prepare(binding)
+
+    expect(fixture.latestConfigureLimits()).toEqual({
+      contextWindow: contextLength,
+      maxOutputTokens: expectedMaxTokens
+    })
+    expect(fixture.latestConfigureConfig().maxTokens).toBe(expectedMaxTokens)
+    expect(fixture.settings.getModelConfig()).toMatchObject({ contextLength, maxTokens })
+  }
+)
+
+it('keeps an explicit model output when an expanded window is configured', async () => {
+  const fixture = createFixture('anthropic', 'anthropic', 'explicit-window', {
+    contextLength: 8192,
+    maxTokens: 4096,
+    derivedMaxTokens: false
+  })
+  await fixture.sessionSettings.initSession('explicit-window', {
+    providerId: fixture.providerId,
+    modelId: 'explicit-window',
+    generationSettings: { contextLength: 48000 }
+  })
+  const binding = fixture.database.data.dimSessionBindingsTable.bind(
+    'explicit-window',
+    'native-explicit-window'
+  )
+  await fixture.sessionSettings.prepare(binding)
+  expect(fixture.latestConfigureLimits()).toEqual({
+    contextWindow: 48000,
+    maxOutputTokens: 4096
+  })
+  expect(fixture.latestConfigureConfig().maxTokens).toBe(4096)
 })

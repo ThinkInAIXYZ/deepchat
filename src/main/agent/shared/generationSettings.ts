@@ -25,6 +25,7 @@ import {
   validateGenerationNumericField
 } from '@shared/utils/generationSettingsValidation'
 import {
+  DEFAULT_MODEL_MAX_TOKENS,
   DEFAULT_MODEL_TIMEOUT,
   MODEL_TIMEOUT_MAX_MS,
   MODEL_TIMEOUT_MIN_MS,
@@ -148,10 +149,16 @@ export function mapPersistedGenerationPatch(
   return patch
 }
 
+export type GenerationSettingsFieldAcceptance = {
+  contextLength?: boolean
+  maxTokens?: boolean
+}
+
 export function buildPersistedGenerationSettingsPatch(
   requestedPatch: Partial<SessionGenerationSettings>,
   sanitized: SessionGenerationSettings,
-  capabilitySnapshot?: ResolvedModelCapabilitySnapshot
+  capabilitySnapshot?: ResolvedModelCapabilitySnapshot,
+  accepted?: GenerationSettingsFieldAcceptance
 ): PersistedSessionGenerationSettings {
   const patch: PersistedSessionGenerationSettings = {}
 
@@ -164,10 +171,28 @@ export function buildPersistedGenerationSettingsPatch(
   if (Object.prototype.hasOwnProperty.call(requestedPatch, 'topP')) {
     patch.topP = sanitized.topP
   }
-  if (Object.prototype.hasOwnProperty.call(requestedPatch, 'contextLength')) {
+  const requestedContextLength = Object.prototype.hasOwnProperty.call(
+    requestedPatch,
+    'contextLength'
+  )
+    ? toValidNonNegativeInteger(parseFiniteNumericValue(requestedPatch.contextLength))
+    : undefined
+  if (
+    requestedContextLength !== undefined &&
+    requestedContextLength > 0 &&
+    (accepted
+      ? accepted.contextLength === true
+      : sanitized.contextLength === requestedContextLength)
+  ) {
     patch.contextLength = sanitized.contextLength
   }
-  if (Object.prototype.hasOwnProperty.call(requestedPatch, 'maxTokens')) {
+  const requestedMaxTokens = Object.prototype.hasOwnProperty.call(requestedPatch, 'maxTokens')
+    ? toValidNonNegativeInteger(parseFiniteNumericValue(requestedPatch.maxTokens))
+    : undefined
+  if (
+    requestedMaxTokens !== undefined &&
+    (accepted ? accepted.maxTokens === true : sanitized.maxTokens === requestedMaxTokens)
+  ) {
     patch.maxTokens = sanitized.maxTokens
   }
   if (Object.prototype.hasOwnProperty.call(requestedPatch, 'timeout')) {
@@ -212,8 +237,23 @@ export function buildPersistedGenerationSettingsPatch(
 export function buildPersistedGenerationSettingsReplacement(
   settings: SessionGenerationSettings,
   requestedPatch?: Partial<SessionGenerationSettings>,
-  capabilitySnapshot?: ResolvedModelCapabilitySnapshot
+  capabilitySnapshot?: ResolvedModelCapabilitySnapshot,
+  accepted?: GenerationSettingsFieldAcceptance
 ): PersistedSessionGenerationSettings {
+  const requestedContextLength = toValidNonNegativeInteger(
+    parseFiniteNumericValue(requestedPatch?.contextLength)
+  )
+  const requestedMaxTokens = Object.prototype.hasOwnProperty.call(requestedPatch ?? {}, 'maxTokens')
+    ? toValidNonNegativeInteger(parseFiniteNumericValue(requestedPatch?.maxTokens))
+    : undefined
+  const acceptedContextLength = accepted
+    ? accepted.contextLength === true
+    : requestedContextLength !== undefined &&
+      requestedContextLength > 0 &&
+      settings.contextLength === requestedContextLength
+  const acceptedMaxTokens = accepted
+    ? accepted.maxTokens === true
+    : requestedMaxTokens !== undefined && settings.maxTokens === requestedMaxTokens
   const explicitEffortReset = Boolean(
     requestedPatch &&
     Object.prototype.hasOwnProperty.call(requestedPatch, 'reasoningEffort') &&
@@ -225,8 +265,8 @@ export function buildPersistedGenerationSettingsReplacement(
     systemPrompt: settings.systemPrompt,
     temperature: settings.temperature,
     topP: settings.topP,
-    contextLength: settings.contextLength,
-    maxTokens: settings.maxTokens,
+    contextLength: acceptedContextLength ? settings.contextLength : undefined,
+    maxTokens: acceptedMaxTokens ? settings.maxTokens : undefined,
     timeout: settings.timeout,
     thinkingBudget: settings.thinkingBudget,
     reasoningEffort: explicitEffortReset
@@ -356,7 +396,11 @@ export async function sanitizeGenerationSettings(
     providerSettings,
     providerId,
     modelId
-  )
+  ),
+  options: {
+    baseMaxTokensExplicit?: boolean
+    accepted?: GenerationSettingsFieldAcceptance
+  } = {}
 ): Promise<SessionGenerationSettings> {
   assertProviderModelRuntimeFacts(capabilityContext, providerId, modelId)
   const { modelConfig, capabilitySnapshot: snapshot } = capabilityContext
@@ -411,34 +455,53 @@ export async function sanitizeGenerationSettings(
 
   const parsedContextLength = parseFiniteNumericValue(patch.contextLength)
   const parsedMaxTokens = parseFiniteNumericValue(patch.maxTokens)
-  const nextContextReference =
-    Object.prototype.hasOwnProperty.call(patch, 'contextLength') &&
-    toValidNonNegativeInteger(parsedContextLength) !== undefined
-      ? toValidNonNegativeInteger(parsedContextLength)
-      : next.contextLength
-  const nextMaxTokensReference =
-    Object.prototype.hasOwnProperty.call(patch, 'maxTokens') &&
-    toValidNonNegativeInteger(parsedMaxTokens) !== undefined
-      ? toValidNonNegativeInteger(parsedMaxTokens)
-      : next.maxTokens
+  const patchHasContextLength = Object.prototype.hasOwnProperty.call(patch, 'contextLength')
+  const patchHasMaxTokens = Object.prototype.hasOwnProperty.call(patch, 'maxTokens')
+  const parsedContextLengthValue = patchHasContextLength
+    ? toValidNonNegativeInteger(parsedContextLength)
+    : undefined
+  const parsedMaxTokensValue = patchHasMaxTokens
+    ? toValidNonNegativeInteger(parsedMaxTokens)
+    : undefined
 
-  if (Object.prototype.hasOwnProperty.call(patch, 'contextLength')) {
+  const baseMaxTokensExplicit = options.baseMaxTokensExplicit ?? baseSettings !== undefined
+
+  if (
+    patchHasContextLength &&
+    !patchHasMaxTokens &&
+    parsedContextLengthValue !== undefined &&
+    parsedContextLengthValue > 0 &&
+    !baseMaxTokensExplicit
+  ) {
+    const modelOutputLimit =
+      modelConfig.derivedMaxTokens === true ? DEFAULT_MODEL_MAX_TOKENS : modelConfig.maxTokens
+    next.maxTokens = capAgentRequestMaxTokens(modelOutputLimit, parsedContextLengthValue)
+  }
+
+  const nextContextReference =
+    parsedContextLengthValue !== undefined ? parsedContextLengthValue : next.contextLength
+  const nextMaxTokensReference =
+    parsedMaxTokensValue !== undefined ? parsedMaxTokensValue : next.maxTokens
+
+  if (patchHasContextLength) {
     const error = validateGenerationNumericField('contextLength', patch.contextLength, {
       maxTokens: nextMaxTokensReference
     })
     const numeric = toValidNonNegativeInteger(parsedContextLength)
     if (!error && numeric !== undefined) {
       next.contextLength = numeric
+      if (options.accepted) options.accepted.contextLength = true
     }
   }
 
-  if (Object.prototype.hasOwnProperty.call(patch, 'maxTokens')) {
+  if (patchHasMaxTokens) {
     const error = validateGenerationNumericField('maxTokens', patch.maxTokens, {
       contextLength: nextContextReference
     })
     const numeric = toValidNonNegativeInteger(parsedMaxTokens)
     if (!error && numeric !== undefined) {
       next.maxTokens = numeric
+      if (options.accepted) options.accepted.maxTokens = true
     }
   }
 

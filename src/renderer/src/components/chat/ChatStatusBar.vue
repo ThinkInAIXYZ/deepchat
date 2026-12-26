@@ -1278,6 +1278,8 @@ import {
   validateGenerationNumericField
 } from '@shared/utils/generationSettingsValidation'
 import {
+  AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP,
+  DEFAULT_MODEL_MAX_TOKENS,
   DEFAULT_MODEL_TIMEOUT,
   MODEL_TIMEOUT_MAX_MS,
   MODEL_TIMEOUT_MIN_MS,
@@ -1399,6 +1401,8 @@ const numericErrorId = useId()
 const draftModelSelection = ref<ModelSelection | null>(null)
 const permissionMode = ref<PermissionMode>('full_access')
 const localSettings = ref<SessionGenerationSettings | null>(null)
+const modelRawMaxTokens = ref<number | null>(null)
+const persistedMaxTokens = ref<number | null>(null)
 const loadedSettingsSelection = ref<ModelSelection | null>(null)
 const systemPromptList = ref<SystemPrompt[]>([])
 const isModelPanelOpen = ref(false)
@@ -1408,6 +1412,10 @@ const isOrchestrationCapabilityLoading = ref(false)
 const orchestrationCapabilityLoadFailed = ref(false)
 const isOrchestrationPolicySaving = ref(false)
 const isGenerationSettingsExpanded = ref(false)
+const isSessionSettingsPanelOpen = ref(false)
+const modelConfigStale = ref(false)
+let unsubscribeModelConfigChange: (() => void) | null = null
+let unsubscribeModelsChanged: (() => void) | null = null
 const modelSearchKeyword = ref('')
 
 const modelCapabilities = useModelCapabilities()
@@ -1427,6 +1435,10 @@ let generationSyncQueued = false
 let generationPersistTimer: ReturnType<typeof setTimeout> | null = null
 let pendingGenerationPatch: Partial<SessionGenerationSettings> = {}
 let generationPersistRequestToken = 0
+let activeGenerationPersistRequests = 0
+// This setup scope is per component instance; a remount gets a fresh guard.
+let isChatStatusBarUnmounted = false
+let skipNextDraftReasoningClears = false
 let generationLocalRevision = 0
 let orchestrationCapabilityRequestToken = 0
 let orchestrationPolicyRequestToken = 0
@@ -1440,6 +1452,10 @@ const {
   resetNumericInputFieldState,
   resetNumericInputState,
   hasNumericInputError,
+  hasNumericInputChanged,
+  hasNumericInputEdits,
+  activeNumericInput,
+  numericInputErrors,
   startNumericInputEdit,
   setNumericInputDraft,
   stopNumericInputEdit,
@@ -2270,7 +2286,7 @@ const resolveDefaultGenerationSettings = async (
   modelId: string,
   agentId: string = 'deepchat',
   capabilities: RendererModelCapabilities | null = null
-): Promise<SessionGenerationSettings> => {
+): Promise<{ settings: SessionGenerationSettings; rawMaxTokens: number }> => {
   const [agentConfig, modelConfig] = await Promise.all([
     resolveDeepChatAgentConfig(agentId),
     modelClient.getModelConfig(modelId, providerId)
@@ -2279,10 +2295,12 @@ const resolveDefaultGenerationSettings = async (
   const temperaturePolicy = capabilities?.requestPolicy.temperature
   const topPPolicy = capabilities?.requestPolicy.topP
   const portrait = capabilities?.reasoningPortrait ?? null
-  const { contextLength, maxTokens } = resolveModelTokenLimits(
-    toValidNonNegativeInteger(modelConfig.contextLength),
-    toValidNonNegativeInteger(modelConfig.maxTokens)
-  )
+  const modelContextLength = toValidNonNegativeInteger(modelConfig.contextLength)
+  const rawMaxTokens =
+    modelConfig.derivedMaxTokens === true
+      ? DEFAULT_MODEL_MAX_TOKENS
+      : toValidNonNegativeInteger(modelConfig.maxTokens)
+  const { contextLength, maxTokens } = resolveModelTokenLimits(modelContextLength, rawMaxTokens)
   const timeoutDefault = toValidNonNegativeInteger(modelConfig.timeout) ?? DEFAULT_MODEL_TIMEOUT
 
   const defaults: SessionGenerationSettings = {
@@ -2297,8 +2315,10 @@ const resolveDefaultGenerationSettings = async (
       timeoutDefault >= TIMEOUT_MIN && timeoutDefault <= TIMEOUT_MAX
         ? timeoutDefault
         : DEFAULT_MODEL_TIMEOUT,
-    maxTokens:
-      maxTokens <= contextLength ? maxTokens : resolveModelTokenLimits(contextLength).maxTokens
+    maxTokens: Math.max(
+      1,
+      Math.min(maxTokens, AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP, Math.floor(contextLength / 2))
+    )
   }
 
   const imageGeneration = normalizeImageGenerationOptions(modelConfig.imageGeneration)
@@ -2360,7 +2380,7 @@ const resolveDefaultGenerationSettings = async (
     }
   }
 
-  return defaults
+  return { settings: defaults, rawMaxTokens: rawMaxTokens ?? maxTokens }
 }
 
 const flushGenerationPatch = async () => {
@@ -2380,6 +2400,7 @@ const flushGenerationPatch = async () => {
 
   const requestToken = ++generationPersistRequestToken
   const localRevisionAtRequest = generationLocalRevision
+  activeGenerationPersistRequests += 1
   try {
     const updated = await sessionClient.updateSessionGenerationSettings(sessionId, patch)
     if (
@@ -2395,9 +2416,15 @@ const flushGenerationPatch = async () => {
       return
     }
     localSettings.value = { ...updated }
-    resetNumericInputState()
+    persistedMaxTokens.value = updated.persistedMaxTokens ?? null
+    if (!hasNumericInputEdits()) {
+      resetNumericInputState()
+    }
   } catch (error) {
     console.warn('[ChatStatusBar] Failed to update generation settings:', error)
+  } finally {
+    activeGenerationPersistRequests = Math.max(0, activeGenerationPersistRequests - 1)
+    refreshStaleGenerationSettings()
   }
 }
 
@@ -2490,8 +2517,29 @@ const updateLocalGenerationSettings = (patch: Partial<SessionGenerationSettings>
   scheduleGenerationPersist(normalizedPatch)
 }
 
+const deriveMaxTokensForContext = (
+  contextLength: number,
+  rawMaxTokens: number | null = modelRawMaxTokens.value
+): number | undefined => {
+  if (
+    rawMaxTokens === null ||
+    !Number.isFinite(rawMaxTokens) ||
+    !Number.isFinite(contextLength) ||
+    contextLength <= 0
+  ) {
+    return undefined
+  }
+  return Math.max(
+    1,
+    Math.min(rawMaxTokens, AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP, Math.floor(contextLength / 2))
+  )
+}
+
 const runSyncGenerationSettings = async () => {
+  if (isChatStatusBarUnmounted) return
   const token = ++generationSyncToken
+  const skipDraftReasoningClears = skipNextDraftReasoningClears
+  skipNextDraftReasoningClears = false
   clearPendingGenerationPersist()
   invalidateGenerationPersistResponses()
   resetNumericInputState()
@@ -2499,6 +2547,8 @@ const runSyncGenerationSettings = async () => {
 
   if (isAcpAgent.value) {
     localSettings.value = null
+    modelRawMaxTokens.value = null
+    persistedMaxTokens.value = null
     loadedSettingsSelection.value = null
     modelCapabilities.clear()
     return
@@ -2507,6 +2557,8 @@ const runSyncGenerationSettings = async () => {
   const selection = effectiveModelSelection.value
   if (!selection) {
     localSettings.value = null
+    modelRawMaxTokens.value = null
+    persistedMaxTokens.value = null
     loadedSettingsSelection.value = null
     modelCapabilities.clear()
     return
@@ -2518,26 +2570,38 @@ const runSyncGenerationSettings = async () => {
   }
 
   const sessionId = sessionStore.activeSessionId
+  const defaultAgentId = sessionId
+    ? (sessionStore.activeSession?.agentId ?? 'deepchat')
+    : (selectedDeepChatAgentId.value ?? 'deepchat')
+  const defaultSettingsPromise = resolveDefaultGenerationSettings(
+    selection.providerId,
+    selection.modelId,
+    defaultAgentId,
+    capabilities
+  ).catch((error) => {
+    console.warn('[ChatStatusBar] Failed to resolve default generation settings:', error)
+    return null
+  })
+
   if (sessionId) {
     try {
       const settings = await sessionClient.getSessionGenerationSettings(sessionId)
       if (token !== generationSyncToken) {
         return
       }
+      const defaultSettings = await defaultSettingsPromise
+      if (token !== generationSyncToken) {
+        return
+      }
+      const defaults = defaultSettings?.settings ?? null
+      modelRawMaxTokens.value = defaultSettings?.rawMaxTokens ?? null
       if (settings) {
         localSettings.value = { ...settings }
+        persistedMaxTokens.value = settings.persistedMaxTokens ?? null
         loadedSettingsSelection.value = { ...selection }
-      } else {
-        const defaults = await resolveDefaultGenerationSettings(
-          selection.providerId,
-          selection.modelId,
-          sessionStore.activeSession?.agentId ?? 'deepchat',
-          capabilities
-        )
-        if (token !== generationSyncToken) {
-          return
-        }
+      } else if (defaults) {
         localSettings.value = defaults
+        persistedMaxTokens.value = null
         loadedSettingsSelection.value = { ...selection }
       }
       return
@@ -2546,43 +2610,72 @@ const runSyncGenerationSettings = async () => {
     }
   }
 
-  const defaults = await resolveDefaultGenerationSettings(
-    selection.providerId,
-    selection.modelId,
-    selectedDeepChatAgentId.value ?? 'deepchat',
-    capabilities
-  )
-  if (token !== generationSyncToken) {
+  const defaultSettings = await defaultSettingsPromise
+  if (token !== generationSyncToken || !defaultSettings) {
     return
   }
+  const defaults = defaultSettings.settings
+  modelRawMaxTokens.value = defaultSettings.rawMaxTokens
   const draftOverrides = draftStore.toGenerationSettings()
+  const draftMaxTokens = draftStore.maxTokens
   const draftPortrait = capabilities?.reasoningPortrait
-  const draftUsesUnsetEffortDefault =
-    Boolean(draftPortrait?.budgetExclusiveWithEffort) ||
-    (supportsReasoningEffort(draftPortrait) &&
-      normalizeReasoningEffort(draftPortrait, getReasoningEffortDefault(draftPortrait)) ===
-        undefined)
+  const hasDraftThinkingBudget =
+    Boolean(draftOverrides) &&
+    Object.prototype.hasOwnProperty.call(draftOverrides, 'thinkingBudget')
+  const hasDraftReasoningEffort =
+    Boolean(draftOverrides) &&
+    Object.prototype.hasOwnProperty.call(draftOverrides, 'reasoningEffort')
   if (draftOverrides) {
-    if (
-      draftPortrait?.budgetExclusiveWithEffort &&
-      Object.prototype.hasOwnProperty.call(draftOverrides, 'thinkingBudget')
-    ) {
-      defaults.thinkingBudget = draftOverrides.thinkingBudget
-      if (draftOverrides.thinkingBudget !== undefined) defaults.reasoningEffort = undefined
+    const ordinaryDraftOverrides = { ...draftOverrides }
+    delete ordinaryDraftOverrides.contextLength
+    delete ordinaryDraftOverrides.maxTokens
+    delete ordinaryDraftOverrides.thinkingBudget
+    delete ordinaryDraftOverrides.reasoningEffort
+    Object.assign(defaults, ordinaryDraftOverrides)
+    if (Object.prototype.hasOwnProperty.call(draftOverrides, 'contextLength')) {
+      defaults.contextLength = draftOverrides.contextLength ?? defaults.contextLength
     }
-    if (
-      draftUsesUnsetEffortDefault &&
-      Object.prototype.hasOwnProperty.call(draftOverrides, 'reasoningEffort')
-    ) {
-      defaults.reasoningEffort =
-        draftOverrides.reasoningEffort === undefined
-          ? undefined
-          : normalizeReasoningEffort(draftPortrait, draftOverrides.reasoningEffort)
-      if (draftPortrait?.budgetExclusiveWithEffort && defaults.reasoningEffort !== undefined) {
-        defaults.thinkingBudget = undefined
+    if (Object.prototype.hasOwnProperty.call(draftOverrides, 'maxTokens')) {
+      defaults.maxTokens = draftOverrides.maxTokens ?? defaults.maxTokens
+    }
+    if (draftPortrait?.budgetExclusiveWithEffort) {
+      if (hasDraftThinkingBudget) {
+        defaults.thinkingBudget = draftOverrides.thinkingBudget
+        if (draftOverrides.thinkingBudget !== undefined) defaults.reasoningEffort = undefined
+      }
+      if (hasDraftReasoningEffort) {
+        defaults.reasoningEffort =
+          draftOverrides.reasoningEffort === undefined
+            ? undefined
+            : normalizeReasoningEffort(draftPortrait, draftOverrides.reasoningEffort)
+        if (defaults.reasoningEffort !== undefined) {
+          defaults.thinkingBudget = undefined
+        }
+      }
+    } else {
+      if (
+        hasDraftThinkingBudget &&
+        (draftOverrides.thinkingBudget !== undefined || !skipDraftReasoningClears)
+      ) {
+        defaults.thinkingBudget = draftOverrides.thinkingBudget
+      }
+      if (
+        hasDraftReasoningEffort &&
+        (draftOverrides.reasoningEffort !== undefined || !skipDraftReasoningClears)
+      ) {
+        defaults.reasoningEffort =
+          draftOverrides.reasoningEffort === undefined
+            ? undefined
+            : normalizeReasoningEffort(draftPortrait, draftOverrides.reasoningEffort)
       }
     }
   }
+  if (draftMaxTokens === undefined) {
+    defaults.maxTokens =
+      deriveMaxTokensForContext(defaults.contextLength, defaultSettings.rawMaxTokens) ??
+      defaults.maxTokens
+  }
+  persistedMaxTokens.value = draftMaxTokens ?? null
   localSettings.value = defaults
   loadedSettingsSelection.value = { ...selection }
 }
@@ -2782,6 +2875,8 @@ watch(isModelPanelOpen, (open) => {
 })
 
 onBeforeUnmount(() => {
+  isChatStatusBarUnmounted = true
+  generationSyncToken += 1
   orchestrationCapabilityRequestToken += 1
   orchestrationPolicyRequestToken += 1
   clearPendingGenerationPersist()
@@ -2790,6 +2885,10 @@ onBeforeUnmount(() => {
   cancelAcpConfigSyncTask = null
   unsubscribeAcpConfigOptionsReady?.()
   unsubscribeAcpConfigOptionsReady = null
+  unsubscribeModelConfigChange?.()
+  unsubscribeModelConfigChange = null
+  unsubscribeModelsChanged?.()
+  unsubscribeModelsChanged = null
 })
 
 onMounted(() => {
@@ -2896,6 +2995,7 @@ async function changeModelSelection(
 
   try {
     clearPendingGenerationPersist()
+    skipNextDraftReasoningClears = true
     draftStore.updateGenerationSettings(clearedDraftModelOverrides)
     draftModelSelection.value = { providerId, modelId }
     draftStore.providerId = providerId
@@ -2903,6 +3003,7 @@ async function changeModelSelection(
     await configClient.setSetting('preferredModel', { providerId, modelId })
     return { applied: true, selectionChanged: true, previousSelection }
   } catch (error) {
+    skipNextDraftReasoningClears = false
     draftModelSelection.value = previousDraftSelection
     draftStore.providerId = previousDraftProviderId
     draftStore.modelId = previousDraftModelId
@@ -2937,12 +3038,90 @@ async function retryModelOptionsInitialization() {
   await ensureCompleteModelOptionsReady()
 }
 
-function handleSessionPanelOpenChange(open: boolean) {
-  if (!open || !showSystemPromptSection.value) {
+function hasBlockingGenerationSettingsEdit(): boolean {
+  return (
+    activeNumericInput.value !== null ||
+    generationPersistTimer !== null ||
+    activeGenerationPersistRequests > 0 ||
+    Object.keys(pendingGenerationPatch).length > 0 ||
+    Object.values(numericInputErrors.value).some(Boolean)
+  )
+}
+
+function refreshStaleGenerationSettings() {
+  if (
+    isChatStatusBarUnmounted ||
+    !modelConfigStale.value ||
+    isAcpAgent.value ||
+    !localSettings.value ||
+    !(isSessionSettingsPanelOpen.value || isGenerationSettingsExpanded.value) ||
+    hasBlockingGenerationSettingsEdit()
+  ) {
     return
   }
-  void reloadSystemPrompts()
+  modelConfigStale.value = false
+  syncGenerationSettings()
 }
+
+function handleSessionPanelOpenChange(open: boolean) {
+  isSessionSettingsPanelOpen.value = open
+  if (!open) {
+    return
+  }
+  if (showSystemPromptSection.value) {
+    void reloadSystemPrompts()
+  }
+  refreshStaleGenerationSettings()
+}
+
+watch(activeNumericInput, (field) => {
+  if (field === null) {
+    refreshStaleGenerationSettings()
+  }
+})
+
+watch(isGenerationSettingsExpanded, (open) => {
+  if (open) {
+    refreshStaleGenerationSettings()
+  }
+})
+
+unsubscribeModelConfigChange =
+  modelClient.onModelConfigChanged?.((payload) => {
+    const selection = effectiveModelSelection.value
+    if (!selection) {
+      return
+    }
+    if (payload.changeType !== 'imported') {
+      if (!payload.providerId || !payload.modelId) {
+        return
+      }
+      if (
+        payload.providerId.toLowerCase() !== selection.providerId.toLowerCase() ||
+        payload.modelId.toLowerCase() !== selection.modelId.toLowerCase()
+      ) {
+        return
+      }
+    }
+    modelConfigStale.value = true
+    refreshStaleGenerationSettings()
+  }) ?? null
+
+unsubscribeModelsChanged =
+  modelClient.onModelsChanged?.((payload) => {
+    const selection = effectiveModelSelection.value
+    if (!selection) {
+      return
+    }
+    if (
+      payload.providerId &&
+      payload.providerId.toLowerCase() !== selection.providerId.toLowerCase()
+    ) {
+      return
+    }
+    modelConfigStale.value = true
+    refreshStaleGenerationSettings()
+  }) ?? null
 
 function onSystemPromptSelect(optionId: string) {
   if (!hasLoadedGenerationSettingsForCurrentSelection.value || !localSettings.value) {
@@ -2954,6 +3133,10 @@ function onSystemPromptSelect(optionId: string) {
   }
   updateLocalGenerationSettings({ systemPrompt: option.content })
 }
+
+const isContextOutputAuto = computed(
+  () => localSettings.value !== null && persistedMaxTokens.value === null
+)
 
 const commitNumericField = (
   field: GenerationNumericField,
@@ -2967,7 +3150,10 @@ const commitNumericField = (
 
   const error = validateGenerationNumericField(field, rawValue, {
     contextLength: localSettings.value.contextLength,
-    maxTokens: usesChatGPTPlan.value ? undefined : localSettings.value.maxTokens,
+    maxTokens:
+      usesChatGPTPlan.value || (field === 'contextLength' && isContextOutputAuto.value)
+        ? undefined
+        : (persistedMaxTokens.value ?? localSettings.value.maxTokens),
     thinkingBudgetRange: modelCapabilities.budgetRange.value ?? undefined
   })
   if (error) {
@@ -3102,6 +3288,7 @@ function stepContextLength(direction: -1 | 1) {
   if (committed === undefined) {
     return
   }
+  applyAutoContextOutput(committed)
   updateLocalGenerationSettings(contextLengthPatch(committed))
   resetNumericInputFieldState('contextLength')
 }
@@ -3113,15 +3300,32 @@ function contextLengthPatch(contextLength: number): Partial<SessionGenerationSet
     : { contextLength }
 }
 
+function applyAutoContextOutput(contextLength: number) {
+  const settings = localSettings.value
+  if (!settings || !isContextOutputAuto.value) {
+    return
+  }
+  const autoTokens = deriveMaxTokensForContext(contextLength)
+  if (autoTokens !== undefined) {
+    settings.maxTokens = autoTokens
+  }
+}
+
 function onContextLengthInput(value: string | number) {
   setNumericInputDraft('contextLength', value)
 }
 
 function commitContextLengthInput() {
+  if (!hasNumericInputChanged('contextLength') && !hasNumericInputError('contextLength')) {
+    stopNumericInputEdit('contextLength')
+    resetNumericInputFieldState('contextLength')
+    return
+  }
   const next = commitNumericField('contextLength', numericInputDrafts.value.contextLength)
   if (next === undefined) {
     return
   }
+  applyAutoContextOutput(next)
   updateLocalGenerationSettings(contextLengthPatch(next))
   resetNumericInputFieldState('contextLength')
 }
@@ -3138,6 +3342,7 @@ function stepMaxTokens(direction: -1 | 1) {
   if (committed === undefined) {
     return
   }
+  persistedMaxTokens.value = committed
   updateLocalGenerationSettings({ maxTokens: committed })
   resetNumericInputFieldState('maxTokens')
 }
@@ -3147,10 +3352,16 @@ function onMaxTokensInput(value: string | number) {
 }
 
 function commitMaxTokensInput() {
+  if (!hasNumericInputChanged('maxTokens') && !hasNumericInputError('maxTokens')) {
+    stopNumericInputEdit('maxTokens')
+    resetNumericInputFieldState('maxTokens')
+    return
+  }
   const next = commitNumericField('maxTokens', numericInputDrafts.value.maxTokens)
   if (next === undefined) {
     return
   }
+  persistedMaxTokens.value = next
   updateLocalGenerationSettings({ maxTokens: next })
   resetNumericInputFieldState('maxTokens')
 }

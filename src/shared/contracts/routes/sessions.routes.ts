@@ -1151,7 +1151,9 @@ export const sessionsGetGenerationSettingsRoute = defineRouteContract({
   name: 'sessions.getGenerationSettings',
   input: sessionIdPayloadSchema(),
   output: z.object({
-    settings: SessionGenerationSettingsSchema.nullable()
+    settings: SessionGenerationSettingsSchema.extend({
+      persistedMaxTokens: z.number().int().nullable().optional()
+    }).nullable()
   })
 })
 
@@ -1190,6 +1192,8 @@ export const sessionsUpdateGenerationSettingsRoute = defineRouteContract({
     settings: SessionGenerationSettingsPatchSchema
   }),
   output: z.object({
-    settings: SessionGenerationSettingsSchema
+    settings: SessionGenerationSettingsSchema.extend({
+      persistedMaxTokens: z.number().int().nullable().optional()
+    })
   })
 })

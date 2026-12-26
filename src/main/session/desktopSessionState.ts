@@ -13,7 +13,8 @@ import {
   resolveForkSessionGenerationSettings,
   sanitizeGenerationSettings,
   buildPersistedGenerationSettingsPatch,
-  buildPersistedGenerationSettingsReplacement
+  buildPersistedGenerationSettingsReplacement,
+  type GenerationSettingsFieldAcceptance
 } from '@/agent/shared/generationSettings'
 import { resolveProviderModelRuntimeFacts } from '@/agent/shared/providerModelRuntimeFacts'
 
@@ -37,6 +38,7 @@ export class DesktopSessionState implements SessionStatePort {
       config.modelId
     )
     const requestedSettings = config.generationSettings ?? {}
+    const accepted: GenerationSettingsFieldAcceptance = {}
     const settings = await sanitizeGenerationSettings(
       this.options.providerSettings,
       this.options.promptSettings,
@@ -44,12 +46,14 @@ export class DesktopSessionState implements SessionStatePort {
       config.modelId,
       requestedSettings,
       undefined,
-      capabilityContext
+      capabilityContext,
+      { accepted }
     )
     const persistedSettings = buildPersistedGenerationSettingsReplacement(
       settings,
       requestedSettings,
-      capabilityContext.capabilitySnapshot
+      capabilityContext.capabilitySnapshot,
+      accepted
     )
     this.options.database.getDatabase().transaction(() => {
       this.options.database.deepchatSessionsTable.create(
@@ -93,8 +97,9 @@ export class DesktopSessionState implements SessionStatePort {
     this.options.database.deepchatSessionsTable.updatePermissionMode(sessionId, mode)
   }
   async getGenerationSettings(sessionId: string): Promise<SessionGenerationSettings | null> {
-    if (!this.options.database.deepchatSessionsTable.get(sessionId)) return null
-    return resolveSessionGenerationSettings(
+    const row = this.options.database.deepchatSessionsTable.get(sessionId)
+    if (!row) return null
+    const settings = await resolveSessionGenerationSettings(
       {
         providerSettings: this.options.providerSettings,
         promptSettings: this.options.promptSettings,
@@ -102,6 +107,7 @@ export class DesktopSessionState implements SessionStatePort {
       },
       sessionId
     )
+    return { ...settings, persistedMaxTokens: row.max_tokens }
   }
   async getForkGenerationSettings(
     sessionId: string
@@ -134,23 +140,44 @@ export class DesktopSessionState implements SessionStatePort {
       sessionId,
       capabilityContext
     )
+    const baseWithPersistedLimits: SessionGenerationSettings = {
+      ...base,
+      ...(row.context_length !== null ? { contextLength: row.context_length } : {}),
+      ...(row.max_tokens !== null ? { maxTokens: row.max_tokens } : {})
+    }
+    const accepted: GenerationSettingsFieldAcceptance = {}
     const settings = await sanitizeGenerationSettings(
       this.options.providerSettings,
       this.options.promptSettings,
       row.provider_id,
       row.model_id,
       patch,
-      base,
-      capabilityContext
+      baseWithPersistedLimits,
+      capabilityContext,
+      { baseMaxTokensExplicit: row.max_tokens !== null, accepted }
     )
     const current = this.require(sessionId)
     if (current.provider_id !== row.provider_id || current.model_id !== row.model_id)
       throw new Error('Session model changed while updating generation settings')
-    this.options.database.deepchatSessionsTable.updateGenerationSettings(
-      sessionId,
-      buildPersistedGenerationSettingsPatch(patch, settings, capabilityContext.capabilitySnapshot)
+    const persistedPatch = buildPersistedGenerationSettingsPatch(
+      patch,
+      settings,
+      capabilityContext.capabilitySnapshot,
+      accepted
     )
-    return settings
+    this.options.database.deepchatSessionsTable.updateGenerationSettings(sessionId, persistedPatch)
+    const updated = this.options.database.deepchatSessionsTable.get(sessionId)
+    if (!updated) throw new Error(`Session ${sessionId} not found`)
+    const resolved = await resolveSessionGenerationSettings(
+      {
+        providerSettings: this.options.providerSettings,
+        promptSettings: this.options.promptSettings,
+        readPersisted: () => updated
+      },
+      sessionId,
+      capabilityContext
+    )
+    return { ...resolved, persistedMaxTokens: updated.max_tokens }
   }
   async setSessionProjectDir(sessionId: string, projectDir: string | null): Promise<void> {
     this.require(sessionId)
@@ -178,6 +205,7 @@ export class DesktopSessionState implements SessionStatePort {
       config.modelId
     )
     const requestedSettings = config.generationSettings ?? {}
+    const accepted: GenerationSettingsFieldAcceptance = {}
     const settings = await sanitizeGenerationSettings(
       this.options.providerSettings,
       this.options.promptSettings,
@@ -185,12 +213,14 @@ export class DesktopSessionState implements SessionStatePort {
       config.modelId,
       requestedSettings,
       undefined,
-      capabilityContext
+      capabilityContext,
+      { accepted }
     )
     const persistedSettings = buildPersistedGenerationSettingsReplacement(
       settings,
       requestedSettings,
-      capabilityContext.capabilitySnapshot
+      capabilityContext.capabilitySnapshot,
+      accepted
     )
     this.options.database.getDatabase().transaction(() => {
       this.require(sessionId)

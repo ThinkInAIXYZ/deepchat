@@ -38,7 +38,6 @@ const SPECIAL_CONCAT_CHAR = '-_-'
 
 const MINIMAX_M3_CONTEXT_LENGTH = 1_000_000
 const ANTHROPIC_FALLBACK_CONTEXT_LENGTH = 200_000
-const ANTHROPIC_FALLBACK_MAX_TOKENS = 64_000
 const ACP_FALLBACK_CONTEXT_LENGTH = 8192
 const ACP_FALLBACK_MAX_TOKENS = 4096
 
@@ -193,8 +192,7 @@ export class ModelConfigHelper {
     ) {
       return {
         ...DEFAULT_MODEL_CAPABILITY_FALLBACKS,
-        contextLength: ANTHROPIC_FALLBACK_CONTEXT_LENGTH,
-        maxTokens: resolveDerivedModelMaxTokens(ANTHROPIC_FALLBACK_MAX_TOKENS)
+        contextLength: ANTHROPIC_FALLBACK_CONTEXT_LENGTH
       }
     }
 
@@ -484,16 +482,29 @@ export class ModelConfigHelper {
       }
     }
 
+    const userDerivedMaxTokens = userConfig?.derivedMaxTokens === true
+    const factsForMerge =
+      userDerivedMaxTokens && providerFacts?.isCustom
+        ? { ...providerFacts, maxTokens: undefined }
+        : providerFacts
+    const baseWithFacts = this.applyProviderFacts(finalConfig, factsForMerge)
     const merged = {
-      ...this.applyProviderFacts(finalConfig, providerFacts),
+      ...baseWithFacts,
       ...definedConfigFields(userConfig)
     }
-    // A context-only override changes the budget only if no source supplied an output limit.
-    return this.applyProviderSpecificPolicies(providerId, modelId, {
+    const outputMaxTokens = userDerivedMaxTokens ? baseWithFacts.maxTokens : merged.maxTokens
+    const derivedMaxTokens = outputMaxTokens === undefined
+    const resolved: ModelConfig = {
       ...merged,
-      ...resolveModelTokenLimits(merged.contextLength, merged.maxTokens),
+      ...resolveModelTokenLimits(merged.contextLength, outputMaxTokens),
       isUserDefined: Boolean(userConfig)
-    })
+    }
+    if (derivedMaxTokens) {
+      resolved.derivedMaxTokens = true
+    } else {
+      delete resolved.derivedMaxTokens
+    }
+    return this.applyProviderSpecificPolicies(providerId, modelId, resolved)
   }
 
   prepareModelConfig(modelId: string, providerId: string, config: ModelConfig): IModelConfig {
