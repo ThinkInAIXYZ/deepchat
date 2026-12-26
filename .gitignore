@@ -7,12 +7,6 @@ package-lock.json
 yarn.lock
 .vscode
 .idea
-build/linuxarm.json
-build/linuxx64.json
-build/macarm.json
-build/macx64.json
-build/winarm.json
-build/winx64.json
 build/bundled-plugins/
 build/managed-helpers/
 runtime/**/*
@@ -22,14 +16,11 @@ plugins/*/runtime/**/*
 .env.local
 .npmrc
 .claude/settings.local.json
-playwright-report/
-test-results/
 .deepchat/
 
 *.tsbuildinfo
 
 native/**/target/
-native/dim-source/
 apps/desktop-nsh/.nsh/
 apps/desktop-nsh/target/
 apps/desktop-nsh/ext/**/target/

@@ -640,12 +640,9 @@ Windows和Linux通过GitHub Action打包。
 
 ```bash
 $ pnpm install
-$ pnpm run installRuntime
-# 如果出现错误：No module named 'distutils'
-$ pip install setuptools
 ```
 
-* For Windows: 为允许非管理员用户创建符号链接和硬链接，请在设置中开启``开发者模式``或使用管理员账号，否则 ``pnpm`` 操作将失败。
+本地开发需要安装 [NSH CLI](https://nsh.dev/) 与 Rust 工具链（Windows 另需 Visual Studio C++ Build Tools；Linux 需 GTK4 / WebKitGTK 6 / libsecret 开发库）。
 
 ### 开始开发
 
@@ -653,28 +650,18 @@ $ pip install setuptools
 $ pnpm run dev
 ```
 
-开发需要仓库固定的 Rust 工具链（Windows 还需 Visual Studio C++ Build Tools）。
-`pnpm dev` 会先准备固定运行时和原生宿主，再启动 Electron。首次需要网络并构建宿主；之后复用已验证的本地资源，直到运行时源码或版本锁发生变化。正式安装包内置这些运行时，用户无需安装 Rust。
+`pnpm run dev` 直接通过 `nsh run apps/desktop-nsh` 启动原生界面与进程内 Rust 核心；正式安装包内置原生运行时，普通用户无需安装 Rust 或 Node.js。
 
-### 构建
+### 打包构建
 
 ```bash
-# Windows
-$ pnpm run build:win
+# 为当前平台打包
+$ pnpm run package
 
-# macOS
-$ pnpm run build:mac
-
-# Linux
-$ pnpm run build:linux
-
-# 指定架构打包
-$ pnpm run build:win:x64
-$ pnpm run build:win:arm64
-$ pnpm run build:mac:x64
-$ pnpm run build:mac:arm64
-$ pnpm run build:linux:x64
-$ pnpm run build:linux:arm64
+# 指定平台与架构打包
+$ node scripts/package-nsh.mjs --target macos --arch arm64
+$ node scripts/package-nsh.mjs --target windows --arch x64
+$ node scripts/package-nsh.mjs --target linux --arch x64 --format appimage
 ```
 
 贡献者设置和验证流程请参阅[贡献指南](./CONTRIBUTING.zh.md)。
@@ -687,7 +674,7 @@ DeepChat是一个活跃的开源社区项目，我们欢迎各种形式的贡献
 - 💡 [提交功能建议](https://github.com/ThinkInAIXYZ/deepchat/issues)
 - 🔧 [提交代码改进](https://github.com/ThinkInAIXYZ/deepchat/pulls)
 - 📚 [完善文档](https://github.com/ThinkInAIXYZ/deepchat/wiki)
-- 🌍 [帮助翻译](https://github.com/ThinkInAIXYZ/deepchat/tree/main/src/renderer/src/i18n)
+- 🌍 [帮助翻译](https://github.com/ThinkInAIXYZ/deepchat/tree/main/apps/desktop-nsh/i18n)
 
 查看[贡献指南](./CONTRIBUTING.zh.md)了解更多参与项目的方式。
 
@@ -707,9 +694,8 @@ DeepChat是一个活跃的开源社区项目，我们欢迎各种形式的贡献
 
 本项目的构建得益于这些优秀的开源库和项目：
 
-- [Vue](https://vuejs.org/)
-- [Electron](https://www.electronjs.org/)
-- [Electron-Vite](https://electron-vite.org/)
+- [NSH](https://nsh.dev/)
+- [Rust](https://www.rust-lang.org/)
 - [oxlint](https://github.com/oxc-project/oxc)
 - [Bub](https://github.com/bubbuild/bub)，其 tape model 启发了 DeepChat 的 session tape 设计。如果你对底层 tape 架构感兴趣，推荐访问 [tape.systems](https://tape.systems/)。
 

@@ -49,34 +49,39 @@ jobs:
           node scripts/check-commit-metadata.mjs --range "$BASE_SHA" "$HEAD_SHA"
           pnpm exec commitlint --from "$BASE_SHA" --to "$HEAD_SHA"
 
-      - name: Check provider preset scope
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: node scripts/ci/check-provider-scope.mjs "$BASE_SHA" "$HEAD_SHA"
-
       - name: Lint
         run: pnpm run lint
 
       - name: Check formatting
         run: pnpm run format:check
 
-      - name: Check translations
-        run: pnpm run i18n
+      - name: Check zero-Electron/Vue guard
+        run: pnpm run check:core-no-electron
 
-      - name: Check renderer architecture baseline
-        run: pnpm run architecture:renderer-baseline:check
+      - name: Check NSH locales & icons
+        run: |
+          pnpm run i18n:validate
+          pnpm run nsh:locales:check
+          pnpm run nsh:icons:check
 
-      - name: Check generated icon collections
-        run: pnpm run icons:check
-
-      - name: Typecheck
+      - name: Typecheck shared & CLI
         run: pnpm run typecheck
 
-  test-main:
+      - name: Verify package.json & nsh.json version parity
+        run: |
+          node -e "
+            const fs = require('fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            const nsh = JSON.parse(fs.readFileSync('apps/desktop-nsh/nsh.json', 'utf8'));
+            if (pkg.version !== nsh.version) {
+              throw new Error('Version mismatch: package.json=' + pkg.version + ' vs nsh.json=' + nsh.version);
+            }
+          "
+
+  test-shared:
     if: *check-pr
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -94,175 +99,44 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Install dim release and plugin runtime
-        run: pnpm run installRuntime:dim
+      - name: Run shared, CLI, NSH & script Vitest suites
+        run: pnpm test
 
-      - name: Install pinned Rust toolchain
-        run: rustup toolchain install 1.98.1 --profile minimal
+      - name: Build CLI bundle
+        run: pnpm run cli:build
 
-      - name: Cache dim Rust dependencies
+  test-rust:
+    if: *check-pr
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+
+      - name: Install Linux GTK4 / WebKitGTK 6 / libsecret dev dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsecret-1-dev pkg-config
+
+      - name: Cache Cargo registry and build targets
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            native/dim-host/target
-          key: ${{ runner.os }}-dim-rust-1.98.1-dev0-${{ hashFiles('native/dim-host/Cargo.lock', 'resources/dim-native-host-lock.json') }}
+            native/deepchat-infra/target
+            native/deepchat-storage/target
+            native/deepchat-core/target
+            apps/desktop-nsh/ext/deepchat-native/target
+          key: ${{ runner.os }}-deepchat-rust-${{ hashFiles('native/**/Cargo.toml', 'apps/desktop-nsh/ext/deepchat-native/Cargo.toml') }}
 
-      - name: Build pinned dim native host
-        env:
-          RUSTUP_TOOLCHAIN: 1.98.1
-          CARGO_BUILD_JOBS: '2'
-          CARGO_PROFILE_DEV_DEBUG: '0'
-          CARGO_INCREMENTAL: '0'
-        run: pnpm run build:dim-host --dev
-
-      - name: Test dim native host
-        env:
-          RUSTUP_TOOLCHAIN: 1.98.1
-          CARGO_BUILD_JOBS: '2'
-          CARGO_PROFILE_DEV_DEBUG: '0'
-          CARGO_INCREMENTAL: '0'
-        run: cargo test --manifest-path native/dim-host/Cargo.toml
-
-      - name: Test main process
-        run: pnpm run test:main
-
-      - name: Verify actual dim Rust owners
-        run: pnpm run test:harness:node
-
-  test-renderer:
-    if: *check-pr
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          persist-credentials: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
-        with:
-          node-version: '24.22.1'
-          package-manager-cache: false
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Test renderer
-        run: pnpm run test:renderer
-        env:
-          NODE_OPTIONS: --max-old-space-size=6144
-
-  build:
-    if: *check-pr
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          persist-credentials: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
-        with:
-          node-version: '24.22.1'
-          package-manager-cache: false
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build
-        run: pnpm run build
-
-  test-native-memory:
-    if: *check-pr
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          persist-credentials: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
-        with:
-          node-version: '24.22.1'
-          package-manager-cache: false
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Install and verify DuckDB VSS
+      - name: Run Rust native core & extension test suites
         run: |
-          pnpm run installRuntime:duckdb:vss:linux:x64
-          pnpm run smoke:duckdb:vss -- --platform linux --arch x64
-
-      - name: Validate portable memory behavior
-        run: pnpm run test:memory
-
-      - name: Smoke native SQLite
-        run: node scripts/smoke-memory-native-sqlite.js
-
-      - name: Validate native Tape storage
-        env:
-          DEEPCHAT_REQUIRE_NATIVE_SQLITE: '1'
-        run: >-
-          pnpm exec vitest --config vitest.config.ts --run
-          test/main/tape/compactionUsage.test.ts
-          test/main/tape/skillMaterialization.test.ts
-          test/main/tape/executionJournal.test.ts
-          test/main/tape/taskContractPersistence.test.ts
-          test/main/tape/traceInspector.test.ts
-          test/main/session/data/tapeLifecycle.test.ts
-          test/main/session/data/tapeLineage.test.ts
-          test/main/session/data/tapeRecall.test.ts
-          test/main/session/data/tapeTableMockContract.test.ts
-          test/main/session/data/tapeToolSurfacePersistence.test.ts
-          test/main/session/data/tapeViewReplay.test.ts
-          test/main/session/data/tables/deepchatTapeEntriesTable.test.ts
-          test/main/session/data/tables/deepchatPendingInputsTable.test.ts
-          test/main/session/data/messageContent.test.ts
-          test/main/session/data/transcriptAtomicity.test.ts
-          test/main/session/data/transcriptProjection.test.ts
-
-      - name: Validate encrypted OCR artifact storage
-        env:
-          DEEPCHAT_REQUIRE_NATIVE_SQLITE: '1'
-        run: pnpm exec vitest --config vitest.config.ts --run test/main/ocr/ocrArtifactStore.test.ts test/main/ocr/documentOcrArtifactStore.test.ts
-
-      - name: Validate native memory storage
-        env:
-          DEEPCHAT_REQUIRE_NATIVE_SQLITE: '1'
-          DEEPCHAT_REQUIRE_NATIVE_DUCKDB_VSS: '1'
-        run: pnpm exec vitest --config vitest.config.memory-native.ts --run
-
-      - name: Validate memory retrieval quality
-        env:
-          DEEPCHAT_REQUIRE_NATIVE_SQLITE: '1'
-        run: pnpm run test:memory:eval
-
-      - name: Validate memory performance bounds
-        env:
-          DEEPCHAT_REQUIRE_NATIVE_SQLITE: '1'
-        run: pnpm run test:main:memory-perf
-
-      - name: Upload memory retrieval report
-        if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: memory-retrieval-v1
-          path: test-results/memory/retrieval-v1.json
-          if-no-files-found: error
+          cargo test --manifest-path native/deepchat-infra/Cargo.toml
+          cargo test --manifest-path native/deepchat-storage/Cargo.toml
+          cargo test --manifest-path native/deepchat-core/Cargo.toml
+          cargo test --manifest-path apps/desktop-nsh/ext/deepchat-native/Cargo.toml
 
   pr-required:
     # Keep a skipped metadata edit out of the required check's history.
@@ -270,10 +144,8 @@ jobs:
     if: always() && (github.event.action != 'edited' || github.event.changes.base)
     needs:
       - static
-      - test-main
-      - test-renderer
-      - test-native-memory
-      - build
+      - test-shared
+      - test-rust
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -281,10 +153,8 @@ jobs:
         shell: bash
         env:
           STATIC_RESULT: ${{ needs.static.result }}
-          TEST_MAIN_RESULT: ${{ needs.test-main.result }}
-          TEST_RENDERER_RESULT: ${{ needs.test-renderer.result }}
-          TEST_NATIVE_MEMORY_RESULT: ${{ needs.test-native-memory.result }}
-          BUILD_RESULT: ${{ needs.build.result }}
+          TEST_SHARED_RESULT: ${{ needs.test-shared.result }}
+          TEST_RUST_RESULT: ${{ needs.test-rust.result }}
         run: |
           set -euo pipefail
 
@@ -299,10 +169,8 @@ jobs:
           }
 
           require_success "static" "${STATIC_RESULT}"
-          require_success "test-main" "${TEST_MAIN_RESULT}"
-          require_success "test-renderer" "${TEST_RENDERER_RESULT}"
-          require_success "test-native-memory" "${TEST_NATIVE_MEMORY_RESULT}"
-          require_success "build" "${BUILD_RESULT}"
+          require_success "test-shared" "${TEST_SHARED_RESULT}"
+          require_success "test-rust" "${TEST_RUST_RESULT}"
 
           if (( ${#failures[@]} > 0 )); then
             printf 'Required PR checks did not pass:\n' >&2

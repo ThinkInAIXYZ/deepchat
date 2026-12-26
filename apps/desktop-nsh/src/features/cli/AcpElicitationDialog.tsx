@@ -6,7 +6,7 @@ import type {
   AcpElicitationView
 } from '@shared/types/acp-elicitation'
 import { isValidElicitationFormat } from '@shared/types/elicitation'
-import { createAcpExtensionsClient } from '../../../../../src/renderer/api/AcpExtensionsClient'
+import { createAcpExtensionsClient } from '../../api'
 import { coreStatus } from '../../api'
 import { Badge, Button, Checkbox, Dialog, InlineError, Input, RadioGroup, tr } from '../../ui'
 

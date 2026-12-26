@@ -7,12 +7,15 @@ on:
         description: Release tag (for example, v1.3.0 or v1.2.1-beta.2).
         required: true
         type: string
+  push:
+    tags:
+      - v*.*.*
 
 permissions:
   contents: read
 
 concurrency:
-  group: nsh-release-${{ inputs.tag }}
+  group: nsh-release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -43,14 +46,26 @@ jobs:
       - name: Validate release tag, package.json, nsh.json, and CHANGELOG.md
         id: release
         env:
-          RELEASE_TAG: ${{ inputs.tag }}
+          DISPATCH_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
+          if [[ "${EVENT_NAME}" == 'workflow_dispatch' ]]; then
+            RELEASE_TAG="${DISPATCH_TAG}"
+          else
+            RELEASE_TAG="${REF_NAME}"
+          fi
           if [[ -z "${RELEASE_TAG}" ]] || ! git check-ref-format "refs/tags/${RELEASE_TAG}" >/dev/null; then
             echo 'Release tag is missing or invalid.' >&2
             exit 1
           fi
           git fetch --force --tags origin
           source_sha="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          if ! git merge-base --is-ancestor "${source_sha}" origin/main; then
+            echo 'Release tags must resolve to commits reachable from origin/main.' >&2
+            exit 1
+          fi
           git checkout --detach "${source_sha}"
 
           node scripts/ci/release-preflight.mjs \

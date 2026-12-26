@@ -18,43 +18,43 @@ case "$0" in
 esac
 script_dir=$(CDPATH= cd -P -- "$script_dir" && pwd)
 cli_module="$script_dir/deepchat.mjs"
-electron_host=""
+node_bin=""
 for candidate in \\
-  "$script_dir/../../../MacOS/DeepChat" \\
-  "$script_dir/../../../deepchat.bin" \\
-  "$script_dir/../../../DeepChat" \\
-  "$script_dir/../../../deepchat" \\
-  "$script_dir/../../../DeepChat.exe" \\
-  "$script_dir/../../node_modules/electron/dist/Electron.app/Contents/MacOS/Electron" \\
-  "$script_dir/../../node_modules/electron/dist/electron" \\
-  "$script_dir/../../node_modules/electron/dist/electron.exe"
+  "$script_dir/../runtime/node/bin/node" \\
+  "$script_dir/../../runtime/node/bin/node"
 do
   if [ -f "$candidate" ] && [ -x "$candidate" ]; then
-    electron_host="$candidate"
+    node_bin="$candidate"
     break
   fi
 done
-if [ -n "$electron_host" ] && [ -f "$cli_module" ]; then
-  ELECTRON_RUN_AS_NODE=1 exec "$electron_host" "$cli_module" "$@"
+if [ -z "$node_bin" ] && command -v node >/dev/null 2>&1; then
+  node_bin=$(command -v node)
 fi
-echo "DeepChat CLI bundled resources are unavailable." >&2
+if [ -n "$node_bin" ] && [ -f "$cli_module" ]; then
+  exec "$node_bin" "$cli_module" "$@"
+fi
+echo "DeepChat CLI requires Node.js (bundled runtime/node or node on PATH)." >&2
 exit 127
 `
 
 export const WINDOWS_LAUNCHER = `@echo off\r
 setlocal\r
 set "cli_module=%~dp0deepchat.mjs"\r
-set "electron_host=%~dp0..\\..\\node_modules\\electron\\dist\\electron.exe"\r
-if not exist "%electron_host%" set "electron_host=%~dp0..\\..\\..\\DeepChat.exe"\r
-if not exist "%electron_host%" set "electron_host=%~dp0..\\..\\..\\DeepChat"\r
-if not exist "%electron_host%" goto missing_runtime\r
-if exist "%electron_host%\\" goto missing_runtime\r
+set "node_bin=%~dp0..\\runtime\\node\\node.exe"\r
+if not exist "%node_bin%" set "node_bin=%~dp0..\\..\\runtime\\node\\node.exe"\r
+if exist "%node_bin%" goto run_cli\r
+for /f "delims=" %%i in ('where node 2^>nul') do (\r
+  set "node_bin=%%i"\r
+  goto run_cli\r
+)\r
+goto missing_runtime\r
+:run_cli\r
 if not exist "%cli_module%" goto missing_runtime\r
-set ELECTRON_RUN_AS_NODE=1\r
-"%electron_host%" "%cli_module%" %*\r
+"%node_bin%" "%cli_module%" %*\r
 exit /b %errorlevel%\r
 :missing_runtime\r
-echo DeepChat CLI bundled resources are unavailable. 1>&2\r
+echo DeepChat CLI requires Node.js (bundled runtime/node or node on PATH). 1>&2\r
 exit /b 127\r
 `
 

@@ -2,6 +2,7 @@
   "ignorePatterns": [
     "**/node_modules",
     "**/dist",
+    "**/dist-nsh",
     "**/out",
     ".gitignore",
     ".github",
@@ -18,26 +19,15 @@
     "!src/shared/contracts/routes/mcp.routes.ts",
     "!src/shared/types/core/mcp.ts",
     "!src/shared/types/mcp.ts",
-    "src/shadcn/**",
     "apps/desktop-nsh/.nsh/**",
+    "apps/desktop-nsh/i18n/**",
     "apps/desktop-nsh/locales/**",
     "apps/desktop-nsh/target/**",
     "apps/desktop-nsh/ext/**/target/**"
   ],
   "overrides": [
     {
-      "files": ["src/main/exporter/formats/userMessageText.ts", "src/main/skill/sync/security.ts"],
-      "rules": { "no-control-regex": "off" }
-    },
-    {
-      "files": ["src/main/**/*.ts"],
-      "rules": {
-        "no-console": ["error", { "allow": ["warn", "error", "info", "debug", "trace"] }]
-      }
-    },
-    {
       "files": [
-        "src/main/mcp/**/*.ts",
         "src/shared/contracts/events/mcp.events.ts",
         "src/shared/contracts/routes/mcp.routes.ts",
         "src/shared/types/core/mcp.ts",

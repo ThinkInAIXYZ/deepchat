@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 aes-gcm = "0.10"
 base64 = "0.22"
-dim-ocr = { path = "../dim-source/crates/dim-ocr" }
+dim-ocr = { path = "../dim-ocr" }
 futures-util = "0.3"
 globset = "0.4"
 ignore = "0.4"

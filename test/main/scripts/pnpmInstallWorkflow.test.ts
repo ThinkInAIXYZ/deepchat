@@ -16,14 +16,10 @@ interface Workflow {
 
 const repositoryRoot = process.cwd()
 const WORKFLOW_INSTALL_COUNTS = {
-  'prcheck.yml': 5,
-  'build.yml': 0,
-  '_package-windows.yml': 2,
-  '_package-linux.yml': 2,
-  '_package-macos.yml': 2,
-  'package-regression.yml': 0,
-  'release.yml': 1,
-  'windows-arm64-e2e.yml': 2
+  'prcheck.yml': 2,
+  'nsh-build.yml': 1,
+  'nsh-release.yml': 4,
+  'nsh-beta-channel.yml': 0
 }
 
 const readWorkflow = (name: string): Workflow =>
@@ -43,15 +39,12 @@ describe('pnpm workflow install contracts', () => {
       )
 
       expect(installCommands).toHaveLength(expectedInstallCount)
-      expect(new Set(installCommands)).toEqual(
-        expectedInstallCount === 0
-          ? new Set()
-          : new Set([
-              workflowName === 'release.yml'
-                ? 'pnpm install --frozen-lockfile --ignore-scripts'
-                : 'pnpm install --frozen-lockfile'
-            ])
-      )
+      for (const cmd of installCommands) {
+        expect(
+          cmd === 'pnpm install --frozen-lockfile' ||
+            cmd === 'pnpm install --frozen-lockfile --ignore-scripts'
+        ).toBe(true)
+      }
 
       const setupNodeSteps = steps.filter((step) => step.uses?.startsWith('actions/setup-node@'))
       if (expectedInstallCount === 0) {

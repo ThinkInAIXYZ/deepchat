@@ -1,22 +1,20 @@
 {
-  "files": [],
-  "references": [
-    {
-      "path": "./tsconfig.node.json"
-    },
-    {
-      "path": "./tsconfig.app.json"
-    }
-  ],
   "compilerOptions": {
-    "baseUrl": ".",
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2023"],
+    "types": ["node"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "esModuleInterop": true,
+    "isolatedModules": true,
     "paths": {
-      "@shadcn/*": [
-        "src/shadcn/*"
-      ],
-      "@dc-ui/*": [
-        "src/dc-ui/*"
-      ]
+      "@shared/*": ["./src/shared/*"]
     }
-  }
+  },
+  "include": ["src/shared/**/*.ts", "src/cli/**/*.ts"],
+  "exclude": ["node_modules", "dist", "out", "apps/desktop-nsh"]
 }

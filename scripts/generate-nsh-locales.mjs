@@ -2,13 +2,13 @@
 
 /**
  * Single-source i18n converter:
- * Reads `src/renderer/src/i18n/<locale>/*.json` (24 locales) and emits
+ * Reads `apps/desktop-nsh/i18n/<locale>/*.json` (24 locales) and emits
  * `apps/desktop-nsh/locales/<locale>.json` (rust-i18n v1 nested JSON)
  * plus `apps/desktop-nsh/locales/en.json` as the rust-i18n base fallback.
  *
  * Rules:
- * - `src/renderer/src/i18n/` is the ONLY human-edited translation source.
- * - Converts vue-i18n `{identifier}` interpolation to rust-i18n `%{identifier}`.
+ * - `apps/desktop-nsh/i18n/` is the ONLY human-edited translation source.
+ * - Converts `{identifier}` interpolation to rust-i18n `%{identifier}`.
  * - Supports `--check` for CI drift detection.
  */
 
@@ -18,7 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url))
 export const repoRoot = path.resolve(scriptDir, '..')
-export const sourceI18nRoot = path.join(repoRoot, 'src', 'renderer', 'src', 'i18n')
+export const sourceI18nRoot = path.join(repoRoot, 'apps', 'desktop-nsh', 'i18n')
 export const targetLocalesRoot = path.join(repoRoot, 'apps', 'desktop-nsh', 'locales')
 
 /**
@@ -191,7 +191,7 @@ export function generateNshLocales(options = {}) {
 
     if (diffs.length > 0) {
       throw new Error(
-        `NSH locale files are out of sync with src/renderer/src/i18n/:\n${diffs.map((d) => `  - ${d}`).join('\n')}\nRun: node scripts/generate-nsh-locales.mjs`
+        `NSH locale files are out of sync with apps/desktop-nsh/i18n/:\n${diffs.map((d) => `  - ${d}`).join('\n')}\nRun: node scripts/generate-nsh-locales.mjs`
       )
     }
     return {

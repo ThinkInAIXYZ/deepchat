@@ -644,12 +644,10 @@ For Mac-related signing and packaging, please refer to the [Mac Release Guide](h
 
 ```bash
 $ pnpm install
-$ pnpm run installRuntime
-# if got err: No module named 'distutils'
-$ pip install setuptools
 ```
 
-* For Windows: To allow non-admin users to create symlinks and hardlinks, enable `Developer Mode` in Settings or use an administrator account. Otherwise `pnpm` ops will fail.
+Development requires [NSH CLI](https://nsh.dev/) and the pinned Rust toolchain (Windows also needs
+Visual Studio C++ Build Tools; Linux needs GTK4 / WebKitGTK 6 / libsecret development headers).
 
 ### Start Development
 
@@ -657,30 +655,19 @@ $ pip install setuptools
 $ pnpm run dev
 ```
 
-Development requires the pinned Rust toolchain (Windows also needs the Visual Studio C++ Build Tools).
-`pnpm dev` prepares the pinned runtime and native host before starting Electron. The first run needs
-network access and builds the host; subsequent runs reuse verified local assets until runtime sources
-or locks change. Packaged applications include these runtimes; end users do not need Rust.
+`pnpm run dev` launches DeepChat directly via `nsh run apps/desktop-nsh` with the in-process Rust
+core. Packaged applications bundle the native runtime; end users do not need Rust or Node.js.
 
-### Build
+### Package
 
 ```bash
-# For Windows
-$ pnpm run build:win
+# Package for the current host platform
+$ pnpm run package
 
-# For macOS
-$ pnpm run build:mac
-
-# For Linux
-$ pnpm run build:linux
-
-# Specify architecture packaging
-$ pnpm run build:win:x64
-$ pnpm run build:win:arm64
-$ pnpm run build:mac:x64
-$ pnpm run build:mac:arm64
-$ pnpm run build:linux:x64
-$ pnpm run build:linux:arm64
+# Or target a specific platform/architecture
+$ node scripts/package-nsh.mjs --target macos --arch arm64
+$ node scripts/package-nsh.mjs --target windows --arch x64
+$ node scripts/package-nsh.mjs --target linux --arch x64 --format appimage
 ```
 
 For contributor setup and validation, see the [Contribution Guidelines](./CONTRIBUTING.md).
@@ -693,7 +680,7 @@ DeepChat is an active open-source community project, and we welcome various form
 - 💡 [Submit feature suggestions](https://github.com/ThinkInAIXYZ/deepchat/issues)
 - 🔧 [Submit code improvements](https://github.com/ThinkInAIXYZ/deepchat/pulls)
 - 📚 [Improve documentation](https://github.com/ThinkInAIXYZ/deepchat/wiki)
-- 🌍 [Help with translation](https://github.com/ThinkInAIXYZ/deepchat/tree/main/src/renderer/src/i18n)
+- 🌍 [Help with translation](https://github.com/ThinkInAIXYZ/deepchat/tree/main/apps/desktop-nsh/i18n)
 
 Check the [Contribution Guidelines](./CONTRIBUTING.md) to learn more about ways to participate in the project.
 
@@ -713,9 +700,8 @@ Thank you for considering contributing to deepchat! The contribution guide can b
 
 This project is built with the help of these awesome libraries and projects:
 
-- [Vue](https://vuejs.org/)
-- [Electron](https://www.electronjs.org/)
-- [Electron-Vite](https://electron-vite.org/)
+- [NSH](https://nsh.dev/)
+- [Rust](https://www.rust-lang.org/)
 - [oxlint](https://github.com/oxc-project/oxc)
 - [Bub](https://github.com/bubbuild/bub), whose tape model inspired DeepChat's session tape design. For the underlying tape architecture, visit [tape.systems](https://tape.systems/).
 

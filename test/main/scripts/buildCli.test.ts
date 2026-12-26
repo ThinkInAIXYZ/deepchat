@@ -27,31 +27,26 @@ async function runGeneratedLauncher(outputDirectory: string) {
   })
 }
 
-async function provisionElectronHost(outputDirectory: string): Promise<void> {
-  const appRoot = path.resolve(outputDirectory, '..', '..', '..')
-  const host =
-    process.platform === 'darwin'
-      ? path.join(appRoot, 'MacOS', 'DeepChat')
-      : path.join(appRoot, process.platform === 'win32' ? 'DeepChat.exe' : 'deepchat.bin')
-  await mkdir(path.dirname(host), { recursive: true })
-  await copyFile(process.execPath, host)
+async function provisionBundledNode(outputDirectory: string): Promise<void> {
+  const coreRoot = path.resolve(outputDirectory, '..')
+  const nodeBin =
+    process.platform === 'win32'
+      ? path.join(coreRoot, 'runtime', 'node', 'node.exe')
+      : path.join(coreRoot, 'runtime', 'node', 'bin', 'node')
+  await mkdir(path.dirname(nodeBin), { recursive: true })
+  await copyFile(process.execPath, nodeBin)
   if (process.platform !== 'win32') {
-    await chmod(host, 0o755)
+    await chmod(nodeBin, 0o755)
   }
 }
 
 describe('CLI bundle', () => {
-  it('builds a standalone Node entry and Electron-hosted launchers', async () => {
+  it('builds a standalone Node entry and NSH Node-backed launchers', async () => {
     const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'deepchat-cli-build-'))
-    const outputDirectory = path.join(
-      temporaryDirectory,
-      'resources',
-      'app.asar.unpacked',
-      'cli'
-    )
+    const outputDirectory = path.join(temporaryDirectory, 'core', 'cli')
     try {
       await buildCli({ outDir: outputDirectory, logLevel: 'silent' })
-      await provisionElectronHost(outputDirectory)
+      await provisionBundledNode(outputDirectory)
       const entryPath = path.join(outputDirectory, 'deepchat.mjs')
       const source = await readFile(entryPath, 'utf8')
       const result = await execFileAsync(process.execPath, [entryPath, 'help'])
@@ -68,45 +63,28 @@ describe('CLI bundle', () => {
       expect(await readFile(path.join(outputDirectory, 'deepchat.cmd'), 'utf8')).toBe(
         WINDOWS_LAUNCHER
       )
-      expect(POSIX_LAUNCHER).toContain('ELECTRON_RUN_AS_NODE=1')
-      expect(POSIX_LAUNCHER).toContain('../../../MacOS/DeepChat')
-      expect(POSIX_LAUNCHER).toContain('../../../deepchat.bin')
-      expect(POSIX_LAUNCHER).toContain('../../../DeepChat')
-      expect(POSIX_LAUNCHER).toContain('[ -f "$candidate" ] && [ -x "$candidate" ]')
-      expect(POSIX_LAUNCHER).toContain(
-        'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron'
-      )
-      expect(POSIX_LAUNCHER).not.toContain('command -v node')
-      expect(POSIX_LAUNCHER).not.toContain('runtime/node')
+      expect(POSIX_LAUNCHER).not.toContain('ELECTRON_RUN_AS_NODE')
+      expect(POSIX_LAUNCHER).toContain('../runtime/node/bin/node')
+      expect(POSIX_LAUNCHER).toContain('command -v node')
       expect(WINDOWS_LAUNCHER).toContain('setlocal')
-      expect(WINDOWS_LAUNCHER).toContain('ELECTRON_RUN_AS_NODE=1')
-      expect(WINDOWS_LAUNCHER).toContain('node_modules\\electron\\dist\\electron.exe')
-      expect(WINDOWS_LAUNCHER).toContain('..\\..\\..\\DeepChat.exe')
-      expect(WINDOWS_LAUNCHER).toContain('if exist "%electron_host%\\" goto missing_runtime')
-      expect(WINDOWS_LAUNCHER).not.toContain('where node')
-      expect(WINDOWS_LAUNCHER).not.toContain('runtime\\node')
-      expect(WINDOWS_LAUNCHER).not.toContain('node "%~dp0deepchat.mjs"')
+      expect(WINDOWS_LAUNCHER).not.toContain('ELECTRON_RUN_AS_NODE')
+      expect(WINDOWS_LAUNCHER).toContain('..\\runtime\\node\\node.exe')
+      expect(WINDOWS_LAUNCHER).toContain('where node')
     } finally {
       await rm(temporaryDirectory, { recursive: true })
     }
   }, CLI_BUILD_TEST_TIMEOUT_MS)
 
   it.skipIf(process.platform === 'win32')(
-    'skips a directory candidate and uses the dest Electron binary',
+    'prefers bundled runtime/node over PATH when present',
     async () => {
-      const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'deepchat-cli-dir-host-'))
-      const outputDirectory = path.join(temporaryDirectory, 'workspace', 'out', 'cli')
-      const decoy = path.resolve(outputDirectory, '../../../DeepChat')
-      const electronHost = path.resolve(
-        outputDirectory,
-        '../../node_modules/electron/dist/electron'
-      )
+      const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'deepchat-cli-node-'))
+      const outputDirectory = path.join(temporaryDirectory, 'core', 'cli')
+      const bundledNode = path.join(temporaryDirectory, 'core', 'runtime', 'node', 'bin', 'node')
       try {
-        expect(decoy.startsWith(temporaryDirectory + path.sep)).toBe(true)
         await mkdir(outputDirectory, { recursive: true })
-        await mkdir(decoy, { recursive: true })
-        await mkdir(path.dirname(electronHost), { recursive: true })
-        await symlink(process.execPath, electronHost)
+        await mkdir(path.dirname(bundledNode), { recursive: true })
+        await symlink(process.execPath, bundledNode)
         await writeFile(path.join(outputDirectory, 'deepchat'), POSIX_LAUNCHER, { mode: 0o755 })
         await chmod(path.join(outputDirectory, 'deepchat'), 0o755)
         await writeFile(
@@ -115,82 +93,13 @@ describe('CLI bundle', () => {
           'utf8'
         )
 
-        const result = await execFileAsync(path.join(outputDirectory, 'deepchat'), ['status'])
+        const result = await execFileAsync(path.join(outputDirectory, 'deepchat'), ['status'], {
+          env: { ...process.env, PATH: '' }
+        })
         expect(result.stdout.trim()).toBe('status')
       } finally {
         await rm(temporaryDirectory, { recursive: true })
       }
     }
   )
-
-  it.skipIf(process.platform === 'win32')(
-    'prefers the Linux deepchat.bin host over the --no-sandbox wrapper',
-    async () => {
-      const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'deepchat-cli-linux-host-'))
-      const outputDirectory = path.join(
-        temporaryDirectory,
-        'resources',
-        'app.asar.unpacked',
-        'cli'
-      )
-      const wrapper = path.join(temporaryDirectory, 'deepchat')
-      const electronHost = path.join(temporaryDirectory, 'deepchat.bin')
-      try {
-        await mkdir(outputDirectory, { recursive: true })
-        await writeFile(
-          wrapper,
-          '#!/bin/sh\necho bad option: --no-sandbox >&2\nexit 9\n',
-          { mode: 0o755 }
-        )
-        await chmod(wrapper, 0o755)
-        await symlink(process.execPath, electronHost)
-        await writeFile(path.join(outputDirectory, 'deepchat'), POSIX_LAUNCHER, { mode: 0o755 })
-        await chmod(path.join(outputDirectory, 'deepchat'), 0o755)
-        await writeFile(
-          path.join(outputDirectory, 'deepchat.mjs'),
-          "console.log(process.argv.slice(2).join(','))\n",
-          'utf8'
-        )
-
-        const result = await execFileAsync(path.join(outputDirectory, 'deepchat'), ['status'])
-
-        expect(result.stdout.trim()).toBe('status')
-      } finally {
-        await rm(temporaryDirectory, { recursive: true })
-      }
-    }
-  )
-
-  it.skipIf(process.platform === 'win32')(
-    'runs the POSIX launcher against the packaged Electron host',
-    async () => {
-      const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'deepchat-cli-msys-'))
-      const outputDirectory = path.join(
-        temporaryDirectory,
-        'resources',
-        'app.asar.unpacked',
-        'cli'
-      )
-      const electronHost = path.join(temporaryDirectory, 'DeepChat')
-      try {
-        await mkdir(outputDirectory, { recursive: true })
-        await mkdir(path.dirname(electronHost), { recursive: true })
-        await symlink(process.execPath, electronHost)
-        await writeFile(path.join(outputDirectory, 'deepchat'), POSIX_LAUNCHER, { mode: 0o755 })
-        await chmod(path.join(outputDirectory, 'deepchat'), 0o755)
-        await writeFile(
-          path.join(outputDirectory, 'deepchat.mjs'),
-          "console.log(process.argv.slice(2).join(','))\n",
-          'utf8'
-        )
-
-        const result = await execFileAsync(path.join(outputDirectory, 'deepchat'), ['status'])
-
-        expect(result.stdout.trim()).toBe('status')
-      } finally {
-        await rm(temporaryDirectory, { recursive: true })
-      }
-    }
-  )
-
 })

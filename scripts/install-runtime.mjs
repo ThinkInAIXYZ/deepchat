@@ -1,14 +1,14 @@
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import crossSpawn from 'cross-spawn'
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url))
 export const repositoryRoot = path.resolve(scriptDir, '..')
 export const runtimeVersionsPath = path.join(repositoryRoot, 'resources', 'runtime-versions.json')
 
-const supportedRuntimeTypes = new Set(['node', 'uv', 'cloudflared', 'dim'])
+const supportedRuntimeTypes = new Set(['node', 'uv', 'cloudflared'])
 const supportedToolchainManifestSchemas = new Set([2, 3])
 const sha256Pattern = /^[a-f0-9]{64}$/
 
@@ -141,13 +141,6 @@ export function buildRuntimeInstallPlan({
     { type: 'node', version: versions.node }
   ]
 
-  if (types?.includes('dim')) {
-    const lock = JSON.parse(
-      readFileSync(path.join(repositoryRoot, 'resources', 'dim-runtime-lock.json'), 'utf8')
-    )
-    runtimes.push({ type: 'dim', version: lock.version })
-  }
-
   if (versions.cloudflaredArtifacts?.[`${platform}-${arch}`])
     runtimes.push({ type: 'cloudflared', version: versions.cloudflared })
 
@@ -159,11 +152,10 @@ export function buildRuntimeInstallPlan({
   }
 
   return runtimes.map(({ type, version }) =>
-    type === 'cloudflared' || type === 'dim' || (type === 'uv' && platform === 'win32')
+    type === 'cloudflared' || (type === 'uv' && platform === 'win32')
       ? {
           command: process.execPath,
           args: [
-            ...(type === 'dim' ? ['--use-env-proxy'] : []),
             path.join(repositoryRoot, 'scripts', `install-${type}.mjs`),
             platform,
             arch,
@@ -221,7 +213,7 @@ async function sha256File(filePath) {
   return hash.digest('hex')
 }
 
-export async function verifyInstalledRuntime(step, spawn = crossSpawn.sync) {
+export async function verifyInstalledRuntime(step, spawn = spawnSync) {
   if (step.type !== 'node') return
   const actualHash = await sha256File(step.executablePath)
   if (actualHash !== step.expectedExecutableSha256) {
@@ -279,7 +271,7 @@ export async function verifyInstalledRuntime(step, spawn = crossSpawn.sync) {
 
 export async function runRuntimeInstallPlan(
   plan,
-  spawn = crossSpawn.sync,
+  spawn = spawnSync,
   verify = verifyInstalledRuntime
 ) {
   for (const step of plan) {

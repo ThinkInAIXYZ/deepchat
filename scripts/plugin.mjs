@@ -153,7 +153,7 @@ try {
     if (Number(process.versions.node.split('.')[0]) < 24) {
       throw new Error('Portable source validation requires Node 24 or later; app inspection is also available')
     }
-    const { readUserPluginPackage } = await import('../src/main/plugin/userPluginPackage.ts')
+    const { readUserPluginPackage } = await import('../src/shared/plugin/userPluginPackage.ts')
     console.log(JSON.stringify(readUserPluginPackage(args.pluginRoot), null, 2))
     process.exit(0)
   }

@@ -77,13 +77,7 @@ git tag vX.Y.Z release/vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-While legacy `.github/workflows/release.yml` still owns `push: tags`, trigger `.github/workflows/nsh-release.yml` manually for the tag:
-
-```bash
-gh workflow run nsh-release.yml -R ThinkInAIXYZ/deepchat -f tag=vX.Y.Z
-```
-
-Once the Draft Release finishes assembling all 6 targets plus signed `latest.json` / `latest.json.sig` and legacy `latest*.yml`, review and click **Publish release** in GitHub Releases. For prereleases (`vX.Y.Z-beta.N`), `.github/workflows/nsh-beta-channel.yml` automatically updates the rolling `nsh-beta` channel manifest.
+Pushing `vX.Y.Z` automatically triggers `.github/workflows/nsh-release.yml` (verifying `origin/main` ancestry, `package.json` + `apps/desktop-nsh/nsh.json` version parity, and `CHANGELOG.md`). Once the Draft Release finishes assembling all 6 targets plus signed `latest.json` / `latest.json.sig` and legacy `latest*.yml`, review and click **Publish release** in GitHub Releases. For prereleases (`vX.Y.Z-beta.N`), `.github/workflows/nsh-beta-channel.yml` automatically updates the rolling `nsh-beta` channel manifest.
 
 ## 6. Clean up the disposable release branch
 

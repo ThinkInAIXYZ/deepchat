@@ -1,6 +1,4 @@
-import { readFile } from 'node:fs/promises'
 import { describe, expect, it } from 'vitest'
-import { parse } from 'yaml'
 
 import {
   findDisallowedDarwinLoadPaths,
@@ -70,32 +68,5 @@ driver (architecture arm64):
       '@rpath/../evil.dylib',
       '@rpath/./evil.dylib'
     ])
-  })
-
-  it('excludes only helpers and runtimes signed by their managed owners', async () => {
-    const config = parse(await readFile('electron-builder.yml', 'utf8'))
-    expect(config.mac.signIgnore).toEqual([
-      '/Contents/Helpers/DeepChat Freefall[.]app(?:/|$)',
-      '/Contents/Resources/app[.]asar[.]unpacked/runtime/dim/native/[^/]+/deepchat-dim-host$',
-      '/Contents/Resources/app[.]asar[.]unpacked/runtime/node/bin/node$'
-    ])
-
-    const ignored = config.mac.signIgnore.map((pattern: string) => new RegExp(pattern))
-    const matches = (filePath: string) => ignored.some((pattern: RegExp) => pattern.test(filePath))
-    const helperPath = '/tmp/DeepChat.app/Contents/Helpers/DeepChat Freefall.app'
-
-    expect(matches(helperPath)).toBe(true)
-    expect(matches(`${helperPath}/Contents/MacOS/deepchat-freefall`)).toBe(true)
-    expect(matches(`${helperPath}.backup/Contents/MacOS/deepchat-freefall`)).toBe(false)
-    expect(matches('/tmp/DeepChat.app/Contents/Helpers/DeepChat Helper.app')).toBe(false)
-    const runtimes = '/tmp/DeepChat.app/Contents/Resources/app.asar.unpacked/runtime'
-    expect(matches(`${runtimes}/dim/native/darwin-arm64/deepchat-dim-host`)).toBe(true)
-    expect(matches(`${runtimes}/node/bin/node`)).toBe(true)
-    expect(matches(`${runtimes}/dim/native/darwin-arm64/deepchat-dim-host.backup`)).toBe(false)
-    expect(matches(`${runtimes}/node/bin/other`)).toBe(false)
-
-    expect(
-      matches('/tmp/DeepChat.app/Contents/Resources/DeepChat Freefall.app')
-    ).toBe(false)
   })
 })

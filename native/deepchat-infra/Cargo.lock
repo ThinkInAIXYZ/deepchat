@@ -619,7 +619,7 @@ dependencies = [
 
 [[package]]
 name = "dim-ocr"
-version = "0.1.0-alpha.18"
+version = "0.1.0"
 dependencies = [
  "libc",
  "objc2",

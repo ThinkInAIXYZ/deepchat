@@ -15,8 +15,8 @@ import {
   type DeepchatRouteName,
   type DeepchatRouteOutput
 } from '../../../../src/shared/contracts/routes'
-import { setDeepchatBridge } from '../../../../src/renderer/api/core'
-import { setRendererRuntimeApi } from '../../../../src/renderer/api/runtime'
+import { setDeepchatBridge } from './clients/core'
+import { setRendererRuntimeApi } from './clients/runtime'
 import { ensureJitlessZod } from './sharedContracts'
 
 export type CoreConnectionState = 'stopped' | 'starting' | 'unlock_required' | 'ready' | 'failed'

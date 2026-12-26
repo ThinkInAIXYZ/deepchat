@@ -12,7 +12,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
-import { validateAppleTeamId } from '../apple-notarization.js'
 import {
   FREEFALL_DARWIN_ALLOWED_ENTITLEMENTS,
   FREEFALL_DARWIN_HELPER_APP_NAME,
@@ -22,6 +21,15 @@ import {
   parseDarwinLinkedLibraries,
   parseDarwinRpaths
 } from '../freefall-macos-contract.mjs'
+
+const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/
+
+function validateAppleTeamId(teamId, label = 'DEEPCHAT_APPLE_NOTARY_TEAM_ID') {
+  if (typeof teamId !== 'string' || !APPLE_TEAM_ID_PATTERN.test(teamId)) {
+    throw new Error(`${label} must be a 10-character Apple team ID`)
+  }
+  return teamId
+}
 
 const execFileAsync = promisify(execFile)
 const COMMAND_OUTPUT_LIMIT = 4 * 1024 * 1024

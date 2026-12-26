@@ -9,7 +9,7 @@ import {
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url))
 const repositoryRoot = path.resolve(scriptDirectory, '..')
-const i18nRoot = path.join(repositoryRoot, 'src/renderer/src/i18n')
+const i18nRoot = path.join(repositoryRoot, 'apps/desktop-nsh/i18n')
 const namespaceResult = validateLocaleNamespaceRegistrations(i18nRoot)
 const messageResult = validateLocaleMessageContracts(i18nRoot)
 const issues = [...namespaceResult.issues, ...messageResult.issues]

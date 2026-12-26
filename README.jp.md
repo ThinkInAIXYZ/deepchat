@@ -638,12 +638,9 @@ Mac関連の署名とパッケージングについては、[Mac リリースガ
 
 ```bash
 $ pnpm install
-$ pnpm run installRuntime
-# エラーが出た場合: No module named 'distutils'
-$ pip install setuptools
 ```
 
-* For Windows: 非管理者ユーザーがシンボリックリンクやハードリンクを作成できるようにするには、設定で「開発者モード」を有効にするか、管理者アカウントを使用してください。それ以外の場合、pnpm の操作は失敗します。
+開発には [NSH CLI](https://nsh.dev/) と Rust ツールチェーンが必要です（Windows では Visual Studio C++ Build Tools、Linux では GTK4 / WebKitGTK 6 / libsecret 開発ライブラリも必要です）。
 
 ### 開発を開始
 
@@ -651,28 +648,18 @@ $ pip install setuptools
 $ pnpm run dev
 ```
 
-開発にはリポジトリで固定された Rust ツールチェーン（Windows では Visual Studio C++ Build Tools も）が必要です。
-`pnpm dev` は固定ランタイムとネイティブホストを準備してから Electron を起動します。初回はネットワーク接続とビルドが必要です。以後はソースやロックの変更まで検証済みのローカル資産を再利用します。配布アプリにはランタイムが同梱され、Rust は不要です。
+`pnpm run dev` は `nsh run apps/desktop-nsh` でネイティブ UI とプロセス内 Rust コアを直接起動します。配布アプリにはネイティブランタイムが同梱され、エンドユーザーに Rust や Node.js は不要です。
 
-### ビルド
+### パッケージング
 
 ```bash
-# Windowsの場合
-$ pnpm run build:win
+# 現在のプラットフォーム向けにパッケージング
+$ pnpm run package
 
-# macOSの場合
-$ pnpm run build:mac
-
-# Linuxの場合
-$ pnpm run build:linux
-
-# アーキテクチャを指定してパッケージング
-$ pnpm run build:win:x64
-$ pnpm run build:win:arm64
-$ pnpm run build:mac:x64
-$ pnpm run build:mac:arm64
-$ pnpm run build:linux:x64
-$ pnpm run build:linux:arm64
+# プラットフォームとアーキテクチャを指定
+$ node scripts/package-nsh.mjs --target macos --arch arm64
+$ node scripts/package-nsh.mjs --target windows --arch x64
+$ node scripts/package-nsh.mjs --target linux --arch x64 --format appimage
 ```
 
 コントリビューター向けのセットアップと検証については[コントリビューションガイド](./CONTRIBUTING.md)を参照してください。
@@ -685,7 +672,7 @@ DeepChatはアクティブなオープンソースコミュニティプロジェ
 - 💡 [機能の提案を提出する](https://github.com/ThinkInAIXYZ/deepchat/issues)
 - 🔧 [コードの改善を提出する](https://github.com/ThinkInAIXYZ/deepchat/pulls)
 - 📚 [ドキュメントを改善する](https://github.com/ThinkInAIXYZ/deepchat/wiki)
-- 🌍 [翻訳を手伝う](https://github.com/ThinkInAIXYZ/deepchat/tree/main/src/renderer/src/i18n)
+- 🌍 [翻訳を手伝う](https://github.com/ThinkInAIXYZ/deepchat/tree/main/apps/desktop-nsh/i18n)
 
 プロジェクトへの参加方法について詳しく知るには、[貢献ガイドライン](./CONTRIBUTING.md)をご確認ください。
 
@@ -705,9 +692,8 @@ deepchatへの貢献をご検討いただきありがとうございます！貢
 
 このプロジェクトは、以下の素晴らしいライブラリとプロジェクトの支援により構築されています：
 
-- [Vue](https://vuejs.org/)
-- [Electron](https://www.electronjs.org/)
-- [Electron-Vite](https://electron-vite.org/)
+- [NSH](https://nsh.dev/)
+- [Rust](https://www.rust-lang.org/)
 - [oxlint](https://github.com/oxc-project/oxc)
 - [Bub](https://github.com/bubbuild/bub)。その tape model は DeepChat の session tape 設計に着想を与えました。基盤となる tape アーキテクチャに関心がある方は [tape.systems](https://tape.systems/) をご覧ください。
 

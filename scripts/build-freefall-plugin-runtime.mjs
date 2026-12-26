@@ -317,7 +317,6 @@ async function darwinDevFingerprint(buildDir, sources) {
     'computer-use-runtime-build.mjs',
     'package-plugin.mjs',
     'macos-release-contract.mjs',
-    'ci/package-contract.mjs',
     'ci/verify-freefall-macos-helper.mjs'
   ]
   const pluginFiles = [

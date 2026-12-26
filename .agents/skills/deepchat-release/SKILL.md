@@ -70,10 +70,9 @@ Prefer running `pnpm run typecheck`, `nsh test apps/desktop-nsh`, and relevant `
 
 ## NSH Dual-Manifest Release Pipeline & Beta Channel
 
-- The NSH release workflow (`.github/workflows/nsh-release.yml`) builds all 6 platform targets (`macos/windows/linux × x64/arm64`) and assembles dual update manifests:
+- The NSH release workflow (`.github/workflows/nsh-release.yml`) triggers automatically on `push: tags: v*.*.*` (and `workflow_dispatch`), builds all 6 platform targets (`macos/windows/linux × x64/arm64`), and assembles dual update manifests:
   - Legacy Electron `latest*.yml` (and `beta*.yml` for prereleases) so existing Electron v1.2.x installs upgrade cleanly.
   - Ed25519-signed NSH `latest.json` + `latest.json.sig` (signed with GitHub Secret `NSH_UPDATER_SIGNING_KEY` matching `apps/desktop-nsh/nsh.json`'s `updater.publicKey`).
-- During the transition period while legacy `.github/workflows/release.yml` still listens on `push: tags: v*.*.*`, dispatch `NSH Release` via `workflow_dispatch` with the published tag (until tag trigger cutover moves to `nsh-release.yml`).
 - When publishing a prerelease Draft Release on GitHub, `.github/workflows/nsh-beta-channel.yml` automatically syncs `latest.json` and `latest.json.sig` to the rolling `nsh-beta` release feed consumed by users on the Beta update channel.
 
 ## Follow Release Branch Policy

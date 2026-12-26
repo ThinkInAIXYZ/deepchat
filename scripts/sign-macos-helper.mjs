@@ -4,8 +4,16 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { validateArtifactPurpose } from './ci/package-contract.mjs'
 import { isReleaseNotarizationEnabled } from './macos-release-contract.mjs'
+
+const SUPPORTED_ARTIFACT_PURPOSES = new Set(['distribution', 'verification'])
+
+function validateArtifactPurpose(purpose) {
+  if (typeof purpose !== 'string' || !SUPPORTED_ARTIFACT_PURPOSES.has(purpose)) {
+    throw new Error(`Unsupported artifact purpose: ${purpose}`)
+  }
+  return purpose
+}
 
 const execFileAsync = promisify(execFile)
 const DEVELOPMENT_SIGNING_PURPOSE = 'development'

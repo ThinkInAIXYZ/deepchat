@@ -5,8 +5,8 @@ on:
     paths:
       - 'apps/desktop-nsh/**'
       - 'native/**'
-      - 'src/main/host/**'
-      - 'src/main/headless/**'
+      - 'src/shared/**'
+      - 'src/cli/**'
       - 'scripts/package-nsh.mjs'
       - 'scripts/check-core-no-electron.mjs'
       - 'scripts/generate-nsh-*.mjs'
@@ -31,13 +31,15 @@ jobs:
             target: linux
 
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          node-version: '24'
-          cache: 'pnpm'
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
 
       - name: Install Linux GTK4 / WebKitGTK 6 dependencies
         if: runner.os == 'Linux'
@@ -48,14 +50,14 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Verify Core Electron-free guard & NSH asset pipelines
+      - name: Verify zero-Electron/Vue guard & NSH asset pipelines
         run: |
           pnpm run check:core-no-electron
           pnpm run nsh:locales:check
           pnpm run nsh:icons:check
 
-      - name: Run external CDP & host adapter tests
-        run: pnpm exec vitest run test/main/headless/externalCdpBrowserAdapter.test.ts test/main/host/
+      - name: Run shared, CLI & NSH Vitest suites
+        run: pnpm test
 
       - name: Run Rust native core & extension test suites
         run: |

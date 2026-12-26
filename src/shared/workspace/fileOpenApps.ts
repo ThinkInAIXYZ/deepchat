@@ -307,7 +307,7 @@ export const WORKSPACE_FILE_OPEN_APPS: readonly WorkspaceFileOpenAppDefinition[]
   }
 ]
 
-export function toFileOpenAppPlatform(platform: NodeJS.Platform): WorkspaceFileOpenAppPlatform {
+export function toFileOpenAppPlatform(platform: string): WorkspaceFileOpenAppPlatform {
   if (platform === 'darwin' || platform === 'win32') {
     return platform
   }

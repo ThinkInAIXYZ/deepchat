@@ -4,7 +4,14 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { validateSourceSha } from './package-contract.mjs'
+const SOURCE_SHA_PATTERN = /^[a-f0-9]{40}$/
+
+function validateSourceSha(sourceSha, label = 'source SHA') {
+  if (typeof sourceSha !== 'string' || !SOURCE_SHA_PATTERN.test(sourceSha)) {
+    throw new Error(`${label} must be a 40-character lowercase hex SHA`)
+  }
+  return sourceSha
+}
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const RELEASE_TAG_PATTERN = /^v(\d+\.\d+\.\d+(?:-(?:alpha|beta)\.\d+)?)$/

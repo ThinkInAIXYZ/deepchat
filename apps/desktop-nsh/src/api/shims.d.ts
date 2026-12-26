@@ -1,4 +1,4 @@
-// Ambient minimal non-DOM shims for reusing src/renderer/api/*Client.ts under NSH ES2023 lib.
+// Ambient minimal non-DOM shims for typed bridge clients under NSH ES2023 lib.
 interface File {
   readonly name: string
   readonly size: number
