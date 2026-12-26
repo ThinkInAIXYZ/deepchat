@@ -33,7 +33,6 @@ const DEEPCHAT_ROUTE_CATALOG_PART_1 = {
   [routes.windowMinimizeCurrentRoute.name]: routes.windowMinimizeCurrentRoute,
   [routes.windowToggleMaximizeCurrentRoute.name]: routes.windowToggleMaximizeCurrentRoute,
   [routes.windowCloseCurrentRoute.name]: routes.windowCloseCurrentRoute,
-  [routes.windowCloseFloatingCurrentRoute.name]: routes.windowCloseFloatingCurrentRoute,
   [routes.windowPreviewFileRoute.name]: routes.windowPreviewFileRoute,
   [routes.windowCloseSettingsRoute.name]: routes.windowCloseSettingsRoute,
   [routes.windowFocusMainRoute.name]: routes.windowFocusMainRoute,

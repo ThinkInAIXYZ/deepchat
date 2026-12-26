@@ -4,6 +4,7 @@
     "test/main/memory/session/memoryExtractionChunks.test.ts",
     "test/main/memory/session/memoryRuntimeCoordinator.test.ts",
     "test/main/agent/dim/memoryEvidence.test.ts",
+    "test/main/agent/dim/memoryRuntime.test.ts",
     "test/main/agent/dim/memoryViews.test.ts",
     "test/main/memory/agentMemoryLineage.test.ts",
     "test/main/memory/conflictService.test.ts",
@@ -95,6 +96,10 @@
     {
       "path": "test/main/agent/dim/runtimeIntegration.test.ts",
       "reason": "Cross-domain dim lifecycle and plugin integration is exercised by smoke:dim, including canonical Memory sources, audits and closed-generation evidence; portable Memory behavior is classified separately."
+    },
+    {
+      "path": "test/main/agent/dim/responsesPrefixIntegration.test.ts",
+      "reason": "Cross-domain dim outbound integration needs the native host and a temporary profile, and smoke:dim runs it with DEEPCHAT_DIM_SMOKE=1; portable Memory behavior is classified separately."
     }
   ]
 }

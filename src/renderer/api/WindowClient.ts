@@ -28,10 +28,6 @@ export function createWindowClient(bridge: DeepchatBridge = getDeepchatBridge())
     return await bridge.invoke(routes.windowCloseCurrentRoute.name, {})
   }
 
-  async function closeFloatingCurrent() {
-    return await bridge.invoke(routes.windowCloseFloatingCurrentRoute.name, {})
-  }
-
   async function previewFile(filePath: string) {
     return await bridge.invoke(routes.windowPreviewFileRoute.name, { filePath })
   }
@@ -163,7 +159,6 @@ export function createWindowClient(bridge: DeepchatBridge = getDeepchatBridge())
     minimizeCurrent,
     toggleMaximizeCurrent,
     closeCurrent,
-    closeFloatingCurrent,
     previewFile,
     closeSettings,
     focusMainWindow,

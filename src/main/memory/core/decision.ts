@@ -88,7 +88,7 @@ export function parseDecision(raw: string, neighborCount: number): MemoryDecisio
 }
 
 export function parseDecisionResult(raw: string, neighborCount: number): MemoryDecisionParseResult {
-  const jsonText = extractJsonContainer(raw, 'object')
+  const jsonText = extractJsonContainer(raw, 'object', ['decision'], true)
   if (!jsonText) return { decision: ADD_DECISION, valid: false }
 
   let parsed: unknown

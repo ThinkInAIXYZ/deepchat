@@ -1,9 +1,10 @@
 import type { AWS_BEDROCK_PROVIDER, LLM_PROVIDER, VERTEX_PROVIDER } from '@shared/types/provider'
 
 const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]']
+const KEYLESS_LOCAL_PROVIDERS = ['openllm', 'rapid-mlx', 'dory2-metal']
 
 const isKeylessLocalProvider = (provider: LLM_PROVIDER) => {
-  if (provider.id !== 'openllm' && provider.id !== 'rapid-mlx') return false
+  if (!KEYLESS_LOCAL_PROVIDERS.includes(provider.id)) return false
   try {
     const url = new URL(provider.baseUrl?.trim() ?? '')
     return url.protocol === 'http:' && LOOPBACK_HOSTS.includes(url.hostname.toLowerCase())

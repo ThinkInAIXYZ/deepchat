@@ -269,6 +269,23 @@ describe('McpSettings', () => {
     expect(servers.transcriptfetch.customHeaders).toBeUndefined()
   })
 
+  it('adds the disabled FeedMCP preset with browser sign-in for existing users', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers.feedmcp).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://api.feedmcp.com/mcp/login',
+      enabled: false
+    })
+    expect(servers.feedmcp.customHeaders).toBeUndefined()
+  })
+
   it('adds the disabled OpenAgentForum preset with keyless Streamable HTTP transport for existing users', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()
@@ -301,6 +318,40 @@ describe('McpSettings', () => {
       enabled: false
     })
     expect(servers.taskade.customHeaders).toBeUndefined()
+  })
+
+  it('adds the disabled Roam preset with browser sign-in for existing users', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers['roam-virtual-office']).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://api.ro.am/mcp',
+      enabled: false
+    })
+    expect(servers['roam-virtual-office'].customHeaders).toBeUndefined()
+  })
+
+  it('adds the disabled Postey preset with browser sign-in for existing users', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers.postey).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://mcp.postey.ai/mcp',
+      enabled: false
+    })
+    expect(servers.postey.customHeaders).toBeUndefined()
   })
 
   it('adds the disabled Claude-Mem preset with pinned npx stdio arguments', async () => {

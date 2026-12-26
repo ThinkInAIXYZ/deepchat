@@ -21,7 +21,6 @@ import {
 import { DEEPLINK_EVENTS, DEV_EVENTS, SETTINGS_EVENTS, SHORTCUT_EVENTS } from '@/events'
 import windowStateManager from 'electron-window-state'
 import { TabPresenter } from '../tab'
-import { FloatingChatWindow } from './FloatingChatWindow'
 import type { ProviderInstallPreview } from '@shared/providerDeeplink'
 import { StartupWorkloadCoordinator } from '../../app/startupWorkloadCoordinator'
 import { openExternalUrl } from '@/lib/externalUrl'
@@ -41,7 +40,6 @@ export class WindowPresenter implements IWindowPresenter {
   private focusedWindowId: number | null = null
   private mainWindowId: number | null = null
   private mainWindowHiddenByClose = false
-  private floatingChatWindow: FloatingChatWindow | null = null
   private settingsWindow: BrowserWindow | null = null
   private settingsWindowReady = false
   private pendingSettingsMessages: PendingSettingsMessage[] = []
@@ -115,12 +113,6 @@ export class WindowPresenter implements IWindowPresenter {
 
   previewFile(filePath: string): void {
     let targetWindow = this.getFocusedWindow()
-    if (!targetWindow && this.floatingChatWindow && this.floatingChatWindow.isShowing()) {
-      const floatingWindow = this.floatingChatWindow.getWindow()
-      if (floatingWindow) {
-        targetWindow = floatingWindow
-      }
-    }
     if (!targetWindow) {
       targetWindow = this.mainWindow
     }
@@ -324,17 +316,6 @@ export class WindowPresenter implements IWindowPresenter {
         this.sendToWebContentsTarget(this.settingsWindow.webContents, channel, args)
       } catch (error) {
         console.error(`Error sending message "${channel}" to settings window:`, error)
-      }
-    }
-
-    if (this.floatingChatWindow && this.floatingChatWindow.isShowing()) {
-      const floatingWindow = this.floatingChatWindow.getWindow()
-      if (floatingWindow && !floatingWindow.isDestroyed()) {
-        try {
-          this.sendToWebContentsTarget(floatingWindow.webContents, channel, args)
-        } catch (error) {
-          console.error(`Error sending message "${channel}" to floating chat window:`, error)
-        }
       }
     }
   }
@@ -601,10 +582,6 @@ export class WindowPresenter implements IWindowPresenter {
     this.setupManagedWindowOpenHandler(appWindow)
     const contentProtectionEnabled = this.settings.getContentProtectionEnabled()
     this.updateContentProtection(appWindow, contentProtectionEnabled)
-
-    if (is.dev) {
-      appWindow.webContents.openDevTools()
-    }
 
     appWindow.on('ready-to-show', () => {
       logger.info(`Window ${windowId} is ready to show.`)
@@ -1017,80 +994,6 @@ export class WindowPresenter implements IWindowPresenter {
       console.error('Error sending message to default tab:', error)
       return false
     }
-  }
-
-  public async createFloatingChatWindow(): Promise<void> {
-    if (this.floatingChatWindow) {
-      logger.info('FloatingChatWindow already exists')
-      return
-    }
-
-    try {
-      this.floatingChatWindow = new FloatingChatWindow(this.tabPresenter, () =>
-        this.isApplicationQuitting()
-      )
-      await this.floatingChatWindow.create()
-      logger.info('FloatingChatWindow created successfully')
-    } catch (error) {
-      console.error('Failed to create FloatingChatWindow:', error)
-      this.floatingChatWindow = null
-      throw error
-    }
-  }
-
-  public async showFloatingChatWindow(floatingButtonPosition?: {
-    x: number
-    y: number
-    width: number
-    height: number
-  }): Promise<void> {
-    if (!this.floatingChatWindow) {
-      await this.createFloatingChatWindow()
-    }
-
-    if (this.floatingChatWindow) {
-      this.floatingChatWindow.show(floatingButtonPosition)
-      logger.info('FloatingChatWindow shown')
-    }
-  }
-
-  public hideFloatingChatWindow(): void {
-    if (this.floatingChatWindow) {
-      this.floatingChatWindow.hide()
-      logger.info('FloatingChatWindow hidden')
-    }
-  }
-
-  public async toggleFloatingChatWindow(floatingButtonPosition?: {
-    x: number
-    y: number
-    width: number
-    height: number
-  }): Promise<void> {
-    if (!this.floatingChatWindow) {
-      await this.createFloatingChatWindow()
-    }
-
-    if (this.floatingChatWindow) {
-      this.floatingChatWindow.toggle(floatingButtonPosition)
-      logger.info('FloatingChatWindow toggled')
-    }
-  }
-
-  public destroyFloatingChatWindow(): void {
-    if (this.floatingChatWindow) {
-      this.floatingChatWindow.destroy()
-      this.floatingChatWindow = null
-      logger.info('FloatingChatWindow destroyed')
-    }
-  }
-
-  public isFloatingChatWindowVisible(): boolean {
-    return this.floatingChatWindow?.isShowing() || false
-  }
-
-  public getFloatingChatWindow(): FloatingChatWindow | null {
-    return this.floatingChatWindow
   }
 
   public async createSettingsWindow(

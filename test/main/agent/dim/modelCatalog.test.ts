@@ -176,6 +176,14 @@ it.each([
     'https://proxy.test/fluence/v1',
     'fixture'
   ],
+  ['gutsverse', 'openai-completions', ' ', 'https://api.gutsverse.com/v1', 'fixture'],
+  [
+    'gutsverse',
+    'openai-completions',
+    'https://proxy.test/gutsverse/v1/',
+    'https://proxy.test/gutsverse/v1',
+    'fixture'
+  ],
   ['heabsy', 'openai-completions', ' ', 'https://api.heabsy.com/v1', 'fixture'],
   [
     'heabsy',
@@ -215,6 +223,14 @@ it.each([
     'openai-completions',
     'https://proxy.test/lunomi/v1/',
     'https://proxy.test/lunomi/v1',
+    'fixture'
+  ],
+  ['xindu', 'openai-completions', ' ', 'https://xindu.xyz/v1', 'fixture'],
+  [
+    'xindu',
+    'openai-completions',
+    'https://proxy.test/xindu/v1/',
+    'https://proxy.test/xindu/v1',
     'fixture'
   ],
   ['ollama', 'ollama', 'localhost:11434', 'http://localhost:11434/v1', 'fixture'],

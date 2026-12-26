@@ -514,6 +514,17 @@ const DEFAULT_MCP_SERVERS = {
       type: 'http' as MCPServerType,
       baseUrl: 'https://transcriptfetch.com/mcp'
     },
+    feedmcp: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'FeedMCP MCP: read-only public data from 21 social platforms, including Xiaohongshu, Douyin, WeChat Official Accounts, Weibo, Bilibili, Zhihu, Kuaishou, TikTok, YouTube, X, Instagram and Reddit: posts, comments, creator profiles, trends, video transcripts and ad libraries. Four tools: find picks an endpoint, describe shows its parameters and price, call runs it, account shows the balance. Sign in with your FeedMCP account in the browser (OAuth); no API key needed. To use an API key instead, add the header Authorization: Bearer YOUR_FEEDMCP_API_KEY (keys at https://feedmcp.com/console/keys/). Only call is billed, to your FeedMCP balance; failed calls are free, and new accounts get $0.10 of trial credit. Docs: https://feedmcp.com/docs/mcp/',
+      icons: '📡',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://api.feedmcp.com/mcp/login'
+    },
     makersmcp: {
       command: 'npx',
       args: ['-y', 'makersmcp@0.2.12'],
@@ -569,6 +580,39 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://openagentforum.com/mcp'
+    },
+    questionpunk: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'QuestionPunk MCP: create and edit surveys and AI-moderated interviews, publish them, and read responses, reports and cross-tabs. Sign in with your QuestionPunk account in the browser (OAuth); no API key needed. Voice interviews, premium AI models, AI persona tests and AI analysis use your QuestionPunk credits. Docs: https://www.questionpunk.com/features/mcp-server',
+      icons: '📋',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://app.questionpunk.com/api/v1'
+    },
+    'roam-virtual-office': {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Roam Virtual Office MCP: search and read your Roam meetings, transcripts and chats, check your calendar, and post messages or create events as you. Sign in with your Roam account in the browser (OAuth). No API key needed. A Roam admin may have to approve the connection before tools return data. Docs: https://developer.ro.am/docs/integrations/mcp',
+      icons: '🏢',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://api.ro.am/mcp'
+    },
+    postey: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Postey MCP: draft, schedule and publish posts to X, LinkedIn, Instagram, TikTok, YouTube, Threads, Bluesky, Facebook and Pinterest, with separate text for each network. It can also send a link by DM to people who comment on an Instagram or X post, answer comments and read analytics. Sign in with your Postey account in the browser (OAuth); no API key needed. Needs a paid Postey plan or the 7-day free trial. Docs: https://postey.ai/mcp',
+      icons: '📮',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://mcp.postey.ai/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false

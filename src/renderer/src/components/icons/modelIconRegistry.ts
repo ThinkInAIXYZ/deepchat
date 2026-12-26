@@ -53,6 +53,7 @@ import atlascloudIcon from '@/assets/llm-icons/atlascloud.svg?url'
 import requestyColorIcon from '@/assets/llm-icons/requesty.png?url'
 import litellmColorIcon from '@/assets/llm-icons/litellm.svg?url'
 import rapidMlxIcon from '@/assets/llm-icons/rapid-mlx.svg?url'
+import dory2MetalIcon from '@/assets/llm-icons/dory2-metal.svg?url'
 import openllmIcon from '@/assets/llm-icons/openllm.svg?url'
 import opperColorIcon from '@/assets/llm-icons/opper.svg?url'
 import trustedrouterIcon from '@/assets/llm-icons/trustedrouter.svg?url'
@@ -87,6 +88,9 @@ import kunavoIcon from '@/assets/llm-icons/kunavo.svg?url'
 import hopbaseIcon from '@/assets/llm-icons/hopbase.svg?url'
 import scrokroadIcon from '@/assets/llm-icons/scrokroad.svg?url'
 import beatapiIcon from '@/assets/llm-icons/beatapi.svg?url'
+import gutsverseIcon from '@/assets/llm-icons/gutsverse.svg?url'
+import ainestraIcon from '@/assets/llm-icons/ainestra.svg?url'
+import xinduIcon from '@/assets/llm-icons/xindu.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
 import genmagicIcon from '@/assets/llm-icons/genmagic.svg?url'
 import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
@@ -250,6 +254,7 @@ export const modelIcons = {
   requesty: requestyColorIcon,
   litellm: litellmColorIcon,
   'rapid-mlx': rapidMlxIcon,
+  'dory2-metal': dory2MetalIcon,
   openllm: openllmIcon,
   opper: opperColorIcon,
   trustedrouter: trustedrouterIcon,
@@ -284,6 +289,9 @@ export const modelIcons = {
   hopbase: hopbaseIcon,
   scrokroad: scrokroadIcon,
   beatapi: beatapiIcon,
+  gutsverse: gutsverseIcon,
+  ainestra: ainestraIcon,
+  xindu: xinduIcon,
   atlara: atlaraIcon,
   genmagic: genmagicIcon,
   lazu: lazuIcon,
@@ -353,8 +361,18 @@ export const resolveModelIconKey = (source: string | undefined): ModelIconKey | 
     return exactIconKey
   }
 
+  if (normalizedSource.startsWith('ainestra/')) {
+    const remainder = normalizedSource.slice('ainestra/'.length)
+    const resolved =
+      remainder && !remainder.startsWith('ainestra/')
+        ? (resolveModelIconKey(remainder) ?? 'ainestra')
+        : 'ainestra'
+    iconMatchCache.set(normalizedSource, resolved)
+    return resolved
+  }
+
   const matchedIconKey = ICON_CANDIDATE_KEYS.find((key) =>
-    key === 'infer' || key === 'bf16' || key === 'beatapi'
+    key === 'infer' || key === 'bf16' || key === 'beatapi' || key === 'ainestra'
       ? normalizedSource === key || normalizedSource.startsWith(`${key}/`)
       : normalizedSource.includes(key)
   )
@@ -417,7 +435,9 @@ const monoIconUrls = new Set<string>([
   apimartIcon,
   anonrouterIcon,
   amuxaiIcon,
-  beatapiIcon
+  beatapiIcon,
+  gutsverseIcon,
+  ainestraIcon
 ])
 
 export const isMonoModelIconUrl = (iconUrl: string): boolean => monoIconUrls.has(iconUrl)

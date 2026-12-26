@@ -64,6 +64,8 @@ export interface DimProductContextReply {
   messages: Array<{ role: 'user'; content: string }>
   receipts?: JsonValue[]
   maxProviderRoundsReached?: number
+  /** The native branch this contribution was prepared for. */
+  branchId?: string
 }
 export interface DimPluginHooksRequest {
   sessionId: string
@@ -460,7 +462,11 @@ export class DimProductGateway {
         (result.maxProviderRoundsReached !== undefined &&
           (!Number.isSafeInteger(result.maxProviderRoundsReached) ||
             result.maxProviderRoundsReached < 1)) ||
-        (result.receipts && (!Array.isArray(result.receipts) || result.receipts.length > 128))
+        (result.receipts && (!Array.isArray(result.receipts) || result.receipts.length > 128)) ||
+        (result.branchId !== undefined &&
+          (typeof result.branchId !== 'string' ||
+            !result.branchId ||
+            result.branchId.length > 4096))
       )
         throw new Error('Invalid product context contribution')
       return result as unknown as JsonValue

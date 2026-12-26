@@ -29,6 +29,8 @@ interface MCPInstallConfig {
       autoApprove?: string[]
       disable?: boolean
       url?: string
+      headers?: Record<string, string>
+      customHeaders?: Record<string, string>
       type?: 'sse' | 'stdio' | 'http'
     }
   >
@@ -42,6 +44,11 @@ class ProviderDeeplinkError extends Error {
     super(message)
     this.name = 'ProviderDeeplinkError'
   }
+}
+
+/** Reads a query with base64 values, where an unescaped "+" is a plus sign and not a space. */
+function parseBase64Query(search: string): URLSearchParams {
+  return new URLSearchParams(search.replace(/\+/g, '%2B'))
 }
 
 export class DeeplinkService {
@@ -122,13 +129,13 @@ export class DeeplinkService {
         await this.handleStart(urlObj.searchParams)
       } else if (command === 'mcp') {
         if (subCommand === 'install') {
-          await this.handleMcpInstall(urlObj.searchParams)
+          await this.handleMcpInstall(parseBase64Query(urlObj.search))
         } else {
           console.warn('Unknown MCP subcommand:', subCommand)
         }
       } else if (command === 'provider') {
         if (subCommand === 'install') {
-          await this.handleProviderInstall(urlObj.searchParams)
+          await this.handleProviderInstall(parseBase64Query(urlObj.search))
         } else {
           console.warn('Unknown provider subcommand:', subCommand)
         }
@@ -221,12 +228,16 @@ export class DeeplinkService {
       const completeMcpConfig: { mcpServers: Record<string, any> } = { mcpServers: {} }
 
       for (const [serverName, serverConfig] of Object.entries(mcpConfig.mcpServers)) {
-        let determinedType: 'sse' | 'stdio' | null = null
+        let determinedType: 'sse' | 'stdio' | 'http' | null = null
         const determinedCommand: string | undefined = serverConfig.command
         const determinedUrl: string | undefined = serverConfig.url
 
         if (serverConfig.type) {
-          if (serverConfig.type === 'stdio' || serverConfig.type === 'sse') {
+          if (
+            serverConfig.type === 'stdio' ||
+            serverConfig.type === 'sse' ||
+            serverConfig.type === 'http'
+          ) {
             determinedType = serverConfig.type
             if (determinedType === 'stdio' && !determinedCommand) {
               console.error(
@@ -234,13 +245,15 @@ export class DeeplinkService {
               )
               continue
             }
-            if (determinedType === 'sse' && !determinedUrl) {
-              console.error(`Server ${serverName} is type 'sse' but missing required 'url' field`)
+            if (determinedType !== 'stdio' && !determinedUrl) {
+              console.error(
+                `Server ${serverName} is type '${determinedType}' but missing required 'url' field`
+              )
               continue
             }
           } else {
             console.error(
-              `Server ${serverName} provided invalid 'type' value: ${serverConfig.type}, should be 'stdio' or 'sse'`
+              `Server ${serverName} provided invalid 'type' value: ${serverConfig.type}, should be 'stdio', 'sse' or 'http'`
             )
             continue
           }
@@ -250,7 +263,7 @@ export class DeeplinkService {
 
           if (hasCommand && hasUrl) {
             console.error(
-              `Server ${serverName} provides both 'command' and 'url' fields, but 'type' is not specified. Please explicitly set 'type' to 'stdio' or 'sse'.`
+              `Server ${serverName} provides both 'command' and 'url' fields, but 'type' is not specified. Please explicitly set 'type' to 'stdio', 'sse' or 'http'.`
             )
             continue
           } else if (hasCommand) {
@@ -266,9 +279,11 @@ export class DeeplinkService {
         }
 
         if (!determinedType) {
-          console.error(`Cannot determine server ${serverName} type ('stdio' or 'sse')`)
+          console.error(`Cannot determine server ${serverName} type ('stdio', 'sse' or 'http')`)
           continue
         }
+
+        const customHeaders = serverConfig.customHeaders || serverConfig.headers
 
         const defaultConfig: Partial<MCPServerConfig> = {
           env: {},
@@ -298,7 +313,8 @@ export class DeeplinkService {
           args: serverConfig.args || defaultConfig.args!,
           type: determinedType,
           command: determinedType === 'stdio' ? determinedCommand! : defaultConfig.command!,
-          baseUrl: determinedType === 'sse' ? determinedUrl! : defaultConfig.baseUrl!
+          baseUrl: determinedType === 'stdio' ? defaultConfig.baseUrl! : determinedUrl!,
+          ...(determinedType !== 'stdio' && customHeaders ? { customHeaders } : {})
         }
 
         logger.info(
@@ -586,6 +602,8 @@ export class DeeplinkService {
       normalizedKey.includes('apikey') ||
       normalizedKey.includes('token') ||
       normalizedKey.includes('password') ||
+      normalizedKey === 'headers' ||
+      normalizedKey === 'customheaders' ||
       normalizedKey === 'data' ||
       normalizedKey === 'code'
     )

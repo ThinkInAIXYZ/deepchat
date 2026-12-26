@@ -7,7 +7,9 @@ type ProviderPreset = Pick<LLM_PROVIDER_BASE, 'id' | 'name' | 'baseUrl' | 'model
 
 export const RUAPI_BASE_URL = 'https://www.ruapi.ai/v1'
 export const AIRUB_BASE_URL = 'https://api.airub.ru/v1'
+export const AINESTRA_BASE_URL = 'https://api.ainestracloud.com/v1'
 export const BEATAPI_BASE_URL = 'https://api.beatapi.io/v1'
+export const GUTSVERSE_BASE_URL = 'https://api.gutsverse.com/v1'
 export const XIUAI_BASE_URL = 'https://router-api.xiu.ai/v1'
 export const FLUENCE_BASE_URL = 'https://api.fluence.cloud/v1'
 export const ASSETFEED_BASE_URL = 'https://api.assetfeed.com/api/v1/models'
@@ -16,6 +18,7 @@ export const KUNAVO_BASE_URL = 'https://api.kunavo.com/v1'
 export const HOPBASE_BASE_URL = 'https://api.hop-base.com/v1'
 export const SCROKROAD_BASE_URL = 'https://api.scrokroad.com/v1'
 export const HOPSCOTCH_BASE_URL = 'https://api.hopscotchlabs.ai/v1'
+export const XINDU_BASE_URL = 'https://xindu.xyz/v1'
 
 const xiaomiTokenPlanWebsites = {
   official: 'https://platform.xiaomimimo.com/',
@@ -529,10 +532,12 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
     name: 'Atlas Cloud',
     baseUrl: 'https://api.atlascloud.ai/v1',
     websites: {
-      official: 'https://atlascloud.ai/',
-      apiKey: 'https://console.atlascloud.ai/api-keys',
+      official: 'https://atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=deepchat',
+      apiKey:
+        'https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=deepchat',
       docs: 'https://docs.atlascloud.ai/',
-      models: 'https://console.atlascloud.ai/models'
+      models:
+        'https://console.atlascloud.ai/models?utm_source=github&utm_medium=link&utm_campaign=deepchat'
     }
   },
   {
@@ -566,6 +571,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://github.com/raullenchai/Rapid-MLX/blob/main/docs/guides/server.md',
       docs: 'https://github.com/raullenchai/Rapid-MLX#readme',
       models: 'https://github.com/raullenchai/Rapid-MLX#choose-your-model'
+    }
+  },
+  {
+    id: 'dory2-metal',
+    name: 'dory2-metal',
+    baseUrl: 'http://127.0.0.1:8427/v1',
+    websites: {
+      official: 'https://github.com/maralski/dory2-metal',
+      apiKey: 'https://github.com/maralski/dory2-metal/blob/main/docs/api.md#security',
+      docs: 'https://github.com/maralski/dory2-metal#start',
+      models: 'https://github.com/maralski/dory2-metal/blob/main/docs/api.md#models-and-loops'
     }
   },
   {
@@ -963,6 +979,41 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://beatapi.io/dashboard/apikeys',
       docs: 'https://docs.beatapi.io',
       models: 'https://beatapi.io/model'
+    }
+  },
+  {
+    id: 'gutsverse',
+    name: 'Guts Verse',
+    baseUrl: GUTSVERSE_BASE_URL,
+    websites: {
+      official: 'https://gutsverse.com',
+      apiKey: 'https://gutsverse.com/console',
+      docs: 'https://gutsverse.com/docs',
+      models: 'https://gutsverse.com/models'
+    }
+  },
+  {
+    id: 'ainestra',
+    name: 'Ainestra Cloud',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: AINESTRA_BASE_URL,
+    websites: {
+      official: 'https://ainestracloud.com',
+      apiKey: 'https://api.ainestracloud.com/home',
+      docs: 'https://docs.ainestracloud.com',
+      models: 'https://ainestracloud.com/models/'
+    }
+  },
+  {
+    id: 'xindu',
+    name: 'Xindu',
+    baseUrl: XINDU_BASE_URL,
+    websites: {
+      official: 'https://xindu.xyz',
+      apiKey: 'https://xindu.xyz/console/token',
+      docs: 'https://xindu.xyz',
+      models: 'https://xindu.xyz/pricing'
     }
   },
   {

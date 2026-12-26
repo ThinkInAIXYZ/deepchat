@@ -1,7 +1,8 @@
-import { DuckDBConnection, DuckDBInstance } from '@duckdb/node-api'
+import type { DuckDBConnection, DuckDBInstance } from '@duckdb/node-api'
+import { loadDuckDb } from '@/lib/loadDuckDb'
 
 import type { MemoryVectorRecord } from '../types'
-import { escapeDuckDbSqlPath, LegacyVssUnavailableError, loadLegacyVss } from './legacyVssLoader'
+import { escapeDuckDbSqlPath, loadLegacyVss } from './legacyVssLoader'
 import { readSafeMemoryVectorRowCount } from './memoryVectorStoreFormat'
 
 const LEGACY_SCHEMA = 'legacy'
@@ -70,26 +71,27 @@ export class LegacyV1Reader {
     expectedDimensions: number,
     fence: MigrationAbandonFence
   ): Promise<LegacyV1Reader> {
-    const dbInstance = await DuckDBInstance.create(':memory:')
-    fence.markProgress()
-    const connection = await dbInstance.connect()
-    fence.markProgress()
+    const { DuckDBInstance } = await loadDuckDb()
+    fence.assertActive()
+    let dbInstance: DuckDBInstance | undefined
+    let connection: DuckDBConnection | undefined
     try {
+      dbInstance = await DuckDBInstance.create(':memory:')
+      fence.markProgress()
+      connection = await dbInstance.connect()
+      fence.markProgress()
       await loadLegacyVss(connection, legacyPath, fence)
+      fence.assertActive()
+      await connection.run(
+        `ATTACH '${escapeDuckDbSqlPath(legacyPath)}' AS ${LEGACY_SCHEMA} (READ_ONLY);`
+      )
+      fence.markProgress()
+      return new LegacyV1Reader(dbInstance, connection, expectedDimensions)
     } catch (error) {
-      if (!(error instanceof LegacyVssUnavailableError)) throw error
-      fence.assertActive()
-      connection.closeSync()
-      fence.assertActive()
-      dbInstance.closeSync()
+      connection?.closeSync()
+      dbInstance?.closeSync()
       throw error
     }
-    fence.assertActive()
-    await connection.run(
-      `ATTACH '${escapeDuckDbSqlPath(legacyPath)}' AS ${LEGACY_SCHEMA} (READ_ONLY);`
-    )
-    fence.markProgress()
-    return new LegacyV1Reader(dbInstance, connection, expectedDimensions)
   }
 
   async readEmbeddingIdentity(

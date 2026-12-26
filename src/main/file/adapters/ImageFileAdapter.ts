@@ -1,7 +1,7 @@
 import { BaseFileAdapter } from './BaseFileAdapter'
 import fs from 'fs/promises'
 import path from 'path'
-import sharp from 'sharp'
+import { loadSharp } from '@/lib/loadSharp'
 
 export class ImageFileAdapter extends BaseFileAdapter {
   private maxFileSize: number
@@ -24,6 +24,7 @@ export class ImageFileAdapter extends BaseFileAdapter {
 
   private async extractImageMetadata(): Promise<void> {
     try {
+      const sharp = await loadSharp()
       const metadata = await sharp(this.filePath).metadata()
       this.imageMetadata = {
         width: metadata.width,
@@ -37,6 +38,7 @@ export class ImageFileAdapter extends BaseFileAdapter {
   }
 
   public async getThumbnail(): Promise<string | undefined> {
+    const sharp = await loadSharp()
     const compressedImage = await sharp(this.filePath)
       .resize(256, 256, {
         fit: 'inside',
@@ -62,6 +64,7 @@ export class ImageFileAdapter extends BaseFileAdapter {
 
     await this.extractImageMetadata()
 
+    const sharp = await loadSharp()
     const compressedImage = await sharp(this.filePath)
       .resize(1200, 1200, {
         fit: 'inside',

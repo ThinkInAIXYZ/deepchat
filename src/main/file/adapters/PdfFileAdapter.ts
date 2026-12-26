@@ -1,6 +1,6 @@
 import { BaseFileAdapter } from './BaseFileAdapter'
 import fs from 'fs/promises'
-import pdfParse, { type Result as PdfParseResult } from 'pdf-parse-new'
+import type { Result as PdfParseResult } from 'pdf-parse-new'
 import {
   PDF_LOW_TEXT_PAGE_SAMPLE_LIMIT,
   PDF_ROUTING_REVISION,
@@ -76,6 +76,7 @@ export class PdfFileAdapter extends BaseFileAdapter {
     }
 
     try {
+      const { default: pdfParse } = await import('pdf-parse-new')
       this.pdfData = await pdfParse(buffer, renderOptions)
       const normalizedPageTexts =
         Number.isSafeInteger(this.pdfData.numpages) &&

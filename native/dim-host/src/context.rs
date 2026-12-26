@@ -98,6 +98,10 @@ struct ContextReply {
     messages: Vec<Message>,
     #[serde(default)]
     receipts: Vec<Value>,
+    /// The native branch the desktop resolved for this request; the outbound anchor keeps one
+    /// position per branch.
+    #[serde(default)]
+    branch_id: Option<String>,
     max_provider_rounds_reached: Option<std::num::NonZeroU64>,
 }
 impl PrepareContext for DesktopContext {
@@ -164,6 +168,10 @@ impl PrepareContext for DesktopContext {
             }
             if reply.messages.len() > 32
                 || reply.receipts.len() > 128
+                || reply
+                    .branch_id
+                    .as_ref()
+                    .is_some_and(|value| value.is_empty() || value.len() > 4096)
                 || reply.messages.iter().any(|message| {
                     message.role != Role::User
                         || !matches!(&message.content, MessageContent::Text(_))
@@ -204,6 +212,11 @@ impl PrepareContext for DesktopContext {
             }
             if !reply.receipts.is_empty() {
                 extensions.insert("deepchatContextReceipts".into(), json!(reply.receipts));
+            }
+            if let Some(branch) = reply.branch_id {
+                extensions.insert("deepchatBranchId".into(), json!(branch));
+            } else {
+                extensions.remove("deepchatBranchId");
             }
             Ok(Arc::new(prepared))
         })

@@ -346,6 +346,7 @@ import { SessionEventRouter } from '@/events/sessionEventRouter'
 import { createMemoryProviderBindings } from './memoryProviderBindings'
 import { createSessionPermissionPort } from './sessionPermissionAdapter'
 import { MainShutdownCoordinator, type MainShutdownActionClaim } from './mainShutdownCoordinator'
+import { DeferredServiceRunner } from './deferredServiceRunner'
 import { elapsedMonotonicMs, readMonotonicNow } from '@/lib/monotonicTime'
 import {
   EpisodeRegistry,
@@ -470,6 +471,7 @@ export async function createMainProcessControl(dependencies: {
 }) {
   const databaseSecurityService = dependencies.databaseSecurityService
   const startupWorkloadCoordinator = dependencies.startupWorkloadCoordinator
+  const deferredServiceRunner = new DeferredServiceRunner()
   const mainDatabase = dependencies.database
   const fileWatcherService = new FileWatcherService()
   let windowPresenter: IWindowPresenter
@@ -2473,20 +2475,25 @@ export async function createMainProcessControl(dependencies: {
     content: new DimContent(dimHost),
     resolve: dimScopes.context,
     authorize: authorizeDimScope,
+    ownedPaths: async (sessionId, signal) => {
+      signal.throwIfAborted()
+      const description = await dimScopes.describe(sessionId)
+      signal.throwIfAborted()
+      return description.ownedPaths ?? []
+    },
     prepare: async (binding, request, signal) => {
       const skillScope = await dimScopes.context(request, signal)
       const skills = await dimSkills.contribute(binding, signal, skillScope.ref)
-      const memory = await dimMemory.contribute(binding, request, signal)
       const hooks = await dimPluginHooks?.contribute(binding, request, signal)
       return {
-        messages: [...skills.messages, ...memory.messages, ...(hooks?.messages ?? [])],
-        receipts: [
-          ...(skills.receipts ?? []),
-          ...(memory.receipts ?? []),
-          ...(hooks?.receipts ?? [])
-        ]
+        messages: [...skills.messages, ...(hooks?.messages ?? [])],
+        receipts: [...(skills.receipts ?? []), ...(hooks?.receipts ?? [])]
       }
-    }
+    },
+    // Memory is assembled after the owned-root read, so it is the last authority of the request:
+    // no asynchronous step runs between it and the reply, and a memory closed or archived during
+    // the read is not returned.
+    memory: (binding, request, signal) => dimMemory.contribute(binding, request, signal)
   })
   const publishDimSessionStatus = createSessionStatusProjection({
     publishEvent: publishDeepchatEvent,
@@ -3535,6 +3542,7 @@ export async function createMainProcessControl(dependencies: {
   }
 
   async function destroy(): Promise<void> {
+    await deferredServiceRunner.dispose()
     await runDestroyStep('agentCliTokenAuthority.clear', () => agentCliTokenAuthority.clear())
     await runDestroyStep('cliServer.stop', () => cliServer.stop())
     await runDestroyStep('automaticSync.close', () => automaticSync!.close())
@@ -3598,9 +3606,6 @@ export async function createMainProcessControl(dependencies: {
       agentPreviewCoordinator.shutdown()
     )
     await runDestroyStep('floatingButtonPresenter.destroy', () => floatingButtonPresenter.destroy())
-    await runDestroyStep('windowPresenter.destroyFloatingChatWindow', () =>
-      windowPresenter.destroyFloatingChatWindow()
-    )
     await runDestroyStep('tabPresenter.destroy', () => tabPresenter.destroy())
     await runDestroyStep('windowPresenter.destroyWindows', () => {
       windowPresenter.closeSettingsWindow()
@@ -4221,6 +4226,41 @@ export async function createMainProcessControl(dependencies: {
     )
   }
 
+  function scheduleDeferredServiceStartup(): void {
+    deferredServiceRunner.schedule([
+      async () => {
+        try {
+          await artifactSpool.initialize()
+          await cliServer.start()
+        } catch (error) {
+          reportMainStartupComponentFailure(dependencies.startupRunId, 'cli_control', 'unknown')
+          logger.error('[CLI] Failed to start local control server', error)
+          return
+        }
+        if (!cliServer.getStatus().running) return
+        try {
+          await cliLauncherService.ensureInstalled()
+        } catch (error) {
+          reportMainStartupComponentFailure(dependencies.startupRunId, 'cli_launcher', 'unknown')
+          logger.warn('[CLI] Failed to install or refresh the command launcher', error)
+        }
+      },
+      async () => {
+        try {
+          await syncHostService.startIfEnabled()
+        } catch (error) {
+          reportMainStartupComponentFailure(dependencies.startupRunId, 'sync_host', 'unknown')
+          logger.error('[SyncHost] Failed to start host mode', error)
+        }
+        try {
+          await automaticSync?.start()
+        } catch (error) {
+          logger.error('[SyncReplica] Failed to start automatic sync', error)
+        }
+      }
+    ])
+  }
+
   const shutdownCoordinator = new MainShutdownCoordinator(
     async () => {
       shutdownStepFailures = 0
@@ -4297,6 +4337,7 @@ export async function createMainProcessControl(dependencies: {
     }
     if (syncService.isBackupInProgress()) throw new Error('sync.tunnel.error.busy')
     databaseMaintenanceState = 'maintenance'
+    await deferredServiceRunner.pause()
     replicaEndpoint.stop()
     await automaticSync?.pause()
     startupWorkloadCoordinator.cancelTarget('main')
@@ -4375,6 +4416,7 @@ export async function createMainProcessControl(dependencies: {
       const startupRunId = startupWorkloadCoordinator.createRun('main')
       scheduleBackgroundWork(startupRunId)
       databaseMaintenanceState = 'running'
+      deferredServiceRunner.resume()
       await recoverDimSessions()
       syncReplica?.wake()
       await automaticSync?.start()
@@ -4540,6 +4582,11 @@ export async function createMainProcessControl(dependencies: {
 
   dependencies.bindControl(control)
   try {
+    await automaticSync?.loadPreferences()
+  } catch (error) {
+    logger.error('[SyncReplica] Failed to load automatic sync preferences', error)
+  }
+  try {
     await commandShellService.migrateWindowsShell()
   } catch (error) {
     logger.warn('[CommandShell] Failed to migrate Windows shell preference', error)
@@ -4573,31 +4620,11 @@ export async function createMainProcessControl(dependencies: {
   memoryService.startBackgroundMaintenance()
   appLifecycleState = 'running'
   try {
-    await artifactSpool.initialize()
-    await cliServer.start()
+    await syncHostService.initialize()
   } catch (error) {
-    reportMainStartupComponentFailure(dependencies.startupRunId, 'cli_control', 'unknown')
-    logger.error('[CLI] Failed to start local control server', error)
+    logger.warn('[SyncHost] Failed to initialize host state before deferred start', error)
   }
-  try {
-    await syncHostService.startIfEnabled()
-  } catch (error) {
-    reportMainStartupComponentFailure(dependencies.startupRunId, 'sync_host', 'unknown')
-    logger.error('[SyncHost] Failed to start host mode', error)
-  }
-  try {
-    await automaticSync?.start()
-  } catch (error) {
-    logger.error('[SyncReplica] Failed to start automatic sync', error)
-  }
-  if (cliServer.getStatus().running) {
-    try {
-      await cliLauncherService.ensureInstalled()
-    } catch (error) {
-      reportMainStartupComponentFailure(dependencies.startupRunId, 'cli_launcher', 'unknown')
-      logger.warn('[CLI] Failed to install or refresh the command launcher', error)
-    }
-  }
+  scheduleDeferredServiceStartup()
   init(dependencies.startupRunId)
   scheduleBackgroundWork(dependencies.startupRunId)
   return control
