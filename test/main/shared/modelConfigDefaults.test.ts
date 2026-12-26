@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  DERIVED_MODEL_MAX_TOKENS_CAP,
-  resolveDerivedModelMaxTokens
+  resolveDerivedModelMaxTokens,
+  resolveModelTokenLimits
 } from '../../../src/shared/modelConfigDefaults'
 
 describe('resolveDerivedModelMaxTokens', () => {
@@ -10,8 +10,11 @@ describe('resolveDerivedModelMaxTokens', () => {
   })
 })
 
-describe('resolveModelMaxTokens', () => {
-  it('exports the shared derived cap constant', () => {
-    expect(DERIVED_MODEL_MAX_TOKENS_CAP).toBe(32000)
+describe('resolveModelTokenLimits', () => {
+  it('fills a missing context without capping an explicit user output', () => {
+    expect(resolveModelTokenLimits(undefined, 64_000)).toEqual({
+      contextLength: 1_000_000,
+      maxTokens: 64_000
+    })
   })
 })

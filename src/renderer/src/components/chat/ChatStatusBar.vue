@@ -1280,7 +1280,8 @@ import {
 import {
   DEFAULT_MODEL_TIMEOUT,
   MODEL_TIMEOUT_MAX_MS,
-  MODEL_TIMEOUT_MIN_MS
+  MODEL_TIMEOUT_MIN_MS,
+  resolveModelTokenLimits
 } from '@shared/modelConfigDefaults'
 import { normalizeImageGenerationOptions } from '@shared/imageGenerationSettings'
 import { normalizeVideoGenerationOptions } from '@shared/videoGenerationSettings'
@@ -2278,9 +2279,10 @@ const resolveDefaultGenerationSettings = async (
   const temperaturePolicy = capabilities?.requestPolicy.temperature
   const topPPolicy = capabilities?.requestPolicy.topP
   const portrait = capabilities?.reasoningPortrait ?? null
-  const contextLengthDefault = toValidNonNegativeInteger(modelConfig.contextLength) ?? 32000
-  const maxTokensDefault =
-    toValidNonNegativeInteger(modelConfig.maxTokens) ?? Math.min(4096, contextLengthDefault)
+  const { contextLength, maxTokens } = resolveModelTokenLimits(
+    toValidNonNegativeInteger(modelConfig.contextLength),
+    toValidNonNegativeInteger(modelConfig.maxTokens)
+  )
   const timeoutDefault = toValidNonNegativeInteger(modelConfig.timeout) ?? DEFAULT_MODEL_TIMEOUT
 
   const defaults: SessionGenerationSettings = {
@@ -2290,15 +2292,13 @@ const resolveDefaultGenerationSettings = async (
       parseFiniteNumericValue(modelConfig.temperature) ??
       0.7,
     topP: topPPolicy?.mode === 'fixed' ? topPPolicy.value : normalizeTopP(modelConfig.topP),
-    contextLength: contextLengthDefault,
+    contextLength,
     timeout:
       timeoutDefault >= TIMEOUT_MIN && timeoutDefault <= TIMEOUT_MAX
         ? timeoutDefault
         : DEFAULT_MODEL_TIMEOUT,
     maxTokens:
-      maxTokensDefault <= contextLengthDefault
-        ? maxTokensDefault
-        : Math.min(4096, contextLengthDefault)
+      maxTokens <= contextLength ? maxTokens : resolveModelTokenLimits(contextLength).maxTokens
   }
 
   const imageGeneration = normalizeImageGenerationOptions(modelConfig.imageGeneration)

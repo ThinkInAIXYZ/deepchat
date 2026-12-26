@@ -223,6 +223,26 @@ const setup = async (options: SetupOptions) => {
   return { wrapper, modelConfigStore, modelStore, modelClient }
 }
 
+describe('ModelConfigDialog token limits', () => {
+  it.each([
+    ['alibaba-token-plan', 'deepseek-v4.1-flash-1214', 1_000_000, 32_000],
+    ['ollama', 'local', 12_000, 6_000]
+  ] as const)(
+    'fills only the missing output limit for %s',
+    async (providerId, modelId, contextLength, output) => {
+      const { wrapper } = await setup({
+        providerId,
+        modelId,
+        modelName: modelId,
+        getModelConfig: () => ({ contextLength })
+      })
+
+      expect(wrapper.get('#contextLength').attributes('modelvalue')).toBe(String(contextLength))
+      expect(wrapper.get('#maxTokens').attributes('modelvalue')).toBe(String(output))
+    }
+  )
+})
+
 describe('ModelConfigDialog confirmation labels', () => {
   it('passes translated labels to confirmation dialogs', async () => {
     const { wrapper } = await setup({
