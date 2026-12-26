@@ -1,16 +1,17 @@
 ---
 name: deepchat-data-import
-description: Help developers build third-party tools that import, inspect, migrate, or analyze DeepChat data. Use when Codex needs to work with DeepChat provider configuration, model configuration, MCP/app settings, sessions, messages, legacy chat data, `agent.db`, `chat.db`, SQLCipher encrypted SQLite, Electron safeStorage wrapped passwords, Tauri importers, or native macOS/Windows/Linux data access.
+description: Help developers build third-party tools that import, inspect, migrate, or analyze DeepChat data. Use when Codex needs to work with DeepChat provider configuration, model configuration, MCP/app settings, sessions, messages, legacy chat data, `agent.db`, `chat.db`, SQLCipher encrypted SQLite, NSH `dcn1` native secret store, legacy Electron safeStorage wrapped passwords, Tauri importers, or native macOS/Windows/Linux data access.
 ---
 
 # DeepChat Data Import
 
 ## Overview
 
-Use this skill to design or implement importers for DeepChat local data. `agent.db` stores product
-configuration, session metadata, legacy history and transcript projections. For a built-in session
-bound to Dim, native history, events and attachments live in the Dim profile. Use DeepChat's
-session export for a transcript and its full backup for restorable native history.
+Use this skill to design or implement importers for DeepChat local data. DeepChat NSH (Rust core)
+and historical Electron builds share the same profile directory (`DeepChat`) and store product
+configuration, session metadata, history, and projections in `app_db/agent.db`. Legacy Electron
+profiles bound to Dim may also have native history under `dim/rust`. Use DeepChat's session export
+for a transcript and its full backup for restorable native history.
 
 ## Workflow
 
@@ -20,8 +21,8 @@ session export for a transcript and its full backup for restorable native histor
 2. Read [references/data-locations.md](references/data-locations.md) to locate `agent.db`,
    sidecar files, encryption metadata, and backup paths.
 3. Read [references/sqlite-access.md](references/sqlite-access.md) before opening SQLite. Decide
-   whether the database is unencrypted, can be unlocked through Electron safeStorage, or must ask
-   the user for the SQLite password.
+   whether the database is unencrypted, wrapped via NSH `dcn1` OS secret storage or legacy Electron
+   safeStorage, or must ask the user for the SQLite password.
 4. Read [references/schema-reference.md](references/schema-reference.md) for schema discovery,
    compatibility caveats and the authority of live schema over prose snapshots.
 5. Read [references/import-recipes.md](references/import-recipes.md) when writing extractor code,
@@ -43,9 +44,9 @@ session export for a transcript and its full backup for restorable native histor
 Use the live schema, migrations and types as the source of truth when updating the skill or
 answering version-sensitive questions. The most relevant owners are:
 
-- SQLite and legacy encryption: `src/main/data/mainDatabase.ts`, `src/main/data/connectionConfig.ts`,
-  `src/main/app/databaseSecurity.ts`.
-- Settings and transcript tables: `src/main/provider/data/`, `src/main/settings/data/`, and
-  `src/main/session/data/tables/`.
-- Session export: `src/main/exporter/agentSessionExporter.ts`.
-- Backup and restore: `src/main/sync/index.ts` and `src/main/agent/dim/profileBackups.ts`.
+- SQLite storage & schema: `native/deepchat-storage/`, `native/deepchat-core/src/schema.rs`.
+- Native OS secret store (`dcn1` & legacy `safeStorage` migration):
+  `apps/desktop-nsh/ext/deepchat-native/src/secret_store.rs`.
+- Settings, providers, and sessions: `native/deepchat-core/src/config.rs`,
+  `native/deepchat-core/src/providers.rs`, `native/deepchat-core/src/sessions.rs`.
+- Backup, sync, and restore: `native/deepchat-core/src/sync.rs`.

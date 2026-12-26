@@ -45,6 +45,7 @@ import {
   sidePanelOpen,
   sidePanelSlot,
   sidePanelWidth,
+  startupUpdateCheckSlot,
   tapeInspectorOpen,
   tapeInspectorSlot,
   toggleSidebar,
@@ -81,6 +82,7 @@ function hydrateAllFromCore(): void {
   void loadModelCatalog()
   void loadProjectsAndAgents()
   void loadAndApplyShortcuts()
+  startupUpdateCheckSlot()?.()
 }
 
 export function AppShell(props: AppShellProps) {

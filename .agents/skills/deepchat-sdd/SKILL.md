@@ -29,10 +29,12 @@ by default.
 4. Write or update `spec.md` and resolve every question that could change the implementation.
 5. For multi-slice work, write `plan.md` as the only execution tracker. Do not create `tasks.md`.
 6. Implement against existing DeepChat patterns:
-   - main-process ownership behind typed preload/IPC boundaries
-   - typed shared contracts where a cross-process contract exists
-   - renderer clients instead of direct transport calls
-   - Vue 3 Composition API and vue-i18n for user copy
+   - Rust core ownership (`native/deepchat-core`, `native/deepchat-storage`, `native/deepchat-infra`)
+     and thin native host integration (`apps/desktop-nsh/ext/deepchat-native`)
+   - typed shared contracts in `src/shared/contracts/`
+   - typed bridge clients (`apps/desktop-nsh/src/api/`) instead of ad-hoc transport calls
+   - NSH TSX signal-based UI (`apps/desktop-nsh/src/`) and `tr()` + `apps/desktop-nsh/locales/`
+     for user copy
 7. Complete the planned implementation before deciding whether to author new tests. Existing checks
    may run at any time.
 8. Review the whole change for hidden side effects, compatibility, failure behavior, performance,
@@ -116,5 +118,7 @@ implementation through mocks, or exist only to increase coverage.
 - Do not clean unrelated SDD goals during ordinary work.
 - Use the separate `deepchat-sdd-cleanup` skill only when the developer explicitly asks to clean or
   organize temporary SDD artifacts.
-- Before handoff run `pnpm run format`, `pnpm run i18n`, `pnpm run lint`, and `pnpm run typecheck`
-  when app code, tests, i18n, or project docs changed. Run the smallest relevant test suite.
+- Before handoff run `pnpm run format`, `pnpm run nsh:locales:check`, `pnpm run nsh:icons:check`,
+  `pnpm run lint`, and `nsh check apps/desktop-nsh` when app code, tests, locales, or project docs
+  changed. Run the smallest relevant test suite (`nsh test apps/desktop-nsh`, `cargo test`, or
+  Vitest).

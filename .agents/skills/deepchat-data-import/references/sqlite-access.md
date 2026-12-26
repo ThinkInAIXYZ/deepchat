@@ -8,10 +8,14 @@ plain SQLite for `agent.db`. SQLCipher support applies to legacy databases and b
 1. Locate `database-security.json` for a profile or read `databaseEncrypted` in the backup manifest.
 2. When neither indicates encryption, open `agent.db` as plain SQLite.
 3. For an encrypted source, open with SQLCipher using the DeepChat SQLite password.
-4. If `metadata.passwordStorage === "safeStorage"` and `wrappedPassword` exists, first try an
-   Electron safeStorage helper.
-5. If safeStorage is unavailable, decryption fails, or the importing runtime is not Electron, ask the
-   user for the SQLite password and validate it before reading.
+4. If `metadata.passwordStorage === "safeStorage"` and `wrappedPassword` exists:
+   - Check whether the decoded payload starts with `dcn1` (DeepChat NSH native secret store backed
+     by macOS Keychain, Windows DPAPI, or Linux libsecret) or a legacy Electron `safeStorage` prefix
+     (`v10` / `v11` / DPAPI).
+   - For legacy Electron profiles, an Electron safeStorage helper can unwrap legacy blobs.
+5. For third-party importers (or if OS secret unwrap is unavailable or fails), ask the user for the
+   SQLite password and validate it before reading. Do not treat internal OS keychain / DPAPI blob
+   layouts as a stable cross-app API.
 
 Legacy `chat.db` is normally unencrypted. If a user supplies an encrypted database explicitly, treat
 it with the same SQLCipher path.

@@ -4,11 +4,17 @@ import { Icon, type IconName } from './Icon'
 
 export type ToastTone = 'default' | 'success' | 'warning' | 'error' | 'info'
 
+export interface ToastAction {
+  label: string
+  onPress: () => void
+}
+
 export interface ToastMessage {
   id: string
   title: string
   description?: string
   tone: ToastTone
+  action?: ToastAction
 }
 
 const toasts = signal<ToastMessage[]>([])
@@ -28,13 +34,15 @@ export function pushToast(options: {
   description?: string
   tone?: ToastTone
   durationMs?: number
+  action?: ToastAction
 }): string {
   const id = `toast-${nextToastSeq++}`
   const item: ToastMessage = {
     id,
     title: options.title,
     description: options.description,
-    tone: options.tone ?? 'default'
+    tone: options.tone ?? 'default',
+    action: options.action
   }
   toasts.update((list) => {
     const evicted = list.length >= 5 ? list.slice(0, list.length - 4) : []
@@ -129,6 +137,23 @@ export function ToastViewport() {
                     <Text class="text-sm font-medium text-card-foreground">{item().title}</Text>
                     <If when={Boolean(item().description)}>
                       <Text class="text-xs text-muted-foreground">{item().description}</Text>
+                    </If>
+                    <If when={Boolean(item().action)}>
+                      <View class="pt-1 flex-row">
+                        <BaseButton
+                          testID="toast-action-btn"
+                          onPress={() => {
+                            const act = item().action
+                            dismissToast(item().id)
+                            act?.onPress()
+                          }}
+                          class="px-2 py-0.5 rounded bg-primary/10 hover:bg-primary/20"
+                        >
+                          <Text class="text-xs font-medium text-primary">
+                            {item().action?.label ?? ''}
+                          </Text>
+                        </BaseButton>
+                      </View>
                     </If>
                   </View>
                   <BaseButton

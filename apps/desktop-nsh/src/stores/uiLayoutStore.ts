@@ -31,6 +31,7 @@ export const traceDialogSlot = signal<SlotRenderer | null>(null)
 export const freefallGuideSlot = signal<SlotRenderer | null>(null)
 export const cliApprovalSlot = signal<SlotRenderer | null>(null)
 export const mcpOverlaysSlot = signal<SlotRenderer | null>(null)
+export const startupUpdateCheckSlot = signal<(() => void) | null>(null)
 
 let sidebarAnimator: (() => void) | null = null
 

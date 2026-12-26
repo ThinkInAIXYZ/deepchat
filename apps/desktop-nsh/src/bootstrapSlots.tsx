@@ -15,7 +15,7 @@ import { updaterCardSlot } from './features/settings/pages/AboutPage'
 import { advancedSettingsPageSlot, SettingsWindow } from './features/settings/SettingsWindow'
 import { BrowserPanel } from './features/sidepanel/browser/BrowserPanel'
 import { ChatSidePanel } from './features/sidepanel/ChatSidePanel'
-import { UpdateManager } from './features/updater/UpdateManager'
+import { scheduleStartupUpdateCheck, UpdateManager } from './features/updater/UpdateManager'
 import { infographicCustomRenderer, mermaidCustomRenderer } from './stores/chatStreamStore'
 import {
   browserPanelSlot,
@@ -25,6 +25,7 @@ import {
   pluginsHubSlot,
   settingsWindowSlot,
   sidePanelSlot,
+  startupUpdateCheckSlot,
   tapeInspectorSlot,
   traceDialogSlot
 } from './stores/uiLayoutStore'
@@ -55,4 +56,5 @@ export function registerNshFeatureSlots(): void {
   cliApprovalSlot.set(() => <CliApprovalDialog />)
   mcpOverlaysSlot.set(() => <McpOverlaysHost />)
   updaterCardSlot.set((props) => <UpdateManager channel={props.channel} />)
+  startupUpdateCheckSlot.set(scheduleStartupUpdateCheck)
 }

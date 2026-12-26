@@ -140,10 +140,20 @@ test('opens settings window, navigates Providers and MCP, and guards unsaved edi
   expect(app.shows('id:model-breakdown-chart')).toBe(true)
   expect(app.texts().some((line) => line.includes('Token usage'))).toBe(true)
 
-  // Verify M10 nsh/updater card renders inside About page
+  // Verify M10 nsh/updater card renders inside About page and reacts live to channel switches
   await app.press('id:settings-nav-about')
   await app.waitUntil(() => app.shows('id:nsh-updater-card'))
   expect(app.shows('id:updater-check-btn')).toBe(true)
+  await app.press('id:about-update-channel-select')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('Beta')))
+  await app.press('text:Beta')
+  await app.press('id:updater-check-btn')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('(beta)')))
+  await app.press('id:about-update-channel-select')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('Stable')))
+  await app.press('text:Stable')
+  await app.press('id:updater-check-btn')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('(stable)')))
 })
 
 test('opens Plugins & Skills Hub with platform gating and Tape Inspector timeline', async () => {

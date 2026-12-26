@@ -24,22 +24,24 @@ git pull --ff-only origin dev
 
 Then update:
 
-- `package.json`
+- `package.json` (`version`)
+- `apps/desktop-nsh/nsh.json` (`version` — must match `package.json` verbatim)
 - `CHANGELOG.md`
 
 Recommended checks:
 
 ```bash
 pnpm run format
-pnpm run i18n
+pnpm run nsh:locales:check
+pnpm run nsh:icons:check
 pnpm run lint
-pnpm run typecheck
+nsh check apps/desktop-nsh
 ```
 
 Commit and push:
 
 ```bash
-git add package.json CHANGELOG.md
+git add package.json apps/desktop-nsh/nsh.json CHANGELOG.md
 git commit -m "chore(release): prepare vX.Y.Z"
 git push origin dev
 ```
@@ -74,6 +76,14 @@ pnpm run release:ff -- release/vX.Y.Z --tag vX.Y.Z
 git tag vX.Y.Z release/vX.Y.Z
 git push origin vX.Y.Z
 ```
+
+While legacy `.github/workflows/release.yml` still owns `push: tags`, trigger `.github/workflows/nsh-release.yml` manually for the tag:
+
+```bash
+gh workflow run nsh-release.yml -R ThinkInAIXYZ/deepchat -f tag=vX.Y.Z
+```
+
+Once the Draft Release finishes assembling all 6 targets plus signed `latest.json` / `latest.json.sig` and legacy `latest*.yml`, review and click **Publish release** in GitHub Releases. For prereleases (`vX.Y.Z-beta.N`), `.github/workflows/nsh-beta-channel.yml` automatically updates the rolling `nsh-beta` channel manifest.
 
 ## 6. Clean up the disposable release branch
 

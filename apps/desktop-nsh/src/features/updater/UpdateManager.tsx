@@ -7,101 +7,188 @@ import {
   shellInfo,
   type AppUpdate
 } from 'nsh/updater'
-import { coreStatus, createUpgradeClient } from '../../api'
-import { currentLocale } from '../../stores/app'
+import { coreStatus, createConfigClient, createUpgradeClient, offlinePreviewMode } from '../../api'
+import { currentLocale, openSettingsSection } from '../../stores/app'
 import { Badge, Button, InlineError, pushToast, tr } from '../../ui'
 
 const GITHUB_RELEASES_URL = 'https://github.com/ThinkInAIXYZ/deepchat/releases'
+const STARTUP_CHECK_DELAY_MS = 4000
+
+export type UpdateChannel = 'stable' | 'beta'
 
 export interface UpdateManagerProps {
-  channel?: 'stable' | 'beta'
+  channel?: UpdateChannel | (() => UpdateChannel)
 }
 
-export function UpdateManager(props: UpdateManagerProps = {}) {
-  const checking = signal(false)
-  const downloading = signal(false)
-  const downloaded = signal(false)
-  const progressText = signal<string | null>(null)
-  const available = signal<AppUpdate | null>(null)
-  const statusText = signal<string | null>(null)
-  const errorText = signal<string | null>(null)
-  let abortController: AbortController | null = null
+// Shared module-level updater state so a background startup check and the Settings -> About card stay in sync.
+const checking = signal(false)
+const downloading = signal(false)
+const downloaded = signal(false)
+const progressText = signal<string | null>(null)
+const available = signal<AppUpdate | null>(null)
+const statusText = signal<string | null>(null)
+const errorText = signal<string | null>(null)
+let abortController: AbortController | null = null
+let startupCheckScheduled = false
 
-  let runtimeLabel = 'NSH'
-  let nativeUpdaterConfigured = false
+function readNativeUpdaterInfo(): { runtimeLabel: string; configured: boolean; version: string } {
   try {
     const info = shellInfo()
-    runtimeLabel = `NSH ${info.nshVersion}${info.version ? ` · ${info.version}` : ''}`
-    nativeUpdaterConfigured = Boolean(info.version)
+    return {
+      runtimeLabel: `NSH ${info.nshVersion}${info.version ? ` · ${info.version}` : ''}`,
+      configured: Boolean(info.version),
+      version: info.version ?? ''
+    }
   } catch {
-    runtimeLabel = 'NSH Runtime'
+    return {
+      runtimeLabel: 'NSH Runtime',
+      configured: false,
+      version: ''
+    }
+  }
+}
+
+async function queryNativeFeed(
+  channel: UpdateChannel,
+  locale: string | undefined
+): Promise<AppUpdate | null> {
+  // Default feed in `nsh.json` (`updater.github`) serves stable releases.
+  // Beta channel queries the signed `nsh-beta` rolling feed, falling back cleanly to default feed.
+  if (channel === 'beta') {
+    try {
+      return await checkForUpdate({ channel: 'beta', locale })
+    } catch {
+      return await checkForUpdate({ locale })
+    }
+  }
+  return await checkForUpdate({ locale })
+}
+
+export async function runUpdateCheck(options: {
+  channel: UpdateChannel
+  silent?: boolean
+}): Promise<AppUpdate | null> {
+  if (checking()) return available()
+  const { configured } = readNativeUpdaterInfo()
+  const silent = Boolean(options.silent)
+  const activeChannel = options.channel
+  const locale = currentLocale() === 'system' ? undefined : currentLocale()
+
+  if (silent && (offlinePreviewMode() || !configured)) {
+    return null
   }
 
-  const handleCheck = async () => {
-    checking.set(true)
+  checking.set(true)
+  if (!silent) {
     errorText.set(null)
     statusText.set(null)
     available.set(null)
-    const activeChannel = props.channel ?? 'beta'
-    const locale = currentLocale() === 'system' ? undefined : currentLocale()
+  }
 
-    try {
-      if (nativeUpdaterConfigured) {
-        // Default feed in `nsh.json` (`updater.github`) serves stable releases.
-        // Try named `beta` channel if declared in `nsh.json`, falling back cleanly to default feed.
-        let result: AppUpdate | null
-        if (activeChannel === 'beta') {
-          try {
-            result = await checkForUpdate({ channel: 'beta', locale })
-          } catch {
-            result = await checkForUpdate({ locale })
-          }
-        } else {
-          result = await checkForUpdate({ locale })
-        }
+  try {
+    if (configured) {
+      const result = await queryNativeFeed(activeChannel, locale)
+      if (result) {
         available.set(result)
-        statusText.set(
-          result
-            ? tr('update.versionAvailable', { version: result.version })
-            : tr('update.alreadyUpToDate')
-        )
-        return
-      }
-
-      if (coreStatus().state === 'ready') {
-        const upgradeClient = createUpgradeClient()
-        await upgradeClient.checkUpdate('manual')
-        const snapshot = await upgradeClient.getUpdateStatus()
-        if (snapshot.status === 'available' && snapshot.updateInfo) {
-          const info = snapshot.updateInfo
-          available.set({
-            version: info.version,
-            notes: info.releaseNotes || null,
-            url: info.githubUrl || info.downloadUrl || GITHUB_RELEASES_URL,
-            canInstall: false,
-            shell: false
+        statusText.set(tr('update.versionAvailable', { version: result.version }))
+        if (silent) {
+          pushToast({
+            title: tr('update.newVersion'),
+            description: tr('update.versionAvailable', { version: result.version }),
+            tone: 'info',
+            durationMs: 8000,
+            action: {
+              label: tr('update.updateNow'),
+              onPress: () => openSettingsSection('about')
+            }
           })
-          statusText.set(tr('update.versionAvailable', { version: info.version }))
-        } else if (snapshot.status === 'not-available') {
-          statusText.set(tr('update.alreadyUpToDate'))
-        } else if (snapshot.status === 'error') {
-          errorText.set(snapshot.error || 'Update check failed.')
-        } else {
-          statusText.set(
-            `Automatic update feed is not configured in this build (${activeChannel}). Check GitHub Releases for manual downloads.`
-          )
         }
-        return
+      } else if (!silent) {
+        available.set(null)
+        statusText.set(tr('update.alreadyUpToDate'))
       }
+      return result
+    }
 
+    if (coreStatus().state === 'ready') {
+      const upgradeClient = createUpgradeClient()
+      await upgradeClient.checkUpdate('manual')
+      const snapshot = await upgradeClient.getUpdateStatus()
+      if (snapshot.status === 'available' && snapshot.updateInfo) {
+        const info = snapshot.updateInfo
+        const mapped: AppUpdate = {
+          version: info.version,
+          notes: info.releaseNotes || null,
+          url: info.githubUrl || info.downloadUrl || GITHUB_RELEASES_URL,
+          canInstall: false,
+          shell: false
+        }
+        available.set(mapped)
+        statusText.set(tr('update.versionAvailable', { version: info.version }))
+        return mapped
+      }
+      if (snapshot.status === 'not-available') {
+        statusText.set(tr('update.alreadyUpToDate'))
+      } else if (snapshot.status === 'error') {
+        errorText.set(snapshot.error || 'Update check failed.')
+      } else {
+        statusText.set(
+          `Automatic update feed is not configured in this build (${activeChannel}). Check GitHub Releases for manual downloads.`
+        )
+      }
+      return null
+    }
+
+    if (!silent) {
       errorText.set(
         `Update feed is not configured for this build (${activeChannel}) and Core runtime is unavailable.`
       )
-    } catch (err) {
-      errorText.set(err instanceof Error ? err.message : String(err))
-    } finally {
-      checking.set(false)
     }
+    return null
+  } catch (err) {
+    if (!silent) {
+      errorText.set(err instanceof Error ? err.message : String(err))
+    }
+    return null
+  } finally {
+    checking.set(false)
+  }
+}
+
+export function scheduleStartupUpdateCheck(): void {
+  if (startupCheckScheduled || offlinePreviewMode()) return
+  const { configured, version } = readNativeUpdaterInfo()
+  if (!configured) return
+  startupCheckScheduled = true
+
+  setTimeout(() => {
+    void (async () => {
+      let channel: UpdateChannel = version.includes('-') ? 'beta' : 'stable'
+      try {
+        if (coreStatus().state === 'ready') {
+          const saved = await createConfigClient().getUpdateChannel()
+          if (saved === 'stable' || saved === 'beta') {
+            channel = saved
+          }
+        }
+      } catch {
+        // fall back to build-inferred channel
+      }
+      await runUpdateCheck({ channel, silent: true })
+    })()
+  }, STARTUP_CHECK_DELAY_MS)
+}
+
+export function UpdateManager(props: UpdateManagerProps = {}) {
+  const { runtimeLabel } = readNativeUpdaterInfo()
+
+  const resolveChannel = (): UpdateChannel => {
+    const raw = typeof props.channel === 'function' ? props.channel() : props.channel
+    return raw === 'stable' || raw === 'beta' ? raw : 'stable'
+  }
+
+  const handleCheck = async () => {
+    await runUpdateCheck({ channel: resolveChannel(), silent: false })
   }
 
   const handleDownload = async () => {

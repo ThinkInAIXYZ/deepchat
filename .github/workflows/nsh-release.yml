@@ -244,10 +244,16 @@ jobs:
           architecture: ${{ matrix.arch }}
           package-manager-cache: false
 
-      - name: Install Linux GTK4 / WebKitGTK 6 / packaging dependencies
+      - name: Install Linux GTK4 / WebKitGTK 6 / AppImage packaging dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsecret-1-dev pkg-config fuse libfuse2
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsecret-1-dev pkg-config fuse libfuse2 squashfs-tools file
+          appimage_arch="${{ matrix.arch == 'arm64' && 'aarch64' || 'x86_64' }}"
+          sudo curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${appimage_arch}.AppImage" \
+            -o /usr/local/bin/appimagetool
+          sudo chmod +x /usr/local/bin/appimagetool
+          echo "APPIMAGE_EXTRACT_AND_RUN=1" >> "$GITHUB_ENV"
+          echo "NSH_APPIMAGETOOL=/usr/local/bin/appimagetool" >> "$GITHUB_ENV"
 
       - name: Install NSH CLI
         run: |

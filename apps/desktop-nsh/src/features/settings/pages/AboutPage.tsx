@@ -9,7 +9,7 @@ import {
 } from '../components/SettingsPrimitives'
 
 export const updaterCardSlot = signal<
-  ((props: { channel: 'stable' | 'beta' }) => JSX.Element) | null
+  ((props: { channel: () => 'stable' | 'beta' }) => JSX.Element) | null
 >(null)
 
 function readInitialAppVersion(): string {
@@ -23,8 +23,9 @@ function readInitialAppVersion(): string {
 }
 
 export function AboutPage() {
-  const channel = signal<'stable' | 'beta'>('beta')
-  const appVersion = signal<string>(readInitialAppVersion())
+  const initialVersion = readInitialAppVersion()
+  const channel = signal<'stable' | 'beta'>(initialVersion.includes('-') ? 'beta' : 'stable')
+  const appVersion = signal<string>(initialVersion)
   let hydrated = false
 
   effect(() => {
@@ -91,6 +92,7 @@ export function AboutPage() {
           control={
             <View class="w-40">
               <Select
+                testID="about-update-channel-select"
                 value={channel()}
                 items={[
                   { value: 'stable', title: tr('about.stableChannel') },
@@ -110,7 +112,7 @@ export function AboutPage() {
           }
         />
 
-        <If when={updaterCardSlot()}>{(render) => render()({ channel: channel() })}</If>
+        <If when={updaterCardSlot()}>{(render) => render()({ channel: () => channel() })}</If>
         <If when={!updaterCardSlot()}>
           <Text class="text-xs text-muted-foreground">{tr('about.checkUpdateButton')}</Text>
         </If>

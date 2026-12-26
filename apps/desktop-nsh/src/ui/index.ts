@@ -30,6 +30,7 @@ export {
   dismissToast,
   pushToast,
   ToastViewport,
+  type ToastAction,
   type ToastMessage,
   type ToastTone
 } from './Toast'
