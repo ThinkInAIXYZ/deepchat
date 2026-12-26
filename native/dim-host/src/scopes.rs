@@ -1260,23 +1260,126 @@ async fn source_representation(
     Ok(extension.data().get("content").cloned())
 }
 
-static IMPORT_PROVENANCE: OnceLock<Mutex<HashMap<String, Option<Arc<ImportProvenance>>>>> =
-    OnceLock::new();
+const IMPORT_PROVENANCE_MAX_ENTRIES: usize = 8;
+const IMPORT_PROVENANCE_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+struct CachedImportProvenance {
+    provenance: Arc<ImportProvenance>,
+    bytes: usize,
+    used: u64,
+}
+
+struct ImportProvenanceCache {
+    entries: HashMap<String, CachedImportProvenance>,
+    bytes: usize,
+    tick: u64,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl ImportProvenanceCache {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            bytes: 0,
+            tick: 0,
+            max_entries: max_entries.max(1),
+            max_bytes,
+        }
+    }
+
+    fn get(&mut self, migration_id: &str) -> Option<Arc<ImportProvenance>> {
+        self.tick = self.tick.wrapping_add(1);
+        let used = self.tick;
+        let entry = self.entries.get_mut(migration_id)?;
+        entry.used = used;
+        Some(entry.provenance.clone())
+    }
+
+    fn insert(&mut self, migration_id: String, provenance: Arc<ImportProvenance>) {
+        self.remove(&migration_id);
+        let bytes = import_provenance_bytes(&provenance).saturating_add(migration_id.len());
+        if bytes > self.max_bytes {
+            return;
+        }
+        while self.entries.len() >= self.max_entries
+            || self.bytes.saturating_add(bytes) > self.max_bytes
+        {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            self.remove(&oldest);
+        }
+        self.tick = self.tick.wrapping_add(1);
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.entries.insert(
+            migration_id,
+            CachedImportProvenance {
+                provenance,
+                bytes,
+                used: self.tick,
+            },
+        );
+    }
+
+    fn remove(&mut self, migration_id: &str) {
+        if let Some(entry) = self.entries.remove(migration_id) {
+            self.bytes = self.bytes.saturating_sub(entry.bytes);
+        }
+    }
+}
+
+fn import_provenance_bytes(provenance: &ImportProvenance) -> usize {
+    provenance
+        .messages
+        .iter()
+        .map(|message| {
+            std::mem::size_of::<ImportSnapshotMessage>()
+                + message.id.len()
+                + message.role.len()
+                + message.content.len()
+                + message.metadata.len()
+        })
+        .sum::<usize>()
+        .saturating_add(std::mem::size_of::<ImportProvenance>())
+}
+
+static IMPORT_PROVENANCE: OnceLock<Mutex<ImportProvenanceCache>> = OnceLock::new();
 
 /// Old seals did not carry per-message operator provenance. Read their chunks once, derive the
-/// copied/scheduler facts, and cache only that small immutable map (not memory content).
+/// copied/scheduler facts, and cache only that small immutable map (not memory content). The
+/// process-wide cache is bounded by entry count and retained bytes; a miss rebuilds from chunks.
 async fn imported_provenance(
     timeline: &Timeline,
     migration_id: &str,
     chunks: u64,
 ) -> Result<Option<Arc<ImportProvenance>>, RpcError> {
-    let cache = IMPORT_PROVENANCE.get_or_init(|| Mutex::new(HashMap::new()));
+    let cache = IMPORT_PROVENANCE.get_or_init(|| {
+        Mutex::new(ImportProvenanceCache::new(
+            IMPORT_PROVENANCE_MAX_ENTRIES,
+            IMPORT_PROVENANCE_MAX_BYTES,
+        ))
+    });
+    imported_provenance_with_cache(timeline, migration_id, chunks, cache).await
+}
+
+async fn imported_provenance_with_cache(
+    timeline: &Timeline,
+    migration_id: &str,
+    chunks: u64,
+    cache: &Mutex<ImportProvenanceCache>,
+) -> Result<Option<Arc<ImportProvenance>>, RpcError> {
     if let Some(cached) = cache
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .get(migration_id)
     {
-        return Ok(cached.clone());
+        return Ok(Some(cached));
     }
     let events = match super::facts::events(
         timeline,
@@ -1318,7 +1421,7 @@ async fn imported_provenance(
     cache
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .insert(migration_id.to_owned(), Some(provenance.clone()));
+        .insert(migration_id.to_owned(), provenance.clone());
     Ok(Some(provenance))
 }
 
@@ -1802,6 +1905,120 @@ mod tests {
         )
         .await
         .expect("imported selection")
+    }
+
+    fn import_payload(message: &str, fork: bool) -> Value {
+        json!({
+            "source": if fork { json!({"kind":"native-fork"}) } else { json!({"kind":"native-transition"}) },
+            "messages":[{
+                "id": format!("{message}-id"),
+                "role":"user",
+                "content": json!({"text":message}).to_string(),
+                "metadata":"{}"
+            }]
+        })
+    }
+
+    async fn import_chunks(timeline: &Timeline, migration: &str, message: &str, fork: bool) {
+        append(
+            timeline,
+            &format!("chunk-{migration}"),
+            chunk(migration, 0, &import_payload(message, fork)),
+        );
+        settle(timeline).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn imported_provenance_cache_is_bounded_and_rebuilds_from_chunks() {
+        let main = replay("cache-main").await;
+        import_chunks(&main, "cache-one", "first question", false).await;
+        let other = replay("cache-other").await;
+        import_chunks(&other, "cache-two", "second question", true).await;
+        let cache = Mutex::new(ImportProvenanceCache::new(1, usize::MAX));
+
+        let first = imported_provenance_with_cache(&main, "cache-one", 1, &cache)
+            .await
+            .expect("first provenance")
+            .expect("first snapshot");
+        assert!(!first.fork);
+        assert_eq!(
+            first.messages[0].content,
+            json!({"text":"first question"}).to_string()
+        );
+        assert_eq!(cache.lock().unwrap().entries.len(), 1);
+
+        let second = imported_provenance_with_cache(&other, "cache-two", 1, &cache)
+            .await
+            .expect("second provenance")
+            .expect("second snapshot");
+        assert!(second.fork);
+        assert_eq!(
+            second.messages[0].content,
+            json!({"text":"second question"}).to_string()
+        );
+        assert_eq!(cache.lock().unwrap().entries.len(), 1);
+
+        // The evicted entry is rebuilt from its own timeline chunks, not borrowed from the
+        // other timeline's cached snapshot.
+        let rebuilt = imported_provenance_with_cache(&main, "cache-one", 1, &cache)
+            .await
+            .expect("rebuilt provenance")
+            .expect("rebuilt snapshot");
+        assert!(!rebuilt.fork);
+        assert_eq!(
+            rebuilt.messages[0].content,
+            json!({"text":"first question"}).to_string()
+        );
+        assert_eq!(cache.lock().unwrap().entries.len(), 1);
+    }
+
+    fn cache_provenance(message: &str) -> Arc<ImportProvenance> {
+        Arc::new(ImportProvenance {
+            fork: false,
+            messages: vec![ImportSnapshotMessage {
+                id: format!("{message}-id"),
+                role: "user".into(),
+                content: json!({"text":message}).to_string(),
+                metadata: "{}".into(),
+            }],
+        })
+    }
+
+    #[test]
+    fn imported_provenance_cache_evicts_by_retained_bytes() {
+        let one = cache_provenance("one");
+        let one_bytes = import_provenance_bytes(&one);
+        let mut cache = ImportProvenanceCache::new(8, one_bytes.saturating_mul(2) - 1);
+        cache.insert("one".into(), one);
+        cache.insert("two".into(), cache_provenance("two"));
+        assert_eq!(cache.entries.len(), 1);
+        assert!(cache.bytes <= cache.max_bytes);
+        assert!(cache.get("one").is_none());
+        assert!(cache.get("two").is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn imported_provenance_cache_skips_oversized_snapshot() {
+        let timeline = replay("cache-large").await;
+        import_chunks(&timeline, "cache-large", "large question", false).await;
+        let cache = Mutex::new(ImportProvenanceCache::new(8, 1));
+
+        let first = imported_provenance_with_cache(&timeline, "cache-large", 1, &cache)
+            .await
+            .expect("oversized provenance")
+            .expect("oversized snapshot");
+        assert_eq!(
+            first.messages[0].content,
+            json!({"text":"large question"}).to_string()
+        );
+        assert!(cache.lock().unwrap().entries.is_empty());
+        assert_eq!(cache.lock().unwrap().bytes, 0);
+
+        let again = imported_provenance_with_cache(&timeline, "cache-large", 1, &cache)
+            .await
+            .expect("rebuilt oversized provenance")
+            .expect("rebuilt oversized snapshot");
+        assert_eq!(again.messages[0].content, first.messages[0].content);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
