@@ -14,7 +14,8 @@ export class DimContent {
   async transcript(
     ref: DimSessionRef,
     productSessionId: string,
-    through?: string
+    through?: string,
+    recordSchedulerProvenance = true
   ): Promise<{
     messages: ChatMessageRecord[]
     through: string
@@ -107,7 +108,8 @@ export class DimContent {
           binding,
           event,
           (id) => messages.get(id) ?? null,
-          (id) => inputs.get(id) ?? null
+          (id) => inputs.get(id) ?? null,
+          { recordSchedulerProvenance }
         )
         if (event.type === 'deepchat' && event.name === 'context-restored')
           excluded.delete(String(event.data.messageId))

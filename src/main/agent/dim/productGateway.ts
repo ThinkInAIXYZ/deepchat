@@ -58,14 +58,21 @@ export interface DimProductContextRequest {
   query: string
   hookPrompt?: string
   hookPromptTooLarge?: boolean
+  /** The consumed operator input whose text is `query`, when this branch has one. */
+  promptInputId?: string
+  /** Whether that input was consumed after the previous model step of this turn. */
+  promptFreshInStep?: boolean
   nativeAgentId?: string
 }
+export const dimContextFinalize = Symbol('dimContextFinalize')
 export interface DimProductContextReply {
   messages: Array<{ role: 'user'; content: string }>
   receipts?: JsonValue[]
   maxProviderRoundsReached?: number
   /** The native branch this contribution was prepared for. */
   branchId?: string
+  /** Internal-only synchronous finalizer; never serialized to the native protocol. */
+  [dimContextFinalize]?: () => DimProductContextReply
 }
 export interface DimPluginHooksRequest {
   sessionId: string

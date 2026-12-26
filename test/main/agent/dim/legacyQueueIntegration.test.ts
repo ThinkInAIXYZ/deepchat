@@ -9,7 +9,9 @@ import { DimModelBridge } from '@/agent/dim/modelBridge'
 import { DimSessionRuntime } from '@/agent/dim/sessionRuntime'
 import { DimLegacyMigration } from '@/agent/dim/legacyMigration'
 import { DimQueue } from '@/agent/dim/queue'
+import { DimScopeTransitions } from '@/agent/dim/scopeTransitions'
 import { DimContent } from '@/agent/dim/content'
+import { DimScopes } from '@/agent/dim/scopes'
 import type {
   ChatMessageRecord,
   PendingSessionInputRecord,
@@ -78,7 +80,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
     const alpha = draft('alpha', 'Original alpha')
     const beta = draft('beta', 'Queued beta')
     const retry = {
-      ...draft('retry', 'Retry only once'),
+      ...draft('retry', 'Retry v1'),
       state: 'retry_required' as const,
       messageIds: ['retry-user'],
       assistantMessageId: 'partial'
@@ -137,10 +139,11 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
           messages: [
             message('old-user', 1, 'user', JSON.stringify(user('Old history'))),
             message('old-assistant', 2, 'assistant', '[]'),
-            message('retry-user', 3, 'user', JSON.stringify(user('Retry only once'))),
+            message('retry-user', 3, 'user', JSON.stringify(user('Retry v1'))),
             { ...message('partial', 4, 'assistant', '[]'), status: 'error' }
           ],
           pendingInputs: [alpha, beta, retry],
+          contextText: { 'retry-user': 'Retry v1' },
           excludedContextMessageIds: ['retry-user']
         })
       })
@@ -200,7 +203,8 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       expect(await queue.resumePendingQueue('legacy')).toBe(true)
       await expect.poll(() => requests.length, { timeout: 10_000 }).toBe(1)
       expect(requests[0]).toContain('Queued beta')
-      expect(requests[0]).not.toContain('Retry only once')
+      expect(requests[0]).not.toContain('Retry v1')
+      expect(requests[0]).not.toContain('Retry v2')
       await queue.queuePendingInput('legacy', { text: 'Native one' })
       await queue.queuePendingInput('legacy', { text: 'Native two' })
       const mixed = await queue.listPendingInputs('legacy')
@@ -217,13 +221,13 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       ])
       expect(requests).toHaveLength(1)
       const queuedRetry = (await queue.listPendingInputs('legacy')).find(
-        (item) => item.payload.text === 'Retry only once'
+        (item) => item.payload.text === 'Retry v1'
       )!
-      await queue.updateQueuedInput('legacy', queuedRetry.id, { text: 'Retry only once' })
+      await queue.updateQueuedInput('legacy', queuedRetry.id, { text: 'Retry v2' })
       reply(held!, 'Beta finished')
       await runtime.waitIdle('legacy')
       expect(requests).toHaveLength(2)
-      expect(requests[1].match(/Retry only once/g)).toHaveLength(1)
+      expect(requests[1].match(/Retry v2/g)).toHaveLength(1)
       expect(await queue.listPendingInputs('legacy')).toEqual([])
       const after = await new DimContent(host).transcript(
         { sessionId: binding.dimSessionId, branchId: 'main' },
@@ -231,6 +235,64 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       )
       expect(after.pendingInputs).toEqual([])
       expect(after.messages.filter((item) => item.id === 'retry-user')).toHaveLength(1)
+      const retried = after.messages.find((item) => item.id === 'retry-user')!
+      const queued = after.messages.find((item) => item.content.includes('Queued beta'))!
+      expect(retried.orderSeq).toBeLessThan(queued.orderSeq)
+      const transitions = new DimScopeTransitions({
+        database: database.data,
+        host,
+        runtime,
+        installed: () => {}
+      })
+      const retained = await transitions.replace('legacy', { cwd: profile }, { kind: 'retain' })
+      await runtime.open('legacy')
+      const retainedTranscript = await new DimContent(host).transcript(
+        { sessionId: retained.dimSessionId, branchId: retained.branchId },
+        'legacy'
+      )
+      expect(retainedTranscript.contextText['retry-user']).toBe('Retry v1')
+      expect(JSON.parse(retried.metadata).dim).not.toHaveProperty('consumedOrder')
+      expect(JSON.parse(retried.metadata).dim).not.toHaveProperty('forkCopied')
+      expect(JSON.parse(retried.metadata).dim).not.toHaveProperty('nonOperator')
+      expect(
+        JSON.parse(retainedTranscript.messages.find((item) => item.id === 'retry-user')!.content)
+          .text
+      ).toBe('Retry v2')
+      const retainedRequests = requests.length
+      await runtime.submit('legacy', [{ type: 'text', text: 'Retained internal wake' }], {
+        submissionId: 'wakeup:retained-wake',
+        rawBlocks: [{ text: '<dim-scheduler kind="wakeup">retained wake</dim-scheduler>' }]
+      })
+      await expect.poll(() => requests.length, { timeout: 10_000 }).toBe(retainedRequests + 1)
+      await runtime.waitIdle('legacy')
+      const latest = await new DimContent(host).latest(
+        { sessionId: retained.dimSessionId, branchId: retained.branchId },
+        ['step/model-start']
+      )
+      expect(latest.event?.data.request_id).toEqual(expect.any(String))
+      expect(latest.event?.data.turn_id).toEqual(expect.any(String))
+      // A merged backup keeps its conflicting native history with a negative generation. It stays
+      // owned for cleanup, but the live generation chain must still be able to send.
+      database.data.dimSessionScopesTable.register({
+        sessionId: 'legacy',
+        generation: -1,
+        dimSessionId: 'conflict-native',
+        branchId: 'main'
+      })
+      const authorized = await new DimScopes({ database: database.data, host }).context(
+        {
+          sessionId: retained.dimSessionId,
+          requestId: latest.event!.data.request_id as string,
+          turnId: latest.event!.data.turn_id as string,
+          through: String(latest.event!.sequence),
+          providerId: 'fixture',
+          modelId: 'fixture',
+          query: ''
+        },
+        new AbortController().signal
+      )
+      expect(authorized.acceptedInput?.query).toBe('Retry v2')
+      expect(authorized.acceptedInput?.promptFreshInStep).toBe(false)
     } finally {
       if (held && !held.writableEnded) reply(held, 'cleanup')
       await runtime?.stop()

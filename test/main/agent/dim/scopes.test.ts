@@ -37,7 +37,9 @@ it('authorizes native descendants from stored parentage and the actual request b
         sequence: '18446744073709551615',
         inputQuery: 'accepted task',
         hookPrompt: 'accepted task',
-        hookPromptTooLarge: false
+        hookPromptTooLarge: false,
+        promptInputId: 'accepted-input',
+        promptFreshInStep: true
       }
     })
     const scopes = new DimScopes({
@@ -50,12 +52,15 @@ it('authorizes native descendants from stored parentage and the actual request b
     expect(authorized.acceptedInput).toEqual({
       query: 'accepted task',
       hookPrompt: 'accepted task',
-      hookPromptTooLarge: false
+      hookPromptTooLarge: false,
+      promptInputId: 'accepted-input',
+      promptFreshInStep: true
     })
     expect(call).toHaveBeenLastCalledWith('session.deepchat_scope.frame', {
       sessionId: 'child',
       turnId: 'turn',
-      requestId: 'request'
+      requestId: 'request',
+      ownedScopes: [{ sessionId: 'root', branchId: 'main', generation: 1 }]
     })
     data.dimSessionBindingsTable.delete('desktop')
     expect(() => authorized.assertCurrent()).toThrow('replaced desktop scope')

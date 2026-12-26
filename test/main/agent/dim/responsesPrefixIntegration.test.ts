@@ -507,7 +507,17 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         getByNative: (nativeId: string) => (nativeId === native.sessionId ? binding : undefined)
       },
       deepchatSessionsTable: { get: () => ({ provider_id: 'provider', model_id: 'model' }) },
-      dimScopeChangesTable: { get: () => undefined }
+      dimScopeChangesTable: { get: () => undefined },
+      dimSessionScopesTable: {
+        list: () => [
+          {
+            sessionId: binding.sessionId,
+            dimSessionId: binding.dimSessionId,
+            branchId: binding.branchId,
+            generation: binding.generation
+          }
+        ]
+      }
     } as unknown as SessionDatabase
     const memory = { active: [{ id: 'm1', content: 'probe-memory-7c1f' }] }
     const memoryPort = {
@@ -705,6 +715,11 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
     const endpoint = await startEndpoint()
     const profile = await mkdtemp(path.join(os.tmpdir(), 'dc-dim-responses-restore-'))
     const stable = ['skills context', 'memory context', 'roots context']
+    const seenTurns = new Set<string>()
+    const turnIndex = (turnId: string) => {
+      seenTurns.add(turnId)
+      return seenTurns.size - 1
+    }
     const gateway = new DimProductGateway({
       resolve: async () => ({
         version: 'restore-probe/v1',
@@ -725,8 +740,9 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         execute: async (call) => ({ content: `echo:${String(call.arguments.text)}` })
       }),
       // The second turn injects nothing at all, the third restores exactly the first block.
+      // The turn identity is a source fact; do not infer the user's text from the request.
       context: async (request) =>
-        request.query === 'second turn'
+        turnIndex(request.turnId) === 1
           ? { messages: [], receipts: [] }
           : {
               messages: stable.map((content) => ({ role: 'user' as const, content })),
@@ -907,7 +923,17 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         getByNative: (nativeId: string) => (nativeId === native.sessionId ? binding : undefined)
       },
       deepchatSessionsTable: { get: () => ({ provider_id: 'provider', model_id: 'model' }) },
-      dimScopeChangesTable: { get: () => undefined }
+      dimScopeChangesTable: { get: () => undefined },
+      dimSessionScopesTable: {
+        list: () => [
+          {
+            sessionId: binding.sessionId,
+            dimSessionId: binding.dimSessionId,
+            branchId: binding.branchId,
+            generation: binding.generation
+          }
+        ]
+      }
     } as unknown as SessionDatabase
     // One entry per request, keyed by the branch the scope resolution named: two lines of the
     // session prepare at the same time and must not share it.

@@ -10,6 +10,7 @@ import type { DimSessionBinding } from '@/session/data/tables/dimSessionBindings
 import { dimSequence, type DimEvent } from './sessionConnection'
 import { dimQuestions } from '@shared/dimQuestions'
 import { projectDimHistory } from './historyImport'
+import { isNativeSchedulerBlocks, isNativeSchedulerSubmission } from './provenance'
 
 export interface DimProjection {
   event?: DimEvent
@@ -21,6 +22,7 @@ export interface DimProjection {
   consumedInputs?: string[]
   boundSubmission?: { submissionId: string; requestId: string; messageId: string }
   completed?: { requestId: string; messageId: string; error?: string }
+  nonOperator?: boolean
 }
 
 export function dimProjectionInputKey(input: DimEvent): string {
@@ -142,11 +144,16 @@ function toolLabel(event: DimEvent, prefix: string): string | undefined {
   return event.tags?.find((tag) => tag.startsWith(prefix))?.slice(prefix.length)
 }
 
+export interface DimProjectionOptions {
+  recordSchedulerProvenance?: boolean
+}
+
 export function projectDimEvent(
   binding: DimSessionBinding,
   event: DimEvent,
   readMessage: (id: string) => ChatMessageRecord | null,
-  readInput: (id: string) => DimEvent | null
+  readInput: (id: string) => DimEvent | null,
+  options: DimProjectionOptions = {}
 ): DimProjection {
   if (dimSequence(event.sequence) <= dimSequence(binding.cursor)) return { binding, messages: [] }
   const next = { ...binding, cursor: String(event.sequence) }
@@ -159,7 +166,9 @@ export function projectDimEvent(
     return result
   }
   if (key === 'deepchat/history-sealed') {
-    const imported = projectDimHistory(binding, event, readInput)
+    const imported = projectDimHistory(binding, event, readInput, {
+      preserveSchedulerProvenance: options.recordSchedulerProvenance !== false
+    })
     result.messages = imported.messages
     result.consumedInputs = imported.keys
     result.resetTranscript = true
@@ -254,6 +263,13 @@ export function projectDimEvent(
     return result
   }
   if (key === 'input/consumed' && typeof event.data.input_id === 'string') {
+    const consumedInput = readInput(event.data.input_id)
+    if (
+      consumedInput &&
+      (isNativeSchedulerSubmission(consumedInput.data.submission_id) ||
+        isNativeSchedulerBlocks(consumedInput.data.blocks))
+    )
+      result.nonOperator = true
     const original = readMessage(userIdentity(event.data.input_id).id)
     clearInputCache(event.data.input_id)
     if (original) {
@@ -351,6 +367,11 @@ export function projectDimEvent(
     const metadata = JSON.parse(record.metadata) as MessageMetadata
     if (typeof submission === 'string' && submission.startsWith(desktopPrefix))
       metadata.dim!.submissionId = submission.slice(desktopPrefix.length)
+    if (
+      options.recordSchedulerProvenance !== false &&
+      (isNativeSchedulerSubmission(submission) || isNativeSchedulerBlocks(input.data.blocks))
+    )
+      metadata.dim!.nonOperator = true
     if (input.data.mode === 'steer')
       metadata.inputReceipt = { mode: 'steer', readAt: null, delivery: 'applied' }
     record.metadata = JSON.stringify(metadata)

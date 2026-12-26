@@ -538,6 +538,35 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         forkProductId
       )
       expect(forked.id).not.toBe(edited.id)
+      const childContent = JSON.stringify({
+        ...(JSON.parse(forked.content) as Record<string, unknown>),
+        text: 'CHILD_EDITED_FORK_COPY'
+      })
+      await transitions.replace(
+        forkProductId,
+        { cwd: profile },
+        {
+          kind: 'edit',
+          messageId: forked.id,
+          expectedContent: forked.content,
+          content: childContent
+        }
+      )
+      const forkBinding = database.data.dimSessionBindingsTable.get(forkProductId)!
+      const forkTranscript = await content.transcript(
+        { sessionId: forkBinding.dimSessionId, branchId: forkBinding.branchId },
+        forkProductId
+      )
+      const forkCopy = forkTranscript.messages.find((item) => item.id === forked.id)
+      expect(forkCopy).toBeDefined()
+      expect((JSON.parse(forkCopy!.content) as { text?: string }).text).toBe(
+        'CHILD_EDITED_FORK_COPY'
+      )
+      expect(
+        forkTranscript.messages
+          .filter((item) => item.role === 'user')
+          .map((item) => (JSON.parse(item.content) as { text?: string }).text)
+      ).toEqual(['CHILD_EDITED_FORK_COPY', 'AFTER_SCOPE_TRANSITION'])
     } finally {
       await host.stop()
       server.closeAllConnections()

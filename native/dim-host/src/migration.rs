@@ -67,6 +67,8 @@ struct Snapshot {
     images: BTreeMap<String, Vec<ContentBlock>>,
     #[serde(default)]
     context_text: BTreeMap<String, String>,
+    #[serde(default)]
+    source: Value,
     plugin_hook_state: Option<Vec<Value>>,
 }
 #[derive(Deserialize)]
@@ -553,7 +555,7 @@ async fn commit(
     append(
         &metadata.timeline,
         "history-sealed",
-        json!({"migrationId":p.migration_id,"productSessionId":manifest.product_session_id,"digest":manifest.digest,"chunks":manifest.chunks,"messages":snapshot.messages.len(),"deferredContext":snapshot.excluded_context_message_ids,"pendingDrafts":snapshot.pending_inputs.len(),"pluginHooksImported":snapshot.plugin_hook_state.is_some()}),
+        json!({"migrationId":p.migration_id,"productSessionId":manifest.product_session_id,"digest":manifest.digest,"chunks":manifest.chunks,"messages":snapshot.messages.len(),"deferredContext":snapshot.excluded_context_message_ids,"pendingDrafts":snapshot.pending_inputs.len(),"pluginHooksImported":snapshot.plugin_hook_state.is_some(),"sourceKind":snapshot.source.get("kind").cloned().unwrap_or(Value::Null)}),
     )?;
     Ok(status(&records(metadata, &p.migration_id).await?))
 }
@@ -820,6 +822,7 @@ mod tests {
             excluded_context_message_ids: Vec::new(),
             images: BTreeMap::new(),
             context_text: BTreeMap::new(),
+            source: json!({}),
             plugin_hook_state: None,
         };
         assert!(is_compaction_message(&snapshot.messages[0]));

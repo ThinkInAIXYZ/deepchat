@@ -162,8 +162,10 @@ let input = ''; process.stdin.on('data', x => input += x); process.stdin.on('end
         database: database.data,
         content: new DimContent(host),
         resolve: scopes.context,
+        promptHooks: () => hooks.promptHookKeys(),
         authorize: () => {},
-        prepare: (binding, request, signal) => native.contribute(binding, request, signal)
+        prepare: (binding, request, signal, resolved, allowed) =>
+          native.contribute(binding, request, signal, resolved, allowed)
       })
       return native
     }

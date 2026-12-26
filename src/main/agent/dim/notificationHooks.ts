@@ -19,7 +19,14 @@ export function observeDimNotificationHooks(database: SessionDatabase, observer:
   const startedAt = Date.now()
   const pendingStarts = new Map<string, string>()
 
-  return ({ event, binding, messages, completed, resetTranscript }: DimProjection): void => {
+  return ({
+    event,
+    binding,
+    messages,
+    completed,
+    resetTranscript,
+    nonOperator
+  }: DimProjection): void => {
     const { sessionId, activeTurnId, assistantMessageId } = binding
     if (resetTranscript) pendingStarts.delete(sessionId)
     if (!event || event.create_at < startedAt) return
@@ -40,7 +47,10 @@ export function observeDimNotificationHooks(database: SessionDatabase, observer:
         modelId: session?.model_id
       })
     }
-    const user = kind === 'input/consumed' ? messages.find((item) => item.role === 'user') : null
+    const user =
+      kind === 'input/consumed' && !nonOperator
+        ? messages.find((item) => item.role === 'user')
+        : null
     const promptPreview = user && (JSON.parse(user.content) as UserMessageContent).text
     if (user && observer.isObserved('UserPromptSubmit'))
       scope(user.id).emit({ event: 'UserPromptSubmit', promptPreview: promptPreview ?? '' })

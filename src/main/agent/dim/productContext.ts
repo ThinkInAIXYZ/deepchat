@@ -1,7 +1,11 @@
 import type { SessionDatabase } from '@/session/data/database'
 import type { DimSessionBinding } from '@/session/data/tables/dimSessionBindings'
 import type { DimContent } from './content'
-import type { DimProductContextRequest, DimProductContextReply } from './productGateway'
+import {
+  dimContextFinalize,
+  type DimProductContextRequest,
+  type DimProductContextReply
+} from './productGateway'
 import { dimSequence } from './sessionConnection'
 import type { DimAuthorizedScope } from './scopes'
 
@@ -9,12 +13,16 @@ interface ProductContextOptions {
   database: SessionDatabase
   content: Pick<DimContent, 'latest'>
   resolve?(request: DimProductContextRequest, signal: AbortSignal): Promise<DimAuthorizedScope>
+  /** Read-only prompt-hook snapshot taken before the first asynchronous preparation step. */
+  promptHooks?(): ReadonlySet<string>
   authorize(binding: Readonly<DimSessionBinding>, signal: AbortSignal): void | Promise<void>
   /** Skill, hook and other non-memory contributions of this request. */
   prepare(
     binding: Readonly<DimSessionBinding>,
     request: DimProductContextRequest,
-    signal: AbortSignal
+    signal: AbortSignal,
+    resolved?: DimAuthorizedScope,
+    allowedPromptHooks?: ReadonlySet<string>
   ): Promise<DimProductContextReply>
   /**
    * The memory contribution. It is assembled after every asynchronous read of this preparation,
@@ -35,6 +43,7 @@ export class DimProductContext {
     request: DimProductContextRequest,
     signal: AbortSignal
   ): Promise<DimProductContextReply> => {
+    const allowedPromptHooks = this.options.promptHooks?.() ?? new Set<string>()
     signal.throwIfAborted()
     const resolved = await this.options.resolve?.(request, signal)
     if (resolved?.acceptedInput) request = { ...request, ...resolved.acceptedInput }
@@ -78,7 +87,13 @@ export class DimProductContext {
       throw new Error('Native context request is no longer current')
     if (resolved?.maxProviderRoundsReached !== undefined)
       return { messages: [], maxProviderRoundsReached: resolved.maxProviderRoundsReached }
-    const prepared = await this.options.prepare(scope, request, signal)
+    const prepared = await this.options.prepare(
+      scope,
+      request,
+      signal,
+      resolved,
+      allowedPromptHooks
+    )
     check()
     await this.options.authorize(scope, signal)
     check()
@@ -97,8 +112,11 @@ export class DimProductContext {
     check()
     await this.options.authorize(scope, signal)
     check()
-    const messages = [...prepared.messages, ...(memory?.messages ?? [])]
-    const receipts = [...(prepared.receipts ?? []), ...(memory?.receipts ?? [])]
+    // No asynchronous step may follow this synchronous finalization: a plugin disabled or
+    // replaced during the owned-root/memory reads must not contribute a stale cached result.
+    const finalized = prepared[dimContextFinalize]?.() ?? prepared
+    const messages = [...finalized.messages, ...(memory?.messages ?? [])]
+    const receipts = [...(finalized.receipts ?? []), ...(memory?.receipts ?? [])]
     const roots = [
       ...new Set(
         ownedPaths.flatMap((value) => {

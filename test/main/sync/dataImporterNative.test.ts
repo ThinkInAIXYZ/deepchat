@@ -2,6 +2,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, vi } from 'vitest'
 import { Database, nativeSqliteDescribeIf } from '../nativeSqliteHarness'
+import { SessionDatabase } from '@/session/data/database'
+import { DimScopes } from '@/agent/dim/scopes'
 
 const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs')
 const importerModule = Database ? await import('@/sync/dataImporter').catch(() => null) : null
@@ -99,6 +101,12 @@ describeIfSqlite('DataImporter native copy order', () => {
         branch_id TEXT NOT NULL, created_at INTEGER NOT NULL,
         PRIMARY KEY(session_id,generation), UNIQUE(dim_session_id,branch_id)
       );
+      CREATE TABLE dim_scope_changes (
+        session_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL UNIQUE,
+        source_session_id TEXT NOT NULL, source_branch_id TEXT NOT NULL,
+        source_generation INTEGER NOT NULL, creation TEXT NOT NULL, change TEXT NOT NULL,
+        source_through TEXT, target_session_id TEXT, created_at INTEGER NOT NULL
+      );
       CREATE TABLE deepchat_messages (
         id TEXT PRIMARY KEY, session_id TEXT NOT NULL, content TEXT NOT NULL
       );
@@ -159,6 +167,76 @@ describeIfSqlite('DataImporter native copy order', () => {
         { dim_session_id: 'imported', generation: -1 },
         { dim_session_id: 'new-native', generation: 1 },
         { dim_session_id: 'shared-native', generation: 2 }
+      ])
+      const frameScopes: Array<Array<{ sessionId: string; branchId: string; generation: number }>> =
+        []
+      const client = {
+        call: vi.fn(async (method: string, params: Record<string, unknown>) => {
+          if (method === 'deepchat.storage.scope')
+            return {
+              sessionId: params.sessionId,
+              origin: 'client',
+              parentSessionId: null,
+              cwd: '/workspace',
+              model: { providerId: 'provider', modelId: 'model' },
+              role: 'leader',
+              tools: null,
+              title: null,
+              titleRevision: '0'
+            }
+          if (method === 'session.deepchat_scope.frame') {
+            frameScopes.push(
+              params.ownedScopes as Array<{
+                sessionId: string
+                branchId: string
+                generation: number
+              }>
+            )
+            return {
+              branchId: 'main',
+              through: '18446744073709551615',
+              sequence: '18446744073709551615',
+              inputQuery: 'kept',
+              hookPrompt: null,
+              hookPromptTooLarge: false,
+              promptInputId: null,
+              promptFreshInStep: false
+            }
+          }
+          throw new Error(`Unexpected native call ${method}`)
+        })
+      }
+      const scopes = new DimScopes({
+        database: new SessionDatabase({ getDatabase: () => target }),
+        host: { start: async () => client as never }
+      })
+      const request = {
+        sessionId: 'current',
+        turnId: 'turn',
+        requestId: 'request',
+        through: '0',
+        providerId: 'provider',
+        modelId: 'model',
+        query: 'task'
+      }
+      await scopes.context(request, new AbortController().signal)
+      expect(frameScopes.at(-1)).toEqual([
+        { sessionId: 'current', branchId: 'main', generation: 3 }
+      ])
+      await importer.importData()
+      expect(
+        target
+          .prepare(
+            'SELECT dim_session_id,generation FROM dim_session_scopes WHERE session_id=? ORDER BY generation'
+          )
+          .all('existing')
+      ).toEqual([
+        { dim_session_id: 'imported', generation: -1 },
+        { dim_session_id: 'current', generation: 3 }
+      ])
+      await scopes.context(request, new AbortController().signal)
+      expect(frameScopes.at(-1)).toEqual([
+        { sessionId: 'current', branchId: 'main', generation: 3 }
       ])
       expect(() =>
         target

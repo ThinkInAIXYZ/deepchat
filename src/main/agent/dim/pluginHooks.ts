@@ -6,11 +6,15 @@ import type {
   UserPluginHookDiagnostic,
   UserPluginHookSource
 } from '@shared/types/userPlugin'
-import type { UserPluginHooks } from '@/plugin/userPluginHooks'
+import type { UserPluginHookLease, UserPluginHooks } from '@/plugin/userPluginHooks'
 import type { SessionDatabase } from '@/session/data/database'
 import type { DimSessionBinding } from '@/session/data/tables/dimSessionBindings'
 import { DimContent } from './content'
-import type { DimProductContextReply, DimProductContextRequest } from './productGateway'
+import {
+  dimContextFinalize,
+  type DimProductContextReply,
+  type DimProductContextRequest
+} from './productGateway'
 import type { DimRuntimeSupervisor } from './runtimeSupervisor'
 import type { DimAuthorizedScope } from './scopes'
 import type { DimSessionRef } from './sessionConnection'
@@ -44,10 +48,13 @@ export class DimPluginHooks {
   async contribute(
     _binding: Readonly<DimSessionBinding>,
     request: DimProductContextRequest,
-    signal: AbortSignal
+    signal: AbortSignal,
+    resolved?: DimAuthorizedScope,
+    allowedPromptHooks: ReadonlySet<string> = new Set()
   ): Promise<DimProductContextReply> {
     if (!this.options.hooks.hasHooks()) return { messages: [] }
-    const scope = await this.options.resolve(request, signal)
+    const scope = resolved ?? (await this.options.resolve(request, signal))
+    scope.assertCurrent()
     if (scope.acceptedInput) request = { ...request, ...scope.acceptedInput }
     const sources = await this.options.hooks.nativeSources(signal)
     scope.assertCurrent()
@@ -57,27 +64,48 @@ export class DimPluginHooks {
       equal('data.status', 'completed')
     )
     scope.assertCurrent()
-    const reply: DimProductContextReply = { messages: [], receipts: [] }
+    const contributions: Array<{ invocation: Invocation; lease?: UserPluginHookLease }> = []
     const caller = signal
     const deadline = AbortSignal.timeout(55_000)
     signal = AbortSignal.any([signal, deadline])
-    let bytes = 0
-    const append = (invocation: Invocation) => {
-      if (invocation.status !== 'completed' || !invocation.content) return
-      if (bytes + Buffer.byteLength(invocation.content) > 8192) return
-      bytes += Buffer.byteLength(invocation.content)
-      reply.messages.push({
-        role: 'user',
-        content: `[Plugin ${invocation.pluginId}; revision ${invocation.digest}; invocation ${invocation.invocationId}]\n${invocation.content}`
-      })
-      reply.receipts!.push({
-        source: 'deepchat/plugin-hook',
-        pluginId: invocation.pluginId,
-        digest: invocation.digest,
-        invocationId: invocation.invocationId,
-        ...scope.ref
-      })
+    const usedBytes = () => {
+      let bytes = 0
+      for (const item of contributions) {
+        if (item.lease?.isCurrent() === false) continue
+        if (item.invocation.status !== 'completed' || !item.invocation.content) continue
+        const size = Buffer.byteLength(item.invocation.content)
+        if (bytes + size > 8192) continue
+        bytes += size
+      }
+      return bytes
     }
+    const render = (): DimProductContextReply => {
+      const messages: DimProductContextReply['messages'] = []
+      const receipts: JsonValue[] = []
+      let bytes = 0
+      for (const { invocation, lease } of contributions) {
+        if (lease && !lease.isCurrent()) continue
+        if (invocation.status !== 'completed' || !invocation.content) continue
+        if (bytes + Buffer.byteLength(invocation.content) > 8192) continue
+        bytes += Buffer.byteLength(invocation.content)
+        messages.push({
+          role: 'user',
+          content: `[Plugin ${invocation.pluginId}; revision ${invocation.digest}; invocation ${invocation.invocationId}]\n${invocation.content}`
+        })
+        receipts.push({
+          source: 'deepchat/plugin-hook',
+          pluginId: invocation.pluginId,
+          digest: invocation.digest,
+          invocationId: invocation.invocationId,
+          ...scope.ref
+        })
+      }
+      return this.combined({ messages, receipts })
+    }
+    const finish = (): DimProductContextReply => ({
+      ...render(),
+      [dimContextFinalize]: render
+    })
     this.options.hooks.beginRun(scope.binding.sessionId)
     try {
       for (const source of sources) {
@@ -120,11 +148,25 @@ export class DimPluginHooks {
           let matcher: string
           let hookSource: string | undefined
           if (hook.event === 'UserPromptSubmit') {
+            if (!request.promptInputId) continue
+            const prompt = request.hookPrompt ?? request.query
             event = hook.event
-            boundary = `input:${request.turnId}:${createHash('sha256')
-              .update(request.hookPrompt ?? request.query)
+            boundary = `input:${request.promptInputId}:${createHash('sha256')
+              .update(prompt)
               .digest('hex')}`
             matcher = ''
+            if (!request.promptFreshInStep) {
+              if (previous?.invocation.boundaryId === boundary) {
+                // The lease is bound to this registration instance. Re-verify it after the
+                // history read, then let the final render re-check it once more.
+                const lease = this.options.hooks.lease(source, hook)
+                if (lease && (await lease.revalidate(signal)))
+                  contributions.push({ invocation: previous.invocation, lease })
+              }
+              continue
+            }
+            if (!allowedPromptHooks.has(`${source.pluginId}\0${source.digest}\0${hook.id}`))
+              continue
           } else if (hook.event === 'SubagentStart') {
             if (!parent) continue
             event = hook.event
@@ -137,7 +179,8 @@ export class DimPluginHooks {
               hookSource = 'compact'
               boundary = `compact:${compaction.event!.id}`
             } else if (!sourceName) {
-              if (previous) append(previous.invocation)
+              const lease = this.options.hooks.lease(source, hook)
+              if (previous && lease) contributions.push({ invocation: previous.invocation, lease })
               continue
             } else {
               hookSource = sourceName
@@ -146,7 +189,10 @@ export class DimPluginHooks {
             matcher = hookSource
           }
           if (hook.matcher && !new RegExp(hook.matcher).test(matcher)) {
-            if (hook.event !== 'UserPromptSubmit' && previous) append(previous.invocation)
+            if (hook.event !== 'UserPromptSubmit' && previous) {
+              const lease = this.options.hooks.lease(source, hook)
+              if (lease) contributions.push({ invocation: previous.invocation, lease })
+            }
             continue
           }
           const payload: Record<string, JsonValue> = {
@@ -178,11 +224,12 @@ export class DimPluginHooks {
             payload,
             signal,
             undefined,
-            8192 - bytes,
+            8192 - usedBytes(),
             event === 'UserPromptSubmit' && request.hookPromptTooLarge === true
           )
           scope.assertCurrent()
-          append(invocation)
+          const lease = this.options.hooks.lease(source, hook)
+          if (lease) contributions.push({ invocation, lease })
         }
         if (
           !parent &&
@@ -202,10 +249,10 @@ export class DimPluginHooks {
           scope.assertCurrent()
         }
       }
-      return this.combined(reply)
+      return finish()
     } catch (error) {
       caller.throwIfAborted()
-      if (deadline.aborted) return this.combined(reply)
+      if (deadline.aborted) return finish()
       throw error
     } finally {
       this.options.hooks.endRun(scope.binding.sessionId)

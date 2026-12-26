@@ -554,13 +554,14 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
     const contextSessionIds: string[] = []
     let contextStarted = false
     let contextCancelled = false
+    let blockContext = false
     const productToolCalls: DimProductToolCall[] = []
     const prepareContext: NonNullable<DimProductGatewayOptions['context']> = async (
       request,
       signal
     ) => {
       contextSessionIds.push(request.sessionId)
-      if (request.query.includes('block native product context')) {
+      if (blockContext) {
         contextStarted = true
         await new Promise<void>((resolve) => {
           const cancelled = () => {
@@ -2422,6 +2423,9 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
         expect(JSON.stringify(evidence[0].record.content)).toContain('facade original')
         const facadeUser = grants.data.deepchatMessagesTable.getBySession(facadeId)[2]
         const facadeRetry = await facade.mutations.prepareRetryMessage(facadeId, facadeUser.id)
+        const retryPrompts = notifications.filter(
+          ({ event }) => event === 'UserPromptSubmit'
+        ).length
         let boundaryCompleted = false
         await facade.backend.send(facadeId, {
           content: facadeRetry.content,
@@ -2439,6 +2443,11 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
         })
         expect(boundaryCompleted).toBe(true)
         await facade.runtime.waitIdle(facadeId)
+        const retriedPrompts = notifications
+          .filter(({ event }) => event === 'UserPromptSubmit')
+          .slice(retryPrompts)
+        expect(retriedPrompts).toHaveLength(1)
+        expect(retriedPrompts[0]?.promptPreview).toContain('facade after directory')
         const facadeRows = grants.data.deepchatMessagesTable.getBySession(facadeId)
         expect(facadeRows).toHaveLength(4)
         expect(facadeRows[2].id).toBe(facadeUser.id)
@@ -2504,11 +2513,13 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
         )
         expect(productToolCalls).toHaveLength(1)
         const beforeBlockedContext = conversationRequests().length
+        blockContext = true
         await facade.backend.send(facadeId, { content: { text: 'block native product context' } })
         await expect.poll(() => contextStarted, { timeout: 10_000 }).toBe(true)
         await facade.backend.cancelGeneration(facadeId)
         await facade.runtime.waitIdle(facadeId)
         await expect.poll(() => contextCancelled, { timeout: 10_000 }).toBe(true)
+        blockContext = false
         expect(conversationRequests()).toHaveLength(beforeBlockedContext)
         mcpEnabled = true
         await facade.backend.setPermissionMode(facadeId, 'full_access')
@@ -2695,6 +2706,10 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
         await facade.runtime.waitIdle(facadeId)
         expect(grants.data.deepchatMessagesTable.getBySession(facadeId).at(-1)?.status).toBe('sent')
         const wakeupPrompt = 'native one-shot wakeup fixture'
+        const wakeupScopeStart = nativeScopes.length
+        const wakeupPrompts = notifications.filter(
+          ({ event }) => event === 'UserPromptSubmit'
+        ).length
         const wakeupBinding = grants.data.dimSessionBindingsTable.get(facadeId)!
         await (
           await host.start()
@@ -2715,6 +2730,16 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
           .toBe(1)
         await facade.runtime.waitIdle(facadeId)
         expect(grants.data.deepchatMessagesTable.getBySession(facadeId).at(-1)?.status).toBe('sent')
+        const wakeScopes = nativeScopes.slice(wakeupScopeStart)
+        expect(wakeScopes.length).toBeGreaterThan(0)
+        expect(wakeScopes.at(-1)?.acceptedInput?.query).toBe('follow up after capped turn')
+        expect(wakeScopes.some((scope) => scope.acceptedInput?.query === wakeupPrompt)).toBe(false)
+        expect(wakeScopes.every((scope) => scope.acceptedInput?.promptFreshInStep !== true)).toBe(
+          true
+        )
+        expect(notifications.filter(({ event }) => event === 'UserPromptSubmit').length).toBe(
+          wakeupPrompts
+        )
         const facadeScopes = grants.data.dimSessionScopesTable.list(facadeId)
         expect(facadeScopes).toHaveLength(4)
         await facade.backend.destroySession(facadeId)
