@@ -647,24 +647,15 @@ async fn imported_operator_prompt(
     let EventKind::Extension(seal) = &seal.event.kind else {
         return Err(RpcError::invalid("Invalid imported history seal"));
     };
-    let seal = seal.data();
-    if seal.get("sourceKind").and_then(Value::as_str) == Some("native-fork") {
+    let seal_data = seal.data();
+    if seal_data.get("sourceKind").and_then(Value::as_str) == Some("native-fork") {
         // A desktop fork copies another session's prefix. It has no operator input of its own.
         return Ok(None);
     }
-    let Some(migration_id) = seal.get("migrationId").and_then(Value::as_str) else {
-        return Ok(None);
-    };
-    let chunks = seal.get("chunks").and_then(Value::as_u64).unwrap_or(0);
-    let Some(seal_digest) = seal.get("digest").and_then(Value::as_str) else {
-        return Err(RpcError::service(
-            "storage_failed",
-            "Imported history seal has no digest",
-        ));
-    };
-    let message_prefix = format!("history:{migration_id}:");
-    let restore_prefix = format!("history:restore:{migration_id}:");
-    let summary = format!("history:{migration_id}:summary");
+    let seal = import_seal(seal_data)?;
+    let message_prefix = format!("history:{}:", seal.migration_id);
+    let restore_prefix = format!("history:restore:{}:", seal.migration_id);
+    let summary = format!("history:{}:summary", seal.migration_id);
     let mut query: TimelineQuery = serde_json::from_value(json!({
         "scope":"branch","through":through,"include_publishing":true,
         "query":{"filter":super::facts::equal("kind", json!("history-import/messages")),
@@ -715,8 +706,7 @@ async fn imported_operator_prompt(
                 break;
             }
             if provenance.is_none() {
-                provenance =
-                    Some(imported_provenance(timeline, migration_id, chunks, seal_digest).await?);
+                provenance = Some(imported_provenance(timeline, &seal).await?);
             }
             let imported = provenance
                 .as_ref()
@@ -783,18 +773,20 @@ async fn imported_operator_prompt(
                 .get(&(origin.session_id.clone(), origin.branch_id.clone()))
                 .copied()
             else {
-                if owned.is_empty() && !is_fork {
-                    consider(&mut best, ImportedPick::untraced(0, index, current));
-                }
                 continue;
             };
-            let lookup = match store {
-                Some(store) => source_lookup(store, &origin).await?,
-                None => SourceLookup::Missing,
-            };
+            let store = store.ok_or_else(|| {
+                RpcError::service(
+                    "storage_failed",
+                    "Imported history source store is unavailable",
+                )
+            })?;
+            let lookup = source_lookup(store, &origin, &seal.product_session_id, &raw.id).await?;
             match lookup {
                 SourceLookup::Excluded => {}
-                SourceLookup::Missing | SourceLookup::Sealed { .. } => {}
+                SourceLookup::Untraced => {
+                    consider(&mut best, ImportedPick::untraced(0, index, current));
+                }
                 SourceLookup::Operator(input) => {
                     let original = operator_prompt(&input.content);
                     consider(
@@ -935,6 +927,8 @@ async fn embedded_prompt(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ImportSnapshot {
+    format_version: u64,
+    product_session_id: String,
     #[serde(default)]
     source: Value,
     #[serde(default)]
@@ -953,14 +947,114 @@ struct ImportSnapshotMessage {
 
 struct ImportProvenance {
     fork: bool,
+    product_session_id: String,
     messages: Vec<ImportSnapshotMessage>,
+}
+
+#[derive(Clone)]
+struct ImportSeal {
+    migration_id: String,
+    product_session_id: String,
+    digest: String,
+    chunks: u64,
+    messages: usize,
+    source_kind: Option<String>,
+}
+
+fn import_seal(data: &Value) -> Result<ImportSeal, RpcError> {
+    let migration_id = data
+        .get("migrationId")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| RpcError::service("storage_failed", "Imported history seal is invalid"))?;
+    let product_session_id = data
+        .get("productSessionId")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| RpcError::service("storage_failed", "Imported history seal is invalid"))?;
+    let digest = data
+        .get("digest")
+        .and_then(Value::as_str)
+        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or_else(|| RpcError::service("storage_failed", "Imported history seal is invalid"))?;
+    let chunks = data.get("chunks").and_then(Value::as_u64).unwrap_or(0);
+    if !(1..=2048).contains(&chunks) {
+        return Err(RpcError::service(
+            "storage_failed",
+            "Imported history seal is invalid",
+        ));
+    }
+    let messages = data
+        .get("messages")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| RpcError::service("storage_failed", "Imported history seal is invalid"))?
+        as usize;
+    Ok(ImportSeal {
+        migration_id: migration_id.to_owned(),
+        product_session_id: product_session_id.to_owned(),
+        digest: digest.to_owned(),
+        chunks,
+        messages,
+        source_kind: data
+            .get("sourceKind")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
+}
+
+fn import_provenance_from_parts(
+    parts: impl IntoIterator<Item = (u64, String, Option<String>)>,
+    seal: &ImportSeal,
+) -> Result<ImportProvenance, RpcError> {
+    let mut found = BTreeMap::new();
+    for (index, payload, checksum) in parts {
+        if checksum.as_deref() != Some(payload_hash(&payload).as_str())
+            || found.insert(index, payload).is_some()
+        {
+            return Err(RpcError::service(
+                "storage_failed",
+                "Imported history chunk integrity check failed",
+            ));
+        }
+    }
+    if found.len() != seal.chunks as usize || found.keys().copied().ne(0..seal.chunks) {
+        return Err(RpcError::service(
+            "storage_failed",
+            "Imported history chunks are incomplete",
+        ));
+    }
+    let payload = found.values().map(String::as_str).collect::<String>();
+    if payload_hash(&payload) != seal.digest {
+        return Err(RpcError::service(
+            "storage_failed",
+            "Imported history digest mismatch",
+        ));
+    }
+    let snapshot = serde_json::from_str::<ImportSnapshot>(&payload)
+        .map_err(|_| RpcError::service("storage_failed", "Imported history snapshot is invalid"))?;
+    if snapshot.format_version != 1
+        || snapshot.product_session_id != seal.product_session_id
+        || snapshot.messages.len() != seal.messages
+    {
+        return Err(RpcError::service(
+            "storage_failed",
+            "Imported history snapshot is invalid",
+        ));
+    }
+    let fork = seal.source_kind.as_deref() == Some("native-fork")
+        || snapshot.source.get("kind").and_then(Value::as_str) == Some("native-fork");
+    Ok(ImportProvenance {
+        fork,
+        product_session_id: snapshot.product_session_id,
+        messages: snapshot.messages,
+    })
 }
 
 struct SourceOrigin {
     session_id: String,
     branch_id: String,
-    event_id: Option<String>,
-    sequence: Option<u64>,
+    event_id: String,
+    _sequence: u64,
 }
 
 struct SourceInput {
@@ -972,10 +1066,8 @@ struct SourceInput {
 enum SourceLookup {
     /// The source event proves this row was not an operator input.
     Excluded,
-    /// The source timeline is physically unavailable, so consumption cannot be verified.
-    Missing,
-    /// The reported event is a migration seal, not a native consumption.
-    Sealed,
+    /// The row reaches an original seal whose source row had no `dim` identity.
+    Untraced,
     /// A real consumed operator input.
     Operator(SourceInput),
 }
@@ -999,37 +1091,65 @@ fn snapshot_text(message: &ImportSnapshotMessage) -> Option<String> {
 }
 
 fn source_origin(metadata: &Value) -> Result<Option<SourceOrigin>, RpcError> {
-    let Some(dim) = metadata.pointer("/dim") else {
+    let Some(object) = metadata.as_object() else {
+        return Err(RpcError::service(
+            "storage_failed",
+            "Imported history source metadata is invalid",
+        ));
+    };
+    let Some(dim) = object.get("dim") else {
         return Ok(None);
     };
-    let nested = dim.get("source");
-    let source = nested.unwrap_or(dim);
-    let session_id = source.get("sessionId").and_then(Value::as_str);
-    let branch_id = source.get("branchId").and_then(Value::as_str);
-    let (Some(session_id), Some(branch_id)) = (session_id, branch_id) else {
+    let Some(dim) = dim.as_object() else {
         return Err(RpcError::service(
             "storage_failed",
             "Imported history source identity is incomplete",
         ));
     };
-    let event_id = source
-        .get("eventId")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+    let source = match dim.get("source") {
+        Some(source) => source.as_object().ok_or_else(|| {
+            RpcError::service(
+                "storage_failed",
+                "Imported history source identity is incomplete",
+            )
+        })?,
+        None => dim,
+    };
+    let text = |key: &str| {
+        source
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                RpcError::service(
+                    "storage_failed",
+                    "Imported history source identity is incomplete",
+                )
+            })
+    };
     let sequence = source
         .get("sequence")
-        .and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok()));
+        .and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok()))
+        .ok_or_else(|| {
+            RpcError::service(
+                "storage_failed",
+                "Imported history source identity is incomplete",
+            )
+        })?;
     Ok(Some(SourceOrigin {
-        session_id: session_id.to_owned(),
-        branch_id: branch_id.to_owned(),
-        event_id,
-        sequence,
+        session_id: text("sessionId")?,
+        branch_id: text("branchId")?,
+        event_id: text("eventId")?,
+        _sequence: sequence,
     }))
 }
 
 async fn source_lookup(
     store: &Arc<dyn TimelineStore>,
     origin: &SourceOrigin,
+    expected_product_session_id: &str,
+    raw_id: &str,
 ) -> Result<SourceLookup, RpcError> {
     let key = TimelineKey {
         session_id: origin.session_id.clone(),
@@ -1040,7 +1160,10 @@ async fn source_lookup(
         .await
         .map_err(|_| RpcError::service("storage_failed", "Unable to read imported source head"))?;
     if head == 0 {
-        return Ok(SourceLookup::Missing);
+        return Err(RpcError::service(
+            "storage_failed",
+            "Imported history source is unavailable",
+        ));
     }
     let scope = TimelineReadScope {
         key: key.clone(),
@@ -1053,19 +1176,8 @@ async fn source_lookup(
             tail: Vec::new(),
         }],
     };
-    let mut filter = origin
-        .event_id
-        .as_ref()
-        .map(|id| super::facts::equal("id", json!(id)))
-        .unwrap_or_else(|| json!({"op":"false","condition":{}}));
-    if origin.event_id.is_none() {
-        if let Some(sequence) = origin.sequence {
-            filter = json!({"op":"compare","left":{"kind":"field","path":"position.sequence"},
-                "comparison":"eq","right":{"kind":"value","value":sequence}});
-        }
-    }
     let query: QuerySpec = serde_json::from_value(json!({
-        "filter": filter,
+        "filter": super::facts::equal("id", json!(origin.event_id)),
         "select": {"kind":"events"}
     }))
     .map_err(|_| RpcError::invalid("Invalid source event query"))?;
@@ -1081,24 +1193,48 @@ async fn source_lookup(
         .await
         .map_err(|_| RpcError::service("storage_failed", "Unable to read imported source event"))?;
     let QueryOutput::Events { events } = result.result else {
-        return Ok(SourceLookup::Excluded);
+        return Err(RpcError::service(
+            "storage_failed",
+            "Unable to read imported source event",
+        ));
     };
     let Some(event) = events.first() else {
-        return Ok(SourceLookup::Excluded);
+        return Err(RpcError::service(
+            "storage_failed",
+            "Imported history source event is missing",
+        ));
     };
     let (input, input_id) = match &event.event.kind {
         EventKind::InputApplied(data) => (None, data.input_id.clone()),
         EventKind::InputConsumed(data) => (None, data.input_id.clone()),
         EventKind::InputMessage(_) => (Some(event.event.clone()), event.event.id.clone()),
         EventKind::Extension(extension) if extension.name() == "history-sealed" => {
-            return Ok(SourceLookup::Sealed);
+            return sealed_source(
+                store,
+                origin,
+                event.event.sequence,
+                extension.data(),
+                expected_product_session_id,
+                raw_id,
+            )
+            .await;
         }
-        _ => return Ok(SourceLookup::Excluded),
+        _ => {
+            return Err(RpcError::service(
+                "storage_failed",
+                "Imported history source event is not an input",
+            ));
+        }
     };
     let input = if let Some(event) = input {
         match &event.kind {
             EventKind::InputMessage(input) => input.clone(),
-            _ => return Ok(SourceLookup::Excluded),
+            _ => {
+                return Err(RpcError::service(
+                    "storage_failed",
+                    "Imported history source input is invalid",
+                ));
+            }
         }
     } else {
         let query: QuerySpec = serde_json::from_value(json!({
@@ -1120,14 +1256,25 @@ async fn source_lookup(
                 RpcError::service("storage_failed", "Unable to read imported source input")
             })?;
         let QueryOutput::Events { events } = result.result else {
-            return Ok(SourceLookup::Excluded);
+            return Err(RpcError::service(
+                "storage_failed",
+                "Unable to read imported source input",
+            ));
         };
         let Some(input_event) = events.first() else {
-            return Ok(SourceLookup::Excluded);
+            return Err(RpcError::service(
+                "storage_failed",
+                "Imported history source input is missing",
+            ));
         };
         match &input_event.event.kind {
             EventKind::InputMessage(input) => input.clone(),
-            _ => return Ok(SourceLookup::Excluded),
+            _ => {
+                return Err(RpcError::service(
+                    "storage_failed",
+                    "Imported history source input is invalid",
+                ));
+            }
         }
     };
     if !is_operator_input(&input) {
@@ -1158,7 +1305,10 @@ async fn source_lookup(
             RpcError::service("storage_failed", "Unable to read imported source deletion")
         })?;
     let QueryOutput::Events { events } = deleted.result else {
-        return Ok(SourceLookup::Excluded);
+        return Err(RpcError::service(
+            "storage_failed",
+            "Unable to read imported source deletion",
+        ));
     };
     if !events.is_empty() {
         return Ok(SourceLookup::Excluded);
@@ -1188,7 +1338,10 @@ async fn source_lookup(
             )
         })?;
     let QueryOutput::Events { events } = consumed.result else {
-        return Ok(SourceLookup::Excluded);
+        return Err(RpcError::service(
+            "storage_failed",
+            "Unable to read imported source consumption",
+        ));
     };
     let Some(consumed) = events.iter().map(|event| event.event.sequence).max() else {
         return Ok(SourceLookup::Excluded);
@@ -1198,6 +1351,95 @@ async fn source_lookup(
         consumed,
         submission_id: input.submission_id.clone(),
     }))
+}
+
+async fn sealed_source(
+    store: &Arc<dyn TimelineStore>,
+    origin: &SourceOrigin,
+    through: u64,
+    data: &Value,
+    expected_product_session_id: &str,
+    raw_id: &str,
+) -> Result<SourceLookup, RpcError> {
+    let seal = import_seal(data)?;
+    if seal.product_session_id != expected_product_session_id {
+        return Err(RpcError::service(
+            "storage_failed",
+            "Imported history source belongs to another product session",
+        ));
+    }
+    if seal.source_kind.as_deref() == Some("native-fork") {
+        return Ok(SourceLookup::Excluded);
+    }
+    let key = TimelineKey {
+        session_id: origin.session_id.clone(),
+        branch_id: origin.branch_id.clone(),
+    };
+    let scope = TimelineReadScope {
+        key: key.clone(),
+        through,
+        segments: vec![TimelineReadSegment {
+            branch_id: key.branch_id.clone(),
+            from: 1,
+            through,
+            stored_through: through,
+            tail: Vec::new(),
+        }],
+    };
+    let provenance = imported_provenance_from_store(store, &scope, &seal).await?;
+    if provenance.product_session_id != expected_product_session_id {
+        return Err(RpcError::service(
+            "storage_failed",
+            "Imported history source belongs to another product session",
+        ));
+    }
+    if provenance.fork {
+        return Ok(SourceLookup::Excluded);
+    }
+    let row = provenance
+        .messages
+        .iter()
+        .find(|message| message.id == raw_id)
+        .ok_or_else(|| {
+            RpcError::service(
+                "storage_failed",
+                "Imported history source row is missing from its seal",
+            )
+        })?;
+    if row.role != "user" {
+        return Err(RpcError::service(
+            "storage_failed",
+            "Imported history source row is invalid",
+        ));
+    }
+    let _ = snapshot_text(row).ok_or_else(|| {
+        RpcError::service(
+            "storage_failed",
+            "Imported history source content is invalid",
+        )
+    })?;
+    let metadata: Value = serde_json::from_str(&row.metadata).map_err(|_| {
+        RpcError::service(
+            "storage_failed",
+            "Imported history source metadata is invalid",
+        )
+    })?;
+    if metadata.as_object().is_none() {
+        return Err(RpcError::service(
+            "storage_failed",
+            "Imported history source metadata is invalid",
+        ));
+    }
+    if row.id.starts_with("dim-fork:") || imported_scheduler_metadata(&metadata) {
+        return Ok(SourceLookup::Excluded);
+    }
+    if source_origin(&metadata)?.is_some() {
+        return Err(RpcError::service(
+            "storage_failed",
+            "Imported history source identity was masked",
+        ));
+    }
+    Ok(SourceLookup::Untraced)
 }
 
 async fn source_representation(
@@ -1354,9 +1596,7 @@ static IMPORT_PROVENANCE: OnceLock<Mutex<ImportProvenanceCache>> = OnceLock::new
 /// process-wide cache is bounded by entry count and retained bytes; a miss rebuilds from chunks.
 async fn imported_provenance(
     timeline: &Timeline,
-    migration_id: &str,
-    chunks: u64,
-    digest: &str,
+    seal: &ImportSeal,
 ) -> Result<Arc<ImportProvenance>, RpcError> {
     let cache = IMPORT_PROVENANCE.get_or_init(|| {
         Mutex::new(ImportProvenanceCache::new(
@@ -1364,7 +1604,7 @@ async fn imported_provenance(
             IMPORT_PROVENANCE_MAX_BYTES,
         ))
     });
-    imported_provenance_with_cache(timeline, migration_id, chunks, digest, cache).await
+    imported_provenance_with_cache(timeline, seal, cache).await
 }
 
 fn payload_hash(payload: &str) -> String {
@@ -1373,12 +1613,10 @@ fn payload_hash(payload: &str) -> String {
 
 async fn imported_provenance_with_cache(
     timeline: &Timeline,
-    migration_id: &str,
-    chunks: u64,
-    digest: &str,
+    seal: &ImportSeal,
     cache: &Mutex<ImportProvenanceCache>,
 ) -> Result<Arc<ImportProvenance>, RpcError> {
-    let cache_key = format!("{migration_id}:{digest}");
+    let cache_key = format!("{}:{}", seal.migration_id, seal.digest);
     if let Some(cached) = cache
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -1390,51 +1628,91 @@ async fn imported_provenance_with_cache(
         timeline,
         super::facts::and(vec![
             super::facts::extension("history-chunk"),
-            super::facts::equal("data.migrationId", json!(migration_id)),
+            super::facts::equal("data.migrationId", json!(seal.migration_id)),
         ]),
     )
     .await?;
-    let mut found = BTreeMap::new();
-    for event in events {
+    let parts = events.into_iter().filter_map(|event| {
         let EventKind::Extension(extension) = &event.kind else {
-            continue;
+            return None;
         };
-        let Some(index) = extension.data().get("index").and_then(Value::as_u64) else {
-            continue;
-        };
-        let Some(payload) = extension.data().get("payload").and_then(Value::as_str) else {
-            continue;
-        };
-        if extension.data().get("checksum").and_then(Value::as_str)
-            != Some(payload_hash(payload).as_str())
-            || found.insert(index, payload.to_owned()).is_some()
-        {
-            return Err(RpcError::service(
-                "storage_failed",
-                "Imported history chunk integrity check failed",
-            ));
-        }
-    }
-    if found.len() != chunks as usize || found.keys().copied().ne(0..chunks) {
-        return Err(RpcError::service(
-            "storage_failed",
-            "Imported history chunks are incomplete",
-        ));
-    }
-    let payload = found.values().map(String::as_str).collect::<String>();
-    if payload_hash(&payload) != digest {
-        return Err(RpcError::service(
-            "storage_failed",
-            "Imported history digest mismatch",
-        ));
-    }
-    let snapshot = serde_json::from_str::<ImportSnapshot>(&payload)
-        .map_err(|_| RpcError::service("storage_failed", "Imported history snapshot is invalid"))?;
-    let fork = snapshot.source.get("kind").and_then(Value::as_str) == Some("native-fork");
-    let provenance = Arc::new(ImportProvenance {
-        fork,
-        messages: snapshot.messages,
+        let index = extension.data().get("index").and_then(Value::as_u64)?;
+        let payload = extension.data().get("payload").and_then(Value::as_str)?;
+        let checksum = extension
+            .data()
+            .get("checksum")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Some((index, payload.to_owned(), checksum))
     });
+    let provenance = Arc::new(import_provenance_from_parts(parts, seal)?);
+    cache
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(cache_key, provenance.clone());
+    Ok(provenance)
+}
+
+async fn imported_provenance_from_store(
+    store: &Arc<dyn TimelineStore>,
+    scope: &TimelineReadScope,
+    seal: &ImportSeal,
+) -> Result<Arc<ImportProvenance>, RpcError> {
+    let cache = IMPORT_PROVENANCE.get_or_init(|| {
+        Mutex::new(ImportProvenanceCache::new(
+            IMPORT_PROVENANCE_MAX_ENTRIES,
+            IMPORT_PROVENANCE_MAX_BYTES,
+        ))
+    });
+    let cache_key = format!("{}:{}", seal.migration_id, seal.digest);
+    if let Some(cached) = cache
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&cache_key)
+    {
+        return Ok(cached);
+    }
+    let query: QuerySpec = serde_json::from_value(json!({
+        "filter": super::facts::and(vec![
+            super::facts::extension("history-chunk"),
+            super::facts::equal("data.migrationId", json!(seal.migration_id)),
+        ]),
+        "select": {"kind":"events"}
+    }))
+    .map_err(|_| RpcError::invalid("Invalid imported history chunk query"))?;
+    let page = store
+        .query(
+            scope,
+            &query,
+            Some(&QueryPage {
+                limit: NonZeroU64::new(2048).unwrap(),
+                after: None,
+            }),
+        )
+        .await
+        .map_err(|_| {
+            RpcError::service("storage_failed", "Unable to read imported history chunks")
+        })?;
+    let QueryOutput::Events { events } = page.result else {
+        return Err(RpcError::service(
+            "storage_failed",
+            "Unable to read imported history chunks",
+        ));
+    };
+    let parts = events.into_iter().filter_map(|event| {
+        let EventKind::Extension(extension) = &event.event.kind else {
+            return None;
+        };
+        let index = extension.data().get("index").and_then(Value::as_u64)?;
+        let payload = extension.data().get("payload").and_then(Value::as_str)?;
+        let checksum = extension
+            .data()
+            .get("checksum")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Some((index, payload.to_owned(), checksum))
+    });
+    let provenance = Arc::new(import_provenance_from_parts(parts, seal)?);
     cache
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -1635,7 +1913,12 @@ mod tests {
     }
 
     fn seal_with(migration: &str, chunks: u64, source_kind: Option<&str>) -> EventKind {
-        let mut data = json!({"migrationId":migration,"chunks":chunks});
+        let mut data = json!({
+            "migrationId":migration,
+            "productSessionId":"desktop",
+            "chunks":chunks,
+            "messages":test_import_messages().lock().unwrap().get(migration).copied().unwrap_or(0)
+        });
         if let Some(digest) = test_import_digests()
             .lock()
             .unwrap()
@@ -1655,18 +1938,36 @@ mod tests {
     }
 
     static TEST_IMPORT_DIGESTS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    static TEST_IMPORT_MESSAGES: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
 
     fn test_import_digests() -> &'static Mutex<HashMap<String, String>> {
         TEST_IMPORT_DIGESTS.get_or_init(|| Mutex::new(HashMap::new()))
     }
 
+    fn test_import_messages() -> &'static Mutex<HashMap<String, usize>> {
+        TEST_IMPORT_MESSAGES.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
     fn chunk(migration: &str, index: u64, payload: &Value) -> EventKind {
         let payload = payload.to_string();
         let digest = payload_hash(&payload);
+        let messages = serde_json::from_str::<Value>(&payload)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("messages")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+            })
+            .unwrap_or(0);
         test_import_digests()
             .lock()
             .unwrap()
             .insert(migration.into(), digest.clone());
+        test_import_messages()
+            .lock()
+            .unwrap()
+            .insert(migration.into(), messages);
         EventKind::Extension(
             ExtensionEvent::new(
                 "deepchat",
@@ -1927,6 +2228,8 @@ mod tests {
 
     fn import_payload(message: &str, fork: bool) -> Value {
         json!({
+            "formatVersion":1,
+            "productSessionId":"desktop",
             "source": if fork { json!({"kind":"native-fork"}) } else { json!({"kind":"native-transition"}) },
             "messages":[{
                 "id": format!("{message}-id"),
@@ -1942,7 +2245,7 @@ mod tests {
         migration: &str,
         message: &str,
         fork: bool,
-    ) -> String {
+    ) -> ImportSeal {
         let payload = import_payload(message, fork);
         let digest = payload_hash(&payload.to_string());
         append(
@@ -1951,18 +2254,25 @@ mod tests {
             chunk(migration, 0, &payload),
         );
         settle(timeline).await;
-        digest
+        ImportSeal {
+            migration_id: migration.into(),
+            product_session_id: "desktop".into(),
+            digest,
+            chunks: 1,
+            messages: 1,
+            source_kind: None,
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn imported_provenance_cache_is_bounded_and_rebuilds_from_chunks() {
         let main = replay("cache-main").await;
-        let first_digest = import_chunks(&main, "cache-one", "first question", false).await;
+        let first_seal = import_chunks(&main, "cache-one", "first question", false).await;
         let other = replay("cache-other").await;
-        let second_digest = import_chunks(&other, "cache-two", "second question", true).await;
+        let second_seal = import_chunks(&other, "cache-two", "second question", true).await;
         let cache = Mutex::new(ImportProvenanceCache::new(1, usize::MAX));
 
-        let first = imported_provenance_with_cache(&main, "cache-one", 1, &first_digest, &cache)
+        let first = imported_provenance_with_cache(&main, &first_seal, &cache)
             .await
             .expect("first provenance");
         assert!(!first.fork);
@@ -1972,7 +2282,7 @@ mod tests {
         );
         assert_eq!(cache.lock().unwrap().entries.len(), 1);
 
-        let second = imported_provenance_with_cache(&other, "cache-two", 1, &second_digest, &cache)
+        let second = imported_provenance_with_cache(&other, &second_seal, &cache)
             .await
             .expect("second provenance");
         assert!(second.fork);
@@ -1984,7 +2294,7 @@ mod tests {
 
         // The evicted entry is rebuilt from its own timeline chunks, not borrowed from the
         // other timeline's cached snapshot.
-        let rebuilt = imported_provenance_with_cache(&main, "cache-one", 1, &first_digest, &cache)
+        let rebuilt = imported_provenance_with_cache(&main, &first_seal, &cache)
             .await
             .expect("rebuilt provenance");
         assert!(!rebuilt.fork);
@@ -1998,6 +2308,7 @@ mod tests {
     fn cache_provenance(message: &str) -> Arc<ImportProvenance> {
         Arc::new(ImportProvenance {
             fork: false,
+            product_session_id: "desktop".into(),
             messages: vec![ImportSnapshotMessage {
                 id: format!("{message}-id"),
                 role: "user".into(),
@@ -2023,13 +2334,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn imported_provenance_cache_skips_oversized_snapshot() {
         let timeline = replay("cache-large").await;
-        let large_digest = import_chunks(&timeline, "cache-large", "large question", false).await;
+        let large_seal = import_chunks(&timeline, "cache-large", "large question", false).await;
         let cache = Mutex::new(ImportProvenanceCache::new(8, 1));
 
-        let first =
-            imported_provenance_with_cache(&timeline, "cache-large", 1, &large_digest, &cache)
-                .await
-                .expect("oversized provenance");
+        let first = imported_provenance_with_cache(&timeline, &large_seal, &cache)
+            .await
+            .expect("oversized provenance");
         assert_eq!(
             first.messages[0].content,
             json!({"text":"large question"}).to_string()
@@ -2037,19 +2347,31 @@ mod tests {
         assert!(cache.lock().unwrap().entries.is_empty());
         assert_eq!(cache.lock().unwrap().bytes, 0);
 
-        let again =
-            imported_provenance_with_cache(&timeline, "cache-large", 1, &large_digest, &cache)
-                .await
-                .expect("rebuilt oversized provenance");
+        let again = imported_provenance_with_cache(&timeline, &large_seal, &cache)
+            .await
+            .expect("rebuilt oversized provenance");
         assert_eq!(again.messages[0].content, first.messages[0].content);
     }
 
     fn raw_chunk(migration: &str, index: u64, payload: &str) -> EventKind {
         let digest = payload_hash(payload);
+        let messages = serde_json::from_str::<Value>(payload)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("messages")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+            })
+            .unwrap_or(0);
         test_import_digests()
             .lock()
             .unwrap()
             .insert(migration.into(), digest.clone());
+        test_import_messages()
+            .lock()
+            .unwrap()
+            .insert(migration.into(), messages);
         EventKind::Extension(
             ExtensionEvent::new(
                 "deepchat",
@@ -2150,6 +2472,7 @@ mod tests {
         let partial_identity = source_timeline(&store, "partial-current").await;
         let partial_payload = json!({
             "formatVersion":1,
+                "productSessionId":"desktop",
             "source":{"kind":"native-transition"},
             "messages":[snapshot_row("partial", 1, "question", json!({"dim":{"sessionId":"native"}}))]
         });
@@ -2205,8 +2528,15 @@ mod tests {
             chunk_with_checksum("integrity", 0, &changed, &digest),
         );
         let cache = Mutex::new(ImportProvenanceCache::new(8, usize::MAX));
-        let result =
-            imported_provenance_with_cache(&timeline, "integrity", 1, &digest, &cache).await;
+        let seal = ImportSeal {
+            migration_id: "integrity".into(),
+            product_session_id: "desktop".into(),
+            digest: digest.clone(),
+            chunks: 1,
+            messages: 1,
+            source_kind: None,
+        };
+        let result = imported_provenance_with_cache(&timeline, &seal, &cache).await;
         assert!(result.is_err());
         assert!(cache.lock().unwrap().entries.is_empty());
 
@@ -2222,9 +2552,14 @@ mod tests {
         assert!(
             imported_provenance_with_cache(
                 &digest_timeline,
-                "digest-integrity",
-                1,
-                &payload_hash("different"),
+                &ImportSeal {
+                    migration_id: "digest-integrity".into(),
+                    product_session_id: "desktop".into(),
+                    digest: payload_hash("different"),
+                    chunks: 1,
+                    messages: 1,
+                    source_kind: None,
+                },
                 &cache
             )
             .await
@@ -2234,11 +2569,70 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn old_untraced_question_survives_descendant_seals() {
+        let store = Arc::new(MemoryTimelineStore::default());
+        let source = source_timeline(&store, "old-source").await;
+        let current = source_timeline(&store, "old-current").await;
+        let source_payload = json!({
+            "formatVersion":1,
+            "productSessionId":"desktop",
+            "source":{"kind":"legacy"},
+            "messages":[snapshot_row("old-question", 1, "old question", json!({}))]
+        });
+        append(
+            &source,
+            "s-chunk",
+            chunk("old-source-seal", 0, &source_payload),
+        );
+        append(
+            &source,
+            "s-seal",
+            seal_with("old-source-seal", 1, Some("legacy")),
+        );
+        let source_ref = json!({
+            "dim": {
+                "sessionId":"old-source",
+                "branchId":"main",
+                "eventId":"s-seal",
+                "sequence":"2",
+                "imported":true
+            }
+        });
+        let current_payload = json!({
+            "formatVersion":1,
+            "productSessionId":"desktop",
+            "source":{"kind":"native-transition"},
+            "messages":[snapshot_row("old-question", 1, "edited old question", source_ref)]
+        });
+        append(&current, "c-turn", turn("turn-1"));
+        append(
+            &current,
+            "c-chunk",
+            chunk("old-current-seal", 0, &current_payload),
+        );
+        append(
+            &current,
+            "c-seal",
+            seal_with("old-current-seal", 1, Some("native-transition")),
+        );
+        append(
+            &current,
+            "c-input",
+            imported("history:old-current-seal:0", Vec::new()),
+        );
+        let owned = [owned_scope("old-source", 1), owned_scope("old-current", 2)];
+        let shared: Arc<dyn TimelineStore> = store;
+        let accepted = imported_selected(&current, "turn-1", &owned, &shared).await;
+        assert_eq!(accepted.query, "edited old question");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn imported_source_head_failures_do_not_become_a_query() {
         let store = Arc::new(MemoryTimelineStore::default());
         let current = source_timeline(&store, "head-current").await;
         let payload = json!({
             "formatVersion":1,
+                "productSessionId":"desktop",
             "source":{"kind":"native-transition"},
             "messages":[snapshot_row("question", 1, "question", source_ref("absent-source", "event", "3"))]
         });
@@ -2835,6 +3229,7 @@ mod tests {
         let timeline = replay("import-scheduler").await;
         let payload = json!({
             "formatVersion":1,
+                "productSessionId":"desktop",
             "source":{"kind":"native-transition"},
             "messages":[
                 snapshot_row("question", 1, "kept question", json!({})),
@@ -2869,6 +3264,7 @@ mod tests {
         let timeline = replay("migrated").await;
         let payload = json!({
             "formatVersion":1,
+                "productSessionId":"desktop",
             "source":{"kind":"native-transition"},
             "messages":[
                 snapshot_answer("old-answer", 1, "old answer"),
@@ -2902,6 +3298,7 @@ mod tests {
         let summary = replay("summary").await;
         let summary_payload = json!({
             "formatVersion":1,
+                "productSessionId":"desktop",
             "source":{"kind":"native-transition"},
             "messages":[snapshot_row("older-question", 1, "older question", json!({}))]
         });
@@ -2949,6 +3346,7 @@ mod tests {
         let image = replay("image").await;
         let image_payload = json!({
             "formatVersion":1,
+                "productSessionId":"desktop",
             "source":{"kind":"native-transition"},
             "messages":[
                 snapshot_row("older-text", 1, "older text", json!({})),
