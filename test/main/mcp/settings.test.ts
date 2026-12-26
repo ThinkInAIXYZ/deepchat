@@ -320,6 +320,23 @@ describe('McpSettings', () => {
     expect(servers['roam-virtual-office'].customHeaders).toBeUndefined()
   })
 
+  it('adds the disabled Postey preset with browser sign-in for existing users', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers.postey).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://mcp.postey.ai/mcp',
+      enabled: false
+    })
+    expect(servers.postey.customHeaders).toBeUndefined()
+  })
+
   it('adds the disabled Claude-Mem preset with pinned npx stdio arguments', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()
