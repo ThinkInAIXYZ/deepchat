@@ -117,9 +117,7 @@ export function useGenerationNumericInputs(options: {
     if (numericInputDrafts.value[field] !== nextValue) {
       onDraftChange()
     }
-    if (nextValue !== getCommittedNumericInputValue(field)) {
-      numericInputDirty.value[field] = true
-    }
+    numericInputDirty.value[field] = true
     numericInputDrafts.value[field] = nextValue
     clearNumericInputError(field)
   }

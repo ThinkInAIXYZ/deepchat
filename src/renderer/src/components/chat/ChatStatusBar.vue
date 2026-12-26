@@ -1412,6 +1412,9 @@ const isOrchestrationCapabilityLoading = ref(false)
 const orchestrationCapabilityLoadFailed = ref(false)
 const isOrchestrationPolicySaving = ref(false)
 const isGenerationSettingsExpanded = ref(false)
+const isSessionSettingsPanelOpen = ref(false)
+const modelConfigStale = ref(false)
+let unsubscribeModelConfigChange: (() => void) | null = null
 const modelSearchKeyword = ref('')
 
 const modelCapabilities = useModelCapabilities()
@@ -1431,6 +1434,7 @@ let generationSyncQueued = false
 let generationPersistTimer: ReturnType<typeof setTimeout> | null = null
 let pendingGenerationPatch: Partial<SessionGenerationSettings> = {}
 let generationPersistRequestToken = 0
+let activeGenerationPersistRequests = 0
 let generationLocalRevision = 0
 let orchestrationCapabilityRequestToken = 0
 let orchestrationPolicyRequestToken = 0
@@ -1445,6 +1449,8 @@ const {
   resetNumericInputState,
   hasNumericInputError,
   hasNumericInputChanged,
+  activeNumericInput,
+  numericInputErrors,
   startNumericInputEdit,
   setNumericInputDraft,
   stopNumericInputEdit,
@@ -2389,6 +2395,7 @@ const flushGenerationPatch = async () => {
 
   const requestToken = ++generationPersistRequestToken
   const localRevisionAtRequest = generationLocalRevision
+  activeGenerationPersistRequests += 1
   try {
     const updated = await sessionClient.updateSessionGenerationSettings(sessionId, patch)
     if (
@@ -2408,7 +2415,10 @@ const flushGenerationPatch = async () => {
     resetNumericInputState()
   } catch (error) {
     console.warn('[ChatStatusBar] Failed to update generation settings:', error)
+  } finally {
+    activeGenerationPersistRequests = Math.max(0, activeGenerationPersistRequests - 1)
   }
+  refreshStaleGenerationSettings()
 }
 
 const scheduleGenerationPersist = (patch: Partial<SessionGenerationSettings>) => {
@@ -2844,6 +2854,8 @@ onBeforeUnmount(() => {
   cancelAcpConfigSyncTask = null
   unsubscribeAcpConfigOptionsReady?.()
   unsubscribeAcpConfigOptionsReady = null
+  unsubscribeModelConfigChange?.()
+  unsubscribeModelConfigChange = null
 })
 
 onMounted(() => {
@@ -2991,12 +3003,73 @@ async function retryModelOptionsInitialization() {
   await ensureCompleteModelOptionsReady()
 }
 
-function handleSessionPanelOpenChange(open: boolean) {
-  if (!open || !showSystemPromptSection.value) {
+function hasBlockingGenerationSettingsEdit(): boolean {
+  return (
+    activeNumericInput.value !== null ||
+    generationPersistTimer !== null ||
+    activeGenerationPersistRequests > 0 ||
+    Object.keys(pendingGenerationPatch).length > 0 ||
+    Object.values(numericInputErrors.value).some(Boolean)
+  )
+}
+
+function refreshStaleGenerationSettings() {
+  if (
+    !modelConfigStale.value ||
+    isAcpAgent.value ||
+    !localSettings.value ||
+    !(isSessionSettingsPanelOpen.value || isGenerationSettingsExpanded.value) ||
+    hasBlockingGenerationSettingsEdit()
+  ) {
     return
   }
-  void reloadSystemPrompts()
+  modelConfigStale.value = false
+  syncGenerationSettings()
 }
+
+function handleSessionPanelOpenChange(open: boolean) {
+  isSessionSettingsPanelOpen.value = open
+  if (!open) {
+    return
+  }
+  if (showSystemPromptSection.value) {
+    void reloadSystemPrompts()
+  }
+  refreshStaleGenerationSettings()
+}
+
+watch(activeNumericInput, (field) => {
+  if (field === null) {
+    refreshStaleGenerationSettings()
+  }
+})
+
+watch(isGenerationSettingsExpanded, (open) => {
+  if (open) {
+    refreshStaleGenerationSettings()
+  }
+})
+
+unsubscribeModelConfigChange =
+  modelClient.onModelConfigChanged?.((payload) => {
+    const selection = effectiveModelSelection.value
+    if (!selection) {
+      return
+    }
+    if (payload.changeType !== 'imported') {
+      if (!payload.providerId || !payload.modelId) {
+        return
+      }
+      if (
+        payload.providerId.toLowerCase() !== selection.providerId.toLowerCase() ||
+        payload.modelId.toLowerCase() !== selection.modelId.toLowerCase()
+      ) {
+        return
+      }
+    }
+    modelConfigStale.value = true
+    refreshStaleGenerationSettings()
+  }) ?? null
 
 function onSystemPromptSelect(optionId: string) {
   if (!hasLoadedGenerationSettingsForCurrentSelection.value || !localSettings.value) {
