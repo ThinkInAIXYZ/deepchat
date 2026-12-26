@@ -393,7 +393,7 @@ export class ToolScanner {
 
   private extractDescription(content: string, tool: ExternalToolConfig): string | undefined {
     if (tool.capabilities.hasFrontmatter) {
-      const frontmatterMatch = content.match(/^---\n([\s\S]*?)\n---/)
+      const frontmatterMatch = content.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/)
       if (frontmatterMatch) {
         const descriptionMatch = frontmatterMatch[1].match(/description:\s*["']?([^\n"']+)["']?/)
         if (descriptionMatch) {
