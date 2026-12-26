@@ -9,7 +9,7 @@ import {
   DEFAULT_MODEL_TIMEOUT,
   DEFAULT_MODEL_CAPABILITY_FALLBACKS,
   resolveDerivedModelMaxTokens,
-  resolveModelContextLength,
+  resolveModelTokenLimits,
   resolveModelFunctionCall
 } from '@shared/modelConfigDefaults'
 import { applyMoonshotKimiReasoningTemperaturePolicy } from '@shared/modelRequestPolicy'
@@ -42,9 +42,11 @@ const ANTHROPIC_FALLBACK_MAX_TOKENS = 64_000
 const ACP_FALLBACK_CONTEXT_LENGTH = 8192
 const ACP_FALLBACK_MAX_TOKENS = 4096
 
+type ModelConfigWithOptionalOutput = Omit<ModelConfig, 'maxTokens'> & { maxTokens?: number }
+
 type ModelCapabilityFallbacks = {
   contextLength: number
-  maxTokens: number
+  maxTokens?: number
   vision: boolean
   speechRecognition: boolean
   functionCall: boolean
@@ -199,7 +201,7 @@ export class ModelConfigHelper {
     return DEFAULT_MODEL_CAPABILITY_FALLBACKS
   }
 
-  private buildConfigFromProviderModel(match: CapabilityModelMatch): ModelConfig {
+  private buildConfigFromProviderModel(match: CapabilityModelMatch): ModelConfigWithOptionalOutput {
     const { model, modelId, providerId } = match
     const modelType = this.inferModelType(model)
     const portrait = modelCapabilities.getCatalogCapabilitySnapshot(
@@ -227,7 +229,7 @@ export class ModelConfigHelper {
     )
     return {
       maxTokens: resolveDerivedModelMaxTokens(model.limit?.output),
-      contextLength: resolveModelContextLength(model.limit?.context),
+      contextLength: model.limit?.context ?? DEFAULT_MODEL_CAPABILITY_FALLBACKS.contextLength,
       timeout: DEFAULT_MODEL_TIMEOUT,
       temperature: 0.6,
       topP: undefined,
@@ -258,7 +260,10 @@ export class ModelConfigHelper {
     }
   }
 
-  private applyProviderFacts(config: ModelConfig, facts?: MODEL_META): ModelConfig {
+  private applyProviderFacts(
+    config: ModelConfigWithOptionalOutput,
+    facts?: MODEL_META
+  ): ModelConfigWithOptionalOutput {
     if (!facts) {
       return config
     }
@@ -269,10 +274,7 @@ export class ModelConfigHelper {
       facts.contextLength > 0
         ? Math.round(facts.contextLength)
         : config.contextLength
-    const maxTokens =
-      typeof facts.maxTokens === 'number' && Number.isFinite(facts.maxTokens) && facts.maxTokens > 0
-        ? resolveDerivedModelMaxTokens(facts.maxTokens)
-        : config.maxTokens
+    const maxTokens = resolveDerivedModelMaxTokens(facts.maxTokens) ?? config.maxTokens
     const type =
       resolveVideoGenerationCompatType({
         modelId: facts.id,
@@ -444,7 +446,7 @@ export class ModelConfigHelper {
         })
       }
     }
-    let finalConfig: ModelConfig | null = null
+    let finalConfig: ModelConfigWithOptionalOutput | null = null
 
     if (capabilityIdentity?.catalogMatched) {
       const match: CapabilityModelMatch | undefined =
@@ -482,12 +484,16 @@ export class ModelConfigHelper {
       }
     }
 
-    const normalizedFinalConfig = this.applyProviderSpecificPolicies(providerId, modelId, {
+    const merged = {
       ...this.applyProviderFacts(finalConfig, providerFacts),
-      ...definedConfigFields(userConfig),
+      ...definedConfigFields(userConfig)
+    }
+    // A context-only override changes the budget only if no source supplied an output limit.
+    return this.applyProviderSpecificPolicies(providerId, modelId, {
+      ...merged,
+      ...resolveModelTokenLimits(merged.contextLength, merged.maxTokens),
       isUserDefined: Boolean(userConfig)
     })
-    return normalizedFinalConfig
   }
 
   prepareModelConfig(modelId: string, providerId: string, config: ModelConfig): IModelConfig {
