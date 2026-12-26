@@ -9,11 +9,14 @@ afterEach(() => {
 })
 
 function fixture(
-  modelConfig: { contextLength: number; maxTokens: number } = {
+  modelConfig: { contextLength: number; maxTokens: number; derivedMaxTokens?: boolean } = {
     contextLength: 1_000_000,
     maxTokens: 32_000
   },
-  modelConfigs: Record<string, { contextLength: number; maxTokens: number }> = {}
+  modelConfigs: Record<
+    string,
+    { contextLength: number; maxTokens: number; derivedMaxTokens?: boolean }
+  > = {}
 ) {
   const db = dimDatabase()
   handles.push(db)
@@ -186,6 +189,62 @@ it('does not persist a rejected half of an invalid initial limit pair', async ()
     contextLength: 1_000_000,
     maxTokens: 32_000,
     persistedMaxTokens: null
+  })
+})
+
+it('derives an expanded session window from the default output, not the model window', async () => {
+  const { data, state } = fixture({
+    contextLength: 8192,
+    maxTokens: 4096,
+    derivedMaxTokens: true
+  })
+
+  await state.initSession('expanded-default', {
+    providerId: 'ollama',
+    modelId: 'unknown-local-model',
+    permissionMode: 'default',
+    generationSettings: { contextLength: 48000 }
+  })
+
+  expect(data.deepchatSessionsTable.get('expanded-default')).toMatchObject({
+    context_length: 48000,
+    max_tokens: null
+  })
+  expect(await state.getGenerationSettings('expanded-default')).toMatchObject({
+    contextLength: 48000,
+    maxTokens: 24000,
+    persistedMaxTokens: null
+  })
+  expect(
+    await state.updateGenerationSettings('expanded-default', { contextLength: 32768 })
+  ).toMatchObject({ contextLength: 32768, maxTokens: 16384, persistedMaxTokens: null })
+  expect(await state.getGenerationSettings('expanded-default')).toMatchObject({
+    contextLength: 32768,
+    maxTokens: 16384
+  })
+})
+
+it('keeps an explicit model output when its session window expands', async () => {
+  const { data, state } = fixture({
+    contextLength: 8192,
+    maxTokens: 4096,
+    derivedMaxTokens: false
+  })
+
+  await state.initSession('expanded-explicit', {
+    providerId: 'ollama',
+    modelId: 'unknown-local-model',
+    permissionMode: 'default',
+    generationSettings: { contextLength: 48000 }
+  })
+
+  expect(data.deepchatSessionsTable.get('expanded-explicit')).toMatchObject({
+    context_length: 48000,
+    max_tokens: null
+  })
+  expect(await state.getGenerationSettings('expanded-explicit')).toMatchObject({
+    contextLength: 48000,
+    maxTokens: 4096
   })
 })
 

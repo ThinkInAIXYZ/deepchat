@@ -15,7 +15,12 @@ afterEach(() => {
   for (const database of databases.splice(0)) database.sqlite.close()
 })
 
-function createFixture(providerId: string, apiType: 'anthropic' | 'gemini', modelId: string) {
+function createFixture(
+  providerId: string,
+  apiType: 'anthropic' | 'gemini',
+  modelId: string,
+  modelConfigOverrides: Partial<ModelConfig> = {}
+) {
   const database = dimDatabase()
   databases.push(database)
   const provider: LLM_PROVIDER = {
@@ -34,7 +39,8 @@ function createFixture(providerId: string, apiType: 'anthropic' | 'gemini', mode
     topP: 0.9,
     functionCall: true,
     vision: false,
-    reasoning: true
+    reasoning: true,
+    ...modelConfigOverrides
   } as ModelConfig
   const settings = {
     getProviderById: (id: string) => (id === providerId ? provider : undefined),
@@ -111,6 +117,13 @@ function createFixture(providerId: string, apiType: 'anthropic' | 'gemini', mode
         .find(([operation]) => operation === 'native_configure')
       expect(call).toBeDefined()
       return (call![2] as { limits: Record<string, unknown> }).limits
+    },
+    latestConfigureConfig: () => {
+      const call = [...controlsCall.mock.calls]
+        .reverse()
+        .find(([operation]) => operation === 'native_configure')
+      expect(call).toBeDefined()
+      return (call![2] as { config: Record<string, unknown> }).config
     }
   }
 }
@@ -439,4 +452,59 @@ it('applies a window-only session budget to the native configuration', async () 
     contextWindow: 2048,
     maxOutputTokens: 1024
   })
+})
+
+it('configures an expanded window from the derived default output, not the model window', async () => {
+  const fixture = createFixture('anthropic', 'anthropic', 'derived-window', {
+    contextLength: 8192,
+    maxTokens: 4096,
+    derivedMaxTokens: true
+  })
+  await fixture.sessionSettings.initSession('derived-window', {
+    providerId: fixture.providerId,
+    modelId: 'derived-window',
+    generationSettings: { contextLength: 48000 }
+  })
+  const binding = fixture.database.data.dimSessionBindingsTable.bind(
+    'derived-window',
+    'native-derived-window'
+  )
+  await fixture.sessionSettings.prepare(binding)
+  expect(fixture.latestConfigureLimits()).toEqual({
+    contextWindow: 48000,
+    maxOutputTokens: 24000
+  })
+  expect(fixture.latestConfigureConfig().maxTokens).toBe(24000)
+
+  await fixture.sessionSettings.updateGenerationSettings('derived-window', {
+    contextLength: 32768
+  })
+  expect(fixture.latestConfigureLimits()).toEqual({
+    contextWindow: 32768,
+    maxOutputTokens: 16384
+  })
+  expect(fixture.latestConfigureConfig().maxTokens).toBe(16384)
+})
+
+it('keeps an explicit model output when an expanded window is configured', async () => {
+  const fixture = createFixture('anthropic', 'anthropic', 'explicit-window', {
+    contextLength: 8192,
+    maxTokens: 4096,
+    derivedMaxTokens: false
+  })
+  await fixture.sessionSettings.initSession('explicit-window', {
+    providerId: fixture.providerId,
+    modelId: 'explicit-window',
+    generationSettings: { contextLength: 48000 }
+  })
+  const binding = fixture.database.data.dimSessionBindingsTable.bind(
+    'explicit-window',
+    'native-explicit-window'
+  )
+  await fixture.sessionSettings.prepare(binding)
+  expect(fixture.latestConfigureLimits()).toEqual({
+    contextWindow: 48000,
+    maxOutputTokens: 4096
+  })
+  expect(fixture.latestConfigureConfig().maxTokens).toBe(4096)
 })

@@ -25,6 +25,7 @@ import {
   validateGenerationNumericField
 } from '@shared/utils/generationSettingsValidation'
 import {
+  DEFAULT_MODEL_MAX_TOKENS,
   DEFAULT_MODEL_TIMEOUT,
   MODEL_TIMEOUT_MAX_MS,
   MODEL_TIMEOUT_MIN_MS,
@@ -472,8 +473,9 @@ export async function sanitizeGenerationSettings(
     parsedContextLengthValue > 0 &&
     !baseMaxTokensExplicit
   ) {
-    const modelLimits = resolveModelTokenLimits(modelConfig.contextLength, modelConfig.maxTokens)
-    next.maxTokens = capAgentRequestMaxTokens(modelLimits.maxTokens, parsedContextLengthValue)
+    const modelOutputLimit =
+      modelConfig.derivedMaxTokens === true ? DEFAULT_MODEL_MAX_TOKENS : modelConfig.maxTokens
+    next.maxTokens = capAgentRequestMaxTokens(modelOutputLimit, parsedContextLengthValue)
   }
 
   const nextContextReference =
