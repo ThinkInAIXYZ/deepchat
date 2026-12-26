@@ -42,17 +42,24 @@ function keyPattern(names: readonly string[]): RegExp {
 
 /**
  * Matches one of `names` written as a field in text that is not valid JSON: first in an object,
- * after a comma, before a colon, an arrow or a quote, or before a single word that ends the field
- * or the line. The same word in a longer sentence does not match, quoted or not, unless the text
- * opens like JSON with a quoted key. An escape matches too because it could hide a name.
+ * after a comma, before a colon, an arrow or a quote, before a single word that ends the field or
+ * the line, or at the end of the text, where the value may be cut off. The same word in a longer
+ * sentence does not match, quoted or not, unless the text opens like JSON with a quoted key. An
+ * escape matches too because it could hide a name.
  */
 function malformedFieldPattern(names: readonly string[]): RegExp {
   const name = `(?:${names.join('|')})`
   const before = `(?:[<;]|[{,]\\s*["'\`“”‘’]?)${name}(?!\\w)`
-  const value = `\\W*[:：=>→⇒]\\s*\\S|["'\`”’]?\\s*["'\`“‘](?!s\\b)\\w|["'\`”’]?\\s+\\w+\\s*(?:[},]|$)`
-  const after = `(?<!\\w)${name}(?:${value})`
+  const value = `\\W*[:：=>→⇒]|["'\`”’]?\\s*["'\`“‘](?!s\\b)\\w|["'\`”’]?\\s+\\w+\\s*(?:[},]|$)`
+  const cutOff = `[\\s"'\`“”‘’]*(?![^])`
+  const after = `(?<!\\w)${name}(?:${value}|${cutOff})`
   const inside = `^[{[]\\s*["'“‘]\\w[^]*?(?<!\\w)${name}(?!\\w)`
   return new RegExp(`${before}|${after}|${inside}|\\\\[ux]\\{?[\\da-f]{2}`, 'im')
+}
+
+/** Ends a heading that introduces a code block, such as `My decision:`, so it is not a cut-off field. */
+export function endHeading(intro: string): string {
+  return intro.replace(/[\s:：=>→⇒*_]*$/, '\n.')
 }
 
 /**
@@ -103,7 +110,7 @@ export function extractJsonContainer(
   const body = fence ? fence[1] : raw
   // The fence is read apart so that a stray bracket before it does not swallow it.
   const parts = fence
-    ? [raw.slice(0, fence.index), body, raw.slice(fence.index + fence[0].length)]
+    ? [endHeading(raw.slice(0, fence.index)), body, raw.slice(fence.index + fence[0].length)]
     : [raw]
   const matches = parts.flatMap((part) => listContainersWithKey(part, /[[\]{}]/, names))
   if (exclusive && matches.length > 1) return null

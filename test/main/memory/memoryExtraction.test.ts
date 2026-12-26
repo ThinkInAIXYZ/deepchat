@@ -70,7 +70,8 @@ describe('parseMemoryCandidates', () => {
 
   it.each([
     ['malformed', '[{"content":"uses redis",}]\nNote: [1] is the source.'],
-    ['truncated', '[{"content":"uses redis","evidenceIds":["m1"],"kind":"sem']
+    ['truncated', '[{"content":"uses redis","evidenceIds":["m1"],"kind":"sem'],
+    ['repeated, cut-off', '[{"content":"uses redis"}]\nNote: [1]\n{reason: same content:']
   ])('reports a %s array as invalid JSON', (_case, reply) => {
     expect(parseMemoryCandidates(reply)).toEqual({ ok: false, reason: 'invalid-json' })
   })

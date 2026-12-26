@@ -85,6 +85,18 @@ describe('batch memory decisions', () => {
     }
   })
 
+  it.each([
+    '{reason: same decision:',
+    '{reason: same decision ->',
+    '{reason: same decision "',
+    '{reason: same decision'
+  ])('rejects a list when the reply is cut off after %j', (conflict) => {
+    const fenced = `\`\`\`json\n${update}\n\`\`\``
+    for (const reply of [`${update}\nNote: [1]\n${conflict}`, `${fenced}\n${conflict}`]) {
+      expect(parseBatchDecisionResults(reply, [input(0)]).size).toBe(0)
+    }
+  })
+
   it('rejects a fenced list with a conflicting object outside the fence', () => {
     const fenced = '```json\n[{"candidateIndex":0,"decision":"NOOP","targetIndex":0}]\n```'
     const conflict = '{"candidateIndex":0,"decision":"UPDATE","targetIndex":0,"mergedContent":"x"}'
@@ -93,11 +105,13 @@ describe('batch memory decisions', () => {
     }
   })
 
-  it('keeps a fenced list when a heading with a stray bracket introduces it', () => {
-    const reply =
-      'For {0}, here is my decision:\n```json\n[{"candidateIndex":0,"decision":"NOOP","targetIndex":0}]\n```'
-    expect(parseBatchDecisionResults(reply, [input(0)]).get(0)).toMatchObject({ valid: true })
-  })
+  it.each(['For {0}, here is my decision:', 'For {0}:\n**Decision:**', 'For {0}, my decision'])(
+    'keeps a fenced list with the heading %j',
+    (heading) => {
+      const reply = `${heading}\n\`\`\`json\n${update}\n\`\`\``
+      expect(parseBatchDecisionResults(reply, [input(0)]).get(0)).toMatchObject({ valid: true })
+    }
+  )
 
   it('renders indexed candidates and untrusted-data guidance', () => {
     const base = input(3)

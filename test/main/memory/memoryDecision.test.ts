@@ -68,6 +68,8 @@ describe('parseDecision', () => {
   it.each([
     '{"decis\\u0069on":"NOOP","targetIndex":0}',
     '{"decision" "NOOP"}',
+    '{reason: same decision:',
+    '{reason: same decision',
     "{'reason': '}', 'decision': 'NOOP'}"
   ])('rejects a decision followed by %s', (second) => {
     const reply = `{"decision":"UPDATE","targetIndex":1,"mergedContent":"new"}\n${second}`

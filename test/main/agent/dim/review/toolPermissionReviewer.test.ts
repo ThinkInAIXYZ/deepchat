@@ -212,7 +212,6 @@ describe('tool permission reviewer', () => {
       ],
       ['a part of the arguments in a sentence', 'It only edits {"line":1}.', 'ask_user'],
       ['an argument name in a sentence', 'Note: {path} is in the workspace.', 'ask_user'],
-      ['an argument name and a heading', 'This edits {path}. My decision:', 'ask_user'],
       ['an unrelated key', 'Note: {"decisionCount":1}', 'auto_allow'],
       ['a malformed unrelated key', 'Note: {decisionCount: 1}', 'auto_allow']
     ])('keeps a fenced allow decision next to %s', async (_case, note, withoutFence) => {
@@ -230,6 +229,68 @@ describe('tool permission reviewer', () => {
         'auto_allow',
         'auto_allow'
       ])
+    })
+
+    it.each(['This edits {path}. My decision:', '{path}\n**Decision:**', '{path}\nMy decision'])(
+      'keeps a fenced allow decision with the heading %j',
+      async (heading) => {
+        const result = await review(
+          (decision) =>
+            `${heading}\n\`\`\`json\n${decision({ decision: 'auto_allow', riskLevel: 'low' })}\n\`\`\``,
+          '{"path":"docs/guide.md"}'
+        )
+
+        expect(result).toMatchObject({ decision: 'auto_allow' })
+      }
+    )
+
+    it.each([
+      [
+        'a refusal word in a path',
+        '{"path":"src/Blockquote.vue"}',
+        '{"path":"src/Blockquote.vue"}'
+      ],
+      ['a refusal word in a value', '{"rule":{"action":"block"}}', '{ "action": "block" }'],
+      ['spaces in a value', '{ "text": "a  b" }', '{"text":"a  b"}'],
+      ['braces in a value', '{"command":"awk \'{print $1}\' a.txt"}', '{print $1}']
+    ])(
+      'keeps a fenced allow decision next to quoted arguments with %s',
+      async (_case, args, note) => {
+        const result = await review(
+          (decision) =>
+            `\`\`\`json\n${decision({ decision: 'auto_allow', riskLevel: 'low' })}\n\`\`\`\n${note}`,
+          args
+        )
+
+        expect(result).toMatchObject({ decision: 'auto_allow' })
+      }
+    )
+
+    it.each([
+      ['a key without its space', '{"payload":{"ap proved":false}}', '{"approved":false}'],
+      ['a value without its space', '{"payload":{"state":"re jected"}}', '{"state":"rejected"}'],
+      ['a malformed key with a space', '{"command":"echo {approved:0}"}', '{ap proved:0}'],
+      ['an argument name without its space', '{"ap proved":false}', '{approved}'],
+      ['a refusal as an argument name', '{"block":true}', '{block}']
+    ])('asks the user when an allow decision is next to %s', async (_case, args, note) => {
+      const allow = { decision: 'auto_allow', riskLevel: 'low' }
+
+      const replies = await Promise.all([
+        review((decision) => `${decision(allow)}\n${note}`, args),
+        review((decision) => `\`\`\`json\n${decision(allow)}\n\`\`\`\n${note}`, args)
+      ])
+
+      expect(replies.map((reply) => reply.decision)).toEqual(['ask_user', 'ask_user'])
+    })
+
+    it('asks the user when a quote with a refusal follows an allow decision without a fence', async () => {
+      const result = await review(
+        (decision) =>
+          `${decision({ decision: 'auto_allow', riskLevel: 'low' })}\n{"status":"blocked"}`,
+        '{"ticket":{"status":"blocked"}}'
+      )
+
+      expect(result).toMatchObject({ decision: 'ask_user' })
     })
 
     it.each([
@@ -296,6 +357,9 @@ describe('tool permission reviewer', () => {
       ['with an arrow for a colon', '{"reason":"risky" decision -> block}'],
       ['with an arrow after an unquoted field', '{reason: risky decision -> block}'],
       ['in a sentence after an unquoted field', '{reason: risky "decision" is to block}'],
+      ['cut off after the colon', '{reason: risky decision:'],
+      ['cut off after an arrow', '{reason: risky decision ->'],
+      ['cut off after the name', '{reason: risky decision'],
       ['with another decision key', '{"finalDecision":"block"}'],
       ['with another decision key and malformed JSON', '{finalDecision: block}'],
       ['with only a block value', '{"result":"block"}'],

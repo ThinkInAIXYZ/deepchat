@@ -4,7 +4,7 @@ import type { ProviderExecutionPort } from '@shared/types/provider'
 import type { ChatMessage } from '@shared/types/core/chat-message'
 import type { ToolPermissionReviewRequest, ToolPermissionReviewResult } from './types'
 import type { AgentSettingsPort } from '@/agent/settings'
-import { findContainerEnd, listContainersWithKey } from '@/memory/core/jsonExtraction'
+import { endHeading, findContainerEnd, listContainersWithKey } from '@/memory/core/jsonExtraction'
 import {
   buildJevPermissionQuestions,
   composeJevReviewDecision,
@@ -76,7 +76,18 @@ function listDecisions(text: string): string[] {
 /** Drops the text before a code block unless it has a decision: a stray `{` would swallow the block. */
 function skipIntro(text: string): string {
   const fence = text.search(/^[ \t]*```/m)
-  return fence > 0 && listDecisions(text.slice(0, fence)).length === 0 ? text.slice(fence) : text
+  if (fence <= 0) return text
+  return listDecisions(endHeading(text.slice(0, fence))).length === 0 ? text.slice(fence) : text
+}
+
+/** Drops the spacing of a JSON text. Spaces in its strings stay, and so does text that is not JSON. */
+function compactJson(text: string): string {
+  try {
+    JSON.parse(text)
+  } catch {
+    return text
+  }
+  return text.replace(/("(?:\\.|[^"\\])*")|\s+/g, '$1')
 }
 
 /**
@@ -90,22 +101,24 @@ function mayHaveOtherDecision(rawText: string, decision: string, toolArgs: strin
   const fenced = /```(?:json)?\s*([^]*?)```/i.exec(rawText)?.[1].trim()
   // A code block without the decision could hold another one, even without braces.
   if (!/[{}]/.test(rest)) return !!fenced && !fenced.includes(decision)
-  if (REFUSAL.test(rest)) return true
 
-  const compact = (text: string) => text.replace(/\s+/g, '')
-  const args = compact(toolArgs)
+  const isFenced = fenced === decision
+  const args = compactJson(toolArgs)
   let around = ''
   for (let start = rest.search(/[{}]/); start >= 0; start = rest.search(/[{}]/)) {
     const part = rest.slice(start, findContainerEnd(rest, start))
     const name = /^\{\s*(\w+)\s*\}$/.exec(part)?.[1]
-    const isQuote = /^\{[^]*\}$/.test(part) && args.includes(compact(part))
+    const isQuote =
+      /^\{[^]*\}$/.test(part) && (toolArgs.includes(part) || args.includes(compactJson(part)))
     if (!isQuote && !COUNTER.test(part) && !(name && args.includes(`"${name}":`))) return true
+    // Next to a fenced decision, a quote is only a quote: `src/Blockquote.vue` is not a refusal.
+    if (!(isQuote && isFenced) && REFUSAL.test(part)) return true
     around += `${rest.slice(0, start)}{}`
     rest = rest.slice(start + part.length)
   }
   around = (around + rest).replace(/```(?:json)?/gi, '')
-  if (fenced !== decision && !NEUTRAL_TEXT.test(around)) return true
-  return [OBJECTION, FIELD_OR_LIST, OTHER_LANGUAGE].some((pattern) => pattern.test(around))
+  if (!isFenced && !NEUTRAL_TEXT.test(around)) return true
+  return [REFUSAL, OBJECTION, FIELD_OR_LIST, OTHER_LANGUAGE].some((pattern) => pattern.test(around))
 }
 
 function normalizeRiskLevel(value: unknown): ToolPermissionReviewResult['riskLevel'] {
