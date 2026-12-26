@@ -256,16 +256,36 @@ impl DeepChatCore {
         ));
         mcp.set_ctx(Arc::clone(&ctx));
 
+        // Wire PluginSupervisor <-> McpService & SkillService so enabled plugins (Freefall/CUA)
+        // register on-demand MCP servers + platform-filtered skills immediately on startup/toggle!
+        plugins.set_mcp(Arc::clone(&mcp));
+        {
+            let plugins_for_skills = Arc::clone(&plugins);
+            skills.set_enabled_plugins_provider(Arc::new(move || {
+                plugins_for_skills.enabled_plugin_ids()
+            }));
+            let skills_for_plugins = Arc::clone(&skills);
+            plugins.set_on_plugins_changed(Arc::new(move || {
+                skills_for_plugins.notify_catalog_changed();
+            }));
+        }
+        {
+            let mcp_for_policy = Arc::clone(&mcp);
+            chat.set_tool_policy_checker(Arc::new(move |tool_name: &str| {
+                mcp_for_policy.get_plugin_tool_policy(tool_name)
+            }));
+        }
+
         // === Cross-domain wiring ===
-        // 1. Sessions -> Chat trigger (initial message on sessions.create, retryMessage, pending queue resume)
+        // 1. Sessions -> Chat trigger & Steer trigger
         {
             let chat_for_sessions = Arc::clone(&chat);
-            sessions.set_chat_trigger(Arc::new(move |sid, content, files| {
-                chat_for_sessions.send_message(
-                    &sid,
-                    &json!({ "text": content, "files": files }),
-                    Vec::new(),
-                )
+            sessions.set_chat_trigger(Arc::new(move |sid, payload| {
+                chat_for_sessions.send_message(&sid, &payload, Vec::new())
+            }));
+            let chat_for_steer = Arc::clone(&chat);
+            sessions.set_steer_trigger(Arc::new(move |sid, content, pending_item_id| {
+                chat_for_steer.steer_active_turn(&sid, &content, pending_item_id.as_deref())
             }));
         }
 
@@ -327,7 +347,15 @@ impl DeepChatCore {
                         return Some(Ok(json!({ "activeSkillsPrompt": prompt })));
                     }
                     if name.starts_with("yo_browser_") || name.starts_with("browser_") {
-                        return Some(br.evaluate_or_action(&name, &args).await);
+                        let mut scoped_args = match args {
+                            Value::Object(map) => map,
+                            _ => serde_json::Map::new(),
+                        };
+                        scoped_args.insert("sessionId".into(), json!(session_id));
+                        return Some(
+                            br.evaluate_or_action(&name, &Value::Object(scoped_args))
+                                .await,
+                        );
                     }
                     // Fallback to running MCP server tools
                     let mcp_res = mc.call_tool_for_chat(None, &name, &args).await;
@@ -1726,6 +1754,807 @@ rl.on('line', (line) => {
         assert!(core.mcp.stop_server("ondemand-node").await);
         assert!(stop_started.elapsed().as_secs() < 5);
         assert_eq!(core.mcp.active_stdio_process_count().await, 0);
+
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn pending_input_steer_inserts_unread_then_marks_read_and_replies_chronologically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, events) = make_test_core(tmp.path());
+
+        let round = Arc::new(AtomicUsize::new(0));
+        let received_bodies = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let round_c = Arc::clone(&round);
+        let bodies_c = Arc::clone(&received_bodies);
+
+        let mock_app = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(move |body: String| {
+                let r = Arc::clone(&round_c);
+                let b = Arc::clone(&bodies_c);
+                async move {
+                    let cur = r.fetch_add(1, Ordering::SeqCst);
+                    if let Ok(mut g) = b.lock() {
+                        g.push(body);
+                    }
+                    if cur == 0 {
+                        // Hold round 1 briefly so mid-turn steer arrives before round 1 completes
+                        tokio::time::sleep(std::time::Duration::from_millis(220)).await;
+                        (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"Fetching via web_fetch...\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                        )
+                    } else {
+                        (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"Switching to browser now.\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                        )
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        core.providers
+            .upsert_provider(
+                &json!({
+                    "id": "mock-steer",
+                    "name": "Mock Steer",
+                    "apiType": "openai-compatible",
+                    "apiKey": "sk-mock",
+                    "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+                    "enable": true,
+                    "custom": true,
+                }),
+                None,
+            )
+            .unwrap();
+
+        let sess = core
+            .sessions
+            .create_session("deepchat", "Steer Test", None, "mock-steer", "gpt-mock", false)
+            .unwrap();
+        let sid = sess["id"].as_str().unwrap().to_string();
+
+        // Start active turn (round 1 sleeps 220ms)
+        let send = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "Find videos" }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(send["accepted"], true);
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+
+        // Enqueue pending input while generating, then click Steer!
+        let queued = core
+            .handle_route(
+                "sessions.queuePendingInput",
+                &json!({ "sessionId": sid, "content": { "text": "为什么不用浏览器" } }),
+                1,
+            )
+            .await
+            .unwrap();
+        let item_id = queued["item"]["id"].as_str().unwrap().to_string();
+
+        let steered = core
+            .handle_route(
+                "sessions.convertPendingInputToSteer",
+                &json!({ "sessionId": sid, "itemId": item_id }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(steered["item"]["mode"], "steer");
+        assert_eq!(steered["item"]["state"], "claimed");
+
+        // Immediately visible in conversation with unread receipt (`readAt: null`)!
+        let mid_msgs = core.sessions.list_messages(&sid, 20).unwrap();
+        let steer_msg = mid_msgs
+            .iter()
+            .find(|m| m["role"] == "user" && m["content"].as_str().unwrap_or("").contains("为什么不用浏览器"))
+            .expect("steered user message must be inserted immediately");
+        let steer_mid = steer_msg["id"].as_str().unwrap().to_string();
+        let unread_meta: Value =
+            serde_json::from_str(steer_msg["metadata"].as_str().unwrap_or("{}")).unwrap();
+        assert_eq!(unread_meta["inputReceipt"]["mode"], "steer");
+        assert!(unread_meta["inputReceipt"]["readAt"].is_null());
+
+        // Wait for full completion after round 2 consumes the steer
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            let done = events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(n, _)| n == "chat.stream.completed");
+            if done {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        // Round 2 actually received the steered user message!
+        assert_eq!(round.load(Ordering::SeqCst), 2);
+        let bodies = received_bodies.lock().unwrap();
+        assert!(bodies[1].contains("为什么不用浏览器"));
+
+        // Steered message receipt flipped from unread -> read (`readAt > 0`), and pending input consumed!
+        let after_steer = core.sessions.get_message(&steer_mid).unwrap().unwrap();
+        let read_meta: Value =
+            serde_json::from_str(after_steer["metadata"].as_str().unwrap_or("{}")).unwrap();
+        assert!(read_meta["inputReceipt"]["readAt"].as_i64().unwrap() > 0);
+
+        let final_msgs = core.sessions.list_messages(&sid, 20).unwrap();
+        assert_eq!(final_msgs.len(), 4); // user1 -> assistant1 -> steered user2 -> assistant2
+        assert_eq!(final_msgs[2]["id"], steer_mid);
+        assert!(final_msgs[3]["content"].as_str().unwrap().contains("Switching to browser now."));
+
+        let pending_after = core
+            .handle_route("sessions.listPendingInputs", &json!({ "sessionId": sid }), 1)
+            .await
+            .unwrap();
+        assert!(
+            !pending_after["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|it| it["id"] == item_id),
+            "consumed steered pending input must no longer appear in active pending list"
+        );
+
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn pending_input_queue_auto_drains_in_fifo_order_after_turn_completion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, events) = make_test_core(tmp.path());
+
+        let turn_num = Arc::new(AtomicUsize::new(0));
+        let received_bodies = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let turn_c = Arc::clone(&turn_num);
+        let bodies_c = Arc::clone(&received_bodies);
+
+        let mock_app = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(move |body: String| {
+                let t = Arc::clone(&turn_c);
+                let b = Arc::clone(&bodies_c);
+                async move {
+                    let idx = t.fetch_add(1, Ordering::SeqCst);
+                    if let Ok(mut g) = b.lock() {
+                        g.push(body);
+                    }
+                    if idx == 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(160)).await;
+                    }
+                    let reply = format!("Reply for turn {}", idx + 1);
+                    let sse = format!(
+                        "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{reply}\"}}}}]}}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n"
+                    );
+                    ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        core.providers
+            .upsert_provider(
+                &json!({
+                    "id": "mock-queue",
+                    "name": "Mock Queue",
+                    "apiType": "openai-compatible",
+                    "apiKey": "sk-mock",
+                    "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+                    "enable": true,
+                    "custom": true,
+                }),
+                None,
+            )
+            .unwrap();
+
+        let sess = core
+            .sessions
+            .create_session("deepchat", "Auto Queue Test", None, "mock-queue", "gpt-mock", false)
+            .unwrap();
+        let sid = sess["id"].as_str().unwrap().to_string();
+
+        // Start Turn 1 (sleeps 160ms)
+        core.handle_route(
+            "chat.sendMessage",
+            &json!({ "sessionId": sid, "content": "First prompt" }),
+            1,
+        )
+        .await
+        .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+        // Enqueue 2 follow-ups WITHOUT clicking Steer!
+        core.handle_route(
+            "sessions.queuePendingInput",
+            &json!({ "sessionId": sid, "content": { "text": "Queued follow-up #1" } }),
+            1,
+        )
+        .await
+        .unwrap();
+        core.handle_route(
+            "sessions.queuePendingInput",
+            &json!({ "sessionId": sid, "content": { "text": "Queued follow-up #2" } }),
+            1,
+        )
+        .await
+        .unwrap();
+
+        // Wait for ALL 3 turns to complete automatically in FIFO order!
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            let completed_count = events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(n, _)| n == "chat.stream.completed")
+                .count();
+            if completed_count >= 3 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        assert_eq!(turn_num.load(Ordering::SeqCst), 3);
+        let bodies = received_bodies.lock().unwrap();
+        assert!(bodies[1].contains("Queued follow-up #1"));
+        assert!(bodies[2].contains("Queued follow-up #2"));
+
+        let msgs = core.sessions.list_messages(&sid, 20).unwrap();
+        assert_eq!(msgs.len(), 6);
+        assert!(msgs[2]["content"].as_str().unwrap().contains("Queued follow-up #1"));
+        assert!(msgs[3]["content"].as_str().unwrap().contains("Reply for turn 2"));
+        assert!(msgs[4]["content"].as_str().unwrap().contains("Queued follow-up #2"));
+        assert!(msgs[5]["content"].as_str().unwrap().contains("Reply for turn 3"));
+
+        let remaining = core
+            .handle_route("sessions.listPendingInputs", &json!({ "sessionId": sid }), 1)
+            .await
+            .unwrap();
+        assert_eq!(remaining["items"].as_array().unwrap().len(), 0);
+
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn browser_use_tools_advertised_session_scoped_and_live_cdp_end_to_end() {
+        use axum::routing::get;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, events) = make_test_core(tmp.path());
+
+        // 1. All 7 Browser Use tools must be advertised in built-in tool definitions
+        let defs = core.tools.list_builtin_tool_definitions();
+        let names: Vec<&str> = defs
+            .iter()
+            .filter_map(|d| d.pointer("/function/name").and_then(Value::as_str))
+            .collect();
+        for required in [
+            "yo_browser_navigate",
+            "yo_browser_get_content",
+            "yo_browser_screenshot",
+            "yo_browser_evaluate",
+            "yo_browser_click",
+            "yo_browser_type",
+            "yo_browser_scroll",
+        ] {
+            assert!(
+                names.contains(&required),
+                "Missing built-in browser tool `{required}` in {names:?}"
+            );
+        }
+
+        let sess = core
+            .sessions
+            .create_session("deepchat", "Browser Use QA", None, "openai", "gpt-4o", false)
+            .unwrap();
+        let sid = sess["id"].as_str().unwrap().to_string();
+
+        // 2. Calling screenshot before navigate must return clear guidance error
+        let pre_nav_err = core
+            .tools
+            .execute_builtin_tool(&sid, None, "yo_browser_screenshot", &json!({}))
+            .await
+            .unwrap_err();
+        assert!(
+            pre_nav_err.contains("yo_browser_navigate"),
+            "Expected pre-navigate guidance, got: {pre_nav_err}"
+        );
+
+        // 3. Spin up real local interactive HTML server
+        let html = r#"<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>DeepChat Browser QA</title></head>
+<body style="margin:24px;font-family:sans-serif;height:2000px;">
+  <h1>Hello Browser Use</h1>
+  <input id="q" type="text" style="width:240px;height:36px;font-size:16px;" />
+  <button id="go" style="width:120px;height:36px;" onclick="document.getElementById('out').textContent='Clicked: ' + document.getElementById('q').value;">Submit</button>
+  <div id="out">Idle</div>
+  <a href="https://example.com/docs">Example Docs</a>
+</body>
+</html>"#;
+        let test_app = axum::Router::new().route(
+            "/",
+            get(move || async move { ([(axum::http::header::CONTENT_TYPE, "text/html")], html) }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, test_app).await;
+        });
+        let page_url = format!("http://127.0.0.1:{port}/");
+
+        if BrowserService::detect_chromium_binary().is_some() {
+            // 4. Agent calls yo_browser_navigate via built-in tool executor (must bind to `sid`!)
+            let nav = core
+                .tools
+                .execute_builtin_tool(&sid, None, "yo_browser_navigate", &json!({ "url": page_url }))
+                .await
+                .expect("yo_browser_navigate failed against real Chromium");
+            assert_eq!(nav["status"]["initialized"], true);
+            assert_eq!(nav["status"]["page"]["title"], "DeepChat Browser QA");
+            assert_eq!(nav["titleState"], "populated");
+
+            // Verify browser.open.requested & browser.status.changed were emitted for exact `sid`
+            {
+                let evs = events.lock().unwrap();
+                assert!(
+                    evs.iter().any(|(n, p)| n == "browser.open.requested"
+                        && p["sessionId"] == sid
+                        && p["source"] == "agent"),
+                    "Expected browser.open.requested for active session `{sid}`"
+                );
+                assert!(
+                    evs.iter().any(|(n, p)| n == "browser.status.changed"
+                        && p["sessionId"] == sid
+                        && p["status"]["initialized"] == true),
+                    "Expected browser.status.changed for active session `{sid}`"
+                );
+            }
+
+            // BrowserPanel route browser.getStatus must see the exact agent-driven session!
+            let panel_status = core
+                .handle_route("browser.getStatus", &json!({ "sessionId": sid }), 1)
+                .await
+                .unwrap();
+            assert_eq!(panel_status["status"]["initialized"], true);
+            assert_eq!(panel_status["status"]["page"]["title"], "DeepChat Browser QA");
+
+            // 5. yo_browser_get_content extracts text + links
+            let content = core
+                .tools
+                .execute_builtin_tool(&sid, None, "yo_browser_get_content", &json!({}))
+                .await
+                .unwrap();
+            assert_eq!(content["title"], "DeepChat Browser QA");
+            assert!(content["text"].as_str().unwrap().contains("Hello Browser Use"));
+            assert!(
+                content["links"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|l| l["href"] == "https://example.com/docs")
+            );
+
+            // 6. Measure coordinates, click input, type text, click button, verify DOM state
+            let coords = core
+                .tools
+                .execute_builtin_tool(
+                    &sid,
+                    None,
+                    "yo_browser_evaluate",
+                    &json!({
+                        "expression": "(() => { const q = document.getElementById('q').getBoundingClientRect(); const b = document.getElementById('go').getBoundingClientRect(); return { qx: Math.round(q.left + q.width/2), qy: Math.round(q.top + q.height/2), bx: Math.round(b.left + b.width/2), by: Math.round(b.top + b.height/2) }; })()"
+                    }),
+                )
+                .await
+                .unwrap();
+            let qx = coords["value"]["qx"].as_f64().unwrap();
+            let qy = coords["value"]["qy"].as_f64().unwrap();
+            let bx = coords["value"]["bx"].as_f64().unwrap();
+            let by = coords["value"]["by"].as_f64().unwrap();
+
+            core.tools
+                .execute_builtin_tool(&sid, None, "yo_browser_click", &json!({ "x": qx, "y": qy }))
+                .await
+                .unwrap();
+            core.tools
+                .execute_builtin_tool(&sid, None, "yo_browser_type", &json!({ "text": "hello nsh" }))
+                .await
+                .unwrap();
+            core.tools
+                .execute_builtin_tool(&sid, None, "yo_browser_click", &json!({ "x": bx, "y": by }))
+                .await
+                .unwrap();
+
+            let out_eval = core
+                .tools
+                .execute_builtin_tool(
+                    &sid,
+                    None,
+                    "yo_browser_evaluate",
+                    &json!({ "expression": "document.getElementById('out').textContent" }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(out_eval["value"], "Clicked: hello nsh");
+
+            // Out-of-viewport click must be rejected cleanly with scroll guidance
+            let oob_err = core
+                .tools
+                .execute_builtin_tool(
+                    &sid,
+                    None,
+                    "yo_browser_click",
+                    &json!({ "x": 50, "y": 5000 }),
+                )
+                .await
+                .unwrap_err();
+            assert!(oob_err.contains("outside current viewport"));
+
+            // 7. yo_browser_screenshot returns real PNG base64 with dimensions
+            let shot = core
+                .tools
+                .execute_builtin_tool(&sid, None, "yo_browser_screenshot", &json!({}))
+                .await
+                .unwrap();
+            assert_eq!(shot["mimeType"], "image/png");
+            assert!(shot["width"].as_u64().unwrap() > 0);
+            assert!(shot["height"].as_u64().unwrap() > 0);
+            assert!(shot["dataBase64"].as_str().unwrap().len() > 200);
+
+            // 8. BrowserPanel preview capture streams live JPEG frames for `sid`
+            let pm = core
+                .handle_route(
+                    "browser.setPreviewMode",
+                    &json!({ "sessionId": sid, "mode": "capturing" }),
+                    1,
+                )
+                .await
+                .unwrap();
+            assert_eq!(pm["updated"], true);
+            assert_eq!(pm["surface"], "renderer-canvas");
+
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            let mut got_frame = false;
+            while std::time::Instant::now() < deadline {
+                if events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(n, p)| n == "browser.preview.frame" && p["sessionId"] == sid)
+                {
+                    got_frame = true;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            assert!(got_frame, "Expected live browser.preview.frame JPEG for `{sid}`");
+
+            // 9. Clean destroy shuts down Chrome process
+            core.handle_route("browser.destroy", &json!({ "sessionId": sid }), 1)
+                .await
+                .unwrap();
+        }
+
+        // 10. Verify vision chat loop strips base64 from UI tool_call.response AND forwards
+        //     multimodal `image_url` data URI to the vision LLM!
+        let call_count = Arc::new(AtomicUsize::new(0));
+        let llm_bodies = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let cc = Arc::clone(&call_count);
+        let lb = Arc::clone(&llm_bodies);
+        let vision_app = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(move |body: String| {
+                let c = Arc::clone(&cc);
+                let b = Arc::clone(&lb);
+                async move {
+                    let idx = c.fetch_add(1, Ordering::SeqCst);
+                    if let Ok(mut g) = b.lock() {
+                        g.push(body);
+                    }
+                    let sse = if idx == 0 {
+                        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"tc_shot_1\",\"type\":\"function\",\"function\":{\"name\":\"mock_screenshot_tool\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
+                    } else {
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"I see the screenshot clearly.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                    };
+                    ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse)
+                }
+            }),
+        );
+        let v_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let v_port = v_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(v_listener, vision_app).await;
+        });
+
+        let fake_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+        core.chat.set_tool_executor(Arc::new(move |_sid, _cid, _name, _args| {
+            Box::pin(async move {
+                Ok(json!({
+                    "mimeType": "image/png",
+                    "width": 1280,
+                    "height": 800,
+                    "dataBase64": fake_png_b64,
+                })
+                .to_string())
+            })
+        }));
+        core.providers
+            .upsert_provider(
+                &json!({
+                    "id": "mock-vision-browser",
+                    "name": "Mock Vision Browser",
+                    "apiType": "openai-compatible",
+                    "apiKey": "sk-mock",
+                    "baseUrl": format!("http://127.0.0.1:{v_port}/v1"),
+                    "enable": true,
+                    "custom": true,
+                }),
+                None,
+            )
+            .unwrap();
+        let vsess = core
+            .sessions
+            .create_session(
+                "deepchat",
+                "Vision Tool Test",
+                None,
+                "mock-vision-browser",
+                "gpt-4o",
+                false,
+            )
+            .unwrap();
+        let vsid = vsess["id"].as_str().unwrap().to_string();
+        core.handle_route(
+            "chat.sendMessage",
+            &json!({ "sessionId": vsid, "content": "Take a screenshot" }),
+            1,
+        )
+        .await
+        .unwrap();
+        let v_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < v_deadline {
+            if call_count.load(Ordering::SeqCst) >= 2
+                && events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(n, p)| n == "chat.stream.completed" && p["sessionId"] == vsid)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(call_count.load(Ordering::SeqCst), 2);
+        {
+            let bodies = llm_bodies.lock().unwrap();
+            assert!(
+                bodies[1].contains("data:image/png;base64,iVBORw0KGgo"),
+                "Second LLM request must carry multimodal image_url data URI, got: {}",
+                bodies[1]
+            );
+        }
+        let v_msgs = core.sessions.list_messages(&vsid, 10).unwrap();
+        let assistant_raw = v_msgs[1]["content"].as_str().unwrap();
+        assert!(
+            assistant_raw.contains("Screenshot captured (1280x800, image/png)."),
+            "Persisted tool_call response should be compact summary, got: {assistant_raw}"
+        );
+        assert!(
+            !assistant_raw.contains(fake_png_b64),
+            "Persisted tool_call response must NOT dump raw base64 into SQLite/UI!"
+        );
+
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn computer_use_freefall_plugin_ondemand_mcp_permissions_and_skill_filtering() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = make_test_core(tmp.path());
+
+        let freefall_id = "com.deepchat.plugins.freefall";
+
+        // 1. While disabled, no freefall tools are exposed and no wrong-platform CUA skill leaks
+        let tools_disabled = core.mcp.list_active_tool_definitions_for_chat().await;
+        assert!(
+            !tools_disabled
+                .iter()
+                .any(|t| t.name.starts_with("deepchat_mcp_freefall_")),
+            "Disabled Freefall plugin must not expose tools"
+        );
+        let skills_disabled = core.skills.list_global_skills();
+        assert!(
+            !skills_disabled.iter().any(|s| s.name == "computer-use"),
+            "Disabled Computer Use plugin skill must not be listed; found: {:?}",
+            skills_disabled
+                .iter()
+                .map(|s| (&s.name, &s.path))
+                .collect::<Vec<_>>()
+        );
+
+        #[cfg(target_os = "macos")]
+        {
+            // Verify bundled Freefall helper was discovered on macOS
+            let plugin_detail = core
+                .handle_route("plugins.get", &json!({ "pluginId": freefall_id }), 1)
+                .await
+                .unwrap();
+            let helper_cmd = plugin_detail
+                .pointer("/plugin/runtime/command")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !helper_cmd.is_empty() && std::path::Path::new(helper_cmd).is_file() {
+                // 2. Real permission probe works even before enabling (no "unknown" stub!)
+                let perms_res = core
+                    .handle_route(
+                        "plugins.invokeAction",
+                        &json!({
+                            "pluginId": freefall_id,
+                            "actionId": "runtime.checkPermissions",
+                            "payload": { "fresh": true }
+                        }),
+                        1,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(perms_res["result"]["ok"], true);
+                let perms_data = &perms_res["result"]["data"];
+                for key in ["accessibility", "screenRecording", "inputMonitoring"] {
+                    let st = perms_data[key].as_str().unwrap_or("unknown");
+                    assert!(
+                        st == "granted" || st == "missing",
+                        "Expected real macOS permission state for `{key}`, got `{st}` (payload: {perms_data})"
+                    );
+                }
+
+                // 3. Enable Freefall -> advertises all 14 tools from tool-catalog.json onDemand (0 idle processes!)
+                let enable_res = core
+                    .handle_route("plugins.enable", &json!({ "pluginId": freefall_id }), 1)
+                    .await
+                    .unwrap();
+                assert_eq!(enable_res["result"]["ok"], true);
+                assert_eq!(
+                    core.mcp.active_stdio_process_count().await,
+                    0,
+                    "onDemand Freefall helper must NOT spawn at idle before first tool call"
+                );
+
+                let tools_enabled = core.mcp.list_active_tool_definitions_for_chat().await;
+                let ff_names: Vec<&str> = tools_enabled
+                    .iter()
+                    .filter(|t| t.name.starts_with("deepchat_mcp_freefall_"))
+                    .map(|t| t.name.as_str())
+                    .collect();
+                assert_eq!(
+                    ff_names.len(),
+                    14,
+                    "Expected all 14 Freefall tools from tool-catalog.json, got: {ff_names:?}"
+                );
+                assert!(ff_names.contains(&"deepchat_mcp_freefall_check_permissions"));
+                assert!(ff_names.contains(&"deepchat_mcp_freefall_list_apps"));
+                assert!(ff_names.contains(&"deepchat_mcp_freefall_get_window_state"));
+
+                // Verify tool policies parsed from plugin.json
+                assert_eq!(
+                    core.mcp
+                        .get_plugin_tool_policy("deepchat_mcp_freefall_check_permissions")
+                        .as_deref(),
+                    Some("allow")
+                );
+                assert_eq!(
+                    core.mcp
+                        .get_plugin_tool_policy("deepchat_mcp_freefall_click")
+                        .as_deref(),
+                    Some("ask")
+                );
+
+                // Verify macOS Freefall computer-use skill is discovered and auto-injected into prompt
+                let skills_enabled = core.skills.list_global_skills();
+                let cu_skill = skills_enabled
+                    .iter()
+                    .find(|s| s.name == "computer-use")
+                    .expect("Expected Freefall computer-use skill once enabled");
+                assert_eq!(cu_skill.managed_by, "plugin");
+                assert!(
+                    cu_skill.path.contains("freefall"),
+                    "Expected Freefall skill path on macOS, got: {}",
+                    cu_skill.path
+                );
+                let prompt = core.skills.get_active_skills_prompt("session-cu-test");
+                assert!(
+                    prompt.contains("deepchat_mcp_freefall_check_permissions"),
+                    "Active skills prompt should inject Freefall macOS guidance, got: {prompt}"
+                );
+
+                // 4. First tool call through built-in agent tool dispatcher lazily boots deepchat-freefall!
+                let check_out = core
+                    .tools
+                    .execute_builtin_tool(
+                        "session-cu-test",
+                        None,
+                        "deepchat_mcp_freefall_check_permissions",
+                        &json!({ "prompt": false }),
+                    )
+                    .await
+                    .expect("deepchat_mcp_freefall_check_permissions failed");
+                assert!(check_out.get("structuredContent").is_some() || check_out.get("content").is_some());
+                assert_eq!(
+                    core.mcp.active_stdio_process_count().await,
+                    1,
+                    "Freefall helper must stay warm after first onDemand call"
+                );
+
+                let apps_out = core
+                    .tools
+                    .execute_builtin_tool(
+                        "session-cu-test",
+                        None,
+                        "deepchat_mcp_freefall_list_apps",
+                        &json!({}),
+                    )
+                    .await
+                    .expect("deepchat_mcp_freefall_list_apps failed");
+                let apps_text = apps_out
+                    .pointer("/content/0/text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                assert!(
+                    apps_text.contains("apps"),
+                    "Expected real macOS app list JSON, got: {apps_out}"
+                );
+
+                // 5. runtime.test succeeds against real live helper
+                let rt_test = core
+                    .handle_route(
+                        "plugins.invokeAction",
+                        &json!({ "pluginId": freefall_id, "actionId": "runtime.test" }),
+                        1,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(rt_test["result"]["ok"], true);
+                assert_eq!(rt_test["result"]["data"]["toolCount"], 14);
+
+                // 6. Disable Freefall -> reaps helper process & removes tools & skill cleanly!
+                let disable_res = core
+                    .handle_route("plugins.disable", &json!({ "pluginId": freefall_id }), 1)
+                    .await
+                    .unwrap();
+                assert_eq!(disable_res["result"]["ok"], true);
+                assert_eq!(
+                    core.mcp.active_stdio_process_count().await,
+                    0,
+                    "Disabling Freefall must terminate its stdio helper process"
+                );
+                assert!(
+                    !core
+                        .mcp
+                        .list_active_tool_definitions_for_chat()
+                        .await
+                        .iter()
+                        .any(|t| t.name.starts_with("deepchat_mcp_freefall_"))
+                );
+            }
+        }
 
         core.shutdown_async().await;
     }

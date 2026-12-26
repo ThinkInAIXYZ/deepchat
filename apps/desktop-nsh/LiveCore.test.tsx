@@ -211,6 +211,11 @@ test('boots live Rust DeepChatCore with full Zod parity, core workflows, and sec
     await bridge.invoke('skills.getActive', { conversationId: sessionId })
     await bridge.invoke('skillSync.scanExternalTools', {})
     await bridge.invoke('plugins.list', {})
+    const cuMode = await bridge.invoke('computerUse.setPreviewMode', {
+      sessionId,
+      mode: 'eligible'
+    })
+    expect(cuMode.surface).toBe('none')
 
     const memAdded = await bridge.invoke('memory.add', {
       agentId: 'deepchat',

@@ -373,6 +373,7 @@ impl BrowserService {
         let mut cmd = Command::new(&binary);
         cmd.arg(format!("--user-data-dir={}", self.profile_dir.display()))
             .arg("--remote-debugging-port=0")
+            .arg("--remote-allow-origins=*")
             .arg("--no-first-run")
             .arg("--no-default-browser-check")
             .arg("--disable-background-networking")
@@ -824,6 +825,19 @@ impl BrowserService {
         self.ctx.emit("browser.activity.changed", payload);
     }
 
+    fn emit_open_requested(&self, session_id: &str, url: &str, source: &str) {
+        self.ctx.emit(
+            "browser.open.requested",
+            json!({
+                "sessionId": session_id,
+                "windowId": 1,
+                "url": url,
+                "source": source,
+                "version": now_ms(),
+            }),
+        );
+    }
+
     fn emit_preview_surface(&self, session_id: &str, run_id: &str, surface: &str) {
         self.ctx.emit(
             "browser.preview.surface.changed",
@@ -856,6 +870,9 @@ impl BrowserService {
     ) -> Result<Value, String> {
         let url = normalize_nav_url(raw_url)?;
         self.emit_activity(session_id, None, "navigation", "navigate", "started", None);
+        if owner == Some("agent") {
+            self.emit_open_requested(session_id, &url, "agent");
+        }
 
         let (cdp, state) = match self.ensure_session_cdp(session_id, owner).await {
             Ok(pair) => pair,
@@ -870,6 +887,9 @@ impl BrowserService {
             snap.url = url.clone();
             snap.loading = true;
             snap.page_status = "loading".into();
+            if let Some(o) = owner {
+                snap.owner = Some(o.to_string());
+            }
             snap.updated_at = now_ms();
         }
 
@@ -901,8 +921,53 @@ impl BrowserService {
                     return Err(format!("Navigation failed: {err_text}"));
                 }
 
-                // Wait briefly for initial paint/title hydration
-                tokio::time::sleep(Duration::from_millis(350)).await;
+                // Wait for DOM readyState (interactive/complete) with bounded timeout + short paint settle
+                let wait_deadline = std::time::Instant::now()
+                    + Duration::from_millis(timeout_ms.clamp(500, 6_000));
+                loop {
+                    if let Ok(eval) = cdp
+                        .send_command(
+                            "Runtime.evaluate",
+                            json!({
+                                "expression": "JSON.stringify({ readyState: document.readyState, href: location.href, w: window.innerWidth || 0, h: window.innerHeight || 0 })",
+                                "returnByValue": true,
+                            }),
+                            2_000,
+                        )
+                        .await
+                    {
+                        if let Some(raw) = eval.pointer("/result/value").and_then(Value::as_str) {
+                            if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+                                let rs = parsed
+                                    .get("readyState")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("");
+                                let href = parsed.get("href").and_then(Value::as_str).unwrap_or("");
+                                let vw = parsed.get("w").and_then(Value::as_u64).unwrap_or(0) as u32;
+                                let vh = parsed.get("h").and_then(Value::as_u64).unwrap_or(0) as u32;
+                                if vw > 0 && vh > 0 {
+                                    if let Ok(mut snap) = state.lock() {
+                                        snap.viewport_width = vw.clamp(1, 1920);
+                                        snap.viewport_height = vh.clamp(1, 1200);
+                                    }
+                                }
+                                if href.starts_with("chrome-error://") {
+                                    break;
+                                }
+                                if (rs == "complete" || rs == "interactive")
+                                    && (href != "about:blank" || url == "about:blank")
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if std::time::Instant::now() >= wait_deadline {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
                 if let Ok(mut snap) = state.lock() {
                     snap.loading = false;
                     snap.page_status = "ready".into();
@@ -1299,6 +1364,31 @@ impl BrowserService {
         true
     }
 
+    async fn require_active_session_cdp(
+        &self,
+        session_id: &str,
+        tool_name: &str,
+    ) -> Result<(CdpConnection, Arc<Mutex<SessionSnapshot>>), String> {
+        let sessions = self.sessions.lock().await;
+        if let Some(sess) = sessions.get(session_id) {
+            if let Some(ref cdp) = sess.cdp {
+                if cdp.alive.load(Ordering::SeqCst) {
+                    let initialized = sess
+                        .state
+                        .lock()
+                        .map(|s| s.initialized && !s.url.is_empty() && s.url != "about:blank")
+                        .unwrap_or(false);
+                    if initialized {
+                        return Ok((cdp.clone(), Arc::clone(&sess.state)));
+                    }
+                }
+            }
+        }
+        Err(format!(
+            "No active webpage is open for this session. Call yo_browser_navigate first before calling {tool_name}."
+        ))
+    }
+
     /// Helper invoked by Agent browser tools (`yo_browser_*`) to interact with external CDP pages.
     pub async fn evaluate_or_action(&self, action: &str, args: &Value) -> Result<Value, String> {
         let session_id = args
@@ -1318,21 +1408,114 @@ impl BrowserService {
                     .and_then(Value::as_u64)
                     .unwrap_or(DEFAULT_NAV_TIMEOUT_MS);
                 let status = self.load_url(session_id, url, timeout, Some("agent")).await?;
-                Ok(json!({ "status": status }))
+                let title = status
+                    .pointer("/page/title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let has_title = !title.is_empty();
+                let (vw, vh) = {
+                    let sessions = self.sessions.lock().await;
+                    sessions
+                        .get(session_id)
+                        .and_then(|s| s.state.lock().ok().map(|st| (st.viewport_width, st.viewport_height)))
+                        .unwrap_or((1280, 800))
+                };
+                let mut out = json!({
+                    "status": status,
+                    "snapshotAt": now_ms(),
+                    "viewport": { "width": vw, "height": vh },
+                    "titleState": if has_title { "populated" } else { "empty_at_load_snapshot" },
+                });
+                if !has_title {
+                    out["note"] = json!(
+                        "document.title was empty at the initial load snapshot. Client-side scripts may set it asynchronously; re-check with yo_browser_get_content or yo_browser_evaluate(\"document.title\") before concluding the page is untitled."
+                    );
+                }
+                Ok(out)
             }
             "screenshot" | "yo_browser_screenshot" => {
+                let (cdp, state) = self
+                    .require_active_session_cdp(session_id, action)
+                    .await?;
                 let full_page = args.get("fullPage").and_then(Value::as_bool).unwrap_or(false);
                 let format = args.get("format").and_then(Value::as_str).unwrap_or("png");
                 let quality = args.get("quality").and_then(Value::as_u64).map(|q| q as u8);
-                self.capture_screenshot(session_id, full_page, format, quality)
-                    .await
+                let page_id = state.lock().ok().map(|s| s.page_id.clone());
+                self.emit_activity(
+                    session_id,
+                    page_id.as_deref(),
+                    "vision",
+                    "screenshot",
+                    "started",
+                    None,
+                );
+                let mut params = json!({
+                    "format": if format == "jpeg" { "jpeg" } else { "png" },
+                    "captureBeyondViewport": full_page,
+                });
+                if format == "jpeg" {
+                    params["quality"] = json!(quality.unwrap_or(72).clamp(10, 100));
+                }
+                let res = cdp
+                    .send_command("Page.captureScreenshot", params, DEFAULT_CDP_CMD_TIMEOUT_MS)
+                    .await;
+                match res {
+                    Ok(v) => {
+                        let data = v
+                            .get("data")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| "CDP captureScreenshot returned no data".to_string())?
+                            .to_string();
+                        let mime = if format == "jpeg" { "image/jpeg" } else { "image/png" };
+                        let (w, h) = BASE64
+                            .decode(&data)
+                            .ok()
+                            .and_then(|bytes| deepchat_infra::imaging::read_metadata(&bytes).ok())
+                            .map(|m| (m.width, m.height))
+                            .unwrap_or_else(|| {
+                                state
+                                    .lock()
+                                    .map(|s| (s.viewport_width, s.viewport_height))
+                                    .unwrap_or((1280, 800))
+                            });
+                        self.emit_activity(
+                            session_id,
+                            page_id.as_deref(),
+                            "vision",
+                            "screenshot",
+                            "completed",
+                            None,
+                        );
+                        Ok(json!({
+                            "mimeType": mime,
+                            "width": w,
+                            "height": h,
+                            "fullPage": full_page,
+                            "dataBase64": data,
+                        }))
+                    }
+                    Err(err) => {
+                        self.emit_activity(
+                            session_id,
+                            page_id.as_deref(),
+                            "vision",
+                            "screenshot",
+                            "failed",
+                            None,
+                        );
+                        Err(err)
+                    }
+                }
             }
             "evaluate" | "yo_browser_evaluate" => {
                 let expr = args
                     .get("expression")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "browser evaluate requires `expression`".to_string())?;
-                let (cdp, state) = self.ensure_session_cdp(session_id, Some("agent")).await?;
+                let (cdp, state) = self
+                    .require_active_session_cdp(session_id, action)
+                    .await?;
                 let page_id = state.lock().ok().map(|s| s.page_id.clone());
                 self.emit_activity(
                     session_id,
@@ -1407,8 +1590,36 @@ impl BrowserService {
                     .get("y")
                     .and_then(Value::as_f64)
                     .ok_or_else(|| "browser click requires numeric `y`".to_string())?;
-                let (cdp, state) = self.ensure_session_cdp(session_id, Some("agent")).await?;
+                let (cdp, state) = self
+                    .require_active_session_cdp(session_id, action)
+                    .await?;
                 let page_id = state.lock().ok().map(|s| s.page_id.clone());
+
+                // Verify coordinates lie within current viewport bounds
+                if let Ok(vp_eval) = cdp
+                    .send_command(
+                        "Runtime.evaluate",
+                        json!({
+                            "expression": "JSON.stringify({ w: window.innerWidth || 0, h: window.innerHeight || 0 })",
+                            "returnByValue": true,
+                        }),
+                        3_000,
+                    )
+                    .await
+                {
+                    if let Some(raw) = vp_eval.pointer("/result/value").and_then(Value::as_str) {
+                        if let Ok(vp) = serde_json::from_str::<Value>(raw) {
+                            let vw = vp.get("w").and_then(Value::as_f64).unwrap_or(1280.0);
+                            let vh = vp.get("h").and_then(Value::as_f64).unwrap_or(800.0);
+                            if vw > 0.0 && vh > 0.0 && (x < 0.0 || y < 0.0 || x >= vw || y >= vh) {
+                                return Err(format!(
+                                    "Click coordinates ({x}, {y}) are outside current viewport ({vw}x{vh}). Scroll the target into view first (with yo_browser_scroll or yo_browser_evaluate) and re-measure viewport coordinates."
+                                ));
+                            }
+                        }
+                    }
+                }
+
                 self.emit_activity(
                     session_id,
                     page_id.as_deref(),
@@ -1436,6 +1647,13 @@ impl BrowserService {
                     5_000,
                 )
                 .await?;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                self.refresh_navigation_metadata(&cdp, &state).await;
+                let status = state
+                    .lock()
+                    .map(|s| s.to_status_json())
+                    .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json());
+                self.emit_status_changed(session_id, "updated", Some(status.clone()));
                 self.emit_activity(
                     session_id,
                     page_id.as_deref(),
@@ -1444,15 +1662,47 @@ impl BrowserService {
                     "completed",
                     Some(json!({ "point": { "x": x, "y": y } })),
                 );
-                Ok(json!({ "clicked": true, "x": x, "y": y }))
+                Ok(json!({
+                    "clicked": true,
+                    "x": x,
+                    "y": y,
+                    "url": status.pointer("/page/url").cloned().unwrap_or(Value::Null),
+                    "title": status.pointer("/page/title").cloned().unwrap_or(Value::Null),
+                }))
             }
             "type" | "yo_browser_type" => {
                 let text = args
                     .get("text")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "browser type requires `text`".to_string())?;
-                let (cdp, state) = self.ensure_session_cdp(session_id, Some("agent")).await?;
+                let (cdp, state) = self
+                    .require_active_session_cdp(session_id, action)
+                    .await?;
                 let page_id = state.lock().ok().map(|s| s.page_id.clone());
+
+                if let Ok(focus_eval) = cdp
+                    .send_command(
+                        "Runtime.evaluate",
+                        json!({
+                            "expression": "(() => { const el = document.activeElement; if (!el) return JSON.stringify({ editable: false, tag: 'NONE' }); const tag = (el.tagName || '').toUpperCase(); const editable = tag === 'INPUT' || tag === 'TEXTAREA' || Boolean(el.isContentEditable); return JSON.stringify({ editable, tag }); })()",
+                            "returnByValue": true,
+                        }),
+                        3_000,
+                    )
+                    .await
+                {
+                    if let Some(raw) = focus_eval.pointer("/result/value").and_then(Value::as_str) {
+                        if let Ok(info) = serde_json::from_str::<Value>(raw) {
+                            if info.get("editable").and_then(Value::as_bool) == Some(false) {
+                                let tag = info.get("tag").and_then(Value::as_str).unwrap_or("NONE");
+                                return Err(format!(
+                                    "No editable element is focused (activeElement: {tag}). Focus an input, textarea, or editable region with yo_browser_click before calling yo_browser_type."
+                                ));
+                            }
+                        }
+                    }
+                }
+
                 self.emit_activity(
                     session_id,
                     page_id.as_deref(),
@@ -1476,7 +1726,9 @@ impl BrowserService {
             "scroll" | "yo_browser_scroll" => {
                 let dx = args.get("deltaX").and_then(Value::as_f64).unwrap_or(0.0);
                 let dy = args.get("deltaY").and_then(Value::as_f64).unwrap_or(400.0);
-                let (cdp, state) = self.ensure_session_cdp(session_id, Some("agent")).await?;
+                let (cdp, state) = self
+                    .require_active_session_cdp(session_id, action)
+                    .await?;
                 let page_id = state.lock().ok().map(|s| s.page_id.clone());
                 let dir = if dy > 0.0 {
                     "down"
@@ -1501,6 +1753,20 @@ impl BrowserService {
                     5_000,
                 )
                 .await?;
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                let scroll_pos = cdp
+                    .send_command(
+                        "Runtime.evaluate",
+                        json!({
+                            "expression": "JSON.stringify({ scrollX: Math.round(window.scrollX), scrollY: Math.round(window.scrollY), scrollHeight: document.documentElement?.scrollHeight || 0, innerHeight: window.innerHeight || 0 })",
+                            "returnByValue": true,
+                        }),
+                        3_000,
+                    )
+                    .await
+                    .ok()
+                    .and_then(|v| v.pointer("/result/value").and_then(Value::as_str).map(String::from))
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok());
                 self.emit_activity(
                     session_id,
                     page_id.as_deref(),
@@ -1509,21 +1775,95 @@ impl BrowserService {
                     "completed",
                     Some(json!({ "direction": dir })),
                 );
-                Ok(json!({ "scrolled": true, "deltaX": dx, "deltaY": dy }))
+                Ok(json!({
+                    "scrolled": true,
+                    "deltaX": dx,
+                    "deltaY": dy,
+                    "position": scroll_pos,
+                }))
             }
             "getStatus" => Ok(json!({ "status": self.get_status(session_id).await })),
             "goBack" => Ok(json!({ "status": self.navigate_history(session_id, -1).await? })),
             "goForward" => Ok(json!({ "status": self.navigate_history(session_id, 1).await? })),
             "reload" => Ok(json!({ "status": self.reload_session(session_id).await? })),
-            "dom" | "getContent" => {
-                Box::pin(self.evaluate_or_action(
-                    "evaluate",
-                    &json!({
-                        "sessionId": session_id,
-                        "expression": "JSON.stringify({ url: location.href, title: document.title, text: (document.body?.innerText || '').slice(0, 32768) })",
-                    }),
-                ))
-                .await
+            "dom" | "getContent" | "yo_browser_get_content" => {
+                let (cdp, state) = self
+                    .require_active_session_cdp(session_id, action)
+                    .await?;
+                let page_id = state.lock().ok().map(|s| s.page_id.clone());
+                let max_chars = args
+                    .get("maxChars")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(24_000)
+                    .clamp(1_000, 64_000);
+                self.emit_activity(
+                    session_id,
+                    page_id.as_deref(),
+                    "navigation",
+                    "dom",
+                    "started",
+                    None,
+                );
+                let expr = format!(
+                    "(() => {{\
+                        const text = (document.body?.innerText || '').trim();\
+                        const links = Array.from(document.querySelectorAll('a[href]'))\
+                            .slice(0, 40)\
+                            .map((a) => ({{\
+                                text: (a.innerText || a.getAttribute('aria-label') || '').trim().slice(0, 120),\
+                                href: a.href\
+                            }}))\
+                            .filter((item) => item.href && /^https?:/i.test(item.href));\
+                        return JSON.stringify({{\
+                            url: location.href,\
+                            title: document.title || '',\
+                            viewport: {{ width: window.innerWidth || 0, height: window.innerHeight || 0 }},\
+                            text: text.slice(0, {max_chars}),\
+                            truncated: text.length > {max_chars},\
+                            links\
+                        }});\
+                    }})()"
+                );
+                let eval_res = cdp
+                    .send_command(
+                        "Runtime.evaluate",
+                        json!({
+                            "expression": expr,
+                            "returnByValue": true,
+                            "awaitPromise": true,
+                        }),
+                        DEFAULT_CDP_CMD_TIMEOUT_MS,
+                    )
+                    .await;
+                match eval_res {
+                    Ok(v) => {
+                        self.emit_activity(
+                            session_id,
+                            page_id.as_deref(),
+                            "navigation",
+                            "dom",
+                            "completed",
+                            None,
+                        );
+                        if let Some(raw) = v.pointer("/result/value").and_then(Value::as_str) {
+                            if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+                                return Ok(parsed);
+                            }
+                        }
+                        Ok(json!({ "value": v.pointer("/result/value").cloned().unwrap_or(Value::Null) }))
+                    }
+                    Err(err) => {
+                        self.emit_activity(
+                            session_id,
+                            page_id.as_deref(),
+                            "navigation",
+                            "dom",
+                            "failed",
+                            None,
+                        );
+                        Err(err)
+                    }
+                }
             }
             other => Err(format!("Unsupported browser action: {other}")),
         }

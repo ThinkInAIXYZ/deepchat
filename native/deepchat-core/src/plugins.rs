@@ -1,3 +1,4 @@
+use crate::mcp::{ManagedPluginMcpServer, McpService};
 use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::{
     decrypt_secret, encrypt_secret, get_app_setting, now_ms, set_app_setting, with_main_db,
@@ -9,8 +10,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 const MAX_CRASHES_BEFORE_QUARANTINE: u32 = 3;
@@ -45,6 +48,8 @@ struct PluginExtendedMeta {
     activation_error: Option<String>,
     runtime_manifest: Option<Value>,
     mcp_servers: Vec<Value>,
+    #[serde(default)]
+    tool_policies: HashMap<String, HashMap<String, String>>,
     settings_contribution: Option<Value>,
     user_plugin: Option<Value>,
 }
@@ -57,24 +62,18 @@ struct PreparedStagingEntry {
     package: Value,
 }
 
-#[derive(Debug, Clone)]
-struct ComputerUsePreviewState {
-    mode: String,
-    surface: String,
-    epoch: u64,
-}
-
 /// Single Lifecycle Supervisor for all official (`freefall`, `cua`, `feishu`, `nowledge-mem`,
-/// `memcode`) and user plugins, plus ComputerUse preview state management.
+/// `memcode`) and user plugins.
 pub struct PluginSupervisor {
     storage: Arc<StorageRuntime>,
     main_db_handle: String,
     ctx: OnceLock<Arc<CoreRuntimeContext>>,
+    mcp: OnceLock<Arc<McpService>>,
+    on_plugins_changed: OnceLock<Arc<dyn Fn() + Send + Sync>>,
     plugins: Mutex<HashMap<String, PluginRecord>>,
     plugin_meta: Mutex<HashMap<String, PluginExtendedMeta>>,
     crash_counts: Mutex<HashMap<String, u32>>,
     prepared_installs: Mutex<HashMap<String, PreparedStagingEntry>>,
-    computer_use_previews: Mutex<HashMap<String, ComputerUsePreviewState>>,
 }
 
 impl PluginSupervisor {
@@ -179,6 +178,7 @@ impl PluginSupervisor {
                     activation_error: None,
                     runtime_manifest: None,
                     mcp_servers: Vec::new(),
+                    tool_policies: HashMap::new(),
                     settings_contribution: None,
                     user_plugin: None,
                 },
@@ -211,11 +211,12 @@ impl PluginSupervisor {
             storage,
             main_db_handle,
             ctx: OnceLock::new(),
+            mcp: OnceLock::new(),
+            on_plugins_changed: OnceLock::new(),
             plugins: Mutex::new(map),
             plugin_meta: Mutex::new(meta_map),
             crash_counts: Mutex::new(HashMap::new()),
             prepared_installs: Mutex::new(HashMap::new()),
-            computer_use_previews: Mutex::new(HashMap::new()),
         };
         sup.discover_bundled_plugins();
         sup
@@ -224,6 +225,192 @@ impl PluginSupervisor {
     pub fn set_ctx(&self, ctx: Arc<CoreRuntimeContext>) {
         let _ = self.ctx.set(ctx);
         self.discover_bundled_plugins();
+    }
+
+    pub fn set_mcp(&self, mcp: Arc<McpService>) {
+        let _ = self.mcp.set(mcp);
+        self.sync_enabled_plugins_to_mcp();
+    }
+
+    pub fn set_on_plugins_changed(&self, cb: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.on_plugins_changed.set(cb);
+    }
+
+    pub fn enabled_plugin_ids(&self) -> HashSet<String> {
+        self.plugins
+            .lock()
+            .map(|g| {
+                g.values()
+                    .filter(|p| p.enabled && !p.quarantined)
+                    .map(|p| p.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn notify_plugins_changed(&self) {
+        if let Some(cb) = self.on_plugins_changed.get() {
+            cb();
+        }
+    }
+
+    pub fn sync_enabled_plugins_to_mcp(&self) {
+        let enabled = self.enabled_plugin_ids();
+        for pid in enabled {
+            self.register_plugin_mcp_servers(&pid);
+        }
+    }
+
+    fn register_plugin_mcp_servers(&self, plugin_id: &str) {
+        let Some(mcp) = self.mcp.get() else {
+            return;
+        };
+        let Some(rec) = self.plugins.lock().ok().and_then(|g| g.get(plugin_id).cloned()) else {
+            return;
+        };
+        if !rec.enabled || rec.quarantined {
+            return;
+        }
+        let meta = self
+            .plugin_meta
+            .lock()
+            .ok()
+            .and_then(|g| g.get(plugin_id).cloned())
+            .unwrap_or_default();
+        if meta.mcp_servers.is_empty() {
+            return;
+        }
+
+        let arch = normalize_arch();
+        let target_plat = normalize_os();
+        let helper_cmd = self
+            .detect_helper_binary(&rec, &meta)
+            .map(|p| p.display().to_string());
+        let runtime_id = meta
+            .runtime_manifest
+            .as_ref()
+            .and_then(|r| r.get("id").and_then(Value::as_str))
+            .unwrap_or("");
+        let runtime_proto = meta
+            .runtime_manifest
+            .as_ref()
+            .and_then(|r| r.pointer("/adapterContract/mcpProtocolVersion").and_then(Value::as_str))
+            .unwrap_or("2025-06-18");
+
+        let tool_prefix = if plugin_id == FREEFALL_PLUGIN_ID {
+            Some("deepchat_mcp_freefall_".to_string())
+        } else if plugin_id == CUA_PLUGIN_ID {
+            Some("deepchat_mcp_cua_".to_string())
+        } else {
+            None
+        };
+
+        for srv in &meta.mcp_servers {
+            let Some(server_id) = srv
+                .get("id")
+                .or_else(|| srv.get("name"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let transport = srv
+                .get("transport")
+                .or_else(|| srv.get("type"))
+                .and_then(Value::as_str)
+                .unwrap_or("stdio");
+            if transport != "stdio" {
+                continue;
+            }
+            let raw_cmd = srv
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let placeholder = format!("${{runtime.{runtime_id}.command}}");
+            let resolved_cmd = if !runtime_id.is_empty() && raw_cmd.contains(&placeholder) {
+                match &helper_cmd {
+                    Some(cmd) => raw_cmd.replace(&placeholder, cmd),
+                    None => continue,
+                }
+            } else if !raw_cmd.is_empty() {
+                raw_cmd.to_string()
+            } else {
+                continue;
+            };
+
+            let args: Vec<String> = srv
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| {
+                            s.replace("${arch}", arch)
+                                .replace("${target.platform}", target_plat)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let inherit_env = srv
+                .get("inheritEnv")
+                .and_then(Value::as_str)
+                .unwrap_or("minimal");
+            let start_mode = srv
+                .get("startMode")
+                .and_then(Value::as_str)
+                .unwrap_or("onDemand")
+                .to_string();
+            let display_name = srv
+                .get("displayName")
+                .and_then(Value::as_str)
+                .unwrap_or(server_id);
+
+            let catalog_tools = srv
+                .get("toolCatalog")
+                .and_then(Value::as_str)
+                .and_then(|rel| {
+                    let root = rec.root_dir.as_deref()?;
+                    load_plugin_tool_catalog(Path::new(root), rel, target_plat, arch)
+                })
+                .unwrap_or_default();
+
+            let policies = meta
+                .tool_policies
+                .get(server_id)
+                .cloned()
+                .unwrap_or_default();
+
+            let cfg = json!({
+                "type": "stdio",
+                "command": resolved_cmd,
+                "args": args,
+                "env": {
+                    "DEEPCHAT_PLUGIN_ID": plugin_id,
+                },
+                "inheritEnv": inherit_env,
+                "protocolVersion": runtime_proto,
+                "descriptions": display_name,
+                "icons": "plugin",
+            });
+
+            mcp.register_plugin_mcp_server(ManagedPluginMcpServer {
+                plugin_id: plugin_id.to_string(),
+                server_id: server_id.to_string(),
+                tool_prefix: tool_prefix.clone(),
+                config: cfg,
+                catalog_tools,
+                tool_policies: policies,
+                start_mode,
+            });
+        }
+    }
+
+    fn unregister_plugin_mcp_servers_now(&self, plugin_id: &str) -> Vec<String> {
+        let Some(mcp) = self.mcp.get() else {
+            return Vec::new();
+        };
+        mcp.unregister_plugin_mcp_servers_sync(plugin_id)
     }
 
     fn http_client(&self, timeout_secs: u64) -> reqwest::Client {
@@ -241,18 +428,16 @@ impl PluginSupervisor {
         self.ctx.get().and_then(|c| c.master_key)
     }
 
-    fn emit(&self, name: &str, payload: Value) {
-        if let Some(ctx) = self.ctx.get() {
-            ctx.emit(name, payload);
-        }
-    }
-
     fn resolve_bundled_plugins_dir(&self) -> Option<PathBuf> {
         if let Some(ctx) = self.ctx.get() {
             for cand in [
-                ctx.app_path.join("plugins"),
-                ctx.resources_path.join("plugins"),
+                ctx.app_path.join("core").join("plugins"),
+                ctx.resources_path.join("core").join("plugins"),
                 ctx.resources_path.join("..").join("plugins"),
+                ctx.resources_path.join("plugins"),
+                ctx.app_path.join("plugins"),
+                ctx.app_path.join("..").join("plugins"),
+                ctx.app_path.join("..").join("..").join("plugins"),
             ] {
                 if cand.is_dir() {
                     return Some(cand);
@@ -344,6 +529,23 @@ impl PluginSupervisor {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
+            let mut tool_policies: HashMap<String, HashMap<String, String>> = HashMap::new();
+            if let Some(arr) = manifest.get("toolPolicies").and_then(Value::as_array) {
+                for entry in arr {
+                    if let (Some(sid), Some(tools_obj)) = (
+                        entry.get("serverId").and_then(Value::as_str),
+                        entry.get("tools").and_then(Value::as_object),
+                    ) {
+                        let mut per_tool = HashMap::new();
+                        for (tname, dec) in tools_obj {
+                            if let Some(d) = dec.as_str() {
+                                per_tool.insert(tname.clone(), d.to_string());
+                            }
+                        }
+                        tool_policies.insert(sid.to_string(), per_tool);
+                    }
+                }
+            }
             let settings_contribution = manifest
                 .get("settingsContributions")
                 .and_then(Value::as_array)
@@ -389,6 +591,7 @@ impl PluginSupervisor {
                     activation_error: None,
                     runtime_manifest,
                     mcp_servers,
+                    tool_policies,
                     settings_contribution,
                     user_plugin: None,
                 },
@@ -451,6 +654,7 @@ impl PluginSupervisor {
                 activation_error: None,
                 runtime_manifest: None,
                 mcp_servers: Vec::new(),
+                tool_policies: HashMap::new(),
                 settings_contribution: None,
                 user_plugin: None,
             });
@@ -528,6 +732,8 @@ impl PluginSupervisor {
             }
         }
         self.persist_state();
+        self.register_plugin_mcp_servers(plugin_id);
+        self.notify_plugins_changed();
         let status = self.build_plugin_list_item(plugin_id);
         Ok(json!({ "ok": true, "pluginId": plugin_id, "enabled": true, "status": status }))
     }
@@ -541,6 +747,17 @@ impl PluginSupervisor {
             rec.enabled = false;
         }
         self.persist_state();
+        let removed_servers = self.unregister_plugin_mcp_servers_now(plugin_id);
+        if !removed_servers.is_empty() {
+            if let Some(mcp) = self.mcp.get().cloned() {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    rt.spawn(async move {
+                        mcp.stop_managed_plugin_servers(removed_servers).await;
+                    });
+                }
+            }
+        }
+        self.notify_plugins_changed();
         let status = self.build_plugin_list_item(plugin_id);
         Ok(json!({ "ok": true, "pluginId": plugin_id, "enabled": false, "status": status }))
     }
@@ -563,6 +780,17 @@ impl PluginSupervisor {
                 }
             }
             self.persist_state();
+            let removed_servers = self.unregister_plugin_mcp_servers_now(plugin_id);
+            if !removed_servers.is_empty() {
+                if let Some(mcp) = self.mcp.get().cloned() {
+                    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                        rt.spawn(async move {
+                            mcp.stop_managed_plugin_servers(removed_servers).await;
+                        });
+                    }
+                }
+            }
+            self.notify_plugins_changed();
             return true;
         }
         false
@@ -619,9 +847,11 @@ impl PluginSupervisor {
             } else if let Some(rel) = expanded.strip_prefix("app-helper:") {
                 if let Some(ctx) = self.ctx.get() {
                     for base in [
+                        ctx.app_path.join("..").join("Helpers"),
+                        ctx.resources_path.join("..").join("Helpers"),
+                        ctx.resources_path.join("..").join("..").join("..").join("Helpers"),
                         ctx.resources_path.clone(),
                         ctx.app_path.clone(),
-                        ctx.resources_path.join("..").join("Helpers"),
                     ] {
                         let cand = base.join(rel);
                         if cand.is_file() {
@@ -722,9 +952,15 @@ impl PluginSupervisor {
                         .or_else(|| srv.get("name"))
                         .and_then(Value::as_str)
                         .unwrap_or("mcp");
+                    let actually_running = rec.enabled
+                        && !rec.quarantined
+                        && self
+                            .mcp
+                            .get()
+                            .is_some_and(|m| m.is_managed_server_running(sid));
                     let lc = if rec.quarantined {
                         "quarantined"
-                    } else if rec.enabled {
+                    } else if actually_running {
                         "running"
                     } else {
                         "stopped"
@@ -732,7 +968,7 @@ impl PluginSupervisor {
                     json!({
                         "serverId": sid,
                         "enabled": rec.enabled,
-                        "running": rec.enabled && !rec.quarantined,
+                        "running": actually_running,
                         "lifecycleState": lc,
                     })
                 })
@@ -967,6 +1203,7 @@ impl PluginSupervisor {
                     activation_error: None,
                     runtime_manifest: None,
                     mcp_servers,
+                    tool_policies: HashMap::new(),
                     settings_contribution: None,
                     user_plugin: Some(user_plugin_details),
                 },
@@ -1255,8 +1492,75 @@ impl PluginSupervisor {
                 if let Some(ver) = macos_ver {
                     snap["macosVersion"] = json!(ver);
                 }
-                if let Some(h) = helper {
+                if let Some(ref h) = helper {
                     snap["helperAppPath"] = json!(h.display().to_string());
+                    let proto = meta
+                        .runtime_manifest
+                        .as_ref()
+                        .and_then(|r| {
+                            r.pointer("/adapterContract/mcpProtocolVersion")
+                                .and_then(Value::as_str)
+                        })
+                        .unwrap_or("2025-06-18");
+                    let server_id = meta
+                        .mcp_servers
+                        .first()
+                        .and_then(|s| s.get("id").and_then(Value::as_str));
+
+                    let call_res = if let (Some(mcp), Some(sid)) = (self.mcp.get(), server_id) {
+                        if rec.enabled && mcp.is_managed_server_running(sid) {
+                            mcp.call_managed_plugin_tool(
+                                sid,
+                                "check_permissions",
+                                json!({ "prompt": false }),
+                            )
+                            .await
+                        } else {
+                            probe_stdio_mcp_tool(
+                                h,
+                                plugin_id,
+                                proto,
+                                "check_permissions",
+                                json!({ "prompt": false }),
+                            )
+                            .await
+                        }
+                    } else {
+                        probe_stdio_mcp_tool(
+                            h,
+                            plugin_id,
+                            proto,
+                            "check_permissions",
+                            json!({ "prompt": false }),
+                        )
+                        .await
+                    };
+
+                    match call_res {
+                        Ok(val) => {
+                            let parsed = extract_permission_payload(&val);
+                            if let Some(p) = parsed {
+                                snap["accessibility"] = json!(bool_to_perm_state(p.get("accessibility")));
+                                snap["screenRecording"] = json!(bool_to_perm_state(
+                                    p.get("screen_recording").or_else(|| p.get("screenRecording"))
+                                ));
+                                snap["inputMonitoring"] = json!(bool_to_perm_state(
+                                    p.get("input_monitoring").or_else(|| p.get("inputMonitoring"))
+                                ));
+                                if let Some(uia) = p.get("uia") {
+                                    snap["uia"] = json!(bool_to_perm_state(Some(uia)));
+                                }
+                                if let Some(pm) = p.get("post_message").or_else(|| p.get("postMessage")) {
+                                    snap["postMessage"] = json!(bool_to_perm_state(Some(pm)));
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            snap["error"] = json!(err);
+                        }
+                    }
+                } else {
+                    snap["error"] = json!(format!("Runtime helper binary not found for plugin {plugin_id}"));
                 }
                 json!({ "ok": true, "data": snap })
             }
@@ -1264,6 +1568,32 @@ impl PluginSupervisor {
                 let perm = payload
                     .and_then(|p| p.get("permission").and_then(Value::as_str))
                     .unwrap_or("accessibility");
+                let request_registration = payload
+                    .and_then(|p| p.get("requestSystemRegistration").and_then(Value::as_bool))
+                    .unwrap_or(false);
+                if request_registration {
+                    if let Some(helper) = self.detect_helper_binary(&rec, &meta) {
+                        let proto = meta
+                            .runtime_manifest
+                            .as_ref()
+                            .and_then(|r| {
+                                r.pointer("/adapterContract/mcpProtocolVersion")
+                                    .and_then(Value::as_str)
+                            })
+                            .unwrap_or("2025-06-18");
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(4),
+                            probe_stdio_mcp_tool(
+                                &helper,
+                                plugin_id,
+                                proto,
+                                "request_permissions",
+                                json!({ "permission": perm }),
+                            ),
+                        )
+                        .await;
+                    }
+                }
                 let target_url = match perm {
                     "screen_recording" => {
                         "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
@@ -1294,16 +1624,51 @@ impl PluginSupervisor {
                     });
                 }
                 let started = std::time::Instant::now();
-                if self.detect_helper_binary(&rec, &meta).is_some() {
+                if let Some(helper) = self.detect_helper_binary(&rec, &meta) {
+                    let server_id = meta
+                        .mcp_servers
+                        .first()
+                        .and_then(|s| s.get("id").and_then(Value::as_str));
+                    let probe_res = if let (Some(mcp), Some(sid)) = (self.mcp.get(), server_id) {
+                        mcp.ensure_managed_server_started(sid)
+                            .await
+                            .and_then(|tc| Ok(tc))
+                    } else {
+                        let proto = meta
+                            .runtime_manifest
+                            .as_ref()
+                            .and_then(|r| {
+                                r.pointer("/adapterContract/mcpProtocolVersion")
+                                    .and_then(Value::as_str)
+                            })
+                            .unwrap_or("2025-06-18");
+                        probe_stdio_mcp_tool(
+                            &helper,
+                            plugin_id,
+                            proto,
+                            "check_permissions",
+                            json!({ "prompt": false }),
+                        )
+                        .await
+                        .map(|_| 1usize)
+                    };
                     let status = self.build_plugin_list_item(plugin_id);
-                    json!({
-                        "ok": true,
-                        "status": status,
-                        "data": {
-                            "durationMs": started.elapsed().as_millis() as u64,
-                            "checkedAt": now_ms(),
-                        }
-                    })
+                    match probe_res {
+                        Ok(tool_count) => json!({
+                            "ok": true,
+                            "status": status,
+                            "data": {
+                                "durationMs": started.elapsed().as_millis() as u64,
+                                "toolCount": tool_count,
+                                "checkedAt": now_ms(),
+                            }
+                        }),
+                        Err(err) => json!({
+                            "ok": false,
+                            "status": status,
+                            "error": err,
+                        }),
+                    }
                 } else {
                     let status = self.build_plugin_list_item(plugin_id);
                     json!({
@@ -1403,10 +1768,34 @@ impl PluginSupervisor {
             "plugins.disable" => {
                 let pid = input.get("pluginId").and_then(Value::as_str).unwrap_or("");
                 let result = match self.disable_plugin(pid) {
-                    Ok(_) => json!({
-                        "ok": true,
-                        "status": self.build_plugin_list_item(pid),
-                    }),
+                    Ok(_) => {
+                        if let Some(mcp) = self.mcp.get() {
+                            let server_ids: Vec<String> = self
+                                .plugin_meta
+                                .lock()
+                                .ok()
+                                .and_then(|mg| mg.get(pid).cloned())
+                                .map(|m| {
+                                    m.mcp_servers
+                                        .iter()
+                                        .filter_map(|s| {
+                                            s.get("id")
+                                                .or_else(|| s.get("name"))
+                                                .and_then(Value::as_str)
+                                                .map(String::from)
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            if !server_ids.is_empty() {
+                                mcp.stop_managed_plugin_servers(server_ids).await;
+                            }
+                        }
+                        json!({
+                            "ok": true,
+                            "status": self.build_plugin_list_item(pid),
+                        })
+                    }
                     Err(err) => json!({
                         "ok": false,
                         "error": err,
@@ -1540,99 +1929,17 @@ impl PluginSupervisor {
                 Some(Ok(json!({})))
             }
 
-            // === computerUse.* (exact Zod contracts + getStatus compat) ===
+            // === computerUse.* (PiP removed from NSH shell; keep contract-compatible no-op) ===
             "computerUse.setPreviewMode" => {
-                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                let mode = input
-                    .get("mode")
-                    .and_then(Value::as_str)
-                    .unwrap_or("stopped");
-                let surface = match mode {
-                    "eligible" => "renderer-canvas",
-                    _ => "none",
-                };
-                let (updated, epoch) = {
-                    let mut guard = self
-                        .computer_use_previews
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    let entry = guard
-                        .entry(sid.to_string())
-                        .or_insert_with(|| ComputerUsePreviewState {
-                            mode: "stopped".into(),
-                            surface: "none".into(),
-                            epoch: 0,
-                        });
-                    let changed = entry.mode != mode || entry.surface != surface;
-                    entry.mode = mode.to_string();
-                    entry.surface = surface.to_string();
-                    if changed {
-                        entry.epoch += 1;
-                    }
-                    (changed, entry.epoch)
-                };
-                if updated && !sid.is_empty() {
-                    self.emit(
-                        "computerUse.preview.surface.changed",
-                        json!({
-                            "windowId": 1,
-                            "sessionId": sid,
-                            "runId": format!("cu-{epoch}"),
-                            "epoch": epoch,
-                            "surface": surface,
-                            "version": now_ms(),
-                        }),
-                    );
-                }
-                Some(Ok(json!({ "updated": updated, "surface": surface })))
+                Some(Ok(json!({ "updated": false, "surface": "none" })))
             }
-            "computerUse.dismissPreview" => {
-                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                let run_id = input.get("runId").and_then(Value::as_str).unwrap_or("");
-                let epoch = {
-                    let mut guard = self
-                        .computer_use_previews
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    let entry = guard
-                        .entry(sid.to_string())
-                        .or_insert_with(|| ComputerUsePreviewState {
-                            mode: "stopped".into(),
-                            surface: "none".into(),
-                            epoch: 0,
-                        });
-                    entry.mode = "stopped".into();
-                    entry.surface = "none".into();
-                    entry.epoch += 1;
-                    entry.epoch
-                };
-                if !sid.is_empty() && !run_id.is_empty() {
-                    self.emit(
-                        "computerUse.preview.surface.changed",
-                        json!({
-                            "windowId": 1,
-                            "sessionId": sid,
-                            "runId": run_id,
-                            "epoch": epoch,
-                            "surface": "none",
-                            "version": now_ms(),
-                        }),
-                    );
-                }
-                Some(Ok(json!({ "dismissed": true })))
-            }
+            "computerUse.dismissPreview" => Some(Ok(json!({ "dismissed": true }))),
             "computerUse.getStatus" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                let (mode, surface) = self
-                    .computer_use_previews
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.get(sid).map(|s| (s.mode.clone(), s.surface.clone())))
-                    .unwrap_or_else(|| ("stopped".into(), "none".into()));
                 Some(Ok(json!({
                     "sessionId": sid,
-                    "mode": mode,
-                    "surface": surface,
+                    "mode": "stopped",
+                    "surface": "none",
                 })))
             }
             _ => None,
@@ -1645,6 +1952,213 @@ fn normalize_os() -> &'static str {
         "macos" => "darwin",
         "windows" => "win32",
         other => other,
+    }
+}
+
+fn normalize_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        other => other,
+    }
+}
+
+fn load_plugin_tool_catalog(
+    plugin_root: &Path,
+    rel_template: &str,
+    target_platform: &str,
+    arch: &str,
+) -> Option<Vec<Value>> {
+    let expanded = rel_template
+        .replace("${target.platform}", target_platform)
+        .replace("${arch}", arch);
+    if expanded.contains("..") || Path::new(&expanded).is_absolute() {
+        return None;
+    }
+    let path = plugin_root.join(expanded);
+    let raw = std::fs::read_to_string(path).ok()?;
+    let parsed: Value = serde_json::from_str(&raw).ok()?;
+    let tools = parsed.get("tools").and_then(Value::as_array)?;
+    let normalized = tools
+        .iter()
+        .filter_map(|t| {
+            let name = t.get("name").and_then(Value::as_str)?;
+            let description = t
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let schema = t
+                .get("inputSchema")
+                .or_else(|| t.get("input_schema"))
+                .cloned()
+                .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+            Some(json!({
+                "name": name,
+                "description": description,
+                "inputSchema": schema,
+            }))
+        })
+        .collect();
+    Some(normalized)
+}
+
+fn bool_to_perm_state(val: Option<&Value>) -> &'static str {
+    match val.and_then(Value::as_bool) {
+        Some(true) => "granted",
+        Some(false) => "missing",
+        None => "unknown",
+    }
+}
+
+fn extract_permission_payload(mcp_result: &Value) -> Option<Value> {
+    if let Some(sc) = mcp_result.get("structuredContent").filter(|v| v.is_object()) {
+        return Some(sc.clone());
+    }
+    if let Some(arr) = mcp_result.get("content").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(text) = item.get("text").and_then(Value::as_str) {
+                if let Ok(v) = serde_json::from_str::<Value>(text.trim()) {
+                    if v.is_object() {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+    }
+    if mcp_result.is_object() {
+        return Some(mcp_result.clone());
+    }
+    None
+}
+
+async fn probe_stdio_mcp_tool(
+    binary: &Path,
+    plugin_id: &str,
+    protocol_version: &str,
+    tool_name: &str,
+    args: Value,
+) -> Result<Value, String> {
+    let mut cmd = Command::new(binary);
+    cmd.args(["mcp", "--embedded"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .env_clear();
+    for key in ["PATH", "HOME", "USER", "TMPDIR", "TEMP", "TMP", "LANG"] {
+        if let Ok(val) = std::env::var(key) {
+            cmd.env(key, val);
+        }
+    }
+    cmd.env("DEEPCHAT_PLUGIN_ID", plugin_id);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed spawning plugin helper {}: {e}", binary.display()))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "helper stdin unavailable".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "helper stdout unavailable".to_string())?;
+    let mut reader = BufReader::new(stdout);
+
+    let res = tokio::time::timeout(Duration::from_secs(8), async {
+        let init_req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": protocol_version,
+                "capabilities": {},
+                "clientInfo": { "name": "DeepChat", "version": "1.2.1" }
+            }
+        });
+        stdin
+            .write_all(format!("{init_req}\n").as_bytes())
+            .await
+            .map_err(|e| format!("helper initialize write failed: {e}"))?;
+        stdin
+            .flush()
+            .await
+            .map_err(|e| format!("helper initialize flush failed: {e}"))?;
+
+        // Read initialize response
+        loop {
+            let mut line = String::new();
+            let n = reader
+                .read_line(&mut line)
+                .await
+                .map_err(|e| format!("helper initialize read failed: {e}"))?;
+            if n == 0 {
+                return Err("plugin helper closed stdout during initialize".into());
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
+                if v.get("id").and_then(Value::as_u64) == Some(1) {
+                    if let Some(err) = v.get("error") {
+                        return Err(err
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("helper initialize error")
+                            .to_string());
+                    }
+                    break;
+                }
+            }
+        }
+
+        let notif = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+            "params": {}
+        });
+        let call_req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": tool_name, "arguments": args }
+        });
+        stdin
+            .write_all(format!("{notif}\n{call_req}\n").as_bytes())
+            .await
+            .map_err(|e| format!("helper tools/call write failed: {e}"))?;
+        stdin
+            .flush()
+            .await
+            .map_err(|e| format!("helper tools/call flush failed: {e}"))?;
+
+        loop {
+            let mut line = String::new();
+            let n = reader
+                .read_line(&mut line)
+                .await
+                .map_err(|e| format!("helper tools/call read failed: {e}"))?;
+            if n == 0 {
+                return Err("plugin helper closed stdout during tools/call".into());
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
+                if v.get("id").and_then(Value::as_u64) == Some(2) {
+                    if let Some(err) = v.get("error") {
+                        return Err(err
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("helper tools/call error")
+                            .to_string());
+                    }
+                    return Ok(v.get("result").cloned().unwrap_or(Value::Null));
+                }
+            }
+        }
+    })
+    .await;
+
+    let _ = child.kill().await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+
+    match res {
+        Ok(inner) => inner,
+        Err(_) => Err(format!("plugin helper `{tool_name}` probe timed out")),
     }
 }
 

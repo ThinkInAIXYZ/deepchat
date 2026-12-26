@@ -1666,6 +1666,113 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
                 "required": ["url"]
             }),
         },
+        BuiltinToolSpec {
+            name: "yo_browser_navigate",
+            effect: "write",
+            mode: "sequential",
+            description: "Navigate the built-in external Chromium CDP browser for this session to a URL. Prefer this over web_fetch when a page requires JavaScript rendering, interactive controls, scrolling, clicking, typing, or visual inspection. Returns a point-in-time snapshot taken when navigation completes; dynamic SPAs may populate document.title or content asynchronously after load, so re-check with yo_browser_get_content or yo_browser_evaluate if metadata looks incomplete.",
+            input_signature: "{ url: string }",
+            call_example: "{\"url\":\"https://example.com\"}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "HTTP(S) URL to navigate to." }
+                },
+                "required": ["url"]
+            }),
+        },
+        BuiltinToolSpec {
+            name: "yo_browser_get_content",
+            effect: "read",
+            mode: "sequential",
+            description: "Extract the current URL, title, viewport dimensions, visible text, and top links from the active external CDP browser page.",
+            input_signature: "{ maxChars?: number }",
+            call_example: "{\"maxChars\":24000}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "maxChars": { "type": "integer", "description": "Maximum characters of visible page text to return (default 24000, max 64000)." }
+                },
+                "required": []
+            }),
+        },
+        BuiltinToolSpec {
+            name: "yo_browser_screenshot",
+            effect: "read",
+            mode: "sequential",
+            description: "Capture a screenshot of the active external CDP browser page. Note: fullPage screenshots include content below the current viewport; coordinates outside [0, innerWidth) x [0, innerHeight) cannot be clicked directly with yo_browser_click without scrolling first.",
+            input_signature: "{ fullPage?: boolean }",
+            call_example: "{\"fullPage\":false}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "fullPage": { "type": "boolean", "description": "Capture full scrollable page instead of the current viewport." }
+                },
+                "required": []
+            }),
+        },
+        BuiltinToolSpec {
+            name: "yo_browser_evaluate",
+            effect: "write",
+            mode: "sequential",
+            description: "Evaluate a JavaScript expression inside the active external CDP browser page and return its JSON-serializable result.",
+            input_signature: "{ expression: string }",
+            call_example: "{\"expression\":\"document.title\"}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "expression": { "type": "string", "description": "JavaScript expression to evaluate." }
+                },
+                "required": ["expression"]
+            }),
+        },
+        BuiltinToolSpec {
+            name: "yo_browser_click",
+            effect: "write",
+            mode: "sequential",
+            description: "Click at viewport coordinates (x, y) inside the active external CDP browser page. Coordinates must lie strictly within the current viewport: 0 <= x < window.innerWidth and 0 <= y < window.innerHeight. Scroll elements into view first if they are outside the viewport.",
+            input_signature: "{ x: number, y: number }",
+            call_example: "{\"x\":240,\"y\":160}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "x": { "type": "number", "description": "Viewport X coordinate in [0, innerWidth)." },
+                    "y": { "type": "number", "description": "Viewport Y coordinate in [0, innerHeight)." }
+                },
+                "required": ["x", "y"]
+            }),
+        },
+        BuiltinToolSpec {
+            name: "yo_browser_type",
+            effect: "write",
+            mode: "sequential",
+            description: "Insert text into the currently focused editable element in the active external CDP browser page.",
+            input_signature: "{ text: string }",
+            call_example: "{\"text\":\"hello world\"}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "Text to insert into the focused input/textarea/contenteditable element." }
+                },
+                "required": ["text"]
+            }),
+        },
+        BuiltinToolSpec {
+            name: "yo_browser_scroll",
+            effect: "write",
+            mode: "sequential",
+            description: "Scroll the active external CDP browser page by (deltaX, deltaY) pixels using mouse wheel input.",
+            input_signature: "{ deltaX?: number, deltaY?: number }",
+            call_example: "{\"deltaY\":600}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "deltaX": { "type": "number", "description": "Horizontal scroll delta in pixels (positive scrolls right)." },
+                    "deltaY": { "type": "number", "description": "Vertical scroll delta in pixels (positive scrolls down)." }
+                },
+                "required": []
+            }),
+        },
     ]
 }
 

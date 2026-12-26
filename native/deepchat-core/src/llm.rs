@@ -410,29 +410,63 @@ impl NativeLlmEngine {
             format!("{base}/chat/completions")
         };
 
-        let wire_messages: Vec<Value> = messages
-            .iter()
-            .map(|m| {
-                let content_val = build_openai_content(&m.content);
-                let mut obj = json!({ "role": m.role, "content": content_val });
+        let mut wire_messages: Vec<Value> = Vec::new();
+        let mut pending_tool_images: Vec<Value> = Vec::new();
+        for m in messages {
+            if m.role != "tool" && !pending_tool_images.is_empty() {
+                let mut content_parts = vec![json!({
+                    "type": "text",
+                    "text": "Attached screenshot(s) returned by the tool call(s) above."
+                })];
+                content_parts.append(&mut pending_tool_images);
+                wire_messages.push(json!({ "role": "user", "content": content_parts }));
+            }
+            if m.role == "tool" {
+                let (txt, parts) = decode_multimodal_content(&m.content);
+                for p in &parts {
+                    if matches!(p.get("type").and_then(Value::as_str), Some("image" | "image_url")) {
+                        if let Some((mime, b64)) = parse_data_url_or_raw_base64(p) {
+                            pending_tool_images.push(json!({
+                                "type": "image_url",
+                                "image_url": { "url": format!("data:{mime};base64,{b64}") }
+                            }));
+                        }
+                    }
+                }
+                let mut obj = json!({ "role": "tool", "content": txt });
                 if let Some(tc_id) = &m.tool_call_id {
                     obj["tool_call_id"] = json!(tc_id);
                 }
-                if !m.tool_calls.is_empty() {
-                    obj["tool_calls"] = json!(
-                        m.tool_calls
-                            .iter()
-                            .map(|tc| json!({
-                                "id": tc.id,
-                                "type": "function",
-                                "function": { "name": tc.name, "arguments": tc.arguments }
-                            }))
-                            .collect::<Vec<_>>()
-                    );
-                }
-                obj
-            })
-            .collect();
+                wire_messages.push(obj);
+                continue;
+            }
+            let content_val = build_openai_content(&m.content);
+            let mut obj = json!({ "role": m.role, "content": content_val });
+            if let Some(tc_id) = &m.tool_call_id {
+                obj["tool_call_id"] = json!(tc_id);
+            }
+            if !m.tool_calls.is_empty() {
+                obj["tool_calls"] = json!(
+                    m.tool_calls
+                        .iter()
+                        .map(|tc| json!({
+                            "id": tc.id,
+                            "type": "function",
+                            "function": { "name": tc.name, "arguments": tc.arguments }
+                        }))
+                        .collect::<Vec<_>>()
+                );
+            }
+            wire_messages.push(obj);
+        }
+        if !pending_tool_images.is_empty() {
+            let mut content_parts = vec![json!({
+                "type": "text",
+                "text": "Attached screenshot(s) returned by the tool call(s) above."
+            })];
+            content_parts.append(&mut pending_tool_images);
+            wire_messages.push(json!({ "role": "user", "content": content_parts }));
+        }
 
         let use_max_completion_tokens = is_openai_reasoning_model(model_id);
         let mut body = json!({
@@ -619,13 +653,36 @@ impl NativeLlmEngine {
             .join("\n\n");
 
         let mut input_items: Vec<Value> = Vec::new();
+        let mut pending_tool_images: Vec<Value> = Vec::new();
         for m in messages.iter().filter(|m| m.role != "system") {
+            if m.role != "tool" && !pending_tool_images.is_empty() {
+                let mut content = vec![json!({
+                    "type": "input_text",
+                    "text": "Attached screenshot(s) returned by the tool call(s) above."
+                })];
+                content.append(&mut pending_tool_images);
+                input_items.push(json!({ "role": "user", "content": content }));
+            }
             match m.role.as_str() {
                 "tool" => {
+                    let (txt, parts) = decode_multimodal_content(&m.content);
+                    for p in &parts {
+                        if matches!(
+                            p.get("type").and_then(Value::as_str),
+                            Some("image" | "image_url")
+                        ) {
+                            if let Some((mime, b64)) = parse_data_url_or_raw_base64(p) {
+                                pending_tool_images.push(json!({
+                                    "type": "input_image",
+                                    "image_url": format!("data:{mime};base64,{b64}")
+                                }));
+                            }
+                        }
+                    }
                     input_items.push(json!({
                         "type": "function_call_output",
                         "call_id": m.tool_call_id.clone().unwrap_or_default(),
-                        "output": m.plain_text(),
+                        "output": txt,
                     }));
                 }
                 "assistant" => {
@@ -652,6 +709,14 @@ impl NativeLlmEngine {
                     }));
                 }
             }
+        }
+        if !pending_tool_images.is_empty() {
+            let mut content = vec![json!({
+                "type": "input_text",
+                "text": "Attached screenshot(s) returned by the tool call(s) above."
+            })];
+            content.append(&mut pending_tool_images);
+            input_items.push(json!({ "role": "user", "content": content }));
         }
 
         let mut body = json!({
@@ -831,14 +896,45 @@ impl NativeLlmEngine {
         let mut wire_msgs: Vec<Value> = Vec::new();
         for m in messages.iter().filter(|m| m.role != "system") {
             let (wire_role, mut content_blocks): (&str, Vec<Value>) = match m.role.as_str() {
-                "tool" => (
-                    "user",
-                    vec![json!({
-                        "type": "tool_result",
-                        "tool_use_id": m.tool_call_id.clone().unwrap_or_else(|| "tool_unknown".into()),
-                        "content": m.plain_text(),
-                    })],
-                ),
+                "tool" => {
+                    let (txt, parts) = decode_multimodal_content(&m.content);
+                    let mut tool_content_blocks: Vec<Value> = Vec::new();
+                    for p in &parts {
+                        if matches!(
+                            p.get("type").and_then(Value::as_str),
+                            Some("image" | "image_url")
+                        ) {
+                            if let Some((mime, b64)) = parse_data_url_or_raw_base64(p) {
+                                tool_content_blocks.push(json!({
+                                    "type": "image",
+                                    "source": {
+                                        "type": "base64",
+                                        "media_type": mime,
+                                        "data": b64,
+                                    }
+                                }));
+                            }
+                        }
+                    }
+                    let content_field = if tool_content_blocks.is_empty() {
+                        json!(txt)
+                    } else {
+                        let mut blocks = Vec::with_capacity(tool_content_blocks.len() + 1);
+                        if !txt.is_empty() {
+                            blocks.push(json!({ "type": "text", "text": txt }));
+                        }
+                        blocks.extend(tool_content_blocks);
+                        Value::Array(blocks)
+                    };
+                    (
+                        "user",
+                        vec![json!({
+                            "type": "tool_result",
+                            "tool_use_id": m.tool_call_id.clone().unwrap_or_else(|| "tool_unknown".into()),
+                            "content": content_field,
+                        })],
+                    )
+                }
                 "assistant" => {
                     let mut blks = Vec::new();
                     let txt = m.plain_text();
@@ -1096,19 +1192,33 @@ impl NativeLlmEngine {
                         .and_then(|id| tool_name_by_id.get(id))
                         .cloned()
                         .unwrap_or_else(|| "tool".into());
-                    let resp_val: Value = serde_json::from_str(&m.content)
+                    let (txt, raw_parts) = decode_multimodal_content(&m.content);
+                    let resp_val: Value = serde_json::from_str(&txt)
                         .ok()
                         .filter(Value::is_object)
-                        .unwrap_or_else(|| json!({ "result": m.plain_text() }));
-                    (
-                        "user",
-                        vec![json!({
-                            "functionResponse": {
-                                "name": fn_name,
-                                "response": resp_val,
+                        .unwrap_or_else(|| json!({ "result": txt }));
+                    let mut user_parts = vec![json!({
+                        "functionResponse": {
+                            "name": fn_name,
+                            "response": resp_val,
+                        }
+                    })];
+                    for p in &raw_parts {
+                        if matches!(
+                            p.get("type").and_then(Value::as_str),
+                            Some("image" | "image_url")
+                        ) {
+                            if let Some((mime, b64)) = parse_data_url_or_raw_base64(p) {
+                                user_parts.push(json!({
+                                    "inlineData": {
+                                        "mimeType": mime,
+                                        "data": b64,
+                                    }
+                                }));
                             }
-                        })],
-                    )
+                        }
+                    }
+                    ("user", user_parts)
                 }
                 _ => ("user", build_gemini_user_parts(&m.content)),
             };

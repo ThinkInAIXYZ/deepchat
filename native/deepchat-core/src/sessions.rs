@@ -17,7 +17,11 @@ use tokio_util::sync::CancellationToken;
 
 pub type CoreEventSink = Arc<dyn Fn(String, Value) + Send + Sync + 'static>;
 pub type ChatTurnTrigger =
-    Arc<dyn Fn(String, String, Vec<Value>) -> Result<Value, String> + Send + Sync>;
+    Arc<dyn Fn(String, Value) -> Result<Value, String> + Send + Sync>;
+pub type ChatSteerTrigger =
+    Arc<dyn Fn(String, Value, Option<String>) -> Result<Value, String> + Send + Sync>;
+
+const MAX_PENDING_INPUTS: usize = 10;
 
 const ARTIFACT_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 const AUDIO_TRANSCRIPTION_MAX_INPUT_BYTES: usize = 25 * 1024 * 1024;
@@ -34,6 +38,7 @@ pub struct SessionService {
     ctx: RwLock<Option<Arc<CoreRuntimeContext>>>,
     infra: RwLock<Option<Arc<InfraServices>>>,
     chat_trigger: RwLock<Option<ChatTurnTrigger>>,
+    steer_trigger: RwLock<Option<ChatSteerTrigger>>,
     llm: RwLock<Option<Arc<NativeLlmEngine>>>,
     providers: RwLock<Option<Arc<ProviderCatalogService>>>,
 }
@@ -55,6 +60,7 @@ impl SessionService {
             ctx: RwLock::new(None),
             infra: RwLock::new(None),
             chat_trigger: RwLock::new(None),
+            steer_trigger: RwLock::new(None),
             llm: RwLock::new(None),
             providers: RwLock::new(None),
         }
@@ -74,6 +80,12 @@ impl SessionService {
 
     pub fn set_chat_trigger(&self, trigger: ChatTurnTrigger) {
         if let Ok(mut g) = self.chat_trigger.write() {
+            *g = Some(trigger);
+        }
+    }
+
+    pub fn set_steer_trigger(&self, trigger: ChatSteerTrigger) {
+        if let Ok(mut g) = self.steer_trigger.write() {
             *g = Some(trigger);
         }
     }
@@ -652,6 +664,61 @@ impl SessionService {
             "createdAt": now,
             "updatedAt": now,
         }))
+    }
+
+    pub fn update_message_metadata(
+        &self,
+        message_id: &str,
+        metadata: &Value,
+    ) -> Result<Option<Value>, String> {
+        let now = now_ms();
+        let meta_str = if let Some(s) = metadata.as_str() {
+            s.to_string()
+        } else {
+            metadata.to_string()
+        };
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            conn.execute(
+                "UPDATE deepchat_messages SET metadata = ?1, updated_at = ?2 WHERE id = ?3",
+                params![meta_str, now, message_id],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })?;
+        self.get_message(message_id)
+    }
+
+    pub fn mark_pending_input_consumed(
+        &self,
+        session_id: &str,
+        item_id: &str,
+        message_id: Option<&str>,
+    ) {
+        let now = now_ms();
+        let msg_ids_json = message_id.map(|m| json!([m]).to_string());
+        let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            if let Some(mids) = msg_ids_json {
+                let _ = conn.execute(
+                    "UPDATE deepchat_pending_inputs
+                     SET state = 'consumed', consumed_at = ?1, message_ids_json = ?2, updated_at = ?1
+                     WHERE id = ?3 AND session_id = ?4",
+                    params![now, mids, item_id, session_id],
+                );
+            } else {
+                let _ = conn.execute(
+                    "UPDATE deepchat_pending_inputs
+                     SET state = 'consumed', consumed_at = ?1, updated_at = ?1
+                     WHERE id = ?2 AND session_id = ?3",
+                    params![now, item_id, session_id],
+                );
+            }
+            Ok(())
+        });
+        self.emit_pending_inputs_changed(session_id);
+    }
+
+    pub fn trigger_next_pending_queue_item(&self, session_id: &str) -> Result<bool, String> {
+        self.resume_pending_queue_internal(session_id, None)
     }
 
     pub fn update_message_content(
@@ -2103,7 +2170,17 @@ impl SessionService {
         if !message.trim().is_empty() || !files.is_empty() || has_inline_items {
             let trigger = self.chat_trigger.read().ok().and_then(|g| g.clone());
             if let Some(trig) = trigger {
-                match trig(session_id.clone(), message.to_string(), files) {
+                let mut turn_payload = json!({
+                    "text": message,
+                    "files": files,
+                });
+                if let Some(inline) = input.get("inlineItems").filter(|v| v.is_array()) {
+                    turn_payload["inlineItems"] = inline.clone();
+                }
+                if let Some(skills) = input.get("activeSkills").filter(|v| v.is_array()) {
+                    turn_payload["activeSkills"] = skills.clone();
+                }
+                match trig(session_id.clone(), turn_payload) {
                     Ok(res) => {
                         initial_turn = Some(json!({
                             "requestId": res.get("requestId").cloned().unwrap_or(Value::Null),
@@ -2380,7 +2457,11 @@ impl SessionService {
 
         let trigger = self.chat_trigger.read().ok().and_then(|g| g.clone());
         let accepted = if let Some(trig) = trigger {
-            trig(sid.to_string(), prompt_text, files).is_ok()
+            trig(
+                sid.to_string(),
+                json!({ "text": prompt_text, "files": files }),
+            )
+            .is_ok()
         } else {
             false
         };
@@ -2508,9 +2589,23 @@ impl SessionService {
         mode: &str,
     ) -> Result<Value, String> {
         let payload = normalize_pending_payload(content);
+        let existing = self.load_pending_input_rows(session_id)?;
+        let active_queue_count = existing
+            .iter()
+            .filter(|it| {
+                it["mode"].as_str() == Some("queue")
+                    && !matches!(it["state"].as_str(), Some("consumed" | "claimed"))
+            })
+            .count();
+        if mode == "queue" && active_queue_count >= MAX_PENDING_INPUTS {
+            return Err(format!(
+                "Pending input queue is full (max {MAX_PENDING_INPUTS})"
+            ));
+        }
+
         let id = format!("pinp-{}", uuid::Uuid::new_v4());
         let now = now_ms();
-        let item = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+        let mut item = with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let next_order: i64 = conn
                 .query_row(
                     "SELECT COALESCE(MAX(queue_order), -1) + 1 FROM deepchat_pending_inputs WHERE session_id = ?1",
@@ -2542,6 +2637,21 @@ impl SessionService {
             }))
         })?;
         self.emit_pending_inputs_changed(session_id);
+
+        // Race guard: if the previous turn finished just before `queuePendingInput` arrived and
+        // no blocked/retry_required item is ahead of this message, start it immediately so it
+        // never gets stranded in the queue!
+        let has_blocking_ahead = existing.iter().any(|it| {
+            it["mode"].as_str() == Some("queue")
+                && matches!(it["state"].as_str(), Some("blocked" | "retry_required"))
+        });
+        if mode == "queue"
+            && !has_blocking_ahead
+            && self.get_session_status(session_id) != "generating"
+            && self.resume_pending_queue_internal(session_id, Some(&id)).unwrap_or(false)
+        {
+            item["state"] = json!("consumed");
+        }
         Ok(json!({ "item": item }))
     }
 
@@ -2607,12 +2717,66 @@ impl SessionService {
         item_id: &str,
     ) -> Result<Value, String> {
         let now = now_ms();
-        let item = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            conn.execute(
-                "UPDATE deepchat_pending_inputs SET mode = 'steer', updated_at = ?1 WHERE id = ?2 AND session_id = ?3",
-                params![now, item_id, session_id],
+        let raw_payload: String = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            conn.query_row(
+                "SELECT payload_json FROM deepchat_pending_inputs WHERE id = ?1 AND session_id = ?2",
+                params![item_id, session_id],
+                |r| r.get(0),
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("pending input not found: {e}"))
+        })?;
+        let payload: Value =
+            serde_json::from_str(&raw_payload).unwrap_or_else(|_| json!({ "text": "" }));
+
+        // Attempt live steering into the active turn first (inserts user message immediately with
+        // unread inputReceipt, queues it into the active tool loop, and marks the pending input claimed).
+        let steer_trigger = self.steer_trigger.read().ok().and_then(|g| g.clone());
+        let mut accepted_message_id: Option<String> = None;
+        let mut steered_active = false;
+        if let Some(steer_fn) = steer_trigger {
+            if let Ok(res) = steer_fn(
+                session_id.to_string(),
+                payload.clone(),
+                Some(item_id.to_string()),
+            ) {
+                if res.get("accepted").and_then(Value::as_bool).unwrap_or(false) {
+                    steered_active = true;
+                    accepted_message_id = res
+                        .pointer("/message/id")
+                        .and_then(Value::as_str)
+                        .map(String::from);
+                }
+            }
+        }
+
+        if steered_active {
+            let msg_ids_json = accepted_message_id
+                .as_ref()
+                .map(|mid| json!([mid]).to_string());
+            let item = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                conn.execute(
+                    "UPDATE deepchat_pending_inputs
+                     SET mode = 'steer', state = 'claimed', claimed_at = ?1, message_ids_json = COALESCE(?2, message_ids_json), updated_at = ?1
+                     WHERE id = ?3 AND session_id = ?4",
+                    params![now, msg_ids_json, item_id, session_id],
+                )
+                .map_err(|e| e.to_string())?;
+                conn.query_row(
+                    "SELECT id, session_id, mode, state, payload_json, queue_order, claimed_at, consumed_at,
+                            created_at, updated_at, blocking_json, message_ids_json, assistant_message_id
+                     FROM deepchat_pending_inputs WHERE id = ?1",
+                    params![item_id],
+                    map_pending_input_row,
+                )
+                .map_err(|e| format!("pending input not found: {e}"))
+            })?;
+            self.emit_pending_inputs_changed(session_id);
+            return Ok(json!({ "item": item }));
+        }
+
+        // Fallback: if no active turn is running anymore (turn just finished), start it immediately!
+        let _ = self.resume_pending_queue_internal(session_id, Some(item_id));
+        let item = with_main_db(&self.storage, &self.main_db_handle, |conn| {
             conn.query_row(
                 "SELECT id, session_id, mode, state, payload_json, queue_order, claimed_at, consumed_at,
                         created_at, updated_at, blocking_json, message_ids_json, assistant_message_id
@@ -2682,44 +2846,83 @@ impl SessionService {
             return Ok(false);
         }
         let items = self.load_pending_input_rows(session_id)?;
-        let candidate = items.into_iter().find(|it| {
-            let state_ok = matches!(it["state"].as_str(), Some("pending" | "retry_required"));
-            let id_ok = only_item_id.is_none_or(|want| it["id"].as_str() == Some(want));
-            state_ok && id_ok
-        });
+        let candidate = if let Some(target_id) = only_item_id {
+            items.into_iter().find(|it| {
+                it["id"].as_str() == Some(target_id)
+                    && matches!(it["state"].as_str(), Some("pending" | "retry_required"))
+            })
+        } else {
+            // Respect strict FIFO ordering: only examine queued items; if the head of the queue
+            // is blocked or retry_required, pause automatic drain until the user resolves/retries it.
+            let first_queue = items.into_iter().find(|it| {
+                it["mode"].as_str() == Some("queue")
+                    && !matches!(it["state"].as_str(), Some("consumed" | "claimed"))
+            });
+            match first_queue {
+                Some(it) if it["state"].as_str() == Some("pending") => Some(it),
+                _ => None,
+            }
+        };
         let Some(item) = candidate else {
             return Ok(false);
         };
         let item_id = item["id"].as_str().unwrap_or("").to_string();
-        let text = item
-            .pointer("/payload/text")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let files: Vec<Value> = item
-            .pointer("/payload/files")
-            .and_then(Value::as_array)
+        let payload = item
+            .get("payload")
             .cloned()
-            .unwrap_or_default();
+            .unwrap_or_else(|| json!({ "text": "" }));
 
         let trigger = self.chat_trigger.read().ok().and_then(|g| g.clone());
         let Some(trig) = trigger else {
             return Ok(false);
         };
-        let res = trig(session_id.to_string(), text, files)?;
-        let now = now_ms();
-        let assistant_mid = res.get("messageId").and_then(Value::as_str);
+
+        // Transition pending -> claimed before launching so the UI removes it from the pending bar
+        // cleanly and duplicate resume clicks cannot double-send it.
+        let claim_ts = now_ms();
         let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let _ = conn.execute(
                 "UPDATE deepchat_pending_inputs
-                 SET state = 'consumed', claimed_at = ?1, consumed_at = ?1, assistant_message_id = ?2, updated_at = ?1
-                 WHERE id = ?3",
-                params![now, assistant_mid, item_id],
+                 SET state = 'claimed', claimed_at = ?1, updated_at = ?1
+                 WHERE id = ?2 AND session_id = ?3",
+                params![claim_ts, item_id, session_id],
             );
             Ok(())
         });
         self.emit_pending_inputs_changed(session_id);
-        Ok(true)
+
+        match trig(session_id.to_string(), payload) {
+            Ok(res) => {
+                let done_ts = now_ms();
+                let assistant_mid = res.get("messageId").and_then(Value::as_str);
+                let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let _ = conn.execute(
+                        "UPDATE deepchat_pending_inputs
+                         SET state = 'consumed', consumed_at = ?1, assistant_message_id = ?2, updated_at = ?1
+                         WHERE id = ?3 AND session_id = ?4",
+                        params![done_ts, assistant_mid, item_id, session_id],
+                    );
+                    Ok(())
+                });
+                self.emit_pending_inputs_changed(session_id);
+                Ok(true)
+            }
+            Err(err) => {
+                // On launch failure, preserve the item in retry_required state so nothing is lost.
+                let fail_ts = now_ms();
+                let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let _ = conn.execute(
+                        "UPDATE deepchat_pending_inputs
+                         SET state = 'retry_required', updated_at = ?1
+                         WHERE id = ?2 AND session_id = ?3",
+                        params![fail_ts, item_id, session_id],
+                    );
+                    Ok(())
+                });
+                self.emit_pending_inputs_changed(session_id);
+                Err(err)
+            }
+        }
     }
 
     async fn handle_compact_session(&self, session_id: &str) -> Result<Value, String> {

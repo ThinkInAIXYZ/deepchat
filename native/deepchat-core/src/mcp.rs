@@ -232,6 +232,20 @@ pub struct PendingInteraction {
     pub payload: Value,
 }
 
+/// Plugin-owned MCP server registered by `PluginSupervisor` (e.g. `freefall` on macOS,
+/// `cua-driver` on Windows/Linux). Advertises its `tool-catalog.json` immediately on enable
+/// without spawning the helper at idle, and lazily boots stdio on the first tool call.
+#[derive(Debug, Clone)]
+pub struct ManagedPluginMcpServer {
+    pub plugin_id: String,
+    pub server_id: String,
+    pub tool_prefix: Option<String>,
+    pub config: Value,
+    pub catalog_tools: Vec<Value>,
+    pub tool_policies: HashMap<String, String>,
+    pub start_mode: String,
+}
+
 /// Unified Rust MCP Client & App Host (Phase 4 Wave 5 + Electron 1.2.x Full Parity).
 pub struct McpService {
     storage: Arc<StorageRuntime>,
@@ -244,6 +258,7 @@ pub struct McpService {
     sandbox_registrar: Mutex<Option<SandboxRegistrar>>,
     http: reqwest::Client,
     running: AsyncMutex<HashMap<String, RunningServerState>>,
+    managed_plugin_servers: Mutex<HashMap<String, ManagedPluginMcpServer>>,
     app_bindings: Mutex<HashMap<String, McpAppBinding>>,
     app_views: Mutex<HashMap<String, McpAppViewSession>>,
     diagnostics: Mutex<HashMap<String, ServerDiagRecord>>,
@@ -281,6 +296,7 @@ impl McpService {
             sandbox_registrar: Mutex::new(None),
             http,
             running: AsyncMutex::new(HashMap::new()),
+            managed_plugin_servers: Mutex::new(HashMap::new()),
             app_bindings: Mutex::new(HashMap::new()),
             app_views: Mutex::new(HashMap::new()),
             diagnostics: Mutex::new(HashMap::new()),
@@ -1071,11 +1087,16 @@ impl McpService {
 
         // MCP JSON-RPC 2.0 handshake (strictly no `roots` capability!)
         // If initialize fails or times out, explicitly terminate & reap the child process!
+        let requested_proto = cfg
+            .get("protocolVersion")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("2025-03-26");
         let init = match handle
             .send_rpc(
                 "initialize",
                 json!({
-                    "protocolVersion": "2025-03-26",
+                    "protocolVersion": requested_proto,
                     "capabilities": {},
                     "clientInfo": { "name": "DeepChat", "version": "1.2.1" }
                 }),
@@ -1537,33 +1558,231 @@ impl McpService {
             .count()
     }
 
+    pub fn register_plugin_mcp_server(&self, spec: ManagedPluginMcpServer) {
+        if let Ok(mut g) = self.managed_plugin_servers.lock() {
+            g.insert(spec.server_id.clone(), spec);
+        }
+    }
+
+    pub fn unregister_plugin_mcp_servers_sync(&self, plugin_id: &str) -> Vec<String> {
+        let mut removed = Vec::new();
+        if let Ok(mut g) = self.managed_plugin_servers.lock() {
+            g.retain(|sid, spec| {
+                if spec.plugin_id == plugin_id {
+                    removed.push(sid.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        removed
+    }
+
+    pub async fn stop_managed_plugin_servers(&self, server_ids: Vec<String>) {
+        for sid in server_ids {
+            let _ = self.stop_server(&sid).await;
+        }
+    }
+
+    pub fn is_managed_server_running(&self, server_id: &str) -> bool {
+        self.running
+            .try_lock()
+            .map(|g| g.contains_key(server_id))
+            .unwrap_or(false)
+    }
+
+    /// Resolves plugin tool policy (`"allow" | "ask" | "deny"`) for an exposed chat tool name.
+    pub fn get_plugin_tool_policy(&self, exposed_tool_name: &str) -> Option<String> {
+        let managed = self.managed_plugin_servers.lock().ok()?;
+        for spec in managed.values() {
+            let orig_opt = match &spec.tool_prefix {
+                Some(prefix) => exposed_tool_name.strip_prefix(prefix.as_str()),
+                None => spec
+                    .tool_policies
+                    .contains_key(exposed_tool_name)
+                    .then_some(exposed_tool_name),
+            };
+            if let Some(orig) = orig_opt {
+                if let Some(decision) = spec.tool_policies.get(orig) {
+                    return Some(decision.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// Lazily spawns a plugin-managed `onDemand` MCP server if not already running.
+    pub async fn ensure_managed_server_started(&self, server_id: &str) -> Result<usize, String> {
+        {
+            let guard = self.running.lock().await;
+            if let Some(existing) = guard.get(server_id) {
+                return Ok(existing.tools.len());
+            }
+        }
+        let spec = self
+            .managed_plugin_servers
+            .lock()
+            .ok()
+            .and_then(|g| g.get(server_id).cloned())
+            .ok_or_else(|| format!("Managed plugin MCP server `{server_id}` is not registered"))?;
+
+        let identity = McpServerIdentity {
+            server_id: format!("plugin:{}:{}", spec.plugin_id, spec.server_id),
+            config_generation: 1,
+            binding_hash: Self::compute_binding_hash(&spec.config),
+        };
+        let state = self
+            .start_stdio_server(&spec.server_id, &spec.config, identity)
+            .await?;
+        let tool_count = state.tools.len();
+        self.running
+            .lock()
+            .await
+            .insert(spec.server_id.clone(), state);
+        self.record_diag(&spec.server_id, |d| {
+            d.connection_state = "running".into();
+            d.lifecycle_status = "connected".into();
+            d.last_error = None;
+            d.era = "modern".into();
+        });
+        self.emit_server_status(&spec.server_id, "connected", true, Some("on-demand"), None, None);
+        Ok(tool_count)
+    }
+
+    /// Invokes a tool on a registered plugin-managed MCP server, starting it on demand if needed.
+    pub async fn call_managed_plugin_tool(
+        &self,
+        server_id: &str,
+        original_tool_name: &str,
+        args: Value,
+    ) -> Result<Value, String> {
+        let policy = self
+            .managed_plugin_servers
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.get(server_id)
+                    .and_then(|s| s.tool_policies.get(original_tool_name).cloned())
+            });
+        if policy.as_deref() == Some("deny") {
+            return Err(format!(
+                "Tool `{original_tool_name}` on `{server_id}` is denied by plugin policy"
+            ));
+        }
+
+        self.ensure_managed_server_started(server_id).await?;
+        match self.call_tool(server_id, original_tool_name, args.clone()).await {
+            Ok(v) => Ok(v),
+            Err(err)
+                if err.contains("closed stdout")
+                    || err.contains("stdio write failed")
+                    || err.contains("stdio read failed") =>
+            {
+                // Stale helper process exited; cleanly respawn once and retry.
+                let _ = self.stop_server(server_id).await;
+                self.ensure_managed_server_started(server_id).await?;
+                self.call_tool(server_id, original_tool_name, args).await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     /// Lists all active MCP tools formatted for `NativeLlmEngine` chat completions.
     pub async fn list_active_tool_definitions_for_chat(&self) -> Vec<ToolDefinition> {
-        if !self.get_mcp_enabled_sync() {
-            return Vec::new();
-        }
+        let mcp_enabled = self.get_mcp_enabled_sync();
         let running = self.running.lock().await;
-        Self::collect_chat_tools(&running)
+        let managed_snapshot = self
+            .managed_plugin_servers
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        Self::collect_chat_tools(&running, &managed_snapshot, mcp_enabled)
     }
 
     pub fn list_active_tool_definitions_for_chat_sync(&self) -> Vec<ToolDefinition> {
-        if !self.get_mcp_enabled_sync() {
-            return Vec::new();
+        let mcp_enabled = self.get_mcp_enabled_sync();
+        let running_opt = self.running.try_lock().ok();
+        let managed_snapshot = self
+            .managed_plugin_servers
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        match running_opt {
+            Some(running) => Self::collect_chat_tools(&running, &managed_snapshot, mcp_enabled),
+            None => Self::collect_managed_chat_tools(None, &managed_snapshot),
         }
-        let Ok(running) = self.running.try_lock() else {
-            return Vec::new();
-        };
-        Self::collect_chat_tools(&running)
     }
 
-    fn collect_chat_tools(running: &HashMap<String, RunningServerState>) -> Vec<ToolDefinition> {
+    fn collect_chat_tools(
+        running: &HashMap<String, RunningServerState>,
+        managed: &HashMap<String, ManagedPluginMcpServer>,
+        mcp_enabled: bool,
+    ) -> Vec<ToolDefinition> {
         let mut out = Vec::new();
-        for state in running.values() {
-            for t in &state.tools {
-                let name = t.get("name").and_then(Value::as_str).unwrap_or("");
-                if name.is_empty() {
+        if mcp_enabled {
+            for (sname, state) in running {
+                if managed.contains_key(sname) {
                     continue;
                 }
+                for t in &state.tools {
+                    let name = t.get("name").and_then(Value::as_str).unwrap_or("");
+                    if name.is_empty() {
+                        continue;
+                    }
+                    let description = t
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let parameters = t
+                        .get("inputSchema")
+                        .cloned()
+                        .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+                    out.push(ToolDefinition {
+                        name: name.to_string(),
+                        description,
+                        parameters,
+                    });
+                }
+            }
+        }
+        out.extend(Self::collect_managed_chat_tools(Some(running), managed));
+        out
+    }
+
+    fn collect_managed_chat_tools(
+        running: Option<&HashMap<String, RunningServerState>>,
+        managed: &HashMap<String, ManagedPluginMcpServer>,
+    ) -> Vec<ToolDefinition> {
+        let mut out = Vec::new();
+        let mut server_ids: Vec<&String> = managed.keys().collect();
+        server_ids.sort();
+        for sid in server_ids {
+            let Some(spec) = managed.get(sid) else {
+                continue;
+            };
+            let live_tools = running
+                .and_then(|r| r.get(sid))
+                .map(|st| &st.tools)
+                .filter(|v| !v.is_empty());
+            let source_tools = live_tools.unwrap_or(&spec.catalog_tools);
+            for t in source_tools {
+                let orig_name = t.get("name").and_then(Value::as_str).unwrap_or("");
+                if orig_name.is_empty() {
+                    continue;
+                }
+                if spec
+                    .tool_policies
+                    .get(orig_name)
+                    .is_some_and(|p| p == "deny")
+                {
+                    continue;
+                }
+                let exposed_name = match &spec.tool_prefix {
+                    Some(prefix) => format!("{prefix}{orig_name}"),
+                    None => orig_name.to_string(),
+                };
                 let description = t
                     .get("description")
                     .and_then(Value::as_str)
@@ -1571,10 +1790,11 @@ impl McpService {
                     .to_string();
                 let parameters = t
                     .get("inputSchema")
+                    .or_else(|| t.get("input_schema"))
                     .cloned()
                     .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
                 out.push(ToolDefinition {
-                    name: name.to_string(),
+                    name: exposed_name,
                     description,
                     parameters,
                 });
@@ -1583,13 +1803,50 @@ impl McpService {
         out
     }
 
-    /// Invokes an MCP tool from the chat agent loop; searches running servers when `server_name` is `None`.
+    /// Invokes an MCP tool from the chat agent loop; checks plugin-managed `onDemand` servers
+    /// first, then searches running servers when `server_name` is `None`.
     pub async fn call_tool_for_chat(
         &self,
         server_name: Option<&str>,
         tool_name: &str,
         args: &Value,
     ) -> Result<Value, String> {
+        let managed_match: Option<(String, String)> = {
+            let managed = self.managed_plugin_servers.lock().ok();
+            managed.and_then(|g| {
+                if let Some(sname) = server_name.filter(|s| !s.is_empty()) {
+                    if let Some(spec) = g.get(sname) {
+                        let orig = spec
+                            .tool_prefix
+                            .as_deref()
+                            .and_then(|p| tool_name.strip_prefix(p))
+                            .unwrap_or(tool_name);
+                        return Some((spec.server_id.clone(), orig.to_string()));
+                    }
+                }
+                for spec in g.values() {
+                    if let Some(prefix) = &spec.tool_prefix {
+                        if let Some(orig) = tool_name.strip_prefix(prefix.as_str()) {
+                            return Some((spec.server_id.clone(), orig.to_string()));
+                        }
+                    } else if spec
+                        .catalog_tools
+                        .iter()
+                        .any(|t| t.get("name").and_then(Value::as_str) == Some(tool_name))
+                    {
+                        return Some((spec.server_id.clone(), tool_name.to_string()));
+                    }
+                }
+                None
+            })
+        };
+
+        if let Some((sid, orig_name)) = managed_match {
+            return self
+                .call_managed_plugin_tool(&sid, &orig_name, args.clone())
+                .await;
+        }
+
         let target_server = if let Some(s) = server_name.filter(|s| !s.is_empty()) {
             s.to_string()
         } else {

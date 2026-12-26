@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime};
 use tokio::process::Command;
 
@@ -220,6 +220,7 @@ pub struct SkillService {
     storage: Arc<StorageRuntime>,
     main_db_handle: String,
     ctx: OnceLock<Arc<CoreRuntimeContext>>,
+    enabled_plugins_provider: RwLock<Option<Arc<dyn Fn() -> HashSet<String> + Send + Sync>>>,
     mutation_lock: Mutex<()>,
     session_snapshots: Mutex<HashMap<String, Vec<String>>>,
     last_discoveries: Mutex<Vec<Value>>,
@@ -232,6 +233,7 @@ impl SkillService {
             storage,
             main_db_handle,
             ctx: OnceLock::new(),
+            enabled_plugins_provider: RwLock::new(None),
             mutation_lock: Mutex::new(()),
             session_snapshots: Mutex::new(HashMap::new()),
             last_discoveries: Mutex::new(Vec::new()),
@@ -241,6 +243,19 @@ impl SkillService {
 
     pub fn set_ctx(&self, ctx: Arc<CoreRuntimeContext>) {
         let _ = self.ctx.set(ctx);
+    }
+
+    pub fn set_enabled_plugins_provider(
+        &self,
+        provider: Arc<dyn Fn() -> HashSet<String> + Send + Sync>,
+    ) {
+        if let Ok(mut g) = self.enabled_plugins_provider.write() {
+            *g = Some(provider);
+        }
+    }
+
+    pub fn notify_catalog_changed(&self) {
+        self.emit_catalog_changed("updated", None, None);
     }
 
     fn http_client(&self, timeout_secs: u64) -> reqwest::Client {
@@ -308,28 +323,42 @@ impl SkillService {
         let mut roots = Vec::new();
         if let Some(ctx) = self.ctx.get() {
             for cand in [
-                ctx.app_path.join("plugins"),
-                ctx.resources_path.join("plugins"),
+                ctx.app_path.join("core").join("plugins"),
+                ctx.resources_path.join("core").join("plugins"),
                 ctx.resources_path.join("..").join("plugins"),
+                ctx.resources_path.join("plugins"),
+                ctx.app_path.join("plugins"),
+                ctx.app_path.join("..").join("plugins"),
+                ctx.app_path.join("..").join("..").join("plugins"),
             ] {
-                if cand.is_dir() && !roots.contains(&cand) {
-                    roots.push(cand);
+                if cand.is_dir() {
+                    let canon = std::fs::canonicalize(&cand).unwrap_or(cand);
+                    if !roots.contains(&canon) {
+                        roots.push(canon);
+                    }
                 }
             }
-        } else if let Ok(cwd) = std::env::current_dir() {
+        }
+        if let Ok(cwd) = std::env::current_dir() {
             for cand in [
                 cwd.join("plugins"),
                 cwd.join("..").join("plugins"),
                 cwd.join("..").join("..").join("plugins"),
             ] {
-                if cand.is_dir() && !roots.contains(&cand) {
-                    roots.push(cand);
+                if cand.is_dir() {
+                    let canon = std::fs::canonicalize(&cand).unwrap_or(cand);
+                    if !roots.contains(&canon) {
+                        roots.push(canon);
+                    }
                 }
             }
         }
         let user_plugins = self.storage.user_data_dir.join("plugins");
         if user_plugins.is_dir() {
-            roots.push(user_plugins);
+            let canon = std::fs::canonicalize(&user_plugins).unwrap_or(user_plugins);
+            if !roots.contains(&canon) {
+                roots.push(canon);
+            }
         }
         roots
     }
@@ -401,7 +430,17 @@ impl SkillService {
             }
         }
 
-        // Layer 2: Plugin skills
+        // Layer 2: Plugin skills (filtered strictly by platform support and enabled status!)
+        let current_os = match std::env::consts::OS {
+            "macos" => "darwin",
+            "windows" => "win32",
+            other => other,
+        };
+        let enabled_plugins: Option<HashSet<String>> = self
+            .enabled_plugins_provider
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|f| f()));
         for plugins_root in self.resolve_plugin_roots() {
             if let Ok(entries) = std::fs::read_dir(&plugins_root) {
                 for entry in entries.flatten() {
@@ -413,9 +452,21 @@ impl SkillService {
                     if !skills_dir.is_dir() {
                         continue;
                     }
-                    let plugin_id = read_plugin_id_from_dir(&pdir).unwrap_or_else(|| {
-                        entry.file_name().to_string_lossy().into_owned()
-                    });
+                    let (plugin_id, platforms) = read_plugin_manifest_info(&pdir)
+                        .unwrap_or_else(|| {
+                            (
+                                entry.file_name().to_string_lossy().into_owned(),
+                                Vec::new(),
+                            )
+                        });
+                    if !platforms.is_empty() && !platforms.iter().any(|p| p == current_os) {
+                        continue;
+                    }
+                    if let Some(ref enabled_set) = enabled_plugins {
+                        if !enabled_set.contains(&plugin_id) {
+                            continue;
+                        }
+                    }
                     for sk in scan_skills_directory(
                         &skills_dir,
                         "builtin",
@@ -821,7 +872,7 @@ impl SkillService {
     /// Formats the active skills for `conversation_id` into a system-prompt injection block
     /// for `ChatService`. Returns an empty string if no skills are active.
     pub fn get_active_skills_prompt(&self, conversation_id: &str) -> String {
-        let active_names = self
+        let mut active_names = self
             .load_session_active_skills_from_db(conversation_id)
             .or_else(|| {
                 self.session_snapshots
@@ -830,10 +881,24 @@ impl SkillService {
                     .and_then(|g| g.get(conversation_id).cloned())
             })
             .unwrap_or_default();
+        let all = self.discover_all_skills(None);
+        let disabled = self.load_disabled_set();
+
+        // Automatically attach enabled plugin agent-scoped skills (e.g. `computer-use` from
+        // Freefall/CUA) when the plugin is enabled and the user has not explicitly disabled the skill.
+        for sk in &all {
+            if sk.managed_by == "plugin"
+                && sk.name == "computer-use"
+                && !disabled.contains(&sk.name)
+                && !active_names.contains(&sk.name)
+            {
+                active_names.push(sk.name.clone());
+            }
+        }
+
         if active_names.is_empty() {
             return String::new();
         }
-        let all = self.discover_all_skills(None);
         let mut sections = Vec::new();
         for name in active_names {
             if let Some(sk) = all.iter().find(|s| s.name == name) {
@@ -2484,7 +2549,7 @@ fn scan_skills_directory(
     out
 }
 
-fn read_plugin_id_from_dir(dir: &Path) -> Option<String> {
+fn read_plugin_manifest_info(dir: &Path) -> Option<(String, Vec<String>)> {
     for rel in ["plugin.json", ".codex-plugin/plugin.json"] {
         let p = dir.join(rel);
         if let Ok(raw) = std::fs::read_to_string(&p) {
@@ -2495,7 +2560,17 @@ fn read_plugin_id_from_dir(dir: &Path) -> Option<String> {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    return Some(id.to_string());
+                    let platforms = v
+                        .pointer("/engines/platforms")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(String::from)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    return Some((id.to_string(), platforms));
                 }
             }
         }

@@ -152,6 +152,11 @@ export interface ChatMessageItem {
   traceCount?: number
   variantGroupId?: string
   inlineItems?: UserMessageInlineItem[]
+  inputReceipt?: {
+    mode: 'steer'
+    readAt: number | null
+    delivery?: 'accepted' | 'applied' | 'failed' | 'unknown'
+  }
   variants?: ChatMessageItem[]
   blocks: ChatMessageBlock[]
 }
@@ -211,6 +216,7 @@ onActiveSessionChange((sessionId) => {
 })
 export const pendingQueue = signal<string[]>([])
 export const pendingInputsBySession = signal<Record<string, PendingSessionInputRecord[]>>({})
+export const pendingResumeAvailableBySession = signal<Record<string, boolean>>({})
 export const pendingApprovals = signal<PendingApprovalItem[]>([])
 export const mermaidCustomRenderer = signal<MermaidRendererFn | null>(null)
 export const infographicCustomRenderer = signal<MermaidRendererFn | null>(null)
@@ -298,7 +304,17 @@ export interface ChatSearchMatch {
 export const activePendingInputs = computed<PendingSessionInputRecord[]>(() => {
   const sid = activeSessionId()
   if (!sid) return []
-  return (pendingInputsBySession()[sid] ?? []).filter((item) => item.state !== 'consumed')
+  return (pendingInputsBySession()[sid] ?? []).filter(
+    (item) => item.mode === 'queue' && item.state !== 'consumed' && item.state !== 'claimed'
+  )
+})
+
+export const activePendingResumeAvailable = computed<boolean>(() => {
+  const sid = activeSessionId()
+  if (!sid) return false
+  if (isActiveStreaming()) return false
+  if (pendingResumeAvailableBySession()[sid]) return true
+  return activePendingInputs().some((item) => item.state === 'pending')
 })
 
 export function resolveAgentOrModelDisplayName(options: {
@@ -1388,6 +1404,24 @@ export function mapPersistedMessageRecord(
     (typeof meta.retryOfMessageId === 'string' && meta.retryOfMessageId) ||
     undefined
 
+  const rawReceipt =
+    meta.inputReceipt && typeof meta.inputReceipt === 'object'
+      ? (meta.inputReceipt as Record<string, unknown>)
+      : null
+  const inputReceipt: ChatMessageItem['inputReceipt'] =
+    rawReceipt && rawReceipt.mode === 'steer'
+      ? {
+          mode: 'steer',
+          readAt: typeof rawReceipt.readAt === 'number' ? rawReceipt.readAt : null,
+          ...(rawReceipt.delivery === 'accepted' ||
+          rawReceipt.delivery === 'applied' ||
+          rawReceipt.delivery === 'failed' ||
+          rawReceipt.delivery === 'unknown'
+            ? { delivery: rawReceipt.delivery }
+            : {})
+        }
+      : undefined
+
   return {
     id: raw.id,
     sessionId,
@@ -1404,6 +1438,7 @@ export function mapPersistedMessageRecord(
     traceCount: typeof raw.traceCount === 'number' ? raw.traceCount : undefined,
     variantGroupId,
     inlineItems,
+    inputReceipt,
     blocks
   }
 }
@@ -1663,15 +1698,37 @@ export async function refreshPendingInputs(sessionId: string): Promise<void> {
     const res = await createSessionClient().listPendingInputs(sessionId)
     const items = Array.isArray(res?.items) ? (res.items as PendingSessionInputRecord[]) : []
     pendingInputsBySession.update((map) => ({ ...map, [sessionId]: items }))
+    pendingResumeAvailableBySession.update((map) => ({
+      ...map,
+      [sessionId]: Boolean(res?.resumeAvailable)
+    }))
     if (sessionId === activeSessionId()) {
       pendingQueue.set(
         items
-          .filter((it) => it.state !== 'consumed')
+          .filter((it) => it.mode === 'queue' && it.state !== 'consumed' && it.state !== 'claimed')
           .map((it) => it.payload?.text || '[Attachment]')
       )
     }
   } catch {
     // ignore
+  }
+}
+
+export async function resumeQueuedInputs(sessionId: string): Promise<void> {
+  if (coreStatus().state !== 'ready') return
+  try {
+    await createSessionClient().resumePendingQueue(sessionId)
+    await refreshPendingInputs(sessionId)
+    if (sessionId === activeSessionId()) {
+      autoFollow.set(true)
+      scrollToBottomTick.update((n) => n + 1)
+    }
+  } catch (error) {
+    pushToast({
+      title: tr('chat.pendingInput.resumeFailed'),
+      description: error instanceof Error ? error.message : String(error),
+      tone: 'error'
+    })
   }
 }
 
@@ -1694,9 +1751,13 @@ export async function steerQueuedInputItem(sessionId: string, itemId: string): P
   try {
     await createSessionClient().steerPendingInput(sessionId, itemId)
     await refreshPendingInputs(sessionId)
+    if (sessionId === activeSessionId()) {
+      autoFollow.set(true)
+      scrollToBottomTick.update((n) => n + 1)
+    }
   } catch (error) {
     pushToast({
-      title: tr('common.error.operationFailed'),
+      title: tr('chat.pendingInput.steerFailed'),
       description: error instanceof Error ? error.message : String(error),
       tone: 'error'
     })
@@ -2590,6 +2651,10 @@ export function subscribeChatStreamEvents(): () => void {
           }
           if (incoming.some((m) => m.role === 'assistant' && m.isStreaming)) {
             clearPendingTurnAck(sid)
+            setSessionGeneratingState(sid, true, 'generating')
+            if (sid === activeSessionId() && autoFollow()) {
+              scrollToBottomTick.update((n) => n + 1)
+            }
           }
           return {
             ...map,
@@ -2784,11 +2849,19 @@ export function subscribeChatStreamEvents(): () => void {
       chatClient.onStreamCompleted((payload) => {
         const sid = payload.sessionId
         if (!sid) return
-        clearPendingTurnAck(sid)
+        const tracker = getStreamTracker(sid)
+        const newerRequestActive = Boolean(
+          tracker.currentRequestId &&
+          payload.requestId &&
+          tracker.currentRequestId !== payload.requestId
+        )
         settleStreamRequest(sid, payload.requestId)
         bumpSessionMutationRevision(sid)
         pruneInteractionKeysForSession(sid)
-        setSessionGeneratingState(sid, false, sid === activeSessionId() ? 'idle' : 'completed')
+        if (!newerRequestActive) {
+          clearPendingTurnAck(sid)
+          setSessionGeneratingState(sid, false, sid === activeSessionId() ? 'idle' : 'completed')
+        }
         messagesBySession.update((map) => {
           const list = map[sid] ?? []
           const targetIdx = findStreamingAssistantIndex(list, payload.messageId)
@@ -2802,9 +2875,10 @@ export function subscribeChatStreamEvents(): () => void {
           }
           return { ...map, [sid]: next }
         })
-        if (sid === activeSessionId()) {
+        if (!newerRequestActive && sid === activeSessionId()) {
           void loadSessionMessages(sid)
         }
+        void refreshPendingInputs(sid)
       })
     )
 
@@ -2812,11 +2886,19 @@ export function subscribeChatStreamEvents(): () => void {
       chatClient.onStreamFailed((payload) => {
         const sid = payload.sessionId
         if (!sid) return
-        clearPendingTurnAck(sid)
+        const tracker = getStreamTracker(sid)
+        const newerRequestActive = Boolean(
+          tracker.currentRequestId &&
+          payload.requestId &&
+          tracker.currentRequestId !== payload.requestId
+        )
         settleStreamRequest(sid, payload.requestId)
         bumpSessionMutationRevision(sid)
         pruneInteractionKeysForSession(sid)
-        setSessionGeneratingState(sid, false, 'error')
+        if (!newerRequestActive) {
+          clearPendingTurnAck(sid)
+          setSessionGeneratingState(sid, false, 'error')
+        }
         const errText = payload.error ?? 'Generation failed'
         const sessionMeta = sessions().find((s) => s.id === sid)
         const providerId = sessionMeta?.providerId || selectedProviderId() || undefined
@@ -2884,9 +2966,10 @@ export function subscribeChatStreamEvents(): () => void {
             ])
           }
         })
-        if (sid === activeSessionId()) {
+        if (!newerRequestActive && sid === activeSessionId()) {
           void loadSessionMessages(sid)
         }
+        void refreshPendingInputs(sid)
       })
     )
 

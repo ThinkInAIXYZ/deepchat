@@ -1,5 +1,6 @@
 import { cleanup, effect, keymap, signal, Text, token, View } from 'nsh'
 import { Button as BaseButton, Input as BaseInput } from 'nsh/base'
+import { MAX_PENDING_INPUTS } from '@shared/pendingInput'
 import {
   coreStatus,
   createSessionClient,
@@ -12,9 +13,11 @@ import { traceDebugEnabled, uiFontScale } from '../../stores/app'
 import {
   activePendingInputs,
   activePendingInteraction,
+  activePendingResumeAvailable,
   clearSessionMessages,
   deleteQueuedInputItem,
   moveQueuedInputItem,
+  resumeQueuedInputs,
   retryQueuedInputItem,
   steerQueuedInputItem,
   syncChatSearchSession
@@ -459,11 +462,28 @@ export function ChatView() {
           <View class="w-full gap-1.5" style={{ maxWidth: 780 }}>
             <View class="flex-row items-center justify-between">
               <View class="flex-row items-center gap-1.5">
-                <Badge label={`Queued (${activePendingInputs().length})`} variant="secondary" />
-                <Text class="text-xs text-muted-foreground">
-                  Waiting to send after the current response completes
-                </Text>
+                <Badge
+                  label={tr('chat.pendingInput.queueCount', {
+                    count: activePendingInputs().length,
+                    max: MAX_PENDING_INPUTS
+                  })}
+                  variant="secondary"
+                />
               </View>
+              <If when={activePendingResumeAvailable()}>
+                <BaseButton
+                  testID="pending-input-resume-btn"
+                  accessibilityLabel={tr('chat.pendingInput.resume')}
+                  onPress={() => {
+                    const sid = activeSessionId()
+                    if (sid) void resumeQueuedInputs(sid)
+                  }}
+                  class="h-6 px-2 rounded flex-row items-center gap-1 hover:bg-accent"
+                >
+                  <Icon name="play" size={11} color={token('primary')} />
+                  <Text class="text-xs text-primary">{tr('chat.pendingInput.resume')}</Text>
+                </BaseButton>
+              </If>
             </View>
             <Each of={activePendingInputs()}>
               {(item, idx) => (
@@ -474,16 +494,26 @@ export function ChatView() {
                   <View class="flex-row items-center gap-2 flex-1 min-w-0">
                     <Text class="text-xs text-muted-foreground">#{idx() + 1}</Text>
                     <Text class="text-xs text-foreground flex-1 truncate">
-                      {item().payload?.text || '[Attachment]'}
+                      {item().payload?.text ||
+                        tr('chat.pendingInput.attachmentsOnly', {
+                          count: item().payload?.files?.length ?? 1
+                        })}
                     </Text>
                     <If when={item().state === 'blocked' || item().state === 'retry_required'}>
-                      <Badge label={item().state} variant="warning" />
+                      <Badge
+                        label={
+                          item().state === 'retry_required'
+                            ? tr('chat.pendingInput.retryRequired')
+                            : tr('chat.attachments.pending.blocked')
+                        }
+                        variant="warning"
+                      />
                     </If>
                   </View>
                   <View class="flex-row items-center gap-0.5 shrink-0">
                     <If when={item().state === 'retry_required' || item().state === 'blocked'}>
                       <BaseButton
-                        accessibilityLabel="Retry queued input"
+                        accessibilityLabel={tr('chat.pendingInput.retry')}
                         onPress={() => void retryQueuedInputItem(item().sessionId, item().id)}
                         class="h-6 w-6 rounded hover:bg-accent items-center justify-center"
                       >
@@ -492,7 +522,7 @@ export function ChatView() {
                     </If>
                     <If when={idx() > 0}>
                       <BaseButton
-                        accessibilityLabel="Move queued input up"
+                        accessibilityLabel={tr('chat.pendingInput.reorder')}
                         onPress={() =>
                           void moveQueuedInputItem(item().sessionId, item().id, idx() - 1)
                         }
@@ -503,7 +533,7 @@ export function ChatView() {
                     </If>
                     <If when={idx() < activePendingInputs().length - 1}>
                       <BaseButton
-                        accessibilityLabel="Move queued input down"
+                        accessibilityLabel={tr('chat.pendingInput.reorder')}
                         onPress={() =>
                           void moveQueuedInputItem(item().sessionId, item().id, idx() + 1)
                         }
@@ -513,15 +543,16 @@ export function ChatView() {
                       </BaseButton>
                     </If>
                     <BaseButton
-                      accessibilityLabel="Send now (steer)"
+                      testID={`pending-input-steer-${item().id}`}
+                      accessibilityLabel={tr('chat.pendingInput.toSteer')}
                       onPress={() => void steerQueuedInputItem(item().sessionId, item().id)}
                       class="h-6 px-1.5 rounded hover:bg-accent items-center justify-center"
                     >
-                      <Text class="text-xs text-primary">Steer</Text>
+                      <Text class="text-xs text-primary">{tr('chat.pendingInput.steer')}</Text>
                     </BaseButton>
                     <BaseButton
                       testID={`pending-input-remove-${item().id}`}
-                      accessibilityLabel="Remove queued input"
+                      accessibilityLabel={tr('chat.pendingInput.remove')}
                       onPress={() => void deleteQueuedInputItem(item().sessionId, item().id)}
                       class="h-6 w-6 rounded hover:bg-accent items-center justify-center"
                     >

@@ -1051,6 +1051,18 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
         />
 
         <If when={isActiveStreaming()}>
+          <If when={props.canSend}>
+            <BaseButton
+              testID="composer-queue-send-btn"
+              accessibilityLabel={tr('chat.input.send')}
+              onPress={() => {
+                if (props.canSend) props.onSend()
+              }}
+              class="h-8 w-8 rounded-lg bg-primary items-center justify-center transition-colors duration-150 hover:opacity-90"
+            >
+              <Icon name="arrow-up" size={16} color={token('primary-foreground')} />
+            </BaseButton>
+          </If>
           <BaseButton
             testID="composer-stop-btn"
             accessibilityLabel={tr('chat.input.stop')}

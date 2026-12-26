@@ -1670,6 +1670,56 @@ export function MessageCard(props: { message: ChatMessageItem }) {
       (item): item is Extract<typeof item, { type: 'session' }> => item.type === 'session'
     )
 
+  // Mirror Electron MessageItemUser.vue: show "未读" while waiting to be read by the active loop,
+  // transition to "已读" when readAt is stamped, and auto-fade 1500ms after readAt.
+  const READ_RECEIPT_VISIBLE_MS = 1500
+  const userReceiptState = signal<'unread' | 'read' | null>(null)
+  let userReceiptTimer: ReturnType<typeof setTimeout> | null = null
+
+  effect(() => {
+    if (userReceiptTimer) {
+      clearTimeout(userReceiptTimer)
+      userReceiptTimer = null
+    }
+    const msg = props.message
+    const receipt = msg.role === 'user' ? msg.inputReceipt : undefined
+    if (!receipt || msg.status === 'error') {
+      queueMicrotask(() => userReceiptState.set(null))
+      return
+    }
+    if (receipt.readAt === null || receipt.readAt === undefined) {
+      queueMicrotask(() => userReceiptState.set('unread'))
+      return
+    }
+    const remaining = receipt.readAt + READ_RECEIPT_VISIBLE_MS - Date.now()
+    if (remaining <= 0) {
+      queueMicrotask(() => userReceiptState.set(null))
+      return
+    }
+    queueMicrotask(() => userReceiptState.set('read'))
+    userReceiptTimer = setTimeout(() => {
+      userReceiptState.set(null)
+      userReceiptTimer = null
+    }, remaining)
+  })
+
+  cleanup(() => {
+    if (userReceiptTimer) {
+      clearTimeout(userReceiptTimer)
+      userReceiptTimer = null
+    }
+  })
+
+  const userReceiptLabel = () => {
+    const receipt = props.message.inputReceipt
+    if (receipt?.delivery) {
+      return tr(`chat.acpExtensions.steer_${receipt.delivery}` as never)
+    }
+    const st = userReceiptState()
+    if (!st) return null
+    return st === 'read' ? tr('chat.messageReceipt.read') : tr('chat.messageReceipt.unread')
+  }
+
   const stepVariant = (delta: 1 | -1) => {
     const list = variants()
     if (list.length <= 1) return
@@ -1689,6 +1739,16 @@ export function MessageCard(props: { message: ChatMessageItem }) {
           </View>
           <View class="flex-1 items-end gap-1">
             <View class="flex-row items-center gap-2">
+              <If when={userReceiptLabel()}>
+                {(label) => (
+                  <Text
+                    testID={`user-message-receipt-${props.message.id}`}
+                    class="text-xs text-muted-foreground"
+                  >
+                    {label()}
+                  </Text>
+                )}
+              </If>
               <Text class="text-xs text-muted-foreground">
                 {formatMessageTime(props.message.createdAt)}
               </Text>

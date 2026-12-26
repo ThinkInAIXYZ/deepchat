@@ -5,6 +5,7 @@ import type { HistorySearchHit } from '@shared/contracts/routes/sessions.routes'
 import {
   bootstrapNshCore,
   coreStatus,
+  createBrowserClient,
   createSessionClient,
   installNshApiBridge,
   offlinePreviewMode,
@@ -35,6 +36,7 @@ import {
   commandPaletteOpen,
   freefallGuideSlot,
   mcpOverlaysSlot,
+  openSidePanel,
   pluginsHubOpen,
   pluginsHubSlot,
   registerSidebarAnimator,
@@ -99,6 +101,16 @@ export function AppShell(props: AppShellProps) {
   })
 
   const stopStream = subscribeChatStreamEvents()
+  let stopBrowserOpen = () => {}
+  try {
+    stopBrowserOpen = createBrowserClient().onOpenRequested((ev) => {
+      if (ev.source === 'agent' && ev.sessionId && ev.sessionId === activeSessionId()) {
+        openSidePanel('browser')
+      }
+    })
+  } catch {
+    // standalone offline test mode
+  }
   const stopHostReq = onHostRequest((req) => {
     if (req.method === 'database.requestUnlock' || req.method === 'database.requestRecovery') {
       pendingUnlockRequest.set(req)
@@ -122,6 +134,7 @@ export function AppShell(props: AppShellProps) {
     if (paletteSearchTimer) clearTimeout(paletteSearchTimer)
     disposeAppShortcuts()
     stopStream()
+    stopBrowserOpen()
     stopHostReq()
     stopDesktop()
   })

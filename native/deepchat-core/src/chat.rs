@@ -51,11 +51,19 @@ struct PendingInteractionEntry {
     tx: oneshot::Sender<ToolInteractionDecision>,
 }
 
+#[derive(Debug, Clone)]
+struct SteeredInputEntry {
+    text: String,
+    files: Vec<Value>,
+    message_id: String,
+    pending_input_id: Option<String>,
+}
+
 struct ActiveTurn {
     request_id: String,
     submission_id: Option<String>,
     cancel: CancellationToken,
-    steered_inputs: Mutex<Vec<String>>,
+    steered_inputs: Mutex<Vec<SteeredInputEntry>>,
 }
 
 #[derive(Debug, Clone)]
@@ -82,6 +90,7 @@ pub struct ChatService {
     run_records: Arc<Mutex<HashMap<String, RunRecord>>>, // runId -> record
     tool_executor: RwLock<Option<ToolExecutorCallback>>,
     tool_lister: RwLock<Option<ToolListerCallback>>,
+    tool_policy_checker: RwLock<Option<Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>>,
     system_prompt_builder: RwLock<Option<SystemPromptBuilder>>,
     ocr_extractor: RwLock<Option<OcrExtractorCallback>>,
     acp_turn_runner: RwLock<Option<AcpTurnRunner>>,
@@ -106,6 +115,7 @@ impl ChatService {
             run_records: Arc::new(Mutex::new(HashMap::new())),
             tool_executor: RwLock::new(None),
             tool_lister: RwLock::new(None),
+            tool_policy_checker: RwLock::new(None),
             system_prompt_builder: RwLock::new(None),
             ocr_extractor: RwLock::new(None),
             acp_turn_runner: RwLock::new(None),
@@ -127,6 +137,15 @@ impl ChatService {
     pub fn set_tool_lister(&self, lister: ToolListerCallback) {
         if let Ok(mut g) = self.tool_lister.write() {
             *g = Some(lister);
+        }
+    }
+
+    pub fn set_tool_policy_checker(
+        &self,
+        checker: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    ) {
+        if let Ok(mut g) = self.tool_policy_checker.write() {
+            *g = Some(checker);
         }
     }
 
@@ -361,10 +380,11 @@ impl ChatService {
         let remembered_tools = Arc::clone(&self.remembered_tools_by_session);
         let run_records = Arc::clone(&self.run_records);
         let tool_executor = self.tool_executor.read().ok().and_then(|g| g.clone());
+        let tool_policy_checker = self.tool_policy_checker.read().ok().and_then(|g| g.clone());
         let acp_runner = self.acp_turn_runner.read().ok().and_then(|g| g.clone());
         let sid = session_id.to_string();
         let req_id_clone = request_id.clone();
-        let msg_id_clone = assistant_msg_id.clone();
+        let mut msg_id_clone = assistant_msg_id.clone();
         let raw_content_owned = raw_content.clone();
         let prompt_for_title = user_text.clone();
 
@@ -601,6 +621,33 @@ impl ChatService {
                         }
 
                         if completion.tool_calls.is_empty() {
+                            // If a user steered mid-stream while the model was producing its answer,
+                            // finalize the pre-steer assistant message, flip steered receipt unread -> read,
+                            // start a fresh assistant message chronologically after the steered user message,
+                            // and continue the loop so the model addresses it!
+                            let consumed_steer = drain_and_mark_steered_inputs(
+                                &turn,
+                                &sessions,
+                                &events,
+                                &sid,
+                                &req_id_clone,
+                                &provider_id,
+                                &model_id,
+                                &revision,
+                                caps.vision,
+                                ocr_extractor.as_ref(),
+                                &mut msg_id_clone,
+                                &mut completed_blocks,
+                                &mut current_messages,
+                                if !completion.text.is_empty() {
+                                    Some(completion.text.as_str())
+                                } else {
+                                    None
+                                },
+                            );
+                            if consumed_steer {
+                                continue;
+                            }
                             emit_stream_snapshot(
                                 &events,
                                 &req_id_clone,
@@ -623,14 +670,59 @@ impl ChatService {
 
                         for (tc_idx, tc) in completion.tool_calls.iter().enumerate() {
                             total_tool_calls += 1;
+                            let policy = tool_policy_checker
+                                .as_ref()
+                                .and_then(|checker| checker(&tc.name));
                             let already_remembered = remembered_tools
                                 .lock()
                                 .ok()
                                 .and_then(|g| g.get(&sid).map(|s| s.contains(&tc.name)))
                                 .unwrap_or(false);
-                            let needs_approval = permission_mode == "default"
-                                && !is_read_only_tool(&tc.name)
-                                && !already_remembered;
+                            let block_id = format!("{msg_id_clone}-tc-{step}-{tc_idx}");
+                            let tc_started_ts = now_ms();
+
+                            if policy.as_deref() == Some("deny") {
+                                let denied_msg = "Tool call denied by plugin policy".to_string();
+                                completed_blocks.push(json!({
+                                    "id": block_id,
+                                    "type": "tool_call",
+                                    "status": "denied",
+                                    "timestamp": tc_started_ts,
+                                    "tool_call": {
+                                        "id": tc.id,
+                                        "name": tc.name,
+                                        "params": tc.arguments,
+                                        "response": denied_msg,
+                                    }
+                                }));
+                                emit_stream_snapshot(
+                                    &events,
+                                    &req_id_clone,
+                                    &sid,
+                                    &msg_id_clone,
+                                    &provider_id,
+                                    &model_id,
+                                    &revision,
+                                    completed_blocks.clone(),
+                                );
+                                current_messages.push(ChatMessageInput {
+                                    role: "tool".into(),
+                                    content: denied_msg,
+                                    tool_call_id: Some(tc.id.clone()),
+                                    tool_calls: Vec::new(),
+                                });
+                                continue;
+                            }
+
+                            let needs_approval = match policy.as_deref() {
+                                Some("allow") => false,
+                                Some("ask") => permission_mode == "default" && !already_remembered,
+                                _ => {
+                                    permission_mode == "default"
+                                        && !is_read_only_tool(&tc.name)
+                                        && !already_remembered
+                                }
+                            };
 
                             let approved = if !needs_approval {
                                 true
@@ -656,9 +748,6 @@ impl ChatService {
                                 }
                                 decision.approved
                             };
-
-                            let block_id = format!("{msg_id_clone}-tc-{step}-{tc_idx}");
-                            let tc_started_ts = now_ms();
 
                             if !approved {
                                 let denied_msg = "Tool call denied by user".to_string();
@@ -733,6 +822,37 @@ impl ChatService {
                                 )
                             };
 
+                            let (display_output, llm_tool_content) =
+                                if tool_status == "success" {
+                                    let (clean_text, images) =
+                                        extract_tool_result_images(&tc.name, &tool_output);
+                                    if images.is_empty() {
+                                        (clean_text.clone(), clean_text)
+                                    } else if caps.vision {
+                                        let parts: Vec<Value> = images
+                                            .into_iter()
+                                            .map(|(mime, b64)| {
+                                                json!({
+                                                    "type": "image",
+                                                    "mimeType": mime,
+                                                    "data": b64,
+                                                })
+                                            })
+                                            .collect();
+                                        (
+                                            clean_text.clone(),
+                                            crate::llm::encode_multimodal_content(&clean_text, &parts),
+                                        )
+                                    } else {
+                                        let note = format!(
+                                            "{clean_text}\nNote: The current model cannot view images. Do not guess visual coordinates without a vision-capable model."
+                                        );
+                                        (clean_text, note)
+                                    }
+                                } else {
+                                    (tool_output.clone(), tool_output)
+                                };
+
                             completed_blocks.push(json!({
                                 "id": block_id,
                                 "type": "tool_call",
@@ -742,7 +862,7 @@ impl ChatService {
                                     "id": tc.id,
                                     "name": tc.name,
                                     "params": tc.arguments,
-                                    "response": tool_output,
+                                    "response": display_output,
                                 }
                             }));
                             emit_stream_snapshot(
@@ -758,23 +878,29 @@ impl ChatService {
 
                             current_messages.push(ChatMessageInput {
                                 role: "tool".into(),
-                                content: tool_output,
+                                content: llm_tool_content,
                                 tool_call_id: Some(tc.id.clone()),
                                 tool_calls: Vec::new(),
                             });
                         }
 
-                        // Drain any live user steering messages injected mid-turn!
-                        let steered: Vec<String> = turn
-                            .steered_inputs
-                            .lock()
-                            .map(|mut g| g.drain(..).collect())
-                            .unwrap_or_default();
-                        for s_txt in steered {
-                            if !s_txt.trim().is_empty() {
-                                current_messages.push(ChatMessageInput::text("user", s_txt));
-                            }
-                        }
+                        // Drain any live user steering messages injected mid-turn and mark them read!
+                        let _ = drain_and_mark_steered_inputs(
+                            &turn,
+                            &sessions,
+                            &events,
+                            &sid,
+                            &req_id_clone,
+                            &provider_id,
+                            &model_id,
+                            &revision,
+                            caps.vision,
+                            ocr_extractor.as_ref(),
+                            &mut msg_id_clone,
+                            &mut completed_blocks,
+                            &mut current_messages,
+                            None,
+                        );
                     }
                     Err(err) => {
                         if err == "cancelled" {
@@ -851,6 +977,77 @@ impl ChatService {
         }))
     }
 
+    /// Steers an active turn by appending the user message immediately with an unread receipt
+    /// (`inputReceipt: { mode: "steer", readAt: null }`) and queueing it into the running loop.
+    /// When the loop drains the entry before the next LLM round, `readAt` is stamped and broadcast.
+    pub fn steer_active_turn(
+        &self,
+        session_id: &str,
+        content: &Value,
+        pending_input_id: Option<&str>,
+    ) -> Result<Value, String> {
+        let (text, files, inline_items, search_flag, active_skills) =
+            parse_send_message_content(content);
+        if text.trim().is_empty() && files.is_empty() && inline_items.is_empty() {
+            return Err("steer content cannot be empty".into());
+        }
+        let turn = self
+            .active_turns
+            .lock()
+            .ok()
+            .and_then(|g| g.get(session_id).cloned());
+        let Some(t) = turn else {
+            return Ok(json!({ "accepted": false, "message": Value::Null }));
+        };
+
+        let mut user_payload = json!({
+            "text": text,
+            "files": files,
+            "links": [],
+            "search": search_flag,
+            "think": false,
+        });
+        if !active_skills.is_empty() {
+            user_payload["activeSkills"] = json!(active_skills);
+        }
+        if !inline_items.is_empty() {
+            user_payload["inlineItems"] = Value::Array(inline_items);
+        }
+        let meta = json!({
+            "inputReceipt": {
+                "mode": "steer",
+                "readAt": Value::Null,
+            }
+        });
+        let msg = self.sessions.append_message(
+            session_id,
+            "user",
+            &user_payload.to_string(),
+            "sent",
+            &meta,
+        )?;
+        let message_id = msg["id"].as_str().unwrap_or("").to_string();
+
+        if let Ok(mut q) = t.steered_inputs.lock() {
+            q.push(SteeredInputEntry {
+                text,
+                files,
+                message_id: message_id.clone(),
+                pending_input_id: pending_input_id.map(String::from),
+            });
+        }
+
+        (self.events)(
+            "sessions.messages.changed".into(),
+            json!({
+                "sessionId": session_id,
+                "messages": [&msg],
+                "version": now_ms(),
+            }),
+        );
+        Ok(json!({ "accepted": true, "message": msg }))
+    }
+
     pub fn regenerate_turn(
         &self,
         session_id: &str,
@@ -891,54 +1088,7 @@ impl ChatService {
             "chat.steerActiveTurn" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 let content = input.get("content").unwrap_or(&Value::Null);
-                let (text, files, inline_items, search_flag, active_skills) =
-                    parse_send_message_content(content);
-                let turn = self.active_turns.lock().ok().and_then(|g| g.get(sid).cloned());
-                Some(if let Some(t) = turn {
-                    if let Ok(mut q) = t.steered_inputs.lock() {
-                        q.push(text.clone());
-                    }
-                    let mut user_payload = json!({
-                        "text": text,
-                        "files": files,
-                        "links": [],
-                        "search": search_flag,
-                        "think": false,
-                    });
-                    if !active_skills.is_empty() {
-                        user_payload["activeSkills"] = json!(active_skills);
-                    }
-                    if !inline_items.is_empty() {
-                        user_payload["inlineItems"] = Value::Array(inline_items);
-                    }
-                    let meta = json!({
-                        "inputReceipt": {
-                            "mode": "steer",
-                            "readAt": now_ms(),
-                            "delivery": "accepted",
-                        }
-                    });
-                    let msg = self.sessions.append_message(
-                        sid,
-                        "user",
-                        &user_payload.to_string(),
-                        "sent",
-                        &meta,
-                    );
-                    msg.map(|m| {
-                        (self.events)(
-                            "sessions.messages.changed".into(),
-                            json!({
-                                "sessionId": sid,
-                                "messages": [&m],
-                                "version": now_ms(),
-                            }),
-                        );
-                        json!({ "accepted": true, "message": m })
-                    })
-                } else {
-                    Ok(json!({ "accepted": false, "message": Value::Null }))
-                })
+                Some(self.steer_active_turn(sid, content, None))
             }
             "chat.stopStream" => {
                 let sid = input.get("sessionId").and_then(Value::as_str);
@@ -1534,6 +1684,152 @@ fn finalize_turn(
             g.remove(sid);
         }
     }
+
+    // Automatically drain the next queued pending input on a fresh task tick once this turn
+    // settles cleanly, guaranteeing Turn 1 completion events flush cleanly before Turn 2 starts.
+    if failure_error.is_none() && final_status != "cancelled" {
+        let sessions_next = Arc::clone(sessions);
+        let sid_next = sid.to_string();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                let _ = sessions_next.trigger_next_pending_queue_item(&sid_next);
+            });
+        } else {
+            let _ = sessions.trigger_next_pending_queue_item(sid);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drain_and_mark_steered_inputs(
+    turn: &Arc<ActiveTurn>,
+    sessions: &Arc<SessionService>,
+    events: &CoreEventSink,
+    sid: &str,
+    req_id: &str,
+    provider_id: &str,
+    model_id: &str,
+    revision: &Arc<AtomicU64>,
+    supports_vision: bool,
+    ocr_extractor: Option<&OcrExtractorCallback>,
+    current_assistant_msg_id: &mut String,
+    completed_blocks: &mut Vec<Value>,
+    current_messages: &mut Vec<ChatMessageInput>,
+    preceding_assistant_text: Option<&str>,
+) -> bool {
+    let steered: Vec<SteeredInputEntry> = turn
+        .steered_inputs
+        .lock()
+        .map(|mut g| g.drain(..).collect())
+        .unwrap_or_default();
+    if steered.is_empty() {
+        return false;
+    }
+
+    if let Some(assistant_text) = preceding_assistant_text {
+        if !assistant_text.trim().is_empty() {
+            current_messages.push(ChatMessageInput::text("assistant", assistant_text));
+        }
+    }
+
+    let read_at = now_ms();
+    let mut updated_msgs = Vec::new();
+
+    // 1. Settle the pre-steer assistant message in-place so tool calls / text stay chronologically
+    //    above the steered user message.
+    let pre_steer_content =
+        serde_json::to_string(completed_blocks).unwrap_or_else(|_| "[]".into());
+    let pre_steer_meta = json!({
+        "provider": provider_id,
+        "model": model_id,
+        "providerId": provider_id,
+        "modelId": model_id,
+        "requestId": req_id,
+    });
+    let _ = sessions.update_message_content(
+        current_assistant_msg_id,
+        &pre_steer_content,
+        "sent",
+        Some(&pre_steer_meta),
+    );
+    if let Ok(Some(settled)) = sessions.get_message(current_assistant_msg_id) {
+        updated_msgs.push(settled);
+    }
+
+    // 2. Mark steered user message(s) read (unread -> read receipt) & append to LLM history.
+    for entry in steered {
+        let synthetic_row = json!({
+            "content": json!({
+                "text": entry.text,
+                "files": entry.files,
+            }).to_string()
+        });
+        if let Some(msg_input) =
+            build_user_history_message(&synthetic_row, supports_vision, ocr_extractor)
+        {
+            current_messages.push(msg_input);
+        } else if !entry.text.trim().is_empty() {
+            current_messages.push(ChatMessageInput::text("user", entry.text.clone()));
+        }
+
+        if !entry.message_id.is_empty() {
+            let read_meta = json!({
+                "inputReceipt": {
+                    "mode": "steer",
+                    "readAt": read_at,
+                }
+            });
+            if let Ok(Some(updated)) = sessions.update_message_metadata(&entry.message_id, &read_meta)
+            {
+                updated_msgs.push(updated);
+            }
+        }
+        if let Some(ref item_id) = entry.pending_input_id {
+            sessions.mark_pending_input_consumed(sid, item_id, Some(&entry.message_id));
+        }
+    }
+
+    // 3. Spawn a fresh pending assistant message chronologically AFTER the steered user message
+    //    so the LLM's response to the steer appears underneath it.
+    let next_meta = json!({
+        "provider": provider_id,
+        "model": model_id,
+        "providerId": provider_id,
+        "modelId": model_id,
+        "requestId": req_id,
+    });
+    if let Ok(next_assistant) =
+        sessions.append_message(sid, "assistant", "[]", "pending", &next_meta)
+    {
+        if let Some(new_id) = next_assistant.get("id").and_then(Value::as_str) {
+            *current_assistant_msg_id = new_id.to_string();
+            completed_blocks.clear();
+            updated_msgs.push(next_assistant);
+        }
+    }
+
+    if !updated_msgs.is_empty() {
+        (events)(
+            "sessions.messages.changed".into(),
+            json!({
+                "sessionId": sid,
+                "messages": updated_msgs,
+                "version": read_at,
+            }),
+        );
+    }
+    emit_stream_snapshot(
+        events,
+        req_id,
+        sid,
+        current_assistant_msg_id,
+        provider_id,
+        model_id,
+        revision,
+        Vec::new(),
+    );
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1625,7 +1921,80 @@ fn is_read_only_tool(name: &str) -> bool {
             | "web_fetch"
             | "memory_search"
             | "knowledge_search"
+            | "yo_browser_screenshot"
+            | "yo_browser_get_content"
     )
+}
+
+/// Unpacks tool-returned screenshots (Browser Use `yo_browser_screenshot` and MCP `CallToolResult`
+/// image content such as Freefall/CUA `get_window_state`) so:
+/// 1. Raw base64 blobs are stripped from UI/SQLite `tool_call.response` text, and
+/// 2. Extracted `(mimeType, base64)` frames can be forwarded natively to vision-capable LLMs.
+fn extract_tool_result_images(tool_name: &str, raw_output: &str) -> (String, Vec<(String, String)>) {
+    let Ok(val) = serde_json::from_str::<Value>(raw_output) else {
+        return (raw_output.to_string(), Vec::new());
+    };
+
+    // Pattern 1: Browser screenshot JSON (`{ mimeType, dataBase64 / imageBase64, width?, height? }`)
+    if let Some(b64) = val
+        .get("dataBase64")
+        .or_else(|| val.get("imageBase64"))
+        .and_then(Value::as_str)
+        .filter(|s| s.len() > 32)
+    {
+        let mime = val
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .unwrap_or("image/png")
+            .to_string();
+        let w = val.get("width").and_then(Value::as_u64);
+        let h = val.get("height").and_then(Value::as_u64);
+        let summary = match (w, h) {
+            (Some(w), Some(h)) => format!("Screenshot captured ({w}x{h}, {mime})."),
+            _ => format!("Screenshot captured ({mime})."),
+        };
+        return (summary, vec![(mime, b64.to_string())]);
+    }
+
+    // Pattern 2: Standard MCP CallToolResult (`{ content: [{ type: "text"|"image", ... }], structuredContent? }`)
+    if let Some(arr) = val.get("content").and_then(Value::as_array) {
+        let mut texts: Vec<String> = Vec::new();
+        let mut images: Vec<(String, String)> = Vec::new();
+        for item in arr {
+            match item.get("type").and_then(Value::as_str).unwrap_or("") {
+                "text" => {
+                    if let Some(t) = item.get("text").and_then(Value::as_str) {
+                        if !t.trim().is_empty() {
+                            texts.push(t.to_string());
+                        }
+                    }
+                }
+                "image" => {
+                    if let Some(data) = item.get("data").and_then(Value::as_str).filter(|s| s.len() > 32) {
+                        let mime = item
+                            .get("mimeType")
+                            .and_then(Value::as_str)
+                            .unwrap_or("image/jpeg")
+                            .to_string();
+                        images.push((mime, data.to_string()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !images.is_empty() || !texts.is_empty() {
+            let text_body = if !texts.is_empty() {
+                texts.join("\n")
+            } else if let Some(sc) = val.get("structuredContent") {
+                serde_json::to_string(sc).unwrap_or_else(|_| format!("{tool_name} completed."))
+            } else {
+                format!("{tool_name} captured {} screenshot(s).", images.len())
+            };
+            return (text_body, images);
+        }
+    }
+
+    (raw_output.to_string(), Vec::new())
 }
 
 fn parse_send_message_content(

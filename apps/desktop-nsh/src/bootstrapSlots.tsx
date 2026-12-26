@@ -1,6 +1,5 @@
 import { installNshApiBridge } from './api'
 import { CliApprovalDialog } from './features/cli/CliApprovalDialog'
-import { AgentPreviewPip } from './features/computer-use/AgentPreviewPip'
 import { FreefallPermissionGuideDialog } from './features/computer-use/FreefallPermissionGuideDialog'
 import { TapeInspectorPanel } from './features/inspector/TapeInspectorPanel'
 import { TraceDialog } from './features/inspector/TraceDialog'
@@ -50,7 +49,6 @@ export function registerNshFeatureSlots(): void {
   freefallGuideSlot.set(() => (
     <>
       <FreefallPermissionGuideDialog />
-      <AgentPreviewPip />
       <InteractiveArtifactPreviewWindow />
     </>
   ))
