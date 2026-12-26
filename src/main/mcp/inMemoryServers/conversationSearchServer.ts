@@ -7,6 +7,7 @@ import type { SessionDatabase } from '@/session/data/database'
 import type { AppSessionService } from '@/agent/shared/appSessionService'
 import type { SessionTranscript } from '@/session/data/transcript'
 import type { SessionSettingsStore } from '@/session/data/settings'
+import { escapeLikePattern } from '@/session/data/tables/deepchatSearchDocuments'
 
 const SearchConversationsArgsSchema = z.object({
   query: z
@@ -98,7 +99,7 @@ export class ConversationSearchServer {
     offset: number = 0
   ): Promise<SearchResult> {
     try {
-      const searchQuery = `%${query}%`
+      const searchQuery = `%${escapeLikePattern(query)}%`
 
       const conversationSql = `
         SELECT
@@ -108,11 +109,11 @@ export class ConversationSearchServer {
           s.updated_at as updatedAt,
           COALESCE(msg_stats.messageCount, 0) as messageCount,
           CASE
-            WHEN s.title LIKE ? THEN NULL
+            WHEN s.title LIKE ? ESCAPE '\\' THEN NULL
             ELSE (
               SELECT dm.content
               FROM deepchat_messages dm
-              WHERE dm.session_id = s.id AND dm.content LIKE ?
+              WHERE dm.session_id = s.id AND dm.content LIKE ? ESCAPE '\\'
               ORDER BY dm.created_at DESC
               LIMIT 1
             )
@@ -123,11 +124,11 @@ export class ConversationSearchServer {
           FROM deepchat_messages
           GROUP BY session_id
         ) msg_stats ON msg_stats.session_id = s.id
-        WHERE s.title LIKE ?
+        WHERE s.title LIKE ? ESCAPE '\\'
           OR EXISTS (
             SELECT 1
             FROM deepchat_messages dm2
-            WHERE dm2.session_id = s.id AND dm2.content LIKE ?
+            WHERE dm2.session_id = s.id AND dm2.content LIKE ? ESCAPE '\\'
           )
         ORDER BY s.updated_at DESC
         LIMIT ? OFFSET ?
@@ -176,7 +177,7 @@ export class ConversationSearchServer {
     offset: number = 0
   ): Promise<SearchResult> {
     try {
-      const searchQuery = `%${query}%`
+      const searchQuery = `%${escapeLikePattern(query)}%`
       const normalizedRole = role?.trim()
       if (normalizedRole && normalizedRole !== 'user' && normalizedRole !== 'assistant') {
         return {
@@ -195,7 +196,7 @@ export class ConversationSearchServer {
           m.created_at as createdAt
         FROM deepchat_messages m
         INNER JOIN new_sessions s ON m.session_id = s.id
-        WHERE m.content LIKE ?
+        WHERE m.content LIKE ? ESCAPE '\\'
       `
 
       const params: any[] = [searchQuery]
@@ -216,7 +217,7 @@ export class ConversationSearchServer {
       let countSql = `
         SELECT COUNT(*) as total
         FROM deepchat_messages m
-        WHERE m.content LIKE ?
+        WHERE m.content LIKE ? ESCAPE '\\'
       `
       const countParams: any[] = [searchQuery]
 

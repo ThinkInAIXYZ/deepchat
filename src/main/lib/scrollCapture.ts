@@ -1,6 +1,6 @@
 import logger from '@shared/logger'
 import { NativeImage, WebContentsView, nativeImage } from 'electron'
-import sharp from 'sharp'
+import { loadSharp } from '@/lib/loadSharp'
 
 export interface ScrollCaptureOptions {
   hideElements?: string[]
@@ -254,6 +254,7 @@ export async function stitchImagesVertically(imageBuffers: Buffer[]): Promise<Na
 
   logger.info(`Starting to stitch ${imageBuffers.length} images using Sharp`)
 
+  const sharp = await loadSharp()
   const imageInfos = await Promise.all(
     imageBuffers.map(async (buffer, index) => {
       try {

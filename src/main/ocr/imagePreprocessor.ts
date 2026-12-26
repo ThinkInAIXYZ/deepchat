@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
 import { open } from 'node:fs/promises'
 
-import sharp, { type Sharp } from 'sharp'
+import type { Sharp } from 'sharp'
+
+import { loadSharp } from '@/lib/loadSharp'
 
 import type { LightOcrRecognitionStrategy } from './lightOcrProtocol'
 
@@ -10,12 +12,20 @@ export const OCR_MAX_DECODED_PIXELS = 50_000_000
 export const OCR_MAX_IMAGE_SIDE = 16_384
 export const OCR_MAX_NORMALIZED_SIDE = 4_096
 export const OCR_BOUNDED_STRATEGY_THRESHOLD = 1_600
-export const OCR_PREPROCESSING_REVISION = [
-  'sharp-png-v1',
-  `sharp=${sharp.versions.sharp}`,
-  `vips=${sharp.versions.vips}`,
-  'bmp=bi-rgb-24-32-v1'
-].join(';')
+let ocrPreprocessingRevision: string | undefined
+
+export async function getOcrPreprocessingRevision(): Promise<string> {
+  if (!ocrPreprocessingRevision) {
+    const sharp = await loadSharp()
+    ocrPreprocessingRevision = [
+      'sharp-png-v1',
+      `sharp=${sharp.versions.sharp}`,
+      `vips=${sharp.versions.vips}`,
+      'bmp=bi-rgb-24-32-v1'
+    ].join(';')
+  }
+  return ocrPreprocessingRevision
+}
 
 const READ_CHUNK_BYTES = 1024 * 1024
 const BMP_FILE_HEADER_BYTES = 14
@@ -141,7 +151,7 @@ export async function preprocessImageForOcr(
       width: info.width,
       height: info.height,
       strategy: longestSide <= OCR_BOUNDED_STRATEGY_THRESHOLD ? 'bounded-960' : 'tiled-v1',
-      preprocessingRevision: OCR_PREPROCESSING_REVISION
+      preprocessingRevision: await getOcrPreprocessingRevision()
     }
   } catch (error) {
     if (error instanceof ImagePreprocessingError) throw error
@@ -156,6 +166,7 @@ async function createSharpSource(
   mimeType: SupportedOcrImageMimeType,
   signal?: AbortSignal
 ): Promise<Sharp> {
+  const sharp = await loadSharp()
   if (mimeType === 'image/bmp') {
     const decoded = await decodeBmpToRgba(bytes, signal)
     return sharp(decoded.rgba, {

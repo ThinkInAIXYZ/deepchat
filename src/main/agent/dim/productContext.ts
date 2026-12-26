@@ -10,11 +10,22 @@ interface ProductContextOptions {
   content: Pick<DimContent, 'latest'>
   resolve?(request: DimProductContextRequest, signal: AbortSignal): Promise<DimAuthorizedScope>
   authorize(binding: Readonly<DimSessionBinding>, signal: AbortSignal): void | Promise<void>
+  /** Skill, hook and other non-memory contributions of this request. */
   prepare(
     binding: Readonly<DimSessionBinding>,
     request: DimProductContextRequest,
     signal: AbortSignal
   ): Promise<DimProductContextReply>
+  /**
+   * The memory contribution. It is assembled after every asynchronous read of this preparation,
+   * so a memory that was closed or archived while one was in flight is not returned.
+   */
+  memory?(
+    binding: Readonly<DimSessionBinding>,
+    request: DimProductContextRequest,
+    signal: AbortSignal
+  ): Promise<DimProductContextReply>
+  ownedPaths?(sessionId: string, signal: AbortSignal): Promise<string[]>
 }
 
 export class DimProductContext {
@@ -32,6 +43,9 @@ export class DimProductContext {
       this.options.database.dimSessionBindingsTable.getByNative(request.sessionId)
     if (!binding) throw new Error('Native context has no current desktop binding')
     const scope = Object.freeze({ ...binding })
+    // The native branch this model call belongs to: the outbound anchor keeps one position per
+    // branch, so two lines of one session never overwrite each other.
+    const branchId = resolved?.ref.branchId ?? binding.branchId
     const check = () => {
       resolved?.assertCurrent()
       signal.throwIfAborted()
@@ -68,9 +82,26 @@ export class DimProductContext {
     check()
     await this.options.authorize(scope, signal)
     check()
+    // Read the owned roots after the skill catalog publication: a root these contributions just
+    // created must already be part of the same turn's roots, otherwise the roots message changes
+    // between tool steps of one turn.
+    const ownedPaths = this.options.ownedPaths
+      ? await this.options.ownedPaths(request.sessionId, signal)
+      : (resolved?.description.ownedPaths ?? [])
+    check()
+    await this.options.authorize(scope, signal)
+    check()
+    // Memory comes last: every asynchronous read above has settled, so the contribution reflects
+    // the store as it is now, including a memory the user closed or archived meanwhile.
+    const memory = await this.options.memory?.(scope, request, signal)
+    check()
+    await this.options.authorize(scope, signal)
+    check()
+    const messages = [...prepared.messages, ...(memory?.messages ?? [])]
+    const receipts = [...(prepared.receipts ?? []), ...(memory?.receipts ?? [])]
     const roots = [
       ...new Set(
-        (resolved?.description.ownedPaths ?? []).flatMap((value) => {
+        ownedPaths.flatMap((value) => {
           if (/[\\/]dimcode\.sqlite\.session-files[\\/][a-f0-9-]{36}$/.test(value))
             return [value.slice(0, Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\')))]
           const normalized = value.replaceAll('\\', '/')
@@ -83,16 +114,18 @@ export class DimProductContext {
         })
       )
     ]
-    if (!roots.length) return prepared
     return {
-      ...prepared,
-      messages: [
-        ...prepared.messages,
-        {
-          role: 'user',
-          content: `Native session-owned file roots: ${JSON.stringify(roots)}. Resolve archived paths under the current root using the original file-ID/name or command-session-ID/output-name suffix.`
-        }
-      ]
+      branchId,
+      ...(receipts.length ? { receipts } : {}),
+      messages: roots.length
+        ? [
+            ...messages,
+            {
+              role: 'user' as const,
+              content: `Native session-owned file roots: ${JSON.stringify(roots)}. Resolve archived paths under the current root using the original file-ID/name or command-session-ID/output-name suffix.`
+            }
+          ]
+        : messages
     }
   }
 }

@@ -3,6 +3,7 @@ use dim_agent_types::{
     ContentBlock, ImageSource, ImageSourceType, Message, MessageContent, MessagePart,
     ModelRequest, Role, SystemPrompt, ToolContent, ToolDefinition,
 };
+use sha2::Digest;
 use std::sync::Arc;
 
 fn image(line: &str) -> Option<ImageSource> {
@@ -140,6 +141,178 @@ pub(crate) fn active_user_message_index(request: &ModelRequest) -> Option<usize>
     (0..conversation_end).rev().find(|&idx| {
         request.messages[idx].role == Role::User && !synthetic.contains(&idx)
     })
+}
+
+/// Whether a message carries an image part, which is how a projection of an earlier message is
+/// appended to the conversation.
+fn has_image_part(message: &Message) -> bool {
+    match &message.content {
+        MessageContent::Text(_) => false,
+        MessageContent::Parts(parts) => parts
+            .iter()
+            .any(|part| matches!(part, MessagePart::Image { .. })),
+    }
+}
+
+/// A message and the projection that carries its images are one unit: the trailing product
+/// context goes after the last message of that group, never between them.
+fn projection_end(request: &ModelRequest, index: usize, split: usize, synthetic: &[usize]) -> usize {
+    let mut end = index;
+    while end + 1 < split
+        && synthetic.contains(&(end + 1))
+        && request.messages[end + 1].role == Role::User
+        && has_image_part(&request.messages[end + 1])
+    {
+        end += 1;
+    }
+    end
+}
+
+/// Where the last outbound request of a session put the trailing product context, so the next
+/// request can keep that position while the block itself stays byte-identical. The block is
+/// never stored, only its digest: reuse changes the position, never the content.
+#[derive(Clone)]
+pub(crate) struct ContextAnchor {
+    pub(crate) after: usize,
+    pub(crate) block: String,
+    pub(crate) message: String,
+}
+
+/// A cheap fingerprint of one message, used to confirm the anchored position still holds the
+/// same conversation item after a compaction, a branch switch or a replaced session.
+fn message_fingerprint(message: &Message) -> String {
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(match message.role {
+        Role::User => &b"user"[..],
+        Role::Assistant => &b"assistant"[..],
+        Role::ToolResult => &b"tool"[..],
+    });
+    match &message.content {
+        MessageContent::Text(text) => {
+            hasher.update(b"t");
+            hasher.update(text.as_bytes());
+        }
+        MessageContent::Parts(parts) => {
+            for part in parts {
+                match part {
+                    MessagePart::Text { text, .. } => {
+                        hasher.update(b"t");
+                        hasher.update(text.as_bytes());
+                    }
+                    MessagePart::Image { source } => {
+                        hasher.update(b"i");
+                        hasher.update(source.media_type.as_bytes());
+                    }
+                    MessagePart::ToolUse { id, .. } => {
+                        hasher.update(b"u");
+                        hasher.update(id.as_bytes());
+                    }
+                    MessagePart::ToolResult { tool_use_id, .. } => {
+                        hasher.update(b"r");
+                        hasher.update(tool_use_id.as_bytes());
+                    }
+                    _ => hasher.update(b"?"),
+                }
+            }
+        }
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+fn block_fingerprint(messages: &[Arc<Message>]) -> String {
+    let mut hasher = sha2::Sha256::new();
+    for message in messages {
+        match &message.content {
+            MessageContent::Text(text) => hasher.update(text.as_bytes()),
+            MessageContent::Parts(parts) => {
+                for part in parts {
+                    if let MessagePart::Text { text, .. } = part {
+                        hasher.update(text.as_bytes());
+                    }
+                }
+            }
+        }
+        hasher.update([0]);
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+/// Moves the runtime-stamped trailing product context to directly after the active user
+/// message so that a tool continuation keeps every earlier message of the same turn in
+/// place: the previous request's input becomes a strict prefix of the next one instead of
+/// having its temporary tail overwritten by the new assistant/tool items.
+///
+/// While the block itself stays identical the previous position is kept, even across a user
+/// turn: the turn that wrote it remains reachable, and nothing is duplicated or replayed. A
+/// changed block is moved to the current user message instead, which costs one request.
+///
+/// `None` for the stored anchor means this request has no context to place, and the caller must
+/// forget the position: a later block with the same content is new again, not a block that
+/// belongs to an older turn.
+///
+/// The context messages stay synthetic user messages: they are recorded as synthetic user
+/// indices and the trailing marker is dropped, so `active_user_message_index` and the image
+/// policies keep resolving the real user turn.
+pub(crate) fn anchor_trailing_context(
+    request: &ModelRequest,
+    previous: Option<&ContextAnchor>,
+) -> (Option<ModelRequest>, Option<ContextAnchor>) {
+    let count = trailing_context_message_count(request);
+    if count == 0 {
+        return (None, None);
+    }
+    let split = request.messages.len() - count;
+    let block = block_fingerprint(&request.messages[split..]);
+    let synthetic = synthetic_user_indices(request);
+    let remembered = previous.filter(|anchor| anchor.block == block).filter(|anchor| {
+        anchor.after < split
+            && request.messages[anchor.after].role == Role::User
+            && message_fingerprint(&request.messages[anchor.after]) == anchor.message
+    });
+    let anchor = match remembered {
+        Some(anchor) => anchor.after,
+        None => match active_user_message_index(request) {
+            // A projected image belongs to the message that references it, so the block goes
+            // after that group rather than between the reference and the image.
+            Some(active) => projection_end(request, active, split, &synthetic),
+            None => return (None, None),
+        },
+    };
+    let stored = ContextAnchor {
+        after: anchor,
+        block,
+        message: message_fingerprint(&request.messages[anchor]),
+    };
+    if anchor + 1 == split {
+        return (None, Some(stored));
+    }
+    let mut messages = Vec::with_capacity(request.messages.len());
+    messages.extend_from_slice(&request.messages[..=anchor]);
+    messages.extend_from_slice(&request.messages[split..]);
+    messages.extend_from_slice(&request.messages[anchor + 1..split]);
+    let mut anchored = request.clone();
+    anchored.messages = messages;
+    let metadata = anchored.metadata.get_or_insert_with(Default::default);
+    metadata.extensions.remove(DEEPCHAT_CONTEXT_COUNT_EXT);
+    let mut moved: Vec<usize> = synthetic
+        .into_iter()
+        .filter(|index| *index < request.messages.len())
+        .map(|index| {
+            if index <= anchor {
+                index
+            } else if index < split {
+                index + count
+            } else {
+                anchor + 1 + (index - split)
+            }
+        })
+        .collect();
+    moved.extend(anchor + 1..=anchor + count);
+    moved.sort_unstable();
+    metadata
+        .extensions
+        .insert(SYNTHETIC_USER_INDICES_EXT.into(), serde_json::json!(moved));
+    (Some(anchored), Some(stored))
 }
 
 pub(crate) fn prepare(request: &ModelRequest) -> Option<ModelRequest> {
@@ -1119,6 +1292,324 @@ impl ContextCounter for VisionContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn context(text: &str) -> Message {
+        Message::text(
+            Role::User,
+            format!("<deepchat-context>\n{text}\n</deepchat-context>"),
+        )
+    }
+
+    fn with_context(messages: Vec<Message>, count: usize) -> ModelRequest {
+        let mut request = ModelRequest::new("fixture", "vision", messages);
+        request
+            .metadata
+            .get_or_insert_with(Default::default)
+            .extensions
+            .insert(DEEPCHAT_CONTEXT_COUNT_EXT.into(), serde_json::json!(count));
+        request
+    }
+
+    #[test]
+    fn anchors_trailing_context_after_the_active_user_message() {
+        let request = with_context(
+            vec![
+                Message::text(Role::User, "first"),
+                Message::text(Role::Assistant, "done"),
+                Message::text(Role::User, "second"),
+                Message::text(Role::Assistant, "calling"),
+                Message::text(Role::ToolResult, "tool output"),
+                context("skills"),
+                context("rules"),
+            ],
+            2,
+        );
+        let (anchored, stored) = anchor_trailing_context(&request, None);
+        let anchored = anchored.expect("context moves");
+        let texts: Vec<_> = anchored
+            .messages
+            .iter()
+            .map(|message| match &message.content {
+                MessageContent::Text(text) => {
+                    if text.starts_with("<deepchat-context>") {
+                        "context"
+                    } else {
+                        text.as_str()
+                    }
+                }
+                MessageContent::Parts(_) => "parts",
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "first",
+                "done",
+                "second",
+                "context",
+                "context",
+                "calling",
+                "tool output"
+            ]
+        );
+        assert_eq!(trailing_context_message_count(&anchored), 0);
+        assert_eq!(synthetic_user_indices(&anchored), [3, 4]);
+        assert_eq!(active_user_message_index(&anchored), Some(2));
+        assert_eq!(stored.expect("anchor recorded").after, 2);
+    }
+
+    #[test]
+    fn keeps_a_projected_image_next_to_the_message_that_references_it() {
+        let source = Message::text(
+            Role::User,
+            format!(
+                "see this\n![image/png](imgcache://dim_mt_11111111-1111-4111-8111-111111111111__out.png)\n"
+            ),
+        );
+        let [projected, images] = rewrite_message(&source).expect("the reference projects");
+        let mut first = with_context(
+            vec![
+                Message::text(Role::User, "first"),
+                Message::text(Role::Assistant, "done"),
+                projected,
+                images,
+                context("skills"),
+            ],
+            1,
+        );
+        first
+            .metadata
+            .as_mut()
+            .unwrap()
+            .extensions
+            .insert(SYNTHETIC_USER_INDICES_EXT.into(), serde_json::json!([3]));
+        // Nothing follows the group yet, so the block stays where it is and the position of the
+        // group is what gets remembered.
+        let (unchanged, stored) = anchor_trailing_context(&first, None);
+        assert!(unchanged.is_none());
+        assert_eq!(stored.expect("anchor recorded").after, 3);
+
+        // Once the turn continues, the block belongs after the image that belongs to the message
+        // that referenced it, never between the two.
+        let mut next = with_context(
+            vec![
+                Message::text(Role::User, "first"),
+                Message::text(Role::Assistant, "done"),
+                rewrite_message(&source).unwrap()[0].clone(),
+                rewrite_message(&source).unwrap()[1].clone(),
+                Message::text(Role::Assistant, "calling"),
+                Message::text(Role::ToolResult, "tool output"),
+                context("skills"),
+            ],
+            1,
+        );
+        next.metadata
+            .as_mut()
+            .unwrap()
+            .extensions
+            .insert(SYNTHETIC_USER_INDICES_EXT.into(), serde_json::json!([3]));
+        let (anchored, stored) = anchor_trailing_context(&next, Some(&ContextAnchor { after: 3, block: block_fingerprint(&[std::sync::Arc::new(context("skills"))]), message: message_fingerprint(&next.messages[3]) }));
+        let anchored = anchored.expect("context moves");
+        let kinds: Vec<_> = anchored
+            .messages
+            .iter()
+            .map(|message| match &message.content {
+                MessageContent::Text(text) if text.starts_with("<deepchat-context>") => "context",
+                MessageContent::Text(_) => "text",
+                MessageContent::Parts(parts)
+                    if parts
+                        .iter()
+                        .any(|part| matches!(part, MessagePart::Image { .. })) =>
+                {
+                    "image"
+                }
+                MessageContent::Parts(_) => "parts",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            ["text", "text", "parts", "image", "context", "text", "text"]
+        );
+        assert_eq!(stored.expect("anchor recorded").after, 3);
+        // The image stays synthetic, so the active turn is still the message that references it.
+        assert_eq!(active_user_message_index(&anchored), Some(2));
+        assert_eq!(synthetic_user_indices(&anchored), [3, 4]);
+    }
+
+    #[test]
+    fn keeps_an_unchanged_block_in_place_across_a_user_turn() {
+        let first = with_context(
+            vec![
+                Message::text(Role::User, "question"),
+                Message::text(Role::Assistant, "calling"),
+                Message::text(Role::ToolResult, "tool output"),
+                context("skills"),
+            ],
+            1,
+        );
+        let (_, stored) = anchor_trailing_context(&first, None);
+        let stored = stored.expect("anchor recorded");
+        assert_eq!(stored.after, 0);
+
+        // The next turn appends the tool batch, the answer and its own user input, then stamps
+        // the same block again: it stays after the first user message instead of moving.
+        let next = with_context(
+            vec![
+                Message::text(Role::User, "question"),
+                Message::text(Role::Assistant, "calling"),
+                Message::text(Role::ToolResult, "tool output"),
+                Message::text(Role::Assistant, "answer"),
+                Message::text(Role::User, "follow up"),
+                context("skills"),
+            ],
+            1,
+        );
+        let (anchored, stored) = anchor_trailing_context(&next, Some(&stored));
+        let anchored = anchored.expect("context moves");
+        let kinds: Vec<_> = anchored
+            .messages
+            .iter()
+            .map(|message| match &message.content {
+                MessageContent::Text(text) if text.starts_with("<deepchat-context>") => "context",
+                MessageContent::Text(text) => text.as_str(),
+                MessageContent::Parts(_) => "parts",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "question",
+                "context",
+                "calling",
+                "tool output",
+                "answer",
+                "follow up"
+            ]
+        );
+        assert_eq!(stored.expect("anchor recorded").after, 0);
+
+        // A changed block moves to the current user turn instead.
+        let changed = with_context(
+            vec![
+                Message::text(Role::User, "question"),
+                Message::text(Role::Assistant, "calling"),
+                Message::text(Role::ToolResult, "tool output"),
+                Message::text(Role::Assistant, "answer"),
+                Message::text(Role::User, "follow up"),
+                Message::text(Role::Assistant, "calling again"),
+                context("new memory"),
+            ],
+            1,
+        );
+        let previous = anchor_trailing_context(&first, None).1;
+        let (anchored, stored) = anchor_trailing_context(&changed, previous.as_ref());
+        let anchored = anchored.expect("context moves");
+        assert_eq!(stored.expect("anchor recorded").after, 4);
+        assert_eq!(active_user_message_index(&anchored), Some(4));
+        assert_eq!(synthetic_user_indices(&anchored), [5]);
+    }
+
+    #[test]
+    fn drops_the_remembered_position_when_the_conversation_was_rewritten() {
+        let first = with_context(
+            vec![
+                Message::text(Role::User, "question"),
+                Message::text(Role::Assistant, "answer"),
+                context("skills"),
+            ],
+            1,
+        );
+        let stored = anchor_trailing_context(&first, None).1.expect("anchor");
+        // A compaction replaced the front of the conversation, so the remembered index now
+        // holds a different message and the block falls back to the current user message.
+        let compacted = with_context(
+            vec![
+                Message::text(Role::User, "summary of the earlier turns"),
+                Message::text(Role::Assistant, "answer"),
+                Message::text(Role::User, "question"),
+                Message::text(Role::Assistant, "calling"),
+                context("skills"),
+            ],
+            1,
+        );
+        let (anchored, stored_again) = anchor_trailing_context(&compacted, Some(&stored));
+        let anchored = anchored.expect("context moves");
+        assert_eq!(
+            anchored
+                .messages
+                .iter()
+                .filter(|message| matches!(&message.content, MessageContent::Text(text) if text.starts_with("<deepchat-context>")))
+                .count(),
+            1
+        );
+        assert_eq!(stored_again.expect("anchor").after, 2);
+        assert_eq!(active_user_message_index(&anchored), Some(2));
+    }
+
+    #[test]
+    fn ignores_a_remembered_position_that_is_no_longer_a_user_message() {
+        let stored = ContextAnchor {
+            after: 1,
+            block: block_fingerprint(&[std::sync::Arc::new(context("skills"))]),
+            message: message_fingerprint(&Message::text(Role::User, "question")),
+        };
+        let request = with_context(
+            vec![
+                Message::text(Role::User, "question"),
+                Message::text(Role::Assistant, "answer"),
+                Message::text(Role::User, "follow up"),
+                context("skills"),
+            ],
+            1,
+        );
+        let (anchored, stored) = anchor_trailing_context(&request, Some(&stored));
+        assert!(anchored.is_none());
+        assert_eq!(stored.expect("anchor").after, 2);
+    }
+
+    #[test]
+    fn keeps_the_first_step_layout_and_leaves_absent_context_untouched() {
+        let first = with_context(
+            vec![Message::text(Role::User, "question"), context("skills")],
+            1,
+        );
+        assert!(anchor_trailing_context(&first, None).0.is_none());
+        let none = ModelRequest::new(
+            "fixture",
+            "vision",
+            vec![Message::text(Role::User, "question")],
+        );
+        let (anchored, stored) = anchor_trailing_context(&none, None);
+        assert!(anchored.is_none());
+        assert!(stored.is_none());
+    }
+
+    #[test]
+    fn remaps_synthetic_user_indices_when_anchoring() {
+        let mut request = with_context(
+            vec![
+                Message::text(Role::User, "first"),
+                Message::text(Role::User, "synthetic receipt"),
+                Message::text(Role::Assistant, "answer"),
+                Message::text(Role::User, "second"),
+                Message::text(Role::Assistant, "calling"),
+                context("skills"),
+                context("rules"),
+            ],
+            2,
+        );
+        request
+            .metadata
+            .as_mut()
+            .unwrap()
+            .extensions
+            .insert(SYNTHETIC_USER_INDICES_EXT.into(), serde_json::json!([1]));
+        let (anchored, _) = anchor_trailing_context(&request, None);
+        let anchored = anchored.expect("context moves");
+        assert_eq!(synthetic_user_indices(&anchored), [1, 4, 5]);
+        assert_eq!(trailing_context_message_count(&anchored), 0);
+        assert_eq!(active_user_message_index(&anchored), Some(3));
+    }
 
     #[test]
     fn native_budget_counts_referenced_images_with_declared_limits() {

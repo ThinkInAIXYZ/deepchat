@@ -1,5 +1,83 @@
 # Changelog
 
+## v1.2.1-beta.7 (2026-12-26)
+- Added Roam Virtual Office and Postey MCP presets with browser sign-in. Both are listed but disabled by default.
+- Added Ainestra Cloud and Xindu OpenAI-compatible providers with model discovery, plus the opt-in dory2-metal local provider for Apple silicon.
+- Hardened OpenAI-compatible provider discovery with endpoint filtering, clearer errors, URL normalization, timeout diagnostics, cache preservation, and cross-origin credential safety; corrected TokenFlux's default service address.
+- Kept DeepChat product context anchored across tool steps and turns so Responses prefix caching can be reused while memory remains authoritative on every request.
+- Fixed permission and memory JSON parsing when model replies contain surrounding prose, code fences, or unrelated braces; ambiguous decisions still ask the user.
+- Fixed MCP and provider install deeplinks to preserve raw `+` characters in Base64 payloads.
+- MCP 中心新增 Roam Virtual Office 与 Postey 预设，支持浏览器登录；两者默认列出但保持禁用。
+- 新增 Ainestra Cloud 与 Xindu OpenAI 兼容服务商，支持模型发现，并新增适用于 Apple Silicon 的可选 dory2-metal 本地服务商。
+- 强化 OpenAI 兼容服务商的模型发现、错误诊断、URL 规范化、超时与缓存处理，并防止跨源重定向泄露认证信息；修正 TokenFlux 默认服务地址。
+- 将 DeepChat 产品上下文固定在工具步骤与轮次之间，保持 Responses 前缀可缓存，同时确保记忆在每次请求中实时生效。
+- 修复模型回复包含说明文字、代码围栏或其他花括号时，权限与记忆 JSON 解析失败的问题；歧义决策仍会请求用户确认。
+- 修复 MCP 与服务商安装链接，保留 Base64 载荷中未转义的 `+` 字符。
+
+## v1.2.1-beta.6 (2026-12-25)
+- Added Guts Verse as a built-in OpenAI-compatible provider with API-key verification and a curated model catalog; it is disabled by default.
+- Added optional FeedMCP, Taskade, and QuestionPunk MCP presets with browser sign-in. All are listed but disabled by default.
+- Updated the MakersMCP preset to 0.2.12.
+- Improved startup performance and idle resource usage by deferring background services and lazy-loading heavy native dependencies.
+- Fixed streamable HTTP MCP install links so they open the correct server configuration and preserve authentication headers without exposing them in logs.
+- Fixed RTF text extraction to honor the document code page, including Chinese, Cyrillic, Japanese, and Korean content.
+- Fixed file previews so Excel cell line breaks and tabs stay within one row, and CSV/TSV cells containing pipes do not corrupt Markdown tables.
+- Fixed Git diffs when the workspace is a subfolder of a repository.
+- Fixed Enter handling during IME composition in command inputs.
+- Fixed the skill editor to accept UTF-8 BOMs without duplicating frontmatter.
+- Fixed Brave local search rate limiting so location results and fallback searches complete reliably.
+- Fixed model search inputs to receive focus when their popovers open.
+- Fixed Feishu replies to preserve image syntax inside code blocks.
+- Fixed Telegram replies to render indented and longer code fences correctly.
+- Fixed Reset Configuration to report shell-file deletion failures with Retry/Quit instead of restarting as if the reset succeeded.
+- 新增 Guts Verse 内置 OpenAI 兼容服务商，支持 API Key 验证与精选模型目录；默认禁用。
+- MCP 中心新增可选的 FeedMCP、Taskade 与 QuestionPunk 预设，支持浏览器登录；三者默认列出但保持禁用。
+- 将 MakersMCP 预设更新至 0.2.12。
+- 通过延后后台服务启动并按需加载重型原生依赖，提升启动性能并降低空闲资源占用。
+- 修复流式 HTTP MCP 安装链接，确保打开正确的服务器配置并保留认证请求头，同时避免在日志中暴露敏感信息。
+- 修复 RTF 文本提取，正确遵循文档代码页，支持中文、西里尔文、日文和韩文内容。
+- 修复文件预览：Excel 单元格换行与制表符不再破坏单行记录，CSV/TSV 单元格中的竖线不再损坏 Markdown 表格。
+- 修复工作区位于仓库子目录时 Git 差异无法显示的问题。
+- 修复命令输入框在输入法组合期间误处理 Enter 键的问题。
+- 修复技能编辑器对 UTF-8 BOM 的处理，避免重复写入 frontmatter。
+- 修复 Brave 本地搜索限流问题，使位置结果与回退搜索能够可靠完成。
+- 修复模型搜索弹窗打开时输入框未自动获得焦点的问题。
+- 修复飞书回复，避免代码块中的图片语法被破坏。
+- 修复 Telegram 回复，正确渲染缩进及更长的代码围栏。
+- 修复“重置配置”在 Shell 文件删除失败时仍按成功重启的问题；现在会提供重试或退出选项。
+
+## v1.2.1-beta.5 (2026-12-23)
+- Added Fluence as a built-in OpenAI-compatible provider with API-key authentication and chat model discovery.
+- Added BeatAPI as a built-in OpenAI-compatible provider with API-key authentication and model discovery.
+- Added optional claude-mem and Magic Hour MCP presets. Both are listed but disabled by default.
+- Updated the MakersMCP preset to 0.2.10 with security fixes and migrated stock configurations from earlier preset versions while preserving custom commands.
+- Fixed stdio MCP connections when the server configuration omits `args` or provides a non-array value.
+- Fixed MiniMax adaptive thinking so free M3 gateway models do not enable it, while M4-Highspeed keeps the intended fallback behavior.
+- Fixed the expanded sidebar so the collapse tooltip no longer blocks Settings, and button focus remains stable when tooltips change.
+- Fixed conversation search to treat `%`, `_`, and `\` literally instead of SQL wildcards.
+- Fixed Enter handling during IME composition in Settings search and custom chat answers.
+- Fixed Telegram Markdown links so emphasis and balanced parentheses in URLs do not corrupt the target.
+- Fixed Nowledge Mem connection verification to inspect paginated MCP tool listings before rejecting a valid context tool.
+- 新增 Fluence 内置 OpenAI 兼容服务商，支持 API Key 认证与聊天模型发现。
+- 新增 BeatAPI 内置 OpenAI 兼容服务商，支持 API Key 认证与模型发现。
+- MCP 中心新增可选的 claude-mem 与 Magic Hour 预设；两者默认列出但保持禁用。
+- 将 MakersMCP 预设更新至 0.2.10，包含安全修复，并将早期预设版本的默认配置迁移到新版，同时保留自定义命令。
+- 修复 stdio MCP 服务器配置省略 `args` 或提供非数组值时连接失败的问题。
+- 修复 MiniMax 自适应思考策略：免费 M3 网关模型不再启用该策略，M4-Highspeed 保留预期的回退行为。
+- 修复展开侧边栏时折叠提示遮挡设置按钮的问题，并确保提示变化时按钮焦点保持稳定。
+- 修复会话搜索，使 `%`、`_` 和 `\` 按字面匹配，而不再作为 SQL 通配符。
+- 修复设置搜索与自定义聊天回答在输入法组合期间误处理 Enter 键的问题。
+- 修复 Telegram Markdown 链接，避免强调格式和 URL 中的平衡括号破坏目标地址。
+- 修复 Nowledge Mem 连接验证，检查分页 MCP 工具列表后再判断上下文工具是否可用。
+
+## v1.2.1-beta.4 (2026-12-22)
+- Added the optional MakersMCP preset to MCP Center for local maker kits. It is listed but disabled by default.
+- Fixed Word document pagination so top-level headings stay with their sections and start on the correct page when introductory text appears first.
+- Fixed text, code, and CSV files encoded as UTF-16 with a byte order mark so knowledge-base indexing and workspace previews read them correctly.
+- MCP 中心新增可选的 MakersMCP 预设，用于本地创作工具套件；默认列出但保持禁用。
+- 修复 Word 文档分页，使正文前有引导文字时，顶层标题仍与所属章节保持在一起并从正确的页面开始。
+- 修复带字节顺序标记的 UTF-16 文本、代码和 CSV 文件读取，确保知识库索引与工作区预览显示正确内容。
+
 ## v1.2.1-beta.3 (2026-12-21)
 - Fixed an upgrade issue where an old cache could hide the default settings for models such as GPT-6.3 Astra. DeepChat now uses the newer model catalog even when offline.
 - Fixed New API Chat and Responses requests when the gateway URL omits `/v1`. DeepChat preserves the configured hostname and proxy path.

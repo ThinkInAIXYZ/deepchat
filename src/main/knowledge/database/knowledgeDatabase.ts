@@ -2,7 +2,8 @@ import logger from '@shared/logger'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { DuckDBConnection, DuckDBInstance, arrayValue } from '@duckdb/node-api'
+import type { DuckDBConnection, DuckDBInstance } from '@duckdb/node-api'
+import { loadDuckDb } from '@/lib/loadDuckDb'
 import type {
   KnowledgeIndexOptions,
   KnowledgeQueryOptions,
@@ -59,12 +60,15 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
   }
 
   async initialize(dimensions: number, opts?: KnowledgeIndexOptions): Promise<void> {
+    const walPath = `${this.dbPath}.wal`
+    let filesToRemoveOnFailure: string[] = []
     try {
       logger.info(`[DuckDB] Initializing DuckDB database at ${this.dbPath}`)
       if (fs.existsSync(this.dbPath)) {
         console.error(`[DuckDB] Database ${this.dbPath} already exists`)
         throw new Error('Database already exists, cannot initialize again.')
       }
+      filesToRemoveOnFailure = [this.dbPath, walPath].filter((filePath) => !fs.existsSync(filePath))
       logger.info(`[DuckDB] connect to db`)
       await this.create()
       logger.info(`[DuckDB] load vss extension`)
@@ -85,7 +89,15 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
       await this.setDatabaseVersion(CURRENT_DB_VERSION)
     } catch (error) {
       console.error('[DuckDB] initialization failed:', error)
-      this.close()
+      await this.close()
+      for (const filePath of filesToRemoveOnFailure) {
+        try {
+          fs.rmSync(filePath, { force: true })
+        } catch (cleanupError) {
+          console.error(`[DuckDB] Failed to remove incomplete file ${filePath}:`, cleanupError)
+        }
+      }
+      throw error
     }
   }
 
@@ -332,6 +344,7 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
   }
 
   async insertVector(opts: KnowledgeVectorInsert): Promise<void> {
+    const { arrayValue } = await loadDuckDb()
     const file = await this.queryFile(opts.fileId)
     if (!file) {
       throw new Error(`File with ID ${opts.fileId} does not exist`)
@@ -348,6 +361,7 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
 
   async insertVectors(records: KnowledgeVectorInsert[]): Promise<void> {
     if (!records.length) return
+    const { arrayValue } = await loadDuckDb()
     const valuesSql = records.map(() => '(?, ?::FLOAT[], ?, ?)').join(', ')
     const sql = `INSERT INTO ${this.vectorTable} (id, embedding, file_id, chunk_id) VALUES ${valuesSql};`
     const params: any[] = []
@@ -363,6 +377,7 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
   }
 
   async similarityQuery(vector: number[], options: KnowledgeQueryOptions): Promise<QueryResult[]> {
+    const { arrayValue } = await loadDuckDb()
     const k = options.topK
     const fn =
       options.metric === 'ip'
@@ -591,18 +606,21 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
   }
 
   private async create() {
+    const { DuckDBInstance } = await loadDuckDb()
     this.dbInstance = await DuckDBInstance.create(this.dbPath)
     this.connection = await this.dbInstance.connect()
     logger.info(`[DuckDB] Connected to DuckDB at ${this.dbPath}`)
   }
 
   private async connect() {
+    const { DuckDBInstance } = await loadDuckDb()
     this.dbInstance = await DuckDBInstance.create(this.dbPath)
     this.connection = await this.dbInstance.connect()
     logger.info(`[DuckDB] Connected to DuckDB at ${this.dbPath}`)
   }
 
   private async repairIndex(): Promise<void> {
+    const { DuckDBInstance } = await loadDuckDb()
     const ins = await DuckDBInstance.create(':memory:')
     const conn = await ins.connect()
 

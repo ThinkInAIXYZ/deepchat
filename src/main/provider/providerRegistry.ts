@@ -2,8 +2,12 @@ import type { LLM_PROVIDER } from '@shared/types/provider'
 import { DEFAULT_AMUX_BASE_URL, LUNOMI_BASE_URL, TOPXAI_BASE_URL } from './providerEndpoints'
 import type { ProviderTransportKind } from './providerEndpoints'
 import {
+  AINESTRA_BASE_URL,
   AIRUB_BASE_URL,
   ASSETFEED_BASE_URL,
+  BEATAPI_BASE_URL,
+  FLUENCE_BASE_URL,
+  GUTSVERSE_BASE_URL,
   HEABSY_BASE_URL,
   HOPBASE_BASE_URL,
   HOPSCOTCH_BASE_URL,
@@ -11,6 +15,7 @@ import {
   KUNAVO_BASE_URL,
   RUAPI_BASE_URL,
   SCROKROAD_BASE_URL,
+  XINDU_BASE_URL,
   XIUAI_BASE_URL
 } from './defaults'
 
@@ -74,6 +79,7 @@ export type AiSdkKeyStatusStrategy =
   | 'genmagic'
   | 'uberllm'
   | 'amuxai'
+  | 'gutsverse'
 
 export type AiSdkCheckStrategy =
   | 'fetch-models'
@@ -825,6 +831,15 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
+    'fluence',
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: FLUENCE_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
     'heabsy',
     createDefinition({
       ...OPENAI_BASE,
@@ -937,6 +952,48 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     createDefinition({
       ...OPENAI_BASE,
       defaultBaseUrl: SCROKROAD_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'beatapi',
+    // GET /v1/models is public without Authorization, but rejects empty or invalid Bearer tokens with 401.
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: BEATAPI_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'gutsverse',
+    // /v1/models is public; verify credentials against authenticated GET /v1/key.
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: GUTSVERSE_BASE_URL,
+      checkStrategy: 'key-status',
+      keyStatusStrategy: 'gutsverse',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'ainestra',
+    // GET /v1/models requires a valid Bearer key (401 otherwise), so the default model-list check validates it.
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: AINESTRA_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
+    'xindu',
+    // GET /v1/models needs a valid key (401 otherwise) and lists supported_endpoint_types per model.
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: XINDU_BASE_URL,
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none'
     })
@@ -1138,6 +1195,15 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
+    'dory2-metal',
+    // Its model list has the same capability and limit fields as OpenLLM's.
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'openllm',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
     'openllm',
     createDefinition({
       ...OPENAI_BASE,
@@ -1214,6 +1280,7 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     'tokenflux',
     createDefinition({
       ...TITLE_SUMMARY_OPENAI,
+      defaultBaseUrl: 'https://tokenflux.ai/v1',
       modelSource: 'tokenflux',
       checkStrategy: 'key-status',
       keyStatusStrategy: 'tokenflux'

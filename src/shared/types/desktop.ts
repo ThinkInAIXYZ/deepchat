@@ -1,4 +1,4 @@
-import type { BrowserWindow, WebContents, WebContentsView } from 'electron'
+import type { BrowserWindow, WebContentsView } from 'electron'
 import type {
   BrowserImportApplyResult,
   BrowserImportPreview,
@@ -23,11 +23,6 @@ export interface TabData {
   closable: boolean
   url: string
   icon?: string
-}
-
-export interface FloatingChatWindowLike {
-  isShowing(): boolean
-  getWindow(): BrowserWindow | null
 }
 
 export interface IWindowPresenter {
@@ -82,22 +77,12 @@ export interface IWindowPresenter {
   closeWindow(windowId: number, forceClose?: boolean): Promise<void>
   isApplicationQuitting(): boolean
   setApplicationQuitting(isQuitting: boolean): void
-  destroyFloatingChatWindow(): void
-  isFloatingChatWindowVisible(): boolean
-  getFloatingChatWindow(): FloatingChatWindowLike | null
   getFocusedWindow(): BrowserWindow | undefined
   toggleMainWindowVisibility(mustShow?: boolean): void
   sendToWebContents(webContentsId: number, channel: string, ...args: unknown[]): Promise<boolean>
   sendToMainWindow(channel: string, ...args: unknown[]): Promise<boolean>
   sendToActiveTab(windowId: number, channel: string, ...args: unknown[]): Promise<boolean>
   getAllWindows(): BrowserWindow[]
-  toggleFloatingChatWindow(floatingButtonPosition?: {
-    x: number
-    y: number
-    width: number
-    height: number
-  }): Promise<void>
-  createFloatingChatWindow(): Promise<void>
 }
 
 export type ShortcutKeySetting = Record<string, string>
@@ -203,8 +188,6 @@ export interface ITabPresenter {
     }
   ): Promise<string | null>
   isLastTabInWindow(tabId: number): Promise<boolean>
-  registerFloatingWindow(webContentsId: number, webContents: WebContents): void
-  unregisterFloatingWindow(webContentsId: number): void
   resetTabToBlank(tabId: number): Promise<void>
   destroy(): Promise<void>
 }

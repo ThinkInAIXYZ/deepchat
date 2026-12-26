@@ -4,6 +4,7 @@ import type { ProviderExecutionPort } from '@shared/types/provider'
 import type { ChatMessage } from '@shared/types/core/chat-message'
 import type { ToolPermissionReviewRequest, ToolPermissionReviewResult } from './types'
 import type { AgentSettingsPort } from '@/agent/settings'
+import { endHeading, findContainerEnd, listContainersWithKey } from '@/memory/core/jsonExtraction'
 import {
   buildJevPermissionQuestions,
   composeJevReviewDecision,
@@ -57,16 +58,69 @@ function sha256Text(value: string): string {
   return createHash('sha256').update(value).digest('hex')
 }
 
-function extractJsonObjectText(value: string): string | null {
-  const trimmed = value.trim()
-  if (!trimmed) return null
+const DECISION_KEYS = ['decision', 'outcome', 'riskLevel', 'risk_level']
+const REFUSAL = /(?<![a-z])(?:block|den(?:y|ied)|reject|critical|ask[\s_-]?(?:the[\s_-]?)?user)/i
+/** All that may surround harmless braces next to an auto-allow decision. */
+const NEUTRAL_TEXT = /^(?:note|arguments|[\s{}#.:])*$/i
+const COUNTER = /^\{\s*"?decision_?count"?\s*:\s*\d+\s*\}$/i
 
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
-  const candidate = fenced?.[1]?.trim() || trimmed
-  const start = candidate.indexOf('{')
-  const end = candidate.lastIndexOf('}')
-  if (start < 0 || end <= start) return null
-  return candidate.slice(start, end + 1)
+function listDecisions(text: string): string[] {
+  return listContainersWithKey(text, /[{}]/, DECISION_KEYS)
+}
+
+/** Drops the text before a code block unless it has a decision: a stray `{` would swallow the block. */
+function skipIntro(text: string): string {
+  const fence = text.search(/^[ \t]*```/m)
+  if (fence <= 0) return text
+  return listDecisions(endHeading(text.slice(0, fence))).length === 0 ? text.slice(fence) : text
+}
+
+/** Drops the spacing of a JSON text. Spaces in its strings stay, and so does text that is not JSON. */
+function compactJson(text: string): string {
+  try {
+    JSON.parse(text)
+  } catch {
+    return text
+  }
+  return text.replace(/("(?:\\.|[^"\\])*")|\s+/g, '$1')
+}
+
+function isJsonObject(text: string): boolean {
+  try {
+    const parsed = JSON.parse(text)
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Whether other braces in the reply could hold a second decision. It can have any name or form, so
+ * only known harmless braces pass: an exact quote of the arguments, an argument name, decisionCount.
+ * Unrecognized text around those braces fails closed, whether or not the decision is fenced.
+ */
+function mayHaveOtherDecision(rawText: string, decision: string, toolArgs: string): boolean {
+  let rest = rawText.replace(decision, () => '#')
+  const fenced = /(`{3,})(?:json)?\s*([^]*?)\1/i.exec(rawText)?.[2].trim()
+  // A code block without the decision could hold another one, even without braces.
+  if (!/[{}]/.test(rest)) return !!fenced && !fenced.includes(decision)
+
+  const isFenced = fenced === decision
+  const args = compactJson(toolArgs)
+  let around = ''
+  for (let start = rest.search(/[{}]/); start >= 0; start = rest.search(/[{}]/)) {
+    const part = rest.slice(start, findContainerEnd(rest, start))
+    const name = /^\{\s*(\w+)\s*\}$/.exec(part)?.[1]
+    const isQuote =
+      isJsonObject(part) && (toolArgs.includes(part) || args.includes(compactJson(part)))
+    if (!isQuote && !COUNTER.test(part) && !(name && args.includes(`"${name}":`))) return true
+    // Next to a fenced decision, a quote is only a quote: `src/Blockquote.vue` is not a refusal.
+    if (!(isQuote && isFenced) && REFUSAL.test(part)) return true
+    around += `${rest.slice(0, start)}{}`
+    rest = rest.slice(start + part.length)
+  }
+  around = (around + rest).replace(/`{3,}(?:json)?/gi, '')
+  return !NEUTRAL_TEXT.test(around)
 }
 
 function normalizeRiskLevel(value: unknown): ToolPermissionReviewResult['riskLevel'] {
@@ -83,18 +137,24 @@ function normalizeUserAuthorization(
     : undefined
 }
 
-function normalizeReviewDecision(rawText: string, actionHash: string): ToolPermissionReviewResult {
-  const jsonText = extractJsonObjectText(rawText)
-  if (!jsonText) {
+function normalizeReviewDecision(
+  rawText: string,
+  actionHash: string,
+  toolArgs: string
+): ToolPermissionReviewResult {
+  const decisions = listDecisions(skipIntro(rawText))
+  if (decisions.length !== 1) {
     return {
       decision: 'ask_user',
-      rationale: 'Auto-review did not return JSON.',
+      rationale: decisions.length
+        ? 'Auto-review returned more than one decision.'
+        : 'Auto-review did not return a JSON decision.',
       actionHash
     }
   }
 
   try {
-    const parsed = JSON.parse(jsonText) as Record<string, unknown>
+    const parsed = JSON.parse(decisions[0]) as Record<string, unknown>
     const rawDecision = parsed.decision ?? parsed.outcome
     const riskLevel = normalizeRiskLevel(parsed.riskLevel ?? parsed.risk_level)
     const userAuthorization = normalizeUserAuthorization(
@@ -145,6 +205,17 @@ function normalizeReviewDecision(rawText: string, actionHash: string): ToolPermi
       decision = 'block'
     } else if (riskLevel === 'high') {
       decision = 'ask_user'
+    }
+
+    // Unlike a block, an allow is dropped when anything else in the reply could contradict it.
+    if (decision === 'auto_allow' && mayHaveOtherDecision(rawText, decisions[0], toolArgs)) {
+      return {
+        decision: 'ask_user',
+        riskLevel,
+        userAuthorization,
+        rationale: 'Auto-review may have returned more than one decision.',
+        actionHash
+      }
     }
 
     return {
@@ -376,7 +447,7 @@ export async function reviewAutoApproveToolPermission(
       { signal: reviewAbortController.signal, swallowErrors: false }
     )
     throwIfAbortRequested(context.signal)
-    const decision = normalizeReviewDecision(response, actionHash)
+    const decision = normalizeReviewDecision(response, actionHash, request.toolArgs || '')
     console.info('[DeepChatAgent] auto-approve review decision:', {
       sessionId: request.sessionId,
       messageId: request.messageId,

@@ -48,7 +48,7 @@ describe('main database connection configuration', () => {
       'legacy=4',
       'journal_mode = WAL',
       'synchronous = NORMAL',
-      'cache_size = -65536'
+      'cache_size = -16384'
     ])
     expect(mocks.key).toHaveBeenCalledWith(Buffer.from(password, 'utf8'))
     expect(mocks.key.mock.invocationCallOrder[0]).toBeGreaterThan(

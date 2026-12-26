@@ -76,7 +76,7 @@
             :disabled="loading || saving"
             :placeholder="t('settings.common.commandShell.autoDetect')"
             @blur="saveOverride"
-            @keydown.enter.prevent="saveOverride"
+            @keydown.enter="handleOverrideEnter"
           />
           <DcButton
             variant="outline"
@@ -344,6 +344,12 @@ const saveOverride = async (event?: FocusEvent) => {
   checks.value = null
   // Saving already clears Git Bash's validation cache.
   await refreshAvailability()
+}
+
+const handleOverrideEnter = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  void saveOverride()
 }
 
 const refreshFromControls = async () => {

@@ -499,6 +499,64 @@ describe('FeishuRuntime', () => {
     }
   })
 
+  it('removes images from a streamed code block that outgrows one message', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const harness = await createHarness()
+      const image = '![x](https://example.org/x)'
+      const firstText = `\`\`\`md\n${'a'.repeat(7_960)}\n${image}`
+      const fullText = `${firstText}\n${image}\n\`\`\``
+      const createSnapshot = (text: string, completed: boolean) => ({
+        messageId: 'msg-1',
+        text,
+        traceText: '',
+        deliverySegments: [
+          { key: 'msg-1:0:answer', kind: 'answer', text, sourceMessageId: 'msg-1' }
+        ],
+        statusText: 'Running: writing...',
+        finalText: completed ? text : '',
+        completed,
+        pendingInteraction: null
+      })
+      harness.router.handleMessage.mockResolvedValue({
+        replies: [],
+        conversation: {
+          sessionId: 'session-1',
+          eventId: 'msg-1',
+          getSnapshot: vi
+            .fn()
+            .mockResolvedValueOnce(createSnapshot(firstText, false))
+            .mockResolvedValue(createSnapshot(fullText, true))
+        }
+      })
+
+      await harness.onMessage({
+        parsed: createParsedMessage({
+          messageId: 'om_streamed_code'
+        })
+      })
+
+      await vi.waitFor(() => {
+        expect(harness.client.sendMarkdown).toHaveBeenCalledWith(expect.anything(), firstText)
+      })
+
+      await vi.advanceTimersByTimeAsync(TELEGRAM_STREAM_POLL_INTERVAL_MS)
+
+      await vi.waitFor(() => {
+        expect(harness.client.updateMarkdown).toHaveBeenCalledWith(
+          'om_bot_1',
+          expect.not.stringContaining('![')
+        )
+      })
+      expect(harness.client.sendMarkdown).toHaveBeenCalledTimes(1)
+
+      await harness.runtime.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('preserves null messageId holes so later updates do not target the wrong chunk', async () => {
     vi.useFakeTimers()
 

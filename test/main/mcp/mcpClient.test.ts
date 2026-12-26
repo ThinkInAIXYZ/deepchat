@@ -370,6 +370,43 @@ describe('McpClient Runtime Command Processing Tests', () => {
       expect(pathEnv).toContain('/custom/bin')
       expect(transportOptions.env.path).toBeUndefined()
     })
+
+    it.each([
+      ['omitted', {}],
+      ['undefined', { args: undefined }]
+    ])('connects a stdio server when args are %s', async (_label, extraConfig) => {
+      const client = createMcpClient('optional-args', {
+        type: 'stdio',
+        command: 'node',
+        ...extraConfig
+      })
+
+      await expect(client.connect()).resolves.toBe('connected')
+
+      const transportCalls = vi.mocked(StdioClientTransport).mock.calls
+      const transportOptions = transportCalls[transportCalls.length - 1][0] as {
+        args: string[]
+      }
+      expect(transportOptions.args).toEqual([])
+    })
+
+    it('resolves stdio args bindings when args are provided', async () => {
+      vi.stubEnv('MCP_TEST_ARG', '~/server.js')
+      const client = createMcpClient('bound-args', {
+        type: 'stdio',
+        command: 'node',
+        args: ['${env:MCP_TEST_ARG}'],
+        environmentVariables: ['MCP_TEST_ARG']
+      })
+
+      await client.connect()
+
+      const transportCalls = vi.mocked(StdioClientTransport).mock.calls
+      const transportOptions = transportCalls[transportCalls.length - 1][0] as {
+        args: string[]
+      }
+      expect(transportOptions.args).toEqual(['/mock/home/server.js'])
+    })
   })
 
   describe('Child process registry', () => {

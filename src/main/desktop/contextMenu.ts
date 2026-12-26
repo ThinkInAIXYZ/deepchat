@@ -1,7 +1,7 @@
 import logger from '@shared/logger'
 import { BrowserWindow, Menu, MenuItemConstructorOptions, WebContents, dialog, net } from 'electron'
 import path from 'path'
-import sharp from 'sharp'
+import { loadSharp } from '@/lib/loadSharp'
 import type { DeepchatEventPublisher } from '@shared/contracts/events'
 
 interface ContextMenuOptions {
@@ -149,6 +149,7 @@ export default function contextMenu(options: ContextMenuOptions): () => void {
 
             const fileExt = path.extname(filePath).toLowerCase().substring(1)
 
+            const sharp = await loadSharp()
             const sharpInstance = sharp(imageBuffer)
 
             if (fileExt === 'jpg' || fileExt === 'jpeg') {

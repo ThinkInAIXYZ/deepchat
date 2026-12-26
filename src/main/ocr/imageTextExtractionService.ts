@@ -6,7 +6,7 @@ import runtimeVersions from '../../../resources/runtime-versions.json'
 import {
   type ImmutableImageSnapshot,
   ImagePreprocessingError,
-  OCR_PREPROCESSING_REVISION,
+  getOcrPreprocessingRevision,
   type PreprocessedOcrImage,
   preprocessImageForOcr,
   readImmutableImageSnapshot
@@ -127,10 +127,12 @@ export class ImageTextExtractionService implements ImageTextExtractionPort {
   private readonly snapshotBudget: OcrSourceSnapshotBudget
   private readonly lightOcrVersion: string
   private readonly bundleId: string
-  private readonly preprocessingRevision: string
+  private readonly preprocessingRevision: string | undefined
+  private resolvedPreprocessingRevision: string | undefined
   private readonly snapshotReader: typeof readImmutableImageSnapshot
   private readonly preprocessor: typeof preprocessImageForOcr
   private readonly flights: OcrExtractionFlights<ImageTextExtractionResult>
+  private pendingRevisionResolutions = 0
   private closed = false
 
   constructor(private readonly options: ImageTextExtractionServiceOptions) {
@@ -138,7 +140,7 @@ export class ImageTextExtractionService implements ImageTextExtractionPort {
     this.snapshotBudget = options.snapshotBudget ?? new OcrSourceSnapshotBudget()
     this.lightOcrVersion = options.lightOcrVersion ?? runtimeVersions.lightOcr.facadeVersion
     this.bundleId = options.bundleId ?? runtimeVersions.lightOcr.bundleId
-    this.preprocessingRevision = options.preprocessingRevision ?? OCR_PREPROCESSING_REVISION
+    this.preprocessingRevision = options.preprocessingRevision
     this.snapshotReader = options.snapshotReader ?? readImmutableImageSnapshot
     this.preprocessor = options.preprocessor ?? preprocessImageForOcr
   }
@@ -260,39 +262,54 @@ export class ImageTextExtractionService implements ImageTextExtractionPort {
   }
 
   hasActiveExtractions(): boolean {
-    return this.flights.size > 0
+    return this.pendingRevisionResolutions > 0 || this.flights.size > 0
   }
 
-  private extractSnapshot(
+  private async extractSnapshot(
     snapshot: ImmutableImageSnapshot,
     input: ImageTextExtractionInput
   ): Promise<ImageTextExtractionResult> {
     if (input.signal?.aborted) return Promise.reject(cancelledError())
+    this.pendingRevisionResolutions += 1
+    let preprocessingRevision: string
+    try {
+      preprocessingRevision = await this.resolvePreprocessingRevision(input.signal)
+    } finally {
+      this.pendingRevisionResolutions -= 1
+    }
     const flightKey = [
       snapshot.sourceSha256,
       this.lightOcrVersion,
       this.bundleId,
-      this.preprocessingRevision,
+      preprocessingRevision,
       input.backend
     ].join(':')
     const flight =
       this.flights.get(flightKey) ??
       this.flights.start(flightKey, input.priority, (signal) =>
-        this.runExtraction(snapshot, input.backend, signal)
+        this.runExtraction(snapshot, input.backend, signal, preprocessingRevision)
       )
     return this.flights.join(flight, input.signal)
+  }
+
+  private async resolvePreprocessingRevision(signal?: AbortSignal): Promise<string> {
+    if (this.preprocessingRevision) return this.preprocessingRevision
+    const resolved = await raceWithAbort(getOcrPreprocessingRevision(), signal)
+    this.resolvedPreprocessingRevision ??= resolved
+    return this.resolvedPreprocessingRevision
   }
 
   private async runExtraction(
     snapshot: ImmutableImageSnapshot,
     backend: LightOcrBackendPreference,
-    signal: AbortSignal
+    signal: AbortSignal,
+    preprocessingRevision: string
   ): Promise<ImageTextExtractionResult> {
     const startedAt = performance.now()
     const preprocessingStartedAt = performance.now()
     const preprocessed = await this.preprocessor(snapshot, signal)
     const preprocessingMs = performance.now() - preprocessingStartedAt
-    if (preprocessed.preprocessingRevision !== this.preprocessingRevision) {
+    if (preprocessed.preprocessingRevision !== preprocessingRevision) {
       throw new ImageTextExtractionError(
         'runtime_identity_mismatch',
         'OCR preprocessing revision does not match the configured cache identity'
@@ -303,7 +320,7 @@ export class ImageTextExtractionService implements ImageTextExtractionPort {
       sourceSha256: snapshot.sourceSha256,
       lightOcrVersion: this.lightOcrVersion,
       bundleId: this.bundleId,
-      preprocessingRevision: this.preprocessingRevision,
+      preprocessingRevision,
       strategy: preprocessed.strategy,
       requestedBackend: backend
     }
@@ -623,4 +640,35 @@ function normalizeRuntimeError(error: unknown): Error {
 
 function cancelledError(): ImageTextExtractionError {
   return new ImageTextExtractionError('cancelled', 'OCR extraction was cancelled')
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise
+  return new Promise<T>((resolve, reject) => {
+    let finished = false
+    const finish = () => {
+      if (finished) return
+      finished = true
+      signal.removeEventListener('abort', onAbort)
+    }
+    const onAbort = () => {
+      finish()
+      reject(cancelledError())
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    if (signal.aborted) {
+      onAbort()
+      return
+    }
+    promise.then(
+      (value) => {
+        finish()
+        resolve(value)
+      },
+      (error) => {
+        finish()
+        reject(error)
+      }
+    )
+  })
 }

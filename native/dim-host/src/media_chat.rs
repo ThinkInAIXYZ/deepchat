@@ -30,6 +30,8 @@ use tokio::sync::mpsc;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 const PREFIX: &str = "imgcache://dim_";
+/// Where the desktop staging puts the branch a request belongs to.
+const BRANCH_EXT: &str = "deepchatBranchId";
 type Shared = Arc<RwLock<Option<Arc<Ready>>>>;
 struct Ready {
     model: Arc<ModelHost>,
@@ -39,6 +41,9 @@ struct Ready {
     files: Arc<FileStorage>,
     artifacts: Arc<MediaFiles>,
     image_limits: RwLock<HashMap<(String, String), usize>>,
+    /// Where each session last put its product context, so an unchanged block keeps its place.
+    /// Most recently used last; the first entry is the one evicted when the table is full.
+    context_anchors: RwLock<Vec<(String, crate::media_history::ContextAnchor)>>,
     stop: CancellationToken,
     work: TaskTracker,
 }
@@ -107,6 +112,7 @@ impl DynPlugin for Startup {
                 files: ctx.require_at(&self.files)?,
                 artifacts: ctx.require_at(&self.artifacts)?,
                 image_limits: RwLock::new(HashMap::new()),
+                context_anchors: RwLock::new(Vec::new()),
                 stop: ctx.cancellation_token(),
                 work: TaskTracker::new(),
             });
@@ -135,6 +141,62 @@ fn ready(shared: &Shared) -> Result<Arc<Ready>, HostError> {
         .clone()
         .filter(|state| !state.stop.is_cancelled())
         .ok_or_else(|| HostError::Cancelled("Native media conversation host closed".into()))
+}
+
+/// Anchors the trailing product context for this session and branch: an unchanged block keeps the
+/// place it already had in that conversation, a changed one moves to the current user message.
+/// A request without context forgets the stored place, so a later block that happens to be equal
+/// is placed in its own turn instead of an older one.
+fn anchor(state: &Ready, request: &Arc<ModelRequest>) -> Arc<ModelRequest> {
+    let key = request.metadata.as_ref().and_then(|metadata| {
+        let session = metadata.session_id.as_deref()?;
+        let branch = metadata
+            .extensions
+            .get(BRANCH_EXT)
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        Some(format!("{session}\u{0}{branch}"))
+    });
+    // One slot per conversation, most recently used last: a busy host evicts the conversation it
+    // has not touched for longest, so the place of a session that is still working survives.
+    let previous = key
+        .as_deref()
+        .and_then(|key| take_anchor(&mut state.context_anchors.write().unwrap(), key));
+    let (anchored, stored) =
+        crate::media_history::anchor_trailing_context(request, previous.as_ref());
+    if let Some(key) = key {
+        let mut anchors = state.context_anchors.write().unwrap();
+        put_anchor(&mut anchors, key, stored);
+    }
+    anchored.map_or_else(|| request.clone(), Arc::new)
+}
+
+/// How many conversations keep a remembered position.
+const CONTEXT_ANCHORS: usize = 64;
+
+fn take_anchor(
+    anchors: &mut Vec<(String, crate::media_history::ContextAnchor)>,
+    key: &str,
+) -> Option<crate::media_history::ContextAnchor> {
+    let position = anchors.iter().position(|(id, _)| id == key)?;
+    Some(anchors.remove(position).1)
+}
+
+fn put_anchor(
+    anchors: &mut Vec<(String, crate::media_history::ContextAnchor)>,
+    key: String,
+    stored: Option<crate::media_history::ContextAnchor>,
+) {
+    if let Some(position) = anchors.iter().position(|(id, _)| *id == key) {
+        anchors.remove(position);
+    }
+    let Some(stored) = stored else {
+        return;
+    };
+    anchors.push((key, stored));
+    if anchors.len() > CONTEXT_ANCHORS {
+        anchors.remove(0);
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -510,7 +572,8 @@ impl ModelDriver for Driver {
                 model_id: request.model_id.clone(),
             };
             let Some(plan) = conversation(&state, &model)? else {
-                let mut current = rewrite(&state, request, &cancel).await?;
+                let rewritten = rewrite(&state, request, &cancel).await?;
+                let mut current = anchor(&state, &rewritten);
                 let mut attempts = 0usize;
                 let (buffered, stream, emitted_output) = loop {
                     if cancel.is_cancelled() {
@@ -1588,5 +1651,36 @@ mod tests {
             ),
             5
         );
+    }
+    #[test]
+    fn keeps_the_position_table_bounded_without_dropping_recent_conversations() {
+        let mut anchors: Vec<(String, crate::media_history::ContextAnchor)> = Vec::new();
+        let anchor = |after: usize| crate::media_history::ContextAnchor {
+            after,
+            block: "block".into(),
+            message: "message".into(),
+        };
+        for index in 0..CONTEXT_ANCHORS {
+            put_anchor(&mut anchors, format!("session-{index}\u{0}main"), Some(anchor(index)));
+        }
+        assert_eq!(anchors.len(), CONTEXT_ANCHORS);
+        // Touching the first conversation makes it the most recent one.
+        let used = take_anchor(&mut anchors, "session-0\u{0}main").expect("slot");
+        put_anchor(&mut anchors, "session-0\u{0}main".into(), Some(used));
+        assert_eq!(anchors.last().expect("last").0, "session-0\u{0}main");
+
+        // The 65th conversation evicts the least recently used one only: the session that was
+        // just used keeps its place.
+        put_anchor(&mut anchors, "session-new\u{0}main".into(), Some(anchor(7)));
+        assert_eq!(anchors.len(), CONTEXT_ANCHORS);
+        assert!(take_anchor(&mut anchors, "session-new\u{0}main").is_some());
+        assert!(anchors.iter().any(|(id, _)| id == "session-0\u{0}main"));
+        assert!(!anchors.iter().any(|(id, _)| id == "session-1\u{0}main"));
+        // A request without context forgets only its own slot.
+        let forgotten = take_anchor(&mut anchors, "session-0\u{0}main");
+        put_anchor(&mut anchors, "session-0\u{0}main".into(), None);
+        assert!(forgotten.is_some());
+        assert!(!anchors.iter().any(|(id, _)| id == "session-0\u{0}main"));
+        assert!(anchors.iter().any(|(id, _)| id == "session-2\u{0}main"));
     }
 }
