@@ -504,6 +504,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <img src="./src/renderer/src/assets/llm-icons/rapid-mlx.svg" width="50" height="50" alt="Rapid-MLX Icon"><br/>
       <a href="https://rapidmlx.com">Rapid-MLX</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/dory2-metal.svg" width="50" height="50" alt="dory2-metal Icon"><br/>
+      <a href="https://github.com/maralski/dory2-metal">dory2-metal</a>
+    </td>
   </tr>
 
   <tr align="center">
@@ -630,6 +634,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
     <td>
       <img src="./src/renderer/src/assets/llm-icons/ainestra.svg" width="50" height="50" alt="Ainestra Cloud Icon"><br/>
       <a href="https://ainestracloud.com">Ainestra Cloud</a>
+    </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/xindu.svg" width="50" height="50" alt="Xindu Icon"><br/>
+      <a href="https://xindu.xyz">Xindu</a>
     </td>
     <td>
       <img src="./src/renderer/src/assets/llm-icons/scenepond.svg" width="50" height="50" alt="Scenepond Icon"><br/>

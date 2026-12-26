@@ -53,6 +53,7 @@ import atlascloudIcon from '@/assets/llm-icons/atlascloud.svg?url'
 import requestyColorIcon from '@/assets/llm-icons/requesty.png?url'
 import litellmColorIcon from '@/assets/llm-icons/litellm.svg?url'
 import rapidMlxIcon from '@/assets/llm-icons/rapid-mlx.svg?url'
+import dory2MetalIcon from '@/assets/llm-icons/dory2-metal.svg?url'
 import openllmIcon from '@/assets/llm-icons/openllm.svg?url'
 import opperColorIcon from '@/assets/llm-icons/opper.svg?url'
 import trustedrouterIcon from '@/assets/llm-icons/trustedrouter.svg?url'
@@ -89,6 +90,7 @@ import scrokroadIcon from '@/assets/llm-icons/scrokroad.svg?url'
 import beatapiIcon from '@/assets/llm-icons/beatapi.svg?url'
 import gutsverseIcon from '@/assets/llm-icons/gutsverse.svg?url'
 import ainestraIcon from '@/assets/llm-icons/ainestra.svg?url'
+import xinduIcon from '@/assets/llm-icons/xindu.svg?url'
 import scenepondIcon from '@/assets/llm-icons/scenepond.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
 import genmagicIcon from '@/assets/llm-icons/genmagic.svg?url'
@@ -253,6 +255,7 @@ export const modelIcons = {
   requesty: requestyColorIcon,
   litellm: litellmColorIcon,
   'rapid-mlx': rapidMlxIcon,
+  'dory2-metal': dory2MetalIcon,
   openllm: openllmIcon,
   opper: opperColorIcon,
   trustedrouter: trustedrouterIcon,
@@ -289,6 +292,7 @@ export const modelIcons = {
   beatapi: beatapiIcon,
   gutsverse: gutsverseIcon,
   ainestra: ainestraIcon,
+  xindu: xinduIcon,
   atlara: atlaraIcon,
   genmagic: genmagicIcon,
   lazu: lazuIcon,
@@ -370,7 +374,11 @@ export const resolveModelIconKey = (source: string | undefined): ModelIconKey | 
   }
 
   const matchedIconKey = ICON_CANDIDATE_KEYS.find((key) =>
-    key === 'infer' || key === 'bf16' || key === 'beatapi' || key === 'ainestra' || key === 'scenepond'
+    key === 'infer' ||
+    key === 'bf16' ||
+    key === 'beatapi' ||
+    key === 'ainestra' ||
+    key === 'scenepond'
       ? normalizedSource === key || normalizedSource.startsWith(`${key}/`)
       : normalizedSource.includes(key)
   )

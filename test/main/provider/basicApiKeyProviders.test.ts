@@ -1936,6 +1936,67 @@ describe('basic API-key provider registrations', () => {
   })
 
   it.each([
+    ['xindu', '', 'https://xindu.xyz/v1/models'],
+    ['Xindu', 'https://proxy.test/xindu/v1/', 'https://proxy.test/xindu/v1/models']
+  ])(
+    'checks credentials and filters Xindu chat models by supported_endpoint_types for %j %j',
+    async (id, baseUrl, url) => {
+      const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'xindu')!
+      expect(defaults).toMatchObject({
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://xindu.xyz/v1',
+        enable: false
+      })
+      const config = { ...defaults, id, baseUrl, apiKey: 'test-key' }
+      expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+        runtimeKind: 'openai-compatible',
+        modelSource: 'openai',
+        checkStrategy: 'fetch-models',
+        credentialStrategy: 'api-key',
+        embeddingStrategy: 'none',
+        routeStrategy: 'none'
+      })
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          Response.json({
+            object: 'list',
+            data: [
+              { id: 'deepseek-v3.2', owned_by: 'deepseek', supported_endpoint_types: ['openai'] },
+              {
+                id: 'claude-sonnet-4-6',
+                owned_by: 'anthropic',
+                supported_endpoint_types: ['anthropic', 'openai']
+              },
+              { id: 'claude-messages-only', supported_endpoint_types: ['anthropic'] },
+              { id: 'gpt-image-1', supported_endpoint_types: ['openai', 'image-generation'] },
+              { id: 'veo-3', supported_endpoint_types: ['openai-video'] },
+              { id: 'text-embedding-3-small', supported_endpoint_types: ['embeddings'] },
+              { id: 'bge-reranker-v2-m3', supported_endpoint_types: ['rerank'] }
+            ]
+          })
+        )
+        .mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+      global.fetch = fetchMock
+      const provider = new AiSdkProvider(config, createProviderSettings(), {
+        getLanguage: () => 'en-US'
+      })
+      await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+        expect.objectContaining({ id: 'deepseek-v3.2', providerId: id, ownedBy: 'deepseek' }),
+        expect.objectContaining({ id: 'claude-sonnet-4-6', providerId: id, ownedBy: 'anthropic' })
+      ])
+      await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      for (const [target, init] of fetchMock.mock.calls) {
+        expect(target).toBe(url)
+        expect(init.method).toBe('GET')
+        expect(init.headers.Authorization).toBe('Bearer test-key')
+      }
+    }
+  )
+
+  it.each([
     ['scenepond', '', 'https://open.scenepond.ai/v1/models'],
     ['Scenepond', 'https://proxy.test/scenepond/v1/', 'https://proxy.test/scenepond/v1/models']
   ])('checks credentials and lists Scenepond models for %j %j', async (id, baseUrl, url) => {
@@ -3209,6 +3270,55 @@ describe('basic API-key provider registrations', () => {
     await expect(provider.check()).resolves.toEqual({ isOk: true, errorMsg: null })
     expect(new Headers(fetchMock.mock.calls.at(-1)![1].headers).get('Authorization')).toBe(
       'Bearer optional-local-key'
+    )
+  })
+
+  it('lists dory2-metal models with their loop counts and needs no API key', async () => {
+    const defaults = DEFAULT_PROVIDERS.find(({ id }) => id === 'dory2-metal')!
+    expect(resolveAiSdkProviderDefinition(defaults)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openllm',
+      checkStrategy: 'fetch-models',
+      embeddingStrategy: 'none'
+    })
+    const card = (id: string, display_name: string) => ({
+      id,
+      display_name,
+      object: 'model',
+      owned_by: 'nvidia',
+      context_window: 65536,
+      capabilities: ['text', 'chat', 'tools', 'reasoning']
+    })
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        Response.json({
+          object: 'list',
+          data: [card('dory2-4b', 'Dory2.0-4B'), card('dory2-4b-k1', 'Dory2.0-4B, 1 loop')]
+        })
+      )
+    )
+    global.fetch = fetchMock
+    const provider = new AiSdkProvider(defaults, createProviderSettings())
+
+    const shared = {
+      group: 'default',
+      providerId: 'dory2-metal',
+      isCustom: false,
+      ownedBy: 'nvidia',
+      type: 'chat',
+      contextLength: 65536,
+      vision: false,
+      functionCall: true,
+      reasoning: true
+    }
+    expect(await provider.fetchModels({ suppressErrors: false })).toEqual([
+      { ...shared, id: 'dory2-4b', name: 'Dory2.0-4B' },
+      { ...shared, id: 'dory2-4b-k1', name: 'Dory2.0-4B, 1 loop' }
+    ])
+    await expect(provider.check()).resolves.toEqual({ isOk: true, errorMsg: null })
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:8427/v1/models',
+      expect.objectContaining({ method: 'GET' })
     )
   })
 
