@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.2.1-beta.8 (2026-12-26)
+- Added Scenepond as a built-in OpenAI-compatible provider with API-key authentication and model discovery.
+- Added the optional loopling MCP preset for AI video clips and short films with browser sign-in. It is listed but disabled by default.
+- Fixed importing skills from other AI coding assistants to keep the frontmatter description when `SKILL.md` starts with a UTF-8 BOM or uses CRLF line endings.
+- Fixed model and session token limits so a missing output limit is derived from the context window and capped at 32000, while explicit limits and in-progress edits survive model refreshes.
+- Workspace previews render sanitized SVGs as images, block paths matching sensitive-file rules and use the closest matching workspace root.
+- Remote text replies now require ALLOW or DENY followed by the request code. Telegram confirms a button response only after it is accepted and continues sending results if the original prompt was deleted.
+- Workspace Git status and diffs disable hooks and external diff drivers, ignore submodule changes and skip repositories with locally configured clean or process filters. Windows can now find executables in UNC directories on PATH.
+- Memory recall now uses the latest processed user input on the current branch. Scheduler wake-ups, background notifications, unprocessed drafts and copied parent history no longer replace it. DeepChat rechecks plugin permissions before reusing context and verifies imported history with a bounded cache for source metadata.
+- 新增 Scenepond 内置 OpenAI 兼容服务商，支持 API Key 认证与模型发现。
+- MCP 中心新增可选的 loopling 预设，用于生成 AI 视频片段和短片，支持浏览器登录，默认列出但保持禁用。
+- 修复从其他 AI 编程助手导入技能时的描述读取，`SKILL.md` 以 UTF-8 BOM 开头或使用 CRLF 换行时仍能读取 frontmatter 描述。
+- 修复模型与会话的令牌上限处理，缺少输出上限时从上下文窗口推算并封顶 32000，模型刷新时保留显式设置和正在编辑的数值。
+- 工作区预览以图片方式显示清理后的 SVG，拦截命中敏感文件规则的路径，并使用最具体的工作区根目录。
+- 远程文字审批时，请在 ALLOW 或 DENY 后附上请求中的确认码。Telegram 会在按钮回复被接受后才显示确认，原提示消息被删除也不会中断后续结果的发送。
+- 工作区 Git 状态和差异检查会禁用钩子和外部差异驱动，忽略子模块改动，并跳过在仓库或工作树中配置了 clean 或 process 过滤器的仓库。Windows 现在可在 PATH 中的 UNC 目录查找可执行文件。
+- 记忆检索现在使用当前分支最近一次已处理的用户输入。调度器唤醒消息、后台通知、尚未处理的草稿和从父会话复制的历史不再取代它。DeepChat 会在复用上下文前重新核验插件权限，校验导入历史的完整性，并限制来源信息的缓存大小。
+
 ## v1.2.1-beta.7 (2026-12-26)
 - Added Roam Virtual Office and Postey MCP presets with browser sign-in. Both are listed but disabled by default.
 - Added Ainestra Cloud and Xindu OpenAI-compatible providers with model discovery, plus the opt-in dory2-metal local provider for Apple silicon.
