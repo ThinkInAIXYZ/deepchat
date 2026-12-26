@@ -656,6 +656,12 @@ async fn imported_operator_prompt(
         return Ok(None);
     };
     let chunks = seal.get("chunks").and_then(Value::as_u64).unwrap_or(0);
+    let Some(seal_digest) = seal.get("digest").and_then(Value::as_str) else {
+        return Err(RpcError::service(
+            "storage_failed",
+            "Imported history seal has no digest",
+        ));
+    };
     let message_prefix = format!("history:{migration_id}:");
     let restore_prefix = format!("history:restore:{migration_id}:");
     let summary = format!("history:{migration_id}:summary");
@@ -709,7 +715,8 @@ async fn imported_operator_prompt(
                 break;
             }
             if provenance.is_none() {
-                provenance = Some(imported_provenance(timeline, migration_id, chunks).await?);
+                provenance =
+                    Some(imported_provenance(timeline, migration_id, chunks, seal_digest).await?);
             }
             let imported = provenance
                 .as_ref()
@@ -1000,13 +1007,10 @@ fn source_origin(metadata: &Value) -> Result<Option<SourceOrigin>, RpcError> {
     let session_id = source.get("sessionId").and_then(Value::as_str);
     let branch_id = source.get("branchId").and_then(Value::as_str);
     let (Some(session_id), Some(branch_id)) = (session_id, branch_id) else {
-        if nested.is_some() {
-            return Err(RpcError::service(
-                "storage_failed",
-                "Imported history source identity is incomplete",
-            ));
-        }
-        return Ok(None);
+        return Err(RpcError::service(
+            "storage_failed",
+            "Imported history source identity is incomplete",
+        ));
     };
     let event_id = source
         .get("eventId")
@@ -1352,6 +1356,7 @@ async fn imported_provenance(
     timeline: &Timeline,
     migration_id: &str,
     chunks: u64,
+    digest: &str,
 ) -> Result<Arc<ImportProvenance>, RpcError> {
     let cache = IMPORT_PROVENANCE.get_or_init(|| {
         Mutex::new(ImportProvenanceCache::new(
@@ -1359,19 +1364,25 @@ async fn imported_provenance(
             IMPORT_PROVENANCE_MAX_BYTES,
         ))
     });
-    imported_provenance_with_cache(timeline, migration_id, chunks, cache).await
+    imported_provenance_with_cache(timeline, migration_id, chunks, digest, cache).await
+}
+
+fn payload_hash(payload: &str) -> String {
+    format!("{:x}", Sha256::digest(payload.as_bytes()))
 }
 
 async fn imported_provenance_with_cache(
     timeline: &Timeline,
     migration_id: &str,
     chunks: u64,
+    digest: &str,
     cache: &Mutex<ImportProvenanceCache>,
 ) -> Result<Arc<ImportProvenance>, RpcError> {
+    let cache_key = format!("{migration_id}:{digest}");
     if let Some(cached) = cache
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .get(migration_id)
+        .get(&cache_key)
     {
         return Ok(cached);
     }
@@ -1394,7 +1405,15 @@ async fn imported_provenance_with_cache(
         let Some(payload) = extension.data().get("payload").and_then(Value::as_str) else {
             continue;
         };
-        found.insert(index, payload.to_owned());
+        if extension.data().get("checksum").and_then(Value::as_str)
+            != Some(payload_hash(payload).as_str())
+            || found.insert(index, payload.to_owned()).is_some()
+        {
+            return Err(RpcError::service(
+                "storage_failed",
+                "Imported history chunk integrity check failed",
+            ));
+        }
     }
     if found.len() != chunks as usize || found.keys().copied().ne(0..chunks) {
         return Err(RpcError::service(
@@ -1403,6 +1422,12 @@ async fn imported_provenance_with_cache(
         ));
     }
     let payload = found.values().map(String::as_str).collect::<String>();
+    if payload_hash(&payload) != digest {
+        return Err(RpcError::service(
+            "storage_failed",
+            "Imported history digest mismatch",
+        ));
+    }
     let snapshot = serde_json::from_str::<ImportSnapshot>(&payload)
         .map_err(|_| RpcError::service("storage_failed", "Imported history snapshot is invalid"))?;
     let fork = snapshot.source.get("kind").and_then(Value::as_str) == Some("native-fork");
@@ -1413,7 +1438,7 @@ async fn imported_provenance_with_cache(
     cache
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .insert(migration_id.to_owned(), provenance.clone());
+        .insert(cache_key, provenance.clone());
     Ok(provenance)
 }
 
@@ -1611,6 +1636,14 @@ mod tests {
 
     fn seal_with(migration: &str, chunks: u64, source_kind: Option<&str>) -> EventKind {
         let mut data = json!({"migrationId":migration,"chunks":chunks});
+        if let Some(digest) = test_import_digests()
+            .lock()
+            .unwrap()
+            .get(migration)
+            .cloned()
+        {
+            data["digest"] = json!(digest);
+        }
         if let Some(source_kind) = source_kind {
             data["sourceKind"] = json!(source_kind);
         }
@@ -1621,12 +1654,24 @@ mod tests {
         )
     }
 
+    static TEST_IMPORT_DIGESTS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+    fn test_import_digests() -> &'static Mutex<HashMap<String, String>> {
+        TEST_IMPORT_DIGESTS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
     fn chunk(migration: &str, index: u64, payload: &Value) -> EventKind {
+        let payload = payload.to_string();
+        let digest = payload_hash(&payload);
+        test_import_digests()
+            .lock()
+            .unwrap()
+            .insert(migration.into(), digest.clone());
         EventKind::Extension(
             ExtensionEvent::new(
                 "deepchat",
                 "history-chunk",
-                json!({"migrationId":migration,"index":index,"payload":payload.to_string()}),
+                json!({"migrationId":migration,"index":index,"payload":payload,"checksum":digest}),
             )
             .expect("chunk")
             .with_context_flags(true, false),
@@ -1892,24 +1937,32 @@ mod tests {
         })
     }
 
-    async fn import_chunks(timeline: &Timeline, migration: &str, message: &str, fork: bool) {
+    async fn import_chunks(
+        timeline: &Timeline,
+        migration: &str,
+        message: &str,
+        fork: bool,
+    ) -> String {
+        let payload = import_payload(message, fork);
+        let digest = payload_hash(&payload.to_string());
         append(
             timeline,
             &format!("chunk-{migration}"),
-            chunk(migration, 0, &import_payload(message, fork)),
+            chunk(migration, 0, &payload),
         );
         settle(timeline).await;
+        digest
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn imported_provenance_cache_is_bounded_and_rebuilds_from_chunks() {
         let main = replay("cache-main").await;
-        import_chunks(&main, "cache-one", "first question", false).await;
+        let first_digest = import_chunks(&main, "cache-one", "first question", false).await;
         let other = replay("cache-other").await;
-        import_chunks(&other, "cache-two", "second question", true).await;
+        let second_digest = import_chunks(&other, "cache-two", "second question", true).await;
         let cache = Mutex::new(ImportProvenanceCache::new(1, usize::MAX));
 
-        let first = imported_provenance_with_cache(&main, "cache-one", 1, &cache)
+        let first = imported_provenance_with_cache(&main, "cache-one", 1, &first_digest, &cache)
             .await
             .expect("first provenance");
         assert!(!first.fork);
@@ -1919,7 +1972,7 @@ mod tests {
         );
         assert_eq!(cache.lock().unwrap().entries.len(), 1);
 
-        let second = imported_provenance_with_cache(&other, "cache-two", 1, &cache)
+        let second = imported_provenance_with_cache(&other, "cache-two", 1, &second_digest, &cache)
             .await
             .expect("second provenance");
         assert!(second.fork);
@@ -1931,7 +1984,7 @@ mod tests {
 
         // The evicted entry is rebuilt from its own timeline chunks, not borrowed from the
         // other timeline's cached snapshot.
-        let rebuilt = imported_provenance_with_cache(&main, "cache-one", 1, &cache)
+        let rebuilt = imported_provenance_with_cache(&main, "cache-one", 1, &first_digest, &cache)
             .await
             .expect("rebuilt provenance");
         assert!(!rebuilt.fork);
@@ -1970,12 +2023,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn imported_provenance_cache_skips_oversized_snapshot() {
         let timeline = replay("cache-large").await;
-        import_chunks(&timeline, "cache-large", "large question", false).await;
+        let large_digest = import_chunks(&timeline, "cache-large", "large question", false).await;
         let cache = Mutex::new(ImportProvenanceCache::new(8, 1));
 
-        let first = imported_provenance_with_cache(&timeline, "cache-large", 1, &cache)
-            .await
-            .expect("oversized provenance");
+        let first =
+            imported_provenance_with_cache(&timeline, "cache-large", 1, &large_digest, &cache)
+                .await
+                .expect("oversized provenance");
         assert_eq!(
             first.messages[0].content,
             json!({"text":"large question"}).to_string()
@@ -1983,18 +2037,24 @@ mod tests {
         assert!(cache.lock().unwrap().entries.is_empty());
         assert_eq!(cache.lock().unwrap().bytes, 0);
 
-        let again = imported_provenance_with_cache(&timeline, "cache-large", 1, &cache)
-            .await
-            .expect("rebuilt oversized provenance");
+        let again =
+            imported_provenance_with_cache(&timeline, "cache-large", 1, &large_digest, &cache)
+                .await
+                .expect("rebuilt oversized provenance");
         assert_eq!(again.messages[0].content, first.messages[0].content);
     }
 
     fn raw_chunk(migration: &str, index: u64, payload: &str) -> EventKind {
+        let digest = payload_hash(payload);
+        test_import_digests()
+            .lock()
+            .unwrap()
+            .insert(migration.into(), digest.clone());
         EventKind::Extension(
             ExtensionEvent::new(
                 "deepchat",
                 "history-chunk",
-                json!({"migrationId":migration,"index":index,"payload":payload}),
+                json!({"migrationId":migration,"index":index,"payload":payload,"checksum":digest}),
             )
             .expect("raw chunk")
             .with_context_flags(true, false),
@@ -2039,8 +2099,8 @@ mod tests {
 
         let corrupt = source_timeline(&store, "corrupt-current").await;
         append(&corrupt, "e1", turn("turn-1"));
-        append(&corrupt, "e2", seal_with("corrupt-snapshot", 1, None));
         append(&corrupt, "e3", raw_chunk("corrupt-snapshot", 0, "{"));
+        append(&corrupt, "e2", seal_with("corrupt-snapshot", 1, None));
         append(
             &corrupt,
             "e4",
@@ -2053,12 +2113,12 @@ mod tests {
 
         let incomplete = source_timeline(&store, "incomplete-current").await;
         append(&incomplete, "e1", turn("turn-1"));
-        append(&incomplete, "e2", seal_with("incomplete-snapshot", 2, None));
         append(
             &incomplete,
             "e3",
             chunk("incomplete-snapshot", 0, &import_payload("first", false)),
         );
+        append(&incomplete, "e2", seal_with("incomplete-snapshot", 2, None));
         append(
             &incomplete,
             "e4",
@@ -2071,12 +2131,12 @@ mod tests {
 
         let out_of_range = source_timeline(&store, "range-current").await;
         append(&out_of_range, "e1", turn("turn-1"));
-        append(&out_of_range, "e2", seal_with("range-snapshot", 1, None));
         append(
             &out_of_range,
             "e3",
             chunk("range-snapshot", 0, &import_payload("only", false)),
         );
+        append(&out_of_range, "e2", seal_with("range-snapshot", 1, None));
         append(
             &out_of_range,
             "e4",
@@ -2086,6 +2146,91 @@ mod tests {
             ),
         );
         assert!(imported_fails(&out_of_range, "turn-1", &[], &empty).await);
+
+        let partial_identity = source_timeline(&store, "partial-current").await;
+        let partial_payload = json!({
+            "formatVersion":1,
+            "source":{"kind":"native-transition"},
+            "messages":[snapshot_row("partial", 1, "question", json!({"dim":{"sessionId":"native"}}))]
+        });
+        append(&partial_identity, "e1", turn("turn-1"));
+        append(
+            &partial_identity,
+            "e2",
+            chunk("partial-snapshot", 0, &partial_payload),
+        );
+        append(
+            &partial_identity,
+            "e3",
+            seal_with("partial-snapshot", 1, None),
+        );
+        append(
+            &partial_identity,
+            "e4",
+            imported(
+                "history:partial-snapshot:0",
+                vec![Message::text(Role::User, "question")],
+            ),
+        );
+        assert!(imported_fails(&partial_identity, "turn-1", &[], &empty).await);
+    }
+
+    fn chunk_with_checksum(
+        migration: &str,
+        index: u64,
+        payload: &str,
+        checksum: &str,
+    ) -> EventKind {
+        EventKind::Extension(
+            ExtensionEvent::new(
+                "deepchat",
+                "history-chunk",
+                json!({"migrationId":migration,"index":index,"payload":payload,"checksum":checksum}),
+            )
+            .expect("checksum chunk")
+            .with_context_flags(true, false),
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn imported_integrity_rejects_same_length_payload_and_digest_changes() {
+        let timeline = replay("integrity").await;
+        let original = import_payload("question", false).to_string();
+        let digest = payload_hash(&original);
+        let changed = original.replace("question", "questiom");
+        assert_eq!(changed.len(), original.len());
+        append(
+            &timeline,
+            "chunk",
+            chunk_with_checksum("integrity", 0, &changed, &digest),
+        );
+        let cache = Mutex::new(ImportProvenanceCache::new(8, usize::MAX));
+        let result =
+            imported_provenance_with_cache(&timeline, "integrity", 1, &digest, &cache).await;
+        assert!(result.is_err());
+        assert!(cache.lock().unwrap().entries.is_empty());
+
+        let digest_timeline = replay("digest-integrity").await;
+        let valid = import_payload("question", false).to_string();
+        let valid_digest = payload_hash(&valid);
+        append(
+            &digest_timeline,
+            "chunk",
+            chunk_with_checksum("digest-integrity", 0, &valid, &valid_digest),
+        );
+        let cache = Mutex::new(ImportProvenanceCache::new(8, usize::MAX));
+        assert!(
+            imported_provenance_with_cache(
+                &digest_timeline,
+                "digest-integrity",
+                1,
+                &payload_hash("different"),
+                &cache
+            )
+            .await
+            .is_err()
+        );
+        assert!(cache.lock().unwrap().entries.is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2098,8 +2243,8 @@ mod tests {
             "messages":[snapshot_row("question", 1, "question", source_ref("absent-source", "event", "3"))]
         });
         append(&current, "e1", turn("turn-1"));
-        append(&current, "e2", seal_with("head-snapshot", 1, None));
         append(&current, "e3", chunk("head-snapshot", 0, &payload));
+        append(&current, "e2", seal_with("head-snapshot", 1, None));
         append(
             &current,
             "e4",
@@ -2124,12 +2269,12 @@ mod tests {
     async fn imported_scan_truncation_is_explicit() {
         let timeline = replay("import-scan-limit").await;
         append(&timeline, "e1", turn("turn-1"));
-        append(&timeline, "e2", seal_with("import-scan", 1, None));
         append(
             &timeline,
             "e3",
             chunk("import-scan", 0, &import_payload("question", false)),
         );
+        append(&timeline, "e2", seal_with("import-scan", 1, None));
         for index in 0..4161u64 {
             append(
                 &timeline,
@@ -2197,12 +2342,12 @@ mod tests {
             {"id":"dim:source:wake","sessionId":"desktop","orderSeq":2,"role":"user","content":serde_json::to_string(&json!({"text":"wake","files":[],"links":[],"search":false,"think":false})).unwrap(),"status":"sent","isContextEdge":0,"metadata":serde_json::to_string(&json!({"dim":{"sessionId":"source","branchId":"main","eventId":"wake","sequence":"3"}})).unwrap(),"createdAt":2,"updatedAt":2}
         ],"summary":null});
         append(&current, "turn", turn("turn"));
+        append(&current, "chunk", chunk("source-wake", 0, &raw));
         append(
             &current,
             "seal",
             seal_with("source-wake", 1, Some("native-transition")),
         );
-        append(&current, "chunk", chunk("source-wake", 0, &raw));
         append(
             &current,
             "question",
@@ -2279,12 +2424,12 @@ mod tests {
             {"id":"dim:source:draft","sessionId":"desktop","orderSeq":2,"role":"user","content":serde_json::to_string(&json!({"text":"v2","files":[],"links":[],"search":false,"think":false})).unwrap(),"status":"sent","isContextEdge":0,"metadata":serde_json::to_string(&json!({"dim":{"sessionId":"source","branchId":"main","eventId":"draft","sequence":"3"}})).unwrap(),"createdAt":2,"updatedAt":2}
         ],"summary":null});
         append(&current, "turn", turn("turn"));
+        append(&current, "chunk", chunk("source-draft", 0, &raw));
         append(
             &current,
             "seal",
             seal_with("source-draft", 1, Some("native-transition")),
         );
-        append(&current, "chunk", chunk("source-draft", 0, &raw));
         append(
             &current,
             "b-import",
@@ -2374,12 +2519,12 @@ mod tests {
             {"id":"dim-fork:c","sessionId":"desktop","orderSeq":2,"role":"user","content":serde_json::to_string(&json!({"text":"child","files":[],"links":[],"search":false,"think":false})).unwrap(),"status":"sent","isContextEdge":0,"metadata":serde_json::to_string(&json!({"dim":{"imported":true,"source":{"sessionId":"child","branchId":"main","eventId":"c","sequence":"1"}}})).unwrap(),"createdAt":2,"updatedAt":2}
         ],"summary":null});
         append(&current, "turn", turn("turn"));
+        append(&current, "chunk", chunk("source-fork", 0, &raw));
         append(
             &current,
             "seal",
             seal_with("source-fork", 1, Some("native-transition")),
         );
-        append(&current, "chunk", chunk("source-fork", 0, &raw));
         append(
             &current,
             "p-import",
@@ -2731,12 +2876,12 @@ mod tests {
             ]
         });
         append(&timeline, "e1", turn("turn-1"));
+        append(&timeline, "e3", chunk("migrated", 0, &payload));
         append(
             &timeline,
             "e2",
             seal_with("migrated", 1, Some("native-transition")),
         );
-        append(&timeline, "e3", chunk("migrated", 0, &payload));
         append(
             &timeline,
             "e4",
@@ -2761,12 +2906,12 @@ mod tests {
             "messages":[snapshot_row("older-question", 1, "older question", json!({}))]
         });
         append(&summary, "e1", turn("turn-1"));
+        append(&summary, "e3", chunk("summary-m", 0, &summary_payload));
         append(
             &summary,
             "e2",
             seal_with("summary-m", 1, Some("native-transition")),
         );
-        append(&summary, "e3", chunk("summary-m", 0, &summary_payload));
         append(
             &summary,
             "e4",
@@ -2811,12 +2956,12 @@ mod tests {
             ]
         });
         append(&image, "e1", turn("turn-1"));
+        append(&image, "e3", chunk("image-m", 0, &image_payload));
         append(
             &image,
             "e2",
             seal_with("image-m", 1, Some("native-transition")),
         );
-        append(&image, "e3", chunk("image-m", 0, &image_payload));
         append(
             &image,
             "e4",
@@ -2950,13 +3095,13 @@ mod tests {
         append(&current, "current-turn", turn("current-turn"));
         append(
             &current,
-            "current-seal",
-            seal_with("cross-history", 1, Some("native-transition")),
+            "current-chunk",
+            chunk("cross-history", 0, &snapshot),
         );
         append(
             &current,
-            "current-chunk",
-            chunk("cross-history", 0, &snapshot),
+            "current-seal",
+            seal_with("cross-history", 1, Some("native-transition")),
         );
         append(
             &current,
@@ -3012,13 +3157,13 @@ mod tests {
         append(&current, "current-turn", turn("current-turn"));
         append(
             &current,
-            "current-seal",
-            seal_with("wake-history", 1, Some("native-transition")),
+            "current-chunk",
+            chunk("wake-history", 0, &snapshot),
         );
         append(
             &current,
-            "current-chunk",
-            chunk("wake-history", 0, &snapshot),
+            "current-seal",
+            seal_with("wake-history", 1, Some("native-transition")),
         );
         append(
             &current,
@@ -3084,13 +3229,13 @@ mod tests {
         append(&current, "current-turn", turn("current-turn"));
         append(
             &current,
-            "current-seal",
-            seal_with("four-wake-history", 1, Some("native-transition")),
+            "current-chunk",
+            chunk("four-wake-history", 0, &snapshot),
         );
         append(
             &current,
-            "current-chunk",
-            chunk("four-wake-history", 0, &snapshot),
+            "current-seal",
+            seal_with("four-wake-history", 1, Some("native-transition")),
         );
         append(
             &current,
@@ -3174,12 +3319,12 @@ mod tests {
             "summary":null
         });
         append(&w2, "w2-turn", turn("w2-turn"));
+        append(&w2, "w2-chunk", chunk("edit-first", 0, &edited));
         append(
             &w2,
             "w2-seal",
             seal_with("edit-first", 1, Some("native-transition")),
         );
-        append(&w2, "w2-chunk", chunk("edit-first", 0, &edited));
         append(
             &w2,
             "w2-q",
@@ -3208,12 +3353,12 @@ mod tests {
             "summary":null
         });
         append(&w3, "w3-turn", turn("w3-turn"));
+        append(&w3, "w3-chunk", chunk("edit-second", 0, &retained));
         append(
             &w3,
             "w3-seal",
             seal_with("edit-second", 1, Some("native-transition")),
         );
-        append(&w3, "w3-chunk", chunk("edit-second", 0, &retained));
         append(
             &w3,
             "w3-q",
@@ -3277,13 +3422,13 @@ mod tests {
         append(&current, "current-turn", turn("current-turn"));
         append(
             &current,
-            "current-seal",
-            seal_with("exclude-history", 1, Some("native-transition")),
+            "current-chunk",
+            chunk("exclude-history", 0, &snapshot),
         );
         append(
             &current,
-            "current-chunk",
-            chunk("exclude-history", 0, &snapshot),
+            "current-seal",
+            seal_with("exclude-history", 1, Some("native-transition")),
         );
         append(
             &current,
@@ -3357,13 +3502,13 @@ mod tests {
         append(&current, "current-turn", turn("current-turn"));
         append(
             &current,
-            "current-seal",
-            seal_with("earlier-history", 1, Some("native-transition")),
+            "current-chunk",
+            chunk("earlier-history", 0, &snapshot),
         );
         append(
             &current,
-            "current-chunk",
-            chunk("earlier-history", 0, &snapshot),
+            "current-seal",
+            seal_with("earlier-history", 1, Some("native-transition")),
         );
         append(
             &current,
@@ -3425,13 +3570,13 @@ mod tests {
         append(&current, "current-turn", turn("current-turn"));
         append(
             &current,
-            "current-seal",
-            seal_with("sequence-history", 1, Some("native-transition")),
+            "current-chunk",
+            chunk("sequence-history", 0, &snapshot),
         );
         append(
             &current,
-            "current-chunk",
-            chunk("sequence-history", 0, &snapshot),
+            "current-seal",
+            seal_with("sequence-history", 1, Some("native-transition")),
         );
         append(
             &current,
@@ -3494,13 +3639,13 @@ mod tests {
         append(&current, "current-turn", turn("current-turn"));
         append(
             &current,
-            "current-seal",
-            seal_with("restore-history", 1, Some("native-transition")),
+            "current-chunk",
+            chunk("restore-history", 0, &snapshot),
         );
         append(
             &current,
-            "current-chunk",
-            chunk("restore-history", 0, &snapshot),
+            "current-seal",
+            seal_with("restore-history", 1, Some("native-transition")),
         );
         append(
             &current,
