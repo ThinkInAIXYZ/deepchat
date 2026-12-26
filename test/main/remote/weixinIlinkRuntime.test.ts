@@ -1,3 +1,4 @@
+import { WeixinIlinkClient } from '@/remote/channels/weixinIlink/weixinIlinkClient'
 import { WeixinIlinkRuntime } from '@/remote/channels/weixinIlink/weixinIlinkRuntime'
 import type { RemoteGeneratedImageAsset, WeixinIlinkInboundMessage } from '@/remote/types'
 
@@ -33,6 +34,106 @@ describe('WeixinIlinkRuntime', () => {
     createdAt: null,
     attachments: [],
     ...overrides
+  })
+
+  it.each([{ ret: 1 }, { errcode: -14 }])(
+    'rejects failed iLink text delivery on HTTP 200 with %j',
+    async (failure) => {
+      const client = new WeixinIlinkClient({
+        accountId: 'account',
+        botToken: 'token',
+        baseUrl: 'https://example.test'
+      })
+      const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(failure))
+      try {
+        await expect(client.sendTextMessage({ toUserId: 'user', text: 'Pending' })).rejects.toThrow(
+          'sendMessage failed'
+        )
+      } finally {
+        fetch.mockRestore()
+      }
+    }
+  )
+
+  it('keeps permission codes and commands out of inbound and /pending traces', async () => {
+    const logger = { info: vi.fn(), error: vi.fn() }
+    const sendTextMessage = vi.fn()
+    const reply = 'Command: git status\nReply with ALLOW 123456ABCD'
+    const runtime = createRuntime({
+      logger,
+      client: {
+        getUpdates: vi
+          .fn()
+          .mockResolvedValueOnce({ msgs: [{}, {}] })
+          .mockReturnValue(new Promise(() => {})),
+        sendTextMessage
+      } as any,
+      parser: {
+        parseMessage: vi
+          .fn()
+          .mockReturnValueOnce(createInboundMessage({ text: 'ALLOW 123456ABCD' }))
+          .mockReturnValueOnce(
+            createInboundMessage({
+              messageId: 'next',
+              text: '/pending',
+              command: { name: 'pending', args: '' }
+            })
+          )
+      } as any,
+      bindingStore: { getWeixinIlinkAccount: () => null } as any,
+      router: { handleMessage: vi.fn().mockResolvedValue({ replies: [reply] }) } as any
+    })
+    vi.stubEnv('DEEPCHAT_WEIXIN_TRACE', '1')
+    try {
+      await runtime.start()
+      await vi.waitFor(() => expect(sendTextMessage).toHaveBeenCalledTimes(2))
+      expect(logger.info).toHaveBeenCalled()
+      expect(JSON.stringify(logger.info.mock.calls)).not.toMatch(/123456ABCD|git status/)
+    } finally {
+      await runtime.stop()
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('delivers the pending command with its reply code when a turn pauses', async () => {
+    const sendTextMessage = vi.fn()
+    const runtime = createRuntime({
+      client: { sendTextMessage } as any,
+      bindingStore: {
+        getRemoteDeliveryState: () => null,
+        clearRemoteDeliveryState: vi.fn()
+      } as any
+    })
+    ;(runtime as any).started = true
+    await (runtime as any).deliverConversation(
+      createInboundMessage(),
+      { userId: 'wx-user-1', contextToken: 'ctx-1' },
+      {
+        getSnapshot: async () => ({
+          completed: true,
+          text: '',
+          traceText: '',
+          fullText: '',
+          messageId: 'assistant-message',
+          deliverySegments: [],
+          finalText: '',
+          pendingInteraction: {
+            type: 'permission',
+            messageId: 'assistant-message',
+            toolCallId: 'call',
+            toolName: 'exec',
+            toolArgs: '{}',
+            permission: { command: 'git status' }
+          }
+        })
+      },
+      0
+    )
+    expect(sendTextMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: expect.stringMatching(/Command: git status[\s\S]+ALLOW ([A-F0-9]{10}) or DENY \1/)
+      })
+    )
   })
 
   it('skips terminal delivery when the final text matches the last answer segment', () => {

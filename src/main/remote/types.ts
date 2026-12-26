@@ -476,6 +476,7 @@ export interface TelegramModelMenuState {
 }
 
 export interface TelegramPendingInteractionState {
+  permissionCode?: string
   endpointKey: string
   createdAt: number
   messageId: string

@@ -1,3 +1,4 @@
+import { parsePermissionReply } from '../conversation/interaction'
 import type { SessionWithState, ToolInteractionResponse } from '@shared/types/agent-interface'
 import type { RemoteConversationExecution, RemoteConversationRunner } from '../conversation/runner'
 import type {
@@ -217,7 +218,11 @@ export abstract class TextCommandRouter<Deps extends { runner: RemoteConversatio
       }
     }
 
-    const result = await this.deps.runner.respondToPendingInteraction(endpointKey, response)
+    const result = await this.deps.runner.respondToPendingInteraction(
+      endpointKey,
+      response,
+      interaction
+    )
     return {
       replies: [
         result.waitingForUserMessage
@@ -238,14 +243,7 @@ export abstract class TextCommandRouter<Deps extends { runner: RemoteConversatio
     }
 
     if (interaction.type === 'permission') {
-      const lowered = normalized.toLowerCase()
-      if (lowered === 'allow') {
-        return { kind: 'permission', granted: true }
-      }
-      if (lowered === 'deny') {
-        return { kind: 'permission', granted: false }
-      }
-      return null
+      return parsePermissionReply(normalized, interaction)
     }
 
     const question = interaction.question
@@ -340,7 +338,7 @@ export abstract class TextCommandRouter<Deps extends { runner: RemoteConversatio
 
   protected formatPendingTextReplyHint(interaction: RemotePendingInteraction): string {
     if (interaction.type === 'permission') {
-      return 'Reply with ALLOW or DENY.'
+      return 'Use /pending to review the current request and its reply code.'
     }
 
     if (interaction.question?.multiple) {

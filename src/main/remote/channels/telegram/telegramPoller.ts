@@ -333,7 +333,13 @@ export class TelegramPoller {
       if (!this.isCurrentRun(runId)) {
         return
       }
-      await this.dispatchOutboundActions(target, routed.outboundActions)
+      try {
+        await this.dispatchOutboundActions(target, routed.outboundActions)
+      } catch (error) {
+        // The approved execution is already running even if its prompt was deleted.
+        if (!routed.conversation) throw error
+        console.warn('[TelegramPoller] Failed to update interaction prompt:', error)
+      }
     }
 
     if (!routed.conversation) {

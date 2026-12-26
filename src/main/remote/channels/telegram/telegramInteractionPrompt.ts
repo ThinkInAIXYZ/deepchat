@@ -1,3 +1,4 @@
+import { permissionReplyHint } from '../../conversation/interaction'
 import type {
   RemotePendingInteraction,
   TelegramInlineKeyboardButton,
@@ -50,7 +51,7 @@ const formatPermissionBody = (interaction: RemotePendingInteraction): string => 
   }
 
   lines.push('')
-  lines.push('Tap a button or reply with ALLOW / DENY.')
+  lines.push(`Tap a button. ${permissionReplyHint(interaction)}`)
   return lines.join('\n')
 }
 

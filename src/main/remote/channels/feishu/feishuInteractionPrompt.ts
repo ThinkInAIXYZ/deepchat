@@ -1,3 +1,4 @@
+import { permissionReplyHint } from '../../conversation/interaction'
 import type { FeishuInteractiveCardPayload, RemotePendingInteraction } from '../../types'
 
 const createMarkdownBlock = (content: string): Record<string, unknown> => ({
@@ -28,7 +29,7 @@ export const buildFeishuPendingInteractionText = (
       '',
       permission?.description?.trim() || '',
       '',
-      'Reply with ALLOW or DENY.'
+      permissionReplyHint(interaction)
     ]
       .filter(Boolean)
       .join('\n')
@@ -82,7 +83,7 @@ export const buildFeishuPendingInteractionCard = (
 
   const instructions =
     interaction.type === 'permission'
-      ? 'Reply with `ALLOW` or `DENY`.'
+      ? permissionReplyHint(interaction)
       : question?.multiple
         ? 'Reply in plain text with your answer.'
         : question?.custom !== false

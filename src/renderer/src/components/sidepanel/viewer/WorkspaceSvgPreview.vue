@@ -20,11 +20,16 @@
     </div>
 
     <div
-      v-else-if="sanitizedContent"
-      class="flex min-h-full w-full flex-1 items-center justify-center [&_svg]:max-h-full [&_svg]:max-w-full [&_svg]:h-auto [&_svg]:w-auto"
+      v-else-if="imageUrl"
+      class="flex min-h-full w-full flex-1 items-center justify-center"
       data-testid="svg-artifact-content"
-      v-html="sanitizedContent"
-    ></div>
+    >
+      <img
+        :src="imageUrl"
+        :alt="block.artifact.title"
+        class="max-h-full max-w-full object-contain"
+      />
+    </div>
 
     <div
       v-else
@@ -37,7 +42,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onMounted } from 'vue'
+import { ref, watch } from 'vue'
+import { svgImageUrl } from '@/lib/svgImageUrl'
 import { createDeviceClient } from '@api/DeviceClient'
 import { Icon } from '@iconify/vue'
 import { Spinner } from '@shadcn/components/ui/spinner'
@@ -56,13 +62,13 @@ const props = defineProps<{
   }
 }>()
 
-const sanitizedContent = ref<string>('')
+const imageUrl = ref<string>('')
 const isLoading = ref(false)
 const hasError = ref(false)
 
 const sanitizeSvgContent = async (content: string) => {
   if (!content) {
-    sanitizedContent.value = ''
+    imageUrl.value = ''
     return
   }
 
@@ -71,7 +77,7 @@ const sanitizeSvgContent = async (content: string) => {
 
   try {
     const result = await deviceClient.sanitizeSvgContent(content)
-    sanitizedContent.value = result || ''
+    imageUrl.value = result ? svgImageUrl(result) : ''
 
     if (!result) {
       hasError.value = true
@@ -79,7 +85,7 @@ const sanitizeSvgContent = async (content: string) => {
     }
   } catch (error) {
     console.error('SVG sanitization failed:', error)
-    sanitizedContent.value = ''
+    imageUrl.value = ''
     hasError.value = true
   } finally {
     isLoading.value = false
@@ -93,10 +99,4 @@ watch(
   },
   { immediate: true }
 )
-
-onMounted(() => {
-  if (props.block.content) {
-    sanitizeSvgContent(props.block.content)
-  }
-})
 </script>

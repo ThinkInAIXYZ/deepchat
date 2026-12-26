@@ -1,4 +1,5 @@
 import path from 'path'
+import { devNull } from 'node:os'
 import fs from 'fs'
 import { execFile } from 'child_process'
 import { fileURLToPath } from 'url'
@@ -11,7 +12,9 @@ import {
   type WatcherStatus,
   type WatchHandle
 } from '@/platform/fileWatcher'
+import { resolveWindowsProgram } from '@/agent/shared/process/spawnGuard'
 import { resolveWindowsLinkedFile } from './windowsLinkedFile'
+import { checkSensitiveFile } from './fileSecurity'
 import { readDirectoryShallow } from './directoryReader'
 import { listFileOpenApps, openFileWithApp } from './openInApp'
 import { searchWorkspaceFiles } from './workspaceFileSearch'
@@ -44,7 +47,21 @@ import type { WorkspaceEventPublisher, WorkspaceFilePort } from './ports'
 
 const execFileAsync = promisify(execFile)
 // Keep non-ASCII file names literal instead of C-style octal escapes.
-const GIT_CONFIG_ARGS = ['-c', 'core.quotePath=false']
+const GIT_CONFIG_ARGS = [
+  '--no-pager',
+  '-c',
+  'safe.bareRepository=explicit',
+  '-c',
+  'core.quotePath=false',
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  `core.hooksPath=${devNull}`
+]
+// Avoid inspecting nested repositories with independent configuration. This
+// also hides submodule-only changes from the workspace status and diff.
+const IGNORE_SUBMODULES = '--ignore-submodules=all'
+const GIT_DIFF_ARGS = ['diff', '--no-ext-diff', '--no-textconv', IGNORE_SUBMODULES]
 
 const TEXT_LIKE_MIME_TYPES = new Set([
   'application/json',
@@ -515,10 +532,13 @@ export class WorkspaceService implements WorkspaceServicePort {
   }
 
   private getWorkspaceRootForPath(resolvedPath: string): string | null {
+    let closest: string | null = null
     for (const root of this.allowedPaths.values()) {
-      if (isPathInsideRoot(root, resolvedPath)) return root
+      if ((!closest || root.length > closest.length) && isPathInsideRoot(root, resolvedPath)) {
+        closest = root
+      }
     }
-    return null
+    return closest
   }
 
   private resolveLinkedFilePath(candidatePath: string): string | null {
@@ -662,9 +682,16 @@ export class WorkspaceService implements WorkspaceServicePort {
 
   private async runGitCommand(workspacePath: string, args: string[]): Promise<string | null> {
     try {
-      const result = await execFileAsync('git', args, {
+      const git = process.platform === 'win32' ? resolveWindowsProgram('git.exe') : 'git'
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        GIT_OPTIONAL_LOCKS: '0',
+        GIT_NO_LAZY_FETCH: '1'
+      }
+      delete env.GIT_EXTERNAL_DIFF
+      const result = await execFileAsync(git, [...GIT_CONFIG_ARGS, ...args], {
         cwd: workspacePath,
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+        env,
         windowsHide: true,
         maxBuffer: 8 * 1024 * 1024
       })
@@ -686,7 +713,22 @@ export class WorkspaceService implements WorkspaceServicePort {
   private async resolveGitWorkspace(workspacePath: string): Promise<string | null> {
     try {
       const repoRoot = await this.runGitCommand(workspacePath, ['rev-parse', '--show-toplevel'])
-      return repoRoot?.split(/\r?\n/)[0]?.trim() || null
+      if (!repoRoot) return null
+      // Git can invoke a configured clean/process filter even during status.
+      const config = await this.runGitCommand(workspacePath, [
+        'config',
+        '--null',
+        '--show-scope',
+        '--name-only',
+        '--list'
+      ])
+      if (
+        config === null ||
+        /(?:^|\0)(?:local|worktree)\0filter\.[^\0]*\.(?:clean|process)\0/i.test(config)
+      ) {
+        return null
+      }
+      return repoRoot.split(/\r?\n/)[0]?.trim() || null
     } catch {
       return null
     }
@@ -847,30 +889,27 @@ export class WorkspaceService implements WorkspaceServicePort {
     }
   }
 
-  async readFilePreview(filePath: string): Promise<WorkspaceFilePreview | null> {
-    if (!this.isPathAllowed(filePath)) {
-      console.warn(`[Workspace] Blocked preview attempt for unauthorized path: ${filePath}`)
-      return null
-    }
+  private checkPreviewPath(target: string): string | null {
+    const root = this.getWorkspaceRootForPath(target)
+    if (!root && !this.allowedExactPaths.has(target)) throw new Error('Unauthorized preview path')
+    checkSensitiveFile(root ? path.relative(root, target) : path.basename(target))
+    return root
+  }
 
+  async readFilePreview(filePath: string): Promise<WorkspaceFilePreview | null> {
+    let target: string
     try {
-      const stats = fs.statSync(filePath)
-      if (!stats.isFile()) {
-        return null
-      }
+      target = fs.realpathSync(filePath)
+      this.checkPreviewPath(target)
+      if (!fs.statSync(target).isFile()) return null
     } catch {
       return null
     }
 
     try {
-      const preparedFile = await this.fileService.prepareFileCompletely(
-        filePath,
-        undefined,
-        'origin'
-      )
-      const normalizedPreparedPath = this.normalizePathForAccess(preparedFile.path)
-      const workspaceRoot = this.getWorkspaceRootForPath(normalizedPreparedPath)
-      if (!workspaceRoot && !this.allowedExactPaths.has(normalizedPreparedPath)) return null
+      const preparedFile = await this.fileService.prepareFileCompletely(target, undefined, 'origin')
+      const normalizedPreparedPath = fs.realpathSync(preparedFile.path)
+      const workspaceRoot = this.checkPreviewPath(normalizedPreparedPath)
       const kind = this.resolvePreviewKind(preparedFile.mimeType, normalizedPreparedPath)
 
       return {
@@ -908,8 +947,8 @@ export class WorkspaceService implements WorkspaceServicePort {
 
     try {
       const output = await this.runGitCommand(workspacePath, [
-        ...GIT_CONFIG_ARGS,
         'status',
+        IGNORE_SUBMODULES,
         '--porcelain=v1',
         '--branch'
       ])
@@ -979,14 +1018,8 @@ export class WorkspaceService implements WorkspaceServicePort {
 
     try {
       const [staged, unstaged] = await Promise.all([
-        this.runGitCommand(cwd, [
-          ...GIT_CONFIG_ARGS,
-          'diff',
-          '--cached',
-          '--find-renames',
-          ...fileArgs
-        ]),
-        this.runGitCommand(cwd, [...GIT_CONFIG_ARGS, 'diff', '--find-renames', ...fileArgs])
+        this.runGitCommand(cwd, [...GIT_DIFF_ARGS, '--cached', '--find-renames', ...fileArgs]),
+        this.runGitCommand(cwd, [...GIT_DIFF_ARGS, '--find-renames', ...fileArgs])
       ])
 
       let resolvedUnstaged = unstaged ?? ''
@@ -1019,16 +1052,17 @@ export class WorkspaceService implements WorkspaceServicePort {
 
   private async runGitDiffNoIndex(repoRoot: string, relativePath: string): Promise<string> {
     try {
-      const result = await execFileAsync(
-        'git',
-        [...GIT_CONFIG_ARGS, 'diff', '--no-index', '--', '/dev/null', relativePath],
-        {
-          cwd: repoRoot,
-          windowsHide: true,
-          maxBuffer: 8 * 1024 * 1024
-        }
+      return (
+        (await this.runGitCommand(repoRoot, [
+          'diff',
+          '--no-index',
+          '--no-ext-diff',
+          '--no-textconv',
+          '--',
+          '/dev/null',
+          relativePath
+        ])) ?? ''
       )
-      return result.stdout.trimEnd()
     } catch (error) {
       if (
         typeof error === 'object' &&

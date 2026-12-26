@@ -248,6 +248,7 @@ describe('DeeplinkService', () => {
     const payload = {
       mcpServers: {
         demo: {
+          enabled: true,
           command: 'npx',
           args: ['-y', '@modelcontextprotocol/server-filesystem']
         }

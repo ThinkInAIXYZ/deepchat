@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { TelegramApiRequestError } from '@/remote/channels/telegram/telegramClient'
+import type { RemoteCommandRouteContinuation } from '@/remote/conversation/commandRouter'
 import { TelegramPoller } from '@/remote/channels/telegram/telegramPoller'
 import { TELEGRAM_STREAM_POLL_INTERVAL_MS } from '@/remote/types'
 
@@ -558,23 +559,20 @@ describe('TelegramPoller', () => {
     await poller.stop()
   })
 
-  it('edits pending interaction cards before deferred continuation finishes', async () => {
+  it.each(['succeeds', 'fails'])('delivers once when the prompt edit %s', async (outcome) => {
     const client = createClient()
     const bindingStore = createBindingStore()
-    const deferred = createDeferred<{
-      conversation?: {
-        sessionId: string
-        eventId: string
-        getSnapshot: () => Promise<{
-          messageId: string | null
-          text: string
-          statusText?: string
-          finalText?: string
-          completed: boolean
-          pendingInteraction: null
-        }>
-      }
-    }>()
+    const deferred = createDeferred<RemoteCommandRouteContinuation>()
+    if (outcome === 'fails') {
+      client.editMessageText.mockRejectedValueOnce(
+        new TelegramApiRequestError('Bad Request: message to edit not found', 400)
+      )
+    }
+    const handleMessage = vi.fn().mockResolvedValue({
+      replies: [],
+      callbackAnswer: { text: 'Processing response...' },
+      deferred: deferred.promise
+    })
     client.getUpdates
       .mockResolvedValueOnce([
         {
@@ -612,44 +610,28 @@ describe('TelegramPoller', () => {
           data: 'pending:token:allow'
         })
       } as any,
-      router: {
-        handleMessage: vi.fn().mockResolvedValue({
-          replies: [],
-          outboundActions: [
-            {
-              type: 'editMessageText',
-              messageId: 30,
-              text: 'Permission handled.\nApproved. Continuing...',
-              replyMarkup: null
-            }
-          ],
-          callbackAnswer: {
-            text: 'Continuing...'
-          },
-          deferred: deferred.promise
-        })
-      } as any,
+      router: { handleMessage } as any,
       bindingStore: bindingStore as any
     })
 
     await poller.start()
-
     await vi.waitFor(() => {
-      expect(client.editMessageText).toHaveBeenCalledWith({
-        target: {
-          chatId: 100,
-          messageThreadId: 0
-        },
-        messageId: 30,
-        text: 'Permission handled.\nApproved. Continuing...',
-        replyMarkup: undefined,
-        parseMode: 'HTML'
-      })
+      expect(client.answerCallbackQuery).toHaveBeenCalledWith(
+        expect.objectContaining({ callbackQueryId: 'callback-1', text: 'Processing response...' })
+      )
     })
-
+    expect(client.editMessageText).not.toHaveBeenCalled()
     expect(client.sendMessage).not.toHaveBeenCalled()
 
     deferred.resolve({
+      outboundActions: [
+        {
+          type: 'editMessageText',
+          messageId: 30,
+          text: 'Permission handled.\nApproved. Continuing...',
+          replyMarkup: null
+        }
+      ],
       conversation: {
         sessionId: 'session-1',
         eventId: 'msg-1',
@@ -676,5 +658,8 @@ describe('TelegramPoller', () => {
     })
 
     await poller.stop()
+    expect(client.editMessageText).toHaveBeenCalledTimes(1)
+    expect(client.sendMessage).toHaveBeenCalledTimes(1)
+    expect(handleMessage).toHaveBeenCalledTimes(1)
   })
 })

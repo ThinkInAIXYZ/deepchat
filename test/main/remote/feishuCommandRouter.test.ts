@@ -1,3 +1,4 @@
+import { permissionReplyCode } from '@/remote/conversation/interaction'
 import { describe, expect, it, vi } from 'vitest'
 import { FeishuCommandRouter } from '@/remote/channels/feishu/commandRouter'
 
@@ -72,16 +73,25 @@ describe('FeishuCommandRouter', () => {
       getRuntimeStatus: vi.fn()
     })
 
+    const pending = await runner.getPendingInteraction()
+    const oldCode = permissionReplyCode({ ...pending, toolCallId: 'previous' })
+    for (const text of ['ALLOW', `ALLOW ${oldCode}`]) {
+      await router.handleMessage(createMessage({ text }))
+      expect(runner.respondToPendingInteraction).not.toHaveBeenCalled()
+    }
+
     const result = await router.handleMessage(
-      createMessage({
-        text: 'ALLOW'
-      })
+      createMessage({ text: `ALLOW ${permissionReplyCode(pending)}` })
     )
 
-    expect(runner.respondToPendingInteraction).toHaveBeenCalledWith('feishu:oc_100:root', {
-      kind: 'permission',
-      granted: true
-    })
+    expect(runner.respondToPendingInteraction).toHaveBeenCalledWith(
+      'feishu:oc_100:root',
+      {
+        kind: 'permission',
+        granted: true
+      },
+      pending
+    )
     expect(result.replies).toEqual(['Approved. Continuing...'])
     expect(result.conversation).toEqual(
       expect.objectContaining({

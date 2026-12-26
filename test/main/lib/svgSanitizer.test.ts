@@ -2,6 +2,17 @@ import { describe, expect, it } from 'vitest'
 import { SVGSanitizer } from '@/lib/svgSanitizer'
 
 describe('SVGSanitizer', () => {
+  it('keeps escaped animation names as visible text', () => {
+    const svg = '<svg><text>&#60;set&#62; &lt;animate&gt;</text></svg>'
+    expect(new SVGSanitizer().sanitize(svg)).toBe(svg)
+  })
+
+  it.each(['animate', 'set', 'animateTransform'])('rejects SVG mutations via %s', (tag) => {
+    expect(
+      new SVGSanitizer().sanitize(`<svg><${tag} attributeName="href" to="#target" /></svg>`)
+    ).toBeNull()
+  })
+
   it.each([
     ['numeric entity in href', 'href="j&#x61;vascript:alert(1)"'],
     ['named colon entity in href', 'href="javascript&colon;alert(1)"'],

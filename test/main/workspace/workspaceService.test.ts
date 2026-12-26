@@ -179,13 +179,13 @@ describe('WorkspaceService watchers', () => {
         _options: unknown,
         callback: (error: Error | null, result?: { stdout: string; stderr: string }) => void
       ) => {
-        if (args[1] === '--show-toplevel') {
+        if (args.includes('--show-toplevel')) {
           callback(null, { stdout: `${workspacePath}\n`, stderr: '' })
           return
         }
 
-        if (args[1] === '--git-path') {
-          const key = args[2]
+        if (args.includes('--git-path')) {
+          const key = args.at(-1)!
           callback(null, { stdout: `.git/${key}\n`, stderr: '' })
           return
         }
@@ -278,12 +278,11 @@ describe('WorkspaceService watchers', () => {
         _options: unknown,
         callback: (error: Error | null, result?: { stdout: string; stderr: string }) => void
       ) => {
-        const stdout =
-          args[1] === '--show-toplevel'
-            ? workspacePath
-            : args[1] === '--git-path'
-              ? gitPaths[args[2]]
-              : ''
+        const stdout = args.includes('--show-toplevel')
+          ? workspacePath
+          : args.includes('--git-path')
+            ? gitPaths[args.at(-1)!]
+            : ''
         callback(null, { stdout: `${stdout}\n`, stderr: '' })
       }
     )
@@ -347,6 +346,73 @@ describe('WorkspaceService git status', () => {
     fs.rmSync(workspacePath, { recursive: true, force: true })
   })
 
+  it('skips worktree inspection when a local Git filter would run', async () => {
+    const { execFileSync } =
+      await vi.importActual<typeof import('node:child_process')>('node:child_process')
+    execFileSync('git', ['config', 'filter.custom.clean', 'unused'], { cwd: workspacePath })
+    expect(await service.getGitStatus(workspacePath)).toBeNull()
+    expect(await service.getGitDiff(workspacePath)).toBeNull()
+  })
+
+  it('respects a system clean filter when checking an unchanged file', async () => {
+    const { execFileSync } =
+      await vi.importActual<typeof import('node:child_process')>('node:child_process')
+    const config = path.join(workspacePath, '.git', 'system-config')
+    fs.writeFileSync(config, '[filter "demo"]\n  clean = tr a-z A-Z\n')
+    fs.writeFileSync(path.join(workspacePath, '.gitattributes'), '*.txt filter=demo\n')
+    fs.writeFileSync(path.join(workspacePath, 'file.txt'), 'hello\n')
+    vi.stubEnv('GIT_CONFIG_SYSTEM', config)
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '0')
+    try {
+      execFileSync('git', ['add', '.'], { cwd: workspacePath })
+      const diff = await service.getGitDiff(workspacePath)
+      expect(diff?.staged).toContain('+HELLO')
+      expect(diff?.unstaged).toBe('')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('omits changes confined to a submodule worktree', async () => {
+    const { execFileSync } =
+      await vi.importActual<typeof import('node:child_process')>('node:child_process')
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync(
+        'git',
+        [
+          '-c',
+          'user.name=Test',
+          '-c',
+          'user.email=test@example.test',
+          '-c',
+          'commit.gpgSign=false',
+          ...args
+        ],
+        { cwd, encoding: 'utf8' }
+      )
+    const child = path.join(workspacePath, 'child')
+    git(workspacePath, 'init', '-q', 'child')
+    fs.writeFileSync(path.join(child, 'notes'), 'original')
+    git(child, 'add', 'notes')
+    git(child, 'commit', '-qm', 'Initial')
+    git(
+      workspacePath,
+      'update-index',
+      '--add',
+      '--cacheinfo',
+      '160000',
+      git(child, 'rev-parse', 'HEAD').trim(),
+      'child'
+    )
+    git(workspacePath, 'commit', '-qm', 'Track child')
+    fs.writeFileSync(path.join(child, 'notes'), 'changed')
+    expect(git(workspacePath, 'status', '--porcelain', '--ignore-submodules=none')).toContain(
+      'child'
+    )
+    expect((await service.getGitStatus(workspacePath))?.changes).toEqual([])
+    expect(await service.getGitDiff(workspacePath)).toMatchObject({ staged: '', unstaged: '' })
+  })
+
   it('reports and diffs files with non-ASCII names', async () => {
     const filePath = path.join(workspacePath, '文档.md')
     fs.writeFileSync(filePath, 'hello\n')
@@ -359,6 +425,11 @@ describe('WorkspaceService git status', () => {
     const diff = await service.getGitDiff(workspacePath, filePath)
     expect(diff?.unstaged).toContain('+hello')
     expect(diff?.unstaged).toContain('b/文档.md')
+    for (const [, args] of execFileMock.mock.calls) {
+      expect(args).toContain('core.fsmonitor=false')
+      if (args.includes('diff'))
+        expect(args).toEqual(expect.arrayContaining(['--no-ext-diff', '--no-textconv']))
+    }
   })
 
   it('diffs files of a workspace that is a subfolder of the repository', async () => {
@@ -425,6 +496,56 @@ describe('WorkspaceService readFilePreview', () => {
 
   afterEach(() => {
     fs.rmSync(workspacePath, { recursive: true, force: true })
+  })
+
+  it.each(['parent', 'child'])('uses the closest root with %s registered first', async (first) => {
+    const root = path.join(workspacePath, 'secret-project')
+    const ordinary = path.join(root, 'index.html')
+    const hidden = path.join(root, 'credentials', 'index.html')
+    fs.mkdirSync(path.dirname(hidden), { recursive: true })
+    fs.writeFileSync(ordinary, 'page')
+    fs.writeFileSync(hidden, 'private')
+    const prepareFileCompletely = vi.fn().mockResolvedValue({
+      path: ordinary,
+      name: 'index.html',
+      mimeType: 'text/html',
+      content: 'page'
+    })
+    const service = createWorkspaceService({ prepareFileCompletely })
+    await service.registerWorkspace(first === 'parent' ? workspacePath : root)
+    await service.registerWorkspace(first === 'parent' ? root : workspacePath)
+    const preview = await service.readFilePreview(ordinary)
+    expect(preview?.relativePath).toBe('index.html')
+    expect(preview?.content).toBe('page')
+    expect(resolveWorkspacePreviewRequest(preview!.previewUrl!)).toBe(fs.realpathSync(ordinary))
+    expect(await service.readFilePreview(hidden)).toBeNull()
+    expect(resolveWorkspacePreviewRequest(createWorkspacePreviewUrl(root, hidden)!)).toBeNull()
+    expect(prepareFileCompletely).toHaveBeenCalledTimes(1)
+    prepareFileCompletely.mockResolvedValueOnce({ path: hidden })
+    expect(await service.readFilePreview(ordinary)).toBeNull()
+    await service.destroy()
+  })
+
+  it('blocks sensitive files before parsing and when serving preview assets', async () => {
+    const prepareFileCompletely = vi.fn()
+    const service = createWorkspaceService({ prepareFileCompletely })
+    await service.registerWorkspace(workspacePath)
+    const file = path.join(workspacePath, '.env.local')
+    fs.writeFileSync(file, 'private')
+    const alias = path.join(workspacePath, 'public.txt')
+    fs.symlinkSync(file, alias)
+    expect(await service.readFilePreview(alias)).toBeNull()
+    expect(prepareFileCompletely).not.toHaveBeenCalled()
+    expect(resolveWorkspacePreviewRequest(createWorkspacePreviewFileUrl(file))).toBeNull()
+    const url = createWorkspacePreviewUrl(workspacePath, file)!
+    expect(resolveWorkspacePreviewRequest(url)).toBeNull()
+    expect(resolveWorkspacePreviewRequest(new URL('public.txt', url).href)).toBeNull()
+    const sample = path.join(workspacePath, '.env.example')
+    fs.writeFileSync(sample, 'example')
+    expect(resolveWorkspacePreviewRequest(new URL('.env.example', url).href)).toBe(
+      fs.realpathSync(sample)
+    )
+    await service.destroy()
   })
 
   it('classifies html, pdf, and svg files with workspace preview URLs', async () => {
@@ -507,13 +628,14 @@ describe('WorkspaceService resolveMarkdownLinkedFile', () => {
     fs.writeFileSync(path.join(workspacePath, 'docs', 'guide.md'), '# Guide')
     fs.writeFileSync(path.join(workspacePath, 'docs', 'nested', 'child.md'), '# Child')
     fs.writeFileSync(path.join(workspacePath, 'docs', 'root.md'), '# Root')
-    outsideFilePath = workspacePath + '.html'
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'secret-project-'))
+    outsideFilePath = path.join(outsideDir, 'page.html')
     fs.writeFileSync(outsideFilePath, '<html></html>')
   })
 
   afterEach(() => {
     fs.rmSync(workspacePath, { recursive: true, force: true })
-    fs.rmSync(outsideFilePath, { force: true })
+    fs.rmSync(path.dirname(outsideFilePath), { recursive: true, force: true })
   })
 
   it('grants an outside file only when the user selects that file', async () => {
@@ -562,6 +684,9 @@ describe('WorkspaceService resolveMarkdownLinkedFile', () => {
     expect(preview?.path).toBe(normalizeForAccess(outsideFilePath))
     expect(preview?.previewUrl).toBe(createWorkspacePreviewFileUrl(outsideFilePath))
     expect(preview?.relativePath).toBe(normalizeForAccess(outsideFilePath))
+    expect(resolveWorkspacePreviewRequest(preview!.previewUrl!)).toBe(
+      normalizeForAccess(outsideFilePath)
+    )
   })
 })
 

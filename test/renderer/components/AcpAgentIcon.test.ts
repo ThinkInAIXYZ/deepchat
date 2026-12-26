@@ -33,7 +33,7 @@ describe('AcpAgentIcon', () => {
     })
 
     await flushPromises()
-    expect(firstWrapper.find('.acp-registry-icon svg').exists()).toBe(false)
+    expect(firstWrapper.find('.acp-registry-icon').exists()).toBe(false)
     expect(getAcpRegistryIconMarkup).toHaveBeenCalledTimes(1)
 
     const secondWrapper = mount(AcpAgentIcon, {
@@ -47,6 +47,9 @@ describe('AcpAgentIcon', () => {
 
     await flushPromises()
     expect(getAcpRegistryIconMarkup).toHaveBeenCalledTimes(2)
-    expect(secondWrapper.find('.acp-registry-icon svg').exists()).toBe(true)
+    expect(secondWrapper.find('svg').exists()).toBe(false)
+    expect(secondWrapper.get('.acp-registry-icon').attributes('style')).toContain(
+      'data:image/svg+xml'
+    )
   })
 })

@@ -492,7 +492,7 @@ export class WeixinIlinkClient {
     text: string
     contextToken?: string | null
   }): Promise<void> {
-    await fetchPostJson<Record<string, unknown>>({
+    const response = await fetchPostJson<WeixinIlinkApiResult>({
       baseUrl: this.credentials.baseUrl,
       endpoint: 'ilink/bot/sendmessage',
       token: this.credentials.botToken,
@@ -520,6 +520,7 @@ export class WeixinIlinkClient {
         }
       }
     })
+    assertWeixinIlinkSuccess(response, 'Weixin iLink sendMessage failed.')
   }
 
   async sendImageMessage(params: {

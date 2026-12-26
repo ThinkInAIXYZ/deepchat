@@ -70,6 +70,18 @@ describe('AcpFsHandler', () => {
       expect(written).toBe('nested content')
     })
 
+    it('rejects dangling links without creating their targets', async () => {
+      const target = testDir + '-missing'
+      const link = path.join(testDir, 'link')
+      await fs.symlink(target, link)
+      try {
+        await expect(handler.writeTextFile({ path: link, content: 'text', sessionId: 'test' })).rejects.toThrow()
+        await expect(fs.lstat(target)).rejects.toMatchObject({ code: 'ENOENT' })
+      } finally {
+        await fs.unlink(target).catch(() => {})
+      }
+    })
+
     it('rejects writes through symlinks that resolve outside the workspace', async () => {
       const outsideFile = path.join(os.tmpdir(), `acp-outside-write-${Date.now()}.txt`)
       const linkPath = path.join(testDir, 'outside-write-link.txt')

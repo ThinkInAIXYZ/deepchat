@@ -17,6 +17,7 @@ import {
   type WslAvailability
 } from '@shared/commandShell'
 import { getUserShell } from './shellEnvHelper'
+import { resolveWindowsProgram } from './spawnGuard'
 
 const GIT_BASH_PROBE_TIMEOUT_MS = 5_000
 const WSL_PROBE_TIMEOUT_MS = 20_000
@@ -138,8 +139,9 @@ function runCommandProbe(
   env?: NodeJS.ProcessEnv
 ): Promise<CommandProbeResult> {
   return new Promise((resolve, reject) => {
+    const program = process.platform === 'win32' ? resolveWindowsProgram(executable) : executable
     execFile(
-      executable,
+      program,
       [...args],
       {
         encoding: 'utf8',
@@ -147,7 +149,7 @@ function runCommandProbe(
         timeout: timeoutMs,
         env,
         windowsHide: true,
-        ...(path.win32.isAbsolute(executable) ? { cwd: path.win32.dirname(executable) } : {})
+        ...(path.win32.isAbsolute(program) ? { cwd: path.win32.dirname(program) } : {})
       },
       (error, stdout, stderr) => {
         if (error) {

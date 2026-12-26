@@ -40,7 +40,7 @@ import {
   buildRemoteStatusText
 } from './blockRenderer'
 import { RemoteBindingStore } from '../binding/store'
-import { collectPendingInteraction } from './interaction'
+import { collectPendingInteraction, permissionReplyCode } from './interaction'
 import type {
   RemoteSessionAssignmentPort,
   RemoteCatalogPort,
@@ -689,7 +689,8 @@ export class RemoteConversationRunner {
 
   async respondToPendingInteraction(
     endpointKey: string,
-    response: ToolInteractionResponse
+    response: ToolInteractionResponse,
+    expected: RemotePendingInteraction
   ): Promise<{
     waitingForUserMessage: boolean
     execution: RemoteConversationExecution | null
@@ -702,6 +703,16 @@ export class RemoteConversationRunner {
     const interaction = await this.getCurrentPendingInteractionDetails(session.id)
     if (!interaction) {
       throw new Error('No pending interaction was found.')
+    }
+
+    if (
+      interaction.messageId !== expected.messageId ||
+      interaction.toolCallId !== expected.toolCallId ||
+      interaction.type !== expected.type ||
+      (interaction.type === 'permission' &&
+        permissionReplyCode(interaction) !== permissionReplyCode(expected))
+    ) {
+      throw new Error('Pending interaction changed. Use /pending to review the current request.')
     }
 
     const result = await this.deps.turn.respondToolInteraction(
