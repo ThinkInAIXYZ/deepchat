@@ -1,8 +1,12 @@
+use crate::host_callbacks::try_handle_native_host_callback;
 use crate::media_cache::default_user_data_dir;
 use crate::sandbox_http::SandboxHttpServer;
-use crate::secret_store::{load_or_create_master_key, run_atomic_migration};
+use crate::secret_store::{
+    load_or_create_master_key, run_atomic_migration, unwrap_database_security_password,
+};
 use crate::stream_coalescer::{COALESCE_WINDOW, StreamCoalescer};
 use deepchat_core::DeepChatCore;
+use deepchat_core::runtime_ctx::NativeHostBridge;
 use deepchat_infra::InfraServices;
 use deepchat_infra::pty::TerminalEvent;
 use deepchat_infra::watcher::{WatcherEventType, WatcherNotification};
@@ -12,8 +16,53 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
+use std::time::Duration;
+
+fn resolve_nsh_app_version() -> String {
+    let raw = include_str!("../../../nsh.json");
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|v| v.get("version").and_then(Value::as_str).map(String::from))
+        .unwrap_or_else(|| "1.2.1-beta.1".to_string())
+}
+
+fn resolve_app_and_resources_paths(opts: &CoreStartOptions) -> (PathBuf, PathBuf) {
+    let app_path = opts
+        .app_path
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(macos_dir) = exe.parent() {
+                    let bundle_res = macos_dir.join("../Resources");
+                    if bundle_res.exists() {
+                        return bundle_res;
+                    }
+                }
+            }
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        });
+    let resources_path = opts
+        .resources_path
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let core_res = app_path.join("core").join("resources");
+            if core_res.exists() {
+                return core_res;
+            }
+            let direct = app_path.join("resources");
+            if direct.exists() {
+                return direct;
+            }
+            app_path.clone()
+        });
+    (app_path, resources_path)
+}
 
 pub type EventSink = Arc<dyn Fn(String) + Send + Sync + 'static>;
 
@@ -69,8 +118,148 @@ pub struct CoreSupervisor {
     status: Mutex<CoreStatusSnapshot>,
     event_listeners: Arc<Mutex<HashMap<u64, EventSink>>>,
     host_req_listeners: Arc<Mutex<HashMap<u64, EventSink>>>,
+    pending_host_requests: Arc<Mutex<HashMap<String, std::sync::mpsc::Sender<Result<Value, String>>>>>,
     sandbox: Mutex<Option<SandboxHttpServer>>,
     next_listener_id: AtomicU64,
+}
+
+struct SupervisorHostBridge {
+    sandbox: Option<SandboxHttpServer>,
+    host_req_listeners: Arc<Mutex<HashMap<u64, EventSink>>>,
+    pending_host_requests: Arc<Mutex<HashMap<String, std::sync::mpsc::Sender<Result<Value, String>>>>>,
+    next_req_id: AtomicU64,
+}
+
+impl SupervisorHostBridge {
+    fn invoke_ui_request(&self, method: &str, params: &Value) -> Result<Value, String> {
+        let listeners: Vec<EventSink> = self
+            .host_req_listeners
+            .lock()
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default();
+        if listeners.is_empty() {
+            return Err(format!("no host UI listener registered for {method}"));
+        }
+        let req_id = format!(
+            "host-req-{}",
+            self.next_req_id.fetch_add(1, Ordering::SeqCst)
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        if let Ok(mut pending) = self.pending_host_requests.lock() {
+            pending.insert(req_id.clone(), tx);
+        }
+        let envelope = json!({
+            "type": "host_req",
+            "id": req_id,
+            "method": method,
+            "params": params,
+        })
+        .to_string();
+        for cb in &listeners {
+            cb(envelope.clone());
+        }
+        match rx.recv_timeout(Duration::from_secs(120)) {
+            Ok(res) => res,
+            Err(_) => {
+                if let Ok(mut pending) = self.pending_host_requests.lock() {
+                    pending.remove(&req_id);
+                }
+                Err(format!("timed out waiting for host UI response to {method}"))
+            }
+        }
+    }
+}
+
+impl NativeHostBridge for SupervisorHostBridge {
+    fn show_open_dialog(&self, params: &Value) -> Result<Value, String> {
+        match try_handle_native_host_callback("dialog.showOpenDialog", params, self.sandbox.as_ref())
+        {
+            Some(res) => res,
+            None => Ok(json!({ "canceled": true, "filePaths": [] })),
+        }
+    }
+
+    fn show_save_dialog(&self, params: &Value) -> Result<Value, String> {
+        match try_handle_native_host_callback("dialog.showSaveDialog", params, self.sandbox.as_ref())
+        {
+            Some(res) => res,
+            None => Ok(json!({ "canceled": true })),
+        }
+    }
+
+    fn open_external(&self, url: &str) -> Result<(), String> {
+        match try_handle_native_host_callback(
+            "shell.openExternal",
+            &json!({ "url": url }),
+            self.sandbox.as_ref(),
+        ) {
+            Some(Ok(_)) => Ok(()),
+            Some(Err(e)) => Err(e),
+            None => Err("shell.openExternal unavailable".into()),
+        }
+    }
+
+    fn open_path(&self, path: &str) -> Result<(), String> {
+        match try_handle_native_host_callback(
+            "shell.openPath",
+            &json!({ "path": path }),
+            self.sandbox.as_ref(),
+        ) {
+            Some(Ok(_)) => Ok(()),
+            Some(Err(e)) => Err(e),
+            None => Err("shell.openPath unavailable".into()),
+        }
+    }
+
+    fn reveal_in_folder(&self, path: &str) -> Result<(), String> {
+        match try_handle_native_host_callback(
+            "shell.showItemInFolder",
+            &json!({ "path": path }),
+            self.sandbox.as_ref(),
+        ) {
+            Some(Ok(_)) => Ok(()),
+            Some(Err(e)) => Err(e),
+            None => Err("shell.showItemInFolder unavailable".into()),
+        }
+    }
+
+    fn copy_image(&self, _path_or_data_url: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn register_sandbox_view(
+        &self,
+        view_id: &str,
+        mode: &str,
+        content_or_dir: &str,
+        csp: Option<&str>,
+    ) -> Result<Value, String> {
+        let Some(sb) = &self.sandbox else {
+            return Err("sandbox HTTP server unavailable".into());
+        };
+        sb.register_view(
+            view_id.to_string(),
+            mode,
+            content_or_dir.to_string(),
+            csp.map(String::from),
+        )
+    }
+
+    fn unregister_sandbox_view(&self, view_id: &str) -> Result<(), String> {
+        if let Some(sb) = &self.sandbox {
+            sb.unregister_view(view_id)?;
+        }
+        Ok(())
+    }
+
+    fn request_host_ui(&self, method: &str, params: &Value) -> Result<Value, String> {
+        // Only interactive host prompts explicitly answered by the NSH UI (`bridge.ts` onHostRequest)
+        // may block waiting for a reply; never block async worker threads on non-interactive shell routes.
+        if method != "database.requestUnlock" {
+            return Err(format!("interactive host UI handler not registered for {method}"));
+        }
+        self.invoke_ui_request(method, params)
+    }
 }
 
 impl Default for CoreSupervisor {
@@ -92,6 +281,7 @@ impl CoreSupervisor {
             }),
             event_listeners: Arc::new(Mutex::new(HashMap::new())),
             host_req_listeners: Arc::new(Mutex::new(HashMap::new())),
+            pending_host_requests: Arc::new(Mutex::new(HashMap::new())),
             sandbox: Mutex::new(None),
             next_listener_id: AtomicU64::new(1),
         }
@@ -242,8 +432,17 @@ impl CoreSupervisor {
 
         let watch_seq = Arc::clone(&seq);
         let watch_emit = Arc::clone(&emit_frame);
+        let core_holder: Arc<OnceLock<Arc<DeepChatCore>>> = Arc::new(OnceLock::new());
+        let watch_core_holder = Arc::clone(&core_holder);
         let watcher_sink = Arc::new(move |notif: WatcherNotification| {
             let next_seq = watch_seq.fetch_add(1, Ordering::SeqCst);
+            let resolve_root = |raw: &str| -> String {
+                if let Some(c) = watch_core_holder.get() {
+                    c.config.resolve_display_watch_root(raw)
+                } else {
+                    raw.to_string()
+                }
+            };
             match notif {
                 WatcherNotification::Batch { batch } => {
                     let has_overflow = batch.events.iter().any(|e| {
@@ -254,10 +453,15 @@ impl CoreSupervisor {
                     });
                     let kind = if has_overflow {
                         "full"
-                    } else if batch.purpose == "workspace-git" {
+                    } else if batch.purpose == "workspace-git" || batch.root_path.ends_with(".git") {
                         "git"
                     } else {
                         "fs"
+                    };
+                    let source = if batch.mode == "snapshot-polling" || batch.mode == "git-metadata-polling" {
+                        "fallback"
+                    } else {
+                        "watcher"
                     };
                     watch_emit(json!({
                         "type": "event",
@@ -265,16 +469,16 @@ impl CoreSupervisor {
                         "channel": "deepchat:event",
                         "name": "workspace.invalidated",
                         "payload": {
-                            "workspacePath": batch.root_path,
+                            "workspacePath": resolve_root(&batch.root_path),
                             "kind": kind,
-                            "source": "watcher",
+                            "source": source,
                             "version": batch.version,
                         },
                     }));
                 }
                 WatcherNotification::Status { status } => {
                     let mut payload = json!({
-                        "workspacePath": status.root_path,
+                        "workspacePath": resolve_root(&status.root_path),
                         "health": status.health,
                         "mode": status.mode,
                         "reason": status.reason,
@@ -301,15 +505,23 @@ impl CoreSupervisor {
             watcher_sink,
         ));
 
-        let core_seq = Arc::clone(&seq);
-        let core_emit = Arc::clone(&emit_frame);
-        let core = Arc::new(DeepChatCore::new(
-            Arc::clone(&storage),
-            Arc::clone(&infra),
-            Some(master_key),
-            None,
-            env!("CARGO_PKG_VERSION").to_string(),
-            Arc::new(move |name, payload| {
+        let host_bridge = Arc::new(SupervisorHostBridge {
+            sandbox: sandbox_server.clone(),
+            host_req_listeners: Arc::clone(&self.host_req_listeners),
+            pending_host_requests: Arc::clone(&self.pending_host_requests),
+            next_req_id: AtomicU64::new(1),
+        });
+        let (app_path, resources_path) = resolve_app_and_resources_paths(&opts);
+        let app_version = resolve_nsh_app_version();
+
+        // Unwrap SQLCipher database password from `database-security.json` (or prompt unlock UI if needed!)
+        let (db_enc_enabled, mut resolved_db_password) =
+            unwrap_database_security_password(&user_data, &master_key);
+
+        let make_event_sink = || -> deepchat_core::sessions::CoreEventSink {
+            let core_seq = Arc::clone(&seq);
+            let core_emit = Arc::clone(&emit_frame);
+            Arc::new(move |name: String, payload: Value| {
                 let next_seq = core_seq.fetch_add(1, Ordering::SeqCst);
                 core_emit(json!({
                     "type": "event",
@@ -318,8 +530,71 @@ impl CoreSupervisor {
                     "name": name,
                     "payload": payload,
                 }));
-            }),
-        )?);
+            })
+        };
+
+        let mut core_result = DeepChatCore::new_with_host(
+            Arc::clone(&storage),
+            Arc::clone(&infra),
+            Some(master_key),
+            resolved_db_password.as_deref(),
+            app_version.clone(),
+            app_path.clone(),
+            resources_path.clone(),
+            make_event_sink(),
+            Arc::clone(&host_bridge) as Arc<dyn NativeHostBridge>,
+        );
+
+        // If DB is encrypted / locked and UI listeners are registered, drive the interactive unlock dialog!
+        if core_result.is_err() && (db_enc_enabled || core_result.as_ref().err().is_some_and(|e| e.contains("file is not a database") || e.contains("WrongKey"))) {
+            let mut last_error = core_result.as_ref().err().cloned().unwrap_or_default();
+            for attempt in 0..5 {
+                self.set_status(CoreStatusSnapshot {
+                    state: "unlock_required".into(),
+                    pid: None,
+                    socket_path: None,
+                    user_data_path: Some(user_data.display().to_string()),
+                    error: Some(last_error.clone()),
+                });
+                let prompt_res = host_bridge.request_host_ui(
+                    "database.requestUnlock",
+                    &json!({
+                        "attempt": attempt + 1,
+                        "error": if attempt == 0 { Value::Null } else { json!(last_error) },
+                    }),
+                );
+                let Ok(reply) = prompt_res else {
+                    break;
+                };
+                if reply.get("canceled").and_then(Value::as_bool).unwrap_or(false) {
+                    break;
+                }
+                let supplied = reply
+                    .get("password")
+                    .and_then(Value::as_str)
+                    .map(String::from);
+                resolved_db_password = supplied;
+                core_result = DeepChatCore::new_with_host(
+                    Arc::clone(&storage),
+                    Arc::clone(&infra),
+                    Some(master_key),
+                    resolved_db_password.as_deref(),
+                    app_version.clone(),
+                    app_path.clone(),
+                    resources_path.clone(),
+                    make_event_sink(),
+                    Arc::clone(&host_bridge) as Arc<dyn NativeHostBridge>,
+                );
+                match &core_result {
+                    Ok(_) => break,
+                    Err(e) => last_error = e.clone(),
+                }
+            }
+        }
+
+        let core = Arc::new(core_result?);
+        let _ = core_holder.set(Arc::clone(&core));
+        core.start_background_services();
 
         // Wire McpAppHost directly to SandboxHttpServer (ZERO Node hop!).
         if let Some(sb) = sandbox_server {
@@ -399,10 +674,23 @@ impl CoreSupervisor {
 
     pub fn reply_host_request(
         &self,
-        _id: String,
-        _ok: bool,
-        _payload_json: String,
+        id: String,
+        ok: bool,
+        payload_json: String,
     ) -> Result<(), String> {
+        let sender = self
+            .pending_host_requests
+            .lock()
+            .map_err(|_| "pending host requests lock poisoned")?
+            .remove(&id);
+        if let Some(tx) = sender {
+            let res = if ok {
+                serde_json::from_str::<Value>(&payload_json).or_else(|_| Ok(json!({})))
+            } else {
+                Err(payload_json)
+            };
+            let _ = tx.send(res);
+        }
         Ok(())
     }
 
@@ -411,10 +699,7 @@ impl CoreSupervisor {
         if event == "resume" || event == "unlock-screen" {
             let active = self.active.lock().ok().and_then(|g| g.clone());
             if let Some(a) = active {
-                let _ = a
-                    .core
-                    .scheduler
-                    .reconcile_due_jobs(deepchat_core::schema::now_ms());
+                let _ = a.core.scheduler.on_power_resume();
             }
         }
         Ok(())
@@ -518,6 +803,14 @@ mod tests {
         let search_dir = tmp.path().join("ws-native");
         std::fs::create_dir_all(&search_dir).unwrap();
         std::fs::write(search_dir.join("hello_m15.rs"), "pub fn main() {}\n").unwrap();
+        let _ = sup
+            .invoke(
+                "workspace.register".into(),
+                json!({ "workspacePath": search_dir.display().to_string() }).to_string(),
+                Some(1),
+            )
+            .await
+            .unwrap();
         let search: Value = serde_json::from_str(
             &sup.invoke(
                 "workspace.searchFiles".into(),
@@ -619,19 +912,19 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        assert_eq!(start_inmem["protocolEra"], "inmemory");
+        assert_eq!(start_inmem["started"], true);
 
         let app_view: Value = serde_json::from_str(
             &sup.invoke(
-                "mcp.prepareAppView".into(),
-                json!({ "serverName": "conversationSearch", "html": "<html><body>Native Sandbox</body></html>" }).to_string(),
+                "mcp.apps.prepareHtmlRender".into(),
+                json!({ "conversationId": "conv-m15", "messageId": "msg-m15", "blockId": "blk-m15" }).to_string(),
                 Some(1),
             )
             .await
             .unwrap(),
         )
         .unwrap();
-        let url = app_view["view"]["url"].as_str().unwrap();
+        let url = app_view["view"]["sandboxUrl"].as_str().unwrap();
         assert!(url.starts_with("http://127.0.0.1:"));
 
         // On-demand Node stdio MCP spawn + call + <=5s teardown!
@@ -682,19 +975,27 @@ rl.on('line', (line) => {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(started_node["protocolEra"], "stdio");
+        assert_eq!(started_node["started"], true);
 
         let tool_res: Value = serde_json::from_str(
             &sup.invoke(
                 "mcp.callTool".into(),
-                json!({ "serverName": "ondemand-test", "toolName": "ping_node", "arguments": {} }).to_string(),
+                json!({
+                    "request": {
+                        "id": "call-ping-1",
+                        "type": "function",
+                        "function": { "name": "ping_node", "arguments": "{}" },
+                        "server": { "name": "ondemand-test", "icons": "", "description": "" }
+                    }
+                })
+                .to_string(),
                 Some(1),
             )
             .await
             .unwrap(),
         )
         .unwrap();
-        assert_eq!(tool_res["result"]["content"][0]["text"], "pong-from-ondemand-node");
+        assert_eq!(tool_res["rawData"]["content"][0]["text"], "pong-from-ondemand-node");
 
         let teardown_start = std::time::Instant::now();
         let stopped_node: Value = serde_json::from_str(

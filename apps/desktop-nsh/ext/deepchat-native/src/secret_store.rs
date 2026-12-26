@@ -44,6 +44,16 @@ pub struct MigrationStatus {
     pub legacy_blob_count: usize,
     pub migrated_blob_count: usize,
     pub pending_rollback: bool,
+    #[serde(rename = "legacyCount")]
+    pub legacy_count: usize,
+    #[serde(rename = "migratedCount")]
+    pub migrated_count: usize,
+    #[serde(rename = "hasBackup")]
+    pub has_backup: bool,
+    #[serde(rename = "hasLegacyBlobs")]
+    pub has_legacy_blobs_camel: bool,
+    #[serde(rename = "pendingRollback")]
+    pub pending_rollback_camel: bool,
 }
 
 pub fn encrypt_dcn1(key: &[u8; 32], plaintext: &str) -> Result<Vec<u8>, String> {
@@ -315,6 +325,9 @@ pub fn inspect_migration_status(user_data: &Path) -> Result<MigrationStatus, Str
         .as_ref()
         .map(|j| j.state == "in_progress")
         .unwrap_or(false);
+    let has_backup = candidate_secret_files(user_data)
+        .iter()
+        .any(|f| backup_path_for(f).exists());
 
     Ok(MigrationStatus {
         version: journal
@@ -326,7 +339,66 @@ pub fn inspect_migration_status(user_data: &Path) -> Result<MigrationStatus, Str
         legacy_blob_count: legacy_count,
         migrated_blob_count: migrated_count,
         pending_rollback,
+        legacy_count,
+        migrated_count,
+        has_backup,
+        has_legacy_blobs_camel: legacy_count > 0,
+        pending_rollback_camel: pending_rollback,
     })
+}
+
+/// Inspects `database-security.json` and unwraps the stored SQLCipher password if encryption is enabled.
+/// Supports `dcn1:` prefixed ciphertext, base64(`dcn1`||nonce||ct), and legacy Electron `v10`/`v11` OSCrypt.
+pub fn unwrap_database_security_password(
+    user_data: &Path,
+    master_key: &[u8; 32],
+) -> (bool, Option<String>) {
+    let sec_path = user_data.join("database-security.json");
+    let Ok(raw) = fs::read_to_string(&sec_path) else {
+        return (false, None);
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return (false, None);
+    };
+    let meta = val.get("metadata").unwrap_or(&val);
+    let enabled = meta
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !enabled {
+        return (false, None);
+    }
+    let wrapped = meta
+        .get("wrappedPassword")
+        .or_else(|| meta.get("encryptedPassword"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(w) = wrapped else {
+        return (true, None);
+    };
+    // 1. Try `dcn1:` prefix or base64(`dcn1`||...)
+    let dec = deepchat_core::schema::decrypt_secret(Some(master_key), w);
+    if !dec.is_empty() && dec != w {
+        return (true, Some(dec));
+    }
+    // 2. Try base64 binary dcn1 directly
+    if let Ok(bytes) = BASE64.decode(w) {
+        if is_dcn1_blob(&bytes) {
+            if let Ok(pt) = decrypt_dcn1(master_key, &bytes) {
+                return (true, Some(pt));
+            }
+        }
+        // 3. Fallback: direct Electron legacy OSCrypt decrypt if not yet migrated
+        if is_legacy_electron_blob(&bytes) {
+            let pass = read_electron_legacy_keychain_password().unwrap_or_else(|| "peanuts".into());
+            let iters = if &bytes[0..3] == b"v11" { 1 } else { 1003 };
+            if let Ok(pt) = decrypt_electron_oscrypt(&bytes, &pass, iters) {
+                return (true, Some(pt));
+            }
+        }
+    }
+    (true, None)
 }
 
 fn migrate_json_value(

@@ -1,16 +1,38 @@
-use crate::llm::{ChatMessageInput, LlmStreamChunk, NativeLlmEngine, ToolCallPayload, ToolDefinition};
+use crate::files::{detect_mime_type, extract_document};
+use crate::llm::{
+    ChatMessageInput, LlmStreamChunk, NativeLlmEngine, ToolCallPayload, ToolDefinition,
+    encode_multimodal_content,
+};
 use crate::providers::ProviderCatalogService;
+use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::now_ms;
 use crate::sessions::{CoreEventSink, SessionService};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Value, json};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+const MAX_TOOL_LOOP_STEPS: usize = 24;
+const RUN_MESSAGE_MAX_TEXT_BYTES: usize = 128 * 1024;
+
 /// Hook callback allowing Wave 4/5 tools & MCP servers to execute directly inside Rust chat turns.
 pub type ToolExecutorCallback = Arc<
-    dyn Fn(String, String, String, Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>>
+    dyn Fn(String, String, String, Value) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+pub type ToolListerCallback = Arc<dyn Fn(&str) -> Vec<ToolDefinition> + Send + Sync>;
+pub type SystemPromptBuilder = Arc<dyn Fn(&str, &str) -> String + Send + Sync>;
+pub type OcrExtractorCallback = Arc<dyn Fn(&Path) -> Result<String, String> + Send + Sync>;
+pub type AcpTurnRunner = Arc<
+    dyn Fn(String, String, String, Value) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>>
         + Send
         + Sync,
 >;
@@ -22,24 +44,47 @@ pub struct ToolInteractionDecision {
     pub response_text: Option<String>,
 }
 
+struct PendingInteractionEntry {
+    session_id: String,
+    tool_name: String,
+    permission_request_id: String,
+    tx: oneshot::Sender<ToolInteractionDecision>,
+}
+
 struct ActiveTurn {
     request_id: String,
+    submission_id: Option<String>,
     cancel: CancellationToken,
     steered_inputs: Mutex<Vec<String>>,
 }
 
+#[derive(Debug, Clone)]
+struct RunRecord {
+    run_id: String,
+    session_id: String,
+    created_at: i64,
+    cursor_seq: u64,
+}
+
 /// Unified Rust Chat & Agent Run Engine.
 /// Guarantees causal persistence before UI projection, single-process streaming via `NativeLlmEngine`,
-/// parked unknown-effect approval gates (never replays unapproved side-effecting tool calls),
-/// and zero Node <-> `dim-host` cross-process callbacks.
+/// full multi-step tool loop with permission gates, multimodal attachment encoding, and Zod-strict
+/// stream/session/run events.
 pub struct ChatService {
     sessions: Arc<SessionService>,
     providers: Arc<ProviderCatalogService>,
     llm: Arc<NativeLlmEngine>,
     events: CoreEventSink,
+    ctx: RwLock<Option<Arc<CoreRuntimeContext>>>,
     active_turns: Arc<Mutex<HashMap<String, Arc<ActiveTurn>>>>, // sessionId -> turn
-    pending_interactions: Arc<Mutex<HashMap<String, oneshot::Sender<ToolInteractionDecision>>>>, // toolCallId -> waiter
-    tool_executor: Mutex<Option<ToolExecutorCallback>>,
+    pending_interactions: Arc<Mutex<HashMap<String, PendingInteractionEntry>>>, // toolCallId -> waiter
+    remembered_tools_by_session: Arc<Mutex<HashMap<String, HashSet<String>>>>,
+    run_records: Arc<Mutex<HashMap<String, RunRecord>>>, // runId -> record
+    tool_executor: RwLock<Option<ToolExecutorCallback>>,
+    tool_lister: RwLock<Option<ToolListerCallback>>,
+    system_prompt_builder: RwLock<Option<SystemPromptBuilder>>,
+    ocr_extractor: RwLock<Option<OcrExtractorCallback>>,
+    acp_turn_runner: RwLock<Option<AcpTurnRunner>>,
 }
 
 impl ChatService {
@@ -54,15 +99,52 @@ impl ChatService {
             providers,
             llm,
             events,
+            ctx: RwLock::new(None),
             active_turns: Arc::new(Mutex::new(HashMap::new())),
             pending_interactions: Arc::new(Mutex::new(HashMap::new())),
-            tool_executor: Mutex::new(None),
+            remembered_tools_by_session: Arc::new(Mutex::new(HashMap::new())),
+            run_records: Arc::new(Mutex::new(HashMap::new())),
+            tool_executor: RwLock::new(None),
+            tool_lister: RwLock::new(None),
+            system_prompt_builder: RwLock::new(None),
+            ocr_extractor: RwLock::new(None),
+            acp_turn_runner: RwLock::new(None),
+        }
+    }
+
+    pub fn set_ctx(&self, ctx: Arc<CoreRuntimeContext>) {
+        if let Ok(mut g) = self.ctx.write() {
+            *g = Some(ctx);
         }
     }
 
     pub fn set_tool_executor(&self, executor: ToolExecutorCallback) {
-        if let Ok(mut g) = self.tool_executor.lock() {
+        if let Ok(mut g) = self.tool_executor.write() {
             *g = Some(executor);
+        }
+    }
+
+    pub fn set_tool_lister(&self, lister: ToolListerCallback) {
+        if let Ok(mut g) = self.tool_lister.write() {
+            *g = Some(lister);
+        }
+    }
+
+    pub fn set_system_prompt_builder(&self, builder: SystemPromptBuilder) {
+        if let Ok(mut g) = self.system_prompt_builder.write() {
+            *g = Some(builder);
+        }
+    }
+
+    pub fn set_ocr_extractor(&self, ocr: OcrExtractorCallback) {
+        if let Ok(mut g) = self.ocr_extractor.write() {
+            *g = Some(ocr);
+        }
+    }
+
+    pub fn set_acp_turn_runner(&self, runner: AcpTurnRunner) {
+        if let Ok(mut g) = self.acp_turn_runner.write() {
+            *g = Some(runner);
         }
     }
 
@@ -75,23 +157,31 @@ impl ChatService {
 
     /// Starts a streaming chat turn:
     /// 1. Persists the user message & pending assistant message causally into SQLite FIRST.
-    /// 2. Spawns async `NativeLlmEngine` streaming task pushing `chat.stream.updated` / `chat.stream.completed` events.
+    /// 2. Spawns async `NativeLlmEngine` multi-step tool loop pushing Zod-valid stream/session events.
     pub fn send_message(
         &self,
         session_id: &str,
         raw_content: &Value,
         tools: Vec<ToolDefinition>,
     ) -> Result<Value, String> {
-        let user_text = if let Some(s) = raw_content.as_str() {
-            s.to_string()
-        } else {
-            raw_content
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string()
-        };
-        if user_text.trim().is_empty() {
+        self.send_message_with_options(session_id, raw_content, tools, None, true)
+    }
+
+    fn send_message_with_options(
+        &self,
+        session_id: &str,
+        raw_content: &Value,
+        provided_tools: Vec<ToolDefinition>,
+        submission_id: Option<String>,
+        append_user_message: bool,
+    ) -> Result<Value, String> {
+        let (user_text, files, inline_items, search_flag, active_skills) =
+            parse_send_message_content(raw_content);
+        if append_user_message
+            && user_text.trim().is_empty()
+            && files.is_empty()
+            && inline_items.is_empty()
+        {
             return Err("message content cannot be empty".into());
         }
 
@@ -99,28 +189,58 @@ impl ChatService {
             .sessions
             .get_session(session_id)?
             .ok_or_else(|| format!("Session not found: {session_id}"))?;
+        let agent_id = session["agentId"].as_str().unwrap_or("deepchat").to_string();
+        let session_title = session["title"].as_str().unwrap_or("New Chat").to_string();
         let provider_id = session["providerId"].as_str().unwrap_or("").to_string();
         let model_id = session["modelId"].as_str().unwrap_or("").to_string();
-        let permission_mode = session["permissionMode"].as_str().unwrap_or("full_access").to_string();
+        let permission_mode = session["permissionMode"]
+            .as_str()
+            .unwrap_or("full_access")
+            .to_string();
         let gen_settings = session["generationSettings"].clone();
-        let effective_params =
-            self.providers
-                .resolve_effective_generation_params(&provider_id, &model_id, &gen_settings);
+        let disabled_tools: HashSet<String> = session
+            .get("disabledAgentTools")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
 
         // Step 1: Causal persistence BEFORE any UI projection!
-        let user_content_json = json!({ "text": user_text }).to_string();
-        let _user_msg = self.sessions.append_message(
-            session_id,
-            "user",
-            &user_content_json,
-            "sent",
-            &json!({}),
-        )?;
+        let mut emitted_messages: Vec<Value> = Vec::new();
+        if append_user_message {
+            let mut user_payload = json!({
+                "text": user_text,
+                "files": files,
+                "links": [],
+                "search": search_flag,
+                "think": false,
+            });
+            if !active_skills.is_empty() {
+                user_payload["activeSkills"] = json!(active_skills);
+            }
+            if !inline_items.is_empty() {
+                user_payload["inlineItems"] = Value::Array(inline_items.clone());
+            }
+            let user_msg = self.sessions.append_message(
+                session_id,
+                "user",
+                &user_payload.to_string(),
+                "sent",
+                &json!({}),
+            )?;
+            emitted_messages.push(user_msg);
+        }
 
         let request_id = format!("req-{}", uuid::Uuid::new_v4());
         let assistant_meta = json!({
             "providerId": provider_id,
             "modelId": model_id,
+            "provider": provider_id,
+            "model": model_id,
             "requestId": request_id,
         });
         let assistant_msg = self.sessions.append_message(
@@ -131,37 +251,85 @@ impl ChatService {
             &assistant_meta,
         )?;
         let assistant_msg_id = assistant_msg["id"].as_str().unwrap_or("").to_string();
+        emitted_messages.push(assistant_msg);
 
-        // Build full conversation history from SQLite
-        let history_rows = self.sessions.list_messages(session_id, 200)?;
-        let mut llm_messages = Vec::new();
-        if let Some(sp) = gen_settings.get("systemPrompt").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-            llm_messages.push(ChatMessageInput {
-                role: "system".into(),
-                content: sp.to_string(),
-                tool_call_id: None,
-                tool_calls: Vec::new(),
-            });
+        // Emit sessions.messages.changed immediately so optimistic UI messages align to DB IDs!
+        (self.events)(
+            "sessions.messages.changed".into(),
+            json!({
+                "sessionId": session_id,
+                "messages": emitted_messages,
+                "version": now_ms(),
+            }),
+        );
+
+        // Resolve available tools from argument or injected tool_lister, filtering disabled tools
+        let effective_tools: Vec<ToolDefinition> = if !provided_tools.is_empty() {
+            provided_tools
+        } else if let Some(lister) = self.tool_lister.read().ok().and_then(|g| g.clone()) {
+            lister(session_id)
+        } else {
+            Vec::new()
         }
+        .into_iter()
+        .filter(|t| !disabled_tools.contains(&t.name))
+        .collect();
+
+        let effective_params = self.providers.resolve_effective_generation_params(
+            &provider_id,
+            &model_id,
+            &gen_settings,
+        );
+        let caps = self
+            .providers
+            .resolve_model_capabilities(&provider_id, &model_id);
+        let ocr_extractor = self.ocr_extractor.read().ok().and_then(|g| g.clone());
+
+        // Build clean conversation history from SQLite (NEVER polluting with reasoning or error blocks!)
+        let history_rows = self.sessions.list_messages(session_id, 200)?;
+        let is_first_turn = history_rows.len() <= 2;
+        let mut llm_messages = Vec::new();
+
+        // Assemble system prompt (session prompt + dynamic system prompt builder for memory/skills/workspace)
+        let mut system_parts = Vec::new();
+        if let Some(sp) = gen_settings
+            .get("systemPrompt")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            system_parts.push(sp.to_string());
+        }
+        if let Some(builder) = self.system_prompt_builder.read().ok().and_then(|g| g.clone()) {
+            let built = builder(session_id, &agent_id);
+            if !built.trim().is_empty() {
+                system_parts.push(built);
+            }
+        }
+        if !system_parts.is_empty() {
+            llm_messages.push(ChatMessageInput::text("system", system_parts.join("\n\n")));
+        }
+
         for row in &history_rows {
             if row["id"].as_str() == Some(assistant_msg_id.as_str()) {
                 continue;
             }
-            let role = row["role"].as_str().unwrap_or("user").to_string();
-            let txt = crate::files::extract_message_display_text(row);
-            if !txt.is_empty() {
-                llm_messages.push(ChatMessageInput {
-                    role,
-                    content: txt,
-                    tool_call_id: None,
-                    tool_calls: Vec::new(),
-                });
+            let role = row["role"].as_str().unwrap_or("user");
+            if role == "user" {
+                if let Some(msg) =
+                    build_user_history_message(row, caps.vision, ocr_extractor.as_ref())
+                {
+                    llm_messages.push(msg);
+                }
+            } else {
+                append_assistant_history_messages(row, &mut llm_messages);
             }
         }
 
         let cancel = CancellationToken::new();
         let turn = Arc::new(ActiveTurn {
             request_id: request_id.clone(),
+            submission_id,
             cancel: cancel.clone(),
             steered_inputs: Mutex::new(Vec::new()),
         });
@@ -172,16 +340,17 @@ impl ChatService {
         }
         self.sessions.register_active_run(&request_id, session_id);
 
-        // Emit immediate pending state projection
-        (self.events)(
-            "chat.stream.updated".into(),
-            json!({
-                "sessionId": session_id,
-                "messageId": assistant_msg_id,
-                "requestId": request_id,
-                "status": "pending",
-                "blocks": [],
-            }),
+        // Emit Zod-valid initial snapshot (`chat.stream.updated` + `chat.stream.activity`)
+        let revision = Arc::new(AtomicU64::new(0));
+        emit_stream_snapshot(
+            &self.events,
+            &request_id,
+            session_id,
+            &assistant_msg_id,
+            &provider_id,
+            &model_id,
+            &revision,
+            Vec::new(),
         );
 
         let sessions = Arc::clone(&self.sessions);
@@ -189,83 +358,193 @@ impl ChatService {
         let events = Arc::clone(&self.events);
         let active_turns = Arc::clone(&self.active_turns);
         let pending_interactions = Arc::clone(&self.pending_interactions);
-        let tool_executor = self.tool_executor.lock().ok().and_then(|g| g.clone());
+        let remembered_tools = Arc::clone(&self.remembered_tools_by_session);
+        let run_records = Arc::clone(&self.run_records);
+        let tool_executor = self.tool_executor.read().ok().and_then(|g| g.clone());
+        let acp_runner = self.acp_turn_runner.read().ok().and_then(|g| g.clone());
         let sid = session_id.to_string();
         let req_id_clone = request_id.clone();
         let msg_id_clone = assistant_msg_id.clone();
+        let raw_content_owned = raw_content.clone();
+        let prompt_for_title = user_text.clone();
 
         tokio::spawn(async move {
-            let mut blocks: Vec<Value> = Vec::new();
-            let mut text_buf = String::new();
-            let mut reasoning_buf = String::new();
-            let reasoning_started = std::time::Instant::now();
-
+            let turn_started_ms = now_ms();
+            let mut completed_blocks: Vec<Value> = Vec::new();
             let mut current_messages = llm_messages;
             let mut final_status = "sent".to_string();
+            let mut failure_error: Option<String> = None;
             let mut total_in = 0u64;
             let mut total_out = 0u64;
             let mut total_cached = 0u64;
+            let mut total_cache_write = 0u64;
+            let mut total_tool_calls = 0usize;
+            let mut provider_rounds = 0usize;
 
-            for _step in 0..12 {
+            // Optional ACP turn delegation path
+            if provider_id == "acp" {
+                if let Some(runner) = acp_runner {
+                    match runner(
+                        sid.clone(),
+                        agent_id.clone(),
+                        prompt_for_title.clone(),
+                        raw_content_owned,
+                    )
+                    .await
+                    {
+                        Ok(reply) => {
+                            let ts = now_ms();
+                            completed_blocks.push(json!({
+                                "id": format!("{msg_id_clone}-c-0"),
+                                "type": "content",
+                                "content": reply,
+                                "status": "success",
+                                "timestamp": ts,
+                            }));
+                            emit_stream_snapshot(
+                                &events,
+                                &req_id_clone,
+                                &sid,
+                                &msg_id_clone,
+                                &provider_id,
+                                &model_id,
+                                &revision,
+                                completed_blocks.clone(),
+                            );
+                        }
+                        Err(err) => {
+                            final_status = "error".into();
+                            failure_error = Some(err.clone());
+                            completed_blocks.push(json!({
+                                "id": format!("{msg_id_clone}-err"),
+                                "type": "error",
+                                "content": err,
+                                "status": "error",
+                                "timestamp": now_ms(),
+                            }));
+                        }
+                    }
+                    finalize_turn(
+                        &sessions,
+                        &events,
+                        &active_turns,
+                        &run_records,
+                        &sid,
+                        &msg_id_clone,
+                        &req_id_clone,
+                        &provider_id,
+                        &model_id,
+                        &session_title,
+                        &prompt_for_title,
+                        is_first_turn,
+                        completed_blocks,
+                        &final_status,
+                        failure_error.as_deref(),
+                        turn_started_ms,
+                        total_in,
+                        total_out,
+                        total_cached,
+                        total_cache_write,
+                        provider_rounds,
+                        total_tool_calls,
+                    );
+                    return;
+                }
+            }
+
+            // Standard multi-step DeepChat LLM + tool loop (up to 24 rounds)
+            for step in 0..MAX_TOOL_LOOP_STEPS {
+                provider_rounds += 1;
                 let events_cb = Arc::clone(&events);
                 let sid_cb = sid.clone();
                 let mid_cb = msg_id_clone.clone();
                 let rid_cb = req_id_clone.clone();
+                let pid_cb = provider_id.clone();
+                let mod_cb = model_id.clone();
+                let rev_cb = Arc::clone(&revision);
+                let prior_blocks_snapshot = completed_blocks.clone();
+
                 let mut step_text = String::new();
                 let mut step_reasoning = String::new();
+                let mut step_reasoning_start: Option<i64> = None;
+                let mut step_reasoning_end: Option<i64> = None;
+                let mut step_text_start: Option<i64> = None;
 
                 let result = llm
                     .stream_chat(
                         &provider_id,
                         &model_id,
                         &current_messages,
-                        &tools,
+                        &effective_tools,
                         &effective_params,
                         cancel.clone(),
                         |chunk| match chunk {
                             LlmStreamChunk::ReasoningDelta(d) => {
+                                let ts = now_ms();
+                                if step_reasoning_start.is_none() {
+                                    step_reasoning_start = Some(ts);
+                                }
+                                step_reasoning_end = Some(ts);
                                 step_reasoning.push_str(&d);
-                                let elapsed = reasoning_started.elapsed().as_millis() as u64;
-                                (events_cb)(
-                                    "chat.stream.updated".into(),
-                                    json!({
-                                        "sessionId": sid_cb,
-                                        "messageId": mid_cb,
-                                        "requestId": rid_cb,
-                                        "status": "pending",
-                                        "blocks": [{
-                                            "type": "reasoning_content",
-                                            "content": format!("{reasoning_buf}{step_reasoning}"),
-                                            "status": "loading",
-                                            "reasoning_time": { "start": 0, "end": elapsed },
-                                        }],
-                                    }),
+                                let r_start = step_reasoning_start.unwrap_or(ts);
+                                let r_end = step_reasoning_end.unwrap_or(ts);
+
+                                let mut live_blocks = prior_blocks_snapshot.clone();
+                                live_blocks.push(json!({
+                                    "id": format!("{mid_cb}-r-{step}"),
+                                    "type": "reasoning_content",
+                                    "content": step_reasoning,
+                                    "status": "loading",
+                                    "timestamp": r_start,
+                                    "reasoning_time": { "start": r_start, "end": r_end },
+                                }));
+                                emit_stream_snapshot(
+                                    &events_cb,
+                                    &rid_cb,
+                                    &sid_cb,
+                                    &mid_cb,
+                                    &pid_cb,
+                                    &mod_cb,
+                                    &rev_cb,
+                                    live_blocks,
                                 );
                             }
                             LlmStreamChunk::TextDelta(d) => {
+                                let ts = now_ms();
+                                if step_text_start.is_none() {
+                                    step_text_start = Some(ts);
+                                }
                                 step_text.push_str(&d);
-                                let mut live_blocks = Vec::new();
-                                if !reasoning_buf.is_empty() || !step_reasoning.is_empty() {
+
+                                let mut live_blocks = prior_blocks_snapshot.clone();
+                                if !step_reasoning.is_empty() {
+                                    let r_start = step_reasoning_start.unwrap_or(ts);
+                                    let r_end = step_reasoning_end.unwrap_or(r_start);
                                     live_blocks.push(json!({
+                                        "id": format!("{mid_cb}-r-{step}"),
                                         "type": "reasoning_content",
-                                        "content": format!("{reasoning_buf}{step_reasoning}"),
+                                        "content": step_reasoning,
                                         "status": "success",
+                                        "timestamp": r_start,
+                                        "reasoning_time": { "start": r_start, "end": r_end },
                                     }));
                                 }
                                 live_blocks.push(json!({
+                                    "id": format!("{mid_cb}-c-{step}"),
                                     "type": "content",
-                                    "content": format!("{text_buf}{step_text}"),
+                                    "content": step_text,
                                     "status": "loading",
+                                    "timestamp": step_text_start.unwrap_or(ts),
                                 }));
-                                (events_cb)(
-                                    "chat.stream.updated".into(),
-                                    json!({
-                                        "sessionId": sid_cb,
-                                        "messageId": mid_cb,
-                                        "requestId": rid_cb,
-                                        "status": "pending",
-                                        "blocks": live_blocks,
-                                    }),
+                                emit_stream_snapshot(
+                                    &events_cb,
+                                    &rid_cb,
+                                    &sid_cb,
+                                    &mid_cb,
+                                    &pid_cb,
+                                    &mod_cb,
+                                    &rev_cb,
+                                    live_blocks,
                                 );
                             }
                             _ => {}
@@ -273,19 +552,68 @@ impl ChatService {
                     )
                     .await;
 
+                // Record lightweight request trace for message traces / tape inspector
+                sessions.record_message_trace(
+                    &msg_id_clone,
+                    &sid,
+                    &provider_id,
+                    &model_id,
+                    (step + 1) as i64,
+                    &format!("provider://{provider_id}/{model_id}"),
+                    "{}",
+                    &json!({
+                        "model": model_id,
+                        "messageCount": current_messages.len(),
+                        "toolCount": effective_tools.len(),
+                        "step": step + 1,
+                    })
+                    .to_string(),
+                );
+
                 match result {
                     Ok(completion) => {
-                        reasoning_buf.push_str(&completion.reasoning);
-                        text_buf.push_str(&completion.text);
                         total_in += completion.usage.prompt_tokens;
                         total_out += completion.usage.completion_tokens;
                         total_cached += completion.usage.cached_tokens.unwrap_or(0);
+                        total_cache_write += completion.usage.cache_write_tokens.unwrap_or(0);
+
+                        let step_done_ts = now_ms();
+                        if !completion.reasoning.is_empty() {
+                            let r_start = step_reasoning_start.unwrap_or(step_done_ts);
+                            let r_end = step_reasoning_end.unwrap_or(step_done_ts).max(r_start);
+                            completed_blocks.push(json!({
+                                "id": format!("{msg_id_clone}-r-{step}"),
+                                "type": "reasoning_content",
+                                "content": completion.reasoning,
+                                "status": "success",
+                                "timestamp": r_start,
+                                "reasoning_time": { "start": r_start, "end": r_end },
+                            }));
+                        }
+                        if !completion.text.is_empty() {
+                            completed_blocks.push(json!({
+                                "id": format!("{msg_id_clone}-c-{step}"),
+                                "type": "content",
+                                "content": completion.text,
+                                "status": "success",
+                                "timestamp": step_text_start.unwrap_or(step_done_ts),
+                            }));
+                        }
 
                         if completion.tool_calls.is_empty() {
+                            emit_stream_snapshot(
+                                &events,
+                                &req_id_clone,
+                                &sid,
+                                &msg_id_clone,
+                                &provider_id,
+                                &model_id,
+                                &revision,
+                                completed_blocks.clone(),
+                            );
                             break;
                         }
 
-                        // Execute requested tool calls (parking for approval in `default` permission mode)
                         current_messages.push(ChatMessageInput {
                             role: "assistant".into(),
                             content: completion.text.clone(),
@@ -293,36 +621,123 @@ impl ChatService {
                             tool_calls: completion.tool_calls.clone(),
                         });
 
-                        for tc in &completion.tool_calls {
-                            let approved = if permission_mode == "full_access" || permission_mode == "auto_approve" {
+                        for (tc_idx, tc) in completion.tool_calls.iter().enumerate() {
+                            total_tool_calls += 1;
+                            let already_remembered = remembered_tools
+                                .lock()
+                                .ok()
+                                .and_then(|g| g.get(&sid).map(|s| s.contains(&tc.name)))
+                                .unwrap_or(false);
+                            let needs_approval = permission_mode == "default"
+                                && !is_read_only_tool(&tc.name)
+                                && !already_remembered;
+
+                            let approved = if !needs_approval {
                                 true
                             } else {
-                                request_tool_approval(
+                                let decision = request_tool_approval(
                                     &pending_interactions,
                                     &events,
+                                    &req_id_clone,
                                     &sid,
                                     &msg_id_clone,
+                                    &provider_id,
+                                    &model_id,
+                                    &revision,
+                                    &completed_blocks,
                                     tc,
                                     &cancel,
                                 )
-                                .await
+                                .await;
+                                if decision.approved && decision.remember_for_session {
+                                    if let Ok(mut g) = remembered_tools.lock() {
+                                        g.entry(sid.clone()).or_default().insert(tc.name.clone());
+                                    }
+                                }
+                                decision.approved
                             };
 
-                            let tool_output = if !approved {
-                                "Tool call denied by user".to_string()
-                            } else if let Some(exec) = &tool_executor {
-                                let args_val: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
-                                match exec(sid.clone(), tc.id.clone(), tc.name.clone(), args_val).await {
-                                    Ok(out) => out,
-                                    Err(err) => format!("Tool error: {err}"),
+                            let block_id = format!("{msg_id_clone}-tc-{step}-{tc_idx}");
+                            let tc_started_ts = now_ms();
+
+                            if !approved {
+                                let denied_msg = "Tool call denied by user".to_string();
+                                completed_blocks.push(json!({
+                                    "id": block_id,
+                                    "type": "tool_call",
+                                    "status": "denied",
+                                    "timestamp": tc_started_ts,
+                                    "tool_call": {
+                                        "id": tc.id,
+                                        "name": tc.name,
+                                        "params": tc.arguments,
+                                        "response": denied_msg,
+                                    }
+                                }));
+                                emit_stream_snapshot(
+                                    &events,
+                                    &req_id_clone,
+                                    &sid,
+                                    &msg_id_clone,
+                                    &provider_id,
+                                    &model_id,
+                                    &revision,
+                                    completed_blocks.clone(),
+                                );
+                                current_messages.push(ChatMessageInput {
+                                    role: "tool".into(),
+                                    content: denied_msg,
+                                    tool_call_id: Some(tc.id.clone()),
+                                    tool_calls: Vec::new(),
+                                });
+                                continue;
+                            }
+
+                            // Emit live loading tool_call block while executing!
+                            let mut running_snapshot = completed_blocks.clone();
+                            running_snapshot.push(json!({
+                                "id": block_id,
+                                "type": "tool_call",
+                                "status": "loading",
+                                "timestamp": tc_started_ts,
+                                "tool_call": {
+                                    "id": tc.id,
+                                    "name": tc.name,
+                                    "params": tc.arguments,
+                                }
+                            }));
+                            emit_stream_snapshot(
+                                &events,
+                                &req_id_clone,
+                                &sid,
+                                &msg_id_clone,
+                                &provider_id,
+                                &model_id,
+                                &revision,
+                                running_snapshot,
+                            );
+
+                            let (tool_status, tool_output) = if let Some(exec) = &tool_executor {
+                                let args_val: Value = serde_json::from_str(&tc.arguments)
+                                    .unwrap_or_else(|_| json!({}));
+                                match exec(sid.clone(), tc.id.clone(), tc.name.clone(), args_val)
+                                    .await
+                                {
+                                    Ok(out) => ("success", out),
+                                    Err(err) => ("error", format!("Tool error: {err}")),
                                 }
                             } else {
-                                format!("Tool `{}` is not registered in this runtime", tc.name)
+                                (
+                                    "error",
+                                    format!("Tool `{}` is not registered in this runtime", tc.name),
+                                )
                             };
 
-                            blocks.push(json!({
+                            completed_blocks.push(json!({
+                                "id": block_id,
                                 "type": "tool_call",
-                                "status": if approved { "success" } else { "denied" },
+                                "status": tool_status,
+                                "timestamp": tc_started_ts,
                                 "tool_call": {
                                     "id": tc.id,
                                     "name": tc.name,
@@ -330,6 +745,16 @@ impl ChatService {
                                     "response": tool_output,
                                 }
                             }));
+                            emit_stream_snapshot(
+                                &events,
+                                &req_id_clone,
+                                &sid,
+                                &msg_id_clone,
+                                &provider_id,
+                                &model_id,
+                                &revision,
+                                completed_blocks.clone(),
+                            );
 
                             current_messages.push(ChatMessageInput {
                                 role: "tool".into(),
@@ -339,28 +764,53 @@ impl ChatService {
                             });
                         }
 
-                        // Drain any live user steering messages injected mid-turn
+                        // Drain any live user steering messages injected mid-turn!
                         let steered: Vec<String> = turn
                             .steered_inputs
                             .lock()
                             .map(|mut g| g.drain(..).collect())
                             .unwrap_or_default();
                         for s_txt in steered {
-                            current_messages.push(ChatMessageInput {
-                                role: "user".into(),
-                                content: s_txt,
-                                tool_call_id: None,
-                                tool_calls: Vec::new(),
-                            });
+                            if !s_txt.trim().is_empty() {
+                                current_messages.push(ChatMessageInput::text("user", s_txt));
+                            }
                         }
                     }
                     Err(err) => {
-                        final_status = if err == "cancelled" { "sent".into() } else { "error".into() };
-                        if err != "cancelled" {
-                            blocks.push(json!({
+                        if err == "cancelled" {
+                            // Preserve any partial text/reasoning accumulated before cancel
+                            let ts = now_ms();
+                            if !step_reasoning.is_empty() {
+                                let r_start = step_reasoning_start.unwrap_or(ts);
+                                let r_end = step_reasoning_end.unwrap_or(ts).max(r_start);
+                                completed_blocks.push(json!({
+                                    "id": format!("{msg_id_clone}-r-{step}"),
+                                    "type": "reasoning_content",
+                                    "content": step_reasoning,
+                                    "status": "success",
+                                    "timestamp": r_start,
+                                    "reasoning_time": { "start": r_start, "end": r_end },
+                                }));
+                            }
+                            if !step_text.is_empty() {
+                                completed_blocks.push(json!({
+                                    "id": format!("{msg_id_clone}-c-{step}"),
+                                    "type": "content",
+                                    "content": step_text,
+                                    "status": "success",
+                                    "timestamp": step_text_start.unwrap_or(ts),
+                                }));
+                            }
+                            final_status = "sent".into();
+                        } else {
+                            final_status = "error".into();
+                            failure_error = Some(err.clone());
+                            completed_blocks.push(json!({
+                                "id": format!("{msg_id_clone}-err-{step}"),
                                 "type": "error",
                                 "content": err,
                                 "status": "error",
+                                "timestamp": now_ms(),
                             }));
                         }
                         break;
@@ -368,52 +818,30 @@ impl ChatService {
                 }
             }
 
-            let mut final_blocks = Vec::new();
-            if !reasoning_buf.is_empty() {
-                final_blocks.push(json!({
-                    "type": "reasoning_content",
-                    "content": reasoning_buf,
-                    "status": "success",
-                }));
-            }
-            final_blocks.extend(blocks);
-            if !text_buf.is_empty() {
-                final_blocks.push(json!({
-                    "type": "content",
-                    "content": text_buf,
-                    "status": "success",
-                }));
-            }
-
-            let content_serialized = serde_json::to_string(&final_blocks).unwrap_or_else(|_| "[]".into());
-            let final_meta = json!({
-                "providerId": provider_id,
-                "modelId": model_id,
-                "requestId": req_id_clone,
-                "inputTokens": total_in,
-                "outputTokens": total_out,
-                "totalTokens": total_in + total_out,
-                "completedAt": now_ms(),
-            });
-            let _ = sessions.update_message_content(&msg_id_clone, &content_serialized, &final_status, Some(&final_meta));
-            if total_in > 0 || total_out > 0 {
-                sessions.record_usage(&msg_id_clone, &sid, &provider_id, &model_id, total_in, total_out, total_cached);
-            }
-
-            (events)(
-                "chat.stream.completed".into(),
-                json!({
-                    "sessionId": sid,
-                    "messageId": msg_id_clone,
-                    "requestId": req_id_clone,
-                    "status": final_status,
-                    "blocks": final_blocks,
-                }),
+            finalize_turn(
+                &sessions,
+                &events,
+                &active_turns,
+                &run_records,
+                &sid,
+                &msg_id_clone,
+                &req_id_clone,
+                &provider_id,
+                &model_id,
+                &session_title,
+                &prompt_for_title,
+                is_first_turn,
+                completed_blocks,
+                &final_status,
+                failure_error.as_deref(),
+                turn_started_ms,
+                total_in,
+                total_out,
+                total_cached,
+                total_cache_write,
+                provider_rounds,
+                total_tool_calls,
             );
-            sessions.finish_active_run(&req_id_clone);
-            if let Ok(mut g) = active_turns.lock() {
-                g.remove(&sid);
-            }
         });
 
         Ok(json!({
@@ -423,32 +851,91 @@ impl ChatService {
         }))
     }
 
+    pub fn regenerate_turn(
+        &self,
+        session_id: &str,
+        target_message_id: Option<&str>,
+    ) -> Result<Value, String> {
+        let msgs = self.sessions.list_messages(session_id, 500)?;
+        let last_user_text = if let Some(mid) = target_message_id {
+            msgs.iter()
+                .find(|m| m["id"].as_str() == Some(mid))
+                .map(crate::files::extract_message_display_text)
+                .unwrap_or_default()
+        } else {
+            msgs.iter()
+                .rev()
+                .find(|m| m["role"].as_str() == Some("user"))
+                .map(crate::files::extract_message_display_text)
+                .unwrap_or_default()
+        };
+        self.send_message_with_options(session_id, &json!(last_user_text), Vec::new(), None, false)
+    }
+
     pub async fn handle_route(&self, route: &str, input: &Value) -> Option<Result<Value, String>> {
         match route {
             "chat.sendMessage" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 let content = input.get("content").unwrap_or(&Value::Null);
-                Some(self.send_message(sid, content, Vec::new()))
+                let sub_id = input
+                    .get("submissionId")
+                    .and_then(Value::as_str)
+                    .map(String::from);
+                Some(self.send_message_with_options(sid, content, Vec::new(), sub_id, true))
+            }
+            "chat.regenerate" | "chat.retryFromUserMessage" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let mid = input.get("messageId").and_then(Value::as_str);
+                Some(self.regenerate_turn(sid, mid))
             }
             "chat.steerActiveTurn" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                let text = input
-                    .get("content")
-                    .and_then(|c| c.as_str().or_else(|| c.get("text").and_then(Value::as_str)))
-                    .unwrap_or("");
+                let content = input.get("content").unwrap_or(&Value::Null);
+                let (text, files, inline_items, search_flag, active_skills) =
+                    parse_send_message_content(content);
                 let turn = self.active_turns.lock().ok().and_then(|g| g.get(sid).cloned());
                 Some(if let Some(t) = turn {
                     if let Ok(mut q) = t.steered_inputs.lock() {
-                        q.push(text.to_string());
+                        q.push(text.clone());
                     }
+                    let mut user_payload = json!({
+                        "text": text,
+                        "files": files,
+                        "links": [],
+                        "search": search_flag,
+                        "think": false,
+                    });
+                    if !active_skills.is_empty() {
+                        user_payload["activeSkills"] = json!(active_skills);
+                    }
+                    if !inline_items.is_empty() {
+                        user_payload["inlineItems"] = Value::Array(inline_items);
+                    }
+                    let meta = json!({
+                        "inputReceipt": {
+                            "mode": "steer",
+                            "readAt": now_ms(),
+                            "delivery": "accepted",
+                        }
+                    });
                     let msg = self.sessions.append_message(
                         sid,
                         "user",
-                        &json!({ "text": text }).to_string(),
+                        &user_payload.to_string(),
                         "sent",
-                        &json!({ "steered": true }),
+                        &meta,
                     );
-                    msg.map(|m| json!({ "accepted": true, "message": m }))
+                    msg.map(|m| {
+                        (self.events)(
+                            "sessions.messages.changed".into(),
+                            json!({
+                                "sessionId": sid,
+                                "messages": [&m],
+                                "version": now_ms(),
+                            }),
+                        );
+                        json!({ "accepted": true, "message": m })
+                    })
                 } else {
                     Ok(json!({ "accepted": false, "message": Value::Null }))
                 })
@@ -464,7 +951,10 @@ impl ChatService {
                             stopped = true;
                         }
                     } else if let Some(r) = rid {
-                        let key = g.iter().find(|(_, v)| v.request_id == r).map(|(k, _)| k.clone());
+                        let key = g
+                            .iter()
+                            .find(|(_, v)| v.request_id == r)
+                            .map(|(k, _)| k.clone());
                         if let Some(k) = key {
                             if let Some(t) = g.remove(&k) {
                                 t.cancel.cancel();
@@ -475,26 +965,122 @@ impl ChatService {
                 }
                 Some(Ok(json!({ "stopped": stopped })))
             }
-            "chat.cancelSubmission" => Some(Ok(json!({ "cancelled": true }))),
+            "chat.cancelSubmission" => {
+                let sub_id = input
+                    .get("submissionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let mut cancelled = false;
+                if !sub_id.is_empty() {
+                    if let Ok(mut g) = self.active_turns.lock() {
+                        let key = g
+                            .iter()
+                            .find(|(_, v)| v.submission_id.as_deref() == Some(sub_id))
+                            .map(|(k, _)| k.clone());
+                        if let Some(k) = key {
+                            if let Some(t) = g.remove(&k) {
+                                t.cancel.cancel();
+                                cancelled = true;
+                            }
+                        }
+                    }
+                }
+                Some(Ok(json!({ "cancelled": cancelled })))
+            }
             "chat.respondToolInteraction" => {
                 let tc_id = input.get("toolCallId").and_then(Value::as_str).unwrap_or("");
                 let resp = input.get("response").cloned().unwrap_or_else(|| json!({}));
-                let approved = resp
-                    .get("approved")
-                    .or_else(|| resp.get("allow"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(resp.get("kind").and_then(Value::as_str) == Some("approve"));
-                let remember = resp.get("remember").and_then(Value::as_bool).unwrap_or(false);
-                if let Ok(mut g) = self.pending_interactions.lock() {
-                    if let Some(tx) = g.remove(tc_id) {
-                        let _ = tx.send(ToolInteractionDecision {
-                            approved,
-                            remember_for_session: remember,
-                            response_text: resp.get("text").and_then(Value::as_str).map(String::from),
-                        });
+                let kind = resp.get("kind").and_then(Value::as_str).unwrap_or("");
+                let perm_req_id = resp.get("permissionRequestId").and_then(Value::as_str);
+
+                let (approved, remember, response_text, waiting_for_user) = match kind {
+                    "permission" => {
+                        let granted = resp
+                            .get("granted")
+                            .or_else(|| resp.get("approved"))
+                            .or_else(|| resp.get("allow"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let rem = resp.get("remember").and_then(Value::as_bool).unwrap_or(false);
+                        (granted, rem, None, false)
                     }
+                    "question_option" => {
+                        let txt = resp
+                            .get("answers")
+                            .map(|v| v.to_string())
+                            .or_else(|| {
+                                resp.get("optionLabel")
+                                    .and_then(Value::as_str)
+                                    .map(String::from)
+                            });
+                        (true, false, txt, false)
+                    }
+                    "question_custom" => {
+                        let txt = resp
+                            .get("answerText")
+                            .or_else(|| resp.get("text"))
+                            .and_then(Value::as_str)
+                            .map(String::from);
+                        (true, false, txt, false)
+                    }
+                    "question_other" => (false, false, None, true),
+                    "question_skip" => (false, false, None, false),
+                    _ => {
+                        let granted = resp
+                            .get("granted")
+                            .or_else(|| resp.get("approved"))
+                            .or_else(|| resp.get("allow"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(kind == "approve");
+                        let rem = resp.get("remember").and_then(Value::as_bool).unwrap_or(false);
+                        let txt = resp.get("text").and_then(Value::as_str).map(String::from);
+                        (granted, rem, txt, false)
+                    }
+                };
+
+                let entry_opt = self.pending_interactions.lock().ok().and_then(|mut g| {
+                    if let Some(e) = g.remove(tc_id) {
+                        return Some(e);
+                    }
+                    if let Some(pid) = perm_req_id {
+                        let found_key = g
+                            .iter()
+                            .find(|(_, e)| e.permission_request_id == pid)
+                            .map(|(k, _)| k.clone());
+                        if let Some(k) = found_key {
+                            return g.remove(&k);
+                        }
+                    }
+                    None
+                });
+
+                let resumed = if let Some(entry) = entry_opt {
+                    if approved && remember {
+                        if let Ok(mut g) = self.remembered_tools_by_session.lock() {
+                            g.entry(entry.session_id)
+                                .or_default()
+                                .insert(entry.tool_name);
+                        }
+                    }
+                    let _ = entry.tx.send(ToolInteractionDecision {
+                        approved,
+                        remember_for_session: remember,
+                        response_text,
+                    });
+                    true
+                } else {
+                    false
+                };
+
+                let mut out = json!({
+                    "accepted": true,
+                    "resumed": resumed,
+                    "handledInline": resumed && !waiting_for_user,
+                });
+                if waiting_for_user {
+                    out["waitingForUserMessage"] = json!(true);
                 }
-                Some(Ok(json!({ "accepted": true, "resolved": true })))
+                Some(Ok(out))
             }
             "chat.dismissToolInteraction" => {
                 let tc_id = input.get("toolCallId").and_then(Value::as_str).unwrap_or("");
@@ -503,8 +1089,8 @@ impl ChatService {
                     .lock()
                     .ok()
                     .and_then(|mut g| g.remove(tc_id))
-                    .map(|tx| {
-                        let _ = tx.send(ToolInteractionDecision {
+                    .map(|entry| {
+                        let _ = entry.tx.send(ToolInteractionDecision {
                             approved: false,
                             remember_for_session: false,
                             response_text: None,
@@ -514,108 +1100,833 @@ impl ChatService {
                     .unwrap_or(false);
                 Some(Ok(json!({ "dismissed": dismissed })))
             }
-            "sessions.runDetached" => {
-                let prompt = input.get("prompt").and_then(Value::as_str).unwrap_or("");
-                let agent_id = input.get("agentId").and_then(Value::as_str).unwrap_or("deepchat");
-                let title = input.get("title").and_then(Value::as_str).unwrap_or("Detached Run");
-                let project_dir = input.get("projectDir").and_then(Value::as_str);
-                let provider_id = input.get("providerId").and_then(Value::as_str).unwrap_or("");
-                let model_id = input.get("modelId").and_then(Value::as_str).unwrap_or("");
-                Some((|| {
-                    let sess = self.sessions.create_session(agent_id, title, project_dir, provider_id, model_id, false)?;
-                    let sid = sess["id"].as_str().unwrap_or("");
-                    let sent = self.send_message(sid, &json!(prompt), Vec::new())?;
-                    let run_id = sent["requestId"].as_str().unwrap_or("run-0").to_string();
-                    Ok(json!({
-                        "runId": run_id,
-                        "sessionId": sid,
-                        "status": "generating",
-                        "requestId": sent["requestId"],
-                        "messageId": sent["messageId"],
-                        "createdAt": now_ms(),
-                    }))
-                })())
-            }
-            "runs.cancel" => {
-                let run_id = input.get("runId").and_then(Value::as_str).unwrap_or("");
-                let mut cancelled = false;
-                if let Ok(mut g) = self.active_turns.lock() {
-                    let key = g.iter().find(|(_, v)| v.request_id == run_id).map(|(k, _)| k.clone());
-                    if let Some(k) = key {
-                        if let Some(t) = g.remove(&k) {
-                            t.cancel.cancel();
-                            cancelled = true;
-                        }
-                    }
-                }
-                Some(Ok(json!({
-                    "runId": run_id,
-                    "cancelRequested": cancelled,
-                    "status": "idle",
-                })))
-            }
-            "runs.get" => {
-                let run_id = input.get("runId").and_then(Value::as_str).unwrap_or("");
-                Some(Ok(json!({
-                    "runId": run_id,
-                    "sessionId": run_id,
-                    "agentId": "deepchat",
-                    "title": "Run",
-                    "status": "idle",
-                    "phase": "terminal",
-                    "providerId": "",
-                    "modelId": "",
-                    "createdAt": now_ms(),
-                    "updatedAt": now_ms(),
-                    "messages": [],
-                    "nextCursor": Value::Null,
-                    "hasMore": false,
-                })))
-            }
-            "events.subscribe" => {
-                let run_id = input.get("runId").and_then(Value::as_str).unwrap_or("");
-                Some(Ok(json!({ "runId": run_id, "lastCursor": "0" })))
-            }
+            "sessions.runDetached" => Some(self.handle_sessions_run_detached(input)),
+            "runs.cancel" => Some(self.handle_runs_cancel(input)),
+            "runs.get" => Some(self.handle_runs_get(input)),
+            "runs.list" => Some(self.handle_runs_list()),
+            "events.subscribe" => Some(self.handle_events_subscribe(input)),
             _ => None,
+        }
+    }
+
+    fn handle_sessions_run_detached(&self, input: &Value) -> Result<Value, String> {
+        let prompt = input.get("prompt").and_then(Value::as_str).unwrap_or("");
+        let agent_id = input
+            .get("agentId")
+            .and_then(Value::as_str)
+            .unwrap_or("deepchat");
+        let title = input
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Detached Run");
+        let project_dir = input.get("projectDir").and_then(Value::as_str);
+        let provider_id = input.get("providerId").and_then(Value::as_str).unwrap_or("");
+        let model_id = input.get("modelId").and_then(Value::as_str).unwrap_or("");
+
+        let sess = self.sessions.create_session(
+            agent_id,
+            title,
+            project_dir,
+            provider_id,
+            model_id,
+            false,
+        )?;
+        let sid = sess["id"].as_str().unwrap_or("").to_string();
+
+        // Apply optional systemPrompt / activeSkills / disabledAgentTools & mark cli_run metadata
+        let sys_prompt = input.get("systemPrompt").and_then(Value::as_str);
+        let active_skills: Option<Vec<String>> = input
+            .get("activeSkills")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect());
+        let disabled_tools: Option<Vec<String>> = input
+            .get("disabledAgentTools")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect());
+        let _ = self.sessions.apply_detached_run_options(
+            &sid,
+            sys_prompt,
+            active_skills.as_deref(),
+            disabled_tools.as_deref(),
+        );
+
+        let sent = self.send_message(&sid, &json!(prompt), Vec::new())?;
+        let created_at = now_ms();
+        let req_id = sent["requestId"].as_str().map(String::from);
+        let msg_id = sent["messageId"].as_str().map(String::from);
+        let run_id = req_id
+            .clone()
+            .unwrap_or_else(|| format!("run-{}", uuid::Uuid::new_v4().simple()));
+
+        if let Ok(mut g) = self.run_records.lock() {
+            g.insert(
+                run_id.clone(),
+                RunRecord {
+                    run_id: run_id.clone(),
+                    session_id: sid.clone(),
+                    created_at,
+                    cursor_seq: 1,
+                },
+            );
+        }
+
+        (self.events)(
+            "runs.created".into(),
+            json!({
+                "runId": run_id,
+                "sessionId": sid,
+                "status": "generating",
+                "createdAt": created_at,
+            }),
+        );
+        (self.events)(
+            "runs.turn.accepted".into(),
+            json!({
+                "runId": run_id,
+                "sessionId": sid,
+                "requestId": req_id,
+                "messageId": msg_id,
+                "acceptedAt": created_at,
+            }),
+        );
+
+        Ok(json!({
+            "runId": run_id,
+            "sessionId": sid,
+            "status": "generating",
+            "requestId": sent["requestId"],
+            "messageId": sent["messageId"],
+            "createdAt": created_at,
+        }))
+    }
+
+    fn handle_runs_cancel(&self, input: &Value) -> Result<Value, String> {
+        let run_id = input.get("runId").and_then(Value::as_str).unwrap_or("");
+        let mut cancelled = false;
+        let mut session_id = self
+            .run_records
+            .lock()
+            .ok()
+            .and_then(|g| g.get(run_id).map(|r| r.session_id.clone()))
+            .unwrap_or_else(|| run_id.to_string());
+
+        if let Ok(mut g) = self.active_turns.lock() {
+            let key = g
+                .iter()
+                .find(|(sid, v)| v.request_id == run_id || sid.as_str() == session_id.as_str())
+                .map(|(k, _)| k.clone());
+            if let Some(k) = key {
+                session_id = k.clone();
+                if let Some(t) = g.remove(&k) {
+                    t.cancel.cancel();
+                    cancelled = true;
+                }
+            }
+        }
+        if cancelled {
+            (self.events)(
+                "runs.cancel.requested".into(),
+                json!({
+                    "runId": run_id,
+                    "sessionId": session_id,
+                    "requestedAt": now_ms(),
+                }),
+            );
+        }
+        let status = self.sessions.get_session_status(&session_id);
+        Ok(json!({
+            "runId": run_id,
+            "cancelRequested": cancelled,
+            "status": status,
+        }))
+    }
+
+    fn handle_runs_get(&self, input: &Value) -> Result<Value, String> {
+        let run_id = input.get("runId").and_then(Value::as_str).unwrap_or("");
+        let limit = input
+            .get("limit")
+            .and_then(Value::as_i64)
+            .unwrap_or(50)
+            .clamp(1, 100);
+        let cursor_seq = input.pointer("/cursor/orderSeq").and_then(Value::as_i64);
+        let cursor_id = input.pointer("/cursor/id").and_then(Value::as_str);
+
+        let rec_opt = self
+            .run_records
+            .lock()
+            .ok()
+            .and_then(|g| g.get(run_id).cloned());
+        let sid = rec_opt
+            .as_ref()
+            .map(|r| r.session_id.clone())
+            .unwrap_or_else(|| run_id.to_string());
+
+        let sess = self.sessions.get_session(&sid)?;
+        let (agent_id, title, status, provider_id, model_id, created_at, updated_at) =
+            if let Some(s) = sess {
+                (
+                    s["agentId"].as_str().unwrap_or("deepchat").to_string(),
+                    s["title"].as_str().unwrap_or("Run").to_string(),
+                    s["status"].as_str().unwrap_or("idle").to_string(),
+                    s["providerId"].as_str().unwrap_or("").to_string(),
+                    s["modelId"].as_str().unwrap_or("").to_string(),
+                    s["createdAt"].as_i64().unwrap_or_else(now_ms),
+                    s["updatedAt"].as_i64().unwrap_or_else(now_ms),
+                )
+            } else {
+                let now = now_ms();
+                (
+                    "deepchat".into(),
+                    "Run".into(),
+                    "idle".into(),
+                    String::new(),
+                    String::new(),
+                    rec_opt.as_ref().map(|r| r.created_at).unwrap_or(now),
+                    now,
+                )
+            };
+
+        let awaiting = self
+            .pending_interactions
+            .lock()
+            .map(|g| g.values().any(|e| e.session_id == sid))
+            .unwrap_or(false);
+        let is_running = self
+            .active_turns
+            .lock()
+            .map(|g| g.contains_key(&sid))
+            .unwrap_or(false);
+        let phase = if awaiting {
+            "awaiting_interaction"
+        } else if is_running || status == "generating" {
+            "running"
+        } else {
+            "terminal"
+        };
+
+        let page = self
+            .sessions
+            .list_messages_page(&sid, cursor_seq, cursor_id, limit)?;
+        let raw_msgs = page["messages"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let messages: Vec<Value> = raw_msgs
+            .iter()
+            .map(|m| {
+                let plain = crate::files::extract_message_display_text(m);
+                let (bounded, truncated) = truncate_utf8_bytes(&plain, RUN_MESSAGE_MAX_TEXT_BYTES);
+                json!({
+                    "id": m["id"],
+                    "role": m["role"],
+                    "status": m["status"],
+                    "text": bounded,
+                    "textTruncated": truncated,
+                    "createdAt": m["createdAt"],
+                    "updatedAt": m["updatedAt"],
+                })
+            })
+            .collect();
+
+        Ok(json!({
+            "runId": run_id,
+            "sessionId": sid,
+            "agentId": agent_id,
+            "title": title,
+            "status": status,
+            "phase": phase,
+            "providerId": provider_id,
+            "modelId": model_id,
+            "createdAt": created_at,
+            "updatedAt": updated_at,
+            "messages": messages,
+            "nextCursor": page["nextCursor"],
+            "hasMore": page["hasMore"],
+        }))
+    }
+
+    fn handle_runs_list(&self) -> Result<Value, String> {
+        let records: Vec<RunRecord> = self
+            .run_records
+            .lock()
+            .map(|g| g.values().cloned().collect())
+            .unwrap_or_default();
+        let mut runs = Vec::new();
+        for rec in records {
+            if let Ok(snap) = self.handle_runs_get(&json!({ "runId": rec.run_id, "limit": 10 })) {
+                runs.push(snap);
+            }
+        }
+        Ok(json!({ "runs": runs }))
+    }
+
+    fn handle_events_subscribe(&self, input: &Value) -> Result<Value, String> {
+        let run_id = input.get("runId").and_then(Value::as_str).unwrap_or("");
+        let safe_prefix = sanitize_cursor_prefix(run_id);
+        let seq = self
+            .run_records
+            .lock()
+            .ok()
+            .and_then(|mut g| {
+                g.get_mut(run_id).map(|r| {
+                    r.cursor_seq += 1;
+                    r.cursor_seq
+                })
+            })
+            .unwrap_or(0);
+        // Must strictly match `/^[A-Za-z0-9_-]+:(?:0|[1-9][0-9]*)$/`!
+        let cursor = format!("{safe_prefix}:{seq}");
+        Ok(json!({
+            "runId": run_id,
+            "lastCursor": cursor,
+        }))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_stream_snapshot(
+    events: &CoreEventSink,
+    request_id: &str,
+    session_id: &str,
+    message_id: &str,
+    provider_id: &str,
+    model_id: &str,
+    revision: &Arc<AtomicU64>,
+    blocks: Vec<Value>,
+) {
+    let rev = revision.fetch_add(1, Ordering::SeqCst);
+    let mut payload = json!({
+        "kind": "snapshot",
+        "requestId": request_id,
+        "sessionId": session_id,
+        "messageId": message_id,
+        "updatedAt": now_ms(),
+        "revision": rev,
+        "blocks": blocks,
+    });
+    if !provider_id.is_empty() {
+        payload["providerId"] = json!(provider_id);
+    }
+    if !model_id.is_empty() {
+        payload["modelId"] = json!(model_id);
+    }
+    (events)("chat.stream.updated".into(), payload);
+    (events)(
+        "chat.stream.activity".into(),
+        json!({ "sessionId": session_id }),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_turn(
+    sessions: &Arc<SessionService>,
+    events: &CoreEventSink,
+    active_turns: &Arc<Mutex<HashMap<String, Arc<ActiveTurn>>>>,
+    run_records: &Arc<Mutex<HashMap<String, RunRecord>>>,
+    sid: &str,
+    msg_id: &str,
+    req_id: &str,
+    provider_id: &str,
+    model_id: &str,
+    session_title: &str,
+    prompt_for_title: &str,
+    is_first_turn: bool,
+    final_blocks: Vec<Value>,
+    final_status: &str,
+    failure_error: Option<&str>,
+    turn_started_ms: i64,
+    total_in: u64,
+    total_out: u64,
+    total_cached: u64,
+    total_cache_write: u64,
+    provider_rounds: usize,
+    total_tool_calls: usize,
+) {
+    let completed_at = now_ms();
+    let content_serialized = serde_json::to_string(&final_blocks).unwrap_or_else(|_| "[]".into());
+    let final_meta = json!({
+        "provider": provider_id,
+        "model": model_id,
+        "providerId": provider_id,
+        "modelId": model_id,
+        "requestId": req_id,
+        "inputTokens": total_in,
+        "outputTokens": total_out,
+        "totalTokens": total_in + total_out,
+        "cachedInputTokens": total_cached,
+        "cacheWriteInputTokens": total_cache_write,
+        "providerRounds": provider_rounds,
+        "toolCalls": total_tool_calls,
+        "generationTime": (completed_at - turn_started_ms).max(0),
+        "runOutcome": if failure_error.is_some() { "error" } else { "completed" },
+    });
+    let _ = sessions.update_message_content(msg_id, &content_serialized, final_status, Some(&final_meta));
+    if total_in > 0 || total_out > 0 {
+        sessions.record_usage(msg_id, sid, provider_id, model_id, total_in, total_out, total_cached);
+    }
+
+    if let Ok(Some(updated_msg)) = sessions.get_message(msg_id) {
+        (events)(
+            "sessions.messages.changed".into(),
+            json!({
+                "sessionId": sid,
+                "messages": [updated_msg],
+                "version": completed_at,
+            }),
+        );
+    }
+
+    // Auto-title after first successful turn if title is still placeholder
+    if is_first_turn
+        && failure_error.is_none()
+        && matches!(session_title, "" | "New Chat" | "Untitled" | "Detached Run")
+    {
+        let auto_title = build_concise_title(prompt_for_title);
+        if !auto_title.is_empty() && auto_title != session_title {
+            let _ = sessions.update_session_title(sid, &auto_title);
+        }
+    }
+
+    if let Ok(mut g) = run_records.lock() {
+        if let Some(rec) = g.get_mut(req_id) {
+            rec.cursor_seq += 1;
+        }
+    }
+
+    if let Some(err_msg) = failure_error {
+        sessions.set_session_status(sid, "error");
+        (events)(
+            "chat.stream.failed".into(),
+            json!({
+                "requestId": req_id,
+                "sessionId": sid,
+                "messageId": msg_id,
+                "failedAt": completed_at,
+                "error": err_msg,
+            }),
+        );
+        if run_records.lock().map(|g| g.contains_key(req_id)).unwrap_or(false) {
+            (events)(
+                "runs.turn.failed".into(),
+                json!({
+                    "runId": req_id,
+                    "sessionId": sid,
+                    "failedAt": completed_at,
+                    "error": err_msg.chars().take(4096).collect::<String>(),
+                }),
+            );
+        }
+    } else {
+        (events)(
+            "chat.stream.completed".into(),
+            json!({
+                "requestId": req_id,
+                "sessionId": sid,
+                "messageId": msg_id,
+                "completedAt": completed_at,
+            }),
+        );
+    }
+
+    sessions.finish_active_run(req_id);
+    if let Ok(mut g) = active_turns.lock() {
+        if g.get(sid).is_some_and(|t| t.request_id == req_id) {
+            g.remove(sid);
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn request_tool_approval(
-    pending: &Arc<Mutex<HashMap<String, oneshot::Sender<ToolInteractionDecision>>>>,
+    pending: &Arc<Mutex<HashMap<String, PendingInteractionEntry>>>,
     events: &CoreEventSink,
+    request_id: &str,
     session_id: &str,
     message_id: &str,
+    provider_id: &str,
+    model_id: &str,
+    revision: &Arc<AtomicU64>,
+    prior_blocks: &[Value],
     tc: &ToolCallPayload,
     cancel: &CancellationToken,
-) -> bool {
+) -> ToolInteractionDecision {
     let (tx, rx) = oneshot::channel();
+    let perm_req_id = format!("perm_{}", uuid::Uuid::new_v4().simple());
     if let Ok(mut g) = pending.lock() {
-        g.insert(tc.id.clone(), tx);
+        g.insert(
+            tc.id.clone(),
+            PendingInteractionEntry {
+                session_id: session_id.to_string(),
+                tool_name: tc.name.clone(),
+                permission_request_id: perm_req_id.clone(),
+                tx,
+            },
+        );
     }
-    (events)(
-        "chat.stream.updated".into(),
-        json!({
-            "sessionId": session_id,
-            "messageId": message_id,
-            "status": "pending",
-            "blocks": [{
-                "type": "action",
-                "action_type": "tool_call_permission",
-                "status": "pending",
-                "tool_call": {
-                    "id": tc.id,
-                    "name": tc.name,
-                    "params": tc.arguments,
-                }
-            }],
-        }),
+
+    let mut live_blocks = prior_blocks.to_vec();
+    live_blocks.push(json!({
+        "id": format!("{message_id}-perm-{}", tc.id),
+        "type": "action",
+        "action_type": "tool_call_permission",
+        "status": "pending",
+        "timestamp": now_ms(),
+        "tool_call": {
+            "id": tc.id,
+            "name": tc.name,
+            "params": tc.arguments,
+        },
+        "extra": {
+            "needsUserAction": true,
+            "permissionRequestId": perm_req_id,
+            "toolName": tc.name,
+            "toolSource": "agent",
+            "permissionType": if tc.name == "exec" { "command" } else { "write" },
+            "rememberable": true,
+        }
+    }));
+    emit_stream_snapshot(
+        events,
+        request_id,
+        session_id,
+        message_id,
+        provider_id,
+        model_id,
+        revision,
+        live_blocks,
     );
+
     tokio::select! {
         _ = cancel.cancelled() => {
-            if let Ok(mut g) = pending.lock() { g.remove(&tc.id); }
-            false
+            if let Ok(mut g) = pending.lock() {
+                g.remove(&tc.id);
+            }
+            ToolInteractionDecision {
+                approved: false,
+                remember_for_session: false,
+                response_text: None,
+            }
         }
-        res = rx => res.map(|d| d.approved).unwrap_or(false),
+        res = rx => res.unwrap_or(ToolInteractionDecision {
+            approved: false,
+            remember_for_session: false,
+            response_text: None,
+        }),
     }
+}
+
+fn is_read_only_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "read_file"
+            | "list_dir"
+            | "find_files"
+            | "grep_search"
+            | "web_fetch"
+            | "memory_search"
+            | "knowledge_search"
+    )
+}
+
+fn parse_send_message_content(
+    raw_content: &Value,
+) -> (String, Vec<Value>, Vec<Value>, bool, Vec<String>) {
+    if let Some(s) = raw_content.as_str() {
+        return (s.to_string(), Vec::new(), Vec::new(), false, Vec::new());
+    }
+    let text = raw_content
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let files = raw_content
+        .get("files")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let inline_items = raw_content
+        .get("inlineItems")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let search = raw_content
+        .get("search")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let active_skills = raw_content
+        .get("activeSkills")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+        .unwrap_or_default();
+    (text, files, inline_items, search, active_skills)
+}
+
+fn build_user_history_message(
+    row: &Value,
+    supports_vision: bool,
+    ocr_extractor: Option<&OcrExtractorCallback>,
+) -> Option<ChatMessageInput> {
+    let raw_str = row.get("content").and_then(Value::as_str).unwrap_or("");
+    let parsed: Value = serde_json::from_str(raw_str).unwrap_or_else(|_| json!({ "text": raw_str }));
+    let text = parsed
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let mut parts: Vec<Value> = Vec::new();
+
+    if let Some(files) = parsed.get("files").and_then(Value::as_array) {
+        for f in files {
+            let name = f.get("name").and_then(Value::as_str).unwrap_or("attachment");
+            let path_str = f.get("path").and_then(Value::as_str).unwrap_or("");
+            let mime = f
+                .get("mimeType")
+                .or_else(|| f.get("type"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| detect_mime_type(Path::new(path_str)));
+            let inline_content = f.get("content").and_then(Value::as_str).unwrap_or("");
+
+            if mime.starts_with("image/") {
+                if supports_vision {
+                    if inline_content.starts_with("data:image/") {
+                        parts.push(json!({
+                            "type": "image",
+                            "mimeType": mime,
+                            "data": inline_content,
+                        }));
+                    } else if !path_str.is_empty() {
+                        if let Ok(bytes) = std::fs::read(path_str) {
+                            if bytes.len() <= 20 * 1024 * 1024 {
+                                parts.push(json!({
+                                    "type": "image",
+                                    "mimeType": mime,
+                                    "data": BASE64.encode(bytes),
+                                }));
+                            }
+                        }
+                    }
+                } else if let Some(ocr) = ocr_extractor {
+                    if !path_str.is_empty() {
+                        if let Ok(ocr_text) = ocr(Path::new(path_str)) {
+                            if !ocr_text.trim().is_empty() {
+                                parts.push(json!({
+                                    "type": "document",
+                                    "name": format!("{name} (OCR)"),
+                                    "mimeType": "text/plain",
+                                    "text": ocr_text,
+                                }));
+                            }
+                        }
+                    }
+                } else {
+                    parts.push(json!({
+                        "type": "document",
+                        "name": name,
+                        "mimeType": mime,
+                        "text": format!("[Image attached: {name}]"),
+                    }));
+                }
+            } else if !inline_content.trim().is_empty() {
+                parts.push(json!({
+                    "type": "document",
+                    "name": name,
+                    "mimeType": mime,
+                    "text": inline_content,
+                }));
+            } else if !path_str.is_empty() {
+                if let Ok(doc) = extract_document(Path::new(path_str)) {
+                    if !doc.text.trim().is_empty() {
+                        parts.push(json!({
+                            "type": "document",
+                            "name": name,
+                            "mimeType": doc.mime_type,
+                            "text": doc.text,
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(inlines) = parsed.get("inlineItems").and_then(Value::as_array) {
+        for item in inlines {
+            match item.get("type").and_then(Value::as_str).unwrap_or("") {
+                "file" | "file-reference" => {
+                    let fp = item.get("filePath").and_then(Value::as_str).unwrap_or("");
+                    let name = item
+                        .get("relativePath")
+                        .or_else(|| item.get("fileName"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(fp);
+                    if !fp.is_empty() {
+                        if let Ok(doc) = extract_document(Path::new(fp)) {
+                            if !doc.text.trim().is_empty() {
+                                parts.push(json!({
+                                    "type": "document",
+                                    "name": name,
+                                    "mimeType": doc.mime_type,
+                                    "text": doc.text.chars().take(32_000).collect::<String>(),
+                                }));
+                            }
+                        }
+                    }
+                }
+                "session" => {
+                    let title = item.get("title").and_then(Value::as_str).unwrap_or("Session");
+                    let sid = item.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                    if !sid.is_empty() {
+                        parts.push(json!({
+                            "type": "text",
+                            "text": format!("[Referenced Session: {title} ({sid})]"),
+                        }));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if text.trim().is_empty() && parts.is_empty() {
+        return None;
+    }
+    Some(ChatMessageInput {
+        role: "user".into(),
+        content: encode_multimodal_content(&text, &parts),
+        tool_call_id: None,
+        tool_calls: Vec::new(),
+    })
+}
+
+/// Reconstructs assistant history cleanly from persisted blocks:
+/// - Extracts ONLY `"content"` / `"text"` blocks (NEVER injects `reasoning_content` or `error`!)
+/// - Reconstructs prior `"tool_call"` blocks as proper assistant `tool_calls` + `tool` result messages
+fn append_assistant_history_messages(row: &Value, out: &mut Vec<ChatMessageInput>) {
+    let raw_str = row.get("content").and_then(Value::as_str).unwrap_or("");
+    let Ok(Value::Array(blocks)) = serde_json::from_str::<Value>(raw_str) else {
+        if !raw_str.trim().is_empty() {
+            out.push(ChatMessageInput::text("assistant", raw_str));
+        }
+        return;
+    };
+
+    let mut pending_text = String::new();
+    let mut pending_tcs: Vec<(ToolCallPayload, String)> = Vec::new();
+
+    for blk in &blocks {
+        let btype = blk.get("type").and_then(Value::as_str).unwrap_or("");
+        match btype {
+            "content" | "text" => {
+                if !pending_tcs.is_empty() {
+                    flush_assistant_tool_group(&mut pending_text, &mut pending_tcs, out);
+                }
+                if let Some(c) = blk.get("content").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    if !pending_text.is_empty() {
+                        pending_text.push_str("\n\n");
+                    }
+                    pending_text.push_str(c);
+                }
+            }
+            "tool_call" => {
+                if let Some(tc) = blk.get("tool_call") {
+                    let id = tc
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                        .unwrap_or_else(|| format!("call_{}", uuid::Uuid::new_v4()));
+                    let name = tc.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                    let params = tc
+                        .get("params")
+                        .and_then(Value::as_str)
+                        .unwrap_or("{}")
+                        .to_string();
+                    let resp = tc
+                        .get("response")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if !name.is_empty() {
+                        pending_tcs.push((
+                            ToolCallPayload {
+                                id,
+                                name,
+                                arguments: params,
+                            },
+                            resp,
+                        ));
+                    }
+                }
+            }
+            // Deliberately skip `reasoning_content`, `error`, `action` from model history!
+            _ => {}
+        }
+    }
+
+    if !pending_tcs.is_empty() {
+        flush_assistant_tool_group(&mut pending_text, &mut pending_tcs, out);
+    } else if !pending_text.trim().is_empty() {
+        out.push(ChatMessageInput::text("assistant", pending_text));
+    }
+}
+
+fn flush_assistant_tool_group(
+    pending_text: &mut String,
+    pending_tcs: &mut Vec<(ToolCallPayload, String)>,
+    out: &mut Vec<ChatMessageInput>,
+) {
+    let text = std::mem::take(pending_text);
+    let pairs = std::mem::take(pending_tcs);
+    let tcs: Vec<ToolCallPayload> = pairs.iter().map(|(tc, _)| tc.clone()).collect();
+    out.push(ChatMessageInput {
+        role: "assistant".into(),
+        content: text,
+        tool_call_id: None,
+        tool_calls: tcs,
+    });
+    for (tc, resp) in pairs {
+        out.push(ChatMessageInput {
+            role: "tool".into(),
+            content: resp,
+            tool_call_id: Some(tc.id),
+            tool_calls: Vec::new(),
+        });
+    }
+}
+
+fn build_concise_title(prompt: &str) -> String {
+    let first_line = prompt
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    if first_line.is_empty() {
+        return String::new();
+    }
+    let trimmed: String = first_line.chars().take(48).collect();
+    trimmed.trim().to_string()
+}
+
+fn sanitize_cursor_prefix(run_id: &str) -> String {
+    let cleaned: String = run_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(64)
+        .collect();
+    if cleaned.is_empty() {
+        "run".into()
+    } else {
+        cleaned
+    }
+}
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> (String, bool) {
+    if s.len() <= max_bytes {
+        return (s.to_string(), false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    (s[..end].to_string(), true)
 }

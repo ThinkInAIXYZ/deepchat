@@ -355,6 +355,170 @@ export function setSidebarGroupMode(mode: 'project' | 'date'): void {
 }
 
 let sessionListEpoch = 0
+let sessionEventsUnsub: (() => void) | null = null
+let sessionEventsRefCount = 0
+let sessionSyncDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let sessionSyncInFlight = false
+let sessionSyncNeedsReschedule = false
+let pendingSessionFullRefresh = false
+const pendingUpdatedSessionIds = new Set<string>()
+
+const SESSION_SYNC_DEBOUNCE_MS = 150
+
+function clearPendingSessionSyncTimer(): void {
+  if (sessionSyncDebounceTimer) {
+    clearTimeout(sessionSyncDebounceTimer)
+    sessionSyncDebounceTimer = null
+  }
+}
+
+async function flushSessionEventRefresh(): Promise<void> {
+  if (coreStatus().state !== 'ready' || offlinePreviewMode()) {
+    pendingUpdatedSessionIds.clear()
+    pendingSessionFullRefresh = false
+    return
+  }
+  if (sessionSyncInFlight) {
+    sessionSyncNeedsReschedule = true
+    return
+  }
+
+  const doFull = pendingSessionFullRefresh
+  const targetIds = Array.from(pendingUpdatedSessionIds)
+  pendingSessionFullRefresh = false
+  pendingUpdatedSessionIds.clear()
+
+  sessionSyncInFlight = true
+  try {
+    if (!doFull && targetIds.length > 0) {
+      const existingIds = new Set(sessions().map((s) => s.id))
+      const allKnown = targetIds.every((id) => existingIds.has(id))
+      if (allKnown) {
+        try {
+          const updatedItems = await createSessionClient().getLightweightByIds(targetIds)
+          const mapped = (updatedItems ?? []).map((item) => mapRawSessionItem(item))
+          if (mapped.length > 0) {
+            sessions.update((prev) => mergeSessionSummaries(prev, mapped))
+          }
+          if (mapped.length === targetIds.length) {
+            return
+          }
+        } catch {
+          // Fall back to full silent page refresh below
+        }
+      }
+    }
+    await loadSessions({ silent: true })
+  } finally {
+    sessionSyncInFlight = false
+    if (
+      sessionSyncNeedsReschedule ||
+      pendingSessionFullRefresh ||
+      pendingUpdatedSessionIds.size > 0
+    ) {
+      sessionSyncNeedsReschedule = false
+      scheduleSessionEventRefresh()
+    }
+  }
+}
+
+function scheduleSessionEventRefresh(): void {
+  clearPendingSessionSyncTimer()
+  sessionSyncDebounceTimer = setTimeout(() => {
+    sessionSyncDebounceTimer = null
+    void flushSessionEventRefresh()
+  }, SESSION_SYNC_DEBOUNCE_MS)
+}
+
+function ensureSessionEventsListener(): boolean {
+  if (sessionEventsUnsub) return true
+  if (offlinePreviewMode()) return false
+  try {
+    const client = createSessionClient()
+    sessionEventsUnsub = client.onUpdated((payload) => {
+      if (coreStatus().state !== 'ready' || offlinePreviewMode()) return
+      const ids = Array.isArray(payload.sessionIds) ? payload.sessionIds : []
+
+      if (payload.reason === 'deleted') {
+        if (ids.length > 0) {
+          const removedSet = new Set(ids)
+          sessions.update((list) => list.filter((s) => !removedSet.has(s.id)))
+          const curActive = activeSessionId()
+          if (curActive && removedSet.has(curActive)) {
+            setActiveSessionId(null)
+          }
+          if (sessionsHasMore()) {
+            pendingSessionFullRefresh = true
+            scheduleSessionEventRefresh()
+          }
+        } else {
+          pendingSessionFullRefresh = true
+          scheduleSessionEventRefresh()
+        }
+        return
+      }
+
+      if (payload.reason === 'activated' || payload.reason === 'deactivated') {
+        const nextActive = payload.activeSessionId
+        if (
+          payload.reason === 'activated' &&
+          nextActive &&
+          !sessions().some((s) => s.id === nextActive)
+        ) {
+          pendingUpdatedSessionIds.add(nextActive)
+          pendingSessionFullRefresh = true
+          scheduleSessionEventRefresh()
+        }
+        return
+      }
+
+      if (payload.reason === 'updated' && ids.length > 0) {
+        for (const id of ids) {
+          if (id) pendingUpdatedSessionIds.add(id)
+        }
+        scheduleSessionEventRefresh()
+        return
+      }
+
+      // 'created', 'list-refreshed', 'synced', or unscoped 'updated'
+      pendingSessionFullRefresh = true
+      scheduleSessionEventRefresh()
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Subscribes to `sessions.updated` bridge events so external mutations (cron jobs, CLI,
+ * remote channels, fork/rename/delete) automatically refresh the sidebar session list
+ * and active session metadata without polling or infinite loops.
+ */
+export function subscribeSessionEvents(): () => void {
+  if (!ensureSessionEventsListener()) {
+    return () => {}
+  }
+  sessionEventsRefCount += 1
+  let disposed = false
+  return () => {
+    if (disposed) return
+    disposed = true
+    sessionEventsRefCount = Math.max(0, sessionEventsRefCount - 1)
+    if (sessionEventsRefCount === 0 && sessionEventsUnsub) {
+      clearPendingSessionSyncTimer()
+      pendingUpdatedSessionIds.clear()
+      pendingSessionFullRefresh = false
+      sessionSyncNeedsReschedule = false
+      try {
+        sessionEventsUnsub()
+      } catch {
+        // ignore
+      }
+      sessionEventsUnsub = null
+    }
+  }
+}
 
 function createDefaultGroupBatch(): SessionGroupBatch {
   return {
@@ -677,12 +841,16 @@ export function resetGroupBatchLimit(groupId: string): void {
  * Loads the initial lightweight page of sessions (30 items matching original DeepChat)
  * instead of eagerly fetching every historical session at startup.
  */
-export async function loadSessions(): Promise<void> {
+export async function loadSessions(options?: { silent?: boolean }): Promise<void> {
   if (coreStatus().state !== 'ready') {
     return
   }
+  ensureSessionEventsListener()
+  const silent = Boolean(options?.silent)
   const epoch = ++sessionListEpoch
-  sessionsLoading.set(true)
+  if (!silent) {
+    sessionsLoading.set(true)
+  }
   sessionsError.set(null)
   try {
     const client = createSessionClient()
@@ -700,7 +868,9 @@ export async function loadSessions(): Promise<void> {
     sessions.set(items)
     sessionsHasMore.set(Boolean(res.hasMore))
     sessionsNextCursor.set(res.nextCursor ?? null)
-    groupBatches.set({})
+    if (!silent) {
+      groupBatches.set({})
+    }
   } catch (error) {
     if (epoch === sessionListEpoch) {
       sessionsError.set(error instanceof Error ? error.message : String(error))
@@ -708,7 +878,9 @@ export async function loadSessions(): Promise<void> {
     console.warn('[SessionStore] failed to load sessions:', error)
   } finally {
     if (epoch === sessionListEpoch) {
-      sessionsLoading.set(false)
+      if (!silent) {
+        sessionsLoading.set(false)
+      }
       sessionsLoaded.set(true)
     }
   }

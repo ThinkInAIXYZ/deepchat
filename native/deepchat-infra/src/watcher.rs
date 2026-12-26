@@ -721,8 +721,31 @@ fn visit_signatures(path: &Path, out: &mut HashMap<String, String>, depth: usize
     if meta.is_dir() {
         if let Ok(entries) = std::fs::read_dir(path) {
             for entry in entries.flatten() {
+                if out.len() >= 10_000 {
+                    break;
+                }
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if matches!(
+                    name_str.as_ref(),
+                    "node_modules" | "target" | ".next" | "dist" | "build" | "__pycache__"
+                ) {
+                    continue;
+                }
+                let child = entry.path();
                 if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                    visit_signatures(&entry.path(), out, depth + 1);
+                    visit_signatures(&child, out, depth + 1);
+                } else if let Ok(cmeta) = entry.metadata() {
+                    let cmtime = cmeta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0);
+                    out.insert(
+                        child.to_string_lossy().into_owned(),
+                        format!("{cmtime}:{}", cmeta.len()),
+                    );
                 }
             }
         }

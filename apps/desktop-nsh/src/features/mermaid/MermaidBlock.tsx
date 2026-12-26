@@ -1,22 +1,70 @@
-import { cleanup, Image, Scroll, signal, Text, View, WebView } from 'nsh'
+import { cleanup, Clipboard, Image, Scroll, signal, Text, View, WebView } from 'nsh'
 import { Window } from 'nsh/desktop'
-import { registerSandboxHtmlView, SandboxServer } from '../../api'
+import { coreStatus, createFileClient, registerSandboxHtmlView, SandboxServer } from '../../api'
 import { isDarkAppearance } from '../../stores/app'
-import { Badge, Button, Icon } from '../../ui'
+import { Badge, Button, Icon, pushToast, tr } from '../../ui'
 import {
   buildInfographicHtml,
   buildInteractiveMermaidHtml,
+  decodeMermaidSvgMarkup,
   renderMermaidDiagram
 } from './mermaidPipeline'
 
 const interactivePreviewOpen = signal(false)
-const interactivePreviewTitle = signal('Interactive Diagram Preview')
+const interactivePreviewTitle = signal('')
 const interactivePreviewHtml = signal('')
 
 export function openInteractiveArtifactPreview(title: string, html: string): void {
   interactivePreviewTitle.set(title)
   interactivePreviewHtml.set(html)
   interactivePreviewOpen.set(true)
+}
+
+async function handleArtifactPreviewMessage(rawData: string): Promise<void> {
+  try {
+    const parsed = JSON.parse(rawData) as {
+      type?: string
+      text?: string
+      svg?: string
+      dataUrl?: string
+    }
+    if (parsed.type === 'copy-text' || parsed.type === 'copy-svg') {
+      const value = parsed.type === 'copy-svg' ? (parsed.svg ?? parsed.text) : parsed.text
+      if (value) {
+        await Clipboard.writeText(value)
+        pushToast({
+          title: tr('common.copySuccess'),
+          tone: 'success',
+          durationMs: 2000
+        })
+      }
+      return
+    }
+    if (parsed.type === 'export-png' && typeof parsed.dataUrl === 'string' && parsed.dataUrl) {
+      if (coreStatus().state === 'ready') {
+        const res = await createFileClient().saveImage({
+          source: parsed.dataUrl,
+          mimeType: 'image/png',
+          suggestedName: 'mermaid-diagram.png'
+        })
+        if (!res.canceled && res.path) {
+          pushToast({
+            title: tr('common.saved'),
+            description: res.path,
+            tone: 'success',
+            durationMs: 2500
+          })
+        }
+      }
+    }
+  } catch (err) {
+    pushToast({
+      title: tr('common.copyFailed'),
+      description: err instanceof Error ? err.message : String(err),
+      tone: 'error',
+      durationMs: 3000
+    })
+  }
 }
 
 export function InteractiveArtifactPreviewWindow() {
@@ -43,9 +91,9 @@ export function InteractiveArtifactPreviewWindow() {
   return (
     <Window
       id="artifact-preview"
-      title={interactivePreviewTitle()}
+      title={interactivePreviewTitle() || tr('artifacts.preview')}
       open={interactivePreviewOpen()}
-      defaultSize={{ width: 820, height: 620 }}
+      defaultSize={{ width: 860, height: 640 }}
       onOpenChange={(ev) => interactivePreviewOpen.set(ev.open)}
     >
       <View class="flex-1 bg-background">
@@ -57,6 +105,7 @@ export function InteractiveArtifactPreviewWindow() {
               allowOrigin={info().origin}
               incognito
               class="flex-1"
+              onMessage={(ev) => void handleArtifactPreviewMessage(ev.data)}
             />
           )}
         </If>
@@ -67,7 +116,43 @@ export function InteractiveArtifactPreviewWindow() {
 
 export function MermaidBlock(props: { code: string; blockId: string }) {
   const showSource = signal(false)
+  const zoom = signal(1)
   const rendered = () => renderMermaidDiagram(props.code, isDarkAppearance())
+
+  const copyContent = async () => {
+    try {
+      const res = rendered()
+      const svgText = !showSource() && res.supported ? decodeMermaidSvgMarkup(res.dataUri) : ''
+      await Clipboard.writeText(svgText || props.code)
+      pushToast({
+        title: tr('common.copySuccess'),
+        tone: 'success',
+        durationMs: 2000
+      })
+    } catch (err) {
+      pushToast({
+        title: tr('common.copyFailed'),
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'error',
+        durationMs: 3000
+      })
+    }
+  }
+
+  const openExpandedPreview = () => {
+    openInteractiveArtifactPreview(
+      `Mermaid · ${tr('artifacts.preview')}`,
+      buildInteractiveMermaidHtml(props.code, isDarkAppearance(), {
+        preview: tr('common.preview'),
+        source: tr('common.source'),
+        copy: tr('common.copy'),
+        exportPng: tr('common.export'),
+        zoomIn: tr('common.zoomIn'),
+        zoomOut: tr('common.zoomOut'),
+        resetZoom: tr('common.resetZoom')
+      })
+    )
+  }
 
   return (
     <View
@@ -77,35 +162,60 @@ export function MermaidBlock(props: { code: string; blockId: string }) {
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-1.5">
           <Icon name="git-branch" size={14} />
-          <Text class="text-xs font-medium text-foreground">Mermaid Diagram</Text>
+          <Text class="text-xs font-medium text-foreground">Mermaid</Text>
           <Badge
             label={
               rendered().supported
-                ? `${rendered().nodeCount} nodes · ${rendered().edgeCount} edges`
-                : 'Source Only'
+                ? `${rendered().nodeCount} · ${rendered().edgeCount}`
+                : tr('common.source')
             }
             variant="secondary"
           />
         </View>
         <View class="flex-row items-center gap-1">
+          <If when={!showSource() && rendered().supported}>
+            <Button
+              variant="ghost"
+              size="sm"
+              icon="minus"
+              accessibilityLabel={tr('common.zoomOut')}
+              onPress={() => zoom.update((z) => Math.max(0.5, Number((z - 0.2).toFixed(2))))}
+            />
+            <Button
+              variant="ghost"
+              size="sm"
+              icon="rotate-ccw"
+              accessibilityLabel={tr('common.resetZoom')}
+              onPress={() => zoom.set(1)}
+            />
+            <Button
+              variant="ghost"
+              size="sm"
+              icon="plus"
+              accessibilityLabel={tr('common.zoomIn')}
+              onPress={() => zoom.update((z) => Math.min(2.5, Number((z + 0.2).toFixed(2))))}
+            />
+          </If>
           <Button
             variant="ghost"
             size="sm"
-            icon="code"
-            label={showSource() ? 'Diagram' : 'Source'}
+            icon="copy"
+            label={tr('common.copy')}
+            onPress={() => void copyContent()}
+          />
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={showSource() ? 'eye' : 'code'}
+            label={showSource() ? tr('common.preview') : tr('common.source')}
             onPress={() => showSource.update((v) => !v)}
           />
           <Button
             variant="outline"
             size="sm"
             icon="maximize-2"
-            label="Expand"
-            onPress={() =>
-              openInteractiveArtifactPreview(
-                'Mermaid Diagram Preview',
-                buildInteractiveMermaidHtml(props.code, isDarkAppearance())
-              )
-            }
+            label={tr('common.expand')}
+            onPress={openExpandedPreview}
           />
         </View>
       </View>
@@ -119,8 +229,8 @@ export function MermaidBlock(props: { code: string; blockId: string }) {
           <Image
             src={rendered().dataUri}
             style={{
-              width: Math.max(360, rendered().width),
-              height: Math.max(160, rendered().height)
+              width: Math.round(Math.max(360, rendered().width) * zoom()),
+              height: Math.round(Math.max(160, rendered().height) * zoom())
             }}
           />
         </Scroll>
@@ -169,14 +279,31 @@ export function InfographicBlock(props: { code: string; blockId: string }) {
         <View class="flex-row items-center gap-1.5">
           <Icon name="sparkles" size={14} />
           <Text class="text-xs font-medium text-foreground">{built().title}</Text>
-          <Badge label="Infographic" variant="secondary" />
+          <Badge label={tr('artifacts.preview')} variant="secondary" />
         </View>
         <View class="flex-row items-center gap-1">
           <Button
             variant="ghost"
             size="sm"
-            icon="code"
-            label={showSource() ? 'Visual' : 'Source'}
+            icon="copy"
+            label={tr('common.copy')}
+            onPress={() => {
+              void Clipboard.writeText(props.code)
+                .then(() =>
+                  pushToast({
+                    title: tr('common.copySuccess'),
+                    tone: 'success',
+                    durationMs: 2000
+                  })
+                )
+                .catch(() => {})
+            }}
+          />
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={showSource() ? 'eye' : 'code'}
+            label={showSource() ? tr('common.preview') : tr('common.source')}
             onPress={() => {
               renderFailed.set(false)
               showSource.update((v) => !v)
@@ -186,7 +313,7 @@ export function InfographicBlock(props: { code: string; blockId: string }) {
             variant="outline"
             size="sm"
             icon="maximize-2"
-            label="Expand"
+            label={tr('common.expand')}
             onPress={() => openInteractiveArtifactPreview(built().title, built().html)}
           />
         </View>

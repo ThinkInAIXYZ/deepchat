@@ -117,6 +117,61 @@ impl StreamCoalescer {
         let offset = payload.get("offset").and_then(Value::as_u64);
         let target_window_id = event.get("targetWindowId").and_then(Value::as_i64);
 
+        // Enforce Zod `TERMINAL_OUTPUT_CHUNK_MAX` (65,536 UTF-16 code units):
+        // Flush any buffered output BEFORE appending if combining would exceed the contract limit.
+        let mut flushed = Vec::new();
+        let chunk_utf16 = chunk.encode_utf16().count();
+        if let Some(existing) = self.pending_terminals.get(&terminal_id) {
+            let cur_utf16 = existing.data.encode_utf16().count();
+            if cur_utf16 > 0 && cur_utf16 + chunk_utf16 > TERMINAL_FLUSH_BYTES {
+                flushed.extend(self.flush_all());
+            }
+        }
+
+        if chunk_utf16 > TERMINAL_FLUSH_BYTES {
+            // Split oversized single chunk on UTF-8 char boundaries into <=65,536 UTF-16 slices.
+            let mut slice_offset = offset;
+            let mut cur = String::new();
+            let mut cur_u16 = 0usize;
+            for ch in chunk.chars() {
+                let ch_u16 = ch.len_utf16();
+                if cur_u16 + ch_u16 > TERMINAL_FLUSH_BYTES && !cur.is_empty() {
+                    let mut p = json!({ "terminalId": terminal_id, "data": cur });
+                    if let Some(off) = slice_offset {
+                        p["offset"] = json!(off);
+                        slice_offset = Some(off + cur_u16 as u64);
+                    }
+                    flushed.push(json!({
+                        "type": "event",
+                        "seq": seq,
+                        "channel": channel,
+                        "name": name,
+                        "payload": p,
+                        "targetWindowId": target_window_id,
+                    }));
+                    cur = String::new();
+                    cur_u16 = 0;
+                }
+                cur.push(ch);
+                cur_u16 += ch_u16;
+            }
+            if !cur.is_empty() {
+                let mut p = json!({ "terminalId": terminal_id, "data": cur });
+                if let Some(off) = slice_offset {
+                    p["offset"] = json!(off);
+                }
+                flushed.push(json!({
+                    "type": "event",
+                    "seq": seq,
+                    "channel": channel,
+                    "name": name,
+                    "payload": p,
+                    "targetWindowId": target_window_id,
+                }));
+            }
+            return flushed;
+        }
+
         let entry = self
             .pending_terminals
             .entry(terminal_id.clone())
@@ -135,11 +190,12 @@ impl StreamCoalescer {
         }
         entry.data.push_str(chunk);
 
-        if entry.data.len() >= TERMINAL_FLUSH_BYTES || self.last_flush.elapsed() >= COALESCE_WINDOW {
-            self.flush_all()
-        } else {
-            Vec::new()
+        if entry.data.encode_utf16().count() >= TERMINAL_FLUSH_BYTES
+            || self.last_flush.elapsed() >= COALESCE_WINDOW
+        {
+            flushed.extend(self.flush_all());
         }
+        flushed
     }
 
     pub fn flush_if_due(&mut self) -> Vec<Value> {
@@ -227,12 +283,19 @@ mod tests {
             "name": "terminal.output",
             "payload": { "terminalId": "t1", "offset": 41088, "data": "B".repeat(30 * 1024) }
         }));
+        // Must flush the first 40KiB BEFORE appending 30KiB so no frame exceeds 65,536 chars!
         assert_eq!(flushed.len(), 1);
         assert_eq!(flushed[0]["name"], "terminal.output");
         assert_eq!(flushed[0]["payload"]["offset"], 128);
         assert_eq!(
             flushed[0]["payload"]["data"].as_str().unwrap().len(),
-            70 * 1024
+            40 * 1024
+        );
+        let rest = coalescer.flush_all();
+        assert_eq!(rest.len(), 1);
+        assert_eq!(
+            rest[0]["payload"]["data"].as_str().unwrap().len(),
+            30 * 1024
         );
     }
 

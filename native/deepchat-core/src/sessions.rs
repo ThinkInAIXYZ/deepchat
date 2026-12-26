@@ -1,20 +1,41 @@
 use crate::files::{estimate_tokens, export_session, extract_message_display_text};
-use crate::schema::{now_ms, with_main_db};
+use crate::llm::{ChatMessageInput, NativeLlmEngine};
+use crate::providers::ProviderCatalogService;
+use crate::runtime_ctx::CoreRuntimeContext;
+use crate::schema::{get_app_setting, now_ms, set_app_setting, with_main_db};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use deepchat_infra::InfraServices;
 use deepchat_storage::StorageRuntime;
-use rusqlite::{OptionalExtension, params};
-use serde_json::{Value, json};
-use std::collections::HashMap;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use tokio_util::sync::CancellationToken;
 
 pub type CoreEventSink = Arc<dyn Fn(String, Value) + Send + Sync + 'static>;
+pub type ChatTurnTrigger =
+    Arc<dyn Fn(String, String, Vec<Value>) -> Result<Value, String> + Send + Sync>;
+
+const ARTIFACT_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+const AUDIO_TRANSCRIPTION_MAX_INPUT_BYTES: usize = 25 * 1024 * 1024;
+const AUDIO_TRANSCRIPTION_MAX_TEXT_CHARS: usize = 1_000_000;
 
 pub struct SessionService {
     storage: Arc<StorageRuntime>,
     main_db_handle: String,
     active_session_by_window: Mutex<HashMap<i32, String>>,
     active_runs: Mutex<HashMap<String, String>>, // runId -> sessionId
+    session_statuses: Mutex<HashMap<String, String>>, // sessionId -> idle|generating|error
+    tape_subscriptions: Mutex<HashMap<String, String>>, // subscriptionId -> sessionId
     events: CoreEventSink,
+    ctx: RwLock<Option<Arc<CoreRuntimeContext>>>,
+    infra: RwLock<Option<Arc<InfraServices>>>,
+    chat_trigger: RwLock<Option<ChatTurnTrigger>>,
+    llm: RwLock<Option<Arc<NativeLlmEngine>>>,
+    providers: RwLock<Option<Arc<ProviderCatalogService>>>,
 }
 
 impl SessionService {
@@ -28,7 +49,68 @@ impl SessionService {
             main_db_handle,
             active_session_by_window: Mutex::new(HashMap::new()),
             active_runs: Mutex::new(HashMap::new()),
+            session_statuses: Mutex::new(HashMap::new()),
+            tape_subscriptions: Mutex::new(HashMap::new()),
             events,
+            ctx: RwLock::new(None),
+            infra: RwLock::new(None),
+            chat_trigger: RwLock::new(None),
+            llm: RwLock::new(None),
+            providers: RwLock::new(None),
+        }
+    }
+
+    pub fn set_ctx(&self, ctx: Arc<CoreRuntimeContext>) {
+        if let Ok(mut g) = self.ctx.write() {
+            *g = Some(ctx);
+        }
+    }
+
+    pub fn set_infra(&self, infra: Arc<InfraServices>) {
+        if let Ok(mut g) = self.infra.write() {
+            *g = Some(infra);
+        }
+    }
+
+    pub fn set_chat_trigger(&self, trigger: ChatTurnTrigger) {
+        if let Ok(mut g) = self.chat_trigger.write() {
+            *g = Some(trigger);
+        }
+    }
+
+    pub fn set_llm(&self, llm: Arc<NativeLlmEngine>) {
+        if let Ok(mut g) = self.llm.write() {
+            *g = Some(llm);
+        }
+    }
+
+    pub fn set_providers(&self, providers: Arc<ProviderCatalogService>) {
+        if let Ok(mut g) = self.providers.write() {
+            *g = Some(providers);
+        }
+    }
+
+    fn emit(&self, event: &str, payload: Value) {
+        (self.events)(event.to_string(), payload);
+    }
+
+    fn http_client(&self, timeout_secs: u64) -> reqwest::Client {
+        if let Ok(g) = self.ctx.read() {
+            if let Some(ctx) = g.as_ref() {
+                return ctx.http_client(timeout_secs);
+            }
+        }
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(timeout_secs))
+            .build()
+            .unwrap_or_default()
+    }
+
+    fn dispose_session_terminal(&self, session_id: &str) {
+        if let Ok(g) = self.infra.read() {
+            if let Some(infra) = g.as_ref() {
+                infra.terminals.dispose_session(session_id);
+            }
         }
     }
 
@@ -36,15 +118,69 @@ impl SessionService {
         self.active_runs.lock().map(|g| g.len()).unwrap_or(0)
     }
 
+    pub fn get_session_status(&self, session_id: &str) -> String {
+        if let Ok(g) = self.active_runs.lock() {
+            if g.values().any(|s| s == session_id) {
+                return "generating".into();
+            }
+        }
+        self.session_statuses
+            .lock()
+            .ok()
+            .and_then(|g| g.get(session_id).cloned())
+            .filter(|s| matches!(s.as_str(), "idle" | "generating" | "error"))
+            .unwrap_or_else(|| "idle".into())
+    }
+
+    pub fn set_session_status(&self, session_id: &str, status: &str) {
+        let normalized = match status {
+            "generating" => "generating",
+            "error" => "error",
+            _ => "idle",
+        };
+        if let Ok(mut g) = self.session_statuses.lock() {
+            g.insert(session_id.to_string(), normalized.to_string());
+        }
+        self.emit(
+            "sessions.status.changed",
+            json!({
+                "sessionId": session_id,
+                "status": normalized,
+                "version": now_ms(),
+            }),
+        );
+    }
+
     pub fn register_active_run(&self, run_id: &str, session_id: &str) {
         if let Ok(mut g) = self.active_runs.lock() {
             g.insert(run_id.to_string(), session_id.to_string());
         }
+        self.set_session_status(session_id, "generating");
     }
 
     pub fn finish_active_run(&self, run_id: &str) {
-        if let Ok(mut g) = self.active_runs.lock() {
-            g.remove(run_id);
+        let sid_opt = self
+            .active_runs
+            .lock()
+            .ok()
+            .and_then(|mut g| g.remove(run_id));
+        if let Some(sid) = sid_opt {
+            let still_running = self
+                .active_runs
+                .lock()
+                .map(|g| g.values().any(|s| s == &sid))
+                .unwrap_or(false);
+            if !still_running {
+                let current = self
+                    .session_statuses
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.get(&sid).cloned())
+                    .unwrap_or_else(|| "idle".into());
+                if current == "generating" {
+                    self.set_session_status(&sid, "idle");
+                }
+            }
         }
     }
 
@@ -59,6 +195,7 @@ impl SessionService {
     ) -> Result<Value, String> {
         let id = format!("sess-{}", uuid::Uuid::new_v4());
         let now = now_ms();
+        let (eff_pid, eff_mid) = self.resolve_default_model_pair(agent_id, provider_id, model_id);
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             conn.execute(
                 "INSERT INTO new_sessions (id, agent_id, title, project_dir, is_pinned, is_draft, created_at, updated_at)
@@ -67,130 +204,285 @@ impl SessionService {
             )
             .map_err(|e| e.to_string())?;
             conn.execute(
-                "INSERT INTO deepchat_sessions (id, provider_id, model_id, permission_mode, updated_at)
-                 VALUES (?1, ?2, ?3, 'full_access', ?4)",
-                params![id, provider_id, model_id, now],
+                "INSERT INTO deepchat_sessions (id, provider_id, model_id, permission_mode)
+                 VALUES (?1, ?2, ?3, 'full_access')",
+                params![id, eff_pid, eff_mid],
             )
             .map_err(|e| e.to_string())?;
-            let next_tape_id: i64 = conn
-                .query_row(
-                    "SELECT COALESCE(MAX(entry_id), 0) + 1 FROM deepchat_tape_entries WHERE session_id = ?1",
-                    params![id],
-                    |r| r.get(0),
-                )
-                .unwrap_or(1);
-            let _ = conn.execute(
-                "INSERT INTO deepchat_tape_entries (session_id, entry_id, kind, name, source_type, source_id, payload_json, created_at)
-                 VALUES (?1, ?2, 'event', 'session.created', 'session', ?1, ?3, ?4)",
-                params![id, next_tape_id, json!({ "agentId": agent_id, "providerId": provider_id, "modelId": model_id }).to_string(), now],
+            append_tape_entry(
+                conn,
+                &id,
+                "event",
+                Some("session.created"),
+                Some("session"),
+                Some(&id),
+                &json!({ "agentId": agent_id, "providerId": eff_pid, "modelId": eff_mid }),
+                now,
             );
             Ok(())
         })?;
-        let session = self.get_session(&id)?.ok_or_else(|| "created session missing".to_string())?;
-        (self.events)("sessions.updated".into(), json!({ "sessionId": id, "reason": "created" }));
+        let session = self
+            .get_session(&id)?
+            .ok_or_else(|| "created session missing".to_string())?;
+        self.emit(
+            "sessions.updated",
+            json!({
+                "sessionIds": [&id],
+                "reason": "created",
+            }),
+        );
         Ok(session)
     }
 
-    pub fn get_session(&self, session_id: &str) -> Result<Option<Value>, String> {
-        with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            conn.query_row(
-                "SELECT s.id, s.agent_id, s.title, s.project_dir, s.is_pinned, s.is_draft,
-                        s.active_skills, s.disabled_agent_tools, s.subagent_enabled, s.session_kind,
-                        s.parent_session_id, s.orchestration_policy, s.tool_mode_override,
-                        s.created_at, s.updated_at,
-                        COALESCE(d.provider_id, ''), COALESCE(d.model_id, ''),
-                        COALESCE(d.permission_mode, 'full_access'), d.system_prompt,
-                        d.temperature, d.top_p, d.context_length, d.max_tokens,
-                        d.thinking_budget, d.reasoning_effort, d.reasoning_visibility, d.verbosity
-                 FROM new_sessions s
-                 LEFT JOIN deepchat_sessions d ON d.id = s.id
-                 WHERE s.id = ?1",
-                params![session_id],
-                |r| {
-                    let skills: Value = serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_else(|_| json!([]));
-                    let disabled_tools: Value = serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_else(|_| json!([]));
-                    Ok(json!({
-                        "id": r.get::<_, String>(0)?,
-                        "agentId": r.get::<_, String>(1)?,
-                        "title": r.get::<_, String>(2)?,
-                        "projectDir": r.get::<_, Option<String>>(3)?,
-                        "isPinned": r.get::<_, i64>(4)? != 0,
-                        "isDraft": r.get::<_, i64>(5)? != 0,
-                        "activeSkills": skills,
-                        "disabledAgentTools": disabled_tools,
-                        "subagentEnabled": r.get::<_, i64>(8)? != 0,
-                        "sessionKind": r.get::<_, String>(9)?,
-                        "parentSessionId": r.get::<_, Option<String>>(10)?,
-                        "orchestrationPolicy": r.get::<_, String>(11)?,
-                        "toolModeOverride": r.get::<_, Option<String>>(12)?,
-                        "createdAt": r.get::<_, i64>(13)?,
-                        "updatedAt": r.get::<_, i64>(14)?,
-                        "providerId": r.get::<_, String>(15)?,
-                        "modelId": r.get::<_, String>(16)?,
-                        "permissionMode": r.get::<_, String>(17)?,
-                        "status": "idle",
-                        "generationSettings": {
-                            "systemPrompt": r.get::<_, Option<String>>(18)?.unwrap_or_default(),
-                            "temperature": r.get::<_, Option<f64>>(19)?.unwrap_or(0.6),
-                            "topP": r.get::<_, Option<f64>>(20)?,
-                            "contextLength": r.get::<_, Option<i64>>(21)?.unwrap_or(128000),
-                            "maxTokens": r.get::<_, Option<i64>>(22)?.unwrap_or(8192),
-                            "timeout": 120000,
-                            "thinkingBudget": r.get::<_, Option<i64>>(23)?,
-                            "reasoningEffort": r.get::<_, Option<String>>(24)?,
-                            "reasoningVisibility": r.get::<_, Option<String>>(25)?,
-                            "verbosity": r.get::<_, Option<String>>(26)?,
+    fn resolve_default_model_pair(
+        &self,
+        agent_id: &str,
+        provider_id: &str,
+        model_id: &str,
+    ) -> (String, String) {
+        if !provider_id.is_empty() && !model_id.is_empty() {
+            return (provider_id.to_string(), model_id.to_string());
+        }
+        let found = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            // 1. Agent config defaultModelPreset
+            if let Ok(Some(cfg_str)) = conn
+                .query_row(
+                    "SELECT config_json FROM agents WHERE id = ?1",
+                    params![agent_id],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()
+                .map(|o| o.flatten())
+            {
+                if let Ok(cfg) = serde_json::from_str::<Value>(&cfg_str) {
+                    if let Some(preset) = cfg.get("defaultModelPreset") {
+                        let p = preset.get("providerId").and_then(Value::as_str).unwrap_or("");
+                        let m = preset.get("modelId").and_then(Value::as_str).unwrap_or("");
+                        if !p.is_empty() && !m.is_empty() {
+                            return Ok(Some((p.to_string(), m.to_string())));
                         }
-                    }))
-                },
+                    }
+                }
+            }
+            // 2. First enabled model from an enabled provider
+            let row: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT ms.provider_id, ms.model_id
+                     FROM model_status ms
+                     JOIN providers p ON p.id = ms.provider_id
+                     WHERE p.enabled = 1 AND ms.enabled = 1
+                     ORDER BY p.sort_order ASC, ms.updated_at DESC LIMIT 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            if let Some((p, m)) = row {
+                return Ok(Some((p, m)));
+            }
+            Ok(None)
+        })
+        .ok()
+        .flatten();
+        match found {
+            Some((p, m)) => (
+                if provider_id.is_empty() { p } else { provider_id.to_string() },
+                if model_id.is_empty() { m } else { model_id.to_string() },
+            ),
+            None => (provider_id.to_string(), model_id.to_string()),
+        }
+    }
+
+    pub fn get_session(&self, session_id: &str) -> Result<Option<Value>, String> {
+        let status = self.get_session_status(session_id);
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            load_session_row(conn, session_id, &status)
+        })
+    }
+
+    pub fn update_session_title(&self, session_id: &str, title: &str) -> Result<(), String> {
+        let now = now_ms();
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            conn.execute(
+                "UPDATE new_sessions SET title = ?1, updated_at = ?2, revision = revision + 1 WHERE id = ?3",
+                params![title, now, session_id],
             )
-            .optional()
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })?;
+        self.emit(
+            "sessions.updated",
+            json!({ "sessionIds": [session_id], "reason": "updated" }),
+        );
+        Ok(())
+    }
+
+    pub fn apply_detached_run_options(
+        &self,
+        session_id: &str,
+        system_prompt: Option<&str>,
+        active_skills: Option<&[String]>,
+        disabled_tools: Option<&[String]>,
+    ) -> Result<(), String> {
+        let now = now_ms();
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO deepchat_session_metadata (session_id, source, metadata_json, created_at, updated_at)
+                 VALUES (?1, 'cli_run', '{}', ?2, ?2)",
+                params![session_id, now],
+            );
+            if let Some(sp) = system_prompt {
+                let _ = apply_generation_settings_patch(conn, session_id, &json!({ "systemPrompt": sp }));
+            }
+            if let Some(skills) = active_skills {
+                let enc = serde_json::to_string(skills).unwrap_or_else(|_| "[]".into());
+                let _ = conn.execute(
+                    "UPDATE new_sessions SET active_skills = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![enc, now, session_id],
+                );
+            }
+            if let Some(disabled) = disabled_tools {
+                let enc = serde_json::to_string(disabled).unwrap_or_else(|_| "[]".into());
+                let _ = conn.execute(
+                    "UPDATE new_sessions SET disabled_agent_tools = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![enc, now, session_id],
+                );
+            }
+            Ok(())
         })
     }
 
     pub fn list_sessions(&self, agent_id: Option<&str>, limit: i64) -> Result<Vec<Value>, String> {
+        self.list_sessions_filtered(agent_id, None, false, None, limit)
+    }
+
+    fn list_sessions_filtered(
+        &self,
+        agent_id: Option<&str>,
+        project_dir: Option<&str>,
+        include_subagents: bool,
+        parent_session_id: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<Value>, String> {
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let sql = if agent_id.is_some() {
-                "SELECT s.id, s.agent_id, s.title, s.project_dir, s.is_pinned, s.is_draft, s.session_kind, s.created_at, s.updated_at, COALESCE(d.provider_id, ''), COALESCE(d.model_id, '')
-                 FROM new_sessions s LEFT JOIN deepchat_sessions d ON d.id = s.id
-                 WHERE s.agent_id = ?1 AND s.is_draft = 0
-                 ORDER BY s.is_pinned DESC, s.updated_at DESC LIMIT ?2"
-            } else {
-                "SELECT s.id, s.agent_id, s.title, s.project_dir, s.is_pinned, s.is_draft, s.session_kind, s.created_at, s.updated_at, COALESCE(d.provider_id, ''), COALESCE(d.model_id, '')
-                 FROM new_sessions s LEFT JOIN deepchat_sessions d ON d.id = s.id
-                 WHERE s.is_draft = 0
-                 ORDER BY s.is_pinned DESC, s.updated_at DESC LIMIT ?1"
-            };
-            let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
-            let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Value> {
-                Ok(json!({
-                    "id": r.get::<_, String>(0)?,
-                    "agentId": r.get::<_, String>(1)?,
-                    "title": r.get::<_, String>(2)?,
-                    "projectDir": r.get::<_, Option<String>>(3)?,
-                    "isPinned": r.get::<_, i64>(4)? != 0,
-                    "isDraft": r.get::<_, i64>(5)? != 0,
-                    "sessionKind": r.get::<_, String>(6)?,
-                    "createdAt": r.get::<_, i64>(7)?,
-                    "updatedAt": r.get::<_, i64>(8)?,
-                    "providerId": r.get::<_, String>(9)?,
-                    "modelId": r.get::<_, String>(10)?,
-                    "status": "idle",
-                }))
-            };
-            let items: Vec<Value> = if let Some(aid) = agent_id {
-                stmt.query_map(params![aid, limit], mapper)
-                    .map_err(|e| e.to_string())?
-                    .flatten()
-                    .collect()
-            } else {
-                stmt.query_map(params![limit], mapper)
-                    .map_err(|e| e.to_string())?
-                    .flatten()
-                    .collect()
-            };
-            Ok(items)
+            let mut stmt = conn
+                .prepare(
+                    "SELECT s.id, s.agent_id, s.title, s.project_dir, s.is_pinned, s.is_draft,
+                            s.session_kind, s.parent_session_id, s.subagent_meta_json,
+                            s.orchestration_policy, s.tool_mode_override, s.revision,
+                            s.created_at, s.updated_at,
+                            COALESCE(d.provider_id, ''), COALESCE(d.model_id, ''),
+                            m.source, m.metadata_json
+                     FROM new_sessions s
+                     LEFT JOIN deepchat_sessions d ON d.id = s.id
+                     LEFT JOIN deepchat_session_metadata m ON m.session_id = s.id
+                     WHERE s.is_draft = 0
+                     ORDER BY s.is_pinned DESC, s.updated_at DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    let id: String = r.get(0)?;
+                    let aid: String = r.get(1)?;
+                    let pdir: Option<String> = r.get(3)?;
+                    let skind: String = r.get::<_, Option<String>>(6)?.unwrap_or_else(|| "regular".into());
+                    let parent_id: Option<String> = r.get(7)?;
+                    let sub_meta_raw: Option<String> = r.get(8)?;
+                    let orch: String = r.get::<_, Option<String>>(9)?.unwrap_or_else(|| "explicit".into());
+                    let tmode: Option<String> = r.get(10)?;
+                    let rev: i64 = r.get::<_, Option<i64>>(11)?.unwrap_or(0);
+                    let meta_src: Option<String> = r.get(16)?;
+                    let meta_json: Option<String> = r.get(17)?;
+                    Ok((
+                        id,
+                        aid,
+                        r.get::<_, String>(2)?,
+                        pdir,
+                        r.get::<_, i64>(4)? != 0,
+                        r.get::<_, i64>(5)? != 0,
+                        skind,
+                        parent_id,
+                        sub_meta_raw,
+                        orch,
+                        tmode,
+                        rev,
+                        r.get::<_, i64>(12)?,
+                        r.get::<_, i64>(13)?,
+                        r.get::<_, String>(14)?,
+                        r.get::<_, String>(15)?,
+                        meta_src,
+                        meta_json,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+
+            let mut out = Vec::new();
+            for row in rows.flatten() {
+                let (
+                    id,
+                    aid,
+                    title,
+                    pdir,
+                    is_pinned,
+                    is_draft,
+                    skind,
+                    parent_id,
+                    sub_meta_raw,
+                    orch,
+                    tmode,
+                    rev,
+                    created_at,
+                    updated_at,
+                    provider_id,
+                    model_id,
+                    meta_src,
+                    meta_json,
+                ) = row;
+                if let Some(f_aid) = agent_id {
+                    if aid != f_aid {
+                        continue;
+                    }
+                }
+                if let Some(f_dir) = project_dir {
+                    if pdir.as_deref() != Some(f_dir) {
+                        continue;
+                    }
+                }
+                if let Some(f_parent) = parent_session_id {
+                    if parent_id.as_deref() != Some(f_parent) {
+                        continue;
+                    }
+                } else if !include_subagents && skind == "subagent" {
+                    continue;
+                }
+                let status = self.get_session_status(&id);
+                out.push(build_session_with_state(
+                    &id,
+                    &aid,
+                    &title,
+                    pdir,
+                    is_pinned,
+                    is_draft,
+                    &skind,
+                    parent_id,
+                    sub_meta_raw.as_deref(),
+                    &orch,
+                    tmode.as_deref(),
+                    rev,
+                    created_at,
+                    updated_at,
+                    &status,
+                    &provider_id,
+                    &model_id,
+                    meta_src.as_deref(),
+                    meta_json.as_deref(),
+                ));
+                if out.len() >= limit as usize {
+                    break;
+                }
+            }
+            Ok(out)
         })
     }
 
@@ -202,26 +494,98 @@ impl SessionService {
                      FROM deepchat_messages WHERE session_id = ?1 ORDER BY order_seq ASC LIMIT ?2",
                 )
                 .map_err(|e| e.to_string())?;
-            let items: Vec<Value> = stmt
-                .query_map(params![session_id, limit], |r| {
-                    let meta: Value = serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_else(|_| json!({}));
-                    Ok(json!({
-                        "id": r.get::<_, String>(0)?,
-                        "sessionId": r.get::<_, String>(1)?,
-                        "orderSeq": r.get::<_, i64>(2)?,
-                        "role": r.get::<_, String>(3)?,
-                        "content": r.get::<_, String>(4)?,
-                        "status": r.get::<_, String>(5)?,
-                        "isContextEdge": r.get::<_, i64>(6)?,
-                        "metadata": meta,
-                        "createdAt": r.get::<_, i64>(8)?,
-                        "updatedAt": r.get::<_, i64>(9)?,
-                    }))
-                })
+            let rows: Vec<_> = stmt
+                .query_map(params![session_id, limit], read_raw_message_row)
                 .map_err(|e| e.to_string())?
                 .flatten()
                 .collect();
-            Ok(items)
+            Ok(rows
+                .into_iter()
+                .map(|raw| finalize_message_record(conn, raw))
+                .collect())
+        })
+    }
+
+    pub fn list_messages_page(
+        &self,
+        session_id: &str,
+        cursor_order_seq: Option<i64>,
+        cursor_id: Option<&str>,
+        limit: i64,
+    ) -> Result<Value, String> {
+        let clamped = limit.clamp(1, 500);
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let mut raw_rows: Vec<RawMessageRow> = if let Some(c_seq) = cursor_order_seq {
+                let cid = cursor_id.unwrap_or("");
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT id, session_id, order_seq, role, content, status, is_context_edge, metadata, created_at, updated_at
+                         FROM deepchat_messages
+                         WHERE session_id = ?1 AND (order_seq < ?2 OR (order_seq = ?2 AND id < ?3))
+                         ORDER BY order_seq DESC, id DESC LIMIT ?4",
+                    )
+                    .map_err(|e| e.to_string())?;
+                stmt.query_map(params![session_id, c_seq, cid, clamped + 1], read_raw_message_row)
+                    .map_err(|e| e.to_string())?
+                    .flatten()
+                    .collect()
+            } else {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT id, session_id, order_seq, role, content, status, is_context_edge, metadata, created_at, updated_at
+                         FROM deepchat_messages
+                         WHERE session_id = ?1
+                         ORDER BY order_seq DESC, id DESC LIMIT ?2",
+                    )
+                    .map_err(|e| e.to_string())?;
+                stmt.query_map(params![session_id, clamped + 1], read_raw_message_row)
+                    .map_err(|e| e.to_string())?
+                    .flatten()
+                    .collect()
+            };
+
+            let has_more = raw_rows.len() > clamped as usize;
+            if has_more {
+                raw_rows.truncate(clamped as usize);
+            }
+            raw_rows.reverse(); // chronological ascending order
+
+            let next_cursor = if has_more {
+                raw_rows.first().map(|oldest| {
+                    json!({
+                        "orderSeq": oldest.order_seq,
+                        "id": oldest.id,
+                    })
+                })
+            } else {
+                None
+            };
+
+            let messages: Vec<Value> = raw_rows
+                .into_iter()
+                .map(|r| finalize_message_record(conn, r))
+                .collect();
+
+            Ok(json!({
+                "messages": messages,
+                "nextCursor": next_cursor.unwrap_or(Value::Null),
+                "hasMore": has_more,
+            }))
+        })
+    }
+
+    pub fn get_message(&self, message_id: &str) -> Result<Option<Value>, String> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let row = conn
+                .query_row(
+                    "SELECT id, session_id, order_seq, role, content, status, is_context_edge, metadata, created_at, updated_at
+                     FROM deepchat_messages WHERE id = ?1",
+                    params![message_id],
+                    read_raw_message_row,
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            Ok(row.map(|r| finalize_message_record(conn, r)))
         })
     }
 
@@ -235,6 +599,13 @@ impl SessionService {
     ) -> Result<Value, String> {
         let id = format!("msg-{}", uuid::Uuid::new_v4());
         let now = now_ms();
+        let norm_role = if role == "user" { "user" } else { "assistant" };
+        let norm_status = normalize_message_status(status);
+        let meta_str = if let Some(s) = metadata.as_str() {
+            s.to_string()
+        } else {
+            metadata.to_string()
+        };
         let order_seq = with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let next_seq: i64 = conn
                 .query_row(
@@ -246,36 +617,38 @@ impl SessionService {
             conn.execute(
                 "INSERT INTO deepchat_messages (id, session_id, order_seq, role, content, status, is_context_edge, metadata, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?8)",
-                params![id, session_id, next_seq, role, content_json, status, metadata.to_string(), now],
+                params![id, session_id, next_seq, norm_role, content_json, norm_status, meta_str, now],
             )
             .map_err(|e| e.to_string())?;
+            if norm_role == "assistant" {
+                sync_assistant_blocks(conn, &id, content_json, now);
+            }
             let _ = conn.execute(
                 "UPDATE new_sessions SET is_draft = 0, updated_at = ?1, revision = revision + 1 WHERE id = ?2",
                 params![now, session_id],
             );
-            let next_tape_id: i64 = conn
-                .query_row(
-                    "SELECT COALESCE(MAX(entry_id), 0) + 1 FROM deepchat_tape_entries WHERE session_id = ?1",
-                    params![session_id],
-                    |r| r.get(0),
-                )
-                .unwrap_or(1);
-            let _ = conn.execute(
-                "INSERT INTO deepchat_tape_entries (session_id, entry_id, kind, name, source_type, source_id, payload_json, created_at)
-                 VALUES (?1, ?2, 'message', ?3, 'message', ?4, ?5, ?6)",
-                params![session_id, next_tape_id, format!("message.{role}"), id, json!({ "role": role, "status": status }).to_string(), now],
+            append_tape_entry(
+                conn,
+                session_id,
+                "message",
+                Some(&format!("message.{norm_role}")),
+                Some("message"),
+                Some(&id),
+                &json!({ "role": norm_role, "status": norm_status }),
+                now,
             );
             Ok(next_seq)
         })?;
+        self.notify_tape_head_if_subscribed(session_id);
         Ok(json!({
             "id": id,
             "sessionId": session_id,
             "orderSeq": order_seq,
-            "role": role,
+            "role": norm_role,
             "content": content_json,
-            "status": status,
+            "status": norm_status,
             "isContextEdge": 0,
-            "metadata": metadata,
+            "metadata": meta_str,
             "createdAt": now,
             "updatedAt": now,
         }))
@@ -289,22 +662,83 @@ impl SessionService {
         metadata: Option<&Value>,
     ) -> Result<(), String> {
         let now = now_ms();
+        let norm_status = normalize_message_status(status);
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             if let Some(meta) = metadata {
+                let meta_str = if let Some(s) = meta.as_str() {
+                    s.to_string()
+                } else {
+                    meta.to_string()
+                };
                 conn.execute(
                     "UPDATE deepchat_messages SET content = ?1, status = ?2, metadata = ?3, updated_at = ?4 WHERE id = ?5",
-                    params![content_json, status, meta.to_string(), now, message_id],
+                    params![content_json, norm_status, meta_str, now, message_id],
                 )
                 .map_err(|e| e.to_string())?;
             } else {
                 conn.execute(
                     "UPDATE deepchat_messages SET content = ?1, status = ?2, updated_at = ?3 WHERE id = ?4",
-                    params![content_json, status, now, message_id],
+                    params![content_json, norm_status, now, message_id],
                 )
                 .map_err(|e| e.to_string())?;
             }
+            let role: Option<String> = conn
+                .query_row(
+                    "SELECT role FROM deepchat_messages WHERE id = ?1",
+                    params![message_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            if role.as_deref() == Some("assistant") {
+                sync_assistant_blocks(conn, message_id, content_json, now);
+            }
             Ok(())
         })
+    }
+
+    pub fn record_message_trace(
+        &self,
+        message_id: &str,
+        session_id: &str,
+        provider_id: &str,
+        model_id: &str,
+        request_seq: i64,
+        endpoint: &str,
+        headers_json: &str,
+        body_json: &str,
+    ) {
+        let id = format!("trace-{}", uuid::Uuid::new_v4());
+        let now = now_ms();
+        let max_len = 65_536usize;
+        let truncated = body_json.len() > max_len;
+        let bounded_body: String = if truncated {
+            body_json.chars().take(max_len).collect()
+        } else {
+            body_json.to_string()
+        };
+        let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let _ = conn.execute(
+                "INSERT INTO deepchat_message_traces
+                 (id, message_id, session_id, provider_id, model_id, request_seq, endpoint, headers_json, body_json, truncated, created_at, logical_round, physical_attempt)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?6, 1)",
+                params![
+                    id,
+                    message_id,
+                    session_id,
+                    provider_id,
+                    model_id,
+                    request_seq,
+                    endpoint,
+                    headers_json,
+                    bounded_body,
+                    if truncated { 1 } else { 0 },
+                    now,
+                ],
+            );
+            Ok(())
+        });
     }
 
     pub fn record_usage(
@@ -325,11 +759,177 @@ impl SessionService {
                 "INSERT INTO deepchat_usage_stats (usage_id, message_id, usage_category, session_id, usage_date, provider_id, model_id, input_tokens, output_tokens, total_tokens, cached_input_tokens, source, created_at, updated_at)
                  VALUES (?1, ?1, 'chat', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'live', ?10, ?10)
                  ON CONFLICT(usage_id) DO UPDATE SET
-                   input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens, total_tokens = excluded.total_tokens, updated_at = excluded.updated_at",
-                params![message_id, session_id, date, provider_id, model_id, input_tokens as i64, output_tokens as i64, total as i64, cached_tokens as i64, now],
+                   input_tokens = excluded.input_tokens,
+                   output_tokens = excluded.output_tokens,
+                   total_tokens = excluded.total_tokens,
+                   cached_input_tokens = excluded.cached_input_tokens,
+                   updated_at = excluded.updated_at",
+                params![
+                    message_id,
+                    session_id,
+                    date,
+                    provider_id,
+                    model_id,
+                    input_tokens as i64,
+                    output_tokens as i64,
+                    total as i64,
+                    cached_tokens as i64,
+                    now,
+                ],
             );
             Ok(())
         });
+    }
+
+    fn notify_tape_head_if_subscribed(&self, session_id: &str) {
+        let has_sub = self
+            .tape_subscriptions
+            .lock()
+            .map(|g| g.values().any(|s| s == session_id))
+            .unwrap_or(false);
+        if !has_sub {
+            return;
+        }
+        if let Ok((incarnation, max_id)) = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            Ok(tape_incarnation_and_max(conn, session_id))
+        }) {
+            self.emit(
+                "sessions.tapeInspector.head.changed",
+                json!({
+                    "sessionId": session_id,
+                    "tapeIncarnationId": incarnation,
+                    "maxEntryId": max_id,
+                }),
+            );
+        }
+    }
+
+    fn artifacts_dir(&self) -> PathBuf {
+        self.storage.user_data_dir.join("artifacts")
+    }
+
+    fn validate_artifact_id(id: &str) -> Result<&str, String> {
+        if id.len() < 16
+            || id.len() > 128
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err("invalid artifactId: must be 16-128 [A-Za-z0-9_-] characters".into());
+        }
+        Ok(id)
+    }
+
+    pub fn spool_artifact(
+        &self,
+        request_id: &str,
+        owner: &str,
+        mime_type: &str,
+        filename: &str,
+        bytes: &[u8],
+    ) -> Result<Value, String> {
+        let dir = self.artifacts_dir();
+        fs::create_dir_all(&dir).map_err(|e| format!("failed creating artifacts dir: {e}"))?;
+        let id = format!("art_{}", uuid::Uuid::new_v4().simple());
+        let sha256 = sha256_hex(bytes);
+        let created_at = now_ms();
+        let expires_at = created_at + ARTIFACT_TTL_MS;
+        let clean_name = sanitize_artifact_filename(filename);
+        let clean_req = sanitize_request_id(request_id);
+        let owner_norm = if owner == "agent" { "agent" } else { "human" };
+        let meta = json!({
+            "id": id,
+            "requestId": clean_req,
+            "owner": owner_norm,
+            "mimeType": mime_type,
+            "size": bytes.len(),
+            "sha256": sha256,
+            "filename": clean_name,
+            "createdAt": created_at,
+            "expiresAt": expires_at,
+        });
+        let bin_path = dir.join(format!("{id}.bin"));
+        let meta_path = dir.join(format!("{id}.meta.json"));
+        fs::write(&bin_path, bytes).map_err(|e| format!("failed writing artifact bin: {e}"))?;
+        fs::write(&meta_path, meta.to_string())
+            .map_err(|e| format!("failed writing artifact meta: {e}"))?;
+        Ok(meta)
+    }
+
+    pub fn read_artifact_bytes(&self, artifact_id: &str) -> Result<(Value, Vec<u8>), String> {
+        let id = Self::validate_artifact_id(artifact_id)?;
+        let dir = self.artifacts_dir();
+        let meta_path = dir.join(format!("{id}.meta.json"));
+        let bin_path = dir.join(format!("{id}.bin"));
+        if !meta_path.is_file() || !bin_path.is_file() {
+            return Err(format!("artifact not found: {id}"));
+        }
+        let meta_raw =
+            fs::read_to_string(&meta_path).map_err(|e| format!("read artifact meta failed: {e}"))?;
+        let meta: Value = serde_json::from_str(&meta_raw).map_err(|e| e.to_string())?;
+        let bytes = fs::read(&bin_path).map_err(|e| format!("read artifact bin failed: {e}"))?;
+        Ok((meta, bytes))
+    }
+
+    fn describe_artifact(&self, artifact_id: &str) -> Result<Value, String> {
+        let id = Self::validate_artifact_id(artifact_id)?;
+        let dir = self.artifacts_dir();
+        let meta_path = dir.join(format!("{id}.meta.json"));
+        let bin_path = dir.join(format!("{id}.bin"));
+        if !meta_path.is_file() || !bin_path.is_file() {
+            return Err(format!("artifact not found: {id}"));
+        }
+        let meta_raw =
+            fs::read_to_string(&meta_path).map_err(|e| format!("read artifact meta failed: {e}"))?;
+        serde_json::from_str(&meta_raw).map_err(|e| e.to_string())
+    }
+
+    fn delete_artifact(&self, artifact_id: &str) -> Result<bool, String> {
+        let id = Self::validate_artifact_id(artifact_id)?;
+        let dir = self.artifacts_dir();
+        let meta_path = dir.join(format!("{id}.meta.json"));
+        let bin_path = dir.join(format!("{id}.bin"));
+        if !meta_path.exists() && !bin_path.exists() {
+            return Err(format!("artifact not found: {id}"));
+        }
+        let _ = fs::remove_file(&meta_path);
+        let _ = fs::remove_file(&bin_path);
+        Ok(true)
+    }
+
+    fn delete_session_internal(&self, session_id: &str) -> Result<bool, String> {
+        self.dispose_session_terminal(session_id);
+        let deleted = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let _ = conn.execute(
+                "DELETE FROM deepchat_assistant_blocks WHERE message_id IN (SELECT id FROM deepchat_messages WHERE session_id = ?1)",
+                params![session_id],
+            );
+            let _ = conn.execute("DELETE FROM deepchat_message_traces WHERE session_id = ?1", params![session_id]);
+            let _ = conn.execute("DELETE FROM deepchat_message_search_results WHERE session_id = ?1", params![session_id]);
+            let _ = conn.execute("DELETE FROM deepchat_pending_inputs WHERE session_id = ?1", params![session_id]);
+            let _ = conn.execute("DELETE FROM deepchat_messages WHERE session_id = ?1", params![session_id]);
+            let _ = conn.execute("DELETE FROM deepchat_tape_entries WHERE session_id = ?1", params![session_id]);
+            let _ = conn.execute("DELETE FROM deepchat_session_metadata WHERE session_id = ?1", params![session_id]);
+            let _ = conn.execute("DELETE FROM deepchat_sessions WHERE id = ?1", params![session_id]);
+            let _ = conn.execute("DELETE FROM acp_sessions WHERE id = ?1", params![session_id]);
+            let changes = conn
+                .execute("DELETE FROM new_sessions WHERE id = ?1", params![session_id])
+                .map_err(|e| e.to_string())?;
+            Ok(changes > 0)
+        })?;
+        if let Ok(mut g) = self.active_session_by_window.lock() {
+            g.retain(|_, v| v != session_id);
+        }
+        if let Ok(mut g) = self.session_statuses.lock() {
+            g.remove(session_id);
+        }
+        if deleted {
+            self.emit(
+                "sessions.updated",
+                json!({ "sessionIds": [session_id], "reason": "deleted" }),
+            );
+        }
+        Ok(deleted)
     }
 
     pub async fn handle_route(
@@ -339,52 +939,131 @@ impl SessionService {
         window_id: i32,
     ) -> Option<Result<Value, String>> {
         match route {
-            "sessions.list" | "sessions.listLightweight" => {
+            // === Session creation & draft lifecycle ===
+            "sessions.createDraft" => {
+                let agent_id = input.get("agentId").and_then(Value::as_str).unwrap_or("deepchat");
+                let project_dir = input.get("projectDir").and_then(Value::as_str);
+                Some(
+                    self.create_session(agent_id, "New Chat", project_dir, "", "", true)
+                        .map(|s| {
+                            let sid = s["id"].as_str().unwrap_or("").to_string();
+                            json!({ "sessionId": sid })
+                        }),
+                )
+            }
+            "sessions.discardDraft" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                Some(
+                    self.delete_session_internal(sid)
+                        .map(|discarded| json!({ "discarded": discarded })),
+                )
+            }
+            "sessions.create" => Some(self.handle_sessions_create(input, window_id)),
+            "sessions.ensureAcpDraft" => {
+                let agent_id = input.get("agentId").and_then(Value::as_str).unwrap_or("acp");
+                let project_dir = input.get("projectDir").and_then(Value::as_str).unwrap_or("");
+                let perm = input
+                    .get("permissionMode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("full_access");
+                Some((|| {
+                    let sess = self.create_session(
+                        agent_id,
+                        "New Chat",
+                        if project_dir.is_empty() { None } else { Some(project_dir) },
+                        "acp",
+                        agent_id,
+                        true,
+                    )?;
+                    let sid = sess["id"].as_str().unwrap_or("");
+                    let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        let _ = conn.execute(
+                            "UPDATE deepchat_sessions SET permission_mode = ?1 WHERE id = ?2",
+                            params![perm, sid],
+                        );
+                        let now = now_ms();
+                        let _ = conn.execute(
+                            "INSERT OR IGNORE INTO acp_sessions (id, agent_id, workdir, status, config_json, created_at, updated_at)
+                             VALUES (?1, ?2, ?3, 'idle', '{}', ?4, ?4)",
+                            params![sid, agent_id, project_dir, now],
+                        );
+                        Ok(())
+                    });
+                    let refreshed = self.get_session(sid)?.unwrap_or(sess);
+                    Ok(json!({ "status": "ready", "session": refreshed }))
+                })())
+            }
+
+            // === Session listing, restore & activation ===
+            "sessions.list" => {
                 let agent_id = input.get("agentId").and_then(Value::as_str);
-                let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(100).clamp(1, 500);
-                Some(self.list_sessions(agent_id, limit).map(|items| {
-                    json!({ "sessions": items, "items": items, "hasMore": false, "nextCursor": Value::Null })
-                }))
+                let project_dir = input.get("projectDir").and_then(Value::as_str);
+                let include_subagents = input
+                    .get("includeSubagents")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let parent_session_id = input.get("parentSessionId").and_then(Value::as_str);
+                let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(200).clamp(1, 500);
+                Some(
+                    self.list_sessions_filtered(
+                        agent_id,
+                        project_dir,
+                        include_subagents,
+                        parent_session_id,
+                        limit,
+                    )
+                    .map(|sessions| json!({ "sessions": sessions })),
+                )
+            }
+            "sessions.listLightweight" => Some(self.handle_list_lightweight(input)),
+            "sessions.getLightweightByIds" => {
+                let ids: Vec<String> = input
+                    .get("sessionIds")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+                    .unwrap_or_default();
+                Some((|| {
+                    let mut items = Vec::new();
+                    for id in &ids {
+                        if let Some(sess) = self.get_session(id)? {
+                            items.push(to_lightweight_session(&sess));
+                        }
+                    }
+                    Ok(json!({ "items": items }))
+                })())
             }
             "sessions.get" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 Some(self.get_session(sid).map(|s| json!({ "session": s })))
             }
-            "sessions.create" | "sessions.createDraft" => {
-                let agent_id = input.get("agentId").and_then(Value::as_str).unwrap_or("deepchat");
-                let title = input.get("title").and_then(Value::as_str).unwrap_or("New Chat");
-                let project_dir = input.get("projectDir").and_then(Value::as_str);
-                let provider_id = input.get("providerId").and_then(Value::as_str).unwrap_or("");
-                let model_id = input.get("modelId").and_then(Value::as_str).unwrap_or("");
-                let is_draft = route == "sessions.createDraft";
-                Some(self.create_session(agent_id, title, project_dir, provider_id, model_id, is_draft).map(|s| {
-                    if let Some(id) = s.get("id").and_then(Value::as_str) {
-                        if let Ok(mut g) = self.active_session_by_window.lock() {
-                            g.insert(window_id, id.to_string());
-                        }
-                    }
-                    json!({ "session": s })
-                }))
-            }
-            "sessions.activate" => {
+            "sessions.restore" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                if let Ok(mut g) = self.active_session_by_window.lock() {
-                    g.insert(window_id, sid.to_string());
-                }
-                Some(self.get_session(sid).map(|s| json!({ "session": s, "activated": s.is_some() })))
+                let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(100).clamp(1, 500);
+                Some((|| {
+                    let session = self.get_session(sid)?;
+                    if session.is_none() {
+                        return Ok(json!({
+                            "session": Value::Null,
+                            "messages": [],
+                            "nextCursor": Value::Null,
+                            "hasMore": false,
+                        }));
+                    }
+                    let page = self.list_messages_page(sid, None, None, limit)?;
+                    Ok(json!({
+                        "session": session,
+                        "messages": page["messages"],
+                        "nextCursor": page["nextCursor"],
+                        "hasMore": page["hasMore"],
+                    }))
+                })())
             }
-            "sessions.deactivate" => {
-                if let Ok(mut g) = self.active_session_by_window.lock() {
-                    g.remove(&window_id);
-                }
-                Some(Ok(json!({ "deactivated": true })))
-            }
-            "sessions.getActive" => {
-                let sid = self.active_session_by_window.lock().ok().and_then(|g| g.get(&window_id).cloned());
-                Some(match sid {
-                    Some(id) => self.get_session(&id).map(|s| json!({ "session": s })),
-                    None => Ok(json!({ "session": Value::Null })),
-                })
+            "sessions.listMessagesPage" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(100).clamp(1, 500);
+                let cursor_seq = input.pointer("/cursor/orderSeq").and_then(Value::as_i64);
+                let cursor_id = input.pointer("/cursor/id").and_then(Value::as_str);
+                Some(self.list_messages_page(sid, cursor_seq, cursor_id, limit))
             }
             "sessions.getMessages" | "sessions.listMessages" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
@@ -393,411 +1072,4617 @@ impl SessionService {
                     json!({ "messages": msgs, "hasMore": false, "nextCursor": Value::Null })
                 }))
             }
+            "sessions.getMessage" => {
+                let mid = input.get("messageId").and_then(Value::as_str).unwrap_or("");
+                Some(self.get_message(mid).map(|m| json!({ "message": m })))
+            }
+            "sessions.activate" | "sessions.setActive" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                if let Ok(mut g) = self.active_session_by_window.lock() {
+                    g.insert(window_id, sid.to_string());
+                }
+                self.emit(
+                    "sessions.updated",
+                    json!({
+                        "sessionIds": [sid],
+                        "reason": "activated",
+                        "activeSessionId": sid,
+                    }),
+                );
+                Some(Ok(json!({ "activated": true })))
+            }
+            "sessions.deactivate" => {
+                if let Ok(mut g) = self.active_session_by_window.lock() {
+                    g.remove(&window_id);
+                }
+                self.emit(
+                    "sessions.updated",
+                    json!({
+                        "sessionIds": [],
+                        "reason": "deactivated",
+                        "activeSessionId": Value::Null,
+                    }),
+                );
+                Some(Ok(json!({ "deactivated": true })))
+            }
+            "sessions.getActive" => {
+                let sid = self
+                    .active_session_by_window
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.get(&window_id).cloned());
+                Some(match sid {
+                    Some(id) => self.get_session(&id).map(|s| json!({ "session": s })),
+                    None => Ok(json!({ "session": Value::Null })),
+                })
+            }
+
+            // === Session metadata mutations (ALL return full `{ session }` per Zod!) ===
             "sessions.rename" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 let title = input.get("title").and_then(Value::as_str).unwrap_or("Untitled");
-                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    conn.execute(
-                        "UPDATE new_sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
-                        params![title, now_ms(), sid],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    Ok(json!({ "renamed": true, "title": title }))
-                }))
+                Some((|| {
+                    self.update_session_title(sid, title)?;
+                    let sess = self
+                        .get_session(sid)?
+                        .ok_or_else(|| format!("Session not found: {sid}"))?;
+                    Ok(json!({ "session": sess }))
+                })())
             }
             "sessions.togglePinned" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 let pinned = input.get("pinned").and_then(Value::as_bool);
-                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    let cur: i64 = conn
-                        .query_row("SELECT is_pinned FROM new_sessions WHERE id = ?1", params![sid], |r| r.get(0))
-                        .unwrap_or(0);
-                    let next = pinned.unwrap_or(cur == 0);
-                    conn.execute(
-                        "UPDATE new_sessions SET is_pinned = ?1, updated_at = ?2 WHERE id = ?3",
-                        params![if next { 1 } else { 0 }, now_ms(), sid],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    Ok(json!({ "isPinned": next }))
-                }))
-            }
-            "sessions.delete" => {
-                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    let _ = conn.execute("DELETE FROM deepchat_messages WHERE session_id = ?1", params![sid]);
-                    let _ = conn.execute("DELETE FROM deepchat_sessions WHERE id = ?1", params![sid]);
-                    let _ = conn.execute("DELETE FROM deepchat_tape_entries WHERE session_id = ?1", params![sid]);
-                    let changes = conn
-                        .execute("DELETE FROM new_sessions WHERE id = ?1", params![sid])
-                        .map_err(|e| e.to_string())?;
-                    Ok(json!({ "deleted": changes > 0 }))
-                }))
-            }
-            "sessions.clearMessages" => {
-                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    conn.execute("DELETE FROM deepchat_messages WHERE session_id = ?1", params![sid])
-                        .map_err(|e| e.to_string())?;
-                    Ok(json!({ "cleared": true }))
-                }))
-            }
-            "sessions.deleteMessage" => {
-                let mid = input.get("messageId").and_then(Value::as_str).unwrap_or("");
-                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    let changes = conn
-                        .execute("DELETE FROM deepchat_messages WHERE id = ?1", params![mid])
-                        .map_err(|e| e.to_string())?;
-                    Ok(json!({ "deleted": changes > 0 }))
-                }))
-            }
-            "sessions.editUserMessage" => {
-                let mid = input.get("messageId").and_then(Value::as_str).unwrap_or("");
-                let text = input.get("text").or_else(|| input.get("content")).and_then(Value::as_str).unwrap_or("");
-                let content = json!({ "text": text }).to_string();
-                Some(self.update_message_content(mid, &content, "sent", None).map(|_| json!({ "updated": true })))
-            }
-            "sessions.fork" => {
-                let src_id = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                let target_msg_id = input.get("targetMessageId").and_then(Value::as_str);
                 Some((|| {
-                    let src = self.get_session(src_id)?.ok_or_else(|| format!("session not found: {src_id}"))?;
-                    let forked = self.create_session(
-                        src["agentId"].as_str().unwrap_or("deepchat"),
-                        &format!("{} (Fork)", src["title"].as_str().unwrap_or("Chat")),
-                        src["projectDir"].as_str(),
-                        src["providerId"].as_str().unwrap_or(""),
-                        src["modelId"].as_str().unwrap_or(""),
-                        false,
-                    )?;
-                    let new_id = forked["id"].as_str().unwrap_or("");
-                    for msg in self.list_messages(src_id, 500)? {
-                        let role = msg["role"].as_str().unwrap_or("user");
-                        let content = msg["content"].as_str().unwrap_or("");
-                        let status = msg["status"].as_str().unwrap_or("sent");
-                        let _ = self.append_message(new_id, role, content, status, &msg["metadata"]);
-                        if target_msg_id.is_some_and(|t| msg["id"].as_str() == Some(t)) {
-                            break;
-                        }
-                    }
-                    Ok(json!({ "session": forked }))
+                    with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        let cur: i64 = conn
+                            .query_row(
+                                "SELECT is_pinned FROM new_sessions WHERE id = ?1",
+                                params![sid],
+                                |r| r.get(0),
+                            )
+                            .unwrap_or(0);
+                        let next = pinned.unwrap_or(cur == 0);
+                        conn.execute(
+                            "UPDATE new_sessions SET is_pinned = ?1, updated_at = ?2, revision = revision + 1 WHERE id = ?3",
+                            params![if next { 1 } else { 0 }, now_ms(), sid],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        Ok(())
+                    })?;
+                    self.emit(
+                        "sessions.updated",
+                        json!({ "sessionIds": [sid], "reason": "updated" }),
+                    );
+                    let sess = self
+                        .get_session(sid)?
+                        .ok_or_else(|| format!("Session not found: {sid}"))?;
+                    Ok(json!({ "session": sess }))
                 })())
             }
             "sessions.setModel" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 let pid = input.get("providerId").and_then(Value::as_str).unwrap_or("");
                 let mid = input.get("modelId").and_then(Value::as_str).unwrap_or("");
-                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    conn.execute(
-                        "INSERT INTO deepchat_sessions (id, provider_id, model_id, permission_mode, updated_at)
-                         VALUES (?1, ?2, ?3, 'full_access', ?4)
-                         ON CONFLICT(id) DO UPDATE SET provider_id = excluded.provider_id, model_id = excluded.model_id, updated_at = excluded.updated_at",
-                        params![sid, pid, mid, now_ms()],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    Ok(json!({ "updated": true }))
-                }))
+                Some((|| {
+                    let now = now_ms();
+                    with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        conn.execute(
+                            "INSERT INTO deepchat_sessions (id, provider_id, model_id, permission_mode)
+                             VALUES (?1, ?2, ?3, 'full_access')
+                             ON CONFLICT(id) DO UPDATE SET provider_id = excluded.provider_id, model_id = excluded.model_id",
+                            params![sid, pid, mid],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        let _ = conn.execute(
+                            "UPDATE new_sessions SET updated_at = ?1, revision = revision + 1 WHERE id = ?2",
+                            params![now, sid],
+                        );
+                        Ok(())
+                    })?;
+                    self.emit(
+                        "sessions.updated",
+                        json!({ "sessionIds": [sid], "reason": "updated" }),
+                    );
+                    let sess = self
+                        .get_session(sid)?
+                        .ok_or_else(|| format!("Session not found: {sid}"))?;
+                    Ok(json!({ "session": sess }))
+                })())
             }
             "sessions.setProjectDir" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 let dir = input.get("projectDir").and_then(Value::as_str);
-                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    conn.execute(
-                        "UPDATE new_sessions SET project_dir = ?1, updated_at = ?2 WHERE id = ?3",
-                        params![dir, now_ms(), sid],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    Ok(json!({ "updated": true }))
-                }))
+                Some((|| {
+                    with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        conn.execute(
+                            "UPDATE new_sessions SET project_dir = ?1, updated_at = ?2, revision = revision + 1 WHERE id = ?3",
+                            params![dir, now_ms(), sid],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        Ok(())
+                    })?;
+                    self.emit(
+                        "sessions.updated",
+                        json!({ "sessionIds": [sid], "reason": "updated" }),
+                    );
+                    let sess = self
+                        .get_session(sid)?
+                        .ok_or_else(|| format!("Session not found: {sid}"))?;
+                    Ok(json!({ "session": sess }))
+                })())
             }
             "sessions.getPermissionMode" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     let mode: String = conn
-                        .query_row("SELECT permission_mode FROM deepchat_sessions WHERE id = ?1", params![sid], |r| r.get(0))
+                        .query_row(
+                            "SELECT permission_mode FROM deepchat_sessions WHERE id = ?1",
+                            params![sid],
+                            |r| r.get(0),
+                        )
                         .unwrap_or_else(|_| "full_access".into());
-                    Ok(json!({ "mode": mode }))
+                    Ok(json!({ "mode": normalize_permission_mode(&mode) }))
                 }))
             }
             "sessions.setPermissionMode" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                let mode = input.get("mode").and_then(Value::as_str).unwrap_or("full_access");
+                let mode = normalize_permission_mode(
+                    input.get("mode").and_then(Value::as_str).unwrap_or("full_access"),
+                );
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     conn.execute(
-                        "INSERT INTO deepchat_sessions (id, provider_id, model_id, permission_mode, updated_at)
-                         VALUES (?1, '', '', ?2, ?3)
-                         ON CONFLICT(id) DO UPDATE SET permission_mode = excluded.permission_mode, updated_at = excluded.updated_at",
-                        params![sid, mode, now_ms()],
+                        "INSERT INTO deepchat_sessions (id, provider_id, model_id, permission_mode)
+                         VALUES (?1, '', '', ?2)
+                         ON CONFLICT(id) DO UPDATE SET permission_mode = excluded.permission_mode",
+                        params![sid, mode],
                     )
                     .map_err(|e| e.to_string())?;
-                    Ok(json!({ "mode": mode }))
+                    let _ = conn.execute(
+                        "UPDATE new_sessions SET updated_at = ?1, revision = revision + 1 WHERE id = ?2",
+                        params![now_ms(), sid],
+                    );
+                    Ok(json!({ "updated": true }))
                 }))
             }
             "sessions.getGenerationSettings" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                Some(self.get_session(sid).map(|s| {
-                    let gs = s
-                        .and_then(|v| v.get("generationSettings").cloned())
-                        .unwrap_or_else(|| json!({ "systemPrompt": "", "temperature": 0.6, "contextLength": 128000, "maxTokens": 8192, "timeout": 120000 }));
-                    json!({ "settings": gs })
+                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let gs = load_generation_settings(conn, sid)?;
+                    Ok(json!({ "settings": gs }))
                 }))
             }
             "sessions.updateGenerationSettings" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 let patch = input.get("settings").unwrap_or(input);
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    // Explicitly preserve 0.0 temperature!
-                    if let Some(sp) = patch.get("systemPrompt").and_then(Value::as_str) {
-                        let _ = conn.execute("UPDATE deepchat_sessions SET system_prompt = ?1 WHERE id = ?2", params![sp, sid]);
-                    }
-                    if let Some(t) = patch.get("temperature").and_then(Value::as_f64) {
-                        let _ = conn.execute("UPDATE deepchat_sessions SET temperature = ?1 WHERE id = ?2", params![t, sid]);
-                    }
-                    if let Some(tp) = patch.get("topP").and_then(Value::as_f64) {
-                        let _ = conn.execute("UPDATE deepchat_sessions SET top_p = ?1 WHERE id = ?2", params![tp, sid]);
-                    }
-                    if let Some(cl) = patch.get("contextLength").and_then(Value::as_i64) {
-                        let _ = conn.execute("UPDATE deepchat_sessions SET context_length = ?1 WHERE id = ?2", params![cl, sid]);
-                    }
-                    if let Some(mt) = patch.get("maxTokens").and_then(Value::as_i64) {
-                        let _ = conn.execute("UPDATE deepchat_sessions SET max_tokens = ?1 WHERE id = ?2", params![mt, sid]);
-                    }
-                    if let Some(tb) = patch.get("thinkingBudget").and_then(Value::as_i64) {
-                        let _ = conn.execute("UPDATE deepchat_sessions SET thinking_budget = ?1 WHERE id = ?2", params![tb, sid]);
-                    }
-                    if let Some(re) = patch.get("reasoningEffort").and_then(Value::as_str) {
-                        let _ = conn.execute("UPDATE deepchat_sessions SET reasoning_effort = ?1 WHERE id = ?2", params![re, sid]);
-                    }
-                    let _ = conn.execute("UPDATE deepchat_sessions SET updated_at = ?1 WHERE id = ?2", params![now_ms(), sid]);
-                    Ok(())
-                }).and_then(|_| {
-                    self.get_session(sid).map(|s| json!({ "settings": s.and_then(|v| v.get("generationSettings").cloned()).unwrap_or_else(|| json!({})) }))
+                    apply_generation_settings_patch(conn, sid, patch)?;
+                    let gs = load_generation_settings(conn, sid)?
+                        .unwrap_or_else(default_generation_settings);
+                    Ok(json!({ "settings": gs }))
                 }))
             }
-            "sessions.export" => {
+            "sessions.getDisabledAgentTools" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                let fmt = input.get("format").and_then(Value::as_str).unwrap_or("markdown");
-                Some((|| {
-                    let sess = self.get_session(sid)?.ok_or_else(|| format!("session not found: {sid}"))?;
-                    let msgs = self.list_messages(sid, 1000)?;
-                    let (filename, content) = export_session(&sess, &msgs, fmt)?;
-                    Ok(json!({ "filename": filename, "content": content }))
-                })())
+                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let raw: String = conn
+                        .query_row(
+                            "SELECT disabled_agent_tools FROM new_sessions WHERE id = ?1",
+                            params![sid],
+                            |r| r.get(0),
+                        )
+                        .unwrap_or_else(|_| "[]".into());
+                    let arr: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+                    Ok(json!({ "disabledAgentTools": arr }))
+                }))
             }
-            "sessions.getUsageDashboard" => Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                let (in_tok, out_tok, tot_tok, msg_cnt): (i64, i64, i64, i64) = conn
-                    .query_row(
-                        "SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), COALESCE(SUM(total_tokens), 0), COUNT(*) FROM deepchat_usage_stats",
-                        [],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            "sessions.updateDisabledAgentTools" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let tools: Vec<String> = input
+                    .get("disabledAgentTools")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+                    .unwrap_or_default();
+                let encoded = serde_json::to_string(&tools).unwrap_or_else(|_| "[]".into());
+                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    conn.execute(
+                        "UPDATE new_sessions SET disabled_agent_tools = ?1, updated_at = ?2, revision = revision + 1 WHERE id = ?3",
+                        params![encoded, now_ms(), sid],
                     )
-                    .unwrap_or((0, 0, 0, 0));
-                let mut stmt = conn
-                    .prepare("SELECT usage_date, SUM(input_tokens), SUM(output_tokens), SUM(total_tokens), COUNT(*) FROM deepchat_usage_stats GROUP BY usage_date ORDER BY usage_date ASC LIMIT 90")
                     .map_err(|e| e.to_string())?;
-                let daily: Vec<Value> = stmt
-                    .query_map([], |r| {
-                        Ok(json!({
-                            "date": r.get::<_, String>(0)?,
-                            "inputTokens": r.get::<_, i64>(1)?,
-                            "outputTokens": r.get::<_, i64>(2)?,
-                            "totalTokens": r.get::<_, i64>(3)?,
-                            "messageCount": r.get::<_, i64>(4)?,
-                        }))
-                    })
-                    .map_err(|e| e.to_string())?
-                    .flatten()
-                    .collect();
-                Ok(json!({
-                    "dashboard": {
-                        "summary": {
-                            "inputTokens": in_tok,
-                            "outputTokens": out_tok,
-                            "totalTokens": tot_tok,
-                            "messageCount": msg_cnt,
-                        },
-                        "daily": daily,
-                        "providers": [],
-                        "models": [],
-                    }
+                    Ok(json!({ "disabledAgentTools": tools }))
                 }))
-            })),
-            "sessions.getContextOccupancy" => {
+            }
+            "sessions.setToolMode" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let ovr = input
+                    .get("override")
+                    .and_then(Value::as_str)
+                    .filter(|s| matches!(*s, "agent" | "prompt"));
                 Some((|| {
-                    let msgs = self.list_messages(sid, 500)?;
-                    let tokens: usize = msgs.iter().map(|m| estimate_tokens(&extract_message_display_text(m))).sum();
-                    Ok(json!({
-                        "snapshot": {
-                            "freshness": "current",
-                            "source": "estimated",
-                            "occupiedTokens": tokens,
-                            "contextWindowTokens": 128000,
-                            "requestSeq": 1,
-                            "manifestEntryId": Value::Null,
-                            "providerAttemptEntryId": Value::Null,
-                            "measuredAt": now_ms(),
-                        }
-                    }))
-                })())
-            }
-            "sessions.listTapeInspectorPage" => {
-                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(50).clamp(1, 200);
-                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    let mut stmt = conn
-                        .prepare("SELECT entry_id, kind, name, source_type, source_id, created_at FROM deepchat_tape_entries WHERE session_id = ?1 ORDER BY entry_id ASC LIMIT ?2")
-                        .map_err(|e| e.to_string())?;
-                    let records: Vec<Value> = stmt
-                        .query_map(params![sid, limit], |r| {
-                            let eid: i64 = r.get(0)?;
-                            let kind: String = r.get(1)?;
-                            Ok(json!({
-                                "recordType": "fact",
-                                "key": format!("entry:{eid}"),
-                                "entryId": eid,
-                                "kind": kind,
-                                "family": "other",
-                                "name": r.get::<_, Option<String>>(2)?,
-                                "sourceType": r.get::<_, Option<String>>(3)?,
-                                "sourceId": r.get::<_, Option<String>>(4)?,
-                                "createdAt": r.get::<_, i64>(5)?,
-                            }))
-                        })
-                        .map_err(|e| e.to_string())?
-                        .flatten()
-                        .collect();
-                    Ok(json!({ "records": records, "hasMore": false, "nextCursor": Value::Null }))
-                }))
-            }
-            "sessions.listMessageTraces" => {
-                let mid = input.get("messageId").and_then(Value::as_str).unwrap_or("");
-                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    let mut stmt = conn
-                        .prepare("SELECT id, message_id, provider_id, model_id, endpoint, headers_json, body_json, truncated, created_at FROM deepchat_message_traces WHERE message_id = ?1 ORDER BY created_at ASC")
-                        .map_err(|e| e.to_string())?;
-                    let traces: Vec<Value> = stmt
-                        .query_map(params![mid], |r| {
-                            Ok(json!({
-                                "id": r.get::<_, String>(0)?,
-                                "messageId": r.get::<_, String>(1)?,
-                                "providerId": r.get::<_, String>(2)?,
-                                "modelId": r.get::<_, String>(3)?,
-                                "endpoint": r.get::<_, String>(4)?,
-                                "headersJson": r.get::<_, String>(5)?,
-                                "bodyJson": r.get::<_, String>(6)?,
-                                "truncated": r.get::<_, i64>(7)? != 0,
-                                "createdAt": r.get::<_, i64>(8)?,
-                            }))
-                        })
-                        .map_err(|e| e.to_string())?
-                        .flatten()
-                        .collect();
-                    Ok(json!({ "traces": traces }))
-                }))
-            }
-            "sessions.searchHistory" => {
-                let query = input.get("query").and_then(Value::as_str).unwrap_or("").trim();
-                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    let pat = format!("%{}%", query);
-                    let mut stmt = conn
-                        .prepare(
-                            "SELECT m.id, m.session_id, s.title, m.role, m.content, m.created_at
-                             FROM deepchat_messages m JOIN new_sessions s ON s.id = m.session_id
-                             WHERE m.content LIKE ?1 ORDER BY m.created_at DESC LIMIT 50",
+                    with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        conn.execute(
+                            "UPDATE new_sessions SET tool_mode_override = ?1, updated_at = ?2, revision = revision + 1 WHERE id = ?3",
+                            params![ovr, now_ms(), sid],
                         )
                         .map_err(|e| e.to_string())?;
-                    let hits: Vec<Value> = stmt
-                        .query_map(params![pat], |r| {
-                            Ok(json!({
-                                "messageId": r.get::<_, String>(0)?,
-                                "sessionId": r.get::<_, String>(1)?,
-                                "sessionTitle": r.get::<_, String>(2)?,
-                                "role": r.get::<_, String>(3)?,
-                                "snippet": r.get::<_, String>(4)?.chars().take(200).collect::<String>(),
-                                "createdAt": r.get::<_, i64>(5)?,
-                            }))
-                        })
-                        .map_err(|e| e.to_string())?
-                        .flatten()
-                        .collect();
-                    Ok(json!({ "hits": hits, "results": hits }))
+                        Ok(())
+                    })?;
+                    self.emit(
+                        "sessions.updated",
+                        json!({ "sessionIds": [sid], "reason": "updated" }),
+                    );
+                    let sess = self
+                        .get_session(sid)?
+                        .ok_or_else(|| format!("Session not found: {sid}"))?;
+                    Ok(json!({ "session": sess }))
+                })())
+            }
+            "sessions.getSubagentEnabled" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let en: i64 = conn
+                        .query_row(
+                            "SELECT subagent_enabled FROM new_sessions WHERE id = ?1",
+                            params![sid],
+                            |r| r.get(0),
+                        )
+                        .unwrap_or(0);
+                    Ok(json!({ "enabled": en != 0 }))
                 }))
             }
-            // === Orchestration ===
-            "orchestration.getCapability" => Some(Ok(json!({
-                "capability": {
-                    "supported": true,
-                    "policy": "explicit",
-                    "maxConcurrentDelegations": 4,
-                }
-            }))),
-            "orchestration.setPolicy" => {
+            "sessions.setSubagentEnabled" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                let policy = input.get("policy").and_then(Value::as_str).unwrap_or("explicit");
+                let en = input.get("enabled").and_then(Value::as_bool).unwrap_or(false);
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    let _ = conn.execute(
-                        "UPDATE new_sessions SET orchestration_policy = ?1, updated_at = ?2 WHERE id = ?3",
-                        params![policy, now_ms(), sid],
+                    conn.execute(
+                        "UPDATE new_sessions SET subagent_enabled = ?1, updated_at = ?2 WHERE id = ?3",
+                        params![if en { 1 } else { 0 }, now_ms(), sid],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    Ok(json!({ "enabled": en }))
+                }))
+            }
+
+            // === Message mutations & retry & fork ===
+            "sessions.delete" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                Some(self.delete_session_internal(sid).map(|_| json!({ "deleted": true })))
+            }
+            "sessions.clearMessages" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                Some((|| {
+                    let removed: Vec<String> = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        let mut stmt = conn
+                            .prepare("SELECT id FROM deepchat_messages WHERE session_id = ?1")
+                            .map_err(|e| e.to_string())?;
+                        let ids: Vec<String> = stmt
+                            .query_map(params![sid], |r| r.get(0))
+                            .map_err(|e| e.to_string())?
+                            .flatten()
+                            .collect();
+                        let _ = conn.execute(
+                            "DELETE FROM deepchat_assistant_blocks WHERE message_id IN (SELECT id FROM deepchat_messages WHERE session_id = ?1)",
+                            params![sid],
+                        );
+                        conn.execute("DELETE FROM deepchat_messages WHERE session_id = ?1", params![sid])
+                            .map_err(|e| e.to_string())?;
+                        let _ = conn.execute("DELETE FROM deepchat_pending_inputs WHERE session_id = ?1", params![sid]);
+                        let _ = conn.execute(
+                            "UPDATE new_sessions SET updated_at = ?1, revision = revision + 1 WHERE id = ?2",
+                            params![now_ms(), sid],
+                        );
+                        Ok(ids)
+                    })?;
+                    self.emit(
+                        "sessions.messages.changed",
+                        json!({
+                            "sessionId": sid,
+                            "messages": [],
+                            "removedMessageIds": removed,
+                            "version": now_ms(),
+                        }),
                     );
+                    Ok(json!({ "cleared": true }))
+                })())
+            }
+            "sessions.deleteMessage" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let mid = input.get("messageId").and_then(Value::as_str).unwrap_or("");
+                Some((|| {
+                    with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        let _ = conn.execute(
+                            "DELETE FROM deepchat_assistant_blocks WHERE message_id = ?1",
+                            params![mid],
+                        );
+                        conn.execute("DELETE FROM deepchat_messages WHERE id = ?1", params![mid])
+                            .map_err(|e| e.to_string())?;
+                        Ok(())
+                    })?;
+                    if !sid.is_empty() {
+                        self.emit(
+                            "sessions.messages.changed",
+                            json!({
+                                "sessionId": sid,
+                                "messages": [],
+                                "removedMessageIds": [mid],
+                                "version": now_ms(),
+                            }),
+                        );
+                    }
+                    Ok(json!({ "deleted": true }))
+                })())
+            }
+            "sessions.editUserMessage" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let mid = input.get("messageId").and_then(Value::as_str).unwrap_or("");
+                let text = input
+                    .get("text")
+                    .or_else(|| input.get("content"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let inline_items = input.get("inlineItems").cloned();
+                Some((|| {
+                    let existing = self
+                        .get_message(mid)?
+                        .ok_or_else(|| format!("Message not found: {mid}"))?;
+                    let mut parsed: Value = existing
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .and_then(|s| serde_json::from_str(s).ok())
+                        .unwrap_or_else(|| json!({ "text": "", "files": [], "links": [], "search": false, "think": false }));
+                    if let Some(obj) = parsed.as_object_mut() {
+                        obj.insert("text".into(), json!(text));
+                        if let Some(items) = inline_items {
+                            obj.insert("inlineItems".into(), items);
+                        }
+                    } else {
+                        parsed = json!({ "text": text });
+                    }
+                    self.update_message_content(mid, &parsed.to_string(), "sent", None)?;
+                    let updated = self
+                        .get_message(mid)?
+                        .ok_or_else(|| format!("Message disappeared: {mid}"))?;
+                    let eff_sid = if sid.is_empty() {
+                        updated["sessionId"].as_str().unwrap_or("")
+                    } else {
+                        sid
+                    };
+                    self.emit(
+                        "sessions.messages.changed",
+                        json!({
+                            "sessionId": eff_sid,
+                            "messages": [&updated],
+                            "version": now_ms(),
+                        }),
+                    );
+                    Ok(json!({ "message": updated }))
+                })())
+            }
+            "sessions.retryMessage" => Some(self.handle_retry_message(input)),
+            "sessions.fork" => Some(self.handle_fork_session(input)),
+
+            // === Pending input queue (ALL 10+ routes) ===
+            "sessions.listPendingInputs" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                Some(self.list_pending_inputs_internal(sid))
+            }
+            "sessions.queuePendingInput" | "sessions.enqueuePendingInput" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let content = input.get("content").unwrap_or(&Value::Null);
+                Some(self.queue_pending_input_internal(sid, content, "queue"))
+            }
+            "sessions.updateQueuedInput" | "sessions.updatePendingInput" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let item_id = input
+                    .get("itemId")
+                    .or_else(|| input.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let content = input.get("content").unwrap_or(&Value::Null);
+                Some(self.update_pending_input_internal(sid, item_id, content))
+            }
+            "sessions.moveQueuedInput" | "sessions.movePendingInput" | "sessions.reorderPendingInputs" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let item_id = input
+                    .get("itemId")
+                    .or_else(|| input.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let to_index = input.get("toIndex").and_then(Value::as_u64).unwrap_or(0) as usize;
+                Some(self.move_pending_input_internal(sid, item_id, to_index))
+            }
+            "sessions.convertPendingInputToSteer"
+            | "sessions.steerPendingInput"
+            | "sessions.promotePendingInput" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let item_id = input
+                    .get("itemId")
+                    .or_else(|| input.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                Some(self.convert_pending_to_steer_internal(sid, item_id))
+            }
+            "sessions.deletePendingInput" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let item_id = input
+                    .get("itemId")
+                    .or_else(|| input.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                Some((|| {
+                    with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        conn.execute(
+                            "DELETE FROM deepchat_pending_inputs WHERE id = ?1 AND session_id = ?2",
+                            params![item_id, sid],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        Ok(())
+                    })?;
+                    self.emit_pending_inputs_changed(sid);
+                    Ok(json!({ "deleted": true }))
+                })())
+            }
+            "sessions.clearPendingInputs" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                Some((|| {
+                    with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        conn.execute(
+                            "DELETE FROM deepchat_pending_inputs WHERE session_id = ?1",
+                            params![sid],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        Ok(())
+                    })?;
+                    self.emit_pending_inputs_changed(sid);
+                    Ok(json!({ "cleared": true }))
+                })())
+            }
+            "sessions.resumePendingQueue" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                Some(self.resume_pending_queue_internal(sid, None).map(|started| {
+                    json!({ "started": started })
+                }))
+            }
+            "sessions.retryPendingQueueInput" | "sessions.consumePendingInput" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let item_id = input
+                    .get("itemId")
+                    .or_else(|| input.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                Some((|| {
+                    let updated = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        let ch = conn
+                            .execute(
+                                "UPDATE deepchat_pending_inputs SET state = 'pending', updated_at = ?1 WHERE id = ?2 AND session_id = ?3",
+                                params![now_ms(), item_id, sid],
+                            )
+                            .map_err(|e| e.to_string())?;
+                        Ok(ch > 0)
+                    })?;
+                    let started = if updated {
+                        self.resume_pending_queue_internal(sid, Some(item_id))?
+                    } else {
+                        false
+                    };
+                    Ok(json!({ "accepted": updated, "started": started }))
+                })())
+            }
+            "sessions.resolveBlockedPendingInput" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let item_id = input.get("itemId").and_then(Value::as_str).unwrap_or("");
+                let action = input.get("action").and_then(Value::as_str).unwrap_or("retry");
+                Some(self.resolve_blocked_pending_input_internal(sid, item_id, action))
+            }
+
+            // === Context compaction & occupancy ===
+            "sessions.compact" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                Some(self.handle_compact_session(sid).await)
+            }
+            "sessions.getCompactionSnapshot" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                Some(self.get_compaction_snapshot_internal(sid))
+            }
+            "sessions.getContextOccupancy" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                Some(self.get_context_occupancy_internal(sid))
+            }
+
+            // === References & history search ===
+            "sessions.searchReferenceCandidates" | "sessions.listTapeReferences" => {
+                let project_dir = input.get("projectDir").and_then(Value::as_str);
+                let query = input.get("query").and_then(Value::as_str).unwrap_or("").trim();
+                let exclude = input.get("excludeSessionId").and_then(Value::as_str);
+                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let q_lower = query.to_ascii_lowercase();
+                    let mut stmt = conn
+                        .prepare(
+                            "SELECT id, title, project_dir, agent_id, updated_at
+                             FROM new_sessions WHERE is_draft = 0
+                             ORDER BY updated_at DESC LIMIT 200",
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let mut items = Vec::new();
+                    let rows = stmt
+                        .query_map([], |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, Option<String>>(2)?,
+                                r.get::<_, String>(3)?,
+                                r.get::<_, i64>(4)?,
+                            ))
+                        })
+                        .map_err(|e| e.to_string())?;
+                    for (id, title, pdir, aid, updated_at) in rows.flatten() {
+                        if exclude == Some(id.as_str()) {
+                            continue;
+                        }
+                        if let Some(req_dir) = project_dir.filter(|s| !s.is_empty()) {
+                            if pdir.as_deref() != Some(req_dir) {
+                                continue;
+                            }
+                        }
+                        if !q_lower.is_empty() && !title.to_ascii_lowercase().contains(&q_lower) {
+                            continue;
+                        }
+                        items.push(json!({
+                            "sessionId": id,
+                            "title": title,
+                            "projectDir": pdir,
+                            "agentId": aid,
+                            "updatedAt": updated_at,
+                        }));
+                        if items.len() >= 20 {
+                            break;
+                        }
+                    }
+                    Ok(json!({ "items": items }))
+                }))
+            }
+            "sessions.resolveReference" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let row = conn
+                        .query_row(
+                            "SELECT id, title, project_dir FROM new_sessions WHERE id = ?1",
+                            params![sid],
+                            |r| {
+                                Ok((
+                                    r.get::<_, String>(0)?,
+                                    r.get::<_, String>(1)?,
+                                    r.get::<_, Option<String>>(2)?,
+                                ))
+                            },
+                        )
+                        .optional()
+                        .map_err(|e| e.to_string())?
+                        .ok_or_else(|| format!("Session not found: {sid}"))?;
+                    let (incarnation, _) = tape_incarnation_and_max(conn, sid);
                     Ok(json!({
-                        "applied": true,
-                        "policy": policy,
-                        "capability": { "supported": true, "policy": policy, "maxConcurrentDelegations": 4 },
+                        "reference": {
+                            "sessionId": row.0,
+                            "title": row.1,
+                            "projectDir": row.2,
+                            "tapeIncarnationId": incarnation,
+                        }
                     }))
                 }))
             }
-            "orchestration.liveDelegation.list" => {
-                let psid = input.get("parentSessionId").and_then(Value::as_str).unwrap_or("");
-                let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(50);
+            "sessions.searchHistory" => Some(self.handle_search_history(input)),
+            "sessions.getSearchResults" => {
+                let mid = input.get("messageId").and_then(Value::as_str).unwrap_or("");
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    let mut stmt = conn
-                        .prepare("SELECT id, parent_session_id, child_session_id, target_agent_id, title, status, created_at, updated_at FROM live_delegations WHERE parent_session_id = ?1 ORDER BY updated_at DESC LIMIT ?2")
-                        .map_err(|e| e.to_string())?;
-                    let delegations: Vec<Value> = stmt
-                        .query_map(params![psid, limit], |r| {
-                            Ok(json!({
-                                "id": r.get::<_, String>(0)?,
-                                "parentSessionId": r.get::<_, String>(1)?,
-                                "childSessionId": r.get::<_, Option<String>>(2)?,
-                                "targetAgentId": r.get::<_, Option<String>>(3)?,
-                                "title": r.get::<_, String>(4)?,
-                                "status": r.get::<_, String>(5)?,
-                                "createdAt": r.get::<_, i64>(6)?,
-                                "updatedAt": r.get::<_, i64>(7)?,
-                            }))
-                        })
-                        .map_err(|e| e.to_string())?
-                        .flatten()
-                        .collect();
-                    Ok(json!({ "delegations": delegations }))
+                    let raw: Option<String> = conn
+                        .query_row(
+                            "SELECT results_json FROM deepchat_message_search_results WHERE message_id = ?1 ORDER BY created_at DESC LIMIT 1",
+                            params![mid],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten();
+                    let results: Value = raw
+                        .and_then(|s| serde_json::from_str(&s).ok())
+                        .filter(Value::is_array)
+                        .unwrap_or_else(|| json!([]));
+                    Ok(json!({ "results": results }))
                 }))
             }
-            // === Artifacts / Media / Audio ===
+
+            // === Tape Inspector (ALL 9 routes) ===
+            "sessions.getTapeContext" => Some(self.handle_get_tape_context(input)),
+            "sessions.listTapeInspectorPage" => Some(self.handle_list_tape_inspector_page(input)),
+            "sessions.listTapeInspectorEvidence" => {
+                Some(self.handle_list_tape_inspector_evidence(input))
+            }
+            "sessions.resolveTapeInspectorEvidenceEntries" => {
+                Some(self.handle_resolve_tape_inspector_evidence_entries(input))
+            }
+            "sessions.getTapeInspectorRecordDetail" | "sessions.getTapeInspectorEntry" => {
+                Some(self.handle_get_tape_inspector_record_detail(input))
+            }
+            "sessions.exportTapeInspectorSupportTrace" => {
+                Some(self.handle_export_tape_inspector_support_trace(input))
+            }
+            "sessions.subscribeTapeInspectorHead" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let sub_id = input
+                    .get("subscriptionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if !sub_id.is_empty() && !sid.is_empty() {
+                    if let Ok(mut g) = self.tape_subscriptions.lock() {
+                        g.insert(sub_id.to_string(), sid.to_string());
+                    }
+                }
+                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let (incarnation, max_id) = tape_incarnation_and_max(conn, sid);
+                    Ok(json!({
+                        "subscribed": true,
+                        "tapeIncarnationId": incarnation,
+                        "maxEntryId": max_id,
+                    }))
+                }))
+            }
+            "sessions.unsubscribeTapeInspectorHead" => {
+                let sub_id = input
+                    .get("subscriptionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if let Ok(mut g) = self.tape_subscriptions.lock() {
+                    g.remove(sub_id);
+                }
+                Some(Ok(json!({ "unsubscribed": true })))
+            }
+            "sessions.listMessageTraces" => Some(self.handle_list_message_traces(input)),
+
+            // === Agents, transfer, translation, usage & export ===
+            "sessions.getAgents" => Some(self.handle_get_agents()),
+            "sessions.getAgentTransferImpact" => {
+                let aid = input.get("agentId").and_then(Value::as_str).unwrap_or("");
+                Some(self.handle_agent_transfer_impact(aid))
+            }
+            "sessions.moveAgentSessions" => {
+                let from_id = input.get("fromAgentId").and_then(Value::as_str).unwrap_or("");
+                let to_id = input.get("toAgentId").and_then(Value::as_str).unwrap_or("");
+                Some(self.handle_move_agent_sessions(from_id, to_id))
+            }
+            "sessions.deleteAgentSessions" => {
+                let aid = input.get("agentId").and_then(Value::as_str).unwrap_or("");
+                Some(self.handle_delete_agent_sessions(aid))
+            }
+            "sessions.moveToAgent" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let to_id = input.get("toAgentId").and_then(Value::as_str).unwrap_or("");
+                Some((|| {
+                    with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        conn.execute(
+                            "UPDATE new_sessions SET agent_id = ?1, updated_at = ?2, revision = revision + 1 WHERE id = ?3",
+                            params![to_id, now_ms(), sid],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        Ok(())
+                    })?;
+                    self.emit(
+                        "sessions.updated",
+                        json!({ "sessionIds": [sid], "reason": "updated" }),
+                    );
+                    let sess = self
+                        .get_session(sid)?
+                        .ok_or_else(|| format!("Session not found: {sid}"))?;
+                    Ok(json!({ "session": sess }))
+                })())
+            }
+            "sessions.translateText" => Some(self.handle_translate_text(input).await),
+            "sessions.getUsageDashboard" => Some(self.handle_usage_dashboard()),
+            "sessions.export" => Some(self.handle_export_session(input)),
+            "sessions.exportToObsidian" => Some(self.handle_export_to_obsidian(input)),
+
+            // === ACP session options ===
+            "sessions.getAcpWorkdir" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let wd: Option<String> = conn
+                        .query_row(
+                            "SELECT COALESCE(a.workdir, s.project_dir) FROM new_sessions s LEFT JOIN acp_sessions a ON a.id = s.id WHERE s.id = ?1",
+                            params![sid],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten();
+                    Ok(json!({ "workdir": wd }))
+                }))
+            }
+            "sessions.setAcpWorkdir" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let wd = input.get("workdir").and_then(Value::as_str).unwrap_or("");
+                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let now = now_ms();
+                    let _ = conn.execute(
+                        "UPDATE new_sessions SET project_dir = ?1, updated_at = ?2 WHERE id = ?3",
+                        params![wd, now, sid],
+                    );
+                    let _ = conn.execute(
+                        "INSERT INTO acp_sessions (id, agent_id, workdir, status, config_json, created_at, updated_at)
+                         VALUES (?1, 'acp', ?2, 'idle', '{}', ?3, ?3)
+                         ON CONFLICT(id) DO UPDATE SET workdir = excluded.workdir, updated_at = excluded.updated_at",
+                        params![sid, wd, now],
+                    );
+                    Ok(json!({ "workdir": wd }))
+                }))
+            }
+            "sessions.getAcpSessionCommands" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let cfg_raw: Option<String> = conn
+                        .query_row(
+                            "SELECT config_json FROM acp_sessions WHERE id = ?1",
+                            params![sid],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten();
+                    let commands = cfg_raw
+                        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                        .and_then(|v| v.get("commands").cloned())
+                        .filter(Value::is_array)
+                        .unwrap_or_else(|| json!([]));
+                    Ok(json!({ "commands": commands }))
+                }))
+            }
+            "sessions.getAcpSessionConfigOptions" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let cfg_raw: Option<String> = conn
+                        .query_row(
+                            "SELECT config_json FROM acp_sessions WHERE id = ?1",
+                            params![sid],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten();
+                    let state = cfg_raw
+                        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                        .and_then(|v| v.get("configState").cloned())
+                        .filter(|v| v.is_object())
+                        .unwrap_or(Value::Null);
+                    Ok(json!({ "state": state }))
+                }))
+            }
+            "sessions.setAcpSessionConfigOption" => {
+                let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let config_id = input.get("configId").and_then(Value::as_str).unwrap_or("");
+                let val = input.get("value").cloned().unwrap_or(Value::Null);
+                Some((|| {
+                    let (state, agent_id, workdir) =
+                        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                            let row: Option<(String, Option<String>, String)> = conn
+                                .query_row(
+                                    "SELECT agent_id, workdir, config_json FROM acp_sessions WHERE id = ?1",
+                                    params![sid],
+                                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                                )
+                                .optional()
+                                .ok()
+                                .flatten();
+                            let (aid, wd, raw_cfg) =
+                                row.unwrap_or_else(|| ("acp".into(), None, "{}".into()));
+                            let mut cfg: Value =
+                                serde_json::from_str(&raw_cfg).unwrap_or_else(|_| json!({}));
+                            if let Some(opts) = cfg
+                                .pointer_mut("/configState/options")
+                                .and_then(Value::as_array_mut)
+                            {
+                                for opt in opts {
+                                    if opt.get("id").and_then(Value::as_str) == Some(config_id) {
+                                        opt["currentValue"] = val.clone();
+                                    }
+                                }
+                            }
+                            let now = now_ms();
+                            let _ = conn.execute(
+                                "INSERT INTO acp_sessions (id, agent_id, workdir, status, config_json, created_at, updated_at)
+                                 VALUES (?1, ?2, ?3, 'idle', ?4, ?5, ?5)
+                                 ON CONFLICT(id) DO UPDATE SET config_json = excluded.config_json, updated_at = excluded.updated_at",
+                                params![sid, aid, wd, cfg.to_string(), now],
+                            );
+                            let state = cfg
+                                .get("configState")
+                                .cloned()
+                                .filter(|v| v.is_object())
+                                .unwrap_or(Value::Null);
+                            Ok((state, aid, wd.unwrap_or_default()))
+                        })?;
+                    if state.is_object() {
+                        self.emit(
+                            "sessions.acp.configOptions.ready",
+                            json!({
+                                "conversationId": sid,
+                                "agentId": agent_id,
+                                "workdir": workdir,
+                                "configState": state,
+                                "version": now_ms(),
+                            }),
+                        );
+                    }
+                    Ok(json!({ "state": state }))
+                })())
+            }
+
+            // === Orchestration (ALL 5 routes, strictly matching orchestration.routes.ts!) ===
+            "orchestration.getCapability" => Some(self.handle_orchestration_get_capability(input)),
+            "orchestration.setPolicy" => Some(self.handle_orchestration_set_policy(input)),
+            "orchestration.liveDelegation.list" => {
+                Some(self.handle_orchestration_list_delegations(input))
+            }
+            "orchestration.liveDelegation.inspect" => {
+                Some(self.handle_orchestration_inspect_delegation(input))
+            }
+            "orchestration.liveDelegation.interrupt" => {
+                Some(self.handle_orchestration_interrupt_delegation(input))
+            }
+
+            // === Artifacts (S02 sandboxed strict ArtifactId routes!) ===
             "artifacts.describe" => {
-                let p = input.get("path").and_then(Value::as_str).unwrap_or("");
-                let path = Path::new(p);
-                let exists = path.is_file();
-                let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-                Some(Ok(json!({ "exists": exists, "size": size, "path": p })))
+                let id = input.get("id").and_then(Value::as_str).unwrap_or("");
+                Some(self.describe_artifact(id).map(|artifact| json!({ "artifact": artifact })))
             }
             "artifacts.read" => {
-                let p = input.get("path").and_then(Value::as_str).unwrap_or("");
-                Some(std::fs::read_to_string(p).map(|c| json!({ "content": c })).map_err(|e| e.to_string()))
+                let id = input.get("id").and_then(Value::as_str).unwrap_or("");
+                Some(self.describe_artifact(id).map(|artifact| json!({ "artifact": artifact })))
             }
             "artifacts.delete" => {
-                let p = input.get("path").and_then(Value::as_str).unwrap_or("");
-                let ok = std::fs::remove_file(p).is_ok();
-                Some(Ok(json!({ "deleted": ok })))
+                let id = input.get("id").and_then(Value::as_str).unwrap_or("");
+                Some(self.delete_artifact(id).map(|_| json!({ "deleted": true })))
             }
-            "media.generateImage" | "media.generateVideo" | "media.synthesizeSpeech" => {
-                Some(Ok(json!({ "status": "unsupported_without_media_provider", "artifacts": [] })))
-            }
-            "audio.transcribeUpload" | "audio.transcribeArtifact" => {
-                Some(Ok(json!({ "text": "", "language": "auto" })))
-            }
-            // Catch-all for remaining sessions.* auxiliary routes
-            r if r.starts_with("sessions.") => Some(Ok(json!({ "ok": true }))),
+
+            // === Media Generation (K04 — exact routes!) ===
+            "images.generate" => Some(self.handle_images_generate(input).await),
+            "speech.generate" => Some(self.handle_speech_generate(input).await),
+            "videos.generate" => Some(self.handle_videos_generate(input).await),
+
+            // === Audio Transcription (K04 — exact routes!) ===
+            "audio.transcribeUpload" => Some(self.handle_audio_transcribe_upload(input).await),
+            "audio.transcribeArtifact" => Some(self.handle_audio_transcribe_artifact(input).await),
+
             _ => None,
         }
     }
+
+    fn handle_sessions_create(&self, input: &Value, window_id: i32) -> Result<Value, String> {
+        let agent_id = input.get("agentId").and_then(Value::as_str).unwrap_or("deepchat");
+        let draft_id = input
+            .get("draftSessionId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let message = input.get("message").and_then(Value::as_str).unwrap_or("");
+        let files: Vec<Value> = input
+            .get("files")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let project_dir = input.get("projectDir").and_then(Value::as_str);
+        let raw_pid = input.get("providerId").and_then(Value::as_str).unwrap_or("");
+        let raw_mid = input.get("modelId").and_then(Value::as_str).unwrap_or("");
+        let (provider_id, model_id) = self.resolve_default_model_pair(agent_id, raw_pid, raw_mid);
+        let perm_mode = normalize_permission_mode(
+            input
+                .get("permissionMode")
+                .and_then(Value::as_str)
+                .unwrap_or("full_access"),
+        );
+        let active_skills: Vec<String> = input
+            .get("activeSkills")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+            .unwrap_or_default();
+        let disabled_tools: Vec<String> = input
+            .get("disabledAgentTools")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+            .unwrap_or_default();
+        let orch_policy = normalize_orchestration_policy(
+            input
+                .get("orchestrationPolicy")
+                .and_then(Value::as_str)
+                .unwrap_or("explicit"),
+        );
+        let tool_mode_override = input
+            .get("toolModeOverride")
+            .and_then(Value::as_str)
+            .filter(|s| matches!(*s, "agent" | "prompt"));
+        let title = input
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| derive_title_from_message(message));
+
+        let now = now_ms();
+        let skills_json = serde_json::to_string(&active_skills).unwrap_or_else(|_| "[]".into());
+        let disabled_json = serde_json::to_string(&disabled_tools).unwrap_or_else(|_| "[]".into());
+
+        let session_id = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let sid = if let Some(did) = draft_id {
+                let exists: bool = conn
+                    .query_row(
+                        "SELECT 1 FROM new_sessions WHERE id = ?1",
+                        params![did],
+                        |_| Ok(true),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false);
+                if exists {
+                    conn.execute(
+                        "UPDATE new_sessions
+                         SET agent_id = ?1, title = ?2, project_dir = COALESCE(?3, project_dir),
+                             is_draft = 0, active_skills = ?4, disabled_agent_tools = ?5,
+                             orchestration_policy = ?6, tool_mode_override = ?7,
+                             updated_at = ?8, revision = revision + 1
+                         WHERE id = ?9",
+                        params![
+                            agent_id,
+                            title,
+                            project_dir,
+                            skills_json,
+                            disabled_json,
+                            orch_policy,
+                            tool_mode_override,
+                            now,
+                            did,
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    did.to_string()
+                } else {
+                    let new_id = format!("sess-{}", uuid::Uuid::new_v4());
+                    conn.execute(
+                        "INSERT INTO new_sessions (id, agent_id, title, project_dir, is_pinned, is_draft, active_skills, disabled_agent_tools, orchestration_policy, tool_mode_override, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?6, ?7, ?8, ?9, ?9)",
+                        params![new_id, agent_id, title, project_dir, skills_json, disabled_json, orch_policy, tool_mode_override, now],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    new_id
+                }
+            } else {
+                let new_id = format!("sess-{}", uuid::Uuid::new_v4());
+                conn.execute(
+                    "INSERT INTO new_sessions (id, agent_id, title, project_dir, is_pinned, is_draft, active_skills, disabled_agent_tools, orchestration_policy, tool_mode_override, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?6, ?7, ?8, ?9, ?9)",
+                    params![new_id, agent_id, title, project_dir, skills_json, disabled_json, orch_policy, tool_mode_override, now],
+                )
+                .map_err(|e| e.to_string())?;
+                new_id
+            };
+
+            conn.execute(
+                "INSERT INTO deepchat_sessions (id, provider_id, model_id, permission_mode)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(id) DO UPDATE SET
+                   provider_id = CASE WHEN excluded.provider_id != '' THEN excluded.provider_id ELSE deepchat_sessions.provider_id END,
+                   model_id = CASE WHEN excluded.model_id != '' THEN excluded.model_id ELSE deepchat_sessions.model_id END,
+                   permission_mode = excluded.permission_mode",
+                params![sid, provider_id, model_id, perm_mode],
+            )
+            .map_err(|e| e.to_string())?;
+
+            if let Some(gs) = input.get("generationSettings").filter(|v| v.is_object()) {
+                apply_generation_settings_patch(conn, &sid, gs)?;
+            }
+
+            append_tape_entry(
+                conn,
+                &sid,
+                "event",
+                Some("session.created"),
+                Some("session"),
+                Some(&sid),
+                &json!({ "agentId": agent_id, "providerId": provider_id, "modelId": model_id }),
+                now,
+            );
+            Ok(sid)
+        })?;
+
+        if let Ok(mut g) = self.active_session_by_window.lock() {
+            g.insert(window_id, session_id.clone());
+        }
+
+        // Launch initial turn if message, files, or inlineItems were provided!
+        let has_inline_items = input
+            .get("inlineItems")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+        let mut initial_turn: Option<Value> = None;
+        if !message.trim().is_empty() || !files.is_empty() || has_inline_items {
+            let trigger = self.chat_trigger.read().ok().and_then(|g| g.clone());
+            if let Some(trig) = trigger {
+                match trig(session_id.clone(), message.to_string(), files) {
+                    Ok(res) => {
+                        initial_turn = Some(json!({
+                            "requestId": res.get("requestId").cloned().unwrap_or(Value::Null),
+                            "messageId": res.get("messageId").cloned().unwrap_or(Value::Null),
+                        }));
+                    }
+                    Err(e) => {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+
+        let session = self
+            .get_session(&session_id)?
+            .ok_or_else(|| "created session missing".to_string())?;
+        self.emit(
+            "sessions.updated",
+            json!({
+                "sessionIds": [&session_id],
+                "reason": "created",
+                "activeSessionId": &session_id,
+            }),
+        );
+        let mut out = json!({ "session": session });
+        if let Some(turn) = initial_turn {
+            out["initialTurn"] = turn;
+        }
+        Ok(out)
+    }
+
+    fn handle_list_lightweight(&self, input: &Value) -> Result<Value, String> {
+        let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(50).clamp(1, 100);
+        let include_subagents = input
+            .get("includeSubagents")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let include_drafts = input
+            .get("includeDrafts")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let project_dir = input.get("projectDir").and_then(Value::as_str);
+        let project_dirs: Option<Vec<Option<String>>> = input
+            .get("projectDirs")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(|v| v.as_str().map(String::from)).collect());
+        let is_pinned_filter = input.get("isPinned").and_then(Value::as_bool);
+        let agent_id = input.get("agentId").and_then(Value::as_str);
+        let prioritize_id = input.get("prioritizeSessionId").and_then(Value::as_str);
+        let query = input
+            .get("query")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let cursor_updated_at = input.pointer("/cursor/updatedAt").and_then(Value::as_i64);
+        let cursor_id = input.pointer("/cursor/id").and_then(Value::as_str);
+
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT s.id, s.agent_id, s.title, s.project_dir, s.is_pinned, s.is_draft,
+                            s.session_kind, s.parent_session_id, s.subagent_meta_json,
+                            s.orchestration_policy, s.tool_mode_override, s.revision,
+                            s.created_at, s.updated_at,
+                            COALESCE(d.provider_id, ''), COALESCE(d.model_id, ''),
+                            m.source, m.metadata_json
+                     FROM new_sessions s
+                     LEFT JOIN deepchat_sessions d ON d.id = s.id
+                     LEFT JOIN deepchat_session_metadata m ON m.session_id = s.id
+                     ORDER BY s.is_pinned DESC, s.updated_at DESC, s.id DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, i64>(4)? != 0,
+                        r.get::<_, i64>(5)? != 0,
+                        r.get::<_, Option<String>>(6)?.unwrap_or_else(|| "regular".into()),
+                        r.get::<_, Option<String>>(7)?,
+                        r.get::<_, Option<String>>(8)?,
+                        r.get::<_, Option<String>>(9)?.unwrap_or_else(|| "explicit".into()),
+                        r.get::<_, Option<String>>(10)?,
+                        r.get::<_, Option<i64>>(11)?.unwrap_or(0),
+                        r.get::<_, i64>(12)?,
+                        r.get::<_, i64>(13)?,
+                        r.get::<_, String>(14)?,
+                        r.get::<_, String>(15)?,
+                        r.get::<_, Option<String>>(16)?,
+                        r.get::<_, Option<String>>(17)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+
+            let mut filtered = Vec::new();
+            for row in rows.flatten() {
+                let (
+                    id,
+                    aid,
+                    title,
+                    pdir,
+                    is_pinned,
+                    is_draft,
+                    skind,
+                    parent_id,
+                    sub_meta_raw,
+                    orch,
+                    tmode,
+                    rev,
+                    created_at,
+                    updated_at,
+                    provider_id,
+                    model_id,
+                    meta_src,
+                    meta_json,
+                ) = row;
+                if !include_drafts && is_draft {
+                    continue;
+                }
+                if !include_subagents && skind == "subagent" {
+                    continue;
+                }
+                if let Some(f_aid) = agent_id {
+                    if aid != f_aid {
+                        continue;
+                    }
+                }
+                if let Some(f_pin) = is_pinned_filter {
+                    if is_pinned != f_pin {
+                        continue;
+                    }
+                }
+                if let Some(f_dir) = project_dir {
+                    if pdir.as_deref() != Some(f_dir) {
+                        continue;
+                    }
+                }
+                if let Some(ref dirs) = project_dirs {
+                    if !dirs.iter().any(|d| d.as_deref() == pdir.as_deref()) {
+                        continue;
+                    }
+                }
+                if let Some(ref q) = query {
+                    if !title.to_ascii_lowercase().contains(q) {
+                        continue;
+                    }
+                }
+                if let Some(c_ts) = cursor_updated_at {
+                    let cid = cursor_id.unwrap_or("");
+                    if updated_at > c_ts || (updated_at == c_ts && id.as_str() >= cid) {
+                        continue;
+                    }
+                }
+                let status = self.get_session_status(&id);
+                let full = build_session_with_state(
+                    &id,
+                    &aid,
+                    &title,
+                    pdir,
+                    is_pinned,
+                    is_draft,
+                    &skind,
+                    parent_id,
+                    sub_meta_raw.as_deref(),
+                    &orch,
+                    tmode.as_deref(),
+                    rev,
+                    created_at,
+                    updated_at,
+                    &status,
+                    &provider_id,
+                    &model_id,
+                    meta_src.as_deref(),
+                    meta_json.as_deref(),
+                );
+                filtered.push(to_lightweight_session(&full));
+            }
+
+            if let Some(prio) = prioritize_id {
+                if let Some(pos) = filtered.iter().position(|s| s["id"].as_str() == Some(prio)) {
+                    let item = filtered.remove(pos);
+                    filtered.insert(0, item);
+                }
+            }
+
+            let has_more = filtered.len() > limit as usize;
+            if has_more {
+                filtered.truncate(limit as usize);
+            }
+            let next_cursor = if has_more {
+                filtered.last().map(|last| {
+                    json!({
+                        "updatedAt": last["updatedAt"],
+                        "id": last["id"],
+                    })
+                })
+            } else {
+                None
+            };
+            Ok(json!({
+                "items": filtered,
+                "nextCursor": next_cursor.unwrap_or(Value::Null),
+                "hasMore": has_more,
+            }))
+        })
+    }
+
+    fn handle_retry_message(&self, input: &Value) -> Result<Value, String> {
+        let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+        let mid = input.get("messageId").and_then(Value::as_str).unwrap_or("");
+        let msgs = self.list_messages(sid, 500)?;
+        let Some(idx) = msgs.iter().position(|m| m["id"].as_str() == Some(mid)) else {
+            return Ok(json!({ "retried": false, "accepted": false }));
+        };
+        // Locate target user message (either this message if role=user, or nearest preceding user message)
+        let user_idx = if msgs[idx]["role"].as_str() == Some("user") {
+            Some(idx)
+        } else {
+            (0..idx)
+                .rev()
+                .find(|&i| msgs[i]["role"].as_str() == Some("user"))
+        };
+        let Some(u_idx) = user_idx else {
+            return Ok(json!({ "retried": false, "accepted": false }));
+        };
+        let user_msg = &msgs[u_idx];
+        let parsed_user: Value = user_msg["content"]
+            .as_str()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_else(|| json!({ "text": user_msg["content"].as_str().unwrap_or("") }));
+        let prompt_text = parsed_user
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let files: Vec<Value> = parsed_user
+            .get("files")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        // Remove from the user message onward so `chat_trigger` cleanly re-appends user + fresh assistant without duplication
+        let cut_seq = user_msg["orderSeq"].as_i64().unwrap_or(0);
+        let removed_ids: Vec<String> = msgs[u_idx..]
+            .iter()
+            .filter_map(|m| m["id"].as_str().map(String::from))
+            .collect();
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            for rid in &removed_ids {
+                let _ = conn.execute(
+                    "DELETE FROM deepchat_assistant_blocks WHERE message_id = ?1",
+                    params![rid],
+                );
+            }
+            conn.execute(
+                "DELETE FROM deepchat_messages WHERE session_id = ?1 AND order_seq >= ?2",
+                params![sid, cut_seq],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })?;
+        self.emit(
+            "sessions.messages.changed",
+            json!({
+                "sessionId": sid,
+                "messages": [],
+                "removedMessageIds": removed_ids,
+                "version": now_ms(),
+            }),
+        );
+
+        let trigger = self.chat_trigger.read().ok().and_then(|g| g.clone());
+        let accepted = if let Some(trig) = trigger {
+            trig(sid.to_string(), prompt_text, files).is_ok()
+        } else {
+            false
+        };
+        Ok(json!({ "retried": accepted, "accepted": accepted }))
+    }
+
+    fn handle_fork_session(&self, input: &Value) -> Result<Value, String> {
+        let src_id = input
+            .get("sourceSessionId")
+            .or_else(|| input.get("sessionId"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let target_msg_id = input.get("targetMessageId").and_then(Value::as_str);
+        let new_title_opt = input
+            .get("newTitle")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty());
+
+        let src = self
+            .get_session(src_id)?
+            .ok_or_else(|| format!("session not found: {src_id}"))?;
+        let title = new_title_opt
+            .map(String::from)
+            .unwrap_or_else(|| format!("{} (Fork)", src["title"].as_str().unwrap_or("Chat")));
+        let forked = self.create_session(
+            src["agentId"].as_str().unwrap_or("deepchat"),
+            &title,
+            src["projectDir"].as_str(),
+            src["providerId"].as_str().unwrap_or(""),
+            src["modelId"].as_str().unwrap_or(""),
+            false,
+        )?;
+        let new_id = forked["id"].as_str().unwrap_or("");
+
+        // Clone generation settings, active skills, disabled tools, permission mode
+        let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let _ = conn.execute(
+                "UPDATE new_sessions
+                 SET active_skills = (SELECT active_skills FROM new_sessions WHERE id = ?1),
+                     disabled_agent_tools = (SELECT disabled_agent_tools FROM new_sessions WHERE id = ?1),
+                     orchestration_policy = (SELECT orchestration_policy FROM new_sessions WHERE id = ?1),
+                     tool_mode_override = (SELECT tool_mode_override FROM new_sessions WHERE id = ?1)
+                 WHERE id = ?2",
+                params![src_id, new_id],
+            );
+            if let Some(gs) = load_generation_settings(conn, src_id)? {
+                let _ = apply_generation_settings_patch(conn, new_id, &gs);
+            }
+            if let Some(pm) = src.get("permissionMode").and_then(Value::as_str) {
+                let _ = conn.execute(
+                    "UPDATE deepchat_sessions SET permission_mode = ?1 WHERE id = ?2",
+                    params![pm, new_id],
+                );
+            }
+            Ok(())
+        });
+
+        for msg in self.list_messages(src_id, 1000)? {
+            let role = msg["role"].as_str().unwrap_or("user");
+            let content = msg["content"].as_str().unwrap_or("");
+            let status = msg["status"].as_str().unwrap_or("sent");
+            let meta_val: Value = msg["metadata"]
+                .as_str()
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_else(|| json!({}));
+            let _ = self.append_message(new_id, role, content, status, &meta_val);
+            if target_msg_id.is_some_and(|t| msg["id"].as_str() == Some(t)) {
+                break;
+            }
+        }
+        let refreshed = self.get_session(new_id)?.unwrap_or(forked);
+        Ok(json!({ "session": refreshed }))
+    }
+
+    fn emit_pending_inputs_changed(&self, session_id: &str) {
+        let items = self
+            .load_pending_input_rows(session_id)
+            .unwrap_or_default();
+        self.emit(
+            "sessions.pendingInputs.changed",
+            json!({
+                "sessionId": session_id,
+                "items": items,
+                "version": now_ms(),
+            }),
+        );
+    }
+
+    fn load_pending_input_rows(&self, session_id: &str) -> Result<Vec<Value>, String> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, session_id, mode, state, payload_json, queue_order, claimed_at, consumed_at,
+                            created_at, updated_at, blocking_json, message_ids_json, assistant_message_id
+                     FROM deepchat_pending_inputs
+                     WHERE session_id = ?1 AND state != 'consumed'
+                     ORDER BY COALESCE(queue_order, 2147483647) ASC, created_at ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let items: Vec<Value> = stmt
+                .query_map(params![session_id], map_pending_input_row)
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect();
+            Ok(items)
+        })
+    }
+
+    fn list_pending_inputs_internal(&self, session_id: &str) -> Result<Value, String> {
+        let items = self.load_pending_input_rows(session_id)?;
+        let resume_available = items
+            .iter()
+            .any(|i| matches!(i["state"].as_str(), Some("pending" | "retry_required")))
+            && self.get_session_status(session_id) != "generating";
+        Ok(json!({
+            "items": items,
+            "resumeAvailable": resume_available,
+        }))
+    }
+
+    fn queue_pending_input_internal(
+        &self,
+        session_id: &str,
+        content: &Value,
+        mode: &str,
+    ) -> Result<Value, String> {
+        let payload = normalize_pending_payload(content);
+        let id = format!("pinp-{}", uuid::Uuid::new_v4());
+        let now = now_ms();
+        let item = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let next_order: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(MAX(queue_order), -1) + 1 FROM deepchat_pending_inputs WHERE session_id = ?1",
+                    params![session_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            conn.execute(
+                "INSERT INTO deepchat_pending_inputs
+                 (id, session_id, mode, state, payload_json, queue_order, created_at, updated_at, message_ids_json)
+                 VALUES (?1, ?2, ?3, 'pending', ?4, ?5, ?6, ?6, '[]')",
+                params![id, session_id, mode, payload.to_string(), next_order, now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "id": id,
+                "sessionId": session_id,
+                "mode": mode,
+                "state": "pending",
+                "payload": payload,
+                "messageIds": [],
+                "assistantMessageId": Value::Null,
+                "blocking": Value::Null,
+                "queueOrder": next_order,
+                "claimedAt": Value::Null,
+                "consumedAt": Value::Null,
+                "createdAt": now,
+                "updatedAt": now,
+            }))
+        })?;
+        self.emit_pending_inputs_changed(session_id);
+        Ok(json!({ "item": item }))
+    }
+
+    fn update_pending_input_internal(
+        &self,
+        session_id: &str,
+        item_id: &str,
+        content: &Value,
+    ) -> Result<Value, String> {
+        let payload = normalize_pending_payload(content);
+        let now = now_ms();
+        let item = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            conn.execute(
+                "UPDATE deepchat_pending_inputs SET payload_json = ?1, updated_at = ?2 WHERE id = ?3 AND session_id = ?4",
+                params![payload.to_string(), now, item_id, session_id],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.query_row(
+                "SELECT id, session_id, mode, state, payload_json, queue_order, claimed_at, consumed_at,
+                        created_at, updated_at, blocking_json, message_ids_json, assistant_message_id
+                 FROM deepchat_pending_inputs WHERE id = ?1",
+                params![item_id],
+                map_pending_input_row,
+            )
+            .map_err(|e| format!("pending input not found: {e}"))
+        })?;
+        self.emit_pending_inputs_changed(session_id);
+        Ok(json!({ "item": item }))
+    }
+
+    fn move_pending_input_internal(
+        &self,
+        session_id: &str,
+        item_id: &str,
+        to_index: usize,
+    ) -> Result<Value, String> {
+        let mut items = self.load_pending_input_rows(session_id)?;
+        if let Some(from_idx) = items.iter().position(|i| i["id"].as_str() == Some(item_id)) {
+            let moved = items.remove(from_idx);
+            let target = to_index.min(items.len());
+            items.insert(target, moved);
+            let now = now_ms();
+            with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                for (idx, it) in items.iter_mut().enumerate() {
+                    if let Some(id) = it["id"].as_str() {
+                        let _ = conn.execute(
+                            "UPDATE deepchat_pending_inputs SET queue_order = ?1, updated_at = ?2 WHERE id = ?3",
+                            params![idx as i64, now, id],
+                        );
+                    }
+                    it["queueOrder"] = json!(idx);
+                }
+                Ok(())
+            })?;
+        }
+        self.emit_pending_inputs_changed(session_id);
+        Ok(json!({ "items": items }))
+    }
+
+    fn convert_pending_to_steer_internal(
+        &self,
+        session_id: &str,
+        item_id: &str,
+    ) -> Result<Value, String> {
+        let now = now_ms();
+        let item = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            conn.execute(
+                "UPDATE deepchat_pending_inputs SET mode = 'steer', updated_at = ?1 WHERE id = ?2 AND session_id = ?3",
+                params![now, item_id, session_id],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.query_row(
+                "SELECT id, session_id, mode, state, payload_json, queue_order, claimed_at, consumed_at,
+                        created_at, updated_at, blocking_json, message_ids_json, assistant_message_id
+                 FROM deepchat_pending_inputs WHERE id = ?1",
+                params![item_id],
+                map_pending_input_row,
+            )
+            .map_err(|e| format!("pending input not found: {e}"))
+        })?;
+        self.emit_pending_inputs_changed(session_id);
+        Ok(json!({ "item": item }))
+    }
+
+    fn resolve_blocked_pending_input_internal(
+        &self,
+        session_id: &str,
+        item_id: &str,
+        action: &str,
+    ) -> Result<Value, String> {
+        let now = now_ms();
+        let item = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let raw_payload: String = conn
+                .query_row(
+                    "SELECT payload_json FROM deepchat_pending_inputs WHERE id = ?1 AND session_id = ?2",
+                    params![item_id, session_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("pending input not found: {e}"))?;
+            let mut payload: Value =
+                serde_json::from_str(&raw_payload).unwrap_or_else(|_| json!({ "text": "" }));
+            if action == "send_without_image_content" {
+                if let Some(files) = payload.get_mut("files").and_then(Value::as_array_mut) {
+                    files.retain(|f| {
+                        !f.get("mimeType")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .starts_with("image/")
+                    });
+                }
+            }
+            conn.execute(
+                "UPDATE deepchat_pending_inputs
+                 SET state = 'pending', blocking_json = NULL, payload_json = ?1, updated_at = ?2
+                 WHERE id = ?3 AND session_id = ?4",
+                params![payload.to_string(), now, item_id, session_id],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.query_row(
+                "SELECT id, session_id, mode, state, payload_json, queue_order, claimed_at, consumed_at,
+                        created_at, updated_at, blocking_json, message_ids_json, assistant_message_id
+                 FROM deepchat_pending_inputs WHERE id = ?1",
+                params![item_id],
+                map_pending_input_row,
+            )
+            .map_err(|e| e.to_string())
+        })?;
+        self.emit_pending_inputs_changed(session_id);
+        Ok(json!({ "item": item }))
+    }
+
+    fn resume_pending_queue_internal(
+        &self,
+        session_id: &str,
+        only_item_id: Option<&str>,
+    ) -> Result<bool, String> {
+        if self.get_session_status(session_id) == "generating" {
+            return Ok(false);
+        }
+        let items = self.load_pending_input_rows(session_id)?;
+        let candidate = items.into_iter().find(|it| {
+            let state_ok = matches!(it["state"].as_str(), Some("pending" | "retry_required"));
+            let id_ok = only_item_id.is_none_or(|want| it["id"].as_str() == Some(want));
+            state_ok && id_ok
+        });
+        let Some(item) = candidate else {
+            return Ok(false);
+        };
+        let item_id = item["id"].as_str().unwrap_or("").to_string();
+        let text = item
+            .pointer("/payload/text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let files: Vec<Value> = item
+            .pointer("/payload/files")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        let trigger = self.chat_trigger.read().ok().and_then(|g| g.clone());
+        let Some(trig) = trigger else {
+            return Ok(false);
+        };
+        let res = trig(session_id.to_string(), text, files)?;
+        let now = now_ms();
+        let assistant_mid = res.get("messageId").and_then(Value::as_str);
+        let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let _ = conn.execute(
+                "UPDATE deepchat_pending_inputs
+                 SET state = 'consumed', claimed_at = ?1, consumed_at = ?1, assistant_message_id = ?2, updated_at = ?1
+                 WHERE id = ?3",
+                params![now, assistant_mid, item_id],
+            );
+            Ok(())
+        });
+        self.emit_pending_inputs_changed(session_id);
+        Ok(true)
+    }
+
+    async fn handle_compact_session(&self, session_id: &str) -> Result<Value, String> {
+        let msgs = self.list_messages(session_id, 500)?;
+        if msgs.len() < 2 {
+            let snap = self.get_compaction_snapshot_internal(session_id)?;
+            return Ok(json!({
+                "compacted": false,
+                "state": snap["state"],
+            }));
+        }
+        let last_seq = msgs
+            .last()
+            .and_then(|m| m["orderSeq"].as_i64())
+            .unwrap_or(1)
+            .max(1);
+        let transcript: String = msgs
+            .iter()
+            .map(|m| {
+                let role = m["role"].as_str().unwrap_or("user");
+                let txt = extract_message_display_text(m);
+                format!("{role}: {}", txt.chars().take(600).collect::<String>())
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        // Use LLM if configured, else deterministic extractive summary
+        let mut summary = String::new();
+        let sess_opt = self.get_session(session_id).ok().flatten();
+        let llm_opt = self.llm.read().ok().and_then(|g| g.clone());
+        let prov_opt = self.providers.read().ok().and_then(|g| g.clone());
+        if let (Some(sess), Some(llm), Some(providers)) = (sess_opt, llm_opt, prov_opt) {
+            let pid = sess["providerId"].as_str().unwrap_or("");
+            let mid = sess["modelId"].as_str().unwrap_or("");
+            if !pid.is_empty() && !mid.is_empty() {
+                let params = providers.resolve_effective_generation_params(
+                    pid,
+                    mid,
+                    &json!({ "temperature": 0.2, "maxTokens": 1024 }),
+                );
+                let prompt_msgs = vec![
+                    ChatMessageInput::text(
+                        "system",
+                        "Summarize the following conversation concisely preserving all key decisions, code references, constraints, and open tasks.",
+                    ),
+                    ChatMessageInput::text("user", transcript.chars().take(24_000).collect::<String>()),
+                ];
+                if let Ok(res) = llm
+                    .stream_chat(
+                        pid,
+                        mid,
+                        &prompt_msgs,
+                        &[],
+                        &params,
+                        CancellationToken::new(),
+                        |_| {},
+                    )
+                    .await
+                {
+                    summary = res.text.trim().to_string();
+                }
+            }
+        }
+        if summary.is_empty() {
+            summary = format!(
+                "Compacted {} messages:\n{}",
+                msgs.len(),
+                transcript.chars().take(2_000).collect::<String>()
+            );
+        }
+
+        let now = now_ms();
+        let anchor_id = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            conn.execute(
+                "UPDATE deepchat_sessions
+                 SET summary_text = ?1, summary_cursor_order_seq = ?2, summary_updated_at = ?3
+                 WHERE id = ?4",
+                params![summary, last_seq, now, session_id],
+            )
+            .map_err(|e| e.to_string())?;
+            let eid = append_tape_entry(
+                conn,
+                session_id,
+                "anchor",
+                Some("compaction.summary"),
+                Some("summary"),
+                Some(session_id),
+                &json!({ "cursorOrderSeq": last_seq, "summaryChars": summary.len() }),
+                now,
+            );
+            Ok(eid)
+        })?;
+
+        let state = json!({
+            "status": "compacted",
+            "cursorOrderSeq": last_seq,
+            "summaryUpdatedAt": now,
+            "boundaryReason": Value::Null,
+        });
+        self.emit(
+            "sessions.compaction.changed",
+            json!({
+                "sessionId": session_id,
+                "status": "compacted",
+                "cursorOrderSeq": last_seq,
+                "summaryUpdatedAt": now,
+                "boundaryReason": Value::Null,
+                "emitSeq": now.max(1),
+                "latestAnchorEntryId": anchor_id,
+            }),
+        );
+        Ok(json!({
+            "compacted": true,
+            "state": state,
+        }))
+    }
+
+    fn get_compaction_snapshot_internal(&self, session_id: &str) -> Result<Value, String> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let row: Option<(Option<String>, i64, Option<i64>)> = conn
+                .query_row(
+                    "SELECT summary_text, COALESCE(summary_cursor_order_seq, 1), summary_updated_at
+                     FROM deepchat_sessions WHERE id = ?1",
+                    params![session_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            let (summary, cursor_seq, updated_at) = row.unwrap_or((None, 1, None));
+            let latest_anchor: Option<i64> = conn
+                .query_row(
+                    "SELECT MAX(entry_id) FROM deepchat_tape_entries WHERE session_id = ?1 AND kind = 'anchor'",
+                    params![session_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            let status = if summary.as_deref().is_some_and(|s| !s.is_empty()) {
+                "compacted"
+            } else {
+                "idle"
+            };
+            Ok(json!({
+                "state": {
+                    "status": status,
+                    "cursorOrderSeq": cursor_seq.max(1),
+                    "summaryUpdatedAt": updated_at,
+                    "boundaryReason": Value::Null,
+                },
+                "emitSeq": 0,
+                "latestAnchorEntryId": latest_anchor,
+            }))
+        })
+    }
+
+    fn get_context_occupancy_internal(&self, session_id: &str) -> Result<Value, String> {
+        let msgs = self.list_messages(session_id, 500)?;
+        if msgs.is_empty() {
+            return Ok(json!({
+                "freshness": "unavailable",
+                "source": Value::Null,
+                "occupiedTokens": Value::Null,
+                "contextWindowTokens": Value::Null,
+                "requestSeq": Value::Null,
+                "manifestEntryId": Value::Null,
+                "providerAttemptEntryId": Value::Null,
+                "measuredAt": Value::Null,
+            }));
+        }
+        let ctx_window = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let cl: Option<i64> = conn
+                .query_row(
+                    "SELECT context_length FROM deepchat_sessions WHERE id = ?1",
+                    params![session_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            Ok(cl.filter(|&v| v > 0).unwrap_or(128_000))
+        })?;
+        let tokens: usize = msgs
+            .iter()
+            .map(|m| estimate_tokens(&extract_message_display_text(m)))
+            .sum();
+        Ok(json!({
+            "freshness": "current",
+            "source": "estimated",
+            "occupiedTokens": tokens,
+            "contextWindowTokens": ctx_window,
+            "requestSeq": 1,
+            "manifestEntryId": Value::Null,
+            "providerAttemptEntryId": Value::Null,
+            "measuredAt": now_ms(),
+        }))
+    }
+
+    fn handle_search_history(&self, input: &Value) -> Result<Value, String> {
+        let query = input.get("query").and_then(Value::as_str).unwrap_or("").trim();
+        let limit = input
+            .pointer("/options/limit")
+            .or_else(|| input.get("limit"))
+            .and_then(Value::as_i64)
+            .unwrap_or(50)
+            .clamp(1, 200) as usize;
+        if query.is_empty() {
+            return Ok(json!({ "hits": [] }));
+        }
+        let pat = format!("%{query}%");
+        let q_lower = query.to_ascii_lowercase();
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let mut hits: Vec<Value> = Vec::new();
+            // 1. Session title matches (`HistorySearchSessionHit`)
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT id, title, project_dir, updated_at
+                 FROM new_sessions
+                 WHERE is_draft = 0 AND title LIKE ?1
+                 ORDER BY updated_at DESC LIMIT ?2",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![pat, limit as i64], |r| {
+                    Ok(json!({
+                        "kind": "session",
+                        "sessionId": r.get::<_, String>(0)?,
+                        "title": r.get::<_, String>(1)?,
+                        "projectDir": r.get::<_, Option<String>>(2)?,
+                        "updatedAt": r.get::<_, i64>(3)?,
+                    }))
+                }) {
+                    for hit in rows.flatten() {
+                        hits.push(hit);
+                    }
+                }
+            }
+
+            // 2. Message content matches (`HistorySearchMessageHit`, with clean plain-text snippet!)
+            if hits.len() < limit {
+                let remain = (limit - hits.len()) as i64;
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT m.id, m.session_id, s.title, m.role, m.content, m.updated_at
+                         FROM deepchat_messages m
+                         JOIN new_sessions s ON s.id = m.session_id
+                         WHERE s.is_draft = 0 AND m.content LIKE ?1
+                         ORDER BY m.updated_at DESC LIMIT ?2",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map(params![pat, remain], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, i64>(5)?,
+                        ))
+                    })
+                    .map_err(|e| e.to_string())?;
+                for (mid, sid, title, role, raw_content, updated_at) in rows.flatten() {
+                    let plain = extract_message_display_text(&json!({ "content": raw_content }));
+                    let snippet = extract_match_snippet(&plain, &q_lower, 200);
+                    hits.push(json!({
+                        "kind": "message",
+                        "sessionId": sid,
+                        "messageId": mid,
+                        "title": title,
+                        "role": if role == "user" { "user" } else { "assistant" },
+                        "snippet": snippet,
+                        "updatedAt": updated_at,
+                    }));
+                }
+            }
+            Ok(json!({ "hits": hits }))
+        })
+    }
+
+    fn handle_get_tape_context(&self, input: &Value) -> Result<Value, String> {
+        let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+        let source_sid = input
+            .pointer("/options/sourceSessionId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(sid);
+        let requested_ids: Vec<i64> = input
+            .get("entryIds")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_i64).collect())
+            .unwrap_or_default();
+        let before = input.pointer("/options/before").and_then(Value::as_i64).unwrap_or(2);
+        let after = input.pointer("/options/after").and_then(Value::as_i64).unwrap_or(2);
+        let limit = input
+            .pointer("/options/limit")
+            .and_then(Value::as_i64)
+            .unwrap_or(50)
+            .clamp(1, 100) as usize;
+        let max_bytes = input
+            .pointer("/options/maxBytesPerEntry")
+            .and_then(Value::as_u64)
+            .unwrap_or(4096) as usize;
+
+        let mut want_ids: HashSet<i64> = HashSet::new();
+        for &eid in &requested_ids {
+            let lo = (eid - before).max(1);
+            let hi = eid + after;
+            for x in lo..=hi {
+                want_ids.insert(x);
+            }
+        }
+        let requested_set: HashSet<i64> = requested_ids.iter().copied().collect();
+
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT entry_id, kind, name, payload_json, created_at
+                     FROM deepchat_tape_entries WHERE session_id = ?1 ORDER BY entry_id ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let mut matched_ids = Vec::new();
+            let mut entries = Vec::new();
+            let rows = stmt
+                .query_map(params![source_sid], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for (eid, kind, name, payload_json, created_at) in rows.flatten() {
+                if !want_ids.contains(&eid) {
+                    continue;
+                }
+                if requested_set.contains(&eid) {
+                    matched_ids.push(eid);
+                }
+                let truncated = payload_json.len() > max_bytes;
+                let text: String = if truncated {
+                    payload_json.chars().take(max_bytes).collect()
+                } else {
+                    payload_json.clone()
+                };
+                entries.push(json!({
+                    "entryId": eid,
+                    "kind": normalize_tape_kind(&kind),
+                    "name": name,
+                    "summary": name.as_deref().unwrap_or(&kind),
+                    "refs": {},
+                    "evidence": {
+                        "text": text,
+                        "truncated": truncated,
+                        "bytes": text.len(),
+                    },
+                    "createdAt": created_at,
+                }));
+                if entries.len() >= limit {
+                    break;
+                }
+            }
+            Ok(json!({
+                "context": {
+                    "sessionId": sid,
+                    "sourceSessionId": source_sid,
+                    "requestedEntryIds": requested_ids,
+                    "matchedEntryIds": matched_ids,
+                    "entries": entries,
+                }
+            }))
+        })
+    }
+
+    fn handle_list_tape_inspector_page(&self, input: &Value) -> Result<Value, String> {
+        let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+        let expected_inc = input.get("expectedTapeIncarnationId").and_then(Value::as_str);
+        let mode = input.get("mode").and_then(Value::as_str).unwrap_or("tail");
+        let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(50).clamp(1, 200) as usize;
+        let cursor_eid = input.pointer("/cursor/entryId").and_then(Value::as_i64);
+
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let (incarnation, max_entry_id) = tape_incarnation_and_max(conn, sid);
+            if let Some(exp) = expected_inc {
+                if exp != incarnation {
+                    return Ok(json!({
+                        "status": "reset",
+                        "tapeIncarnationId": incarnation,
+                        "snapshotMaxEntryId": max_entry_id,
+                    }));
+                }
+            }
+
+            let mut stmt = conn
+                .prepare(
+                    "SELECT entry_id, kind, name, source_type, source_id, source_seq, payload_json, meta_json, created_at
+                     FROM deepchat_tape_entries WHERE session_id = ?1 ORDER BY entry_id ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let all_rows: Vec<_> = stmt
+                .query_map(params![sid], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<i64>>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, i64>(8)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect();
+
+            let mut filtered: Vec<Value> = all_rows
+                .into_iter()
+                .filter(|(eid, ..)| match (mode, cursor_eid) {
+                    ("older", Some(c)) => *eid < c,
+                    ("newer", Some(c)) => *eid > c,
+                    _ => true,
+                })
+                .map(|(eid, kind, name, st, sid_val, sseq, payload, meta, created_at)| {
+                    build_tape_fact_record(
+                        eid,
+                        &kind,
+                        name,
+                        st,
+                        sid_val,
+                        sseq,
+                        &payload,
+                        &meta,
+                        created_at,
+                    )
+                })
+                .collect();
+
+            let has_more = filtered.len() > limit;
+            if mode == "tail" && filtered.len() > limit {
+                let start = filtered.len() - limit;
+                filtered = filtered.split_off(start);
+            } else if filtered.len() > limit {
+                filtered.truncate(limit);
+            }
+            let next_cursor = if has_more {
+                filtered.first().and_then(|rec| {
+                    rec["entryId"]
+                        .as_i64()
+                        .map(|eid| json!({ "sort": "entryId", "entryId": eid }))
+                })
+            } else {
+                None
+            };
+
+            Ok(json!({
+                "status": "ok",
+                "tapeIncarnationId": incarnation,
+                "snapshotMaxEntryId": max_entry_id,
+                "records": filtered,
+                "nextCursor": next_cursor.unwrap_or(Value::Null),
+            }))
+        })
+    }
+
+    fn handle_list_tape_inspector_evidence(&self, input: &Value) -> Result<Value, String> {
+        let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+        let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(50).clamp(1, 200);
+        let filter_mid = input.get("messageId").and_then(Value::as_str);
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, message_id, request_seq, logical_round, physical_attempt, provider_id, model_id, created_at, truncated
+                     FROM deepchat_message_traces
+                     WHERE session_id = ?1
+                     ORDER BY created_at DESC, id DESC LIMIT ?2",
+                )
+                .map_err(|e| e.to_string())?;
+            let mut records = Vec::new();
+            let rows = stmt
+                .query_map(params![sid, limit], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, Option<i64>>(3)?,
+                        r.get::<_, Option<i64>>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, i64>(7)?,
+                        r.get::<_, i64>(8)? != 0,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for (tid, mid, rseq, lround, pattempt, pid, mod_id, cat, trunc) in rows.flatten() {
+                if let Some(want) = filter_mid {
+                    if mid != want {
+                        continue;
+                    }
+                }
+                let mut rec = json!({
+                    "recordType": "evidence",
+                    "key": format!("trace:{tid}"),
+                    "traceId": tid,
+                    "messageId": mid,
+                    "requestSeq": rseq.max(0),
+                    "providerId": if pid.is_empty() { "unknown" } else { &pid },
+                    "modelId": if mod_id.is_empty() { "unknown" } else { &mod_id },
+                    "createdAt": cat.max(0),
+                    "truncated": trunc,
+                });
+                if let Some(lr) = lround.filter(|&v| v >= 0) {
+                    rec["logicalRound"] = json!(lr);
+                }
+                if let Some(pa) = pattempt.filter(|&v| v >= 0) {
+                    rec["physicalAttempt"] = json!(pa);
+                }
+                records.push(rec);
+            }
+            Ok(json!({
+                "records": records,
+                "nextCursor": Value::Null,
+                "newerCursor": Value::Null,
+            }))
+        })
+    }
+
+    fn handle_resolve_tape_inspector_evidence_entries(&self, input: &Value) -> Result<Value, String> {
+        let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+        let expected_inc = input
+            .get("expectedTapeIncarnationId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let identities = input
+            .get("identities")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let (incarnation, _) = tape_incarnation_and_max(conn, sid);
+            if !expected_inc.is_empty() && expected_inc != incarnation {
+                return Ok(json!({
+                    "status": "reset",
+                    "tapeIncarnationId": incarnation,
+                }));
+            }
+            let mut resolutions = Vec::new();
+            for ident in &identities {
+                let mid = ident.get("messageId").and_then(Value::as_str).unwrap_or("");
+                let rseq = ident.get("requestSeq").and_then(Value::as_i64).unwrap_or(1);
+                let pa = ident.get("physicalAttempt").and_then(Value::as_i64).unwrap_or(0);
+                let eid: Option<i64> = conn
+                    .query_row(
+                        "SELECT entry_id FROM deepchat_tape_entries WHERE session_id = ?1 AND source_id = ?2 LIMIT 1",
+                        params![sid, mid],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten();
+                resolutions.push(json!({
+                    "messageId": mid,
+                    "requestSeq": rseq,
+                    "physicalAttempt": pa,
+                    "entryId": eid,
+                }));
+            }
+            Ok(json!({
+                "status": "ok",
+                "tapeIncarnationId": incarnation,
+                "resolutions": resolutions,
+            }))
+        })
+    }
+
+    fn handle_get_tape_inspector_record_detail(&self, input: &Value) -> Result<Value, String> {
+        let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+        let expected_inc = input
+            .get("expectedTapeIncarnationId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let entry_id = input.get("entryId").and_then(Value::as_i64).unwrap_or(0);
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let (incarnation, _) = tape_incarnation_and_max(conn, sid);
+            if !expected_inc.is_empty() && expected_inc != incarnation {
+                return Ok(json!({
+                    "status": "reset",
+                    "tapeIncarnationId": incarnation,
+                }));
+            }
+            let row = conn
+                .query_row(
+                    "SELECT entry_id, kind, name, source_type, source_id, source_seq, provenance_key, payload_json, meta_json, created_at
+                     FROM deepchat_tape_entries WHERE session_id = ?1 AND entry_id = ?2",
+                    params![sid, entry_id],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                            r.get::<_, Option<String>>(4)?,
+                            r.get::<_, Option<i64>>(5)?,
+                            r.get::<_, Option<String>>(6)?,
+                            r.get::<_, String>(7)?,
+                            r.get::<_, String>(8)?,
+                            r.get::<_, i64>(9)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some((eid, kind, name, st, sid_val, sseq, prov_key, payload, meta, created_at)) = row
+            else {
+                return Ok(json!({
+                    "status": "not_found",
+                    "tapeIncarnationId": incarnation,
+                }));
+            };
+            let detail = build_tape_record_detail(
+                eid,
+                &kind,
+                name,
+                st,
+                sid_val,
+                sseq,
+                prov_key,
+                &payload,
+                &meta,
+                created_at,
+            );
+            Ok(json!({
+                "status": "ok",
+                "tapeIncarnationId": incarnation,
+                "detail": detail,
+            }))
+        })
+    }
+
+    fn handle_export_tape_inspector_support_trace(&self, input: &Value) -> Result<Value, String> {
+        let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+        let expected_inc = input
+            .get("expectedTapeIncarnationId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let (incarnation, max_id) = tape_incarnation_and_max(conn, sid);
+            if !expected_inc.is_empty() && expected_inc != incarnation {
+                return Ok(json!({
+                    "status": "reset",
+                    "tapeIncarnationId": incarnation,
+                    "snapshotMaxEntryId": max_id,
+                }));
+            }
+            let mut stmt = conn
+                .prepare(
+                    "SELECT entry_id, kind, name, source_type, source_id, source_seq, provenance_key, payload_json, meta_json, created_at
+                     FROM deepchat_tape_entries WHERE session_id = ?1 ORDER BY entry_id ASC LIMIT 201",
+                )
+                .map_err(|e| e.to_string())?;
+            let mut facts: Vec<Value> = stmt
+                .query_map(params![sid], |r| {
+                    Ok(build_tape_record_detail(
+                        r.get(0)?,
+                        &r.get::<_, String>(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        &r.get::<_, String>(7)?,
+                        &r.get::<_, String>(8)?,
+                        r.get(9)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect();
+            let facts_truncated = facts.len() > 200;
+            facts.truncate(200);
+            Ok(json!({
+                "status": "ok",
+                "trace": {
+                    "schemaVersion": 1,
+                    "exportedAt": now_ms(),
+                    "sessionId": sid,
+                    "tapeIncarnationId": incarnation,
+                    "snapshotMaxEntryId": max_id,
+                    "facts": facts,
+                    "evidence": [],
+                    "truncated": {
+                        "facts": facts_truncated,
+                        "evidence": false,
+                        "detailData": false,
+                    }
+                }
+            }))
+        })
+    }
+
+    fn handle_list_message_traces(&self, input: &Value) -> Result<Value, String> {
+        let mid = input.get("messageId").and_then(Value::as_str).unwrap_or("");
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, message_id, session_id, provider_id, model_id, request_seq,
+                            logical_round, physical_attempt, endpoint, headers_json, body_json, truncated, created_at
+                     FROM deepchat_message_traces WHERE message_id = ?1 ORDER BY request_seq ASC, created_at ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let traces: Vec<Value> = stmt
+                .query_map(params![mid], |r| {
+                    Ok(json!({
+                        "id": r.get::<_, String>(0)?,
+                        "messageId": r.get::<_, String>(1)?,
+                        "sessionId": r.get::<_, String>(2)?,
+                        "providerId": r.get::<_, String>(3)?,
+                        "modelId": r.get::<_, String>(4)?,
+                        "requestSeq": r.get::<_, i64>(5)?,
+                        "logicalRound": r.get::<_, Option<i64>>(6)?,
+                        "physicalAttempt": r.get::<_, Option<i64>>(7)?,
+                        "endpoint": r.get::<_, String>(8)?,
+                        "headersJson": r.get::<_, String>(9)?,
+                        "bodyJson": r.get::<_, String>(10)?,
+                        "truncated": r.get::<_, i64>(11)? != 0,
+                        "createdAt": r.get::<_, i64>(12)?,
+                    }))
+                })
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect();
+            Ok(json!({
+                "traces": traces,
+                "manifests": [],
+                "nestedExecutions": {
+                    "schemaVersion": 1,
+                    "state": "unavailable",
+                    "operations": [],
+                    "truncated": false,
+                }
+            }))
+        })
+    }
+
+    fn handle_get_agents(&self) -> Result<Value, String> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, agent_type, source, name, enabled, protected, description, icon, avatar_json, config_json
+                     FROM agents ORDER BY protected DESC, created_at ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let agents: Vec<Value> = stmt
+                .query_map([], |r| {
+                    let id: String = r.get(0)?;
+                    let atype_raw: String = r.get(1)?;
+                    let atype = if atype_raw == "acp" { "acp" } else { "deepchat" };
+                    let src_raw: String = r.get::<_, Option<String>>(2)?.unwrap_or_else(|| "builtin".into());
+                    let src = match src_raw.as_str() {
+                        "manual" | "registry" => src_raw,
+                        _ => "builtin".into(),
+                    };
+                    let name: String = r.get(3)?;
+                    let enabled: bool = r.get::<_, i64>(4)? != 0;
+                    let protected: bool = r.get::<_, i64>(5)? != 0;
+                    let desc: Option<String> = r.get(6)?;
+                    let icon: Option<String> = r.get(7)?;
+                    let avatar_raw: Option<String> = r.get(8)?;
+                    let cfg_raw: Option<String> = r.get(9)?;
+                    let mut obj = json!({
+                        "id": id,
+                        "name": name,
+                        "type": atype,
+                        "agentType": atype,
+                        "enabled": enabled,
+                        "protected": protected,
+                        "source": src,
+                    });
+                    if let Some(d) = desc.filter(|s| !s.is_empty()) {
+                        obj["description"] = json!(d);
+                    }
+                    if let Some(ic) = icon.filter(|s| !s.is_empty()) {
+                        obj["icon"] = json!(ic);
+                    }
+                    if let Some(av) = avatar_raw.and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
+                        if av.is_object() {
+                            obj["avatar"] = av;
+                        }
+                    }
+                    if let Some(cfg) = cfg_raw.and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
+                        if cfg.is_object() {
+                            obj["config"] = cfg;
+                        }
+                    }
+                    Ok(obj)
+                })
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect();
+            Ok(json!({ "agents": agents }))
+        })
+    }
+
+    fn handle_agent_transfer_impact(&self, agent_id: &str) -> Result<Value, String> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, title, session_kind, is_draft, project_dir
+                     FROM new_sessions WHERE agent_id = ?1 ORDER BY updated_at DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows: Vec<_> = stmt
+                .query_map(params![agent_id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?.unwrap_or_else(|| "regular".into()),
+                        r.get::<_, i64>(3)? != 0,
+                        r.get::<_, Option<String>>(4)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect();
+
+            let mut regular = 0usize;
+            let mut subagent = 0usize;
+            let mut empty_drafts = 0usize;
+            let mut movable = 0usize;
+            let mut blocked = 0usize;
+            let mut samples = Vec::new();
+            for (id, title, kind, is_draft, pdir) in &rows {
+                let norm_kind = if kind == "subagent" { "subagent" } else { "regular" };
+                if norm_kind == "subagent" {
+                    subagent += 1;
+                } else {
+                    regular += 1;
+                }
+                let status = self.get_session_status(id);
+                let block_reason = if status == "generating" {
+                    blocked += 1;
+                    Some("active")
+                } else if *is_draft {
+                    empty_drafts += 1;
+                    None
+                } else {
+                    movable += 1;
+                    None
+                };
+                if samples.len() < 10 {
+                    let mut sample = json!({
+                        "id": id,
+                        "title": title,
+                        "sessionKind": norm_kind,
+                        "isDraft": is_draft,
+                        "projectDir": pdir,
+                        "status": status,
+                    });
+                    if let Some(br) = block_reason {
+                        sample["blockReason"] = json!(br);
+                    }
+                    samples.push(sample);
+                }
+            }
+            Ok(json!({
+                "impact": {
+                    "agentId": agent_id,
+                    "totalSessions": rows.len(),
+                    "regularSessions": regular,
+                    "subagentSessions": subagent,
+                    "emptyDrafts": empty_drafts,
+                    "movableSessions": movable,
+                    "blockedSessions": blocked,
+                    "samples": samples,
+                }
+            }))
+        })
+    }
+
+    fn handle_move_agent_sessions(&self, from_id: &str, to_id: &str) -> Result<Value, String> {
+        let mut moved = Vec::new();
+        let mut deleted = Vec::new();
+        let rows: Vec<(String, bool)> = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let mut stmt = conn
+                .prepare("SELECT id, is_draft FROM new_sessions WHERE agent_id = ?1")
+                .map_err(|e| e.to_string())?;
+            let list = stmt
+                .query_map(params![from_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))
+                })
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect();
+            Ok(list)
+        })?;
+        let now = now_ms();
+        for (sid, is_draft) in rows {
+            if is_draft {
+                if self.delete_session_internal(&sid).unwrap_or(false) {
+                    deleted.push(sid);
+                }
+            } else if self.get_session_status(&sid) != "generating" {
+                let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let _ = conn.execute(
+                        "UPDATE new_sessions SET agent_id = ?1, updated_at = ?2, revision = revision + 1 WHERE id = ?3",
+                        params![to_id, now, sid],
+                    );
+                    Ok(())
+                });
+                moved.push(sid);
+            }
+        }
+        if !moved.is_empty() {
+            self.emit(
+                "sessions.updated",
+                json!({ "sessionIds": &moved, "reason": "updated" }),
+            );
+        }
+        Ok(json!({
+            "movedSessionIds": moved,
+            "deletedSessionIds": deleted,
+        }))
+    }
+
+    fn handle_delete_agent_sessions(&self, agent_id: &str) -> Result<Value, String> {
+        let ids: Vec<String> = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let mut stmt = conn
+                .prepare("SELECT id FROM new_sessions WHERE agent_id = ?1")
+                .map_err(|e| e.to_string())?;
+            let list = stmt
+                .query_map(params![agent_id], |r| r.get(0))
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect();
+            Ok(list)
+        })?;
+        let mut deleted = Vec::new();
+        for sid in ids {
+            if self.delete_session_internal(&sid).unwrap_or(false) {
+                deleted.push(sid);
+            }
+        }
+        Ok(json!({ "deletedSessionIds": deleted }))
+    }
+
+    async fn handle_translate_text(&self, input: &Value) -> Result<Value, String> {
+        let text = input.get("text").and_then(Value::as_str).unwrap_or("");
+        if text.trim().is_empty() {
+            return Ok(json!({ "text": text }));
+        }
+        let locale = input
+            .get("locale")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("en");
+        let agent_id = input.get("agentId").and_then(Value::as_str).unwrap_or("deepchat");
+        let (pid, mid) = self.resolve_default_model_pair(agent_id, "", "");
+        if pid.is_empty() || mid.is_empty() {
+            return Ok(json!({ "text": text }));
+        }
+        let llm = self.llm.read().ok().and_then(|g| g.clone());
+        let providers = self.providers.read().ok().and_then(|g| g.clone());
+        if let (Some(llm), Some(providers)) = (llm, providers) {
+            let params = providers.resolve_effective_generation_params(
+                &pid,
+                &mid,
+                &json!({ "temperature": 0.2, "maxTokens": 2048 }),
+            );
+            let msgs = vec![
+                ChatMessageInput::text(
+                    "system",
+                    format!(
+                        "Translate the user's text faithfully into locale `{locale}`. Return only the translated text without commentary."
+                    ),
+                ),
+                ChatMessageInput::text("user", text),
+            ];
+            if let Ok(res) = llm
+                .stream_chat(&pid, &mid, &msgs, &[], &params, CancellationToken::new(), |_| {})
+                .await
+            {
+                let translated = res.text.trim();
+                if !translated.is_empty() {
+                    return Ok(json!({ "text": translated }));
+                }
+            }
+        }
+        Ok(json!({ "text": text }))
+    }
+
+    fn handle_usage_dashboard(&self) -> Result<Value, String> {
+        let now = now_ms();
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let (in_tok, out_tok, tot_tok, cached_tok, msg_cnt, sess_cnt, started_at): (
+                i64,
+                i64,
+                i64,
+                i64,
+                i64,
+                i64,
+                Option<i64>,
+            ) = conn
+                .query_row(
+                    "SELECT COALESCE(SUM(input_tokens), 0),
+                            COALESCE(SUM(output_tokens), 0),
+                            COALESCE(SUM(total_tokens), 0),
+                            COALESCE(SUM(cached_input_tokens), 0),
+                            COUNT(*),
+                            COUNT(DISTINCT session_id),
+                            MIN(created_at)
+                     FROM deepchat_usage_stats",
+                    [],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                        ))
+                    },
+                )
+                .unwrap_or((0, 0, 0, 0, 0, 0, None));
+
+            let cache_hit_rate = if in_tok > 0 {
+                (cached_tok as f64 / in_tok as f64).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+
+            let mut daily_stmt = conn
+                .prepare(
+                    "SELECT usage_date, COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
+                            COALESCE(SUM(total_tokens), 0), COALESCE(SUM(cached_input_tokens), 0)
+                     FROM deepchat_usage_stats
+                     GROUP BY usage_date ORDER BY usage_date ASC LIMIT 365",
+                )
+                .map_err(|e| e.to_string())?;
+            let daily_raw: Vec<(String, i64, i64, i64, i64, i64)> = daily_stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect();
+
+            let max_day_msgs = daily_raw.iter().map(|d| d.1).max().unwrap_or(0);
+            let mut most_active_date: Option<String> = None;
+            let mut most_active_count = 0i64;
+            let calendar: Vec<Value> = daily_raw
+                .into_iter()
+                .map(|(date, cnt, it, ot, tt, ct)| {
+                    if cnt >= most_active_count {
+                        most_active_count = cnt;
+                        most_active_date = Some(date.clone());
+                    }
+                    let level: u8 = if cnt <= 0 || max_day_msgs <= 0 {
+                        0
+                    } else {
+                        let ratio = cnt as f64 / max_day_msgs as f64;
+                        if ratio >= 0.75 {
+                            4
+                        } else if ratio >= 0.5 {
+                            3
+                        } else if ratio >= 0.25 {
+                            2
+                        } else {
+                            1
+                        }
+                    };
+                    json!({
+                        "date": date,
+                        "messageCount": cnt.max(0),
+                        "inputTokens": it.max(0),
+                        "outputTokens": ot.max(0),
+                        "totalTokens": tt.max(0),
+                        "cachedInputTokens": ct.max(0),
+                        "level": level,
+                    })
+                })
+                .collect();
+
+            let mut prov_stmt = conn
+                .prepare(
+                    "SELECT u.provider_id, COALESCE(p.name, u.provider_id), COUNT(*),
+                            COALESCE(SUM(u.input_tokens), 0), COALESCE(SUM(u.output_tokens), 0),
+                            COALESCE(SUM(u.total_tokens), 0), COALESCE(SUM(u.cached_input_tokens), 0)
+                     FROM deepchat_usage_stats u
+                     LEFT JOIN providers p ON p.id = u.provider_id
+                     GROUP BY u.provider_id ORDER BY COALESCE(SUM(u.total_tokens), 0) DESC LIMIT 50",
+                )
+                .map_err(|e| e.to_string())?;
+            let provider_breakdown: Vec<Value> = prov_stmt
+                .query_map([], |r| {
+                    Ok(json!({
+                        "id": r.get::<_, String>(0)?,
+                        "label": r.get::<_, String>(1)?,
+                        "messageCount": r.get::<_, i64>(2)?.max(0),
+                        "inputTokens": r.get::<_, i64>(3)?.max(0),
+                        "outputTokens": r.get::<_, i64>(4)?.max(0),
+                        "totalTokens": r.get::<_, i64>(5)?.max(0),
+                        "cachedInputTokens": r.get::<_, i64>(6)?.max(0),
+                    }))
+                })
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect();
+
+            let mut mod_stmt = conn
+                .prepare(
+                    "SELECT model_id, COUNT(*),
+                            COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
+                            COALESCE(SUM(total_tokens), 0), COALESCE(SUM(cached_input_tokens), 0)
+                     FROM deepchat_usage_stats
+                     GROUP BY model_id ORDER BY COALESCE(SUM(total_tokens), 0) DESC LIMIT 50",
+                )
+                .map_err(|e| e.to_string())?;
+            let model_breakdown: Vec<Value> = mod_stmt
+                .query_map([], |r| {
+                    let mid: String = r.get(0)?;
+                    Ok(json!({
+                        "id": mid,
+                        "label": mid,
+                        "messageCount": r.get::<_, i64>(1)?.max(0),
+                        "inputTokens": r.get::<_, i64>(2)?.max(0),
+                        "outputTokens": r.get::<_, i64>(3)?.max(0),
+                        "totalTokens": r.get::<_, i64>(4)?.max(0),
+                        "cachedInputTokens": r.get::<_, i64>(5)?.max(0),
+                    }))
+                })
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect();
+
+            let mut cat_stmt = conn
+                .prepare(
+                    "SELECT usage_category, COUNT(*),
+                            SUM(CASE WHEN total_tokens IS NOT NULL THEN 1 ELSE 0 END),
+                            SUM(CASE WHEN total_tokens IS NULL THEN 1 ELSE 0 END),
+                            COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
+                            COALESCE(SUM(total_tokens), 0)
+                     FROM deepchat_usage_stats
+                     GROUP BY usage_category",
+                )
+                .map_err(|e| e.to_string())?;
+            let category_breakdown: Vec<Value> = cat_stmt
+                .query_map([], |r| {
+                    let cat_raw: String = r.get(0)?;
+                    let id = if cat_raw == "compaction" { "compaction" } else { "chat" };
+                    Ok(json!({
+                        "id": id,
+                        "eventCount": r.get::<_, i64>(1)?.max(0),
+                        "knownUsageCount": r.get::<_, i64>(2)?.max(0),
+                        "unknownUsageCount": r.get::<_, i64>(3)?.max(0),
+                        "inputTokens": r.get::<_, i64>(4)?.max(0),
+                        "outputTokens": r.get::<_, i64>(5)?.max(0),
+                        "totalTokens": r.get::<_, i64>(6)?.max(0),
+                    }))
+                })
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect();
+
+            Ok(json!({
+                "dashboard": {
+                    "recordingStartedAt": started_at,
+                    "backfillStatus": {
+                        "status": "completed",
+                        "startedAt": Value::Null,
+                        "finishedAt": Value::Null,
+                        "error": Value::Null,
+                        "updatedAt": now,
+                    },
+                    "summary": {
+                        "messageCount": msg_cnt.max(0),
+                        "sessionCount": sess_cnt.max(0),
+                        "inputTokens": in_tok.max(0),
+                        "outputTokens": out_tok.max(0),
+                        "totalTokens": tot_tok.max(0),
+                        "cachedInputTokens": cached_tok.max(0),
+                        "cacheHitRate": cache_hit_rate,
+                        "mostActiveDay": {
+                            "date": most_active_date,
+                            "messageCount": most_active_count.max(0),
+                        },
+                    },
+                    "calendar": calendar,
+                    "providerBreakdown": provider_breakdown,
+                    "modelBreakdown": model_breakdown,
+                    "categoryBreakdown": category_breakdown,
+                }
+            }))
+        })
+    }
+
+    fn handle_export_session(&self, input: &Value) -> Result<Value, String> {
+        let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+        let fmt = input.get("format").and_then(Value::as_str).unwrap_or("markdown");
+        let sess = self
+            .get_session(sid)?
+            .ok_or_else(|| format!("session not found: {sid}"))?;
+        let msgs = self.list_messages(sid, 2000)?;
+        let title = sess["title"].as_str().unwrap_or("DeepChat Session");
+        let slug = sanitize_artifact_filename(title);
+
+        let (filename, content) = match fmt {
+            "txt" => {
+                let mut out = format!("{title}\n{}\n\n", "=".repeat(title.chars().count().min(60)));
+                for m in &msgs {
+                    let role = if m["role"].as_str() == Some("user") {
+                        "USER"
+                    } else {
+                        "ASSISTANT"
+                    };
+                    out.push_str(&format!("[{role}]\n{}\n\n", extract_message_display_text(m)));
+                }
+                (format!("{slug}.txt"), out)
+            }
+            "nowledge-mem" => {
+                let thread = json!({
+                    "schema": "nowledge-mem-thread-v1",
+                    "thread_id": sid,
+                    "title": title,
+                    "source": "deepchat",
+                    "exported_at": now_ms(),
+                    "messages": msgs.iter().map(|m| json!({
+                        "id": m["id"],
+                        "role": m["role"],
+                        "content": extract_message_display_text(m),
+                        "timestamp": m["createdAt"],
+                    })).collect::<Vec<_>>(),
+                });
+                let body = serde_json::to_string_pretty(&thread).map_err(|e| e.to_string())?;
+                (format!("{slug}.nowledge.json"), body)
+            }
+            _ => export_session(&sess, &msgs, fmt)?,
+        };
+        Ok(json!({ "filename": filename, "content": content }))
+    }
+
+    fn handle_export_to_obsidian(&self, input: &Value) -> Result<Value, String> {
+        let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+        let choose_vault = input
+            .get("chooseVault")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut vault_path = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            Ok(get_app_setting(conn, "obsidianVaultPath")
+                .and_then(|v| v.as_str().map(String::from))
+                .filter(|s| !s.trim().is_empty()))
+        })?;
+
+        if choose_vault || vault_path.is_none() {
+            let picked = self.ctx.read().ok().and_then(|g| {
+                g.as_ref().and_then(|ctx| {
+                    ctx.host
+                        .show_open_dialog(&json!({
+                            "title": "Select Obsidian Vault Folder",
+                            "properties": ["openDirectory"],
+                        }))
+                        .ok()
+                })
+            });
+            if let Some(res) = picked {
+                let canceled = res.get("canceled").and_then(Value::as_bool).unwrap_or(true);
+                let first = res
+                    .get("filePaths")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(String::from);
+                if canceled || first.is_none() {
+                    return Ok(json!({ "status": "canceled" }));
+                }
+                vault_path = first.clone();
+                if let Some(vp) = &vault_path {
+                    let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        set_app_setting(conn, "obsidianVaultPath", &json!(vp), false)
+                    });
+                }
+            } else if vault_path.is_none() {
+                return Ok(json!({ "status": "canceled" }));
+            }
+        }
+
+        let Some(vp) = vault_path else {
+            return Ok(json!({ "status": "canceled" }));
+        };
+        let exported = self.handle_export_session(&json!({
+            "sessionId": sid,
+            "format": "markdown",
+        }))?;
+        let filename = exported["filename"].as_str().unwrap_or("session.md").to_string();
+        let content = exported["content"].as_str().unwrap_or("");
+        let target = Path::new(&vp).join(&filename);
+        fs::write(&target, content).map_err(|e| format!("failed exporting to Obsidian: {e}"))?;
+        Ok(json!({
+            "status": "exported",
+            "filename": filename,
+            "filePath": target.display().to_string(),
+            "vaultPath": vp,
+        }))
+    }
+
+    // === Orchestration handlers (strict Zod match!) ===
+    fn compute_orchestration_capability(&self, session_id: Option<&str>, agent_id: Option<&str>) -> Value {
+        if let Some(sid) = session_id {
+            let row = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                conn.query_row(
+                    "SELECT s.session_kind, s.agent_id, COALESCE(a.agent_type, 'deepchat')
+                     FROM new_sessions s LEFT JOIN agents a ON a.id = s.agent_id
+                     WHERE s.id = ?1",
+                    params![sid],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())
+            })
+            .ok()
+            .flatten();
+            let Some((kind, _aid, atype)) = row else {
+                return json!({ "available": false, "reason": "session_unavailable" });
+            };
+            if kind == "subagent" {
+                return json!({ "available": false, "reason": "regular_parent_required" });
+            }
+            if atype != "deepchat" {
+                return json!({ "available": false, "reason": "deepchat_agent_required" });
+            }
+            return json!({ "available": true });
+        }
+        if let Some(aid) = agent_id {
+            let atype = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                conn.query_row(
+                    "SELECT agent_type FROM agents WHERE id = ?1",
+                    params![aid],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())
+            })
+            .ok()
+            .flatten();
+            let Some(t) = atype else {
+                return json!({ "available": false, "reason": "agent_unavailable" });
+            };
+            if t != "deepchat" {
+                return json!({ "available": false, "reason": "deepchat_agent_required" });
+            }
+            return json!({ "available": true });
+        }
+        json!({ "available": false, "reason": "session_unavailable" })
+    }
+
+    fn handle_orchestration_get_capability(&self, input: &Value) -> Result<Value, String> {
+        let sid = input.get("sessionId").and_then(Value::as_str);
+        let aid = input.get("agentId").and_then(Value::as_str);
+        Ok(json!({
+            "capability": self.compute_orchestration_capability(sid, aid)
+        }))
+    }
+
+    fn handle_orchestration_set_policy(&self, input: &Value) -> Result<Value, String> {
+        let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+        let policy = normalize_orchestration_policy(
+            input.get("policy").and_then(Value::as_str).unwrap_or("explicit"),
+        );
+        let capability = self.compute_orchestration_capability(Some(sid), None);
+        let available = capability["available"].as_bool().unwrap_or(false);
+        let applied = if available {
+            with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                let ch = conn
+                    .execute(
+                        "UPDATE new_sessions SET orchestration_policy = ?1, updated_at = ?2, revision = revision + 1 WHERE id = ?3",
+                        params![policy, now_ms(), sid],
+                    )
+                    .map_err(|e| e.to_string())?;
+                Ok(ch > 0)
+            })?
+        } else {
+            false
+        };
+        if applied {
+            self.emit(
+                "sessions.updated",
+                json!({ "sessionIds": [sid], "reason": "updated" }),
+            );
+        }
+        Ok(json!({
+            "applied": applied,
+            "policy": policy,
+            "capability": capability,
+        }))
+    }
+
+    fn handle_orchestration_list_delegations(&self, input: &Value) -> Result<Value, String> {
+        let psid = input
+            .get("parentSessionId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(50).clamp(1, 100);
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id,
+                            title, status, last_turn_seq, last_summary, last_error, created_at, updated_at, revision
+                     FROM live_delegations
+                     WHERE parent_session_id = ?1
+                     ORDER BY updated_at DESC LIMIT ?2",
+                )
+                .map_err(|e| e.to_string())?;
+            let delegations: Vec<Value> = stmt
+                .query_map(params![psid, limit], map_live_delegation_summary)
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect();
+            Ok(json!({ "delegations": delegations }))
+        })
+    }
+
+    fn handle_orchestration_inspect_delegation(&self, input: &Value) -> Result<Value, String> {
+        let psid = input
+            .get("parentSessionId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let did = input
+            .get("delegationId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let summary = conn
+                .query_row(
+                    "SELECT delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id,
+                            title, status, last_turn_seq, last_summary, last_error, created_at, updated_at, revision
+                     FROM live_delegations
+                     WHERE delegation_id = ?1 AND parent_session_id = ?2",
+                    params![did, psid],
+                    map_live_delegation_summary,
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("Delegation not found: {did}"))?;
+            let turns = load_live_delegation_turns(conn, did)?;
+            Ok(json!({
+                "delegation": {
+                    "delegation": summary,
+                    "turns": turns,
+                }
+            }))
+        })
+    }
+
+    fn handle_orchestration_interrupt_delegation(&self, input: &Value) -> Result<Value, String> {
+        let psid = input
+            .get("parentSessionId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let did = input
+            .get("delegationId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let now = now_ms();
+        let detail = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let ch = conn
+                .execute(
+                    "UPDATE live_delegations
+                     SET status = 'interrupted', revision = revision + 1, updated_at = ?1
+                     WHERE delegation_id = ?2 AND parent_session_id = ?3",
+                    params![now, did, psid],
+                )
+                .map_err(|e| e.to_string())?;
+            if ch == 0 {
+                return Err(format!("Delegation not found: {did}"));
+            }
+            let _ = conn.execute(
+                "UPDATE live_delegation_turns
+                 SET status = 'interrupted', updated_at = ?1
+                 WHERE delegation_id = ?2 AND status IN ('queued', 'running', 'waiting_permission', 'waiting_question')",
+                params![now, did],
+            );
+            let summary = conn
+                .query_row(
+                    "SELECT delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id,
+                            title, status, last_turn_seq, last_summary, last_error, created_at, updated_at, revision
+                     FROM live_delegations WHERE delegation_id = ?1",
+                    params![did],
+                    map_live_delegation_summary,
+                )
+                .map_err(|e| e.to_string())?;
+            let turns = load_live_delegation_turns(conn, did)?;
+            Ok((summary, turns))
+        })?;
+        self.emit(
+            "orchestration.liveDelegation.changed",
+            json!({
+                "schemaVersion": 1,
+                "parentSessionId": psid,
+                "delegation": &detail.0,
+            }),
+        );
+        Ok(json!({
+            "delegation": {
+                "delegation": detail.0,
+                "turns": detail.1,
+            }
+        }))
+    }
+
+    // === Media Generation (images / speech / videos) & Audio Transcription ===
+    async fn resolve_provider_http_target(
+        &self,
+        provider_id: &str,
+    ) -> Result<(String, String, HashMap<String, String>), String> {
+        let providers = self
+            .providers
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .ok_or_else(|| "Provider catalog is not wired into SessionService".to_string())?;
+        let provider = providers
+            .get_provider(provider_id)?
+            .ok_or_else(|| format!("Provider not found: {provider_id}"))?;
+        let secret = providers
+            .resolve_outbound_bearer(&provider)
+            .await
+            .unwrap_or_else(|_| providers.resolve_provider_secret(&provider));
+        let base = provider.base_url.trim_end_matches('/').to_string();
+        if base.is_empty() {
+            return Err(format!("Provider `{provider_id}` has no base URL configured"));
+        }
+        Ok((base, secret, provider.custom_headers))
+    }
+
+    async fn handle_images_generate(&self, input: &Value) -> Result<Value, String> {
+        let started = std::time::Instant::now();
+        let provider_id = input.get("providerId").and_then(Value::as_str).unwrap_or("");
+        let model_id = input.get("modelId").and_then(Value::as_str).unwrap_or("");
+        let prompt = input.get("prompt").and_then(Value::as_str).unwrap_or("");
+        let options = input.get("options").filter(|v| v.is_object()).cloned();
+        let (base, secret, headers) = self.resolve_provider_http_target(provider_id).await?;
+
+        let mut body = json!({
+            "model": model_id,
+            "prompt": prompt,
+            "n": 1,
+            "response_format": "b64_json",
+        });
+        let mut ext = "png";
+        let mut mime = "image/png";
+        if let Some(ref opts) = options {
+            if let Some(sz) = opts.get("size").and_then(Value::as_str) {
+                body["size"] = json!(sz);
+            }
+            if let Some(q) = opts.get("quality").and_then(Value::as_str) {
+                body["quality"] = json!(q);
+            }
+            if let Some(fmt) = opts.get("outputFormat").and_then(Value::as_str) {
+                body["output_format"] = json!(fmt);
+                match fmt {
+                    "jpeg" | "jpg" => {
+                        ext = "jpg";
+                        mime = "image/jpeg";
+                    }
+                    "webp" => {
+                        ext = "webp";
+                        mime = "image/webp";
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(bg) = opts.get("background").and_then(Value::as_str) {
+                body["background"] = json!(bg);
+            }
+            if let Some(m) = opts.get("moderation").and_then(Value::as_str) {
+                body["moderation"] = json!(m);
+            }
+        }
+
+        let client = self.http_client(120);
+        let url = format!("{base}/images/generations");
+        let mut req = client.post(&url).json(&body);
+        if !secret.is_empty() {
+            req = req.bearer_auth(&secret);
+        }
+        for (k, v) in &headers {
+            req = req.header(k, v);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("images.generate request failed: {e}"))?;
+        if !resp.status().is_success() {
+            let st = resp.status().as_u16();
+            let txt = resp.text().await.unwrap_or_default();
+            return Err(format!(
+                "images.generate HTTP {st}: {}",
+                txt.chars().take(400).collect::<String>()
+            ));
+        }
+        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let req_id = format!("img-{}", uuid::Uuid::new_v4().simple());
+        let mut artifacts = Vec::new();
+        if let Some(items) = val.get("data").and_then(Value::as_array) {
+            for (idx, item) in items.iter().take(8).enumerate() {
+                let bytes = if let Some(b64) = item.get("b64_json").and_then(Value::as_str) {
+                    BASE64
+                        .decode(b64.trim())
+                        .map_err(|e| format!("invalid image base64: {e}"))?
+                } else if let Some(img_url) = item.get("url").and_then(Value::as_str) {
+                    client
+                        .get(img_url)
+                        .send()
+                        .await
+                        .map_err(|e| format!("failed downloading generated image: {e}"))?
+                        .bytes()
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .to_vec()
+                } else {
+                    continue;
+                };
+                let art = self.spool_artifact(
+                    &req_id,
+                    "human",
+                    mime,
+                    &format!("image_{idx}.{ext}"),
+                    &bytes,
+                )?;
+                artifacts.push(art);
+            }
+        }
+        if artifacts.is_empty() {
+            return Err("Provider returned no image data".into());
+        }
+        let mut out = json!({
+            "providerId": provider_id,
+            "modelId": model_id,
+            "artifacts": artifacts,
+            "durationMs": started.elapsed().as_millis() as u64,
+        });
+        if let Some(opts) = options {
+            out["requestedOptions"] = opts;
+        }
+        Ok(out)
+    }
+
+    async fn handle_speech_generate(&self, input: &Value) -> Result<Value, String> {
+        let started = std::time::Instant::now();
+        let provider_id = input.get("providerId").and_then(Value::as_str).unwrap_or("");
+        let model_id = input.get("modelId").and_then(Value::as_str).unwrap_or("");
+        let text = input.get("text").and_then(Value::as_str).unwrap_or("");
+        let options = input.get("options").filter(|v| v.is_object()).cloned();
+        let (base, secret, headers) = self.resolve_provider_http_target(provider_id).await?;
+
+        let voice = options
+            .as_ref()
+            .and_then(|o| o.get("voice").and_then(Value::as_str))
+            .unwrap_or("alloy");
+        let fmt = options
+            .as_ref()
+            .and_then(|o| o.get("responseFormat").and_then(Value::as_str))
+            .unwrap_or("mp3");
+        let mut body = json!({
+            "model": model_id,
+            "input": text,
+            "voice": voice,
+            "response_format": fmt,
+        });
+        if let Some(sp) = options.as_ref().and_then(|o| o.get("speed").and_then(Value::as_f64)) {
+            body["speed"] = json!(sp);
+        }
+        if let Some(inst) = options
+            .as_ref()
+            .and_then(|o| o.get("instructions").and_then(Value::as_str))
+        {
+            body["instructions"] = json!(inst);
+        }
+
+        let client = self.http_client(120);
+        let url = format!("{base}/audio/speech");
+        let mut req = client.post(&url).json(&body);
+        if !secret.is_empty() {
+            req = req.bearer_auth(&secret);
+        }
+        for (k, v) in &headers {
+            req = req.header(k, v);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("speech.generate request failed: {e}"))?;
+        if !resp.status().is_success() {
+            let st = resp.status().as_u16();
+            let txt = resp.text().await.unwrap_or_default();
+            return Err(format!(
+                "speech.generate HTTP {st}: {}",
+                txt.chars().take(400).collect::<String>()
+            ));
+        }
+        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+        let mime = match fmt {
+            "wav" => "audio/wav",
+            "opus" => "audio/opus",
+            "aac" => "audio/aac",
+            "flac" => "audio/flac",
+            "pcm" => "audio/pcm",
+            _ => "audio/mpeg",
+        };
+        let req_id = format!("tts-{}", uuid::Uuid::new_v4().simple());
+        let art = self.spool_artifact(&req_id, "human", mime, &format!("speech.{fmt}"), &bytes)?;
+        let mut out = json!({
+            "providerId": provider_id,
+            "modelId": model_id,
+            "artifacts": [art],
+            "durationMs": started.elapsed().as_millis() as u64,
+        });
+        if let Some(opts) = options {
+            out["requestedOptions"] = opts;
+        }
+        Ok(out)
+    }
+
+    async fn handle_videos_generate(&self, input: &Value) -> Result<Value, String> {
+        let started = std::time::Instant::now();
+        let provider_id = input.get("providerId").and_then(Value::as_str).unwrap_or("");
+        let model_id = input.get("modelId").and_then(Value::as_str).unwrap_or("");
+        let prompt = input.get("prompt").and_then(Value::as_str).unwrap_or("");
+        let options = input.get("options").filter(|v| v.is_object()).cloned();
+        let (base, secret, headers) = self.resolve_provider_http_target(provider_id).await?;
+
+        let mut body = json!({
+            "model": model_id,
+            "prompt": prompt,
+        });
+        if let Some(ref opts) = options {
+            if let Some(obj) = opts.as_object() {
+                for (k, v) in obj {
+                    body[k] = v.clone();
+                }
+            }
+        }
+        let client = self.http_client(300);
+        let url = format!("{base}/videos/generations");
+        let mut req = client.post(&url).json(&body);
+        if !secret.is_empty() {
+            req = req.bearer_auth(&secret);
+        }
+        for (k, v) in &headers {
+            req = req.header(k, v);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("videos.generate request failed: {e}"))?;
+        if !resp.status().is_success() {
+            let st = resp.status().as_u16();
+            let txt = resp.text().await.unwrap_or_default();
+            return Err(format!(
+                "videos.generate HTTP {st}: {}",
+                txt.chars().take(400).collect::<String>()
+            ));
+        }
+        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let req_id = format!("vid-{}", uuid::Uuid::new_v4().simple());
+        let mut artifacts = Vec::new();
+        let data_arr = val
+            .get("data")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_else(|| vec![val.clone()]);
+        for (idx, item) in data_arr.iter().take(4).enumerate() {
+            let bytes = if let Some(b64) = item.get("b64_json").and_then(Value::as_str) {
+                BASE64
+                    .decode(b64.trim())
+                    .map_err(|e| format!("invalid video base64: {e}"))?
+            } else if let Some(vurl) = item.get("url").and_then(Value::as_str) {
+                client
+                    .get(vurl)
+                    .send()
+                    .await
+                    .map_err(|e| format!("failed downloading video: {e}"))?
+                    .bytes()
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .to_vec()
+            } else {
+                continue;
+            };
+            let art = self.spool_artifact(
+                &req_id,
+                "human",
+                "video/mp4",
+                &format!("video_{idx}.mp4"),
+                &bytes,
+            )?;
+            artifacts.push(art);
+        }
+        if artifacts.is_empty() {
+            return Err("Provider returned no video artifact data".into());
+        }
+        let mut out = json!({
+            "providerId": provider_id,
+            "modelId": model_id,
+            "artifacts": artifacts,
+            "durationMs": started.elapsed().as_millis() as u64,
+        });
+        if let Some(opts) = options {
+            out["requestedOptions"] = opts;
+        }
+        Ok(out)
+    }
+
+    async fn transcribe_audio_bytes(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        mime_type: &str,
+        filename: &str,
+        bytes: &[u8],
+    ) -> Result<Value, String> {
+        let started = std::time::Instant::now();
+        if bytes.is_empty() {
+            return Err("audio payload cannot be empty".into());
+        }
+        if bytes.len() > AUDIO_TRANSCRIPTION_MAX_INPUT_BYTES {
+            return Err("audio payload exceeds 25 MB limit".into());
+        }
+        let (base, secret, headers) = self.resolve_provider_http_target(provider_id).await?;
+        let boundary = format!("----DeepChatBoundary{}", uuid::Uuid::new_v4().simple());
+        let body = build_multipart_audio_body(&boundary, model_id, filename, mime_type, bytes);
+        let client = self.http_client(180);
+        let url = format!("{base}/audio/transcriptions");
+        let mut req = client
+            .post(&url)
+            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+            .body(body);
+        if !secret.is_empty() {
+            req = req.bearer_auth(&secret);
+        }
+        for (k, v) in &headers {
+            req = req.header(k, v);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("audio transcription request failed: {e}"))?;
+        if !resp.status().is_success() {
+            let st = resp.status().as_u16();
+            let txt = resp.text().await.unwrap_or_default();
+            return Err(format!(
+                "audio transcription HTTP {st}: {}",
+                txt.chars().take(400).collect::<String>()
+            ));
+        }
+        let raw_text = resp.text().await.unwrap_or_default();
+        let extracted = serde_json::from_str::<Value>(&raw_text)
+            .ok()
+            .and_then(|v| v.get("text").and_then(Value::as_str).map(String::from))
+            .unwrap_or(raw_text);
+        let truncated = extracted.chars().count() > AUDIO_TRANSCRIPTION_MAX_TEXT_CHARS;
+        let final_text: String = if truncated {
+            extracted
+                .chars()
+                .take(AUDIO_TRANSCRIPTION_MAX_TEXT_CHARS)
+                .collect()
+        } else {
+            extracted
+        };
+        Ok(json!({
+            "providerId": provider_id,
+            "modelId": model_id,
+            "text": final_text,
+            "truncated": truncated,
+            "inputBytes": bytes.len(),
+            "mimeType": mime_type.to_ascii_lowercase(),
+            "durationMs": started.elapsed().as_millis() as u64,
+        }))
+    }
+
+    async fn handle_audio_transcribe_upload(&self, input: &Value) -> Result<Value, String> {
+        let provider_id = input.get("providerId").and_then(Value::as_str).unwrap_or("");
+        let model_id = input.get("modelId").and_then(Value::as_str).unwrap_or("");
+        let mime_type = input
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .unwrap_or("audio/wav");
+        let filename = input
+            .get("filename")
+            .and_then(Value::as_str)
+            .unwrap_or("audio.wav");
+        let b64 = input
+            .get("dataBase64")
+            .or_else(|| input.get("audioBase64"))
+            .or_else(|| input.get("contentBase64"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| "audio.transcribeUpload requires uploaded audio bytes".to_string())?;
+        let stripped = b64.split_once(',').map(|(_, b)| b).unwrap_or(b64).trim();
+        let bytes = BASE64
+            .decode(stripped)
+            .map_err(|e| format!("invalid audio base64: {e}"))?;
+        self.transcribe_audio_bytes(provider_id, model_id, mime_type, filename, &bytes)
+            .await
+    }
+
+    async fn handle_audio_transcribe_artifact(&self, input: &Value) -> Result<Value, String> {
+        let provider_id = input.get("providerId").and_then(Value::as_str).unwrap_or("");
+        let model_id = input.get("modelId").and_then(Value::as_str).unwrap_or("");
+        let artifact_id = input.get("artifactId").and_then(Value::as_str).unwrap_or("");
+        let (meta, bytes) = self.read_artifact_bytes(artifact_id)?;
+        let mime_type = meta
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .unwrap_or("audio/wav");
+        let filename = meta
+            .get("filename")
+            .and_then(Value::as_str)
+            .unwrap_or("audio.wav");
+        self.transcribe_audio_bytes(provider_id, model_id, mime_type, filename, &bytes)
+            .await
+    }
+}
+
+// ======================== Helpers ========================
+
+struct RawMessageRow {
+    id: String,
+    session_id: String,
+    order_seq: i64,
+    role: String,
+    content: String,
+    status: String,
+    is_context_edge: i64,
+    metadata: String,
+    created_at: i64,
+    updated_at: i64,
+}
+
+fn read_raw_message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawMessageRow> {
+    Ok(RawMessageRow {
+        id: r.get(0)?,
+        session_id: r.get(1)?,
+        order_seq: r.get(2)?,
+        role: r.get(3)?,
+        content: r.get(4)?,
+        status: r.get::<_, Option<String>>(5)?.unwrap_or_else(|| "sent".into()),
+        is_context_edge: r.get::<_, Option<i64>>(6)?.unwrap_or(0),
+        metadata: r.get::<_, Option<String>>(7)?.unwrap_or_else(|| "{}".into()),
+        created_at: r.get(8)?,
+        updated_at: r.get(9)?,
+    })
+}
+
+fn finalize_message_record(conn: &Connection, mut row: RawMessageRow) -> Value {
+    let norm_role = if row.role == "user" { "user" } else { "assistant" };
+    let norm_status = normalize_message_status(&row.status);
+    // Reconstruct normalized `deepchat_assistant_blocks` for Electron 1.2.x DBs when `content` is empty/`[]`
+    if norm_role == "assistant" && (row.content.trim().is_empty() || row.content.trim() == "[]") {
+        let blocks = load_assistant_blocks(conn, &row.id);
+        if !blocks.is_empty() {
+            if let Ok(serialized) = serde_json::to_string(&blocks) {
+                row.content = serialized;
+            }
+        }
+    }
+    let trace_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM deepchat_message_traces WHERE message_id = ?1",
+            params![row.id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let mut rec = json!({
+        "id": row.id,
+        "sessionId": row.session_id,
+        "orderSeq": row.order_seq,
+        "role": norm_role,
+        "content": row.content,
+        "status": norm_status,
+        "isContextEdge": row.is_context_edge,
+        "metadata": row.metadata,
+        "createdAt": row.created_at,
+        "updatedAt": row.updated_at,
+    });
+    if trace_count > 0 {
+        rec["traceCount"] = json!(trace_count);
+    }
+    rec
+}
+
+fn load_assistant_blocks(conn: &Connection, message_id: &str) -> Vec<Value> {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT block_type, status, text_content, tool_call_id, tool_name, tool_params, tool_response,
+                action_type, image_mime_type, reasoning_start_at, reasoning_end_at, extra_json, updated_at
+         FROM deepchat_assistant_blocks
+         WHERE message_id = ?1 ORDER BY block_index ASC",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map(params![message_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, Option<String>>(4)?,
+            r.get::<_, Option<String>>(5)?,
+            r.get::<_, Option<String>>(6)?,
+            r.get::<_, Option<String>>(7)?,
+            r.get::<_, Option<String>>(8)?,
+            r.get::<_, Option<i64>>(9)?,
+            r.get::<_, Option<i64>>(10)?,
+            r.get::<_, Option<String>>(11)?,
+            r.get::<_, i64>(12)?,
+        ))
+    }) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for (
+        btype,
+        status,
+        text_content,
+        tc_id,
+        tc_name,
+        tc_params,
+        tc_resp,
+        action_type,
+        img_mime,
+        r_start,
+        r_end,
+        extra_json,
+        updated_at,
+    ) in rows.flatten()
+    {
+        let mut blk = json!({
+            "type": btype,
+            "status": normalize_block_status(&status),
+            "timestamp": r_start.unwrap_or(updated_at),
+        });
+        if let Some(txt) = text_content {
+            blk["content"] = json!(txt);
+        }
+        if let (Some(rs), Some(re)) = (r_start, r_end) {
+            blk["reasoning_time"] = json!({ "start": rs, "end": re });
+        }
+        if tc_id.is_some() || tc_name.is_some() || tc_params.is_some() || tc_resp.is_some() {
+            let mut tc = Map::new();
+            if let Some(v) = tc_id {
+                tc.insert("id".into(), json!(v));
+            }
+            if let Some(v) = tc_name {
+                tc.insert("name".into(), json!(v));
+            }
+            if let Some(v) = tc_params {
+                tc.insert("params".into(), json!(v));
+            }
+            if let Some(v) = tc_resp {
+                tc.insert("response".into(), json!(v));
+            }
+            blk["tool_call"] = Value::Object(tc);
+        }
+        if let Some(at) = action_type {
+            blk["action_type"] = json!(at);
+        }
+        if let Some(mime) = img_mime {
+            if let Some(data) = blk.get("content").and_then(Value::as_str) {
+                blk["image_data"] = json!({ "data": data, "mimeType": mime });
+            }
+        }
+        if let Some(ex) = extra_json.and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
+            if ex.is_object() {
+                blk["extra"] = ex;
+            }
+        }
+        out.push(blk);
+    }
+    out
+}
+
+fn sync_assistant_blocks(conn: &Connection, message_id: &str, content_json: &str, now: i64) {
+    let Ok(Value::Array(blocks)) = serde_json::from_str::<Value>(content_json) else {
+        return;
+    };
+    let _ = conn.execute(
+        "DELETE FROM deepchat_assistant_blocks WHERE message_id = ?1",
+        params![message_id],
+    );
+    for (idx, blk) in blocks.iter().enumerate() {
+        let btype = blk.get("type").and_then(Value::as_str).unwrap_or("content");
+        let status = normalize_block_status(blk.get("status").and_then(Value::as_str).unwrap_or("success"));
+        let text = blk.get("content").and_then(Value::as_str);
+        let tc = blk.get("tool_call");
+        let tc_id = tc.and_then(|v| v.get("id")).and_then(Value::as_str);
+        let tc_name = tc.and_then(|v| v.get("name")).and_then(Value::as_str);
+        let tc_params = tc.and_then(|v| v.get("params")).and_then(Value::as_str);
+        let tc_resp = tc.and_then(|v| v.get("response")).and_then(Value::as_str);
+        let action_type = blk.get("action_type").and_then(Value::as_str);
+        let img_mime = blk.pointer("/image_data/mimeType").and_then(Value::as_str);
+        let r_start = blk.pointer("/reasoning_time/start").and_then(Value::as_i64);
+        let r_end = blk.pointer("/reasoning_time/end").and_then(Value::as_i64);
+        let extra_str = blk.get("extra").map(|v| v.to_string());
+        let ts = blk.get("timestamp").and_then(Value::as_i64).unwrap_or(now);
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO deepchat_assistant_blocks
+             (message_id, block_index, block_type, status, text_content, tool_call_id, tool_name,
+              tool_params, tool_response, action_type, image_mime_type, reasoning_start_at, reasoning_end_at, extra_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                message_id,
+                idx as i64,
+                btype,
+                status,
+                text,
+                tc_id,
+                tc_name,
+                tc_params,
+                tc_resp,
+                action_type,
+                img_mime,
+                r_start,
+                r_end,
+                extra_str,
+                ts,
+            ],
+        );
+    }
+}
+
+fn load_session_row(conn: &Connection, session_id: &str, status: &str) -> Result<Option<Value>, String> {
+    conn.query_row(
+        "SELECT s.id, s.agent_id, s.title, s.project_dir, s.is_pinned, s.is_draft,
+                s.active_skills, s.disabled_agent_tools, s.subagent_enabled, s.session_kind,
+                s.parent_session_id, s.subagent_meta_json, s.orchestration_policy, s.tool_mode_override,
+                s.revision, s.created_at, s.updated_at,
+                COALESCE(d.provider_id, ''), COALESCE(d.model_id, ''),
+                COALESCE(d.permission_mode, 'full_access'),
+                d.system_prompt, d.temperature, d.top_p, d.context_length, d.max_tokens,
+                d.timeout_ms, d.thinking_budget, d.reasoning_effort, d.reasoning_visibility,
+                d.verbosity, d.image_generation_options_json, d.video_generation_options_json,
+                m.source, m.metadata_json
+         FROM new_sessions s
+         LEFT JOIN deepchat_sessions d ON d.id = s.id
+         LEFT JOIN deepchat_session_metadata m ON m.session_id = s.id
+         WHERE s.id = ?1",
+        params![session_id],
+        |r| {
+            let id: String = r.get(0)?;
+            let aid: String = r.get(1)?;
+            let title: String = r.get(2)?;
+            let pdir: Option<String> = r.get(3)?;
+            let is_pinned = r.get::<_, i64>(4)? != 0;
+            let is_draft = r.get::<_, i64>(5)? != 0;
+            let skills: Value = serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_else(|_| json!([]));
+            let disabled: Value = serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_else(|_| json!([]));
+            let subagent_en = r.get::<_, i64>(8)? != 0;
+            let skind = r.get::<_, Option<String>>(9)?.unwrap_or_else(|| "regular".into());
+            let parent_id: Option<String> = r.get(10)?;
+            let sub_meta_raw: Option<String> = r.get(11)?;
+            let orch = r.get::<_, Option<String>>(12)?.unwrap_or_else(|| "explicit".into());
+            let tmode: Option<String> = r.get(13)?;
+            let rev = r.get::<_, Option<i64>>(14)?.unwrap_or(0);
+            let created_at: i64 = r.get(15)?;
+            let updated_at: i64 = r.get(16)?;
+            let pid: String = r.get(17)?;
+            let mid: String = r.get(18)?;
+            let perm: String = r.get(19)?;
+            let gs = build_generation_settings_json(
+                r.get::<_, Option<String>>(20)?,
+                r.get::<_, Option<f64>>(21)?,
+                r.get::<_, Option<f64>>(22)?,
+                r.get::<_, Option<i64>>(23)?,
+                r.get::<_, Option<i64>>(24)?,
+                r.get::<_, Option<i64>>(25)?,
+                r.get::<_, Option<i64>>(26)?,
+                r.get::<_, Option<String>>(27)?,
+                r.get::<_, Option<String>>(28)?,
+                r.get::<_, Option<String>>(29)?,
+                r.get::<_, Option<String>>(30)?,
+                r.get::<_, Option<String>>(31)?,
+            );
+            let meta_src: Option<String> = r.get(32)?;
+            let meta_json: Option<String> = r.get(33)?;
+            let mut obj = build_session_with_state(
+                &id,
+                &aid,
+                &title,
+                pdir,
+                is_pinned,
+                is_draft,
+                &skind,
+                parent_id,
+                sub_meta_raw.as_deref(),
+                &orch,
+                tmode.as_deref(),
+                rev,
+                created_at,
+                updated_at,
+                status,
+                &pid,
+                &mid,
+                meta_src.as_deref(),
+                meta_json.as_deref(),
+            );
+            if let Some(m) = obj.as_object_mut() {
+                m.insert("activeSkills".into(), skills);
+                m.insert("disabledAgentTools".into(), disabled);
+                m.insert("subagentEnabled".into(), json!(subagent_en));
+                m.insert("permissionMode".into(), json!(normalize_permission_mode(&perm)));
+                m.insert("generationSettings".into(), gs);
+            }
+            Ok(obj)
+        },
+    )
+    .optional()
+    .map_err(|e| e.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_session_with_state(
+    id: &str,
+    agent_id: &str,
+    title: &str,
+    project_dir: Option<String>,
+    is_pinned: bool,
+    is_draft: bool,
+    session_kind: &str,
+    parent_session_id: Option<String>,
+    subagent_meta_raw: Option<&str>,
+    orchestration_policy: &str,
+    tool_mode_override: Option<&str>,
+    revision: i64,
+    created_at: i64,
+    updated_at: i64,
+    status: &str,
+    provider_id: &str,
+    model_id: &str,
+    meta_source: Option<&str>,
+    meta_json: Option<&str>,
+) -> Value {
+    let norm_kind = if session_kind == "subagent" {
+        "subagent"
+    } else {
+        "regular"
+    };
+    let norm_policy = normalize_orchestration_policy(orchestration_policy);
+    let norm_tmode = tool_mode_override.filter(|s| matches!(*s, "agent" | "prompt"));
+    let norm_status = match status {
+        "generating" => "generating",
+        "error" => "error",
+        _ => "idle",
+    };
+
+    let mut map = Map::new();
+    map.insert("id".into(), json!(id));
+    map.insert("agentId".into(), json!(agent_id));
+    map.insert("title".into(), json!(title));
+    map.insert(
+        "projectDir".into(),
+        project_dir.map(|s| json!(s)).unwrap_or(Value::Null),
+    );
+    map.insert("isPinned".into(), json!(is_pinned));
+    map.insert("isDraft".into(), json!(is_draft));
+    map.insert("sessionKind".into(), json!(norm_kind));
+    if let Some(pid) = parent_session_id.filter(|s| !s.is_empty()) {
+        map.insert("parentSessionId".into(), json!(pid));
+    }
+    if let Some(sub_meta) = subagent_meta_raw.and_then(|s| serde_json::from_str::<Value>(s).ok()) {
+        if sub_meta.is_object() {
+            map.insert("subagentMeta".into(), sub_meta);
+        }
+    }
+    map.insert("orchestrationPolicy".into(), json!(norm_policy));
+    map.insert(
+        "toolModeOverride".into(),
+        norm_tmode.map(|s| json!(s)).unwrap_or(Value::Null),
+    );
+    map.insert("createdAt".into(), json!(created_at));
+    map.insert("updatedAt".into(), json!(updated_at));
+    map.insert("revision".into(), json!(revision.max(0)));
+    if let Some(meta_obj) = parse_valid_session_metadata(meta_source, meta_json) {
+        map.insert("metadata".into(), meta_obj);
+    }
+    map.insert("status".into(), json!(norm_status));
+    map.insert("providerId".into(), json!(provider_id));
+    map.insert("modelId".into(), json!(model_id));
+    Value::Object(map)
+}
+
+fn to_lightweight_session(full: &Value) -> Value {
+    let mut clone = full.clone();
+    if let Some(m) = clone.as_object_mut() {
+        m.remove("providerId");
+        m.remove("modelId");
+        m.remove("generationSettings");
+        m.remove("permissionMode");
+        m.remove("activeSkills");
+        m.remove("disabledAgentTools");
+        m.remove("subagentEnabled");
+    }
+    clone
+}
+
+fn parse_valid_session_metadata(source: Option<&str>, raw_json: Option<&str>) -> Option<Value> {
+    match source {
+        Some("cli_run") => Some(json!({ "source": "cli_run" })),
+        Some("cron_job") => {
+            let v: Value = raw_json.and_then(|s| serde_json::from_str(s).ok())?;
+            let job_id = v.get("cronJobId").and_then(Value::as_str)?;
+            let run_id = v.get("cronJobRunId").and_then(Value::as_str)?;
+            let sched_at = v.get("scheduledAt").and_then(Value::as_i64)?;
+            Some(json!({
+                "source": "cron_job",
+                "cronJobId": job_id,
+                "cronJobRunId": run_id,
+                "scheduledAt": sched_at,
+            }))
+        }
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_generation_settings_json(
+    system_prompt: Option<String>,
+    temperature: Option<f64>,
+    top_p: Option<f64>,
+    context_length: Option<i64>,
+    max_tokens: Option<i64>,
+    timeout_ms: Option<i64>,
+    thinking_budget: Option<i64>,
+    reasoning_effort: Option<String>,
+    reasoning_visibility: Option<String>,
+    verbosity: Option<String>,
+    image_gen_json: Option<String>,
+    video_gen_json: Option<String>,
+) -> Value {
+    let mut map = Map::new();
+    map.insert("systemPrompt".into(), json!(system_prompt.unwrap_or_default()));
+    map.insert("temperature".into(), json!(temperature.unwrap_or(0.6)));
+    if let Some(tp) = top_p.filter(|v| (0.1..=1.0).contains(v)) {
+        map.insert("topP".into(), json!(tp));
+    }
+    map.insert(
+        "contextLength".into(),
+        json!(context_length.filter(|&v| v > 0).unwrap_or(128_000)),
+    );
+    map.insert("maxTokens".into(), json!(max_tokens.unwrap_or(8_192)));
+    map.insert("timeout".into(), json!(timeout_ms.unwrap_or(120_000)));
+    if let Some(tb) = thinking_budget {
+        map.insert("thinkingBudget".into(), json!(tb));
+    }
+    if let Some(re) = reasoning_effort.filter(|s| {
+        matches!(
+            s.as_str(),
+            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+        )
+    }) {
+        map.insert("reasoningEffort".into(), json!(re));
+    }
+    if let Some(rv) = reasoning_visibility.filter(|s| {
+        matches!(
+            s.as_str(),
+            "hidden" | "summary" | "full" | "mixed" | "omitted" | "summarized"
+        )
+    }) {
+        map.insert("reasoningVisibility".into(), json!(rv));
+    }
+    if let Some(vb) = verbosity.filter(|s| matches!(s.as_str(), "low" | "medium" | "high")) {
+        map.insert("verbosity".into(), json!(vb));
+    }
+    if let Some(ig) = image_gen_json.and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
+        if ig.is_object() {
+            map.insert("imageGeneration".into(), ig);
+        }
+    }
+    if let Some(vg) = video_gen_json.and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
+        if vg.is_object() {
+            map.insert("videoGeneration".into(), vg);
+        }
+    }
+    Value::Object(map)
+}
+
+fn default_generation_settings() -> Value {
+    build_generation_settings_json(None, None, None, None, None, None, None, None, None, None, None, None)
+}
+
+fn load_generation_settings(conn: &Connection, session_id: &str) -> Result<Option<Value>, String> {
+    conn.query_row(
+        "SELECT system_prompt, temperature, top_p, context_length, max_tokens, timeout_ms,
+                thinking_budget, reasoning_effort, reasoning_visibility, verbosity,
+                image_generation_options_json, video_generation_options_json
+         FROM deepchat_sessions WHERE id = ?1",
+        params![session_id],
+        |r| {
+            Ok(build_generation_settings_json(
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+                r.get(11)?,
+            ))
+        },
+    )
+    .optional()
+    .map_err(|e| e.to_string())
+}
+
+fn apply_generation_settings_patch(
+    conn: &Connection,
+    session_id: &str,
+    patch: &Value,
+) -> Result<(), String> {
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO deepchat_sessions (id, provider_id, model_id, permission_mode)
+         VALUES (?1, '', '', 'full_access')",
+        params![session_id],
+    );
+    if let Some(sp) = patch.get("systemPrompt").and_then(Value::as_str) {
+        let _ = conn.execute(
+            "UPDATE deepchat_sessions SET system_prompt = ?1 WHERE id = ?2",
+            params![sp, session_id],
+        );
+    }
+    // Preserve exact 0.0 temperature!
+    if let Some(t) = patch.get("temperature").and_then(Value::as_f64) {
+        let _ = conn.execute(
+            "UPDATE deepchat_sessions SET temperature = ?1 WHERE id = ?2",
+            params![t, session_id],
+        );
+    }
+    if let Some(tp) = patch.get("topP").and_then(Value::as_f64) {
+        let _ = conn.execute(
+            "UPDATE deepchat_sessions SET top_p = ?1 WHERE id = ?2",
+            params![tp, session_id],
+        );
+    }
+    if let Some(cl) = patch.get("contextLength").and_then(Value::as_i64) {
+        let _ = conn.execute(
+            "UPDATE deepchat_sessions SET context_length = ?1 WHERE id = ?2",
+            params![cl, session_id],
+        );
+    }
+    if let Some(mt) = patch.get("maxTokens").and_then(Value::as_i64) {
+        let _ = conn.execute(
+            "UPDATE deepchat_sessions SET max_tokens = ?1 WHERE id = ?2",
+            params![mt, session_id],
+        );
+    }
+    if let Some(to) = patch.get("timeout").and_then(Value::as_i64) {
+        let _ = conn.execute(
+            "UPDATE deepchat_sessions SET timeout_ms = ?1 WHERE id = ?2",
+            params![to, session_id],
+        );
+    }
+    if let Some(tb) = patch.get("thinkingBudget").and_then(Value::as_i64) {
+        let _ = conn.execute(
+            "UPDATE deepchat_sessions SET thinking_budget = ?1 WHERE id = ?2",
+            params![tb, session_id],
+        );
+    }
+    if let Some(re) = patch.get("reasoningEffort").and_then(Value::as_str) {
+        let _ = conn.execute(
+            "UPDATE deepchat_sessions SET reasoning_effort = ?1 WHERE id = ?2",
+            params![re, session_id],
+        );
+    }
+    if let Some(rv) = patch.get("reasoningVisibility").and_then(Value::as_str) {
+        let _ = conn.execute(
+            "UPDATE deepchat_sessions SET reasoning_visibility = ?1 WHERE id = ?2",
+            params![rv, session_id],
+        );
+    }
+    if let Some(vb) = patch.get("verbosity").and_then(Value::as_str) {
+        let _ = conn.execute(
+            "UPDATE deepchat_sessions SET verbosity = ?1 WHERE id = ?2",
+            params![vb, session_id],
+        );
+    }
+    if let Some(ig) = patch.get("imageGeneration").filter(|v| v.is_object()) {
+        let _ = conn.execute(
+            "UPDATE deepchat_sessions SET image_generation_options_json = ?1 WHERE id = ?2",
+            params![ig.to_string(), session_id],
+        );
+    }
+    if let Some(vg) = patch.get("videoGeneration").filter(|v| v.is_object()) {
+        let _ = conn.execute(
+            "UPDATE deepchat_sessions SET video_generation_options_json = ?1 WHERE id = ?2",
+            params![vg.to_string(), session_id],
+        );
+    }
+    let _ = conn.execute(
+        "UPDATE new_sessions SET updated_at = ?1, revision = revision + 1 WHERE id = ?2",
+        params![now_ms(), session_id],
+    );
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_tape_entry(
+    conn: &Connection,
+    session_id: &str,
+    kind: &str,
+    name: Option<&str>,
+    source_type: Option<&str>,
+    source_id: Option<&str>,
+    payload: &Value,
+    now: i64,
+) -> i64 {
+    let next_tape_id: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(entry_id), 0) + 1 FROM deepchat_tape_entries WHERE session_id = ?1",
+            params![session_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(1);
+    let _ = conn.execute(
+        "INSERT INTO deepchat_tape_entries (session_id, entry_id, kind, name, source_type, source_id, payload_json, meta_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '{}', ?8)",
+        params![
+            session_id,
+            next_tape_id,
+            kind,
+            name,
+            source_type,
+            source_id,
+            payload.to_string(),
+            now,
+        ],
+    );
+    next_tape_id
+}
+
+fn tape_incarnation_and_max(conn: &Connection, session_id: &str) -> (String, i64) {
+    let max_id: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(entry_id), 0) FROM deepchat_tape_entries WHERE session_id = ?1",
+            params![session_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let created_at: i64 = conn
+        .query_row(
+            "SELECT created_at FROM new_sessions WHERE id = ?1",
+            params![session_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(1);
+    (format!("inc-{session_id}-{created_at}"), max_id.max(0))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_tape_fact_record(
+    entry_id: i64,
+    kind: &str,
+    name: Option<String>,
+    source_type: Option<String>,
+    source_id: Option<String>,
+    source_seq: Option<i64>,
+    payload_json: &str,
+    meta_json: &str,
+    created_at: i64,
+) -> Value {
+    let norm_kind = normalize_tape_kind(kind);
+    let family = match norm_kind {
+        "anchor" => "anchor",
+        "message" => "message",
+        "tool_call" | "tool_result" => "tool",
+        "context" => "context",
+        _ => "other",
+    };
+    let mut rec = json!({
+        "recordType": "fact",
+        "key": format!("entry:{}", entry_id.max(1)),
+        "entryId": entry_id.max(1),
+        "kind": norm_kind,
+        "family": family,
+        "name": name,
+        "createdAt": created_at.max(0),
+        "hashes": {
+            "payloadHash": sha256_hex(payload_json.as_bytes()),
+            "metaHash": sha256_hex(meta_json.as_bytes()),
+        },
+        "integrity": "valid",
+    });
+    if let Some(st) = source_type.filter(|s| {
+        matches!(
+            s.as_str(),
+            "session"
+                | "message"
+                | "assistant_block"
+                | "tool_call"
+                | "tool_result"
+                | "runtime_event"
+                | "migration"
+                | "summary"
+                | "fork"
+                | "subagent"
+        )
+    }) {
+        rec["sourceType"] = json!(st);
+    }
+    if let Some(sid) = source_id.filter(|s| !s.is_empty()) {
+        rec["sourceId"] = json!(sid);
+    }
+    if let Some(sq) = source_seq.filter(|&v| v >= 0) {
+        rec["sourceSeq"] = json!(sq);
+    }
+    rec
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_tape_record_detail(
+    entry_id: i64,
+    kind: &str,
+    name: Option<String>,
+    source_type: Option<String>,
+    source_id: Option<String>,
+    source_seq: Option<i64>,
+    provenance_key: Option<String>,
+    payload_json: &str,
+    meta_json: &str,
+    created_at: i64,
+) -> Value {
+    let record = build_tape_fact_record(
+        entry_id,
+        kind,
+        name,
+        source_type.clone(),
+        source_id.clone(),
+        source_seq,
+        payload_json,
+        meta_json,
+        created_at,
+    );
+    let mut prov = Map::new();
+    if let Some(st) = record.get("sourceType").cloned() {
+        prov.insert("sourceType".into(), st);
+    }
+    if let Some(sid) = source_id.filter(|s| !s.is_empty()) {
+        prov.insert("sourceId".into(), json!(sid));
+    }
+    if let Some(sq) = source_seq.filter(|&v| v >= 0) {
+        prov.insert("sourceSeq".into(), json!(sq));
+    }
+    if let Some(pk) = provenance_key.filter(|s| !s.is_empty()) {
+        prov.insert("provenanceKey".into(), json!(pk));
+    }
+    let parsed_data = serde_json::from_str::<Value>(payload_json).ok();
+    let mut detail = json!({
+        "record": record,
+        "disclosure": if parsed_data.is_some() { "structured" } else { "metadata_only" },
+        "provenance": Value::Object(prov),
+        "hashes": {
+            "payloadHash": sha256_hex(payload_json.as_bytes()),
+            "metaHash": sha256_hex(meta_json.as_bytes()),
+        },
+        "sizes": {
+            "payloadBytes": payload_json.len(),
+            "metaBytes": meta_json.len(),
+        },
+    });
+    if let Some(d) = parsed_data {
+        detail["data"] = d;
+    }
+    detail
+}
+
+fn map_pending_input_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    let payload_raw: String = r.get(4)?;
+    let payload: Value =
+        serde_json::from_str(&payload_raw).unwrap_or_else(|_| json!({ "text": payload_raw }));
+    let blocking_raw: Option<String> = r.get(10)?;
+    let blocking: Value = blocking_raw
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(Value::Null);
+    let msg_ids_raw: String = r.get::<_, Option<String>>(11)?.unwrap_or_else(|| "[]".into());
+    let msg_ids: Value = serde_json::from_str(&msg_ids_raw).unwrap_or_else(|_| json!([]));
+    Ok(json!({
+        "id": r.get::<_, String>(0)?,
+        "sessionId": r.get::<_, String>(1)?,
+        "mode": r.get::<_, String>(2)?,
+        "state": r.get::<_, String>(3)?,
+        "payload": payload,
+        "queueOrder": r.get::<_, Option<i64>>(5)?,
+        "claimedAt": r.get::<_, Option<i64>>(6)?,
+        "consumedAt": r.get::<_, Option<i64>>(7)?,
+        "createdAt": r.get::<_, i64>(8)?,
+        "updatedAt": r.get::<_, i64>(9)?,
+        "blocking": blocking,
+        "messageIds": msg_ids,
+        "assistantMessageId": r.get::<_, Option<String>>(12)?,
+    }))
+}
+
+fn normalize_pending_payload(content: &Value) -> Value {
+    if let Some(s) = content.as_str() {
+        json!({ "text": s })
+    } else if content.is_object() {
+        content.clone()
+    } else {
+        json!({ "text": "" })
+    }
+}
+
+fn map_live_delegation_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    let id: String = r.get(0)?;
+    let parent_sid: String = r.get(1)?;
+    let child_sid: Option<String> = r.get(2)?;
+    let slot_id: String = r.get::<_, Option<String>>(3)?.filter(|s| !s.is_empty()).unwrap_or_else(|| "default".into());
+    let target_aid: String = r.get::<_, Option<String>>(4)?.filter(|s| !s.is_empty()).unwrap_or_else(|| "deepchat".into());
+    let title_raw: String = r.get(5)?;
+    let title = if title_raw.trim().is_empty() {
+        "Subagent".to_string()
+    } else {
+        title_raw.trim().chars().take(160).collect()
+    };
+    let status_raw: String = r.get(6)?;
+    let status = match status_raw.as_str() {
+        "queued" | "running" | "waiting_permission" | "waiting_question" | "idle" | "failed" | "interrupted" => {
+            status_raw
+        }
+        _ => "idle".into(),
+    };
+    let last_turn_seq: i64 = r.get::<_, Option<i64>>(7)?.unwrap_or(0).max(0);
+    let last_summary: Option<String> = r.get(8)?;
+    let last_error: Option<String> = r.get(9)?;
+    let created_at: i64 = r.get::<_, i64>(10)?.max(0);
+    let updated_at: i64 = r.get::<_, i64>(11)?.max(0);
+    let revision: i64 = r.get::<_, Option<i64>>(12)?.unwrap_or(0).max(0);
+    Ok(json!({
+        "schemaVersion": 1,
+        "id": id,
+        "parentSessionId": parent_sid,
+        "childSessionId": child_sid,
+        "slotId": slot_id,
+        "targetAgentId": target_aid,
+        "title": title,
+        "status": status,
+        "lastTurnSeq": last_turn_seq,
+        "summaryPreview": last_summary.map(|s| s.chars().take(2048).collect::<String>()),
+        "errorPreview": last_error.map(|s| s.chars().take(2048).collect::<String>()),
+        "createdAt": created_at,
+        "updatedAt": updated_at,
+        "revision": revision,
+    }))
+}
+
+fn load_live_delegation_turns(conn: &Connection, delegation_id: &str) -> Result<Vec<Value>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT seq, status, summary, error, payload_json, created_at, updated_at
+             FROM live_delegation_turns WHERE delegation_id = ?1 ORDER BY seq ASC LIMIT 20",
+        )
+        .map_err(|e| e.to_string())?;
+    let turns: Vec<Value> = stmt
+        .query_map(params![delegation_id], |r| {
+            let seq: i64 = r.get::<_, i64>(0)?.max(1);
+            let status_raw: String = r.get(1)?;
+            let status = match status_raw.as_str() {
+                "queued"
+                | "running"
+                | "waiting_permission"
+                | "waiting_question"
+                | "completed"
+                | "failed"
+                | "cancelled"
+                | "interrupted" => status_raw,
+                _ => "completed".into(),
+            };
+            let summary: Option<String> = r.get(2)?;
+            let error: Option<String> = r.get(3)?;
+            let payload_raw: String = r.get(4)?;
+            let payload: Value = serde_json::from_str(&payload_raw).unwrap_or_else(|_| json!({}));
+            let prompt = payload
+                .get("prompt")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Delegated task");
+            let created_at: i64 = r.get::<_, i64>(5)?.max(0);
+            let updated_at: i64 = r.get::<_, i64>(6)?.max(0);
+            let is_done = matches!(
+                status.as_str(),
+                "completed" | "failed" | "cancelled" | "interrupted"
+            );
+            Ok(json!({
+                "id": format!("{delegation_id}-turn-{seq}"),
+                "delegationId": delegation_id,
+                "seq": seq,
+                "kind": if seq == 1 { "initial" } else { "follow_up" },
+                "status": status,
+                "promptPreview": prompt.chars().take(2048).collect::<String>(),
+                "resultPreview": summary.map(|s| s.chars().take(2048).collect::<String>()),
+                "errorPreview": error.map(|s| s.chars().take(2048).collect::<String>()),
+                "resultRef": Value::Null,
+                "tapeReceipt": Value::Null,
+                "evaluation": Value::Null,
+                "effectState": "none",
+                "effectEvidence": Value::Null,
+                "createdAt": created_at,
+                "startedAt": created_at,
+                "updatedAt": updated_at,
+                "completedAt": if is_done { json!(updated_at) } else { Value::Null },
+            }))
+        })
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .collect();
+    Ok(turns)
+}
+
+fn normalize_permission_mode(mode: &str) -> &'static str {
+    match mode {
+        "default" => "default",
+        "auto_approve" => "auto_approve",
+        _ => "full_access",
+    }
+}
+
+fn normalize_orchestration_policy(policy: &str) -> &'static str {
+    match policy {
+        "proactive" => "proactive",
+        _ => "explicit",
+    }
+}
+
+fn normalize_message_status(status: &str) -> &'static str {
+    match status {
+        "pending" => "pending",
+        "error" => "error",
+        _ => "sent",
+    }
+}
+
+fn normalize_block_status(status: &str) -> &'static str {
+    match status {
+        "pending" => "pending",
+        "loading" | "running" | "streaming" => "loading",
+        "error" => "error",
+        "granted" => "granted",
+        "denied" => "denied",
+        _ => "success",
+    }
+}
+
+fn normalize_tape_kind(kind: &str) -> &'static str {
+    match kind {
+        "anchor" => "anchor",
+        "message" => "message",
+        "tool_call" => "tool_call",
+        "tool_result" => "tool_result",
+        "context" => "context",
+        _ => "event",
+    }
+}
+
+fn derive_title_from_message(message: &str) -> String {
+    let first_line = message
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    if first_line.is_empty() {
+        return "New Chat".into();
+    }
+    let truncated: String = first_line.chars().take(48).collect();
+    truncated.trim().to_string()
+}
+
+fn extract_match_snippet(plain: &str, q_lower: &str, max_chars: usize) -> String {
+    let clean = plain.replace('\n', " ");
+    let lower = clean.to_ascii_lowercase();
+    if let Some(byte_pos) = lower.find(q_lower) {
+        let char_pos = clean[..byte_pos.min(clean.len())].chars().count();
+        let start = char_pos.saturating_sub(40);
+        return clean.chars().skip(start).take(max_chars).collect();
+    }
+    clean.chars().take(max_chars).collect()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+fn sanitize_artifact_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(|c| c == '.' || c == '_');
+    if trimmed.is_empty() {
+        "artifact.bin".into()
+    } else {
+        trimmed.chars().take(120).collect()
+    }
+}
+
+fn sanitize_request_id(req_id: &str) -> String {
+    let cleaned: String = req_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(*c, '.' | '_' | ':' | '-'))
+        .take(120)
+        .collect();
+    if cleaned.is_empty() {
+        format!("req-{}", uuid::Uuid::new_v4().simple())
+    } else {
+        cleaned
+    }
+}
+
+fn build_multipart_audio_body(
+    boundary: &str,
+    model_id: &str,
+    filename: &str,
+    mime_type: &str,
+    bytes: &[u8],
+) -> Vec<u8> {
+    let safe_fname = sanitize_artifact_filename(filename);
+    let mut body = Vec::with_capacity(bytes.len() + 512);
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(b"Content-Disposition: form-data; name=\"model\"\r\n\r\n");
+    body.extend_from_slice(model_id.as_bytes());
+    body.extend_from_slice(b"\r\n");
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(
+        format!(
+            "Content-Disposition: form-data; name=\"file\"; filename=\"{safe_fname}\"\r\nContent-Type: {mime_type}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
 }

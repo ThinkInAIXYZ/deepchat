@@ -509,6 +509,27 @@ function SvgSandboxPreview(props: { filePath: string; preview: WorkspaceFilePrev
   )
 }
 
+function toEncodedFileUrl(rawPath: string): string {
+  const trimmed = rawPath.trim()
+  if (/^(data:|https?:|imgcache:|deepcdn:)/i.test(trimmed)) {
+    return trimmed
+  }
+  const withoutScheme = trimmed.startsWith('file://') ? trimmed.slice('file://'.length) : trimmed
+  const normalized = withoutScheme.replace(/\\/g, '/')
+  const isWindowsDrive = /^[A-Za-z]:\//.test(normalized)
+  const segments = normalized.split('/').map((segment, index) => {
+    if (index === 0 && isWindowsDrive) {
+      return segment
+    }
+    return encodeURIComponent(segment)
+  })
+  const encodedPath = segments.join('/')
+  if (isWindowsDrive) {
+    return `file:///${encodedPath}`
+  }
+  return encodedPath.startsWith('/') ? `file://${encodedPath}` : `file:///${encodedPath}`
+}
+
 function RasterImagePreview(props: { filePath: string; preview: WorkspaceFilePreview | null }) {
   const failed = signal(false)
 
@@ -521,7 +542,7 @@ function RasterImagePreview(props: { filePath: string; preview: WorkspaceFilePre
     <View testID="workspace-image-preview" class="flex-1 items-center justify-center p-4 gap-3">
       <If when={!failed()}>
         <Image
-          src={`file://${props.filePath}`}
+          src={toEncodedFileUrl(props.filePath)}
           style={{ width: 360, height: 260 }}
           onError={() => failed.set(true)}
         />

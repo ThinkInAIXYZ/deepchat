@@ -5,6 +5,7 @@
 //! gateway hop and culminating in full retirement of the resident Node Headless Core daemon.
 
 pub mod acp;
+pub mod browser;
 pub mod chat;
 pub mod cli_server;
 pub mod config;
@@ -18,6 +19,7 @@ pub mod oauth;
 pub mod plugins;
 pub mod providers;
 pub mod remote;
+pub mod runtime_ctx;
 pub mod scheduler;
 pub mod schema;
 pub mod sessions;
@@ -26,6 +28,7 @@ pub mod sync;
 pub mod tools;
 
 use crate::acp::AcpService;
+use crate::browser::BrowserService;
 use crate::chat::ChatService;
 use crate::cli_server::CliControlServer;
 use crate::config::ConfigWorkspaceService;
@@ -38,6 +41,7 @@ use crate::oauth::OAuthManager;
 use crate::plugins::PluginSupervisor;
 use crate::providers::ProviderCatalogService;
 use crate::remote::RemoteControlService;
+use crate::runtime_ctx::{CoreRuntimeContext, NativeHostBridge, StandaloneHostBridge};
 use crate::scheduler::CronSchedulerService;
 use crate::schema::open_main_db_handle;
 use crate::sessions::{CoreEventSink, SessionService};
@@ -53,7 +57,9 @@ use std::sync::Arc;
 pub struct DeepChatCore {
     pub storage: Arc<StorageRuntime>,
     pub infra: Arc<InfraServices>,
+    pub ctx: Arc<CoreRuntimeContext>,
     pub main_db_handle: String,
+    db_password: Option<String>,
     pub oauth: Arc<OAuthManager>,
     pub providers: Arc<ProviderCatalogService>,
     pub llm: Arc<NativeLlmEngine>,
@@ -69,6 +75,7 @@ pub struct DeepChatCore {
     pub skills: Arc<SkillService>,
     pub plugins: Arc<PluginSupervisor>,
     pub acp: Arc<AcpService>,
+    pub browser: Arc<BrowserService>,
     pub cli: Arc<CliControlServer>,
     pub remote: Arc<RemoteControlService>,
     pub desktop: Arc<DesktopShellService>,
@@ -85,46 +92,96 @@ impl DeepChatCore {
         app_version: String,
         events: CoreEventSink,
     ) -> Result<Self, String> {
-        let main_db_handle = open_main_db_handle(&storage, db_password)?;
         let app_path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let resources_path = app_path.join("resources");
+        Self::new_with_host(
+            storage,
+            infra,
+            master_key,
+            db_password,
+            app_version,
+            app_path,
+            resources_path,
+            events,
+            Arc::new(StandaloneHostBridge),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_host(
+        storage: Arc<StorageRuntime>,
+        infra: Arc<InfraServices>,
+        master_key: Option<[u8; 32]>,
+        db_password: Option<&str>,
+        app_version: String,
+        app_path: PathBuf,
+        resources_path: PathBuf,
+        events: CoreEventSink,
+        host: Arc<dyn NativeHostBridge>,
+    ) -> Result<Self, String> {
+        let main_db_handle = open_main_db_handle(&storage, db_password, master_key.as_ref())?;
+        let ctx = Arc::new(CoreRuntimeContext::new(
+            storage.user_data_dir.clone(),
+            app_path.clone(),
+            resources_path,
+            app_version.clone(),
+            master_key,
+            Arc::clone(&events),
+            host,
+        ));
         let oauth = Arc::new(OAuthManager::new(
             Arc::clone(&storage),
             main_db_handle.clone(),
-            master_key,
+            Arc::clone(&ctx),
         ));
         let providers = Arc::new(ProviderCatalogService::new(
             Arc::clone(&storage),
             main_db_handle.clone(),
-            master_key,
+            Arc::clone(&ctx),
             Arc::clone(&oauth),
         ));
         let llm = Arc::new(NativeLlmEngine::new(Arc::clone(&providers)));
+        llm.set_ctx(Arc::clone(&ctx));
+        llm.set_storage(Arc::clone(&storage), main_db_handle.clone());
+
         let config = Arc::new(ConfigWorkspaceService::new(
             Arc::clone(&storage),
             main_db_handle.clone(),
             Arc::clone(&infra),
-            app_version.clone(),
+            Arc::clone(&ctx),
+            Arc::clone(&providers),
         ));
         let sessions = Arc::new(SessionService::new(
             Arc::clone(&storage),
             main_db_handle.clone(),
             Arc::clone(&events),
         ));
+        sessions.set_ctx(Arc::clone(&ctx));
+        sessions.set_infra(Arc::clone(&infra));
+        sessions.set_llm(Arc::clone(&llm));
+        sessions.set_providers(Arc::clone(&providers));
+
         let chat = Arc::new(ChatService::new(
             Arc::clone(&sessions),
             Arc::clone(&providers),
             Arc::clone(&llm),
             Arc::clone(&events),
         ));
+        chat.set_ctx(Arc::clone(&ctx));
+
         let memory = Arc::new(MemoryService::new(
             Arc::clone(&storage),
             main_db_handle.clone(),
             Arc::clone(&llm),
         ));
+        memory.set_ctx(Arc::clone(&ctx));
+
         let knowledge = Arc::new(KnowledgeService::new(
             Arc::clone(&storage),
             Arc::clone(&llm),
         ));
+        knowledge.set_ctx(Arc::clone(&ctx));
+
         let sync = Arc::new(SyncService::new(
             Arc::clone(&storage),
             main_db_handle.clone(),
@@ -132,40 +189,63 @@ impl DeepChatCore {
             Arc::clone(&chat),
             master_key,
         ));
+        sync.set_ctx(Arc::clone(&ctx));
+
         let tools = Arc::new(ToolsAndToolchainsService::new(
             Arc::clone(&storage),
             main_db_handle.clone(),
             app_path,
         ));
+        tools.set_ctx(Arc::clone(&ctx));
+
         let scheduler = Arc::new(CronSchedulerService::new(
             Arc::clone(&storage),
             main_db_handle.clone(),
             Arc::clone(&sessions),
             Arc::clone(&chat),
         ));
+        scheduler.set_ctx(Arc::clone(&ctx));
+
         let skills = Arc::new(SkillService::new(
             Arc::clone(&storage),
             main_db_handle.clone(),
         ));
+        skills.set_ctx(Arc::clone(&ctx));
+
         let plugins = Arc::new(PluginSupervisor::new(
             Arc::clone(&storage),
             main_db_handle.clone(),
         ));
+        plugins.set_ctx(Arc::clone(&ctx));
+
         let acp = Arc::new(AcpService::new(
             Arc::clone(&storage),
             main_db_handle.clone(),
             Arc::clone(&infra),
         ));
+        acp.set_ctx(Arc::clone(&ctx));
+
+        let browser = Arc::new(BrowserService::new(Arc::clone(&ctx)));
+
         let cli = Arc::new(CliControlServer::new(
             &storage.user_data_dir,
             app_version.clone(),
         ));
+        cli.set_ctx(Arc::clone(&ctx));
+
         let remote = Arc::new(RemoteControlService::new(
             Arc::clone(&storage),
             main_db_handle.clone(),
             Arc::clone(&sessions),
         ));
+        remote.set_ctx(Arc::clone(&ctx));
+        remote.set_chat(Arc::clone(&chat));
+
         let desktop = Arc::new(DesktopShellService::new(app_version));
+        desktop.set_ctx(Arc::clone(&ctx));
+        desktop.set_infra(Arc::clone(&infra));
+        desktop.set_sessions(Arc::clone(&sessions));
+
         let mcp = Arc::new(McpService::new(
             Arc::clone(&storage),
             main_db_handle.clone(),
@@ -174,11 +254,225 @@ impl DeepChatCore {
             Arc::clone(&sessions),
             master_key,
         ));
+        mcp.set_ctx(Arc::clone(&ctx));
+
+        // === Cross-domain wiring ===
+        // 1. Sessions -> Chat trigger (initial message on sessions.create, retryMessage, pending queue resume)
+        {
+            let chat_for_sessions = Arc::clone(&chat);
+            sessions.set_chat_trigger(Arc::new(move |sid, content, files| {
+                chat_for_sessions.send_message(
+                    &sid,
+                    &json!({ "text": content, "files": files }),
+                    Vec::new(),
+                )
+            }));
+        }
+
+        // 2. Tools workspace boundary checker (Security S04)
+        {
+            let config_for_tools = Arc::clone(&config);
+            let default_ws = config.default_chat_workspace_path();
+            let user_data_root = storage.user_data_dir.clone();
+            tools.set_workspace_checker(Arc::new(move |target: &std::path::Path| {
+                let canon = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+                if config_for_tools.is_path_within_registered_workspace(&canon)
+                    || canon.starts_with(&default_ws)
+                    || canon.starts_with(&user_data_root.join("artifacts"))
+                {
+                    Ok(canon)
+                } else {
+                    Err(format!(
+                        "Access denied: path '{}' is outside registered workspaces",
+                        target.display()
+                    ))
+                }
+            }));
+        }
+
+        // 3. Tools extra executor -> Memory / Knowledge / Skills / Browser / MCP
+        {
+            let mem_ref = Arc::clone(&memory);
+            let kb_ref = Arc::clone(&knowledge);
+            let skills_ref = Arc::clone(&skills);
+            let browser_ref = Arc::clone(&browser);
+            let mcp_ref = Arc::clone(&mcp);
+            tools.set_extra_tool_executor(Arc::new(move |session_id, _project_dir, name, args| {
+                let mem = Arc::clone(&mem_ref);
+                let kb = Arc::clone(&kb_ref);
+                let sk = Arc::clone(&skills_ref);
+                let br = Arc::clone(&browser_ref);
+                let mc = Arc::clone(&mcp_ref);
+                Box::pin(async move {
+                    if name == "memory_search" || name == "memory_recall" {
+                        let agent_id = args.get("agentId").and_then(Value::as_str).unwrap_or("deepchat");
+                        let q = args.get("query").and_then(Value::as_str).unwrap_or("");
+                        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(5) as usize;
+                        return Some(mem.hybrid_search(agent_id, q, limit).await.map(|hits| json!({ "hits": hits })));
+                    }
+                    if name == "memory_save" || name == "memory_add" {
+                        let agent_id = args.get("agentId").and_then(Value::as_str).unwrap_or("deepchat");
+                        let content = args.get("content").and_then(Value::as_str).unwrap_or("");
+                        let kind = args.get("kind").and_then(Value::as_str).unwrap_or("semantic");
+                        return Some(mem.add_memory(agent_id, content, kind, None, 0.85, "agent", Some(&session_id), true, true, None).await);
+                    }
+                    if name == "knowledge_query" || name == "knowledge_search" {
+                        let kb_id = args.get("knowledgeBaseId").and_then(Value::as_str).unwrap_or("default");
+                        let q = args.get("query").and_then(Value::as_str).unwrap_or("");
+                        let top_k = args.get("topK").and_then(Value::as_u64).unwrap_or(5) as usize;
+                        return Some(kb.query(kb_id, q, top_k).await.map(|results| json!({ "results": results })));
+                    }
+                    if name == "skill_list_active" {
+                        let prompt = sk.get_active_skills_prompt(&session_id);
+                        return Some(Ok(json!({ "activeSkillsPrompt": prompt })));
+                    }
+                    if name.starts_with("yo_browser_") || name.starts_with("browser_") {
+                        return Some(br.evaluate_or_action(&name, &args).await);
+                    }
+                    // Fallback to running MCP server tools
+                    let mcp_res = mc.call_tool_for_chat(None, &name, &args).await;
+                    match mcp_res {
+                        Ok(val) => Some(Ok(val)),
+                        Err(err) if err.contains("not found") || err.contains("No running MCP") => None,
+                        Err(err) => Some(Err(err)),
+                    }
+                })
+            }));
+        }
+
+        // 4. Chat -> Tool lister (Built-in Agent tools + running MCP tools)
+        {
+            let tools_ref = Arc::clone(&tools);
+            let mcp_ref = Arc::clone(&mcp);
+            chat.set_tool_lister(Arc::new(move |_session_id: &str| {
+                let mut defs: Vec<llm::ToolDefinition> = tools_ref
+                    .list_builtin_tool_definitions()
+                    .into_iter()
+                    .filter_map(|v| {
+                        let func = v.get("function")?;
+                        Some(llm::ToolDefinition {
+                            name: func.get("name")?.as_str()?.to_string(),
+                            description: func
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                            parameters: func
+                                .get("parameters")
+                                .cloned()
+                                .unwrap_or_else(|| json!({ "type": "object", "properties": {} })),
+                        })
+                    })
+                    .collect();
+                defs.extend(mcp_ref.list_active_tool_definitions_for_chat_sync());
+                defs
+            }));
+        }
+
+        // 5. Chat -> Tool executor (Built-in Agent tools + extra executor for Memory/KB/Browser/MCP)
+        {
+            let tools_ref = Arc::clone(&tools);
+            let sessions_ref = Arc::clone(&sessions);
+            chat.set_tool_executor(Arc::new(move |session_id, _call_id, tool_name, args| {
+                let tools_c = Arc::clone(&tools_ref);
+                let project_dir = sessions_ref
+                    .get_session(&session_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|s| s.get("projectDir").and_then(Value::as_str).map(String::from));
+                Box::pin(async move {
+                    let out = tools_c
+                        .execute_builtin_tool(&session_id, project_dir.as_deref(), &tool_name, &args)
+                        .await?;
+                    Ok(if let Some(s) = out.as_str() {
+                        s.to_string()
+                    } else {
+                        serde_json::to_string(&out).unwrap_or_else(|_| out.to_string())
+                    })
+                })
+            }));
+        }
+
+        // 6. Chat -> System prompt builder (active skills prompt injection)
+        {
+            let skills_ref = Arc::clone(&skills);
+            chat.set_system_prompt_builder(Arc::new(move |session_id: &str, base: &str| {
+                let skill_prompt = skills_ref.get_active_skills_prompt(session_id);
+                if skill_prompt.trim().is_empty() {
+                    base.to_string()
+                } else if base.trim().is_empty() {
+                    skill_prompt
+                } else {
+                    format!("{base}\n\n{skill_prompt}")
+                }
+            }));
+        }
+
+        // 7. Chat -> OCR auto-extractor for non-vision models
+        {
+            let infra_ref = Arc::clone(&infra);
+            let storage_ref = Arc::clone(&storage);
+            let db_handle = main_db_handle.clone();
+            chat.set_ocr_extractor(Arc::new(move |path: &std::path::Path| {
+                let auto_enabled = schema::with_main_db(&storage_ref, &db_handle, |conn| {
+                    Ok(schema::get_app_setting(conn, "ocrAutoExtractForNonVisionModels")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true))
+                })
+                .unwrap_or(true);
+                if !auto_enabled {
+                    return Ok(String::new());
+                }
+                let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+                let mime = files::detect_mime_type(path);
+                let ocr = Arc::clone(&infra_ref.ocr);
+                let extracted = std::thread::spawn(move || {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| e.to_string())?;
+                    if mime == "application/pdf" {
+                        rt.block_on(ocr.extract_document_bytes(
+                            bytes,
+                            "auto".into(),
+                            16_384,
+                            deepchat_infra::ocr::OcrPriority::Interactive,
+                            None,
+                        ))
+                    } else {
+                        rt.block_on(ocr.extract_image_bytes(
+                            bytes,
+                            "auto".into(),
+                            deepchat_infra::ocr::OcrPriority::Interactive,
+                            None,
+                        ))
+                    }
+                })
+                .join()
+                .map_err(|_| "OCR worker thread panicked".to_string())??;
+                Ok(extracted
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string())
+            }));
+        }
+
+        // 8. Chat -> ACP turn runner
+        {
+            let acp_ref = Arc::clone(&acp);
+            chat.set_acp_turn_runner(Arc::new(move |agent_id, workdir, prompt, _opts| {
+                let acp_c = Arc::clone(&acp_ref);
+                Box::pin(async move { acp_c.run_acp_prompt(&agent_id, &workdir, &prompt).await })
+            }));
+        }
 
         Ok(Self {
             storage,
             infra,
+            ctx,
             main_db_handle,
+            db_password: db_password.map(String::from),
             oauth,
             providers,
             llm,
@@ -193,6 +487,7 @@ impl DeepChatCore {
             skills,
             plugins,
             acp,
+            browser,
             cli,
             remote,
             desktop,
@@ -200,9 +495,27 @@ impl DeepChatCore {
         })
     }
 
+    /// Starts background daemons (Cron scheduler tick loop + Unix-socket CLI control server wired to full route dispatch).
+    pub fn start_background_services(self: &Arc<Self>) {
+        self.scheduler.start_background_loop();
+        let weak_core = Arc::downgrade(self);
+        self.cli.set_route_dispatcher(Arc::new(move |route, input| {
+            let weak = weak_core.clone();
+            Box::pin(async move {
+                let core = weak
+                    .upgrade()
+                    .ok_or_else(|| "DeepChatCore has been shut down".to_string())?;
+                core.handle_route(&route, &input, 1).await
+            })
+        }));
+        self.cli.start_auto_if_runtime();
+    }
+
     pub fn shutdown(&self) {
         self.cli.shutdown();
         self.scheduler.shutdown();
+        self.remote.shutdown();
+        self.browser.shutdown();
         self.tools.shutdown();
         self.plugins.shutdown();
         self.sync.stop_host();
@@ -230,6 +543,9 @@ impl DeepChatCore {
                     .clear_cache()
                     .map(|cache| json!({ "cache": cache }));
             }
+            "ocr.extractUpload" | "ocr.extractArtifact" => {
+                return self.handle_ocr_extract(route, input).await;
+            }
             "databaseSecurity.getStatus" => {
                 return Ok(json!({ "status": self.storage.security.get_status() }));
             }
@@ -237,7 +553,7 @@ impl DeepChatCore {
                 return self
                     .storage
                     .security
-                    .repair_main_schema(None)
+                    .repair_main_schema(self.db_password.as_deref())
                     .map(|report| json!({ "report": report }));
             }
             "terminal.attach" | "terminal.restart" => {
@@ -257,21 +573,26 @@ impl DeepChatCore {
                     .and_then(Value::as_u64)
                     .unwrap_or(24)
                     .clamp(1, 500) as u16;
-                let mut cwd = input
-                    .get("draftWorkdir")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from);
-                if cwd.is_none() {
-                    if let Ok(Some(sess)) = self.sessions.get_session(session_id) {
-                        cwd = sess
-                            .get("projectDir")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(String::from);
-                    }
+                // Security S06: persisted non-draft sessions always use their authoritative `projectDir`,
+                // never allowing `draftWorkdir` to override an existing session's working directory.
+                let mut cwd: Option<String> = None;
+                let mut is_persisted_non_draft = false;
+                if let Ok(Some(sess)) = self.sessions.get_session(session_id) {
+                    is_persisted_non_draft = !sess.get("isDraft").and_then(Value::as_bool).unwrap_or(false);
+                    cwd = sess
+                        .get("projectDir")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
+                }
+                if cwd.is_none() && !is_persisted_non_draft {
+                    cwd = input
+                        .get("draftWorkdir")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
                 }
                 let resolved_cwd = cwd.ok_or_else(|| {
                     "[terminal:no_workdir] Session has no working directory".to_string()
@@ -344,6 +665,9 @@ impl DeepChatCore {
         if let Some(res) = self.acp.handle_route(route, input).await {
             return Some(res);
         }
+        if let Some(res) = self.browser.handle_route(route, input).await {
+            return Some(res);
+        }
         if let Some(res) = self.cli.handle_route(route, input).await {
             return Some(res);
         }
@@ -369,7 +693,7 @@ impl DeepChatCore {
             return Some(self.handle_models_invoke(input).await);
         }
 
-        if let Some(res) = files::handle_file_route(route, input, &self.storage.user_data_dir) {
+        if let Some(res) = files::handle_file_route_with_ctx(route, input, &self.ctx) {
             return Some(res);
         }
         if let Some(res) = self.oauth.handle_route(route, input).await {
@@ -397,6 +721,116 @@ impl DeepChatCore {
             return Some(res);
         }
         None
+    }
+
+    async fn handle_ocr_extract(&self, route: &str, input: &Value) -> Result<Value, String> {
+        let started = std::time::Instant::now();
+        let backend = input
+            .get("backend")
+            .and_then(Value::as_str)
+            .unwrap_or("auto")
+            .to_string();
+        let generation_token_limit = input
+            .get("generationTokenLimit")
+            .and_then(Value::as_u64)
+            .unwrap_or(16_384) as usize;
+        let source_page_hint = input.get("sourcePageCountHint").and_then(Value::as_u64);
+
+        let (bytes, mime_type): (Vec<u8>, String) = if route == "ocr.extractArtifact" {
+            let artifact_id = input
+                .get("artifactId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "ocr.extractArtifact requires artifactId".to_string())?;
+            let (meta, data) = self.sessions.read_artifact_bytes(artifact_id)?;
+            let mt = meta
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .unwrap_or("image/png")
+                .to_string();
+            (data, mt)
+        } else {
+            let mt = input
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .unwrap_or("image/png")
+                .to_string();
+            let raw_b64 = input
+                .get("dataBase64")
+                .or_else(|| input.get("base64"))
+                .or_else(|| input.get("bytesBase64"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "ocr.extractUpload requires binary upload payload".to_string())?;
+            let stripped = raw_b64.split(',').next_back().unwrap_or(raw_b64);
+            let data = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, stripped)
+                .map_err(|e| format!("invalid base64 OCR payload: {e}"))?;
+            (data, mt)
+        };
+
+        let input_bytes = bytes.len();
+        let pre_status = self.infra.ocr.get_runtime_status();
+        let runtime_state_before = pre_status
+            .pointer("/process/state")
+            .and_then(Value::as_str)
+            .unwrap_or("ready")
+            .to_string();
+        let runtime_was_ready = runtime_state_before == "ready";
+
+        let is_pdf = mime_type == "application/pdf";
+        let mut out = if is_pdf {
+            self.infra
+                .ocr
+                .extract_document_bytes(
+                    bytes,
+                    backend,
+                    generation_token_limit,
+                    deepchat_infra::ocr::OcrPriority::Interactive,
+                    None,
+                )
+                .await?
+        } else {
+            self.infra
+                .ocr
+                .extract_image_bytes(
+                    bytes,
+                    backend,
+                    deepchat_infra::ocr::OcrPriority::Interactive,
+                    None,
+                )
+                .await?
+        };
+
+        let cache_hit = out.get("cacheHit").and_then(Value::as_bool).unwrap_or(false);
+        let warm = runtime_state_before == "ready" || runtime_state_before == "busy";
+        let bench_state = if cache_hit {
+            "hit"
+        } else if warm {
+            "miss-warm"
+        } else {
+            "cold-runtime"
+        };
+        let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("kind".into(), json!(if is_pdf { "document" } else { "image" }));
+            if is_pdf {
+                if let Some(hint) = source_page_hint {
+                    obj.insert("sourcePageCountHint".into(), json!(hint));
+                }
+            }
+            obj.insert(
+                "benchmark".into(),
+                json!({
+                    "state": bench_state,
+                    "runtimeStateBefore": runtime_state_before,
+                    "runtimeWasReady": runtime_was_ready,
+                    "inputBytes": input_bytes.max(1),
+                    "durationMs": duration_ms,
+                    "appVersion": self.ctx.app_version,
+                    "protocolVersion": 1,
+                    "surfaceVersion": 2,
+                }),
+            );
+        }
+        Ok(out)
     }
 
     async fn handle_models_invoke(&self, input: &Value) -> Result<Value, String> {
@@ -555,6 +989,7 @@ mod tests {
                             email: Some("dev@deepchat.ai".into()),
                             account_id: None,
                             account_label: None,
+                            client_id: None,
                             plan_usage_enabled: true,
                         })
                     })
@@ -664,7 +1099,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(del["deleted"], true);
+        assert_eq!(del["action"], "applied");
 
         let re_auto = core
             .memory
@@ -799,7 +1234,7 @@ mod tests {
                 "baseUrl": format!("http://127.0.0.1:{mock_port}/v1"),
                 "enable": true,
                 "custom": true,
-            }))
+            }), None)
             .unwrap();
         peer_core
             .try_handle_wave3_route(
@@ -913,7 +1348,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(runs["runs"].as_array().unwrap().len(), 1);
-        assert_eq!(runs["runs"][0]["reason"], "catch_up");
+        assert_eq!(runs["runs"][0]["reason"], "scheduled");
         core.shutdown();
     }
 

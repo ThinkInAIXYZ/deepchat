@@ -336,6 +336,14 @@ impl SqliteVectorStore {
         Ok(cnt as usize)
     }
 
+    pub fn dimensions(&self) -> usize {
+        self.dimensions
+    }
+
+    pub fn db_path(&self) -> &Path {
+        &self.db_path
+    }
+
     pub fn clear(&self) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|_| "vector store lock poisoned")?;
         conn.execute("DELETE FROM memory_vector", [])
@@ -462,7 +470,11 @@ impl SqliteKnowledgeDb {
     ) -> Result<Vec<Value>, String> {
         let conn = self.conn.lock().map_err(|_| "knowledge db lock poisoned")?;
         let mut stmt = conn
-            .prepare("SELECT id, file_id, content, metadata, embedding FROM vector")
+            .prepare(
+                "SELECT v.id, v.file_id, v.content, v.metadata, v.embedding, f.name, f.path
+                 FROM vector v
+                 LEFT JOIN file f ON f.id = v.file_id",
+            )
             .map_err(|e| e.to_string())?;
         let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
         let mut results: Vec<(f64, Value)> = Vec::new();
@@ -472,6 +484,8 @@ impl SqliteKnowledgeDb {
             let content: String = row.get(2).map_err(|e| e.to_string())?;
             let metadata_raw: String = row.get(3).map_err(|e| e.to_string())?;
             let blob: Vec<u8> = row.get(4).map_err(|e| e.to_string())?;
+            let joined_name: Option<String> = row.get(5).unwrap_or(None);
+            let joined_path: Option<String> = row.get(6).unwrap_or(None);
             let vec = decode_f32_blob(&blob);
             if vec.len() != query.len() {
                 continue;
@@ -482,7 +496,31 @@ impl SqliteKnowledgeDb {
                     continue;
                 }
             }
-            let metadata: Value = serde_json::from_str(&metadata_raw).unwrap_or(json!({}));
+            let mut metadata: Value = serde_json::from_str(&metadata_raw).unwrap_or(json!({}));
+            if !metadata.is_object() {
+                metadata = json!({});
+            }
+            if let Some(obj) = metadata.as_object_mut() {
+                let from_val = obj
+                    .get("from")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| obj.get("fileName").and_then(Value::as_str).filter(|s| !s.is_empty()))
+                    .or(joined_name.as_deref())
+                    .unwrap_or(&file_id)
+                    .to_string();
+                let file_path_val = obj
+                    .get("filePath")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| obj.get("source").and_then(Value::as_str).filter(|s| !s.is_empty()))
+                    .or(joined_path.as_deref())
+                    .unwrap_or("")
+                    .to_string();
+                obj.insert("from".into(), json!(from_val));
+                obj.insert("filePath".into(), json!(file_path_val));
+                obj.insert("content".into(), json!(content));
+            }
             results.push((
                 distance,
                 json!({
@@ -498,6 +536,51 @@ impl SqliteKnowledgeDb {
         results.sort_by(|a, b| a.0.total_cmp(&b.0));
         results.truncate(top_k);
         Ok(results.into_iter().map(|(_, v)| v).collect())
+    }
+
+    pub fn get_dimensions(&self) -> Result<Option<usize>, String> {
+        let conn = self.conn.lock().map_err(|_| "knowledge db lock poisoned")?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM metadata WHERE key = 'dimensions'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        Ok(raw.and_then(|s| s.parse::<usize>().ok()))
+    }
+
+    pub fn set_dimensions(&self, dimensions: usize) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "knowledge db lock poisoned")?;
+        conn.execute(
+            "INSERT OR REPLACE INTO metadata (key, value) VALUES ('dimensions', ?1)",
+            params![dimensions.to_string()],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_file(&self, file_id: &str) -> Result<Option<KnowledgeFileRecord>, String> {
+        let conn = self.conn.lock().map_err(|_| "knowledge db lock poisoned")?;
+        conn.query_row(
+            "SELECT id, name, path, mime_type, status, uploaded_at, metadata FROM file WHERE id = ?1",
+            params![file_id],
+            |r| {
+                let meta_str: String = r.get(6)?;
+                Ok(KnowledgeFileRecord {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    path: r.get(2)?,
+                    mime_type: r.get(3)?,
+                    status: r.get(4)?,
+                    uploaded_at: r.get(5)?,
+                    metadata: serde_json::from_str(&meta_str).unwrap_or(json!({})),
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())
     }
 
     pub fn delete_vectors_by_file(&self, file_id: &str) -> Result<(), String> {
@@ -549,9 +632,15 @@ impl SqliteKnowledgeDb {
     }
 
     pub fn delete_file(&self, file_id: &str) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|_| "knowledge db lock poisoned")?;
-        conn.execute("DELETE FROM file WHERE id = ?1", params![file_id])
+        let mut conn = self.conn.lock().map_err(|_| "knowledge db lock poisoned")?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM vector WHERE file_id = ?1", params![file_id])
             .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM chunk WHERE file_id = ?1", params![file_id])
+            .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM file WHERE id = ?1", params![file_id])
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -1000,5 +1089,58 @@ mod tests {
             SqliteVectorStore::open_memory_store(&db_path, 4, "p", "m", VectorMetric::Cosine)
                 .unwrap();
         assert_eq!(reopened.count().unwrap(), 0);
+    }
+
+    #[test]
+    fn knowledge_delete_file_cascades_chunks_and_vectors() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("kb.db");
+        let db = SqliteKnowledgeDb::open_or_init(&db_path, Some(4)).unwrap();
+
+        db.upsert_file(&KnowledgeFileRecord {
+            id: "f1".into(),
+            name: "spec.md".into(),
+            path: "/tmp/spec.md".into(),
+            mime_type: "text/markdown".into(),
+            status: "completed".into(),
+            uploaded_at: 1000,
+            metadata: json!({ "size": 42, "totalChunks": 1 }),
+        })
+        .unwrap();
+        db.insert_chunks(&[KnowledgeChunkRecord {
+            id: "c1".into(),
+            file_id: "f1".into(),
+            content: "SQLCipher vector cascade".into(),
+            metadata: json!({ "from": "spec.md", "filePath": "/tmp/spec.md" }),
+            status: "completed".into(),
+            error: None,
+        }])
+        .unwrap();
+        db.insert_vectors(&[json!({
+            "id": "v1",
+            "fileId": "f1",
+            "chunkId": "c1",
+            "content": "SQLCipher vector cascade",
+            "metadata": { "from": "spec.md", "filePath": "/tmp/spec.md" },
+            "embedding": [1.0, 0.0, 0.0, 0.0],
+        })])
+        .unwrap();
+
+        let hits_before = db
+            .similarity_query(&[1.0, 0.0, 0.0, 0.0], 5, None)
+            .unwrap();
+        assert_eq!(hits_before.len(), 1);
+        assert_eq!(hits_before[0]["metadata"]["from"], "spec.md");
+        assert_eq!(hits_before[0]["metadata"]["filePath"], "/tmp/spec.md");
+        assert_eq!(hits_before[0]["metadata"]["content"], "SQLCipher vector cascade");
+
+        db.delete_file("f1").unwrap();
+        assert!(db.list_files().unwrap().is_empty());
+        assert!(db.query_chunks(Some("f1"), None).unwrap().is_empty());
+        assert!(
+            db.similarity_query(&[1.0, 0.0, 0.0, 0.0], 5, None)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

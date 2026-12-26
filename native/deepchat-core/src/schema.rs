@@ -5,12 +5,15 @@ use deepchat_storage::StorageRuntime;
 use rand::RngCore;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MAIN_DB_REL_PATH: &str = "app_db/agent.db";
 const ENC_PREFIX: &str = "dcn1:";
+const DCN1_MAGIC: &[u8; 4] = b"dcn1";
 
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -48,33 +51,64 @@ pub fn encrypt_secret(master_key: Option<&[u8; 32]>, plaintext: &str) -> String 
     }
 }
 
-/// Decrypts a `dcn1:` secret using the host master key; returns plaintext inputs unchanged.
+/// Decrypts a `dcn1:` prefixed secret OR a `secret_store.rs` base64(`b"dcn1" || nonce || ct`) blob.
+/// Returns non-encrypted plaintext inputs unchanged.
 pub fn decrypt_secret(master_key: Option<&[u8; 32]>, stored: &str) -> String {
-    let Some(encoded) = stored.strip_prefix(ENC_PREFIX) else {
-        return stored.to_string();
-    };
-    let Some(key) = master_key else {
-        return String::new();
-    };
-    let Ok(bytes) = BASE64.decode(encoded) else {
-        return String::new();
-    };
-    if bytes.len() <= 12 {
+    let trimmed = stored.trim();
+    if trimmed.is_empty() {
         return String::new();
     }
-    let Ok(cipher) = Aes256Gcm::new_from_slice(key) else {
-        return String::new();
-    };
-    let nonce = Nonce::from_slice(&bytes[..12]);
-    match cipher.decrypt(nonce, &bytes[12..]) {
-        Ok(pt) => String::from_utf8(pt).unwrap_or_default(),
-        Err(_) => String::new(),
+    if let Some(encoded) = trimmed.strip_prefix(ENC_PREFIX) {
+        let Some(key) = master_key else {
+            return String::new();
+        };
+        let Ok(bytes) = BASE64.decode(encoded.trim()) else {
+            return String::new();
+        };
+        if bytes.len() <= 12 {
+            return String::new();
+        }
+        let Ok(cipher) = Aes256Gcm::new_from_slice(key) else {
+            return String::new();
+        };
+        let nonce = Nonce::from_slice(&bytes[..12]);
+        return cipher
+            .decrypt(nonce, &bytes[12..])
+            .ok()
+            .and_then(|pt| String::from_utf8(pt).ok())
+            .unwrap_or_default();
     }
+
+    // Compatibility with `secret_store.rs` binary envelope: BASE64(b"dcn1" || nonce[12] || ct)
+    if let Some(key) = master_key {
+        if trimmed.len() >= 44 && !trimmed.contains(char::is_whitespace) {
+            if let Ok(bytes) = BASE64.decode(trimmed) {
+                if bytes.len() >= 4 + 12 + 16 && &bytes[0..4] == DCN1_MAGIC {
+                    if let Ok(cipher) = Aes256Gcm::new_from_slice(key) {
+                        let nonce = Nonce::from_slice(&bytes[4..16]);
+                        if let Ok(pt) = cipher.decrypt(nonce, &bytes[16..]) {
+                            if let Ok(text) = String::from_utf8(pt) {
+                                return text;
+                            }
+                        }
+                    }
+                    return String::new();
+                }
+            }
+        }
+    }
+
+    stored.to_string()
 }
 
-/// Opens or reuses the Single-Writer main SQLite connection in `StorageRuntime`
-/// and ensures all DeepChat schema tables exist idempotently.
-pub fn open_main_db_handle(storage: &Arc<StorageRuntime>, password: Option<&str>) -> Result<String, String> {
+/// Opens or reuses the Single-Writer main SQLite connection in `StorageRuntime`,
+/// ensures all DeepChat schema tables & column migrations exist idempotently, and
+/// migrates legacy Electron 1.2.x JSON configs into SQLite without overwriting newer DB state.
+pub fn open_main_db_handle(
+    storage: &Arc<StorageRuntime>,
+    password: Option<&str>,
+    master_key: Option<&[u8; 32]>,
+) -> Result<String, String> {
     let db_path = main_db_path(&storage.user_data_dir);
     let handle_id = storage
         .registry
@@ -83,6 +117,11 @@ pub fn open_main_db_handle(storage: &Arc<StorageRuntime>, password: Option<&str>
     let managed = storage.registry.get(&handle_id)?;
     let conn = managed.conn.lock().map_err(|_| "main db lock poisoned")?;
     ensure_core_schema(&conn)?;
+    ensure_schema_column_migrations(&conn)?;
+    migrate_legacy_electron_json_configs(&storage.user_data_dir, &conn, master_key);
+    let _ = deepchat_storage::duckdb_importer::inspect_legacy_duckdb_directory(
+        &storage.user_data_dir,
+    );
     Ok(handle_id)
 }
 
@@ -109,7 +148,12 @@ pub fn get_app_setting(conn: &Connection, key: &str) -> Option<Value> {
     raw.and_then(|s| serde_json::from_str(&s).ok())
 }
 
-pub fn set_app_setting(conn: &Connection, key: &str, value: &Value, sensitive: bool) -> Result<(), String> {
+pub fn set_app_setting(
+    conn: &Connection,
+    key: &str,
+    value: &Value,
+    sensitive: bool,
+) -> Result<(), String> {
     let encoded = serde_json::to_string(value).unwrap_or_else(|_| "null".into());
     conn.execute(
         "INSERT INTO app_settings (key, value_json, sensitive, updated_at)
@@ -131,7 +175,9 @@ pub fn delete_app_setting(conn: &Connection, key: &str) -> Result<(), String> {
 }
 
 pub fn get_or_create_device_id(conn: &Connection) -> String {
-    if let Some(existing) = get_app_setting(conn, "sync.deviceId").and_then(|v| v.as_str().map(String::from)) {
+    if let Some(existing) = get_app_setting(conn, "sync.deviceId")
+        .and_then(|v| v.as_str().map(String::from))
+    {
         if !existing.trim().is_empty() {
             return existing;
         }
@@ -141,7 +187,402 @@ pub fn get_or_create_device_id(conn: &Connection) -> String {
     id
 }
 
-/// Idempotent full DeepChat schema DDL matching Electron 1.2.x & Headless Core (`schemaCatalog.ts`).
+pub fn table_columns(conn: &Connection, table: &str) -> HashSet<String> {
+    let mut cols = HashSet::new();
+    let sql = format!("PRAGMA table_info({table})");
+    if let Ok(mut stmt) = conn.prepare(&sql) {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) {
+            for col in rows.flatten() {
+                cols.insert(col);
+            }
+        }
+    }
+    cols
+}
+
+fn ensure_column(conn: &Connection, table: &str, column: &str, ddl_suffix: &str) {
+    let cols = table_columns(conn, table);
+    if !cols.is_empty() && !cols.contains(column) {
+        let _ = conn.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {ddl_suffix};"
+        ));
+    }
+}
+
+/// Adds missing columns on pre-v68 Electron 1.2.x databases without losing existing rows.
+pub fn ensure_schema_column_migrations(conn: &Connection) -> Result<(), String> {
+    // new_sessions optional columns added across Electron 1.2.x versions
+    ensure_column(conn, "new_sessions", "is_draft", "INTEGER NOT NULL DEFAULT 0");
+    ensure_column(conn, "new_sessions", "active_skills", "TEXT NOT NULL DEFAULT '[]'");
+    ensure_column(conn, "new_sessions", "disabled_agent_tools", "TEXT NOT NULL DEFAULT '[]'");
+    ensure_column(conn, "new_sessions", "subagent_enabled", "INTEGER NOT NULL DEFAULT 0");
+    ensure_column(conn, "new_sessions", "session_kind", "TEXT NOT NULL DEFAULT 'regular'");
+    ensure_column(conn, "new_sessions", "parent_session_id", "TEXT");
+    ensure_column(conn, "new_sessions", "subagent_meta_json", "TEXT");
+    ensure_column(conn, "new_sessions", "revision", "INTEGER NOT NULL DEFAULT 0");
+    ensure_column(conn, "new_sessions", "orchestration_policy", "TEXT NOT NULL DEFAULT 'explicit'");
+    ensure_column(conn, "new_sessions", "tool_mode_override", "TEXT");
+
+    // acp_turns native extension columns (preserves Electron 1.2.x columns verbatim)
+    ensure_column(conn, "acp_turns", "prompt", "TEXT NOT NULL DEFAULT ''");
+    ensure_column(conn, "acp_turns", "response_json", "TEXT NOT NULL DEFAULT '{}'");
+    ensure_column(conn, "acp_turns", "stop_reason", "TEXT");
+    ensure_column(conn, "acp_turns", "completed_at", "INTEGER");
+
+    // deepchat_sessions columns matching Electron 1.2.x
+    ensure_column(conn, "deepchat_sessions", "system_prompt", "TEXT");
+    ensure_column(conn, "deepchat_sessions", "temperature", "REAL");
+    ensure_column(conn, "deepchat_sessions", "top_p", "REAL");
+    ensure_column(conn, "deepchat_sessions", "context_length", "INTEGER");
+    ensure_column(conn, "deepchat_sessions", "max_tokens", "INTEGER");
+    ensure_column(conn, "deepchat_sessions", "thinking_budget", "INTEGER");
+    ensure_column(conn, "deepchat_sessions", "reasoning_effort", "TEXT");
+    ensure_column(conn, "deepchat_sessions", "reasoning_visibility", "TEXT");
+    ensure_column(conn, "deepchat_sessions", "verbosity", "TEXT");
+    ensure_column(conn, "deepchat_sessions", "summary_text", "TEXT");
+    ensure_column(conn, "deepchat_sessions", "summary_cursor_order_seq", "INTEGER NOT NULL DEFAULT 1");
+    ensure_column(conn, "deepchat_sessions", "summary_updated_at", "INTEGER");
+    ensure_column(conn, "deepchat_sessions", "timeout_ms", "INTEGER");
+    ensure_column(conn, "deepchat_sessions", "force_interleaved_thinking_compat", "INTEGER");
+    ensure_column(conn, "deepchat_sessions", "image_generation_options_json", "TEXT");
+    ensure_column(conn, "deepchat_sessions", "video_generation_options_json", "TEXT");
+    ensure_column(conn, "deepchat_sessions", "memory_cursor_order_seq", "INTEGER");
+
+    // deepchat_pending_inputs columns matching Electron 1.2.x
+    ensure_column(conn, "deepchat_pending_inputs", "consumed_at", "INTEGER");
+    ensure_column(conn, "deepchat_pending_inputs", "blocking_json", "TEXT");
+    ensure_column(conn, "deepchat_pending_inputs", "message_ids_json", "TEXT NOT NULL DEFAULT '[]'");
+    ensure_column(conn, "deepchat_pending_inputs", "assistant_message_id", "TEXT");
+    ensure_column(conn, "deepchat_pending_inputs", "retry_required_at", "INTEGER");
+
+    // deepchat_message_traces columns matching Electron 1.2.x
+    ensure_column(conn, "deepchat_message_traces", "request_seq", "INTEGER NOT NULL DEFAULT 1");
+    ensure_column(conn, "deepchat_message_traces", "logical_round", "INTEGER");
+    ensure_column(conn, "deepchat_message_traces", "physical_attempt", "INTEGER");
+
+    // agents optional columns
+    ensure_column(conn, "agents", "source", "TEXT NOT NULL DEFAULT 'builtin'");
+    ensure_column(conn, "agents", "avatar_json", "TEXT");
+    ensure_column(conn, "agents", "state_json", "TEXT");
+
+    // agent_memory_audit optional columns
+    ensure_column(conn, "agent_memory_audit", "memory_ref_id", "TEXT");
+    Ok(())
+}
+
+/// Idempotently imports legacy Electron 1.2.x JSON config files (`app-settings.json`, `config.json`,
+/// `mcp-settings.json`, `model-config.json`, `custom_prompts.json`, `system_prompts.json`,
+/// `knowledge-configs.json`, `acp_agents.json`, `plugin-settings.json`, `provider_models/*.json`,
+/// `chatgpt-auth/credentials.json`, `xai-grok-auth/credentials.json`) into SQLite when present.
+pub fn migrate_legacy_electron_json_configs(
+    user_data_dir: &Path,
+    conn: &Connection,
+    master_key: Option<&[u8; 32]>,
+) {
+    let marker = "nsh_legacy_json_v1";
+    let already_done: bool = conn
+        .query_row(
+            "SELECT 1 FROM config_migrations WHERE id = ?1",
+            params![marker],
+            |_| Ok(true),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .unwrap_or(false);
+    if already_done {
+        return;
+    }
+
+    let now = now_ms();
+
+    // 1. app-settings.json (Electron 1.2.x primary settings file) & fallback config.json
+    for cfg_name in ["config.json", "app-settings.json"] {
+        let p = user_data_dir.join(cfg_name);
+        if let Ok(raw) = fs::read_to_string(&p) {
+            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
+                for (k, v) in map {
+                    if k == "floatingButtonEnabled" {
+                        // Gracefully ignore retired floating button switch
+                        continue;
+                    }
+                    if k == "providers" {
+                        if let Some(arr) = v.as_array() {
+                            for (idx, prov) in arr.iter().enumerate() {
+                                import_legacy_provider_entry(conn, prov, idx as i64, master_key, now);
+                            }
+                        }
+                        continue;
+                    }
+                    if get_app_setting(conn, &k).is_none() {
+                        let sensitive = k.to_ascii_lowercase().contains("secret")
+                            || k.to_ascii_lowercase().contains("credential");
+                        let stored_val = if sensitive {
+                            if let Some(s) = v.as_str() {
+                                json!(encrypt_secret(master_key, &decrypt_secret(master_key, s)))
+                            } else {
+                                json!(encrypt_secret(master_key, &v.to_string()))
+                            }
+                        } else {
+                            v
+                        };
+                        let _ = set_app_setting(conn, &k, &stored_val, sensitive);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. custom_prompts.json
+    if let Ok(raw) = fs::read_to_string(user_data_dir.join("custom_prompts.json")) {
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            if let Some(prompts) = v.get("prompts") {
+                if get_app_setting(conn, "customPrompts").is_none() {
+                    let _ = set_app_setting(conn, "customPrompts", prompts, false);
+                }
+            }
+        }
+    }
+
+    // 3. system_prompts.json
+    if let Ok(raw) = fs::read_to_string(user_data_dir.join("system_prompts.json")) {
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            if let Some(prompts) = v.get("prompts") {
+                if get_app_setting(conn, "systemPrompts").is_none() {
+                    let _ = set_app_setting(conn, "systemPrompts", prompts, false);
+                }
+            }
+        }
+    }
+
+    // 4. knowledge-configs.json
+    if let Ok(raw) = fs::read_to_string(user_data_dir.join("knowledge-configs.json")) {
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            if let Some(configs) = v.get("knowledgeConfigs") {
+                if get_app_setting(conn, "knowledgeConfigs").is_none() {
+                    let _ = set_app_setting(conn, "knowledgeConfigs", configs, false);
+                }
+            }
+        }
+    }
+
+    // 5. mcp-settings.json -> mcp_servers + mcp_settings
+    if let Ok(raw) = fs::read_to_string(user_data_dir.join("mcp-settings.json")) {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
+            if let Some(Value::Object(servers)) = map.get("mcpServers") {
+                for (idx, (name, cfg)) in servers.iter().enumerate() {
+                    let _ = conn.execute(
+                        "INSERT OR IGNORE INTO mcp_servers (name, config_json, sort_order, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?4)",
+                        params![name, cfg.to_string(), idx as i64, now],
+                    );
+                }
+            }
+            for setting_key in ["mcpEnabled", "autoDetectNpmRegistry", "npmRegistryCache", "removedBuiltInServers"] {
+                if let Some(val) = map.get(setting_key) {
+                    let _ = conn.execute(
+                        "INSERT OR IGNORE INTO mcp_settings (key, value_json, updated_at) VALUES (?1, ?2, ?3)",
+                        params![setting_key, val.to_string(), now],
+                    );
+                }
+            }
+        }
+    }
+
+    // 6. acp_agents.json
+    if let Ok(raw) = fs::read_to_string(user_data_dir.join("acp_agents.json")) {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
+            if let Some(enabled) = map.get("enabled") {
+                if get_app_setting(conn, "acp.enabled").is_none() {
+                    let _ = set_app_setting(conn, "acp.enabled", enabled, false);
+                }
+            }
+            if let Some(manual) = map.get("manualAgents") {
+                if get_app_setting(conn, "acp.manualAgents").is_none() {
+                    let _ = set_app_setting(conn, "acp.manualAgents", manual, false);
+                }
+            }
+            if let Some(shared) = map.get("sharedMcpSelections") {
+                if get_app_setting(conn, "acp.sharedMcpSelections").is_none() {
+                    let _ = set_app_setting(conn, "acp.sharedMcpSelections", shared, false);
+                }
+            }
+            if let Some(reg_states) = map.get("registryStates") {
+                if get_app_setting(conn, "acp.registryStates").is_none() {
+                    let _ = set_app_setting(conn, "acp.registryStates", reg_states, false);
+                }
+            }
+            if let Some(install_states) = map.get("installStates") {
+                if get_app_setting(conn, "acp.installStates").is_none() {
+                    let _ = set_app_setting(conn, "acp.installStates", install_states, false);
+                }
+            }
+        }
+    }
+
+    // 7. model-config.json
+    if let Ok(raw) = fs::read_to_string(user_data_dir.join("model-config.json")) {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
+            for (cache_key, entry) in map {
+                if cache_key == "__meta__" {
+                    continue;
+                }
+                let pid = entry.get("providerId").and_then(Value::as_str).unwrap_or("");
+                let mid = entry.get("id").and_then(Value::as_str).unwrap_or("");
+                let source = entry.get("source").and_then(Value::as_str).unwrap_or("user");
+                if !mid.is_empty() {
+                    let _ = conn.execute(
+                        "INSERT OR IGNORE INTO model_configs (cache_key, provider_id, model_id, source, config_json, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                        params![cache_key, pid, mid, source, entry.to_string(), now],
+                    );
+                }
+            }
+        }
+    }
+
+    // 8. provider_models/*.json
+    let pm_dir = user_data_dir.join("provider_models");
+    if let Ok(entries) = fs::read_dir(&pm_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            let provider_id = stem.strip_prefix("models_").unwrap_or(stem);
+            if provider_id.is_empty() {
+                continue;
+            }
+            if let Ok(raw) = fs::read_to_string(&path) {
+                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                    let models = val
+                        .get("models")
+                        .and_then(Value::as_array)
+                        .or_else(|| val.as_array());
+                    if let Some(arr) = models {
+                        for (idx, m) in arr.iter().enumerate() {
+                            let mid = m.get("id").and_then(Value::as_str).unwrap_or("");
+                            if mid.is_empty() {
+                                continue;
+                            }
+                            let name = m.get("name").and_then(Value::as_str).unwrap_or(mid);
+                            let group = m.get("group").and_then(Value::as_str).unwrap_or("default");
+                            let source = if m.get("isCustom").and_then(Value::as_bool).unwrap_or(false) {
+                                "custom"
+                            } else {
+                                "provider"
+                            };
+                            let _ = conn.execute(
+                                "INSERT OR IGNORE INTO provider_models (provider_id, model_id, source, name, group_name, sort_order, model_json, created_at, updated_at)
+                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                                params![provider_id, mid, source, name, group, idx as i64, m.to_string(), now],
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 9. plugin-settings.json
+    if let Ok(raw) = fs::read_to_string(user_data_dir.join("plugin-settings.json")) {
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            if get_app_setting(conn, "pluginSettings.legacy").is_none() {
+                let _ = set_app_setting(conn, "pluginSettings.legacy", &v, false);
+            }
+        }
+    }
+
+    // 10. Legacy OAuth credentials (`chatgpt-auth/credentials.json`, `xai-grok-auth/credentials.json`)
+    for (pid, rel) in [
+        ("chatgpt", "chatgpt-auth/credentials.json"),
+        ("xai-grok", "xai-grok-auth/credentials.json"),
+    ] {
+        let p = user_data_dir.join(rel);
+        if let Ok(raw) = fs::read_to_string(&p) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                let decrypted_raw = v
+                    .get("encryptedPayload")
+                    .or_else(|| v.get("ciphertext"))
+                    .and_then(Value::as_str)
+                    .map(|s| decrypt_secret(master_key, s))
+                    .unwrap_or(raw);
+                if let Ok(parsed) = serde_json::from_str::<Value>(&decrypted_raw) {
+                    if parsed.get("accessToken").or_else(|| parsed.get("access_token")).is_some() {
+                        let enc = encrypt_secret(master_key, &parsed.to_string());
+                        let _ = conn.execute(
+                            "INSERT OR IGNORE INTO oauth_sessions (provider_id, state, encrypted_tokens, metadata_json, expires_at, updated_at)
+                             VALUES (?1, 'authenticated', ?2, '{}', NULL, ?3)",
+                            params![pid, enc, now],
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO config_migrations (id, applied_at) VALUES (?1, ?2)",
+        params![marker, now],
+    );
+}
+
+fn import_legacy_provider_entry(
+    conn: &Connection,
+    prov: &Value,
+    sort_order: i64,
+    master_key: Option<&[u8; 32]>,
+    now: i64,
+) {
+    let Some(id) = prov.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let name = prov.get("name").and_then(Value::as_str).unwrap_or(id);
+    let api_type = prov
+        .get("apiType")
+        .and_then(Value::as_str)
+        .unwrap_or("openai-compatible");
+    let base_url = prov.get("baseUrl").and_then(Value::as_str).unwrap_or("");
+    let enabled = prov
+        .get("enable")
+        .or_else(|| prov.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let custom = prov.get("custom").and_then(Value::as_bool).unwrap_or(false);
+    let cap_pid = prov.get("capabilityProviderId").and_then(Value::as_str);
+    let raw_key = prov.get("apiKey").and_then(Value::as_str).unwrap_or("");
+    let plain_key = decrypt_secret(master_key, raw_key);
+    let enc_key = if plain_key.is_empty() {
+        String::new()
+    } else {
+        encrypt_secret(master_key, &plain_key)
+    };
+    // Never leak plaintext apiKey into provider_json!
+    let mut sanitized = prov.clone();
+    if let Some(obj) = sanitized.as_object_mut() {
+        obj.remove("apiKey");
+    }
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO providers (id, name, api_type, api_key, base_url, enabled, custom, capability_provider_id, sort_order, provider_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+        params![
+            id,
+            name,
+            api_type,
+            enc_key,
+            base_url,
+            if enabled { 1 } else { 0 },
+            if custom { 1 } else { 0 },
+            cap_pid,
+            sort_order,
+            sanitized.to_string(),
+            now,
+        ],
+    );
+}
+
+/// Idempotent full DeepChat schema DDL strictly matching Electron 1.2.x (`schemaCatalog.ts`).
 pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
     let ddl = r#"
         CREATE TABLE IF NOT EXISTS app_settings (
@@ -160,14 +601,26 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
             id TEXT PRIMARY KEY,
             category TEXT NOT NULL,
             action TEXT NOT NULL,
-            summary TEXT NOT NULL,
-            details_json TEXT NOT NULL DEFAULT '{}',
+            target_type TEXT NOT NULL,
+            target_id TEXT,
+            target_label TEXT NOT NULL DEFAULT '',
+            route_name TEXT,
+            route_params_json TEXT NOT NULL DEFAULT '{}',
+            summary_key TEXT NOT NULL,
+            summary_params_json TEXT NOT NULL DEFAULT '{}',
             created_at INTEGER NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS legacy_import_status (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL,
+            import_key TEXT PRIMARY KEY,
+            status TEXT NOT NULL CHECK(status IN ('idle', 'running', 'completed', 'failed', 'skipped')),
+            source_db_path TEXT NOT NULL,
+            started_at INTEGER DEFAULT NULL,
+            finished_at INTEGER DEFAULT NULL,
+            imported_sessions INTEGER NOT NULL DEFAULT 0,
+            imported_messages INTEGER NOT NULL DEFAULT 0,
+            imported_search_results INTEGER NOT NULL DEFAULT 0,
+            error TEXT DEFAULT NULL,
             updated_at INTEGER NOT NULL
         );
 
@@ -204,8 +657,8 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
 
         CREATE TABLE IF NOT EXISTS model_configs (
             cache_key TEXT PRIMARY KEY,
-            provider_id TEXT NOT NULL,
-            model_id TEXT NOT NULL,
+            provider_id TEXT NOT NULL DEFAULT '',
+            model_id TEXT NOT NULL DEFAULT '',
             source TEXT,
             config_json TEXT NOT NULL DEFAULT '{}',
             created_at INTEGER NOT NULL,
@@ -216,7 +669,7 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
             status_key TEXT PRIMARY KEY,
             provider_id TEXT NOT NULL,
             model_id TEXT NOT NULL,
-            enabled INTEGER NOT NULL DEFAULT 1,
+            enabled INTEGER NOT NULL DEFAULT 0,
             updated_at INTEGER NOT NULL
         );
 
@@ -241,7 +694,7 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
             description TEXT,
             icon TEXT,
             avatar_json TEXT,
-            config_json TEXT NOT NULL DEFAULT '{}',
+            config_json TEXT,
             state_json TEXT,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
@@ -262,18 +715,17 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
 
         CREATE TABLE IF NOT EXISTS new_environments (
             path TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'active',
-            sort_order INTEGER NOT NULL DEFAULT 0,
             session_count INTEGER NOT NULL DEFAULT 0,
-            last_used_at INTEGER NOT NULL,
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
+            last_used_at INTEGER NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS new_environment_preferences (
-            key TEXT PRIMARY KEY,
-            value_json TEXT NOT NULL,
+            path TEXT PRIMARY KEY,
+            status TEXT NOT NULL DEFAULT 'active'
+              CHECK (status IN ('active', 'archived', 'removed')),
+            sort_order INTEGER NOT NULL DEFAULT 2147483647,
+            archived_at INTEGER,
+            removed_at INTEGER,
             updated_at INTEGER NOT NULL
         );
 
@@ -314,9 +766,13 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
             reasoning_visibility TEXT,
             verbosity TEXT,
             summary_text TEXT,
-            summary_cursor_order_seq INTEGER DEFAULT 1,
+            summary_cursor_order_seq INTEGER NOT NULL DEFAULT 1,
             summary_updated_at INTEGER,
-            updated_at INTEGER NOT NULL
+            timeout_ms INTEGER,
+            force_interleaved_thinking_compat INTEGER,
+            image_generation_options_json TEXT,
+            video_generation_options_json TEXT,
+            memory_cursor_order_seq INTEGER
         );
 
         CREATE TABLE IF NOT EXISTS deepchat_messages (
@@ -334,18 +790,23 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
         CREATE INDEX IF NOT EXISTS idx_deepchat_messages_session ON deepchat_messages(session_id, order_seq);
 
         CREATE TABLE IF NOT EXISTS deepchat_assistant_blocks (
-            id TEXT PRIMARY KEY,
             message_id TEXT NOT NULL,
-            session_id TEXT NOT NULL,
-            order_index INTEGER NOT NULL,
+            block_index INTEGER NOT NULL,
             block_type TEXT NOT NULL,
-            content TEXT NOT NULL DEFAULT '',
-            status TEXT NOT NULL DEFAULT 'success',
-            extra_json TEXT NOT NULL DEFAULT '{}',
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
+            status TEXT NOT NULL,
+            text_content TEXT,
+            tool_call_id TEXT,
+            tool_name TEXT,
+            tool_params TEXT,
+            tool_response TEXT,
+            action_type TEXT,
+            image_mime_type TEXT,
+            reasoning_start_at INTEGER,
+            reasoning_end_at INTEGER,
+            extra_json TEXT,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (message_id, block_index)
         );
-        CREATE INDEX IF NOT EXISTS idx_assistant_blocks_msg ON deepchat_assistant_blocks(message_id, order_index);
 
         CREATE TABLE IF NOT EXISTS deepchat_message_traces (
             id TEXT PRIMARY KEY,
@@ -353,11 +814,14 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
             session_id TEXT NOT NULL,
             provider_id TEXT NOT NULL DEFAULT '',
             model_id TEXT NOT NULL DEFAULT '',
+            request_seq INTEGER NOT NULL DEFAULT 1,
             endpoint TEXT NOT NULL DEFAULT '',
             headers_json TEXT NOT NULL DEFAULT '{}',
             body_json TEXT NOT NULL DEFAULT '{}',
             truncated INTEGER NOT NULL DEFAULT 0,
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            logical_round INTEGER,
+            physical_attempt INTEGER
         );
         CREATE INDEX IF NOT EXISTS idx_message_traces_msg ON deepchat_message_traces(message_id);
 
@@ -375,10 +839,15 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
             mode TEXT NOT NULL DEFAULT 'queue',
             state TEXT NOT NULL DEFAULT 'pending',
             payload_json TEXT NOT NULL,
-            queue_order INTEGER NOT NULL DEFAULT 0,
+            queue_order INTEGER,
             claimed_at INTEGER,
+            consumed_at INTEGER,
             created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL,
+            blocking_json TEXT,
+            message_ids_json TEXT NOT NULL DEFAULT '[]',
+            assistant_message_id TEXT,
+            retry_required_at INTEGER
         );
         CREATE INDEX IF NOT EXISTS idx_pending_inputs_session ON deepchat_pending_inputs(session_id, queue_order);
 
@@ -393,11 +862,11 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
             usage_date TEXT NOT NULL,
             provider_id TEXT NOT NULL,
             model_id TEXT NOT NULL,
-            input_tokens INTEGER NOT NULL DEFAULT 0,
-            output_tokens INTEGER NOT NULL DEFAULT 0,
-            total_tokens INTEGER NOT NULL DEFAULT 0,
-            cached_input_tokens INTEGER NOT NULL DEFAULT 0,
-            cache_write_input_tokens INTEGER NOT NULL DEFAULT 0,
+            input_tokens INTEGER,
+            output_tokens INTEGER,
+            total_tokens INTEGER,
+            cached_input_tokens INTEGER,
+            cache_write_input_tokens INTEGER,
             source TEXT NOT NULL DEFAULT 'live',
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
@@ -422,40 +891,53 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
 
         CREATE TABLE IF NOT EXISTS deepchat_session_metadata (
             session_id TEXT PRIMARY KEY,
+            source TEXT NOT NULL DEFAULT 'manual',
             metadata_json TEXT NOT NULL DEFAULT '{}',
-            updated_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS live_delegations (
-            id TEXT PRIMARY KEY,
+            delegation_id TEXT PRIMARY KEY,
             parent_session_id TEXT NOT NULL,
-            child_session_id TEXT,
-            target_agent_id TEXT,
+            child_session_id TEXT UNIQUE,
+            slot_id TEXT NOT NULL DEFAULT 'default',
+            target_agent_id TEXT NOT NULL DEFAULT 'deepchat',
             title TEXT NOT NULL DEFAULT '',
             status TEXT NOT NULL DEFAULT 'running',
-            contract_json TEXT NOT NULL DEFAULT '{}',
-            result_json TEXT,
+            last_turn_seq INTEGER NOT NULL DEFAULT 0,
+            last_summary TEXT,
+            last_error TEXT,
             created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL,
+            revision INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_live_delegations_parent ON live_delegations(parent_session_id, updated_at DESC);
 
         CREATE TABLE IF NOT EXISTS live_delegation_turns (
-            id TEXT PRIMARY KEY,
             delegation_id TEXT NOT NULL,
-            turn_index INTEGER NOT NULL,
+            seq INTEGER NOT NULL,
             status TEXT NOT NULL DEFAULT 'running',
+            summary TEXT,
+            error TEXT,
             payload_json TEXT NOT NULL DEFAULT '{}',
             created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (delegation_id, seq)
         );
 
         CREATE TABLE IF NOT EXISTS live_delegation_events (
-            id TEXT PRIMARY KEY,
+            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
             delegation_id TEXT NOT NULL,
-            event_type TEXT NOT NULL,
-            payload_json TEXT NOT NULL DEFAULT '{}',
-            created_at INTEGER NOT NULL
+            parent_session_id TEXT NOT NULL DEFAULT '',
+            direction TEXT NOT NULL DEFAULT 'outbound',
+            kind TEXT NOT NULL DEFAULT 'event',
+            content TEXT NOT NULL DEFAULT '',
+            related_turn_id TEXT,
+            consumed_by_turn_id TEXT,
+            created_at INTEGER NOT NULL,
+            evaluation_json TEXT,
+            evaluation_ref_json TEXT
         );
 
         CREATE TABLE IF NOT EXISTS agent_memory (
@@ -464,13 +946,13 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
             user_scope TEXT,
             scope_type TEXT NOT NULL DEFAULT 'agent',
             scope_id TEXT,
-            kind TEXT NOT NULL DEFAULT 'fact',
+            kind TEXT NOT NULL DEFAULT 'semantic',
             category TEXT,
             content TEXT NOT NULL,
             importance REAL NOT NULL DEFAULT 0.5,
-            status TEXT NOT NULL DEFAULT 'active',
+            status TEXT NOT NULL DEFAULT 'embedded',
             lifecycle_state TEXT NOT NULL DEFAULT 'active',
-            embedding_state TEXT NOT NULL DEFAULT 'pending',
+            embedding_state TEXT NOT NULL DEFAULT 'ready',
             source_session TEXT,
             source_entry_ids TEXT,
             superseded_by TEXT,
@@ -499,39 +981,46 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
             tokenize='unicode61'
         );
 
-        CREATE TABLE IF NOT EXISTS agent_memory_tombstones (
-            id TEXT PRIMARY KEY,
+        CREATE TABLE IF NOT EXISTS agent_memory_tombstone (
             agent_id TEXT NOT NULL,
-            scope_type TEXT NOT NULL DEFAULT 'agent',
-            scope_id TEXT,
+            identity_kind TEXT NOT NULL CHECK (identity_kind IN ('provenance', 'content')),
             identity_hash TEXT NOT NULL,
-            reason TEXT NOT NULL DEFAULT 'deleted',
-            created_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_memory_tombstones_hash ON agent_memory_tombstones(agent_id, identity_hash);
+            created_at INTEGER NOT NULL,
+            reason TEXT NOT NULL CHECK (reason IN ('selective_delete', 'agent_clear')),
+            PRIMARY KEY (agent_id, identity_kind, identity_hash)
+        ) WITHOUT ROWID;
 
         CREATE TABLE IF NOT EXISTS agent_memory_audit (
             id TEXT PRIMARY KEY,
             agent_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
             actor_type TEXT NOT NULL DEFAULT 'system',
-            action TEXT NOT NULL,
+            session_id TEXT,
+            input_refs_json TEXT NOT NULL DEFAULT '{}',
+            output_refs_json TEXT NOT NULL DEFAULT '{}',
+            model_provider_id TEXT,
+            model_id TEXT,
             status TEXT NOT NULL DEFAULT 'succeeded',
-            memory_id TEXT,
-            detail_json TEXT NOT NULL DEFAULT '{}',
-            created_at INTEGER NOT NULL
+            reason TEXT,
+            created_at INTEGER NOT NULL,
+            memory_ref_id TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_memory_audit_agent ON agent_memory_audit(agent_id, created_at DESC);
 
         CREATE TABLE IF NOT EXISTS agent_memory_directive (
-            id TEXT PRIMARY KEY,
             agent_id TEXT NOT NULL,
-            topic TEXT NOT NULL,
+            id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('instruction', 'suppress_topic')),
+            status TEXT NOT NULL CHECK (status IN ('draft', 'active', 'rejected')),
+            source TEXT NOT NULL CHECK (source IN ('explicit_user', 'manual', 'derived_suggestion')),
             content TEXT NOT NULL,
-            source TEXT NOT NULL DEFAULT 'user',
-            status TEXT NOT NULL DEFAULT 'active',
+            normalized_topic TEXT,
+            identity_hash TEXT NOT NULL,
             created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
-        );
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (agent_id, id),
+            UNIQUE (agent_id, kind, identity_hash)
+        ) WITHOUT ROWID;
 
         CREATE TABLE IF NOT EXISTS mcp_servers (
             name TEXT PRIMARY KEY,
@@ -622,11 +1111,15 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
 
         CREATE TABLE IF NOT EXISTS acp_turns (
             id TEXT PRIMARY KEY,
-            session_id TEXT NOT NULL,
-            prompt TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'completed',
-            response_json TEXT NOT NULL DEFAULT '{}',
-            created_at INTEGER NOT NULL
+            acp_session_id TEXT NOT NULL DEFAULT '',
+            conversation_id TEXT NOT NULL DEFAULT '',
+            user_message_id TEXT,
+            status TEXT NOT NULL DEFAULT 'active',
+            stop_reason TEXT,
+            started_at INTEGER NOT NULL DEFAULT 0,
+            completed_at INTEGER,
+            prompt TEXT NOT NULL DEFAULT '',
+            response_json TEXT NOT NULL DEFAULT '{}'
         );
 
         CREATE TABLE IF NOT EXISTS sync_tombstones (
@@ -643,6 +1136,8 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
             token_hash TEXT NOT NULL,
             writable INTEGER NOT NULL DEFAULT 0,
             revoked INTEGER NOT NULL DEFAULT 0,
+            expires_at INTEGER,
+            requested_write INTEGER NOT NULL DEFAULT 0,
             last_seen_at INTEGER,
             created_at INTEGER NOT NULL
         );
@@ -673,8 +1168,6 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
         }
         let upper = stmt.to_ascii_uppercase();
         if upper.starts_with("CREATE INDEX") {
-            // Optional performance indexes must not fail when opening a legacy Electron 1.2.x DB
-            // whose table uses slightly different column names.
             let _ = conn.execute_batch(&format!("{stmt};"));
         } else {
             conn.execute_batch(&format!("{stmt};"))

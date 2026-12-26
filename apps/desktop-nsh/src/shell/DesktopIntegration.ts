@@ -1,7 +1,7 @@
-import { UrlScheme, effect } from 'nsh'
+import { UrlScheme, effect, wakeCount } from 'nsh'
 import { Application, Tray, Window, isAvailable } from 'nsh/desktop'
 import { getContextMenuLabels } from '@shared/i18n'
-import { shutdownNshCore } from '../api'
+import { CoreBridge, coreStatus, shutdownNshCore } from '../api'
 import { currentLocale, openSettingsSection } from '../stores/app'
 import { startNewThread } from '../stores/sessionStore'
 import { pushToast } from '../ui'
@@ -102,6 +102,33 @@ export function installDesktopIntegration(options: DesktopIntegrationOptions = {
     })
   } catch {
     // Effect / tray unavailable outside a reactive scope
+  }
+
+  // Forward OS wake-from-sleep events to Rust Core so due scheduled jobs reconcile immediately (A07).
+  try {
+    if (typeof wakeCount === 'function') {
+      let lastWake = 0
+      try {
+        lastWake = wakeCount()
+      } catch {
+        lastWake = 0
+      }
+      effect(() => {
+        const nextWake = wakeCount()
+        if (nextWake > lastWake) {
+          lastWake = nextWake
+          if (coreStatus().state === 'ready') {
+            try {
+              CoreBridge.sendPowerEvent('resume')
+            } catch {
+              // ignore when native core bridge is unavailable
+            }
+          }
+        }
+      })
+    }
+  } catch {
+    // wakeCount / effect unavailable outside reactive desktop runtime
   }
 
   // Application lifecycle hooks

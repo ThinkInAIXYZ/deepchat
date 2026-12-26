@@ -4734,6 +4734,1201 @@ function renderStateDiagramSvg(code: string, dark: boolean): MermaidRenderResult
   }
 }
 
+function splitRawLinesPreservingIndent(code: string): string[] {
+  return code.replace(/\r\n?/g, '\n').split('\n')
+}
+
+function renderErDiagramSvg(code: string, dark: boolean): MermaidRenderResult {
+  interface ErAttr {
+    attrType: string
+    name: string
+    key?: string
+    comment?: string
+  }
+  interface ErRel {
+    from: string
+    to: string
+    leftCard: string
+    rightCard: string
+    dashed: boolean
+    label: string
+  }
+
+  const rawLines = code
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((l) => l.replace(/%%.*$/, '').trim())
+    .filter(Boolean)
+
+  const entities = new Map<string, ErAttr[]>()
+  const entityOrder: string[] = []
+  const rels: ErRel[] = []
+
+  const ensureEntity = (name: string) => {
+    const clean = stripWrappingQuotes(name)
+    if (!clean) return ''
+    if (!entities.has(clean)) {
+      entities.set(clean, [])
+      entityOrder.push(clean)
+    }
+    return clean
+  }
+
+  const cardText = (token: string): string => {
+    const t = token.trim()
+    if (t === '||' || t === '1') return '1'
+    if (t === '|o' || t === 'o|' || t === '0..1') return '0..1'
+    if (t === '}|' || t === '|{' || t === '1+' || t === '1..*') return '1..*'
+    if (t === '}o' || t === 'o{' || t === '0+' || t === '0..*') return '0..*'
+    return t
+  }
+
+  const relRe =
+    /^("[^"]+"|[A-Za-z0-9_.-]+)\s+(\|\||\|o|o\||\}\||\|\{|\}o|o\{|1|0\+|1\+)\s*(--|\.\.)\s*(\|\||\|o|o\||\}\||\|\{|\}o|o\{|1|0\+|1\+)\s+("[^"]+"|[A-Za-z0-9_.-]+)(?:\s*:\s*(.*))?$/
+  const blockStartRe = /^("[^"]+"|[A-Za-z0-9_.-]+)\s*\{$/
+  let currentEntity: string | null = null
+
+  for (const line of rawLines.slice(1)) {
+    if (currentEntity) {
+      if (line === '}') {
+        currentEntity = null
+        continue
+      }
+      const commentMatch = line.match(/"([^"]*)"\s*$/)
+      const withoutComment = commentMatch ? line.slice(0, commentMatch.index).trim() : line
+      const tokens = withoutComment.split(/\s+/).filter(Boolean)
+      if (tokens.length >= 2) {
+        entities.get(currentEntity)?.push({
+          attrType: tokens[0],
+          name: tokens[1],
+          key: tokens.slice(2).join(' ') || undefined,
+          comment: commentMatch?.[1]
+        })
+      } else if (tokens.length === 1) {
+        entities.get(currentEntity)?.push({ attrType: '', name: tokens[0] })
+      }
+      continue
+    }
+
+    const blockMatch = line.match(blockStartRe)
+    if (blockMatch) {
+      currentEntity = ensureEntity(blockMatch[1])
+      continue
+    }
+
+    const relMatch = line.match(relRe)
+    if (relMatch) {
+      const from = ensureEntity(relMatch[1])
+      const to = ensureEntity(relMatch[5])
+      if (from && to) {
+        rels.push({
+          from,
+          to,
+          leftCard: cardText(relMatch[2]),
+          rightCard: cardText(relMatch[4]),
+          dashed: relMatch[3] === '..',
+          label: stripWrappingQuotes(relMatch[6] ?? '')
+        })
+      }
+      continue
+    }
+
+    if (/^[A-Za-z0-9_.-]+$/.test(line) && !/^(direction|classDef|style)\b/i.test(line)) {
+      ensureEntity(line)
+    }
+  }
+
+  const fg = dark ? '#e4e4e7' : '#18181b'
+  const muted = dark ? '#a1a1aa' : '#52525b'
+  const cardBg = dark ? '#27272a' : '#f4f4f5'
+  const headerBg = dark ? '#1e3a5f' : '#dbeafe'
+  const stroke = dark ? '#3f3f46' : '#d4d4d8'
+  const accent = '#2563eb'
+  const bg = dark ? '#18181b' : '#ffffff'
+
+  if (entityOrder.length === 0) {
+    return buildUnsupportedResult('erDiagram', dark, 'No ER entities could be parsed.')
+  }
+
+  const parsedEdges: ParsedEdge[] = rels.map((r) => ({
+    from: r.from,
+    to: r.to,
+    label: r.label || undefined,
+    dashed: r.dashed,
+    lineStyle: r.dashed ? 'dashed' : 'solid',
+    startArrow: 'none',
+    endArrow: 'none'
+  }))
+  const { layerById, maxLayer } = assignTopologicalLayers(entityOrder, parsedEdges)
+
+  const boxDims = new Map<string, { w: number; h: number }>()
+  for (const name of entityOrder) {
+    const attrs = entities.get(name) ?? []
+    let maxUnits = measureVisualUnits(name) + 4
+    for (const a of attrs) {
+      const row = [a.attrType, a.name, a.key].filter(Boolean).join(' ')
+      maxUnits = Math.max(maxUnits, measureVisualUnits(row) + 2)
+    }
+    const w = Math.min(280, Math.max(150, Math.ceil(maxUnits * 7.2 + 24)))
+    const h = 34 + Math.max(1, attrs.length) * 20 + 10
+    boxDims.set(name, { w, h })
+  }
+
+  const layers = new Map<number, string[]>()
+  for (const id of entityOrder) {
+    const l = layerById.get(id) ?? 0
+    const bucket = layers.get(l) ?? []
+    bucket.push(id)
+    layers.set(l, bucket)
+  }
+
+  const padX = 32
+  const headerH = 42
+  const gapX = 72
+  const gapY = 44
+  const coords = new Map<
+    string,
+    { x: number; y: number; w: number; h: number; cx: number; cy: number }
+  >()
+
+  let curX = padX
+  let maxY = headerH + 140
+  for (let l = 0; l <= maxLayer; l += 1) {
+    const bucket = layers.get(l) ?? []
+    const colW = bucket.reduce((acc, id) => Math.max(acc, boxDims.get(id)?.w ?? 160), 160)
+    let curY = headerH
+    for (const id of bucket) {
+      const dim = boxDims.get(id) ?? { w: 160, h: 64 }
+      const x = curX + (colW - dim.w) / 2
+      coords.set(id, { x, y: curY, w: dim.w, h: dim.h, cx: x + dim.w / 2, cy: curY + dim.h / 2 })
+      curY += dim.h + gapY
+    }
+    maxY = Math.max(maxY, curY)
+    curX += colW + gapX
+  }
+
+  const width = Math.max(400, Math.ceil(curX - gapX + padX))
+  const height = Math.max(180, Math.ceil(maxY))
+
+  const parts: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+    `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="10" fill="${bg}" stroke="${stroke}" />`,
+    `<text x="${padX}" y="25" font-family="sans-serif" font-size="11" font-weight="600" fill="${muted}">erDiagram</text>`
+  ]
+
+  // Relationships
+  for (const rel of rels) {
+    const a = coords.get(rel.from)
+    const b = coords.get(rel.to)
+    if (!a || !b) continue
+    const dx = b.cx - a.cx
+    const dy = b.cy - a.cy
+    const x1 = Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? a.x + a.w : a.x) : a.cx
+    const y1 = Math.abs(dx) >= Math.abs(dy) ? a.cy : dy >= 0 ? a.y + a.h : a.y
+    const x2 = Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? b.x : b.x + b.w) : b.cx
+    const y2 = Math.abs(dx) >= Math.abs(dy) ? b.cy : dy >= 0 ? b.y : b.y + b.h
+    const mx = (x1 + x2) / 2
+    const my = (y1 + y2) / 2
+    const dash = rel.dashed ? ' stroke-dasharray="5 3"' : ''
+    parts.push(
+      `<path data-er-from="${escapeXml(rel.from)}" data-er-to="${escapeXml(rel.to)}" d="M ${fmtCoord(x1)} ${fmtCoord(y1)} C ${fmtCoord(mx)} ${fmtCoord(y1)}, ${fmtCoord(mx)} ${fmtCoord(y2)}, ${fmtCoord(x2)} ${fmtCoord(y2)}" fill="none" stroke="${muted}" stroke-width="1.4"${dash} />`
+    )
+    const lx1 = x1 + (x2 - x1) * 0.14
+    const ly1 = y1 + (y2 - y1) * 0.14 - 6
+    const lx2 = x2 + (x1 - x2) * 0.14
+    const ly2 = y2 + (y1 - y2) * 0.14 - 6
+    parts.push(
+      `<text x="${fmtCoord(lx1)}" y="${fmtCoord(ly1)}" text-anchor="middle" font-family="sans-serif" font-size="9.5" font-weight="600" fill="${accent}">${escapeXml(rel.leftCard)}</text>`,
+      `<text x="${fmtCoord(lx2)}" y="${fmtCoord(ly2)}" text-anchor="middle" font-family="sans-serif" font-size="9.5" font-weight="600" fill="${accent}">${escapeXml(rel.rightCard)}</text>`
+    )
+    if (rel.label) {
+      const lw = Math.max(36, Math.ceil(measureVisualUnits(rel.label) * 6.5 + 14))
+      parts.push(
+        `<rect x="${fmtCoord(mx - lw / 2)}" y="${fmtCoord(my - 10)}" width="${lw}" height="18" rx="4" fill="${bg}" stroke="${stroke}" stroke-width="0.8" />`,
+        `<text x="${fmtCoord(mx)}" y="${fmtCoord(my + 3)}" text-anchor="middle" font-family="sans-serif" font-size="10" fill="${muted}">${escapeXml(rel.label)}</text>`
+      )
+    }
+  }
+
+  // Entity cards
+  for (const name of entityOrder) {
+    const box = coords.get(name)
+    if (!box) continue
+    const attrs = entities.get(name) ?? []
+    parts.push(
+      `<g data-er-entity="${escapeXml(name)}"><title>${escapeXml(name)}</title>`,
+      `<rect x="${fmtCoord(box.x)}" y="${fmtCoord(box.y)}" width="${box.w}" height="${box.h}" rx="8" fill="${cardBg}" stroke="${accent}" stroke-width="1.3" />`,
+      `<rect x="${fmtCoord(box.x)}" y="${fmtCoord(box.y)}" width="${box.w}" height="30" rx="8" fill="${headerBg}" />`,
+      `<line x1="${fmtCoord(box.x)}" y1="${fmtCoord(box.y + 30)}" x2="${fmtCoord(box.x + box.w)}" y2="${fmtCoord(box.y + 30)}" stroke="${stroke}" stroke-width="1" />`,
+      `<text x="${fmtCoord(box.cx)}" y="${fmtCoord(box.y + 19)}" text-anchor="middle" font-family="sans-serif" font-size="12" font-weight="700" fill="${fg}">${escapeXml(name)}</text>`
+    )
+    if (attrs.length === 0) {
+      parts.push(
+        `<text x="${fmtCoord(box.x + 10)}" y="${fmtCoord(box.y + 48)}" font-family="sans-serif" font-size="10.5" fill="${muted}">(entity)</text>`
+      )
+    } else {
+      attrs.forEach((a, idx) => {
+        const ry = box.y + 48 + idx * 20
+        const left = [a.attrType, a.name].filter(Boolean).join(' ')
+        parts.push(
+          `<text x="${fmtCoord(box.x + 10)}" y="${fmtCoord(ry)}" font-family="monospace,sans-serif" font-size="10.5" fill="${fg}">${escapeXml(left)}</text>`
+        )
+        if (a.key) {
+          parts.push(
+            `<text x="${fmtCoord(box.x + box.w - 10)}" y="${fmtCoord(ry)}" text-anchor="end" font-family="sans-serif" font-size="9.5" font-weight="700" fill="${accent}">${escapeXml(a.key)}</text>`
+          )
+        }
+      })
+    }
+    parts.push('</g>')
+  }
+
+  parts.push('</svg>')
+  const svgMarkup = parts.join('')
+  return {
+    dataUri: `data:image/svg+xml;utf8,${encodeURIComponent(svgMarkup)}`,
+    width,
+    height,
+    nodeCount: entityOrder.length,
+    edgeCount: rels.length,
+    supported: true
+  }
+}
+
+function renderPieChartSvg(code: string, dark: boolean): MermaidRenderResult {
+  const lines = code
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((l) => l.replace(/%%.*$/, '').trim())
+    .filter(Boolean)
+
+  const header = lines[0] ?? 'pie'
+  const showData = /\bshowData\b/i.test(header)
+  let title = header
+    .replace(/^pie\b/i, '')
+    .replace(/\bshowData\b/i, '')
+    .replace(/^\s*title\s+/i, '')
+    .trim()
+  const slices: Array<{ label: string; value: number }> = []
+
+  for (const line of lines.slice(1)) {
+    const titleMatch = line.match(/^title\s+(.+)$/i)
+    if (titleMatch) {
+      title = stripWrappingQuotes(titleMatch[1])
+      continue
+    }
+    const sliceMatch = line.match(/^"([^"]+)"\s*:\s*(-?\d+(?:\.\d+)?)$/)
+    if (sliceMatch) {
+      const val = Number(sliceMatch[2])
+      if (Number.isFinite(val) && val > 0) {
+        slices.push({ label: sliceMatch[1].trim(), value: val })
+      }
+    }
+  }
+
+  if (slices.length === 0) {
+    return buildUnsupportedResult('pie', dark, 'No pie chart slices could be parsed.')
+  }
+
+  const fg = dark ? '#e4e4e7' : '#18181b'
+  const muted = dark ? '#a1a1aa' : '#52525b'
+  const stroke = dark ? '#3f3f46' : '#d4d4d8'
+  const bg = dark ? '#18181b' : '#ffffff'
+  const palette = dark
+    ? ['#38bdf8', '#a78bfa', '#34d399', '#fbbf24', '#fb7185', '#f97316', '#2dd4bf', '#818cf8']
+    : ['#2563eb', '#7c3aed', '#059669', '#d97706', '#e11d48', '#ea580c', '#0d9488', '#4f46e5']
+
+  const total = slices.reduce((sum, s) => sum + s.value, 0)
+  const radius = 92
+  const cx = 136
+  const cy = 148
+  const legendX = 264
+  const maxLabelUnits = slices.reduce(
+    (acc, s) => Math.max(acc, measureVisualUnits(s.label) + 10),
+    16
+  )
+  const width = Math.max(460, Math.ceil(legendX + maxLabelUnits * 6.8 + 44))
+  const height = Math.max(276, 62 + slices.length * 24 + 24)
+
+  const parts: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+    `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="10" fill="${bg}" stroke="${stroke}" />`,
+    `<text x="24" y="28" font-family="sans-serif" font-size="13" font-weight="600" fill="${fg}">${escapeXml(title || 'Pie Chart')}</text>`
+  ]
+
+  let startAngle = -Math.PI / 2
+  slices.forEach((slice, idx) => {
+    const color = palette[idx % palette.length]
+    const frac = slice.value / total
+    const pct = `${(frac * 100).toFixed(1)}%`
+    if (slices.length === 1) {
+      parts.push(
+        `<circle cx="${cx}" cy="${cy}" r="${radius}" fill="${color}" stroke="${bg}" stroke-width="2"><title>${escapeXml(slice.label)}: ${pct}</title></circle>`
+      )
+    } else {
+      const endAngle = startAngle + frac * Math.PI * 2
+      const x1 = cx + radius * Math.cos(startAngle)
+      const y1 = cy + radius * Math.sin(startAngle)
+      const x2 = cx + radius * Math.cos(endAngle)
+      const y2 = cy + radius * Math.sin(endAngle)
+      const largeArc = frac > 0.5 ? 1 : 0
+      parts.push(
+        `<path d="M ${cx} ${cy} L ${fmtCoord(x1)} ${fmtCoord(y1)} A ${radius} ${radius} 0 ${largeArc} 1 ${fmtCoord(x2)} ${fmtCoord(y2)} Z" fill="${color}" stroke="${bg}" stroke-width="1.8"><title>${escapeXml(slice.label)}: ${slice.value} (${pct})</title></path>`
+      )
+      if (frac >= 0.08) {
+        const mid = (startAngle + endAngle) / 2
+        const tx = cx + radius * 0.62 * Math.cos(mid)
+        const ty = cy + radius * 0.62 * Math.sin(mid)
+        parts.push(
+          `<text x="${fmtCoord(tx)}" y="${fmtCoord(ty + 4)}" text-anchor="middle" font-family="sans-serif" font-size="10.5" font-weight="600" fill="#ffffff">${escapeXml(pct)}</text>`
+        )
+      }
+      startAngle = endAngle
+    }
+
+    const ly = 64 + idx * 24
+    const suffix = showData ? `${slice.value} (${pct})` : pct
+    parts.push(
+      `<rect x="${legendX}" y="${ly - 10}" width="12" height="12" rx="3" fill="${color}" />`,
+      `<text x="${legendX + 18}" y="${ly}" font-family="sans-serif" font-size="11.5" fill="${fg}">${escapeXml(slice.label)}</text>`,
+      `<text x="${width - 20}" y="${ly}" text-anchor="end" font-family="sans-serif" font-size="11" fill="${muted}">${escapeXml(suffix)}</text>`
+    )
+  })
+
+  parts.push('</svg>')
+  const svgMarkup = parts.join('')
+  return {
+    dataUri: `data:image/svg+xml;utf8,${encodeURIComponent(svgMarkup)}`,
+    width,
+    height,
+    nodeCount: slices.length,
+    edgeCount: 0,
+    supported: true
+  }
+}
+
+function renderGanttSvg(code: string, dark: boolean): MermaidRenderResult {
+  interface GanttTask {
+    name: string
+    section: string
+    id?: string
+    startDay: number
+    durationDays: number
+    status: 'normal' | 'done' | 'active' | 'crit' | 'milestone'
+  }
+
+  const lines = code
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((l) => l.replace(/%%.*$/, '').trim())
+    .filter(Boolean)
+
+  let title = 'Gantt Chart'
+  let currentSection = ''
+  const tasks: GanttTask[] = []
+  const taskEndById = new Map<string, number>()
+  let baseDayMs: number | null = null
+  let prevEndDay = 0
+  let depCount = 0
+
+  const parseDateToDay = (token: string): number | null => {
+    const m = token.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)
+    if (!m) return null
+    const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+    if (!Number.isFinite(ms)) return null
+    if (baseDayMs === null) baseDayMs = ms
+    return (ms - baseDayMs) / 86_400_000
+  }
+
+  const parseDurationDays = (token: string): number | null => {
+    const m = token.match(/^(\d+(?:\.\d+)?)\s*(d|w|h|m)$/i)
+    if (!m) return null
+    const val = Number(m[1])
+    switch (m[2].toLowerCase()) {
+      case 'w':
+        return val * 7
+      case 'h':
+        return Math.max(0.25, val / 24)
+      case 'm':
+        return Math.max(0.1, val / 1440)
+      default:
+        return val
+    }
+  }
+
+  for (const line of lines.slice(1)) {
+    const titleMatch = line.match(/^title\s+(.+)$/i)
+    if (titleMatch) {
+      title = stripWrappingQuotes(titleMatch[1])
+      continue
+    }
+    const secMatch = line.match(/^section\s+(.+)$/i)
+    if (secMatch) {
+      currentSection = stripWrappingQuotes(secMatch[1])
+      continue
+    }
+    if (
+      /^(dateFormat|axisFormat|excludes|includes|todayMarker|tickInterval|weekday)\b/i.test(line)
+    ) {
+      continue
+    }
+    const colonIdx = line.indexOf(':')
+    if (colonIdx <= 0) continue
+    const name = line.slice(0, colonIdx).trim()
+    const metaTokens = line
+      .slice(colonIdx + 1)
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean)
+    if (!name) continue
+
+    let status: GanttTask['status'] = 'normal'
+    let id: string | undefined
+    let startDay: number | null = null
+    let endDay: number | null = null
+    let durationDays: number | null = null
+
+    for (const tok of metaTokens) {
+      const lower = tok.toLowerCase()
+      if (lower === 'milestone') {
+        status = 'milestone'
+        continue
+      }
+      if (lower === 'crit') {
+        status = 'crit'
+        continue
+      }
+      if (lower === 'done' && status === 'normal') {
+        status = 'done'
+        continue
+      }
+      if (lower === 'active' && status === 'normal') {
+        status = 'active'
+        continue
+      }
+      const afterMatch = tok.match(/^after\s+([A-Za-z0-9_.-]+)$/i)
+      if (afterMatch) {
+        const refEnd = taskEndById.get(afterMatch[1])
+        startDay = refEnd !== undefined ? refEnd : prevEndDay
+        depCount += 1
+        continue
+      }
+      const d = parseDateToDay(tok)
+      if (d !== null) {
+        if (startDay === null) startDay = d
+        else endDay = d
+        continue
+      }
+      const dur = parseDurationDays(tok)
+      if (dur !== null) {
+        durationDays = dur
+        continue
+      }
+      if (!id && /^[A-Za-z0-9_.-]+$/.test(tok)) {
+        id = tok
+      }
+    }
+
+    const resolvedStart = startDay ?? prevEndDay
+    const resolvedDur =
+      status === 'milestone'
+        ? 0.4
+        : durationDays !== null
+          ? Math.max(0.5, durationDays)
+          : endDay !== null && endDay > resolvedStart
+            ? endDay - resolvedStart
+            : 3
+    const resolvedEnd = resolvedStart + resolvedDur
+    if (id) taskEndById.set(id, resolvedEnd)
+    prevEndDay = resolvedEnd
+    tasks.push({
+      name,
+      section: currentSection,
+      id,
+      startDay: resolvedStart,
+      durationDays: resolvedDur,
+      status
+    })
+  }
+
+  if (tasks.length === 0) {
+    return buildUnsupportedResult('gantt', dark, 'No Gantt tasks could be parsed.')
+  }
+
+  const fg = dark ? '#e4e4e7' : '#18181b'
+  const muted = dark ? '#a1a1aa' : '#52525b'
+  const stroke = dark ? '#3f3f46' : '#d4d4d8'
+  const bg = dark ? '#18181b' : '#ffffff'
+  const bandBg = dark ? '#27272a' : '#f4f4f5'
+
+  const minDay = Math.min(...tasks.map((t) => t.startDay))
+  const maxDay = Math.max(...tasks.map((t) => t.startDay + t.durationDays), minDay + 1)
+  const span = Math.max(1, maxDay - minDay)
+
+  const labelColW = Math.min(
+    220,
+    Math.max(130, Math.ceil(Math.max(...tasks.map((t) => measureVisualUnits(t.name))) * 6.8 + 24))
+  )
+  const chartW = 420
+  const padRight = 24
+  const headerH = 54
+  const rowH = 30
+  const width = labelColW + chartW + padRight
+  const height = headerH + tasks.length * rowH + 24
+
+  const parts: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+    `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="10" fill="${bg}" stroke="${stroke}" />`,
+    `<text x="20" y="26" font-family="sans-serif" font-size="13" font-weight="600" fill="${fg}">${escapeXml(title)}</text>`
+  ]
+
+  // Grid ticks
+  const tickCount = 5
+  for (let i = 0; i <= tickCount; i += 1) {
+    const x = labelColW + (chartW * i) / tickCount
+    const dayVal = Math.round(minDay + (span * i) / tickCount)
+    const tickLabel =
+      baseDayMs !== null
+        ? new Date(baseDayMs + dayVal * 86_400_000).toISOString().slice(5, 10)
+        : `D${dayVal}`
+    parts.push(
+      `<line x1="${fmtCoord(x)}" y1="${headerH - 8}" x2="${fmtCoord(x)}" y2="${height - 14}" stroke="${stroke}" stroke-width="0.8" stroke-dasharray="3 3" />`,
+      `<text x="${fmtCoord(x)}" y="${headerH - 12}" text-anchor="middle" font-family="sans-serif" font-size="9.5" fill="${muted}">${escapeXml(tickLabel)}</text>`
+    )
+  }
+
+  let prevSection = ''
+  tasks.forEach((task, idx) => {
+    const y = headerH + idx * rowH
+    if (idx % 2 === 1) {
+      parts.push(
+        `<rect x="12" y="${y}" width="${width - 24}" height="${rowH}" fill="${bandBg}" fill-opacity="0.45" />`
+      )
+    }
+    const labelText =
+      task.section && task.section !== prevSection ? `${task.section}: ${task.name}` : task.name
+    prevSection = task.section
+    const wrapped = wrapLabelLines(labelText, Math.floor((labelColW - 24) / 6.8), 1)
+    parts.push(
+      `<text x="20" y="${y + 19}" font-family="sans-serif" font-size="11" fill="${fg}">${escapeXml(wrapped.lines[0] ?? task.name)}</text>`
+    )
+    const barX = labelColW + ((task.startDay - minDay) / span) * chartW
+    const barW = Math.max(10, (task.durationDays / span) * chartW)
+    const barFill =
+      task.status === 'crit'
+        ? '#dc2626'
+        : task.status === 'done'
+          ? '#16a34a'
+          : task.status === 'active'
+            ? '#2563eb'
+            : '#3b82f6'
+    if (task.status === 'milestone') {
+      const cy = y + rowH / 2
+      parts.push(
+        `<polygon points="${fmtCoord(barX)},${cy - 7} ${fmtCoord(barX + 7)},${cy} ${fmtCoord(barX)},${cy + 7} ${fmtCoord(barX - 7)},${cy}" fill="#d97706"><title>${escapeXml(task.name)}</title></polygon>`
+      )
+    } else {
+      parts.push(
+        `<rect x="${fmtCoord(barX)}" y="${y + 6}" width="${fmtCoord(barW)}" height="18" rx="4" fill="${barFill}"><title>${escapeXml(task.name)}</title></rect>`
+      )
+    }
+  })
+
+  parts.push('</svg>')
+  const svgMarkup = parts.join('')
+  return {
+    dataUri: `data:image/svg+xml;utf8,${encodeURIComponent(svgMarkup)}`,
+    width,
+    height,
+    nodeCount: tasks.length,
+    edgeCount: depCount,
+    supported: true
+  }
+}
+
+function renderMindmapSvg(code: string, dark: boolean): MermaidRenderResult {
+  interface MindNode {
+    label: string
+    indent: number
+    depth: number
+    children: MindNode[]
+    x: number
+    y: number
+    w: number
+    h: number
+  }
+
+  const rawLines = splitRawLinesPreservingIndent(code)
+    .map((l) => l.replace(/%%.*$/, ''))
+    .filter((l) => l.trim().length > 0)
+
+  const stripMindmapShape = (raw: string): string => {
+    let t = raw.trim().replace(/^root\b\s*/i, '')
+    const wrappers: Array<[RegExp, number]> = [
+      [/^\(\((.+)\)\)$/, 1],
+      [/^\(\[(.+)\]\)$/, 1],
+      [/^\{\{(.+)\}\}$/, 1],
+      [/^\((.+)\)$/, 1],
+      [/^\[(.+)\]$/, 1],
+      [/^\)(.+)\($/, 1]
+    ]
+    for (const [re, group] of wrappers) {
+      const m = t.match(re)
+      if (m) {
+        t = m[group].trim()
+        break
+      }
+    }
+    return stripWrappingQuotes(t)
+  }
+
+  const stack: MindNode[] = []
+  let root: MindNode | null = null
+  let nodeCount = 0
+
+  for (const line of rawLines.slice(1)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('::icon(') || trimmed.startsWith(':::')) continue
+    const indent = line.replace(/\t/g, '  ').match(/^ */)?.[0].length ?? 0
+    const label = stripMindmapShape(trimmed)
+    if (!label) continue
+    const node: MindNode = {
+      label,
+      indent,
+      depth: 0,
+      children: [],
+      x: 0,
+      y: 0,
+      w: Math.min(220, Math.max(96, Math.ceil(measureVisualUnits(label) * 7.2 + 28))),
+      h: 34
+    }
+    nodeCount += 1
+    if (!root) {
+      root = node
+      stack.push(node)
+      continue
+    }
+    while (stack.length > 1 && stack[stack.length - 1].indent >= indent) {
+      stack.pop()
+    }
+    const parent = stack[stack.length - 1]
+    node.depth = parent.depth + 1
+    parent.children.push(node)
+    stack.push(node)
+  }
+
+  if (!root) {
+    return buildUnsupportedResult('mindmap', dark, 'No mindmap nodes could be parsed.')
+  }
+
+  const gapX = 48
+  const gapY = 16
+  let leafY = 48
+  let maxX = 0
+  let maxY = 140
+
+  const layout = (node: MindNode, x: number): number => {
+    node.x = x
+    maxX = Math.max(maxX, x + node.w)
+    if (node.children.length === 0) {
+      node.y = leafY
+      leafY += node.h + gapY
+      maxY = Math.max(maxY, node.y + node.h)
+      return node.y + node.h / 2
+    }
+    const childCenters = node.children.map((c) => layout(c, x + node.w + gapX))
+    const midY = (childCenters[0] + childCenters[childCenters.length - 1]) / 2
+    node.y = midY - node.h / 2
+    maxY = Math.max(maxY, node.y + node.h)
+    return midY
+  }
+
+  layout(root, 28)
+
+  const width = Math.max(400, Math.ceil(maxX + 32))
+  const height = Math.max(180, Math.ceil(maxY + 28))
+  const fg = dark ? '#e4e4e7' : '#18181b'
+  const muted = dark ? '#a1a1aa' : '#52525b'
+  const stroke = dark ? '#3f3f46' : '#d4d4d8'
+  const bg = dark ? '#18181b' : '#ffffff'
+  const depthColors = dark
+    ? ['#1d4ed8', '#0f766e', '#6d28d9', '#b45309', '#be123c']
+    : ['#dbeafe', '#ccfbf1', '#ede9fe', '#fef3c7', '#ffe4e6']
+  const depthStrokes = ['#2563eb', '#0d9488', '#7c3aed', '#d97706', '#e11d48']
+
+  const parts: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+    `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="10" fill="${bg}" stroke="${stroke}" />`,
+    `<text x="24" y="25" font-family="sans-serif" font-size="11" font-weight="600" fill="${muted}">mindmap</text>`
+  ]
+
+  const drawEdges = (node: MindNode) => {
+    const x1 = node.x + node.w
+    const y1 = node.y + node.h / 2
+    for (const child of node.children) {
+      const x2 = child.x
+      const y2 = child.y + child.h / 2
+      const mx = (x1 + x2) / 2
+      const col = depthStrokes[child.depth % depthStrokes.length]
+      parts.push(
+        `<path d="M ${fmtCoord(x1)} ${fmtCoord(y1)} C ${fmtCoord(mx)} ${fmtCoord(y1)}, ${fmtCoord(mx)} ${fmtCoord(y2)}, ${fmtCoord(x2)} ${fmtCoord(y2)}" fill="none" stroke="${col}" stroke-width="1.6" stroke-opacity="0.75" />`
+      )
+      drawEdges(child)
+    }
+  }
+
+  const drawNodes = (node: MindNode) => {
+    const fill = depthColors[node.depth % depthColors.length]
+    const border = depthStrokes[node.depth % depthStrokes.length]
+    const textFill = node.depth === 0 && dark ? '#ffffff' : fg
+    const rx = node.depth === 0 ? 17 : 8
+    const wrapped = wrapLabelLines(node.label, Math.floor((node.w - 18) / 7), 1)
+    parts.push(
+      `<g data-mindmap-depth="${node.depth}"><title>${escapeXml(node.label)}</title>`,
+      `<rect x="${fmtCoord(node.x)}" y="${fmtCoord(node.y)}" width="${node.w}" height="${node.h}" rx="${rx}" fill="${fill}" stroke="${border}" stroke-width="1.3" />`,
+      `<text x="${fmtCoord(node.x + node.w / 2)}" y="${fmtCoord(node.y + node.h / 2 + 4)}" text-anchor="middle" font-family="sans-serif" font-size="11.5" font-weight="${node.depth === 0 ? '700' : '500'}" fill="${textFill}">${escapeXml(wrapped.lines[0] ?? node.label)}</text>`,
+      '</g>'
+    )
+    for (const child of node.children) {
+      drawNodes(child)
+    }
+  }
+
+  drawEdges(root)
+  drawNodes(root)
+  parts.push('</svg>')
+  const svgMarkup = parts.join('')
+  return {
+    dataUri: `data:image/svg+xml;utf8,${encodeURIComponent(svgMarkup)}`,
+    width,
+    height,
+    nodeCount,
+    edgeCount: Math.max(0, nodeCount - 1),
+    supported: true
+  }
+}
+
+function renderGitGraphSvg(code: string, dark: boolean): MermaidRenderResult {
+  interface GitCommit {
+    idx: number
+    id: string
+    branch: string
+    tag?: string
+    parentIdx: number | null
+    mergeParentIdx?: number | null
+    kind: 'normal' | 'highlight' | 'reverse' | 'merge'
+  }
+
+  const lines = code
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((l) => l.replace(/%%.*$/, '').trim())
+    .filter(Boolean)
+
+  const branchOrder: string[] = ['main']
+  const branchHead = new Map<string, number | null>([['main', null]])
+  let activeBranch = 'main'
+  const commits: GitCommit[] = []
+
+  const extractProp = (line: string, key: string): string | undefined => {
+    const m = line.match(new RegExp(`\\b${key}\\s*:\\s*"([^"]+)"`, 'i'))
+    return m?.[1]?.trim()
+  }
+
+  for (const line of lines.slice(1)) {
+    const branchMatch = line.match(/^branch\s+([A-Za-z0-9_./-]+|"[^"]+")/i)
+    if (branchMatch) {
+      const b = stripWrappingQuotes(branchMatch[1])
+      if (!branchHead.has(b)) {
+        branchOrder.push(b)
+        branchHead.set(b, branchHead.get(activeBranch) ?? null)
+      }
+      activeBranch = b
+      continue
+    }
+    const coMatch = line.match(/^(?:checkout|switch)\s+([A-Za-z0-9_./-]+|"[^"]+")/i)
+    if (coMatch) {
+      const b = stripWrappingQuotes(coMatch[1])
+      if (!branchHead.has(b)) {
+        branchOrder.push(b)
+        branchHead.set(b, null)
+      }
+      activeBranch = b
+      continue
+    }
+    const mergeMatch = line.match(/^merge\s+([A-Za-z0-9_./-]+|"[^"]+")/i)
+    if (mergeMatch) {
+      const src = stripWrappingQuotes(mergeMatch[1])
+      const idx = commits.length
+      const id = extractProp(line, 'id') ?? `m${idx + 1}`
+      const tag = extractProp(line, 'tag')
+      commits.push({
+        idx,
+        id,
+        branch: activeBranch,
+        tag,
+        parentIdx: branchHead.get(activeBranch) ?? null,
+        mergeParentIdx: branchHead.get(src) ?? null,
+        kind: 'merge'
+      })
+      branchHead.set(activeBranch, idx)
+      continue
+    }
+    if (/^(?:commit|cherry-pick)\b/i.test(line)) {
+      const idx = commits.length
+      const id = extractProp(line, 'id') ?? `c${idx + 1}`
+      const tag = extractProp(line, 'tag')
+      const typeMatch = line.match(/\btype\s*:\s*(NORMAL|REVERSE|HIGHLIGHT)/i)
+      const kind =
+        typeMatch?.[1]?.toUpperCase() === 'HIGHLIGHT'
+          ? 'highlight'
+          : typeMatch?.[1]?.toUpperCase() === 'REVERSE'
+            ? 'reverse'
+            : 'normal'
+      commits.push({
+        idx,
+        id,
+        branch: activeBranch,
+        tag,
+        parentIdx: branchHead.get(activeBranch) ?? null,
+        kind
+      })
+      branchHead.set(activeBranch, idx)
+    }
+  }
+
+  if (commits.length === 0) {
+    return buildUnsupportedResult('gitGraph', dark, 'No gitGraph commits could be parsed.')
+  }
+
+  const fg = dark ? '#e4e4e7' : '#18181b'
+  const muted = dark ? '#a1a1aa' : '#52525b'
+  const stroke = dark ? '#3f3f46' : '#d4d4d8'
+  const bg = dark ? '#18181b' : '#ffffff'
+  const branchPalette = dark
+    ? ['#38bdf8', '#34d399', '#a78bfa', '#fbbf24', '#fb7185']
+    : ['#2563eb', '#059669', '#7c3aed', '#d97706', '#e11d48']
+
+  const leftPad = 112
+  const stepX = 64
+  const laneH = 54
+  const topPad = 56
+  const width = Math.max(400, leftPad + commits.length * stepX + 48)
+  const height = Math.max(170, topPad + branchOrder.length * laneH + 28)
+
+  const branchY = new Map<string, number>()
+  const branchColor = new Map<string, string>()
+  branchOrder.forEach((b, i) => {
+    branchY.set(b, topPad + i * laneH)
+    branchColor.set(b, branchPalette[i % branchPalette.length])
+  })
+
+  const posOf = (c: GitCommit) => ({
+    x: leftPad + c.idx * stepX + 20,
+    y: branchY.get(c.branch) ?? topPad
+  })
+
+  const parts: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+    `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="10" fill="${bg}" stroke="${stroke}" />`,
+    `<text x="20" y="25" font-family="sans-serif" font-size="11" font-weight="600" fill="${muted}">gitGraph</text>`
+  ]
+
+  // Branch lanes and labels
+  for (const b of branchOrder) {
+    const y = branchY.get(b) ?? topPad
+    const col = branchColor.get(b) ?? '#2563eb'
+    parts.push(
+      `<line x1="${leftPad}" y1="${y}" x2="${width - 24}" y2="${y}" stroke="${col}" stroke-opacity="0.22" stroke-width="2" stroke-dasharray="4 4" />`,
+      `<rect x="14" y="${y - 11}" width="84" height="22" rx="6" fill="${col}" fill-opacity="0.16" stroke="${col}" stroke-width="1" />`,
+      `<text x="56" y="${y + 4}" text-anchor="middle" font-family="sans-serif" font-size="10.5" font-weight="600" fill="${fg}">${escapeXml(b.slice(0, 12))}</text>`
+    )
+  }
+
+  // Edges between commits
+  let edgeCount = 0
+  for (const c of commits) {
+    const p = posOf(c)
+    const col = branchColor.get(c.branch) ?? '#2563eb'
+    if (c.parentIdx !== null && commits[c.parentIdx]) {
+      const prev = posOf(commits[c.parentIdx])
+      const mx = (prev.x + p.x) / 2
+      parts.push(
+        `<path d="M ${prev.x} ${prev.y} C ${mx} ${prev.y}, ${mx} ${p.y}, ${p.x} ${p.y}" fill="none" stroke="${col}" stroke-width="2.2" />`
+      )
+      edgeCount += 1
+    }
+    if (c.mergeParentIdx !== null && c.mergeParentIdx !== undefined && commits[c.mergeParentIdx]) {
+      const mp = posOf(commits[c.mergeParentIdx])
+      const mCol = branchColor.get(commits[c.mergeParentIdx].branch) ?? col
+      const mx = (mp.x + p.x) / 2
+      parts.push(
+        `<path d="M ${mp.x} ${mp.y} C ${mx} ${mp.y}, ${mx} ${p.y}, ${p.x} ${p.y}" fill="none" stroke="${mCol}" stroke-width="2" stroke-dasharray="5 3" />`
+      )
+      edgeCount += 1
+    }
+  }
+
+  // Commit nodes
+  for (const c of commits) {
+    const p = posOf(c)
+    const col = branchColor.get(c.branch) ?? '#2563eb'
+    if (c.kind === 'highlight') {
+      parts.push(
+        `<rect x="${p.x - 8}" y="${p.y - 8}" width="16" height="16" rx="3" fill="${col}" stroke="${bg}" stroke-width="2"><title>${escapeXml(c.id)}</title></rect>`
+      )
+    } else if (c.kind === 'merge') {
+      parts.push(
+        `<circle cx="${p.x}" cy="${p.y}" r="9" fill="${bg}" stroke="${col}" stroke-width="2.4"><title>${escapeXml(c.id)}</title></circle>`,
+        `<circle cx="${p.x}" cy="${p.y}" r="4.5" fill="${col}" />`
+      )
+    } else {
+      parts.push(
+        `<circle cx="${p.x}" cy="${p.y}" r="8" fill="${col}" stroke="${bg}" stroke-width="2"><title>${escapeXml(c.id)}</title></circle>`
+      )
+    }
+    parts.push(
+      `<text x="${p.x}" y="${p.y + 22}" text-anchor="middle" font-family="monospace,sans-serif" font-size="9.5" fill="${muted}">${escapeXml(c.id.slice(0, 10))}</text>`
+    )
+    if (c.tag) {
+      const tw = Math.max(32, Math.ceil(measureVisualUnits(c.tag) * 6.2 + 12))
+      parts.push(
+        `<rect x="${fmtCoord(p.x - tw / 2)}" y="${p.y - 28}" width="${tw}" height="16" rx="4" fill="${bg}" stroke="${col}" stroke-width="1" />`,
+        `<text x="${p.x}" y="${p.y - 17}" text-anchor="middle" font-family="sans-serif" font-size="9" font-weight="600" fill="${col}">${escapeXml(c.tag)}</text>`
+      )
+    }
+  }
+
+  parts.push('</svg>')
+  const svgMarkup = parts.join('')
+  return {
+    dataUri: `data:image/svg+xml;utf8,${encodeURIComponent(svgMarkup)}`,
+    width,
+    height,
+    nodeCount: commits.length,
+    edgeCount,
+    supported: true
+  }
+}
+
+function renderXyChartSvg(code: string, dark: boolean): MermaidRenderResult {
+  const lines = code
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((l) => l.replace(/%%.*$/, '').trim())
+    .filter(Boolean)
+
+  let title = 'XY Chart'
+  let xLabels: string[] = []
+  let yTitle = ''
+  let yMinOverride: number | null = null
+  let yMaxOverride: number | null = null
+  const bars: number[][] = []
+  const lineSeries: number[][] = []
+
+  const parseNumberArray = (raw: string): number[] =>
+    raw
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isFinite(n))
+
+  for (const line of lines.slice(1)) {
+    const titleMatch = line.match(/^title\s+(.+)$/i)
+    if (titleMatch) {
+      title = stripWrappingQuotes(titleMatch[1])
+      continue
+    }
+    const xCatMatch = line.match(/^x-axis\b.*?\[([^\]]+)\]/i)
+    if (xCatMatch) {
+      xLabels = xCatMatch[1]
+        .split(',')
+        .map((s) => stripWrappingQuotes(s.trim()))
+        .filter(Boolean)
+      continue
+    }
+    const yMatch = line.match(
+      /^y-axis\s+(?:"([^"]+)"\s*)?(?:(-?\d+(?:\.\d+)?)\s*-->\s*(-?\d+(?:\.\d+)?))?/i
+    )
+    if (yMatch) {
+      if (yMatch[1]) yTitle = yMatch[1].trim()
+      if (yMatch[2] !== undefined && yMatch[3] !== undefined) {
+        yMinOverride = Number(yMatch[2])
+        yMaxOverride = Number(yMatch[3])
+      }
+      continue
+    }
+    const barMatch = line.match(/^bar\s*\[([^\]]+)\]/i)
+    if (barMatch) {
+      const nums = parseNumberArray(barMatch[1])
+      if (nums.length > 0) bars.push(nums)
+      continue
+    }
+    const lineMatch = line.match(/^line\s*\[([^\]]+)\]/i)
+    if (lineMatch) {
+      const nums = parseNumberArray(lineMatch[1])
+      if (nums.length > 0) lineSeries.push(nums)
+    }
+  }
+
+  const allNums = [...bars.flat(), ...lineSeries.flat()]
+  if (allNums.length === 0) {
+    return buildUnsupportedResult('xychart-beta', dark, 'No chart data series could be parsed.')
+  }
+
+  const pointCount = Math.max(
+    xLabels.length,
+    ...bars.map((b) => b.length),
+    ...lineSeries.map((l) => l.length)
+  )
+  if (xLabels.length < pointCount) {
+    for (let i = xLabels.length; i < pointCount; i += 1) {
+      xLabels.push(String(i + 1))
+    }
+  }
+
+  const dataMin = Math.min(0, ...allNums)
+  const dataMax = Math.max(...allNums)
+  const yMin = yMinOverride !== null && Number.isFinite(yMinOverride) ? yMinOverride : dataMin
+  const yMax =
+    yMaxOverride !== null && Number.isFinite(yMaxOverride) && yMaxOverride > yMin
+      ? yMaxOverride
+      : Math.max(yMin + 1, dataMax * 1.1)
+  const ySpan = Math.max(1e-6, yMax - yMin)
+
+  const fg = dark ? '#e4e4e7' : '#18181b'
+  const muted = dark ? '#a1a1aa' : '#52525b'
+  const stroke = dark ? '#3f3f46' : '#d4d4d8'
+  const bg = dark ? '#18181b' : '#ffffff'
+  const barPalette = dark ? ['#38bdf8', '#a78bfa', '#34d399'] : ['#2563eb', '#7c3aed', '#059669']
+  const linePalette = dark ? ['#fbbf24', '#fb7185', '#2dd4bf'] : ['#d97706', '#e11d48', '#0d9488']
+
+  const padLeft = 64
+  const padRight = 28
+  const padTop = 48
+  const padBottom = 46
+  const plotW = Math.max(360, pointCount * 56)
+  const plotH = 210
+  const width = padLeft + plotW + padRight
+  const height = padTop + plotH + padBottom
+
+  const yToPx = (v: number) => padTop + plotH - ((v - yMin) / ySpan) * plotH
+  const slotW = plotW / Math.max(1, pointCount)
+  const xCenter = (i: number) => padLeft + slotW * (i + 0.5)
+
+  const parts: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+    `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="10" fill="${bg}" stroke="${stroke}" />`,
+    `<text x="${padLeft}" y="26" font-family="sans-serif" font-size="13" font-weight="600" fill="${fg}">${escapeXml(title)}</text>`
+  ]
+
+  // Horizontal grid + Y ticks
+  for (let i = 0; i <= 4; i += 1) {
+    const val = yMin + (ySpan * i) / 4
+    const py = yToPx(val)
+    parts.push(
+      `<line x1="${padLeft}" y1="${fmtCoord(py)}" x2="${padLeft + plotW}" y2="${fmtCoord(py)}" stroke="${stroke}" stroke-width="0.8" stroke-dasharray="3 3" />`,
+      `<text x="${padLeft - 8}" y="${fmtCoord(py + 3.5)}" text-anchor="end" font-family="sans-serif" font-size="10" fill="${muted}">${escapeXml(Number(val.toFixed(1)).toString())}</text>`
+    )
+  }
+
+  // Axes
+  parts.push(
+    `<line x1="${padLeft}" y1="${padTop}" x2="${padLeft}" y2="${padTop + plotH}" stroke="${muted}" stroke-width="1.2" />`,
+    `<line x1="${padLeft}" y1="${padTop + plotH}" x2="${padLeft + plotW}" y2="${padTop + plotH}" stroke="${muted}" stroke-width="1.2" />`
+  )
+  if (yTitle) {
+    parts.push(
+      `<text x="16" y="${padTop + plotH / 2}" transform="rotate(-90 16 ${padTop + plotH / 2})" text-anchor="middle" font-family="sans-serif" font-size="10.5" fill="${muted}">${escapeXml(yTitle)}</text>`
+    )
+  }
+
+  // Bars
+  if (bars.length > 0) {
+    const groupW = slotW * 0.68
+    const singleBarW = Math.max(8, groupW / bars.length - 3)
+    const zeroY = yToPx(Math.max(yMin, Math.min(yMax, 0)))
+    bars.forEach((series, sIdx) => {
+      const fill = barPalette[sIdx % barPalette.length]
+      series.forEach((val, idx) => {
+        const bx = xCenter(idx) - groupW / 2 + sIdx * (groupW / bars.length)
+        const vy = yToPx(val)
+        const top = Math.min(vy, zeroY)
+        const h = Math.max(2, Math.abs(zeroY - vy))
+        parts.push(
+          `<rect x="${fmtCoord(bx)}" y="${fmtCoord(top)}" width="${fmtCoord(singleBarW)}" height="${fmtCoord(h)}" rx="3" fill="${fill}" fill-opacity="0.88"><title>${escapeXml(xLabels[idx] ?? String(idx + 1))}: ${val}</title></rect>`
+        )
+      })
+    })
+  }
+
+  // Lines
+  let lineSegments = 0
+  lineSeries.forEach((series, sIdx) => {
+    const col = linePalette[sIdx % linePalette.length]
+    const pts = series
+      .map((val, idx) => `${fmtCoord(xCenter(idx))},${fmtCoord(yToPx(val))}`)
+      .join(' ')
+    if (series.length > 1) {
+      parts.push(
+        `<polyline points="${pts}" fill="none" stroke="${col}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />`
+      )
+      lineSegments += series.length - 1
+    }
+    series.forEach((val, idx) => {
+      parts.push(
+        `<circle cx="${fmtCoord(xCenter(idx))}" cy="${fmtCoord(yToPx(val))}" r="4" fill="${col}" stroke="${bg}" stroke-width="1.5"><title>${escapeXml(xLabels[idx] ?? String(idx + 1))}: ${val}</title></circle>`
+      )
+    })
+  })
+
+  // X-axis labels
+  xLabels.forEach((lbl, idx) => {
+    parts.push(
+      `<text x="${fmtCoord(xCenter(idx))}" y="${padTop + plotH + 18}" text-anchor="middle" font-family="sans-serif" font-size="10.5" fill="${muted}">${escapeXml(lbl.slice(0, 12))}</text>`
+    )
+  })
+
+  parts.push('</svg>')
+  const svgMarkup = parts.join('')
+  return {
+    dataUri: `data:image/svg+xml;utf8,${encodeURIComponent(svgMarkup)}`,
+    width,
+    height,
+    nodeCount: allNums.length,
+    edgeCount: lineSegments,
+    supported: true
+  }
+}
+
+function buildUnsupportedResult(
+  titleText: string,
+  dark: boolean,
+  notice: string
+): MermaidRenderResult {
+  const width = 460
+  const height = 110
+  const fg = dark ? '#e4e4e7' : '#18181b'
+  const muted = dark ? '#a1a1aa' : '#52525b'
+  const stroke = dark ? '#3f3f46' : '#d4d4d8'
+  const bg = dark ? '#18181b' : '#ffffff'
+  const svgMarkup = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+    `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="10" fill="${bg}" stroke="${stroke}" />`,
+    `<text x="20" y="34" font-family="sans-serif" font-size="12" font-weight="600" fill="${fg}">${escapeXml(titleText.slice(0, 48))}</text>`,
+    `<text x="20" y="64" font-family="sans-serif" font-size="11" fill="${muted}">${escapeXml(notice)}</text>`,
+    '</svg>'
+  ].join('')
+  return {
+    dataUri: `data:image/svg+xml;utf8,${encodeURIComponent(svgMarkup)}`,
+    width,
+    height,
+    nodeCount: 0,
+    edgeCount: 0,
+    supported: false,
+    notice
+  }
+}
+
 export function renderMermaidDiagram(code: string, dark = false): MermaidRenderResult {
   const key = `${dark ? 'd' : 'l'}:${hashMermaidSource(code)}`
   const hit = svgCache.get(key)
@@ -4760,6 +5955,42 @@ export function renderMermaidDiagram(code: string, dark = false): MermaidRenderR
     const stateRes = renderStateDiagramSvg(code, dark)
     cacheResult(key, stateRes)
     return stateRes
+  }
+
+  if (lowerHeader.startsWith('erdiagram')) {
+    const erRes = renderErDiagramSvg(code, dark)
+    cacheResult(key, erRes)
+    return erRes
+  }
+
+  if (lowerHeader.startsWith('pie')) {
+    const pieRes = renderPieChartSvg(code, dark)
+    cacheResult(key, pieRes)
+    return pieRes
+  }
+
+  if (lowerHeader.startsWith('gantt')) {
+    const ganttRes = renderGanttSvg(code, dark)
+    cacheResult(key, ganttRes)
+    return ganttRes
+  }
+
+  if (lowerHeader.startsWith('mindmap')) {
+    const mindRes = renderMindmapSvg(code, dark)
+    cacheResult(key, mindRes)
+    return mindRes
+  }
+
+  if (lowerHeader.startsWith('gitgraph')) {
+    const gitRes = renderGitGraphSvg(code, dark)
+    cacheResult(key, gitRes)
+    return gitRes
+  }
+
+  if (lowerHeader.startsWith('xychart')) {
+    const xyRes = renderXyChartSvg(code, dark)
+    cacheResult(key, xyRes)
+    return xyRes
   }
 
   const supportedHeader = lowerHeader.startsWith('flowchart') || lowerHeader.startsWith('graph')
@@ -5371,17 +6602,105 @@ export function renderMermaidToCachedSvgDataUri(code: string, dark = false): str
   return renderMermaidDiagram(code, dark).dataUri
 }
 
-export function buildInteractiveMermaidHtml(code: string, dark = false): string {
+export interface InteractiveMermaidLabels {
+  preview?: string
+  source?: string
+  copy?: string
+  exportPng?: string
+  zoomIn?: string
+  zoomOut?: string
+  resetZoom?: string
+}
+
+export function decodeMermaidSvgMarkup(dataUri: string): string {
+  const prefix = 'data:image/svg+xml;utf8,'
+  if (!dataUri.startsWith(prefix)) return ''
+  try {
+    return decodeURIComponent(dataUri.slice(prefix.length))
+  } catch {
+    return ''
+  }
+}
+
+export function buildInteractiveMermaidHtml(
+  code: string,
+  dark = false,
+  labels?: InteractiveMermaidLabels
+): string {
   const safeCode = escapeXml(code)
   const bg = dark ? '#09090b' : '#ffffff'
+  const surface = dark ? '#18181b' : '#f4f4f5'
+  const border = dark ? '#27272a' : '#e4e4e7'
   const fg = dark ? '#fafafa' : '#18181b'
+  const muted = dark ? '#a1a1aa' : '#52525b'
   const rendered = renderMermaidDiagram(code, dark)
+  const rawSvg = decodeMermaidSvgMarkup(rendered.dataUri)
+  const ui = {
+    preview: escapeXml(labels?.preview || 'Preview'),
+    source: escapeXml(labels?.source || 'Source'),
+    copy: escapeXml(labels?.copy || 'Copy'),
+    exportPng: escapeXml(labels?.exportPng || 'Export'),
+    zoomIn: escapeXml(labels?.zoomIn || 'Zoom in'),
+    zoomOut: escapeXml(labels?.zoomOut || 'Zoom out'),
+    resetZoom: escapeXml(labels?.resetZoom || 'Reset zoom')
+  }
+  const initialMode = rendered.supported ? 'preview' : 'source'
+  const jsonCode = JSON.stringify(code).replace(/</g, '\\u003c')
+  const jsonSvg = JSON.stringify(rawSvg).replace(/</g, '\\u003c')
+
   return [
     '<!doctype html><html><head><meta charset="utf-8">',
-    `<style>body{margin:0;padding:16px;background:${bg};color:${fg};font-family:system-ui,sans-serif;}.canvas{overflow:auto;padding:8px;border-radius:10px;}img{max-width:none;height:auto;display:block;margin:0 auto;}pre{margin-top:16px;padding:12px;border-radius:8px;background:rgba(127,127,127,0.12);overflow:auto;font-size:12px;}</style>`,
-    '</head><body>',
-    `<div class="canvas"><img src="${rendered.dataUri}" width="${rendered.width}" height="${rendered.height}" alt="Mermaid diagram (${rendered.nodeCount} nodes, ${rendered.edgeCount} edges)" /></div>`,
-    `<pre><code>${safeCode}</code></pre>`,
+    `<style>`,
+    `*{box-sizing:border-box}html,body{margin:0;padding:0;width:100%;height:100%;background:${bg};color:${fg};font-family:system-ui,-apple-system,sans-serif;display:flex;flex-direction:column;overflow:hidden}`,
+    `.bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid ${border};background:${surface};flex-shrink:0}`,
+    `.grp{display:flex;align-items:center;gap:6px}`,
+    `button{appearance:none;border:1px solid ${border};background:${bg};color:${fg};border-radius:6px;padding:4px 10px;font-size:12px;cursor:pointer;line-height:1.4}`,
+    `button:hover{opacity:0.86}button.active{background:#2563eb;border-color:#2563eb;color:#ffffff}`,
+    `.zoom-readout{font-size:12px;color:${muted};min-width:44px;text-align:center;font-variant-numeric:tabular-nums}`,
+    `.stage{flex:1;position:relative;overflow:hidden;cursor:grab;display:flex;align-items:center;justify-content:center}`,
+    `.stage.dragging{cursor:grabbing}.viewport{transform-origin:center center;transition:transform 0.06s linear;padding:24px}`,
+    `.viewport svg{display:block;max-width:none;height:auto}`,
+    `.src{flex:1;margin:0;padding:16px;overflow:auto;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;line-height:1.55;white-space:pre;background:${bg};color:${fg}}`,
+    `.hidden{display:none!important}`,
+    `</style></head><body>`,
+    `<div class="bar">`,
+    `<div class="grp">`,
+    `<button id="btn-preview" class="${initialMode === 'preview' ? 'active' : ''}">${ui.preview}</button>`,
+    `<button id="btn-source" class="${initialMode === 'source' ? 'active' : ''}">${ui.source}</button>`,
+    `</div>`,
+    `<div class="grp" id="zoom-controls">`,
+    `<button id="btn-out" title="${ui.zoomOut}">−</button>`,
+    `<span class="zoom-readout" id="zoom-val">100%</span>`,
+    `<button id="btn-in" title="${ui.zoomIn}">+</button>`,
+    `<button id="btn-reset">${ui.resetZoom}</button>`,
+    `</div>`,
+    `<div class="grp">`,
+    `<button id="btn-copy">${ui.copy}</button>`,
+    `<button id="btn-export">${ui.exportPng} PNG</button>`,
+    `</div>`,
+    `</div>`,
+    `<div id="stage" class="stage${initialMode === 'source' ? ' hidden' : ''}"><div id="viewport" class="viewport">${rawSvg}</div></div>`,
+    `<pre id="src" class="src${initialMode === 'preview' ? ' hidden' : ''}"><code>${safeCode}</code></pre>`,
+    `<script>(function(){`,
+    `var rawCode=${jsonCode};var currentSvg=${jsonSvg};var mode=${JSON.stringify(initialMode)};`,
+    `var scale=1,tx=0,ty=0,dragging=false,sx=0,sy=0;`,
+    `var stage=document.getElementById('stage'),vp=document.getElementById('viewport'),src=document.getElementById('src');`,
+    `var zVal=document.getElementById('zoom-val'),btnPre=document.getElementById('btn-preview'),btnSrc=document.getElementById('btn-source'),zCtrl=document.getElementById('zoom-controls');`,
+    `function postHost(obj){try{if(window.nsh&&typeof window.nsh.postMessage==='function'){window.nsh.postMessage(JSON.stringify(obj));return true;}}catch(e){}return false;}`,
+    `function applyTransform(){vp.style.transform='translate('+tx+'px,'+ty+'px) scale('+scale+')';zVal.textContent=Math.round(scale*100)+'%';}`,
+    `function setMode(next){mode=next;btnPre.classList.toggle('active',next==='preview');btnSrc.classList.toggle('active',next==='source');stage.classList.toggle('hidden',next!=='preview');zCtrl.classList.toggle('hidden',next!=='preview');src.classList.toggle('hidden',next!=='source');}`,
+    `btnPre.onclick=function(){setMode('preview');};btnSrc.onclick=function(){setMode('source');};`,
+    `document.getElementById('btn-in').onclick=function(){scale=Math.min(4,+(scale+0.2).toFixed(2));applyTransform();};`,
+    `document.getElementById('btn-out').onclick=function(){scale=Math.max(0.25,+(scale-0.2).toFixed(2));applyTransform();};`,
+    `document.getElementById('btn-reset').onclick=function(){scale=1;tx=0;ty=0;applyTransform();};`,
+    `stage.addEventListener('wheel',function(ev){ev.preventDefault();var delta=ev.deltaY<0?0.12:-0.12;scale=Math.max(0.25,Math.min(4,+(scale+delta).toFixed(2)));applyTransform();},{passive:false});`,
+    `stage.addEventListener('mousedown',function(ev){dragging=true;sx=ev.clientX-tx;sy=ev.clientY-ty;stage.classList.add('dragging');});`,
+    `window.addEventListener('mousemove',function(ev){if(!dragging)return;tx=ev.clientX-sx;ty=ev.clientY-sy;applyTransform();});`,
+    `window.addEventListener('mouseup',function(){dragging=false;stage.classList.remove('dragging');});`,
+    `document.getElementById('btn-copy').onclick=function(){var payload=mode==='source'?rawCode:(currentSvg||rawCode);if(!postHost({type:mode==='source'?'copy-text':'copy-svg',text:payload,svg:payload})){if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(payload).catch(function(){});}}};`,
+    `document.getElementById('btn-export').onclick=function(){var svgEl=vp.querySelector('svg');if(!svgEl)return;var xml=new XMLSerializer().serializeToString(svgEl);var w=Number(svgEl.getAttribute('width'))||${rendered.width};var h=Number(svgEl.getAttribute('height'))||${rendered.height};var img=new Image();img.onload=function(){try{var c=document.createElement('canvas');var dpr=2;c.width=Math.max(1,Math.round(w*dpr));c.height=Math.max(1,Math.round(h*dpr));var ctx=c.getContext('2d');if(!ctx)return;ctx.scale(dpr,dpr);ctx.fillStyle=${JSON.stringify(bg)};ctx.fillRect(0,0,w,h);ctx.drawImage(img,0,0,w,h);var url=c.toDataURL('image/png');if(!postHost({type:'export-png',dataUrl:url})){var a=document.createElement('a');a.href=url;a.download='mermaid-diagram.png';a.click();}}catch(e){}};img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(xml);};`,
+    `applyTransform();`,
+    `})();</script>`,
     '</body></html>'
   ].join('')
 }
