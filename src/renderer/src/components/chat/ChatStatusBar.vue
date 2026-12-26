@@ -1436,6 +1436,7 @@ let generationPersistTimer: ReturnType<typeof setTimeout> | null = null
 let pendingGenerationPatch: Partial<SessionGenerationSettings> = {}
 let generationPersistRequestToken = 0
 let activeGenerationPersistRequests = 0
+let isChatStatusBarUnmounted = false
 let generationLocalRevision = 0
 let orchestrationCapabilityRequestToken = 0
 let orchestrationPolicyRequestToken = 0
@@ -2418,8 +2419,8 @@ const flushGenerationPatch = async () => {
     console.warn('[ChatStatusBar] Failed to update generation settings:', error)
   } finally {
     activeGenerationPersistRequests = Math.max(0, activeGenerationPersistRequests - 1)
+    refreshStaleGenerationSettings()
   }
-  refreshStaleGenerationSettings()
 }
 
 const scheduleGenerationPersist = (patch: Partial<SessionGenerationSettings>) => {
@@ -2610,11 +2611,12 @@ const runSyncGenerationSettings = async () => {
   const draftOverrides = draftStore.toGenerationSettings()
   const draftMaxTokens = draftStore.maxTokens
   const draftPortrait = capabilities?.reasoningPortrait
-  const draftUsesUnsetEffortDefault =
-    Boolean(draftPortrait?.budgetExclusiveWithEffort) ||
-    (supportsReasoningEffort(draftPortrait) &&
-      normalizeReasoningEffort(draftPortrait, getReasoningEffortDefault(draftPortrait)) ===
-        undefined)
+  const hasDraftThinkingBudget =
+    Boolean(draftOverrides) &&
+    Object.prototype.hasOwnProperty.call(draftOverrides, 'thinkingBudget')
+  const hasDraftReasoningEffort =
+    Boolean(draftOverrides) &&
+    Object.prototype.hasOwnProperty.call(draftOverrides, 'reasoningEffort')
   if (draftOverrides) {
     const ordinaryDraftOverrides = { ...draftOverrides }
     delete ordinaryDraftOverrides.contextLength
@@ -2628,23 +2630,29 @@ const runSyncGenerationSettings = async () => {
     if (Object.prototype.hasOwnProperty.call(draftOverrides, 'maxTokens')) {
       defaults.maxTokens = draftOverrides.maxTokens ?? defaults.maxTokens
     }
-    if (
-      draftPortrait?.budgetExclusiveWithEffort &&
-      Object.prototype.hasOwnProperty.call(draftOverrides, 'thinkingBudget')
-    ) {
-      defaults.thinkingBudget = draftOverrides.thinkingBudget
-      if (draftOverrides.thinkingBudget !== undefined) defaults.reasoningEffort = undefined
-    }
-    if (
-      draftUsesUnsetEffortDefault &&
-      Object.prototype.hasOwnProperty.call(draftOverrides, 'reasoningEffort')
-    ) {
-      defaults.reasoningEffort =
-        draftOverrides.reasoningEffort === undefined
-          ? undefined
-          : normalizeReasoningEffort(draftPortrait, draftOverrides.reasoningEffort)
-      if (draftPortrait?.budgetExclusiveWithEffort && defaults.reasoningEffort !== undefined) {
-        defaults.thinkingBudget = undefined
+    if (draftPortrait?.budgetExclusiveWithEffort) {
+      if (hasDraftThinkingBudget) {
+        defaults.thinkingBudget = draftOverrides.thinkingBudget
+        if (draftOverrides.thinkingBudget !== undefined) defaults.reasoningEffort = undefined
+      }
+      if (hasDraftReasoningEffort) {
+        defaults.reasoningEffort =
+          draftOverrides.reasoningEffort === undefined
+            ? undefined
+            : normalizeReasoningEffort(draftPortrait, draftOverrides.reasoningEffort)
+        if (defaults.reasoningEffort !== undefined) {
+          defaults.thinkingBudget = undefined
+        }
+      }
+    } else {
+      if (hasDraftThinkingBudget && draftOverrides.thinkingBudget !== undefined) {
+        defaults.thinkingBudget = draftOverrides.thinkingBudget
+      }
+      if (hasDraftReasoningEffort && draftOverrides.reasoningEffort !== undefined) {
+        defaults.reasoningEffort = normalizeReasoningEffort(
+          draftPortrait,
+          draftOverrides.reasoningEffort
+        )
       }
     }
   }
@@ -2853,6 +2861,7 @@ watch(isModelPanelOpen, (open) => {
 })
 
 onBeforeUnmount(() => {
+  isChatStatusBarUnmounted = true
   orchestrationCapabilityRequestToken += 1
   orchestrationPolicyRequestToken += 1
   clearPendingGenerationPersist()
@@ -3024,6 +3033,7 @@ function hasBlockingGenerationSettingsEdit(): boolean {
 
 function refreshStaleGenerationSettings() {
   if (
+    isChatStatusBarUnmounted ||
     !modelConfigStale.value ||
     isAcpAgent.value ||
     !localSettings.value ||

@@ -73,6 +73,7 @@ type SetupOptions = {
   modelConfig?: Partial<TestGenerationSettings>
   sessionSettings?: Partial<TestGenerationSettings> | null
   draftGenerationSettings?: Partial<TestGenerationSettings>
+  useRealInput?: boolean
   reasoningPortrait?: ReasoningPortrait | null
   capabilityProviderId?: string
   mediaSettings?: { image: boolean; video: boolean }
@@ -803,7 +804,7 @@ const setup = async (options: SetupOptions = {}) => {
         Collapsible: passthrough('Collapsible'),
         CollapsibleContent: passthrough('CollapsibleContent'),
         CollapsibleTrigger: passthrough('CollapsibleTrigger'),
-        Input: InputStub,
+        ...(options.useRealInput ? {} : { Input: InputStub }),
         DropdownMenu: passthrough('DropdownMenu'),
         DropdownMenuContent: passthrough('DropdownMenuContent'),
         DropdownMenuItem: clickablePassthrough('DropdownMenuItem'),
@@ -1470,6 +1471,7 @@ describe('ChatStatusBar model and session panels', () => {
     const { wrapper, draftStore } = await setup({
       agentId: 'deepchat',
       hasActiveSession: false,
+      useRealInput: true,
       modelConfig: { contextLength: 1_000_000, maxTokens: 32_000 }
     })
     await (wrapper.vm as any).selectModel('openai', 'gpt-4')
@@ -1477,6 +1479,7 @@ describe('ChatStatusBar model and session panels', () => {
     draftStore.updateGenerationSettings.mockClear()
 
     const outputInput = findNumericInput(wrapper, 'maxTokens')
+    expect(outputInput.attributes('data-slot')).toBe('input')
     await outputInput.trigger('focus')
     await outputInput.trigger('blur')
 
@@ -1493,12 +1496,14 @@ describe('ChatStatusBar model and session panels', () => {
     const { wrapper, draftStore } = await setup({
       agentId: 'deepchat',
       hasActiveSession: false,
+      useRealInput: true,
       modelConfig: { contextLength: 1_000_000, maxTokens: 32_000 }
     })
     await (wrapper.vm as any).selectModel('openai', 'gpt-4')
     await flushPromises()
 
     const outputInput = await pasteNumericInput(wrapper, 'maxTokens', '32000')
+    expect(outputInput.attributes('data-slot')).toBe('input')
     await outputInput.trigger('blur')
 
     expect(draftStore.maxTokens).toBe(32_000)
@@ -1514,12 +1519,14 @@ describe('ChatStatusBar model and session panels', () => {
     const { wrapper, draftStore } = await setup({
       agentId: 'deepchat',
       hasActiveSession: false,
+      useRealInput: true,
       modelConfig: { contextLength: 1_000_000, maxTokens: 32_000 }
     })
     await (wrapper.vm as any).selectModel('openai', 'gpt-4')
     await flushPromises()
 
     const outputInput = findNumericInput(wrapper, 'maxTokens')
+    expect(outputInput.attributes('data-slot')).toBe('input')
     await outputInput.trigger('focus')
     await outputInput.setValue('3200')
     await outputInput.setValue('32000')
@@ -1536,6 +1543,7 @@ describe('ChatStatusBar model and session panels', () => {
       hasActiveSession: true,
       activeProviderId: 'openai',
       activeModelId: 'gpt-4',
+      useRealInput: true,
       modelConfig: { contextLength: 1_000_000, maxTokens: 32_000 },
       sessionSettings: {
         contextLength: 1_000_000,
@@ -1547,6 +1555,7 @@ describe('ChatStatusBar model and session panels', () => {
     await flushPromises()
 
     const outputInput = await pasteNumericInput(wrapper, 'maxTokens', '32000')
+    expect(outputInput.attributes('data-slot')).toBe('input')
     await outputInput.trigger('blur')
 
     await commitNumericInput(wrapper, 'contextLength', '48000')
@@ -1908,6 +1917,236 @@ describe('ChatStatusBar model and session panels', () => {
       contextLength: 48_000
     })
     expect(draftStore.toGenerationSettings()).not.toHaveProperty('maxTokens')
+  })
+
+  it('preserves nonexclusive draft reasoning overrides across limit refresh', async () => {
+    const { wrapper, modelClient, draftStore } = await setup({
+      agentId: 'deepchat',
+      hasActiveSession: false,
+      useRealInput: true,
+      modelConfig: {
+        contextLength: 1_000_000,
+        maxTokens: 32_000,
+        reasoningEffort: 'medium',
+        thinkingBudget: 512
+      },
+      reasoningPortrait: {
+        supported: true,
+        mode: 'mixed',
+        effort: 'medium',
+        effortOptions: ['minimal', 'low', 'medium', 'high'],
+        budget: { min: 0, max: 8192, default: 512 },
+        verbosity: 'medium',
+        verbosityOptions: ['low', 'medium', 'high']
+      }
+    })
+    await (wrapper.vm as any).selectModel('openai', 'gpt-4')
+    await flushPromises()
+
+    ;(wrapper.vm as any).onReasoningEffortSelect('high')
+    await commitNumericInput(wrapper, 'thinkingBudget', '1024')
+    expect(draftStore.reasoningEffort).toBe('high')
+    expect(draftStore.thinkingBudget).toBe(1024)
+
+    modelClient.getModelConfig.mockResolvedValue({
+      temperature: 0.7,
+      contextLength: 1_000_000,
+      maxTokens: 16_000,
+      thinkingBudget: 512,
+      reasoningEffort: 'medium',
+      reasoningVisibility: undefined,
+      verbosity: 'medium'
+    })
+    const configListener = modelClient.onModelConfigChanged.mock.calls.at(-1)![0] as (
+      payload: any
+    ) => void
+    configListener({ changeType: 'updated', providerId: 'openai', modelId: 'gpt-4', version: 2 })
+    ;(wrapper.vm as any).handleSessionPanelOpenChange(true)
+    await flushPromises()
+
+    expect((wrapper.vm as any).localSettings.reasoningEffort).toBe('high')
+    expect((wrapper.vm as any).localSettings.thinkingBudget).toBe(1024)
+    expect((wrapper.vm as any).localSettings.maxTokens).toBe(16_000)
+    expect(draftStore.toGenerationSettings()).toMatchObject({
+      reasoningEffort: 'high',
+      thinkingBudget: 1024
+    })
+  })
+
+  it.each(['resolve', 'reject'] as const)(
+    'refreshes session B when a superseded session A save %s',
+    async (outcome) => {
+      vi.useFakeTimers()
+      const saveResponse = createDeferred<TestGenerationSettings>()
+      const settings = (contextLength: number, maxTokens: number): TestGenerationSettings => ({
+        systemPrompt: 'Default prompt',
+        temperature: 0.7,
+        contextLength,
+        maxTokens,
+        thinkingBudget: 512,
+        reasoningEffort: 'medium',
+        reasoningVisibility: 'omitted',
+        verbosity: 'medium',
+        persistedMaxTokens: null
+      })
+      const aSettings = settings(128_000, 16_384)
+      const bSettings = settings(64_000, 8000)
+      const bRefreshedSettings = settings(8192, 4096)
+
+      const { wrapper, agentSessionPresenter, modelClient, sessionStore } = await setup({
+        hasActiveSession: true,
+        activeProviderId: 'openai',
+        activeModelId: 'gpt-4',
+        modelConfig: { contextLength: 128_000, maxTokens: 16_384 },
+        sessionSettings: aSettings,
+        extraModelGroups: [
+          {
+            providerId: 'openai',
+            providerName: 'OpenAI',
+            models: [{ id: 'gpt-4-mini', name: 'GPT-4 Mini' }]
+          }
+        ]
+      })
+      agentSessionPresenter.updateSessionGenerationSettings.mockImplementation(
+        () => saveResponse.promise
+      )
+      agentSessionPresenter.getSessionGenerationSettings.mockImplementation(
+        async (sessionId: string) => (sessionId === 's2' ? bSettings : aSettings)
+      )
+      modelClient.getModelConfig.mockImplementation((modelId: string) =>
+        modelId === 'gpt-4-mini'
+          ? { temperature: 0.7, contextLength: 64_000, maxTokens: 8000 }
+          : { temperature: 0.7, contextLength: 128_000, maxTokens: 16_384 }
+      )
+
+      await (wrapper.vm as any).selectModel('openai', 'gpt-4')
+      await flushPromises()
+      await commitNumericInput(wrapper, 'temperature', '0.8')
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+      expect(agentSessionPresenter.updateSessionGenerationSettings).toHaveBeenCalledWith(
+        's1',
+        expect.objectContaining({ temperature: 0.8 })
+      )
+
+      sessionStore.activeSessionId = 's2'
+      sessionStore.activeSession.id = 's2'
+      sessionStore.activeSession.modelId = 'gpt-4-mini'
+      await flushPromises()
+      expect((wrapper.vm as any).localSettings.contextLength).toBe(64_000)
+
+      ;(wrapper.vm as any).handleSessionPanelOpenChange(true)
+      modelClient.getModelConfig.mockImplementation((modelId: string) =>
+        modelId === 'gpt-4-mini'
+          ? { temperature: 0.7, contextLength: 8192, maxTokens: 4096 }
+          : { temperature: 0.7, contextLength: 128_000, maxTokens: 16_384 }
+      )
+      agentSessionPresenter.getSessionGenerationSettings.mockImplementation(
+        async (sessionId: string) => (sessionId === 's2' ? bRefreshedSettings : aSettings)
+      )
+      const configListener = modelClient.onModelConfigChanged.mock.calls.at(-1)![0] as (
+        payload: any
+      ) => void
+      configListener({
+        changeType: 'updated',
+        providerId: 'openai',
+        modelId: 'gpt-4-mini',
+        version: 1
+      })
+      await flushPromises()
+      expect((wrapper.vm as any).localSettings.contextLength).toBe(64_000)
+
+      if (outcome === 'resolve') {
+        saveResponse.resolve(aSettings)
+      } else {
+        saveResponse.reject(new Error('old save failed'))
+      }
+      await flushPromises()
+      await (wrapper.vm as any).$nextTick()
+      await flushPromises()
+
+      expect((wrapper.vm as any).localSettings.contextLength).toBe(8192)
+      expect((wrapper.vm as any).localSettings.maxTokens).toBe(4096)
+      expect((wrapper.vm as any).localSettings.temperature).toBe(0.7)
+      vi.runOnlyPendingTimers()
+      vi.useRealTimers()
+    }
+  )
+
+  it('does not refresh a superseded session after unmount', async () => {
+    vi.useFakeTimers()
+    const saveResponse = createDeferred<TestGenerationSettings>()
+    const settings = (contextLength: number, maxTokens: number): TestGenerationSettings => ({
+      systemPrompt: 'Default prompt',
+      temperature: 0.7,
+      contextLength,
+      maxTokens,
+      thinkingBudget: 512,
+      reasoningEffort: 'medium',
+      reasoningVisibility: 'omitted',
+      verbosity: 'medium',
+      persistedMaxTokens: null
+    })
+    const aSettings = settings(128_000, 16_384)
+    const bSettings = settings(64_000, 8000)
+
+    const { wrapper, agentSessionPresenter, modelClient, sessionStore } = await setup({
+      hasActiveSession: true,
+      activeProviderId: 'openai',
+      activeModelId: 'gpt-4',
+      modelConfig: { contextLength: 128_000, maxTokens: 16_384 },
+      sessionSettings: aSettings,
+      extraModelGroups: [
+        {
+          providerId: 'openai',
+          providerName: 'OpenAI',
+          models: [{ id: 'gpt-4-mini', name: 'GPT-4 Mini' }]
+        }
+      ]
+    })
+    agentSessionPresenter.updateSessionGenerationSettings.mockImplementation(
+      () => saveResponse.promise
+    )
+    agentSessionPresenter.getSessionGenerationSettings.mockImplementation(
+      async (sessionId: string) => (sessionId === 's2' ? bSettings : aSettings)
+    )
+    modelClient.getModelConfig.mockImplementation((modelId: string) =>
+      modelId === 'gpt-4-mini'
+        ? { temperature: 0.7, contextLength: 64_000, maxTokens: 8000 }
+        : { temperature: 0.7, contextLength: 128_000, maxTokens: 16_384 }
+    )
+
+    await (wrapper.vm as any).selectModel('openai', 'gpt-4')
+    await flushPromises()
+    await commitNumericInput(wrapper, 'temperature', '0.8')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+
+    sessionStore.activeSessionId = 's2'
+    sessionStore.activeSession.id = 's2'
+    sessionStore.activeSession.modelId = 'gpt-4-mini'
+    await flushPromises()
+    expect((wrapper.vm as any).localSettings.contextLength).toBe(64_000)
+
+    ;(wrapper.vm as any).handleSessionPanelOpenChange(true)
+    const configListener = modelClient.onModelConfigChanged.mock.calls.at(-1)![0] as (
+      payload: any
+    ) => void
+    configListener({
+      changeType: 'updated',
+      providerId: 'openai',
+      modelId: 'gpt-4-mini',
+      version: 1
+    })
+    await flushPromises()
+
+    const sessionReads = agentSessionPresenter.getSessionGenerationSettings.mock.calls.length
+    wrapper.unmount()
+    saveResponse.resolve(aSettings)
+    await flushPromises()
+    expect(agentSessionPresenter.getSessionGenerationSettings.mock.calls.length).toBe(sessionReads)
+    vi.runOnlyPendingTimers()
+    vi.useRealTimers()
   })
 
   it('does not refresh stale limits over an active numeric input', async () => {
