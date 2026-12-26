@@ -3224,6 +3224,55 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('lists dory2-metal models with their loop counts and needs no API key', async () => {
+    const defaults = DEFAULT_PROVIDERS.find(({ id }) => id === 'dory2-metal')!
+    expect(resolveAiSdkProviderDefinition(defaults)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openllm',
+      checkStrategy: 'fetch-models',
+      embeddingStrategy: 'none'
+    })
+    const card = (id: string, display_name: string) => ({
+      id,
+      display_name,
+      object: 'model',
+      owned_by: 'nvidia',
+      context_window: 65536,
+      capabilities: ['text', 'chat', 'tools', 'reasoning']
+    })
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        Response.json({
+          object: 'list',
+          data: [card('dory2-4b', 'Dory2.0-4B'), card('dory2-4b-k1', 'Dory2.0-4B, 1 loop')]
+        })
+      )
+    )
+    global.fetch = fetchMock
+    const provider = new AiSdkProvider(defaults, createProviderSettings())
+
+    const shared = {
+      group: 'default',
+      providerId: 'dory2-metal',
+      isCustom: false,
+      ownedBy: 'nvidia',
+      type: 'chat',
+      contextLength: 65536,
+      vision: false,
+      functionCall: true,
+      reasoning: true
+    }
+    expect(await provider.fetchModels({ suppressErrors: false })).toEqual([
+      { ...shared, id: 'dory2-4b', name: 'Dory2.0-4B' },
+      { ...shared, id: 'dory2-4b-k1', name: 'Dory2.0-4B, 1 loop' }
+    ])
+    await expect(provider.check()).resolves.toEqual({ isOk: true, errorMsg: null })
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:8427/v1/models',
+      expect.objectContaining({ method: 'GET' })
+    )
+  })
+
   it('checks OpenLLM by listing models without requiring an API key', async () => {
     const defaults = DEFAULT_PROVIDERS.find(({ id }) => id === 'openllm')!
     expect(defaults).toBeDefined()
