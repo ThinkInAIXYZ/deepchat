@@ -1436,6 +1436,7 @@ let generationPersistTimer: ReturnType<typeof setTimeout> | null = null
 let pendingGenerationPatch: Partial<SessionGenerationSettings> = {}
 let generationPersistRequestToken = 0
 let activeGenerationPersistRequests = 0
+// This setup scope is per component instance; a remount gets a fresh guard.
 let isChatStatusBarUnmounted = false
 let skipNextDraftReasoningClears = false
 let generationLocalRevision = 0
@@ -2535,6 +2536,7 @@ const deriveMaxTokensForContext = (
 }
 
 const runSyncGenerationSettings = async () => {
+  if (isChatStatusBarUnmounted) return
   const token = ++generationSyncToken
   const skipDraftReasoningClears = skipNextDraftReasoningClears
   skipNextDraftReasoningClears = false
@@ -2874,6 +2876,7 @@ watch(isModelPanelOpen, (open) => {
 
 onBeforeUnmount(() => {
   isChatStatusBarUnmounted = true
+  generationSyncToken += 1
   orchestrationCapabilityRequestToken += 1
   orchestrationPolicyRequestToken += 1
   clearPendingGenerationPersist()

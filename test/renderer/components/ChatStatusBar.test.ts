@@ -793,7 +793,7 @@ const setup = async (options: SetupOptions = {}) => {
   }))
 
   const ChatStatusBar = (await import('@/components/chat/ChatStatusBar.vue')).default
-  const wrapper = mount(ChatStatusBar, {
+  const mountOptions = {
     props: {
       showAgentBadge: options.showAgentBadge ?? true,
       acpDraftSessionId: options.acpDraftSessionId ?? null
@@ -827,12 +827,14 @@ const setup = async (options: SetupOptions = {}) => {
         })
       }
     }
-  })
+  }
+  const wrapper = mount(ChatStatusBar, mountOptions)
 
   await flushPromises()
 
   return {
     wrapper,
+    mountStatusBar: () => mount(ChatStatusBar, mountOptions),
     agentSessionPresenter,
     providerRuntime,
     modelClient,
@@ -2232,6 +2234,117 @@ describe('ChatStatusBar model and session panels', () => {
     expect(agentSessionPresenter.getSessionGenerationSettings.mock.calls.length).toBe(sessionReads)
     vi.runOnlyPendingTimers()
     vi.useRealTimers()
+  })
+
+  it('refreshes limits in a remounted session without resetting modules', async () => {
+    const settings = (contextLength: number, maxTokens: number): TestGenerationSettings => ({
+      systemPrompt: 'Default prompt',
+      temperature: 0.7,
+      contextLength,
+      maxTokens,
+      thinkingBudget: 512,
+      reasoningEffort: 'medium',
+      reasoningVisibility: 'omitted',
+      verbosity: 'medium',
+      persistedMaxTokens: null
+    })
+    const aSettings = settings(128_000, 16_384)
+    const bSettings = settings(64_000, 8000)
+    const bRefreshedSettings = settings(8192, 4096)
+
+    const { wrapper, mountStatusBar, agentSessionPresenter, modelClient, sessionStore } =
+      await setup({
+        hasActiveSession: true,
+        activeProviderId: 'openai',
+        activeModelId: 'gpt-4',
+        modelConfig: { contextLength: 128_000, maxTokens: 16_384 },
+        sessionSettings: aSettings,
+        extraModelGroups: [
+          {
+            providerId: 'openai',
+            providerName: 'OpenAI',
+            models: [{ id: 'gpt-4-mini', name: 'GPT-4 Mini' }]
+          }
+        ]
+      })
+    await flushPromises()
+    wrapper.unmount()
+
+    sessionStore.activeSessionId = 's2'
+    sessionStore.activeSession.id = 's2'
+    sessionStore.activeSession.modelId = 'gpt-4-mini'
+    agentSessionPresenter.getSessionGenerationSettings.mockImplementation(
+      async (sessionId: string) => (sessionId === 's2' ? bSettings : aSettings)
+    )
+    modelClient.getModelConfig.mockImplementation((modelId: string) =>
+      modelId === 'gpt-4-mini'
+        ? { temperature: 0.7, contextLength: 64_000, maxTokens: 8000 }
+        : { temperature: 0.7, contextLength: 128_000, maxTokens: 16_384 }
+    )
+
+    const wrapperB = mountStatusBar()
+    await flushPromises()
+    expect((wrapperB.vm as any).localSettings.contextLength).toBe(64_000)
+    expect((wrapperB.vm as any).localSettings.maxTokens).toBe(8000)
+    const initialReads = agentSessionPresenter.getSessionGenerationSettings.mock.calls.length
+
+    agentSessionPresenter.getSessionGenerationSettings.mockImplementation(
+      async (sessionId: string) => (sessionId === 's2' ? bRefreshedSettings : aSettings)
+    )
+    modelClient.getModelConfig.mockImplementation((modelId: string) =>
+      modelId === 'gpt-4-mini'
+        ? { temperature: 0.7, contextLength: 8192, maxTokens: 4096 }
+        : { temperature: 0.7, contextLength: 128_000, maxTokens: 16_384 }
+    )
+    const configListener = modelClient.onModelConfigChanged.mock.calls.at(-1)![0] as (
+      payload: any
+    ) => void
+    configListener({
+      changeType: 'updated',
+      providerId: 'openai',
+      modelId: 'gpt-4-mini',
+      version: 7
+    })
+    ;(wrapperB.vm as any).handleSessionPanelOpenChange(true)
+    await flushPromises()
+
+    expect((wrapperB.vm as any).localSettings.contextLength).toBe(8192)
+    expect((wrapperB.vm as any).localSettings.maxTokens).toBe(4096)
+    expect(agentSessionPresenter.getSessionGenerationSettings.mock.calls.length).toBeGreaterThan(
+      initialReads
+    )
+    wrapperB.unmount()
+  })
+
+  it('does not run a queued stale refresh after unmount', async () => {
+    const { wrapper, agentSessionPresenter, modelClient } = await setup({
+      hasActiveSession: true,
+      activeProviderId: 'openai',
+      activeModelId: 'gpt-4',
+      modelConfig: { contextLength: 128_000, maxTokens: 16_384 },
+      sessionSettings: {
+        contextLength: 128_000,
+        maxTokens: 16_384,
+        persistedMaxTokens: null
+      }
+    })
+    await flushPromises()
+    const initialReads = agentSessionPresenter.getSessionGenerationSettings.mock.calls.length
+
+    ;(wrapper.vm as any).handleSessionPanelOpenChange(true)
+    modelClient.getModelConfig.mockResolvedValue({
+      temperature: 0.7,
+      contextLength: 8192,
+      maxTokens: 4096
+    })
+    const configListener = modelClient.onModelConfigChanged.mock.calls.at(-1)![0] as (
+      payload: any
+    ) => void
+    configListener({ changeType: 'updated', providerId: 'openai', modelId: 'gpt-4', version: 8 })
+    wrapper.unmount()
+    await flushPromises()
+
+    expect(agentSessionPresenter.getSessionGenerationSettings.mock.calls.length).toBe(initialReads)
   })
 
   it('preserves an explicit default effort reset for nonexclusive models', async () => {
