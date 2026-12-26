@@ -3,9 +3,7 @@ use dim_agent_capabilities::host::{
 };
 use dim_agent_capabilities::prompt_guide::{GuideEntries, GuideEntry, GuideScope};
 use dim_agent_runtime::{AgentBuilder, Feature};
-use dim_agent_types::{
-    Message, MessageContent, MessagePart, ModelRequest, Role, ToolDefinition, ToolSource,
-};
+use dim_agent_types::{Message, MessageContent, ModelRequest, Role, ToolDefinition, ToolSource};
 use rutis::Ctx;
 use rutis::host::{BoxFuture, CtxHost, DynPlugin, Effect, Key, TypeKey};
 use serde::Deserialize;
@@ -127,32 +125,18 @@ impl PrepareContext for DesktopContext {
             if !super::CONTEXT_ENABLED.get().copied().unwrap_or(false) {
                 return Ok(request);
             }
-            let prompt = request
-                .messages
-                .iter()
-                .rev()
-                .find(|message| message.role == Role::User)
-                .map(|message| match &message.content {
-                    MessageContent::Text(text) => text.clone(),
-                    MessageContent::Parts(parts) => parts
-                        .iter()
-                        .filter_map(|part| match part {
-                            MessagePart::Text { text, .. } => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                })
-                .unwrap_or_default();
-            let query = prompt.chars().take(16_384).collect::<String>();
+            // There is no source fact in the model request that distinguishes this line's own
+            // operator input from an ancestor's copied prefix or a runtime block. The resolved
+            // product scope supplies the effective query; without it, do not guess.
+            let query = String::new();
             let result = super::gateway::request(
                 json!({
                     "kind":"context", "sessionId":self.session_id, "turnId":source.turn_id,
                     "requestId":source.request_id, "through":source.through.to_string(),
                     "providerId":request.provider_id, "modelId":request.model_id, "query":query,
                     "nativeAgentId":request.metadata.as_ref().and_then(|metadata|metadata.agent_id.clone()),
-                    "hookPromptTooLarge":prompt.len() > 1024 * 1024,
-                    "hookPrompt":if prompt.len() <= 1024 * 1024 { Some(prompt) } else { None },
+                    "hookPromptTooLarge":false,
+                    "hookPrompt":null,
                 }),
                 cancel.clone(),
                 8 * 1024 * 1024,

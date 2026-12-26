@@ -71,6 +71,15 @@ export class UserPluginHooks {
     return this.owners.size > 0
   }
 
+  /** Snapshot of currently enabled prompt hooks; no filesystem or verification work. */
+  promptHookKeys(): ReadonlySet<string> {
+    const keys = new Set<string>()
+    for (const [pluginId, owner] of this.owners)
+      for (const hook of owner.hooks)
+        if (hook.event === 'UserPromptSubmit') keys.add(`${pluginId}\0${owner.digest}\0${hook.id}`)
+    return keys
+  }
+
   async nativeSources(signal: AbortSignal): Promise<UserPluginHookSource[]> {
     const sources: UserPluginHookSource[] = []
     const owners = [...this.owners.values()]

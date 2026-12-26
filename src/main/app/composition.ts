@@ -2481,10 +2481,17 @@ export async function createMainProcessControl(dependencies: {
       signal.throwIfAborted()
       return description.ownedPaths ?? []
     },
-    prepare: async (binding, request, signal) => {
-      const skillScope = await dimScopes.context(request, signal)
-      const skills = await dimSkills.contribute(binding, signal, skillScope.ref)
-      const hooks = await dimPluginHooks?.contribute(binding, request, signal)
+    promptHooks: () => pluginService.contextHooks?.promptHookKeys() ?? new Set(),
+    prepare: async (binding, request, signal, resolved, allowedPromptHooks) => {
+      const scope = resolved ?? (await dimScopes.context(request, signal))
+      const skills = await dimSkills.contribute(binding, signal, scope.ref)
+      const hooks = await dimPluginHooks?.contribute(
+        binding,
+        request,
+        signal,
+        scope,
+        allowedPromptHooks
+      )
       return {
         messages: [...skills.messages, ...(hooks?.messages ?? [])],
         receipts: [...(skills.receipts ?? []), ...(hooks?.receipts ?? [])]
