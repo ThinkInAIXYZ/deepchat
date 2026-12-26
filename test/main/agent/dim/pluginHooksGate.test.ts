@@ -39,6 +39,7 @@ function harness() {
   const hooks = new UserPluginHooks(() => ({}))
   const runs: Array<{ params: Record<string, any> }> = []
   const observes: Array<Record<string, any>> = []
+  const contentByPlugin = new Map<string, string>()
   const previous = new Map<string, Record<string, any>>()
   let historyGate: ReturnType<typeof deferred> | undefined
   let gatedPlugin: string | undefined
@@ -96,7 +97,7 @@ function harness() {
           matcher: params.matcher,
           status: 'completed',
           at: 1,
-          content: `context:${params.pluginId}`
+          content: contentByPlugin.get(params.pluginId) ?? `context:${params.pluginId}`
         }
       }
       throw new Error(`Unexpected native call ${method}`)
@@ -226,6 +227,7 @@ function harness() {
     historyStarted,
     releaseHistory: () => historyGate?.resolve(),
     setVerifyFailure,
+    setContent: (pluginId: string, content: string) => contentByPlugin.set(pluginId, content),
     verifyFailure: () => verifyFailure
   }
 }
@@ -546,6 +548,31 @@ it('finalizes reused sources after the product-context tail waits', async () => 
     expect(content).toContain('memory contribution')
     expect(content).not.toContain('old context:A')
     expect(JSON.stringify(result.receipts)).not.toContain('"pluginId":"A"')
+  } finally {
+    fixture.sqlite.close()
+  }
+})
+
+it('bills only contributions that fit before a fresh run', async () => {
+  const fixture = harness()
+  try {
+    fixture.register('A', 'a-v1', [sessionHook()])
+    fixture.register('C', 'c-v1', [sessionHook()])
+    fixture.register('D', 'd-v1', [promptHook()])
+    fixture.setContent('A', 'a'.repeat(5000))
+    fixture.setContent('C', 'c'.repeat(5000))
+    fixture.setContent('D', 'd'.repeat(3192))
+    const context = fixture.makeContext()
+    const result = await context.prepare(fixture.request('q1', true), new AbortController().signal)
+    const d = fixture.runs.find((run) => run.params.pluginId === 'D')
+    expect(d?.params.contextBudget).toBe(3192)
+    expect(result.messages).toHaveLength(1)
+    expect(result.messages[0].content).toContain('a'.repeat(5000))
+    expect(result.messages[0].content).toContain('d'.repeat(3192))
+    expect(result.messages[0].content).not.toContain('c'.repeat(5000))
+    expect(JSON.stringify(result.receipts)).toContain('"pluginId":"A"')
+    expect(JSON.stringify(result.receipts)).not.toContain('"pluginId":"C"')
+    expect(JSON.stringify(result.receipts)).toContain('"pluginId":"D"')
   } finally {
     fixture.sqlite.close()
   }

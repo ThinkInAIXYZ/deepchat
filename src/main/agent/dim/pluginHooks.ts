@@ -68,16 +68,17 @@ export class DimPluginHooks {
     const caller = signal
     const deadline = AbortSignal.timeout(55_000)
     signal = AbortSignal.any([signal, deadline])
-    const usedBytes = () =>
-      contributions.reduce(
-        (total, item) =>
-          item.lease?.isCurrent() === false ||
-          item.invocation.status !== 'completed' ||
-          !item.invocation.content
-            ? total
-            : total + Buffer.byteLength(item.invocation.content),
-        0
-      )
+    const usedBytes = () => {
+      let bytes = 0
+      for (const item of contributions) {
+        if (item.lease?.isCurrent() === false) continue
+        if (item.invocation.status !== 'completed' || !item.invocation.content) continue
+        const size = Buffer.byteLength(item.invocation.content)
+        if (bytes + size > 8192) continue
+        bytes += size
+      }
+      return bytes
+    }
     const render = (): DimProductContextReply => {
       const messages: DimProductContextReply['messages'] = []
       const receipts: JsonValue[] = []
