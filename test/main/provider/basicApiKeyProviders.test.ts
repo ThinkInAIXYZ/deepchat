@@ -1838,6 +1838,165 @@ describe('basic API-key provider registrations', () => {
   })
 
   it.each([
+    ['beatapi', '', 'https://api.beatapi.io/v1/models'],
+    ['BeatAPI', 'https://proxy.test/beatapi/v1/', 'https://proxy.test/beatapi/v1/models']
+  ])('checks credentials and lists BeatAPI models for %j %j', async (id, baseUrl, url) => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'beatapi')!
+    expect(defaults).toMatchObject({
+      apiType: 'openai-completions',
+      baseUrl: 'https://api.beatapi.io/v1'
+    })
+    const config = { ...defaults, id, baseUrl, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          object: 'list',
+          data: [
+            { id: 'gpt-6.2-astra', object: 'model', owned_by: 'openai' },
+            { id: 'deepseek-v4.1-flash', object: 'model', owned_by: 'deepseek' },
+            { id: 'glm-5.3', object: 'model', owned_by: 'zhipu' }
+          ]
+        })
+      )
+      .mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+    global.fetch = fetchMock
+    const provider = new AiSdkProvider(config, createProviderSettings(), {
+      getLanguage: () => 'en-US'
+    })
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'gpt-6.2-astra', providerId: id }),
+      expect.objectContaining({ id: 'deepseek-v4.1-flash', providerId: id }),
+      expect.objectContaining({ id: 'glm-5.3', providerId: id })
+    ])
+    await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    for (const [target, init] of fetchMock.mock.calls) {
+      expect(target).toBe(url)
+      expect(init.method).toBe('GET')
+      expect(init.headers.Authorization).toBe('Bearer test-key')
+    }
+  })
+
+  it.each([
+    ['ainestra', '', 'https://api.ainestracloud.com/v1/models'],
+    ['Ainestra', 'https://proxy.test/ainestra/v1/', 'https://proxy.test/ainestra/v1/models']
+  ])('checks credentials and lists Ainestra Cloud models for %j %j', async (id, baseUrl, url) => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'ainestra')!
+    expect(defaults).toMatchObject({
+      apiType: 'openai-completions',
+      baseUrl: 'https://api.ainestracloud.com/v1'
+    })
+    const config = { ...defaults, id, baseUrl, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          object: 'list',
+          data: [
+            { id: 'gpt-5.6-sol', object: 'model', owned_by: 'openai' },
+            { id: 'claude-opus-4-8', object: 'model', owned_by: 'anthropic' },
+            { id: 'deepseek-v4-pro', object: 'model', owned_by: 'deepseek' }
+          ]
+        })
+      )
+      .mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+    global.fetch = fetchMock
+    const provider = new AiSdkProvider(config, createProviderSettings(), {
+      getLanguage: () => 'en-US'
+    })
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'gpt-5.6-sol', providerId: id }),
+      expect.objectContaining({ id: 'claude-opus-4-8', providerId: id }),
+      expect.objectContaining({ id: 'deepseek-v4-pro', providerId: id })
+    ])
+    await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    for (const [target, init] of fetchMock.mock.calls) {
+      expect(target).toBe(url)
+      expect(init.method).toBe('GET')
+      expect(init.headers.Authorization).toBe('Bearer test-key')
+    }
+  })
+
+  it.each([
+    ['xindu', '', 'https://xindu.xyz/v1/models'],
+    ['Xindu', 'https://proxy.test/xindu/v1/', 'https://proxy.test/xindu/v1/models']
+  ])(
+    'checks credentials and filters Xindu chat models by supported_endpoint_types for %j %j',
+    async (id, baseUrl, url) => {
+      const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'xindu')!
+      expect(defaults).toMatchObject({
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://xindu.xyz/v1',
+        enable: false
+      })
+      const config = { ...defaults, id, baseUrl, apiKey: 'test-key' }
+      expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+        runtimeKind: 'openai-compatible',
+        modelSource: 'openai',
+        checkStrategy: 'fetch-models',
+        credentialStrategy: 'api-key',
+        embeddingStrategy: 'none',
+        routeStrategy: 'none'
+      })
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          Response.json({
+            object: 'list',
+            data: [
+              { id: 'deepseek-v3.2', owned_by: 'deepseek', supported_endpoint_types: ['openai'] },
+              {
+                id: 'claude-sonnet-4-6',
+                owned_by: 'anthropic',
+                supported_endpoint_types: ['anthropic', 'openai']
+              },
+              { id: 'claude-messages-only', supported_endpoint_types: ['anthropic'] },
+              { id: 'gpt-image-1', supported_endpoint_types: ['openai', 'image-generation'] },
+              { id: 'veo-3', supported_endpoint_types: ['openai-video'] },
+              { id: 'text-embedding-3-small', supported_endpoint_types: ['embeddings'] },
+              { id: 'bge-reranker-v2-m3', supported_endpoint_types: ['rerank'] }
+            ]
+          })
+        )
+        .mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+      global.fetch = fetchMock
+      const provider = new AiSdkProvider(config, createProviderSettings(), {
+        getLanguage: () => 'en-US'
+      })
+      await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+        expect.objectContaining({ id: 'deepseek-v3.2', providerId: id, ownedBy: 'deepseek' }),
+        expect.objectContaining({ id: 'claude-sonnet-4-6', providerId: id, ownedBy: 'anthropic' })
+      ])
+      await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      for (const [target, init] of fetchMock.mock.calls) {
+        expect(target).toBe(url)
+        expect(init.method).toBe('GET')
+        expect(init.headers.Authorization).toBe('Bearer test-key')
+      }
+    }
+  )
+
+  it.each([
     ['heabsy', '', 'https://api.heabsy.com/v1/models'],
     ['heabsy', 'https://proxy.test/heabsy/v1/', 'https://proxy.test/heabsy/v1/models'],
     ['Heabsy', '', 'https://api.heabsy.com/v1/models']
@@ -1934,6 +2093,126 @@ describe('basic API-key provider registrations', () => {
       )
     }
   )
+
+  it.each([
+    ['', 'https://api.fluence.cloud/v1/models'],
+    ['https://proxy.test/fluence/v1/', 'https://proxy.test/fluence/v1/models']
+  ])('resolves the Fluence chat catalog for %j', async (baseUrl, expectedUrl) => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'fluence')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, baseUrl, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          {
+            id: 'anthropic/claude-sonnet-5.5',
+            object: 'model',
+            owned_by: 'Anthropic',
+            protocols: ['chat/completions', 'messages']
+          },
+          {
+            id: 'deepseek/deepseek-v4.1-flash',
+            object: 'model',
+            owned_by: 'DeepSeek',
+            protocols: ['chat/completions']
+          },
+          {
+            id: 'z-ai/glm-5.3-flashx',
+            object: 'model',
+            owned_by: 'Z.ai',
+            protocols: ['chat/completions']
+          },
+          {
+            id: 'google/gemini-3-pro-image-preview',
+            object: 'model',
+            owned_by: 'Google',
+            protocols: ['chat/completions']
+          },
+          {
+            id: 'anthropic/claude-opus-4.1',
+            object: 'model',
+            owned_by: 'Anthropic',
+            protocols: ['messages']
+          },
+          {
+            id: 'cloudflare/clairic',
+            object: 'model',
+            owned_by: 'Cloudflare',
+            protocols: ['systemone']
+          },
+          { id: 'acme/no-protocols', object: 'model', owned_by: 'Acme' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'anthropic/claude-sonnet-5.5', providerId: 'fluence' }),
+      expect.objectContaining({ id: 'deepseek/deepseek-v4.1-flash', providerId: 'fluence' }),
+      expect.objectContaining({ id: 'z-ai/glm-5.3-flashx', providerId: 'fluence' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      expectedUrl,
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
+  it.each([
+    ['', 'https://api.gutsverse.com/v1'],
+    ['https://proxy.test/gutsverse/v1/', 'https://proxy.test/gutsverse/v1']
+  ])('checks Guts Verse keys on /key and filters the catalog for %j', async (baseUrl, root) => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'gutsverse')!
+    const config = { ...defaults, baseUrl, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'key-status',
+      keyStatusStrategy: 'gutsverse',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockImplementation(async (url: string) =>
+      url.endsWith('/models')
+        ? Response.json({
+            object: 'list',
+            data: [
+              { id: 'glm-5.3', object: 'model' },
+              { id: 'not-in-preset', object: 'model' }
+            ]
+          })
+        : Response.json({ data: {} })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'glm-5.3', providerId: 'gutsverse' })
+    ])
+    await expect(provider.check()).resolves.toMatchObject({ isOk: true })
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${root}/key`,
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+
+    fetchMock.mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+    await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+  })
 
   it('resolves Inference.net with OpenAI-compatible discovery and a text-generation check', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'inferencenet')!
@@ -2942,6 +3221,55 @@ describe('basic API-key provider registrations', () => {
     await expect(provider.check()).resolves.toEqual({ isOk: true, errorMsg: null })
     expect(new Headers(fetchMock.mock.calls.at(-1)![1].headers).get('Authorization')).toBe(
       'Bearer optional-local-key'
+    )
+  })
+
+  it('lists dory2-metal models with their loop counts and needs no API key', async () => {
+    const defaults = DEFAULT_PROVIDERS.find(({ id }) => id === 'dory2-metal')!
+    expect(resolveAiSdkProviderDefinition(defaults)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openllm',
+      checkStrategy: 'fetch-models',
+      embeddingStrategy: 'none'
+    })
+    const card = (id: string, display_name: string) => ({
+      id,
+      display_name,
+      object: 'model',
+      owned_by: 'nvidia',
+      context_window: 65536,
+      capabilities: ['text', 'chat', 'tools', 'reasoning']
+    })
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        Response.json({
+          object: 'list',
+          data: [card('dory2-4b', 'Dory2.0-4B'), card('dory2-4b-k1', 'Dory2.0-4B, 1 loop')]
+        })
+      )
+    )
+    global.fetch = fetchMock
+    const provider = new AiSdkProvider(defaults, createProviderSettings())
+
+    const shared = {
+      group: 'default',
+      providerId: 'dory2-metal',
+      isCustom: false,
+      ownedBy: 'nvidia',
+      type: 'chat',
+      contextLength: 65536,
+      vision: false,
+      functionCall: true,
+      reasoning: true
+    }
+    expect(await provider.fetchModels({ suppressErrors: false })).toEqual([
+      { ...shared, id: 'dory2-4b', name: 'Dory2.0-4B' },
+      { ...shared, id: 'dory2-4b-k1', name: 'Dory2.0-4B, 1 loop' }
+    ])
+    await expect(provider.check()).resolves.toEqual({ isOk: true, errorMsg: null })
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:8427/v1/models',
+      expect.objectContaining({ method: 'GET' })
     )
   })
 

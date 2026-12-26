@@ -111,30 +111,46 @@ it.each(['MiniMax-M3', 'vendor/minimax-m3-preview', 'minimax-m3.1-flash'])(
   }
 )
 
-it('keeps MiniMax-M4 adaptive when reasoning metadata is unavailable', () => {
-  const context = { providerKind: 'anthropic', modelId: 'minimax/MiniMax-M4' }
-  const adaptive = { anthropic: { thinking: { type: 'adaptive' } } }
-  for (const settings of [
-    {},
-    { reasoningEffort: 'none' as const },
-    { thinkingBudget: 0 },
-    { thinkingBudget: 2048 }
-  ]) {
-    expect(dimModelParameters({ ...base, ...settings }, context)).toEqual({
-      ...baseParameters,
-      providerOptions: adaptive
-    })
-  }
-  for (const thinkingBudget of [undefined, 0]) {
-    expect(
-      dimModelParameters({ ...base, thinkingBudget, reasoningEffort: 'low' }, context)
-    ).toEqual({
-      ...baseParameters,
-      reasoning: { effort: 'low' },
-      providerOptions: adaptive
-    })
-  }
+it.each([
+  'minimax-m3-free',
+  'MiniMax-M3-Free',
+  'minimax-m3.1-flash-free',
+  'minimax-m3.1-flash:free',
+  'minimax/minimax-m3.1-flash:free',
+  'minimax-m3-preview:free'
+])('does not enable MiniMax adaptive thinking for free SKU %s', (modelId) => {
+  expect(
+    dimModelParameters(base, { providerKind: 'anthropic', providerId: 'opencode', modelId })
+  ).toEqual(baseParameters)
 })
+
+it.each(['minimax/MiniMax-M4', 'MiniMax-M4-Highspeed'])(
+  'keeps %s adaptive when reasoning metadata is unavailable',
+  (modelId) => {
+    const context = { providerKind: 'anthropic', modelId }
+    const adaptive = { anthropic: { thinking: { type: 'adaptive' } } }
+    for (const settings of [
+      {},
+      { reasoningEffort: 'none' as const },
+      { thinkingBudget: 0 },
+      { thinkingBudget: 2048 }
+    ]) {
+      expect(dimModelParameters({ ...base, ...settings }, context)).toEqual({
+        ...baseParameters,
+        providerOptions: adaptive
+      })
+    }
+    for (const thinkingBudget of [undefined, 0]) {
+      expect(
+        dimModelParameters({ ...base, thinkingBudget, reasoningEffort: 'low' }, context)
+      ).toEqual({
+        ...baseParameters,
+        reasoning: { effort: 'low' },
+        providerOptions: adaptive
+      })
+    }
+  }
+)
 
 it('omits unsupported sampling keys while preserving passthrough zero temperature', () => {
   const omitSampling = {

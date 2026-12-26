@@ -529,6 +529,7 @@ describe('ProviderRuntime Integration Tests', () => {
         controller.abort(new Error('check timed out'))
 
         await expect(pending).rejects.toThrow('check timed out')
+        expect(googleAuthMock.getAccessToken).not.toHaveBeenCalled()
         expect(global.fetch).not.toHaveBeenCalled()
       })
     })

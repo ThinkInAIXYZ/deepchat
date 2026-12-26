@@ -11,6 +11,7 @@ vi.mock('pinia', async () => vi.importActual<typeof import('pinia')>('pinia'))
 
 type SetupOptions = {
   realDraggable?: boolean
+  realDcButton?: boolean
   groupMode?: 'time' | 'project'
   selectedAgentId?: string | null
   filterAgentId?: string | null
@@ -578,15 +579,22 @@ const setup = async (options: SetupOptions = {}) => {
   }))
 
   const WindowSideBar = (await import('@/components/WindowSideBar.vue')).default
+  const tooltipStubs = options.realDcButton
+    ? {}
+    : {
+        TooltipProvider: passthrough,
+        Tooltip: slotOnlyStub,
+        TooltipContent: passthrough,
+        TooltipTrigger: slotOnlyStub,
+        DcButton: buttonStub
+      }
   const wrapper = trackMountedWrapper(
     mount(WindowSideBar, {
+      attachTo: options.realDcButton ? document.body : undefined,
       global: {
         plugins: [createPinia()],
         stubs: {
-          TooltipProvider: passthrough,
-          Tooltip: slotOnlyStub,
-          TooltipContent: passthrough,
-          TooltipTrigger: slotOnlyStub,
+          ...tooltipStubs,
           ContextMenu: passthrough,
           ContextMenuTrigger: passthrough,
           ContextMenuContent: passthrough,
@@ -599,7 +607,6 @@ const setup = async (options: SetupOptions = {}) => {
           DialogFooter: passthrough,
           DialogHeader: passthrough,
           DialogTitle: passthrough,
-          DcButton: buttonStub,
           AgentAvatar: true,
           Icon: true,
           ModelIcon: true
@@ -999,8 +1006,13 @@ describe('WindowSideBar agent switch', () => {
     const { wrapper, settingsClient } = await setup()
     const toggle = wrapper.get('[data-testid="window-sidebar-toggle"]')
     const settings = wrapper.get('[data-testid="app-settings-button"]')
+    const plugins = wrapper.get('[data-testid="app-plugins-button"]')
 
     expect(settings.element.parentElement).toBe(toggle.element.parentElement)
+    expect(toggle.attributes('tooltip')).toBeUndefined()
+    expect(toggle.attributes('label')).toBe('chat.sidebar.collapseSidebar')
+    expect(plugins.attributes('tooltip')).toBeUndefined()
+    expect(settings.attributes('tooltip')).toBe('routes.settings')
     expect(wrapper.find('[data-testid="app-scheduled-tasks-button"]').exists()).toBe(false)
     expect(wrapper.find('input[type="search"]').exists()).toBe(false)
     await settings.trigger('click')
@@ -1008,12 +1020,41 @@ describe('WindowSideBar agent switch', () => {
 
     await toggle.trigger('click')
     expect(wrapper.find('[data-testid="app-settings-button"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="app-plugins-button"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="app-plugins-button"]').attributes('tooltip')).toBe(
+      'routes.plugins'
+    )
+    expect(wrapper.get('[data-testid="window-sidebar-toggle"]').attributes('tooltip')).toBe(
+      'chat.sidebar.expandSidebar'
+    )
     expect(wrapper.get('[data-testid="window-sidebar-toggle"]').attributes('aria-expanded')).toBe(
       'false'
     )
     await wrapper.get('[data-testid="window-sidebar-toggle"]').trigger('click')
     expect(wrapper.find('[data-testid="app-settings-button"]').exists()).toBe(true)
+    expect(
+      wrapper.get('[data-testid="window-sidebar-toggle"]').attributes('tooltip')
+    ).toBeUndefined()
+  })
+
+  it('keeps keyboard focus on the sidebar toggle in both directions with real DcButton', async () => {
+    const { wrapper } = await setup({ realDcButton: true })
+    const toggle = wrapper.get('[data-testid="window-sidebar-toggle"]')
+    const button = toggle.element as HTMLButtonElement
+
+    button.focus()
+    expect(document.activeElement).toBe(button)
+
+    await toggle.trigger('click')
+    await nextTick()
+    expect(wrapper.get('[data-testid="window-sidebar-toggle"]').element).toBe(button)
+    expect(document.activeElement).toBe(button)
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+
+    await toggle.trigger('click')
+    await nextTick()
+    expect(wrapper.get('[data-testid="window-sidebar-toggle"]').element).toBe(button)
+    expect(document.activeElement).toBe(button)
+    expect(button.getAttribute('aria-expanded')).toBe('true')
   })
 
   it('disables ineligible workspace shortcuts for missing and default directories', async () => {

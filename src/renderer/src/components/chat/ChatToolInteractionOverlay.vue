@@ -110,7 +110,7 @@
             :placeholder="t('components.messageBlockQuestionRequest.customPlaceholder')"
             :aria-label="t('components.messageBlockQuestionRequest.customPlaceholder')"
             class="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2.5 text-xs outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
-            @keydown.enter.prevent="onCustomSubmit"
+            @keydown.enter="onCustomEnter"
           />
           <DcButton
             :disabled="processing || !customAnswer.trim()"
@@ -404,5 +404,11 @@ const onCustomSubmit = () => {
   const answer = customAnswer.value.trim()
   if (!answer || props.processing) return
   emit('respond', { kind: 'question_custom', answerText: answer })
+}
+
+const onCustomEnter = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  onCustomSubmit()
 }
 </script>

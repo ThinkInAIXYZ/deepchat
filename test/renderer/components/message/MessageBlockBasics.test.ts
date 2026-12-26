@@ -319,3 +319,33 @@ describe('MessageBlock basics', () => {
     expect(wrapper.text()).toContain('common.error.error429')
   })
 })
+
+describe('ChatToolInteractionOverlay custom answer input', () => {
+  it('does not submit on Enter while an IME composition is active', async () => {
+    const wrapper = mount(ChatToolInteractionOverlay, {
+      props: {
+        interaction: {
+          messageId: 'm1',
+          toolCallId: 'tc1',
+          actionType: 'question_request',
+          toolName: 'deepchat_question',
+          toolArgs: '{}',
+          block: createBlock({
+            action_type: 'question_request',
+            status: 'pending',
+            extra: { questionText: 'Which one?', questionCustom: true }
+          })
+        }
+      }
+    })
+    const input = wrapper.get('input[type="text"]')
+    await input.setValue('中文')
+
+    await input.trigger('keydown', { key: 'Enter', isComposing: true })
+    await input.trigger('keydown', { key: 'Enter', keyCode: 229 })
+    expect(wrapper.emitted('respond')).toBeUndefined()
+
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('respond')).toEqual([[{ kind: 'question_custom', answerText: '中文' }]])
+  })
+})

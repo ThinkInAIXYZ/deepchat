@@ -102,6 +102,23 @@ describe('DEFAULT_PROVIDERS', () => {
     )
   })
 
+  it('includes dory2-metal as a disabled local OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'dory2-metal',
+        name: 'dory2-metal',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'http://127.0.0.1:8427/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://github.com/maralski/dory2-metal',
+          defaultBaseUrl: 'http://127.0.0.1:8427/v1'
+        })
+      })
+    )
+  })
+
   it('includes OpenLLM as a disabled built-in provider pointing at the local daemon', () => {
     expect(DEFAULT_PROVIDERS).toContainEqual(
       expect.objectContaining({
@@ -333,6 +350,66 @@ describe('DEFAULT_PROVIDERS', () => {
           docs: 'https://scrokroad.com/docs?utm_source=deepchat',
           models: 'https://scrokroad.com/models?utm_source=deepchat',
           defaultBaseUrl: 'https://api.scrokroad.com/v1'
+        })
+      })
+    )
+  })
+
+  it('includes BeatAPI as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'beatapi',
+        name: 'BeatAPI',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://api.beatapi.io/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://beatapi.io',
+          apiKey: 'https://beatapi.io/dashboard/apikeys',
+          docs: 'https://docs.beatapi.io',
+          models: 'https://beatapi.io/model',
+          defaultBaseUrl: 'https://api.beatapi.io/v1'
+        })
+      })
+    )
+  })
+
+  it('includes Ainestra Cloud as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'ainestra',
+        name: 'Ainestra Cloud',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://api.ainestracloud.com/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://ainestracloud.com',
+          apiKey: 'https://api.ainestracloud.com/home',
+          docs: 'https://docs.ainestracloud.com',
+          models: 'https://ainestracloud.com/models/',
+          defaultBaseUrl: 'https://api.ainestracloud.com/v1'
+        })
+      })
+    )
+  })
+
+  it('includes Xindu as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'xindu',
+        name: 'Xindu',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://xindu.xyz/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://xindu.xyz',
+          apiKey: 'https://xindu.xyz/console/token',
+          docs: 'https://xindu.xyz',
+          models: 'https://xindu.xyz/pricing',
+          defaultBaseUrl: 'https://xindu.xyz/v1'
         })
       })
     )

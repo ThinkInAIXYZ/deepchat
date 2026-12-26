@@ -1,5 +1,5 @@
 import { nativeImage } from 'electron'
-import sharp from 'sharp'
+import { loadSharp } from '@/lib/loadSharp'
 
 export interface WatermarkOptions {
   isDark?: boolean
@@ -82,6 +82,7 @@ export const addWatermarkToImage = async (
   options: WatermarkOptions = {}
 ): Promise<Buffer> => {
   try {
+    const sharp = await loadSharp()
     const { width, height } = await sharp(imageBuffer).metadata()
 
     if (!width || !height) {

@@ -210,6 +210,72 @@ describe('skill sync settings components', () => {
     expect((wrapper.vm as any).discardConfirmOpen).toBe(false)
   })
 
+  it('does not duplicate the front matter when saving a skill with a UTF-8 BOM', async () => {
+    vi.resetModules()
+
+    vi.doMock('vue-i18n', () => ({
+      useI18n: () => ({
+        t: (key: string) => key
+      })
+    }))
+    vi.doMock('@/components/markdown/MarkdownRenderer.vue', () => ({
+      default: defineComponent({
+        name: 'MarkdownRenderer',
+        props: { content: String },
+        template: '<article>{{ content }}</article>'
+      })
+    }))
+
+    const SkillDetailDialog = (
+      await import('../../../src/renderer/src/pages/plugins/skills/SkillDetailDialog.vue')
+    ).default
+    const wrapper = mount(SkillDetailDialog, {
+      props: {
+        open: true,
+        name: 'write-tests',
+        description: 'Write tests',
+        markdown:
+          '\uFEFF---\nname: write-tests\ndescription: Write tests\nplatforms:\n  - darwin\n---\n# Write tests',
+        mutable: true
+      },
+      global: {
+        stubs: {
+          Icon: true,
+          DcButton: buttonStub,
+          Input: inputStub,
+          Label: passthrough('Label'),
+          Textarea: textareaStub,
+          Dialog: passthrough('Dialog'),
+          DialogContent: passthrough('DialogContent'),
+          DialogDescription: passthrough('DialogDescription'),
+          DialogFooter: passthrough('DialogFooter'),
+          DialogHeader: passthrough('DialogHeader'),
+          DialogTitle: passthrough('DialogTitle'),
+          DropdownMenu: passthrough('DropdownMenu'),
+          DropdownMenuContent: passthrough('DropdownMenuContent'),
+          DropdownMenuTrigger: passthrough('DropdownMenuTrigger'),
+          DcDropdownActionItem: dropdownActionStub
+        }
+      }
+    })
+
+    const clickButton = async (label: string) =>
+      await wrapper
+        .findAll('button')
+        .find((button) => button.text().includes(label))
+        ?.trigger('click')
+    await clickButton('settings.skills.detail.edit')
+    const textareas = wrapper.findAll('textarea')
+    expect((textareas[1].element as HTMLTextAreaElement).value).toBe('# Write tests')
+
+    await textareas[0].setValue('Updated description')
+    await clickButton('common.save')
+
+    const savedContent = wrapper.emitted('save')?.[0]?.[0] as string
+    expect(savedContent.match(/^---$/gm)).toHaveLength(2)
+    expect(savedContent).toContain('- "darwin"')
+  })
+
   it('manages enabled Agents inside the Skill preview', async () => {
     vi.resetModules()
 

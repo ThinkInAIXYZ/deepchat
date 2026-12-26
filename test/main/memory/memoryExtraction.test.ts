@@ -41,6 +41,41 @@ describe('parseMemoryCandidates', () => {
     expect(parseMemoryCandidates('[broken')).toEqual({ ok: false, reason: 'missing-json-array' })
   })
 
+  it.each(['[m1]', '[1]', '{"contentType":"text"}', 'content and a literal ]'])(
+    'reads the array when a note with %s follows it',
+    (note) => {
+      const array = '[{"content":"uses redis","evidenceIds":["m1"]}]'
+      const candidates = [{ content: 'uses redis' }]
+      for (const reply of [array, `{"memories":${array}}\nSee {m1}.`]) {
+        expect(parseMemoryCandidates(`${reply}\nNote: ${note} is the source.`)).toMatchObject({
+          ok: true,
+          candidates
+        })
+      }
+    }
+  )
+
+  it.each(['', '\nNote: [1] is the source.'])('keeps every member of a legacy array%s', (note) => {
+    const array = '[{"content":"one","memories":[]},{"content":"two"}]'
+    expect(parseMemoryCandidates(`${array}${note}`)).toMatchObject({
+      ok: true,
+      candidates: [{ content: 'one' }, { content: 'two' }]
+    })
+  })
+
+  it('rejects a memories object next to a separate legacy array', () => {
+    const reply = '{"memories":[{"content":"one"}]}\n[{"content":"two"}]'
+    expect(parseMemoryCandidates(reply)).toEqual({ ok: false, reason: 'invalid-json' })
+  })
+
+  it.each([
+    ['malformed', '[{"content":"uses redis",}]\nNote: [1] is the source.'],
+    ['truncated', '[{"content":"uses redis","evidenceIds":["m1"],"kind":"sem'],
+    ['repeated, cut-off', '[{"content":"uses redis"}]\nNote: [1]\n{reason: same content:']
+  ])('reports a %s array as invalid JSON', (_case, reply) => {
+    expect(parseMemoryCandidates(reply)).toEqual({ ok: false, reason: 'invalid-json' })
+  })
+
   it('parses bounded directive drafts separately from memory candidates', () => {
     const out = parseMemoryCandidates(
       JSON.stringify({
