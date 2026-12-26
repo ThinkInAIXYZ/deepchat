@@ -79,7 +79,9 @@ it('requires the current native step before reading product context and fences a
         acceptedInput: {
           query: 'accepted input',
           hookPrompt: 'accepted input',
-          hookPromptTooLarge: false
+          hookPromptTooLarge: false,
+          promptInputId: 'input-1',
+          promptFreshInStep: true
         },
         assertCurrent: () => {}
       })
@@ -87,8 +89,15 @@ it('requires the current native step before reading product context and fences a
     const withFiles = await fileContext.prepare(request, signal)
     expect(prepare).toHaveBeenLastCalledWith(
       expect.anything(),
-      expect.objectContaining({ query: 'accepted input', hookPrompt: 'accepted input' }),
-      signal
+      expect.objectContaining({
+        query: 'accepted input',
+        hookPrompt: 'accepted input',
+        promptInputId: 'input-1',
+        promptFreshInStep: true
+      }),
+      signal,
+      expect.anything(),
+      expect.any(Set)
     )
     // The prepared branch travels with the contribution so the outbound position table can key
     // on it; the resolved scope is authoritative over the binding.

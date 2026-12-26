@@ -9,12 +9,16 @@ interface ProductContextOptions {
   database: SessionDatabase
   content: Pick<DimContent, 'latest'>
   resolve?(request: DimProductContextRequest, signal: AbortSignal): Promise<DimAuthorizedScope>
+  /** Read-only prompt-hook snapshot taken before the first asynchronous preparation step. */
+  promptHooks?(): ReadonlySet<string>
   authorize(binding: Readonly<DimSessionBinding>, signal: AbortSignal): void | Promise<void>
   /** Skill, hook and other non-memory contributions of this request. */
   prepare(
     binding: Readonly<DimSessionBinding>,
     request: DimProductContextRequest,
-    signal: AbortSignal
+    signal: AbortSignal,
+    resolved?: DimAuthorizedScope,
+    allowedPromptHooks?: ReadonlySet<string>
   ): Promise<DimProductContextReply>
   /**
    * The memory contribution. It is assembled after every asynchronous read of this preparation,
@@ -35,6 +39,7 @@ export class DimProductContext {
     request: DimProductContextRequest,
     signal: AbortSignal
   ): Promise<DimProductContextReply> => {
+    const allowedPromptHooks = this.options.promptHooks?.() ?? new Set<string>()
     signal.throwIfAborted()
     const resolved = await this.options.resolve?.(request, signal)
     if (resolved?.acceptedInput) request = { ...request, ...resolved.acceptedInput }
@@ -78,7 +83,13 @@ export class DimProductContext {
       throw new Error('Native context request is no longer current')
     if (resolved?.maxProviderRoundsReached !== undefined)
       return { messages: [], maxProviderRoundsReached: resolved.maxProviderRoundsReached }
-    const prepared = await this.options.prepare(scope, request, signal)
+    const prepared = await this.options.prepare(
+      scope,
+      request,
+      signal,
+      resolved,
+      allowedPromptHooks
+    )
     check()
     await this.options.authorize(scope, signal)
     check()

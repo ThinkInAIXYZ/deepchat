@@ -44,10 +44,13 @@ export class DimPluginHooks {
   async contribute(
     _binding: Readonly<DimSessionBinding>,
     request: DimProductContextRequest,
-    signal: AbortSignal
+    signal: AbortSignal,
+    resolved?: DimAuthorizedScope,
+    allowedPromptHooks: ReadonlySet<string> = new Set()
   ): Promise<DimProductContextReply> {
     if (!this.options.hooks.hasHooks()) return { messages: [] }
-    const scope = await this.options.resolve(request, signal)
+    const scope = resolved ?? (await this.options.resolve(request, signal))
+    scope.assertCurrent()
     if (scope.acceptedInput) request = { ...request, ...scope.acceptedInput }
     const sources = await this.options.hooks.nativeSources(signal)
     scope.assertCurrent()
@@ -120,11 +123,19 @@ export class DimPluginHooks {
           let matcher: string
           let hookSource: string | undefined
           if (hook.event === 'UserPromptSubmit') {
+            if (!request.promptInputId) continue
+            const prompt = request.hookPrompt ?? request.query
             event = hook.event
-            boundary = `input:${request.turnId}:${createHash('sha256')
-              .update(request.hookPrompt ?? request.query)
+            boundary = `input:${request.promptInputId}:${createHash('sha256')
+              .update(prompt)
               .digest('hex')}`
             matcher = ''
+            if (!request.promptFreshInStep) {
+              if (previous?.invocation.boundaryId === boundary) append(previous.invocation)
+              continue
+            }
+            if (!allowedPromptHooks.has(`${source.pluginId}\0${source.digest}\0${hook.id}`))
+              continue
           } else if (hook.event === 'SubagentStart') {
             if (!parent) continue
             event = hook.event

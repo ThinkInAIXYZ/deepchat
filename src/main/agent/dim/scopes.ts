@@ -29,7 +29,10 @@ export interface DimAuthorizedOwner extends DimBoundOwner {
 
 export interface DimAuthorizedScope extends DimAuthorizedOwner {
   ref: DimSessionRef
-  acceptedInput?: Pick<DimProductContextRequest, 'query' | 'hookPrompt' | 'hookPromptTooLarge'>
+  acceptedInput?: Pick<
+    DimProductContextRequest,
+    'query' | 'hookPrompt' | 'hookPromptTooLarge' | 'promptInputId' | 'promptFreshInStep'
+  >
   maxProviderRoundsReached?: number
 }
 
@@ -131,11 +134,24 @@ export class DimScopes {
       inputQuery: string
       hookPrompt: string | null
       hookPromptTooLarge: boolean
+      promptInputId: string | null
+      promptFreshInStep: boolean
       maxProviderRoundsReached?: number | null
     }>('session.deepchat_scope.frame', {
       sessionId: request.sessionId,
       requestId: request.requestId,
-      turnId: request.turnId
+      turnId: request.turnId,
+      ownedScopes: this.options.database.dimSessionScopesTable
+        .list(owner.binding.sessionId)
+        // A merged backup keeps its conflicting native history with a negative generation. The
+        // row stays owned for cleanup, but it is not part of the live generation chain: the
+        // native frame takes unsigned generations and must not treat that history as a source.
+        .filter((scope) => scope.generation > 0)
+        .map((scope) => ({
+          sessionId: scope.dimSessionId,
+          branchId: scope.branchId,
+          generation: scope.generation
+        }))
     })
     assertCurrent()
     if (!frame.branchId || dimSequence(frame.through) < dimSequence(request.through))
@@ -144,7 +160,12 @@ export class DimScopes {
     if (
       typeof frame.inputQuery !== 'string' ||
       typeof frame.hookPromptTooLarge !== 'boolean' ||
-      (frame.hookPrompt !== null && typeof frame.hookPrompt !== 'string')
+      (frame.hookPrompt !== null && typeof frame.hookPrompt !== 'string') ||
+      (frame.promptInputId !== null &&
+        (typeof frame.promptInputId !== 'string' ||
+          !frame.promptInputId ||
+          frame.promptInputId.length > 4096)) ||
+      typeof frame.promptFreshInStep !== 'boolean'
     )
       throw new Error('Native request has no canonical accepted input')
     return {
@@ -154,7 +175,9 @@ export class DimScopes {
       acceptedInput: {
         query: frame.inputQuery,
         hookPrompt: frame.hookPrompt ?? undefined,
-        hookPromptTooLarge: frame.hookPromptTooLarge
+        hookPromptTooLarge: frame.hookPromptTooLarge,
+        promptInputId: frame.promptInputId ?? undefined,
+        promptFreshInStep: frame.promptFreshInStep
       },
       assertCurrent
     }

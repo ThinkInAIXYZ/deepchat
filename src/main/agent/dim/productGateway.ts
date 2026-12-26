@@ -58,6 +58,10 @@ export interface DimProductContextRequest {
   query: string
   hookPrompt?: string
   hookPromptTooLarge?: boolean
+  /** The consumed operator input whose text is `query`, when this branch has one. */
+  promptInputId?: string
+  /** Whether that input was consumed after the previous model step of this turn. */
+  promptFreshInStep?: boolean
   nativeAgentId?: string
 }
 export interface DimProductContextReply {

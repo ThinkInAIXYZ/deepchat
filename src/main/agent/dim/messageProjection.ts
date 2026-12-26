@@ -10,6 +10,7 @@ import type { DimSessionBinding } from '@/session/data/tables/dimSessionBindings
 import { dimSequence, type DimEvent } from './sessionConnection'
 import { dimQuestions } from '@shared/dimQuestions'
 import { projectDimHistory } from './historyImport'
+import { isNativeSchedulerBlocks, isNativeSchedulerSubmission } from './provenance'
 
 export interface DimProjection {
   event?: DimEvent
@@ -21,6 +22,7 @@ export interface DimProjection {
   consumedInputs?: string[]
   boundSubmission?: { submissionId: string; requestId: string; messageId: string }
   completed?: { requestId: string; messageId: string; error?: string }
+  nonOperator?: boolean
 }
 
 export function dimProjectionInputKey(input: DimEvent): string {
@@ -254,6 +256,13 @@ export function projectDimEvent(
     return result
   }
   if (key === 'input/consumed' && typeof event.data.input_id === 'string') {
+    const consumedInput = readInput(event.data.input_id)
+    if (
+      consumedInput &&
+      (isNativeSchedulerSubmission(consumedInput.data.submission_id) ||
+        isNativeSchedulerBlocks(consumedInput.data.blocks))
+    )
+      result.nonOperator = true
     const original = readMessage(userIdentity(event.data.input_id).id)
     clearInputCache(event.data.input_id)
     if (original) {
