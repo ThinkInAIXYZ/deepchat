@@ -535,6 +535,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'stdio' as MCPServerType
     },
+    healthVietnam: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Health Vietnam read-only multilingual health reference and clinical calculator MCP server (medical guides, knowledge graph, validated clinical calculators, and health quiz methodologies). Informational only, not medical diagnosis. Do not send personally identifiable health information (PHI) because tool arguments are transmitted to the remote server. Docs: https://github.com/healthvietnam/healthvietnam.com',
+      icons: '🩺',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://healthvietnam.com/mcp'
+    },
     'claude-mem': {
       command: 'npx',
       args: ['-y', 'claude-mem@17.18.1', 'mcp'],
