@@ -602,6 +602,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://mcp.postey.ai/mcp'
+    },
+    loopling: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'loopling MCP: make AI video clips, or order a finished short film. Sign in with your loopling account in the browser (OAuth); no API key needed. A clip is quoted first and charged to your prepaid clip balance; clip_make is the only tool that spends. Films are paid for on a page in your own browser. Docs: https://github.com/loopling-ai/loopling-plugins/tree/main/mcp',
+      icons: '🎥',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://loopling.ai/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
