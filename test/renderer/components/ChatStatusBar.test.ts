@@ -453,7 +453,14 @@ const setup = async (options: SetupOptions = {}) => {
     verbosity: undefined as 'low' | 'medium' | 'high' | undefined,
     imageGeneration: undefined as ImageGenerationOptions | undefined,
     ...options.draftGenerationSettings,
-    toGenerationSettings: vi.fn(() => ({ ...draftGenerationSettings })),
+    toGenerationSettings: vi.fn(() =>
+      Object.fromEntries(
+        Object.entries(draftGenerationSettings).filter(
+          ([key, value]) =>
+            value !== undefined || key === 'thinkingBudget' || key === 'reasoningEffort'
+        )
+      )
+    ),
     updateGenerationSettings: vi.fn((patch: Record<string, unknown>) => {
       draftGenerationSettings = { ...draftGenerationSettings, ...patch }
       Object.assign(draftStore, patch)
@@ -1813,6 +1820,94 @@ describe('ChatStatusBar model and session panels', () => {
 
     expect((wrapper.vm as any).localSettings.contextLength).toBe(8192)
     expect((wrapper.vm as any).localSettings.maxTokens).toBe(4096)
+  })
+
+  it('preserves draft prompt and generation settings when limits refresh', async () => {
+    const { wrapper, modelClient, draftStore } = await setup({
+      agentId: 'deepchat',
+      hasActiveSession: false,
+      modelConfig: {
+        contextLength: 1_000_000,
+        maxTokens: 32_000,
+        temperature: 0.7,
+        topP: 0.95,
+        timeout: 600_000
+      }
+    })
+    await (wrapper.vm as any).selectModel('openai', 'gpt-4')
+    await flushPromises()
+
+    ;(wrapper.vm as any).updateLocalGenerationSettings({
+      systemPrompt: 'Custom prompt'
+    })
+    await commitNumericInput(wrapper, 'temperature', '0.25')
+    await commitNumericInput(wrapper, 'topP', '0.5')
+    await commitNumericInput(wrapper, 'timeout', '120000')
+    await commitNumericInput(wrapper, 'contextLength', '48000')
+    expect((wrapper.vm as any).localSettings.maxTokens).toBe(24_000)
+    expect(draftStore.toGenerationSettings()).not.toHaveProperty('maxTokens')
+
+    const initialConfigCalls = modelClient.getModelConfig.mock.calls.length
+    const modelsListener = modelClient.onModelsChanged.mock.calls.at(-1)![0] as (
+      payload: any
+    ) => void
+    modelsListener({ reason: 'custom-models', providerId: 'other-provider', version: 1 })
+    ;(wrapper.vm as any).handleSessionPanelOpenChange(true)
+    await flushPromises()
+    expect(modelClient.getModelConfig.mock.calls.length).toBe(initialConfigCalls)
+    expect((wrapper.vm as any).localSettings).toMatchObject({
+      systemPrompt: 'Custom prompt',
+      temperature: 0.25,
+      topP: 0.5,
+      timeout: 120_000,
+      contextLength: 48_000,
+      maxTokens: 24_000
+    })
+
+    modelClient.getModelConfig.mockResolvedValue({
+      temperature: 0.9,
+      contextLength: 1_000_000,
+      maxTokens: 8000,
+      topP: 0.8,
+      timeout: 900_000,
+      thinkingBudget: 512,
+      reasoningEffort: 'medium',
+      reasoningVisibility: 'omitted',
+      verbosity: 'medium'
+    })
+    const configListener = modelClient.onModelConfigChanged.mock.calls.at(-1)![0] as (
+      payload: any
+    ) => void
+    configListener({ changeType: 'updated', providerId: 'openai', modelId: 'gpt-4', version: 2 })
+    ;(wrapper.vm as any).handleSessionPanelOpenChange(true)
+    await flushPromises()
+
+    expect((wrapper.vm as any).localSettings).toMatchObject({
+      systemPrompt: 'Custom prompt',
+      temperature: 0.25,
+      topP: 0.5,
+      timeout: 120_000,
+      contextLength: 48_000,
+      maxTokens: 8000
+    })
+
+    const temperatureInput = findNumericInput(wrapper, 'temperature')
+    await temperatureInput.trigger('focus')
+    await temperatureInput.trigger('blur')
+    const timeoutInput = findNumericInput(wrapper, 'timeout')
+    await timeoutInput.trigger('focus')
+    await timeoutInput.trigger('blur')
+    expect(draftStore.temperature).toBe(0.25)
+    expect(draftStore.timeout).toBe(120_000)
+
+    expect(draftStore.toGenerationSettings()).toMatchObject({
+      systemPrompt: 'Custom prompt',
+      temperature: 0.25,
+      topP: 0.5,
+      timeout: 120_000,
+      contextLength: 48_000
+    })
+    expect(draftStore.toGenerationSettings()).not.toHaveProperty('maxTokens')
   })
 
   it('does not refresh stale limits over an active numeric input', async () => {

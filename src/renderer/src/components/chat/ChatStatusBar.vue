@@ -2616,6 +2616,12 @@ const runSyncGenerationSettings = async () => {
       normalizeReasoningEffort(draftPortrait, getReasoningEffortDefault(draftPortrait)) ===
         undefined)
   if (draftOverrides) {
+    const ordinaryDraftOverrides = { ...draftOverrides }
+    delete ordinaryDraftOverrides.contextLength
+    delete ordinaryDraftOverrides.maxTokens
+    delete ordinaryDraftOverrides.thinkingBudget
+    delete ordinaryDraftOverrides.reasoningEffort
+    Object.assign(defaults, ordinaryDraftOverrides)
     if (Object.prototype.hasOwnProperty.call(draftOverrides, 'contextLength')) {
       defaults.contextLength = draftOverrides.contextLength ?? defaults.contextLength
     }
@@ -3075,8 +3081,15 @@ unsubscribeModelConfigChange =
   }) ?? null
 
 unsubscribeModelsChanged =
-  modelClient.onModelsChanged?.(() => {
-    if (!effectiveModelSelection.value) {
+  modelClient.onModelsChanged?.((payload) => {
+    const selection = effectiveModelSelection.value
+    if (!selection) {
+      return
+    }
+    if (
+      payload.providerId &&
+      payload.providerId.toLowerCase() !== selection.providerId.toLowerCase()
+    ) {
       return
     }
     modelConfigStale.value = true
