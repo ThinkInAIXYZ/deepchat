@@ -82,6 +82,15 @@ describe('parseDecision', () => {
     expect(parseDecisionResult(reply, 3).valid).toBe(false)
   })
 
+  it('rejects a fenced decision preceded by an unfinished malformed container', () => {
+    const reply =
+      '{reason: same decision =>\n```json\n{"decision":"UPDATE","targetIndex":1,"mergedContent":"new"}\n```'
+    expect(parseDecisionResult(reply, 3)).toMatchObject({
+      valid: false,
+      decision: { decision: 'ADD' }
+    })
+  })
+
   it.each(['Note: {"decisionCount":1}', 'This decision concerns the literal } character.'])(
     'reads a decision followed by %s',
     (note) => {

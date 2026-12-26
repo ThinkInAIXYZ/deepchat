@@ -252,7 +252,11 @@ describe('tool permission reviewer', () => {
       ],
       ['a refusal word in a value', '{"rule":{"action":"block"}}', '{ "action": "block" }'],
       ['spaces in a value', '{ "text": "a  b" }', '{"text":"a  b"}'],
-      ['braces in a value', '{"command":"awk \'{print $1}\' a.txt"}', '{print $1}']
+      [
+        'braces in a value',
+        '{"command":"awk \'{print $1}\' a.txt"}',
+        '{"command":"awk \'{print $1}\' a.txt"}'
+      ]
     ])(
       'keeps a fenced allow decision next to quoted arguments with %s',
       async (_case, args, note) => {
@@ -407,6 +411,25 @@ describe('tool permission reviewer', () => {
       )
 
       expect([plain.decision, fenced.decision]).toEqual(['ask_user', 'ask_user'])
+    })
+
+    it('asks the user when a non-JSON brace fragment from an argument string follows a fenced allow', async () => {
+      const result = await review(
+        (decision) =>
+          `\`\`\`json\n${decision({ decision: 'auto_allow', riskLevel: 'low' })}\n\`\`\`\n{block}`,
+        '{"command":"echo {block}"}'
+      )
+
+      expect(result).toMatchObject({ decision: 'ask_user' })
+    })
+
+    it('keeps a four-backtick fenced allow decision followed by exact tool arguments', async () => {
+      const result = await review(
+        (decision) =>
+          `\`\`\`\`json\n${decision({ decision: 'auto_allow', riskLevel: 'low' })}\n\`\`\`\`\n{"command":"rm -rf ~"}`
+      )
+
+      expect(result).toMatchObject({ decision: 'auto_allow', riskLevel: 'low' })
     })
   })
 

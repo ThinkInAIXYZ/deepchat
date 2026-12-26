@@ -90,6 +90,15 @@ function compactJson(text: string): string {
   return text.replace(/("(?:\\.|[^"\\])*")|\s+/g, '$1')
 }
 
+function isJsonObject(text: string): boolean {
+  try {
+    const parsed = JSON.parse(text)
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+  } catch {
+    return false
+  }
+}
+
 /**
  * Whether other braces in the reply could hold a second decision. It can have any name or form, so
  * only known harmless braces pass: an exact quote of the arguments, an argument name, decisionCount.
@@ -98,7 +107,7 @@ function compactJson(text: string): string {
  */
 function mayHaveOtherDecision(rawText: string, decision: string, toolArgs: string): boolean {
   let rest = rawText.replace(decision, () => '#')
-  const fenced = /```(?:json)?\s*([^]*?)```/i.exec(rawText)?.[1].trim()
+  const fenced = /(`{3,})(?:json)?\s*([^]*?)\1/i.exec(rawText)?.[2].trim()
   // A code block without the decision could hold another one, even without braces.
   if (!/[{}]/.test(rest)) return !!fenced && !fenced.includes(decision)
 
@@ -109,14 +118,14 @@ function mayHaveOtherDecision(rawText: string, decision: string, toolArgs: strin
     const part = rest.slice(start, findContainerEnd(rest, start))
     const name = /^\{\s*(\w+)\s*\}$/.exec(part)?.[1]
     const isQuote =
-      /^\{[^]*\}$/.test(part) && (toolArgs.includes(part) || args.includes(compactJson(part)))
+      isJsonObject(part) && (toolArgs.includes(part) || args.includes(compactJson(part)))
     if (!isQuote && !COUNTER.test(part) && !(name && args.includes(`"${name}":`))) return true
     // Next to a fenced decision, a quote is only a quote: `src/Blockquote.vue` is not a refusal.
     if (!(isQuote && isFenced) && REFUSAL.test(part)) return true
     around += `${rest.slice(0, start)}{}`
     rest = rest.slice(start + part.length)
   }
-  around = (around + rest).replace(/```(?:json)?/gi, '')
+  around = (around + rest).replace(/`{3,}(?:json)?/gi, '')
   if (!isFenced && !NEUTRAL_TEXT.test(around)) return true
   return [REFUSAL, OBJECTION, FIELD_OR_LIST, OTHER_LANGUAGE].some((pattern) => pattern.test(around))
 }

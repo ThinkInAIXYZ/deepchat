@@ -57,8 +57,27 @@ function malformedFieldPattern(names: readonly string[]): RegExp {
   return new RegExp(`${before}|${after}|${inside}|\\\\[ux]\\{?[\\da-f]{2}`, 'im')
 }
 
+function hasUnclosedContainer(text: string): boolean {
+  let position = 0
+  while (position < text.length) {
+    const offset = text.slice(position).search(/[[\]{}]/)
+    if (offset < 0) return false
+    const start = position + offset
+    const open = text[start]
+    if (open === '{' || open === '[') {
+      const end = findContainerEnd(text, start)
+      if (end === text.length && text[end - 1] !== (open === '{' ? '}' : ']')) return true
+      position = end
+    } else {
+      position = start + 1
+    }
+  }
+  return false
+}
+
 /** Ends a heading that introduces a code block, such as `My decision:`, so it is not a cut-off field. */
 export function endHeading(intro: string): string {
+  if (hasUnclosedContainer(intro)) return intro
   return intro.replace(/[\s:：=>→⇒*_]*$/, '\n.')
 }
 
@@ -106,8 +125,8 @@ export function extractJsonContainer(
   exclusive = false
 ): string | null {
   if (!raw) return null
-  const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw)
-  const body = fence ? fence[1] : raw
+  const fence = /(`{3,})(?:json)?\s*([\s\S]*?)\1/i.exec(raw)
+  const body = fence ? fence[2] : raw
   // The fence is read apart so that a stray bracket before it does not swallow it.
   const parts = fence
     ? [endHeading(raw.slice(0, fence.index)), body, raw.slice(fence.index + fence[0].length)]

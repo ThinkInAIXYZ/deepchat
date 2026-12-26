@@ -105,6 +105,11 @@ describe('batch memory decisions', () => {
     }
   })
 
+  it('rejects a fenced list preceded by an unfinished malformed container', () => {
+    const reply = `{reason: same decision =>\n\`\`\`json\n${update}\n\`\`\``
+    expect(parseBatchDecisionResults(reply, [input(0)]).size).toBe(0)
+  })
+
   it.each(['For {0}, here is my decision:', 'For {0}:\n**Decision:**', 'For {0}, my decision'])(
     'keeps a fenced list with the heading %j',
     (heading) => {
