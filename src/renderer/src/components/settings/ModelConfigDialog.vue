@@ -560,9 +560,7 @@ import {
   type ReasoningPortrait
 } from '@shared/types/model-db'
 import {
-  AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP,
   DEFAULT_MODEL_FUNCTION_CALL,
-  DEFAULT_MODEL_MAX_TOKENS,
   DEFAULT_MODEL_SPEECH_RECOGNITION,
   DEFAULT_MODEL_TIMEOUT,
   DEFAULT_MODEL_VISION,
@@ -697,8 +695,6 @@ const createDefaultConfig = (modelConfig?: ModelConfig): ModelConfig => ({
 const DEFAULT_VERBOSITY_OPTIONS: Array<'low' | 'medium' | 'high'> = ['low', 'medium', 'high']
 
 const config = ref<ModelConfig>(createDefaultConfig())
-const limitOutputCap = ref(DEFAULT_MODEL_MAX_TOKENS)
-const baselineContextLength = ref(config.value.contextLength)
 const contextLengthEdited = ref(false)
 const maxTokensEdited = ref(false)
 const limitResolutionStatus = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
@@ -933,14 +929,6 @@ const fetchCapabilities = async () => {
   })
 }
 
-const syncLimitTrackingFromConfig = () => {
-  limitOutputCap.value = resolveModelTokenLimits(
-    config.value.contextLength,
-    config.value.maxTokens
-  ).maxTokens
-  baselineContextLength.value = config.value.contextLength
-}
-
 const resetLimitTracking = () => {
   limitResolutionToken += 1
   contextLengthEdited.value = false
@@ -948,8 +936,6 @@ const resetLimitTracking = () => {
   limitResolutionStatus.value = 'idle'
   resolvedLimitQueryKey = ''
   pendingLimitQueryKey = ''
-  limitOutputCap.value = DEFAULT_MODEL_MAX_TOKENS
-  baselineContextLength.value = config.value.contextLength
 }
 
 const buildLimitQueryKey = () =>
@@ -973,19 +959,17 @@ const applyResolvedLimits = (resolved: ModelConfig) => {
     throw new Error('Resolved model limits are invalid')
   }
 
-  limitOutputCap.value = resolvedMaxTokens
-  baselineContextLength.value = resolvedContextLength
-
   if (!contextLengthEdited.value) {
     config.value.contextLength = resolvedContextLength
   }
   if (!maxTokensEdited.value) {
+    config.value.derivedMaxTokens = resolved.derivedMaxTokens === true ? true : undefined
     const contextLength =
       config.value.contextLength > 0 ? config.value.contextLength : resolvedContextLength
     config.value.maxTokens =
-      contextLength === resolvedContextLength
-        ? resolvedMaxTokens
-        : (autoOutputForContext(contextLength) ?? resolvedMaxTokens)
+      contextLengthEdited.value && resolved.derivedMaxTokens === true
+        ? (deriveMaxTokensForContext(contextLength) ?? resolvedMaxTokens)
+        : resolvedMaxTokens
   }
 }
 
@@ -1372,31 +1356,21 @@ const initializeIdentityFields = () => {
   originalModelId.value = props.modelId ?? ''
 }
 
-const autoOutputForContext = (contextLength: number): number | undefined => {
+const deriveMaxTokensForContext = (contextLength: number): number | undefined => {
   if (!Number.isFinite(contextLength) || contextLength <= 0) {
     return undefined
   }
-  if (contextLength === baselineContextLength.value) {
-    return limitOutputCap.value
-  }
-  return Math.max(
-    1,
-    Math.min(
-      limitOutputCap.value,
-      AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP,
-      Math.floor(contextLength / 2)
-    )
-  )
+  return resolveModelTokenLimits(contextLength, undefined).maxTokens
 }
 
 const handleContextLengthInput = (event: Event) => {
   contextLengthEdited.value = true
-  if (maxTokensEdited.value || modelConfigIsUserDefined.value) {
+  if (maxTokensEdited.value || config.value.derivedMaxTokens !== true) {
     return
   }
 
   const contextLength = Number((event.target as HTMLInputElement | null)?.value)
-  const nextMaxTokens = autoOutputForContext(contextLength)
+  const nextMaxTokens = deriveMaxTokensForContext(contextLength)
   if (nextMaxTokens !== undefined) {
     config.value.maxTokens = nextMaxTokens
   }
@@ -1404,14 +1378,15 @@ const handleContextLengthInput = (event: Event) => {
 
 const handleMaxTokensInput = () => {
   maxTokensEdited.value = true
+  config.value.derivedMaxTokens = undefined
 }
 
 const reconcileLimitsBeforeSave = () => {
-  if (maxTokensEdited.value || modelConfigIsUserDefined.value) {
+  if (maxTokensEdited.value || config.value.derivedMaxTokens !== true) {
     return
   }
 
-  const nextMaxTokens = autoOutputForContext(config.value.contextLength)
+  const nextMaxTokens = deriveMaxTokensForContext(config.value.contextLength)
   if (nextMaxTokens !== undefined) {
     config.value.maxTokens = nextMaxTokens
   }
@@ -1436,7 +1411,6 @@ const loadConfig = async () => {
   try {
     if (isCreateMode.value) {
       config.value = createDefaultConfig()
-      syncLimitTrackingFromConfig()
       syncTopPDraftFromConfig()
       syncNewApiDerivedFields()
       await fetchCapabilities()
@@ -1451,12 +1425,14 @@ const loadConfig = async () => {
     }
 
     try {
-      const modelConfig = await modelConfigStore.getModelConfig(props.modelId, props.providerId)
+      const modelConfig = await modelConfigStore.getModelConfigFresh(
+        props.modelId,
+        props.providerId
+      )
       if (requestId !== loadConfigRequestId) return
       modelConfigIsUserDefined.value = modelConfig?.isUserDefined === true
       modelConfigHasExplicitType.value = isModelType(modelConfig?.type)
       config.value = createDefaultConfig(modelConfig)
-      syncLimitTrackingFromConfig()
       limitResolutionStatus.value = 'ready'
       syncTopPDraftFromConfig()
 
@@ -1480,7 +1456,6 @@ const loadConfig = async () => {
       console.error('Failed to load model config:', error)
       modelConfigLoadFailed.value = true
       config.value = createDefaultConfig()
-      syncLimitTrackingFromConfig()
       limitResolutionStatus.value = 'ready'
       syncTopPDraftFromConfig()
     }
@@ -1684,6 +1659,9 @@ const handleSave = async () => {
       : config.value.videoGeneration,
     tts: showTtsSettings.value ? normalizeTtsSettings(config.value.tts) : undefined
   }
+  if (maxTokensEdited.value || configToSave.derivedMaxTokens !== true) {
+    delete configToSave.derivedMaxTokens
+  }
 
   try {
     if (isCreateMode.value || props.isCustomModel) {
@@ -1721,7 +1699,6 @@ const confirmReset = async () => {
     if (isCreateMode.value) {
       config.value = createDefaultConfig()
       resetLimitTracking()
-      syncLimitTrackingFromConfig()
       syncTopPDraftFromConfig()
       modelNameField.value = ''
       modelIdField.value = ''

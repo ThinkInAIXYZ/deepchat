@@ -22,6 +22,14 @@ export const useModelConfigStore = defineStore('modelConfig', () => {
     return config
   }
 
+  modelClient.onModelConfigChanged?.((payload) => {
+    if (payload.changeType === 'imported' || !payload.providerId || !payload.modelId) {
+      cache.value = {}
+      return
+    }
+    delete cache.value[getCacheKey(payload.modelId, payload.providerId)]
+  })
+
   const getModelConfigFresh = async (
     modelId: string,
     providerId: string,
@@ -31,8 +39,9 @@ export const useModelConfigStore = defineStore('modelConfig', () => {
   }
 
   const setModelConfig = async (modelId: string, providerId: string, config: ModelConfig) => {
-    await modelClient.setModelConfig(modelId, providerId, config)
-    cache.value[getCacheKey(modelId, providerId)] = config
+    const saved = await modelClient.setModelConfig(modelId, providerId, config)
+    cache.value[getCacheKey(modelId, providerId)] = saved
+    return saved
   }
 
   const resetModelConfig = async (modelId: string, providerId: string) => {

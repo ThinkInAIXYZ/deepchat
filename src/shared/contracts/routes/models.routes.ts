@@ -233,7 +233,8 @@ export const modelsGetConfigRoute = defineRouteContract({
 
 export const PublicModelConfigSchema = ModelConfigSchema.omit({
   conversationId: true,
-  ownedBy: true
+  ownedBy: true,
+  derivedMaxTokens: true
 })
   .extend({
     maxTokens: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),

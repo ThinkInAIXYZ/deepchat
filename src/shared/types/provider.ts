@@ -422,6 +422,7 @@ export interface ModelConfig {
   reasoning: boolean
   type: ModelType
   isUserDefined?: boolean
+  derivedMaxTokens?: boolean
   thinkingBudget?: number
   reasoningEffort?: ReasoningEffort
   reasoningVisibility?: ReasoningVisibility

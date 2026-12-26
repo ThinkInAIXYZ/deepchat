@@ -482,16 +482,29 @@ export class ModelConfigHelper {
       }
     }
 
+    const userDerivedMaxTokens = userConfig?.derivedMaxTokens === true
+    const factsForMerge =
+      userDerivedMaxTokens && providerFacts?.isCustom
+        ? { ...providerFacts, maxTokens: undefined }
+        : providerFacts
+    const baseWithFacts = this.applyProviderFacts(finalConfig, factsForMerge)
     const merged = {
-      ...this.applyProviderFacts(finalConfig, providerFacts),
+      ...baseWithFacts,
       ...definedConfigFields(userConfig)
     }
-    // A context-only override changes the budget only if no source supplied an output limit.
-    return this.applyProviderSpecificPolicies(providerId, modelId, {
+    const outputMaxTokens = userDerivedMaxTokens ? baseWithFacts.maxTokens : merged.maxTokens
+    const derivedMaxTokens = outputMaxTokens === undefined
+    const resolved: ModelConfig = {
       ...merged,
-      ...resolveModelTokenLimits(merged.contextLength, merged.maxTokens),
+      ...resolveModelTokenLimits(merged.contextLength, outputMaxTokens),
       isUserDefined: Boolean(userConfig)
-    })
+    }
+    if (derivedMaxTokens) {
+      resolved.derivedMaxTokens = true
+    } else {
+      delete resolved.derivedMaxTokens
+    }
+    return this.applyProviderSpecificPolicies(providerId, modelId, resolved)
   }
 
   prepareModelConfig(modelId: string, providerId: string, config: ModelConfig): IModelConfig {

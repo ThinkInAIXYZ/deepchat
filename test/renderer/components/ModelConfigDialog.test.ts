@@ -326,7 +326,11 @@ describe('ModelConfigDialog limit resolution for create mode', () => {
         modelName: '',
         mode: 'create',
         useRealInput: true,
-        getModelConfig: () => ({ contextLength: 1_000_000, maxTokens: 32_000 })
+        getModelConfig: () => ({
+          contextLength: 1_000_000,
+          maxTokens: 32_000,
+          derivedMaxTokens: true
+        })
       })
       const vm = wrapper.vm as any
       vm.modelIdField = 'unknown-local-model'
@@ -645,7 +649,12 @@ describe('ModelConfigDialog typed context limits', () => {
         providerId: 'ollama',
         modelId: 'unknown-local-model',
         modelName: 'Unknown local model',
-        modelConfig: { contextLength: 1_000_000, maxTokens: 32_000, isUserDefined: false },
+        modelConfig: {
+          contextLength: 1_000_000,
+          maxTokens: 32_000,
+          derivedMaxTokens: true,
+          isUserDefined: false
+        },
         useRealInput: true
       })
       const vm = wrapper.vm as any
@@ -668,7 +677,12 @@ describe('ModelConfigDialog typed context limits', () => {
       providerId: 'ollama',
       modelId: 'unknown-local-model',
       modelName: 'Unknown local model',
-      modelConfig: { contextLength: 1_000_000, maxTokens: 32_000, isUserDefined: false },
+      modelConfig: {
+        contextLength: 1_000_000,
+        maxTokens: 32_000,
+        derivedMaxTokens: true,
+        isUserDefined: false
+      },
       useRealInput: true
     })
     const firstVm = first.wrapper.vm as any
@@ -696,7 +710,12 @@ describe('ModelConfigDialog typed context limits', () => {
       providerId: 'ollama',
       modelId: 'unknown-local-model',
       modelName: 'Unknown local model',
-      modelConfig: { contextLength: 1_000_000, maxTokens: 32_000, isUserDefined: false },
+      modelConfig: {
+        contextLength: 1_000_000,
+        maxTokens: 32_000,
+        derivedMaxTokens: true,
+        isUserDefined: false
+      },
       useRealInput: true
     })
     const vm = wrapper.vm as any
@@ -751,6 +770,103 @@ describe('ModelConfigDialog typed context limits', () => {
       'gpt-4.1',
       'openai',
       expect.objectContaining({ contextLength: 32_768, maxTokens: 4096 })
+    )
+  })
+
+  it.each([
+    { contextLength: 32_768, maxTokens: 16_384, next: '8192', expected: [8192, 4096] },
+    { contextLength: 8192, maxTokens: 4096, next: '48000', expected: [48_000, 24_000] }
+  ])(
+    'keeps a derived $contextLength / $maxTokens config in sync when reopened',
+    async ({ contextLength, maxTokens, next, expected }) => {
+      const { wrapper, modelConfigStore } = await setup({
+        providerId: 'ollama',
+        modelId: 'unknown-local-model',
+        modelName: 'Unknown local model',
+        modelConfig: { contextLength, maxTokens, derivedMaxTokens: true, isUserDefined: true },
+        useRealInput: true
+      })
+      const vm = wrapper.vm as any
+
+      await typeContextLength(wrapper, next, { mode: 'paste' })
+      expect(vm.config.contextLength).toBe(expected[0])
+      expect(vm.config.maxTokens).toBe(expected[1])
+
+      await vm.handleSave()
+      expect(modelConfigStore.setModelConfig).toHaveBeenCalledWith(
+        'unknown-local-model',
+        'ollama',
+        expect.objectContaining({
+          contextLength: expected[0],
+          maxTokens: expected[1],
+          derivedMaxTokens: true
+        })
+      )
+    }
+  )
+
+  it('keeps a catalog 16384 output when the window is pasted to 24576', async () => {
+    const { wrapper, modelConfigStore } = await setup({
+      providerId: 'new-api',
+      providerApiType: 'new-api',
+      modelId: 'gpt-4o-mini',
+      modelName: 'GPT-4o mini',
+      modelConfig: { contextLength: 128_000, maxTokens: 16_384 },
+      useRealInput: true
+    })
+    const vm = wrapper.vm as any
+
+    await typeContextLength(wrapper, '24576', { mode: 'paste' })
+    expect(vm.config.contextLength).toBe(24_576)
+    expect(vm.config.maxTokens).toBe(16_384)
+
+    await vm.handleSave()
+    expect(modelConfigStore.setModelConfig).toHaveBeenCalledWith(
+      'gpt-4o-mini',
+      'new-api',
+      expect.objectContaining({ contextLength: 24_576, maxTokens: 16_384 })
+    )
+  })
+
+  it('does not treat an unmarked complete config as derived', async () => {
+    const { wrapper, modelConfigStore } = await setup({
+      providerId: 'openai',
+      modelId: 'gpt-4.1',
+      modelName: 'GPT-4.1',
+      modelConfig: { contextLength: 16_000, maxTokens: 4096, isUserDefined: false },
+      useRealInput: true
+    })
+    const vm = wrapper.vm as any
+
+    await typeContextLength(wrapper, '48000', { mode: 'paste' })
+    expect(vm.config.maxTokens).toBe(4096)
+
+    await vm.handleSave()
+    expect(modelConfigStore.setModelConfig).toHaveBeenCalledWith(
+      'gpt-4.1',
+      'openai',
+      expect.objectContaining({ contextLength: 48_000, maxTokens: 4096 })
+    )
+  })
+
+  it('keeps an unmarked 32000 output when the window grows to 48000', async () => {
+    const { wrapper, modelConfigStore } = await setup({
+      providerId: 'openai',
+      modelId: 'gpt-4.1',
+      modelName: 'GPT-4.1',
+      modelConfig: { contextLength: 128_000, maxTokens: 32_000, isUserDefined: true },
+      useRealInput: true
+    })
+    const vm = wrapper.vm as any
+
+    await typeContextLength(wrapper, '48000', { mode: 'paste' })
+    expect(vm.config.maxTokens).toBe(32_000)
+
+    await vm.handleSave()
+    expect(modelConfigStore.setModelConfig).toHaveBeenCalledWith(
+      'gpt-4.1',
+      'openai',
+      expect.objectContaining({ contextLength: 48_000, maxTokens: 32_000 })
     )
   })
 })
@@ -819,7 +935,7 @@ describe('ModelConfigDialog reasoning portraits', () => {
     expect(modelClient.getCapabilities).toHaveBeenCalledTimes(1)
 
     const pending = createDeferred<Record<string, unknown>>()
-    modelConfigStore.getModelConfig.mockReturnValueOnce(pending.promise)
+    modelConfigStore.getModelConfigFresh.mockReturnValueOnce(pending.promise)
     await wrapper.setProps({ open: true })
     await wrapper.setProps({ open: false })
     pending.resolve({ reasoning: true })
@@ -1496,7 +1612,7 @@ describe('ModelConfigDialog new-api endpoint normalization', () => {
     void (wrapper.vm as any).loadConfig()
     await nextTick()
 
-    expect(modelConfigStore.getModelConfig).toHaveBeenCalledTimes(2)
+    expect(modelConfigStore.getModelConfigFresh).toHaveBeenCalledTimes(2)
     expect((wrapper.vm as any).isLoadingModelConfig).toBe(true)
 
     firstLoad.resolve({

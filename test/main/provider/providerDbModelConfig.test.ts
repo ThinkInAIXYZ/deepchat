@@ -52,6 +52,7 @@ vi.mock('../../../src/main/provider/providerDbLoader', () => {
 import { ModelConfigHelper } from '../../../src/main/provider/modelConfig'
 import { modelCapabilities } from '../../../src/main/provider/modelCapabilities'
 import { resolveCapabilityIdentity } from '../../../src/main/provider/capabilityIdentity'
+import { ModelType } from '@shared/model'
 
 describe('Provider DB strict matching and user overrides', () => {
   beforeEach(() => {
@@ -333,6 +334,7 @@ describe('Provider DB strict matching and user overrides', () => {
     const cfg1 = helper.getModelConfig('partial-limit', 'test-provider')
     expect(cfg1.contextLength).toBe(16000)
     expect(cfg1.maxTokens).toBe(8000)
+    expect(cfg1.derivedMaxTokens).toBe(true)
     expect(cfg1.enableSearch).toBe(false)
     expect(cfg1.forcedSearch).toBe(false)
     expect(cfg1.searchStrategy).toBe('turbo')
@@ -340,10 +342,71 @@ describe('Provider DB strict matching and user overrides', () => {
     const cfg2 = helper.getModelConfig('no-limit', 'test-provider')
     expect(cfg2.contextLength).toBe(1_000_000)
     expect(cfg2.maxTokens).toBe(32_000)
+    expect(cfg2.derivedMaxTokens).toBe(true)
     expect(cfg2.functionCall).toBe(true)
     expect(cfg2.enableSearch).toBe(false)
     expect(cfg2.forcedSearch).toBe(false)
     expect(cfg2.searchStrategy).toBe('turbo')
+  })
+
+  it('marks derived outputs separately from catalog and user limits', () => {
+    const helper = new ModelConfigHelper()
+    const baseConfig = {
+      vision: false,
+      functionCall: true,
+      reasoning: false,
+      type: ModelType.Chat,
+      isUserDefined: true
+    }
+
+    expect(helper.getModelConfig('no-limit', 'test-provider').derivedMaxTokens).toBe(true)
+    expect(helper.getModelConfig('test-model', 'test-provider').derivedMaxTokens).toBeUndefined()
+
+    helper.setModelConfig('no-limit', 'test-provider', {
+      ...baseConfig,
+      contextLength: 1_000_000,
+      maxTokens: 65_000
+    })
+    const explicitUser = helper.getModelConfig('no-limit', 'test-provider')
+    expect(explicitUser).toMatchObject({ contextLength: 1_000_000, maxTokens: 65_000 })
+    expect(explicitUser.derivedMaxTokens).toBeUndefined()
+
+    helper.setModelConfig('no-limit', 'test-provider', {
+      ...baseConfig,
+      contextLength: 16_000,
+      maxTokens: 9999,
+      derivedMaxTokens: true
+    })
+    const derivedUser = helper.getModelConfig('no-limit', 'test-provider')
+    expect(derivedUser).toMatchObject({ contextLength: 16_000, maxTokens: 8000 })
+    expect(derivedUser.derivedMaxTokens).toBe(true)
+  })
+
+  it('ignores derived custom facts when the user config is derived', () => {
+    const helper = new ModelConfigHelper()
+    helper.setModelConfig('custom-derived', 'test-provider', {
+      contextLength: 48_000,
+      maxTokens: 24_000,
+      derivedMaxTokens: true,
+      vision: false,
+      functionCall: true,
+      reasoning: false,
+      type: ModelType.Chat,
+      isUserDefined: true
+    })
+
+    const config = helper.getModelConfig('custom-derived', 'test-provider', undefined, undefined, {
+      id: 'custom-derived',
+      name: 'Custom derived',
+      providerId: 'test-provider',
+      group: 'custom',
+      isCustom: true,
+      contextLength: 8192,
+      maxTokens: 4096
+    })
+
+    expect(config).toMatchObject({ contextLength: 48_000, maxTokens: 24_000 })
+    expect(config.derivedMaxTokens).toBe(true)
   })
 
   it('uses the effective context only for missing output limits', () => {
