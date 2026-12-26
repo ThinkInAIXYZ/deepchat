@@ -1770,6 +1770,51 @@ describe('ChatStatusBar model and session panels', () => {
     expect(agentSessionPresenter.updateSessionGenerationSettings).not.toHaveBeenCalled()
   })
 
+  it('refreshes stale limits after a model catalog refresh', async () => {
+    const { wrapper, modelClient, agentSessionPresenter } = await setup({
+      hasActiveSession: true,
+      activeProviderId: 'openai',
+      activeModelId: 'gpt-4',
+      modelConfig: { contextLength: 128_000, maxTokens: 16_384 },
+      sessionSettings: {
+        contextLength: 128_000,
+        maxTokens: 16_384,
+        persistedMaxTokens: null
+      }
+    })
+    await (wrapper.vm as any).selectModel('openai', 'gpt-4')
+    await flushPromises()
+
+    modelClient.getModelConfig.mockResolvedValue({
+      temperature: 0.7,
+      contextLength: 8192,
+      maxTokens: 4096,
+      thinkingBudget: 512,
+      reasoningEffort: 'medium',
+      reasoningVisibility: 'omitted',
+      verbosity: 'medium'
+    })
+    agentSessionPresenter.getSessionGenerationSettings.mockResolvedValue({
+      systemPrompt: 'Default prompt',
+      temperature: 0.7,
+      contextLength: 8192,
+      maxTokens: 4096,
+      thinkingBudget: 512,
+      reasoningEffort: 'medium',
+      reasoningVisibility: 'omitted',
+      verbosity: 'medium',
+      persistedMaxTokens: null
+    })
+
+    const listener = modelClient.onModelsChanged.mock.calls.at(-1)![0] as (payload: any) => void
+    listener({ reason: 'provider-db-updated' })
+    ;(wrapper.vm as any).handleSessionPanelOpenChange(true)
+    await flushPromises()
+
+    expect((wrapper.vm as any).localSettings.contextLength).toBe(8192)
+    expect((wrapper.vm as any).localSettings.maxTokens).toBe(4096)
+  })
+
   it('does not refresh stale limits over an active numeric input', async () => {
     const { wrapper, modelClient } = await setup({
       hasActiveSession: true,

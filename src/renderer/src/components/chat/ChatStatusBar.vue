@@ -1415,6 +1415,7 @@ const isGenerationSettingsExpanded = ref(false)
 const isSessionSettingsPanelOpen = ref(false)
 const modelConfigStale = ref(false)
 let unsubscribeModelConfigChange: (() => void) | null = null
+let unsubscribeModelsChanged: (() => void) | null = null
 const modelSearchKeyword = ref('')
 
 const modelCapabilities = useModelCapabilities()
@@ -2856,6 +2857,8 @@ onBeforeUnmount(() => {
   unsubscribeAcpConfigOptionsReady = null
   unsubscribeModelConfigChange?.()
   unsubscribeModelConfigChange = null
+  unsubscribeModelsChanged?.()
+  unsubscribeModelsChanged = null
 })
 
 onMounted(() => {
@@ -3066,6 +3069,15 @@ unsubscribeModelConfigChange =
       ) {
         return
       }
+    }
+    modelConfigStale.value = true
+    refreshStaleGenerationSettings()
+  }) ?? null
+
+unsubscribeModelsChanged =
+  modelClient.onModelsChanged?.(() => {
+    if (!effectiveModelSelection.value) {
+      return
     }
     modelConfigStale.value = true
     refreshStaleGenerationSettings()
