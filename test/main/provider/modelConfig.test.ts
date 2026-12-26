@@ -249,8 +249,8 @@ describe('ModelConfigHelper', () => {
       { label: 'missing provider IDs', modelId: 'test-model', providerId: undefined }
     ])('returns safe defaults for $label', ({ modelId, providerId }) => {
       expect(modelConfigHelper.getModelConfig(modelId, providerId)).toMatchObject({
-        maxTokens: 4096,
-        contextLength: 16000,
+        maxTokens: 32_000,
+        contextLength: 1_000_000,
         temperature: 0.6,
         vision: false,
         functionCall: true,

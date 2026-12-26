@@ -1,7 +1,6 @@
 import { ModelType } from '@shared/model'
 import {
-  resolveDerivedModelMaxTokens,
-  resolveModelContextLength,
+  resolveModelTokenLimits,
   resolveModelFunctionCall,
   resolveModelVision
 } from '@shared/modelConfigDefaults'
@@ -75,8 +74,7 @@ export function buildProviderCatalogModels(
     reasoning: model.reasoning ?? false,
     enableSearch: model.enableSearch ?? false,
     type: (model.type ?? ModelType.Chat) as ModelType,
-    contextLength: resolveModelContextLength(model.contextLength),
-    maxTokens: resolveDerivedModelMaxTokens(model.maxTokens),
+    ...resolveModelTokenLimits(model.contextLength, model.maxTokens),
     description: model.description,
     supportedEndpointTypes: model.supportedEndpointTypes,
     selectableEndpointTypes: model.selectableEndpointTypes,

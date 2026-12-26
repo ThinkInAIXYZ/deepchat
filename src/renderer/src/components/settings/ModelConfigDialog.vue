@@ -558,14 +558,13 @@ import {
   type ReasoningPortrait
 } from '@shared/types/model-db'
 import {
-  DEFAULT_MODEL_CONTEXT_LENGTH,
   DEFAULT_MODEL_FUNCTION_CALL,
-  DEFAULT_MODEL_MAX_TOKENS,
   DEFAULT_MODEL_SPEECH_RECOGNITION,
   DEFAULT_MODEL_TIMEOUT,
   DEFAULT_MODEL_VISION,
   MODEL_TIMEOUT_MAX_MS,
-  MODEL_TIMEOUT_MIN_MS
+  MODEL_TIMEOUT_MIN_MS,
+  resolveModelTokenLimits
 } from '@shared/modelConfigDefaults'
 import { normalizeImageGenerationOptions } from '@shared/imageGenerationSettings'
 import { normalizeVideoGenerationOptions } from '@shared/videoGenerationSettings'
@@ -672,9 +671,7 @@ const MODEL_TYPE_VALUES = new Set<string>(Object.values(ModelType))
 const isModelType = (value: unknown): value is ModelType =>
   typeof value === 'string' && MODEL_TYPE_VALUES.has(value)
 
-const createDefaultConfig = (): ModelConfig => ({
-  maxTokens: DEFAULT_MODEL_MAX_TOKENS,
-  contextLength: DEFAULT_MODEL_CONTEXT_LENGTH,
+const createDefaultConfig = (modelConfig?: ModelConfig): ModelConfig => ({
   timeout: DEFAULT_MODEL_TIMEOUT,
   temperature: 0.7,
   topP: undefined,
@@ -687,7 +684,9 @@ const createDefaultConfig = (): ModelConfig => ({
   endpointType: undefined,
   reasoningEffort: undefined,
   reasoningVisibility: undefined,
-  verbosity: 'medium'
+  verbosity: 'medium',
+  ...modelConfig,
+  ...resolveModelTokenLimits(modelConfig?.contextLength, modelConfig?.maxTokens)
 })
 
 const DEFAULT_VERBOSITY_OPTIONS: Array<'low' | 'medium' | 'high'> = ['low', 'medium', 'high']
@@ -1158,8 +1157,7 @@ const buildCustomModelPayload = (id: string, name: string, enabled?: boolean) =>
     id,
     name,
     enabled: enabled ?? true,
-    contextLength: config.value.contextLength ?? DEFAULT_MODEL_CONTEXT_LENGTH,
-    maxTokens: config.value.maxTokens ?? DEFAULT_MODEL_MAX_TOKENS,
+    ...resolveModelTokenLimits(config.value.contextLength, config.value.maxTokens),
     vision: config.value.vision ?? DEFAULT_MODEL_VISION,
     functionCall: config.value.functionCall ?? DEFAULT_MODEL_FUNCTION_CALL,
     reasoning:
@@ -1255,7 +1253,7 @@ const loadConfig = async () => {
       if (requestId !== loadConfigRequestId) return
       modelConfigIsUserDefined.value = modelConfig?.isUserDefined === true
       modelConfigHasExplicitType.value = isModelType(modelConfig?.type)
-      config.value = { ...createDefaultConfig(), ...modelConfig }
+      config.value = createDefaultConfig(modelConfig)
       syncTopPDraftFromConfig()
 
       if (showEndpointTypeSelector.value && !isNewApiEndpointType(config.value.endpointType)) {

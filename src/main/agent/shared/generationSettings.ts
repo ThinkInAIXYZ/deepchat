@@ -27,7 +27,8 @@ import {
 import {
   DEFAULT_MODEL_TIMEOUT,
   MODEL_TIMEOUT_MAX_MS,
-  MODEL_TIMEOUT_MIN_MS
+  MODEL_TIMEOUT_MIN_MS,
+  resolveModelTokenLimits
 } from '@shared/modelConfigDefaults'
 import { normalizeImageGenerationOptions } from '@shared/imageGenerationSettings'
 import { normalizeVideoGenerationOptions } from '@shared/videoGenerationSettings'
@@ -260,15 +261,10 @@ async function buildDefaultGenerationSettings(
       })
     : true
   const defaultSystemPrompt = await promptSettings.getDefaultSystemPrompt()
-  const configuredContextLength = toValidNonNegativeInteger(modelConfig.contextLength)
-  const contextLengthDefault =
-    configuredContextLength && configuredContextLength > 0 ? configuredContextLength : 32000
-  const rawProviderMaxTokensDefault = toValidNonNegativeInteger(modelConfig.maxTokens)
-  const providerMaxTokensDefault =
-    rawProviderMaxTokensDefault && rawProviderMaxTokensDefault > 0
-      ? rawProviderMaxTokensDefault
-      : Math.min(4096, contextLengthDefault)
-  const maxTokensDefault = capAgentRequestMaxTokens(providerMaxTokensDefault, contextLengthDefault)
+  const { contextLength, maxTokens } = resolveModelTokenLimits(
+    toValidNonNegativeInteger(modelConfig.contextLength),
+    toValidNonNegativeInteger(modelConfig.maxTokens)
+  )
   const timeoutDefault = toValidNonNegativeInteger(modelConfig.timeout) ?? DEFAULT_MODEL_TIMEOUT
   const topPDefault = normalizeTopP(modelConfig.topP)
 
@@ -281,15 +277,12 @@ async function buildDefaultGenerationSettings(
       parseFiniteNumericValue(modelConfig.temperature) ??
       0.7,
     ...(topPDefault === undefined ? {} : { topP: topPDefault }),
-    contextLength: contextLengthDefault,
+    contextLength,
     timeout:
       timeoutDefault >= MODEL_TIMEOUT_MIN_MS && timeoutDefault <= MODEL_TIMEOUT_MAX_MS
         ? timeoutDefault
         : DEFAULT_MODEL_TIMEOUT,
-    maxTokens:
-      maxTokensDefault <= contextLengthDefault
-        ? maxTokensDefault
-        : Math.min(4096, contextLengthDefault)
+    maxTokens: capAgentRequestMaxTokens(maxTokens, contextLength)
   }
 
   if (snapshot.mediaSettings.image) {

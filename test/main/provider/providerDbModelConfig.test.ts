@@ -332,18 +332,34 @@ describe('Provider DB strict matching and user overrides', () => {
     const helper = new ModelConfigHelper()
     const cfg1 = helper.getModelConfig('partial-limit', 'test-provider')
     expect(cfg1.contextLength).toBe(16000)
-    expect(cfg1.maxTokens).toBe(4096)
+    expect(cfg1.maxTokens).toBe(8000)
     expect(cfg1.enableSearch).toBe(false)
     expect(cfg1.forcedSearch).toBe(false)
     expect(cfg1.searchStrategy).toBe('turbo')
 
     const cfg2 = helper.getModelConfig('no-limit', 'test-provider')
-    expect(cfg2.contextLength).toBe(16000)
-    expect(cfg2.maxTokens).toBe(4096)
+    expect(cfg2.contextLength).toBe(1_000_000)
+    expect(cfg2.maxTokens).toBe(32_000)
     expect(cfg2.functionCall).toBe(true)
     expect(cfg2.enableSearch).toBe(false)
     expect(cfg2.forcedSearch).toBe(false)
     expect(cfg2.searchStrategy).toBe('turbo')
+  })
+
+  it('uses the effective context only for missing output limits', () => {
+    const helper = new ModelConfigHelper()
+    const resolve = (id: string, contextLength: number) =>
+      helper.getModelConfig(id, 'test-provider', undefined, undefined, {
+        id,
+        name: id,
+        providerId: 'test-provider',
+        group: 'default',
+        contextLength
+      })
+
+    expect(resolve('partial-limit', 1_000_000).maxTokens).toBe(32_000)
+    expect(resolve('no-limit', 8193).maxTokens).toBe(4096)
+    expect(resolve('test-model', 1_000_000).maxTokens).toBe(2000)
   })
 
   it('uses the dominant catalog profile when limits differ but capabilities agree', () => {

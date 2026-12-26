@@ -19,7 +19,7 @@ import {
 import { resolveVideoGenerationCompatType } from '@shared/videoGenerationSettings'
 import {
   resolveDerivedModelMaxTokens,
-  resolveModelContextLength,
+  resolveModelTokenLimits,
   resolveModelFunctionCall,
   resolveModelVision
 } from '@shared/modelConfigDefaults'
@@ -1229,8 +1229,7 @@ export class ProviderSettings implements ProviderSettingsPort {
     return provider.models.map((m) => ({
       id: m.id,
       name: m.display_name || m.name || m.id,
-      contextLength: resolveModelContextLength(m.limit?.context),
-      maxTokens: resolveDerivedModelMaxTokens(m.limit?.output),
+      ...resolveModelTokenLimits(m.limit?.context, resolveDerivedModelMaxTokens(m.limit?.output)),
       provider: providerId,
       providerId,
       group: 'default',
