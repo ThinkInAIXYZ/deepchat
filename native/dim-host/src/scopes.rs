@@ -2838,18 +2838,53 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn consumed_scan_truncation_is_explicit() {
-        let timeline = replay("consumed-scan-limit").await;
-        append(&timeline, "e1", turn("turn-1"));
-        for index in 0..8321u64 {
+        let accepted = replay("consumed-scan-last-page").await;
+        for index in 0..8320u64 {
             append(
-                &timeline,
+                &accepted,
                 &format!("c{index}"),
                 consumed(&format!("input-{index}")),
             );
         }
-        let store = Arc::new(MemoryTimelineStore::default());
-        let shared: Arc<dyn TimelineStore> = store;
-        assert!(imported_fails(&timeline, "turn-1", &[], &shared).await);
+        append(&accepted, "turn", turn("turn-1"));
+        assert_eq!(
+            accepted_content(&accepted, "turn-1", accepted.committed(), false, &[], None)
+                .await
+                .expect("last page")
+                .query,
+            ""
+        );
+
+        let truncated = replay("consumed-scan-limit").await;
+        for index in 0..8321u64 {
+            append(
+                &truncated,
+                &format!("c{index}"),
+                consumed(&format!("input-{index}")),
+            );
+        }
+        append(&truncated, "turn", turn("turn-1"));
+        let error = match accepted_content(
+            &truncated,
+            "turn-1",
+            truncated.committed(),
+            false,
+            &[],
+            None,
+        )
+        .await
+        {
+            Ok(_) => panic!("scan must fail"),
+            Err(error) => error,
+        };
+        assert_eq!(
+            error.message,
+            "Consumed input scan exceeded its fixed budget"
+        );
+        assert_eq!(
+            error.data.as_ref().map(|data| data.app_error.as_str()),
+            Some("scan_truncated")
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
