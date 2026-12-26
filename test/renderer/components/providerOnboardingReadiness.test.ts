@@ -57,6 +57,14 @@ describe('provider onboarding readiness', () => {
     ).toBe(false)
   })
 
+  it('accepts dory2-metal without a key only on this machine', () => {
+    const dory2 = (baseUrl: string) =>
+      provider({ id: 'dory2-metal', apiType: 'openai-completions', baseUrl })
+
+    expect(isProviderReadyForOnboarding(dory2('http://127.0.0.1:8427/v1'))).toBe(true)
+    expect(isProviderReadyForOnboarding(dory2('http://mac-studio.local:8427/v1'))).toBe(false)
+  })
+
   it('recognizes Bedrock profiles and complete Vertex service-account credentials', () => {
     expect(
       isProviderReadyForOnboarding(

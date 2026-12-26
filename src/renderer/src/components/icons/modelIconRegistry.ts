@@ -53,6 +53,7 @@ import atlascloudIcon from '@/assets/llm-icons/atlascloud.svg?url'
 import requestyColorIcon from '@/assets/llm-icons/requesty.png?url'
 import litellmColorIcon from '@/assets/llm-icons/litellm.svg?url'
 import rapidMlxIcon from '@/assets/llm-icons/rapid-mlx.svg?url'
+import dory2MetalIcon from '@/assets/llm-icons/dory2-metal.svg?url'
 import openllmIcon from '@/assets/llm-icons/openllm.svg?url'
 import opperColorIcon from '@/assets/llm-icons/opper.svg?url'
 import trustedrouterIcon from '@/assets/llm-icons/trustedrouter.svg?url'
@@ -252,6 +253,7 @@ export const modelIcons = {
   requesty: requestyColorIcon,
   litellm: litellmColorIcon,
   'rapid-mlx': rapidMlxIcon,
+  'dory2-metal': dory2MetalIcon,
   openllm: openllmIcon,
   opper: opperColorIcon,
   trustedrouter: trustedrouterIcon,

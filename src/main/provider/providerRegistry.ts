@@ -1174,6 +1174,15 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
+    'dory2-metal',
+    // Its model list has the same capability and limit fields as OpenLLM's.
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'openllm',
+      embeddingStrategy: 'none'
+    })
+  ],
+  [
     'openllm',
     createDefinition({
       ...OPENAI_BASE,

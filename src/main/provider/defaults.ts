@@ -573,6 +573,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
     }
   },
   {
+    id: 'dory2-metal',
+    name: 'dory2-metal',
+    baseUrl: 'http://127.0.0.1:8427/v1',
+    websites: {
+      official: 'https://github.com/maralski/dory2-metal',
+      apiKey: 'https://github.com/maralski/dory2-metal/blob/main/docs/api.md#security',
+      docs: 'https://github.com/maralski/dory2-metal#start',
+      models: 'https://github.com/maralski/dory2-metal/blob/main/docs/api.md#models-and-loops'
+    }
+  },
+  {
     id: 'openllm',
     name: 'OpenLLM',
     baseUrl: 'http://127.0.0.1:8787/v1',
