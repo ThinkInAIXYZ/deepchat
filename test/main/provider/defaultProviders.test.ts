@@ -414,4 +414,24 @@ describe('DEFAULT_PROVIDERS', () => {
       })
     )
   })
+
+  it('includes Scenepond as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'scenepond',
+        name: 'Scenepond',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://open.scenepond.ai/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://open.scenepond.ai',
+          apiKey: 'https://open.scenepond.ai/keys',
+          docs: 'https://open.scenepond.ai/docs',
+          models: 'https://open.scenepond.ai/models',
+          defaultBaseUrl: 'https://open.scenepond.ai/v1'
+        })
+      })
+    )
+  })
 })

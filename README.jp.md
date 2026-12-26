@@ -633,6 +633,10 @@ DeepChatはメッセージアプリからリモート操作できるため、デ
       <img src="./src/renderer/src/assets/llm-icons/xindu.svg" width="50" height="50" alt="Xindu Icon"><br/>
       <a href="https://xindu.xyz">Xindu</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/scenepond.svg" width="50" height="50" alt="Scenepond Icon"><br/>
+      <a href="https://open.scenepond.ai">Scenepond</a>
+    </td>
   </tr>
 
 </table>

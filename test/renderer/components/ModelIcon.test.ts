@@ -162,6 +162,25 @@ describe('ModelIcon', () => {
     expect(substringModel.get('img').attributes('alt')).toBe('default')
   })
 
+  it('gives Scenepond its monochrome mark while keeping model-family icons ahead of it', async () => {
+    const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
+    const scenepondIcon = (await import('@/assets/llm-icons/scenepond.svg?url')).default
+    const deepseekIcon = (await import('@/assets/llm-icons/deepseek-color.svg?url')).default
+    const openaiIcon = (await import('@/assets/llm-icons/openai.svg?url')).default
+    const provider = mount(ModelIcon, { props: { modelId: 'scenepond', isDark: true } })
+    const router = mount(ModelIcon, { props: { modelId: 'scenepond/auto' } })
+    const deepseekModel = mount(ModelIcon, { props: { modelId: 'scenepond/deepseek-flash' } })
+    const gptModel = mount(ModelIcon, { props: { modelId: 'scenepond/gpt-6.1-sol' } })
+    const substringModel = mount(ModelIcon, { props: { modelId: 'example-scenepond-model' } })
+
+    expect(provider.get('img').attributes('src')).toBe(scenepondIcon)
+    expect(provider.get('img').classes()).toContain('invert')
+    expect(router.get('img').attributes('src')).toBe(scenepondIcon)
+    expect(deepseekModel.get('img').attributes('src')).toBe(deepseekIcon)
+    expect(gptModel.get('img').attributes('src')).toBe(openaiIcon)
+    expect(substringModel.get('img').attributes('alt')).toBe('default')
+  })
+
   it('keeps fuzzy matching for common model ids and provider apiType fallback', async () => {
     const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
     const openaiIcon = (await import('@/assets/llm-icons/openai.svg?url')).default

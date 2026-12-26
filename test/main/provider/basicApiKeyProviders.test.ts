@@ -1997,6 +1997,55 @@ describe('basic API-key provider registrations', () => {
   )
 
   it.each([
+    ['scenepond', '', 'https://open.scenepond.ai/v1/models'],
+    ['Scenepond', 'https://proxy.test/scenepond/v1/', 'https://proxy.test/scenepond/v1/models']
+  ])('checks credentials and lists Scenepond models for %j %j', async (id, baseUrl, url) => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'scenepond')!
+    expect(defaults).toMatchObject({
+      apiType: 'openai-completions',
+      baseUrl: 'https://open.scenepond.ai/v1'
+    })
+    const config = { ...defaults, id, baseUrl, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          object: 'list',
+          data: [
+            { id: 'deepseek-flash', object: 'model', owned_by: 'deepseek' },
+            { id: 'deepseek-v4-pro', object: 'model', owned_by: 'deepseek' },
+            { id: 'gpt-6.1-sol', object: 'model', owned_by: 'openai' }
+          ]
+        })
+      )
+      .mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+    global.fetch = fetchMock
+    const provider = new AiSdkProvider(config, createProviderSettings(), {
+      getLanguage: () => 'en-US'
+    })
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'deepseek-flash', providerId: id }),
+      expect.objectContaining({ id: 'deepseek-v4-pro', providerId: id }),
+      expect.objectContaining({ id: 'gpt-6.1-sol', providerId: id })
+    ])
+    await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    for (const [target, init] of fetchMock.mock.calls) {
+      expect(target).toBe(url)
+      expect(init.method).toBe('GET')
+      expect(init.headers.Authorization).toBe('Bearer test-key')
+    }
+  })
+
+  it.each([
     ['heabsy', '', 'https://api.heabsy.com/v1/models'],
     ['heabsy', 'https://proxy.test/heabsy/v1/', 'https://proxy.test/heabsy/v1/models'],
     ['Heabsy', '', 'https://api.heabsy.com/v1/models']
