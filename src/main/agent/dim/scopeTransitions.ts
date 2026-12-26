@@ -52,7 +52,7 @@ export class DimScopeTransitions {
     this.migration = new DimLegacyMigration({
       database: options.database,
       host: options.host,
-      snapshot: (binding) => this.snapshot(binding),
+      snapshot: (binding, baseline) => this.snapshot(binding, baseline),
       isCurrentScope: (binding) => this.isStagingScope(binding)
     })
   }
@@ -239,7 +239,10 @@ export class DimScopeTransitions {
     )
   }
 
-  private async snapshot(binding: DimSessionBinding): Promise<DimHistorySnapshot> {
+  private async snapshot(
+    binding: DimSessionBinding,
+    baseline = false
+  ): Promise<DimHistorySnapshot> {
     const record = this.options.database.dimScopeChangesTable.get(binding.sessionId)
     if (!record?.through || !this.isStagingScope(binding))
       throw new Error('Native transition has no frozen source')
@@ -255,7 +258,8 @@ export class DimScopeTransitions {
       const source = await this.content.transcript(
         { sessionId: fork.sessionId, branchId: fork.branchId },
         fork.productSessionId,
-        fork.through
+        fork.through,
+        !baseline
       )
       if (!owns()) throw new Error('Fork source was deleted during conversion')
       const target = source.messages.find((message) => message.id === fork.messageId)
@@ -303,7 +307,8 @@ export class DimScopeTransitions {
     const source = await this.content.transcript(
       { sessionId: record.source.dimSessionId, branchId: record.source.branchId },
       binding.sessionId,
-      record.through
+      record.through,
+      !baseline
     )
     let messages = source.messages
     const change = record.change

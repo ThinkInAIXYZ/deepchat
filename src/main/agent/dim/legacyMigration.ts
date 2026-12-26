@@ -12,7 +12,7 @@ import {
 interface MigrationOptions {
   database: SessionDatabase
   host: DimRuntimeSupervisor
-  snapshot(binding: DimSessionBinding): Promise<DimHistorySnapshot>
+  snapshot(binding: DimSessionBinding, baseline?: boolean): Promise<DimHistorySnapshot>
   isCurrentScope?(binding: DimSessionBinding): boolean
 }
 interface Status {
@@ -90,17 +90,29 @@ export class DimLegacyMigration {
         return
       }
     }
-    const snapshot = await this.options.snapshot(binding)
-    if (
-      snapshot.productSessionId !== binding.sessionId ||
-      snapshot.messages.some((message) => message.sessionId !== binding.sessionId)
-    )
-      throw new Error('Legacy history belongs to another product session')
-    snapshot.messages = snapshot.messages.map(normalizeDimImportedMessage)
-    const plan = dimHistoryPlan(snapshot)
+    const prepare = (snapshot: DimHistorySnapshot) => {
+      if (
+        snapshot.productSessionId !== binding.sessionId ||
+        snapshot.messages.some((message) => message.sessionId !== binding.sessionId)
+      )
+        throw new Error('Legacy history belongs to another product session')
+      snapshot.messages = snapshot.messages.map(normalizeDimImportedMessage)
+      return dimHistoryPlan(snapshot)
+    }
+    let snapshot = await this.options.snapshot(binding)
+    let plan = prepare(snapshot)
     current()
-    if (record && (record.digest !== plan.digest || record.chunks !== plan.chunks.length))
-      throw new DimMigrationSourceChangedError()
+    if (record && (record.digest !== plan.digest || record.chunks !== plan.chunks.length)) {
+      const baseline = await this.options.snapshot(binding, true)
+      const baselinePlan = prepare(baseline)
+      current()
+      if (baselinePlan.digest === record.digest && baselinePlan.chunks.length === record.chunks) {
+        snapshot = baseline
+        plan = baselinePlan
+      } else {
+        throw new DimMigrationSourceChangedError()
+      }
+    }
     record = table.begin(binding, plan)
     status = await client.call<Status>('session.deepchat_migration.begin', {
       ...ref,

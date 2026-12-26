@@ -99,7 +99,8 @@ export function normalizeDimImportedMessage(message: ChatMessageRecord): ChatMes
 export function projectDimHistory(
   binding: DimSessionBinding,
   seal: DimEvent,
-  read: (key: string) => DimEvent | null
+  read: (key: string) => DimEvent | null,
+  options: { preserveSchedulerProvenance?: boolean } = {}
 ): { messages: ChatMessageRecord[]; keys: string[] } {
   const { snapshot, keys } = readDimImportedSnapshot(binding, seal, read)
   const ids = new Set<string>()
@@ -122,7 +123,6 @@ export function projectDimHistory(
       metadata: JSON.stringify({
         ...metadata,
         dim: {
-          ...metadata.dim,
           sessionId: binding.dimSessionId,
           branchId: binding.branchId,
           eventId: seal.id,
@@ -138,6 +138,9 @@ export function projectDimHistory(
                   sequence: (metadata.dim.source ?? metadata.dim).sequence
                 }
               }
+            : {}),
+          ...(options.preserveSchedulerProvenance !== false && metadata.dim?.nonOperator === true
+            ? { nonOperator: true }
             : {})
         }
       })
