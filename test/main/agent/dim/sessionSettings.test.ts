@@ -431,4 +431,12 @@ it('applies a window-only session budget to the native configuration', async () 
     contextWindow: 48000,
     maxOutputTokens: 24000
   })
+
+  await fixture.sessionSettings.updateGenerationSettings('window-only', {
+    contextLength: 2048
+  })
+  expect(fixture.latestConfigureLimits()).toEqual({
+    contextWindow: 2048,
+    maxOutputTokens: 1024
+  })
 })

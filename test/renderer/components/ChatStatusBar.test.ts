@@ -39,6 +39,7 @@ type TestGenerationSettings = {
   reasoningVisibility?: 'omitted' | 'summarized'
   verbosity?: 'low' | 'medium' | 'high'
   imageGeneration?: ImageGenerationOptions
+  persistedMaxTokens?: number | null
 }
 
 type ExtraModelGroup = {
@@ -570,6 +571,7 @@ const setup = async (options: SetupOptions = {}) => {
     reasoningEffort: 'medium',
     reasoningVisibility: undefined,
     verbosity: 'medium',
+    persistedMaxTokens: null,
     ...options.sessionSettings
   }
 
@@ -603,8 +605,14 @@ const setup = async (options: SetupOptions = {}) => {
       }),
     updateSessionGenerationSettings: vi
       .fn()
-      .mockImplementation((_: string, patch: any) =>
-        Promise.resolve({ ...baseSessionSettings, ...patch })
+      .mockImplementation((_: string, patch: Partial<TestGenerationSettings>) =>
+        Promise.resolve({
+          ...baseSessionSettings,
+          ...patch,
+          persistedMaxTokens: Object.prototype.hasOwnProperty.call(patch, 'maxTokens')
+            ? (patch.maxTokens ?? null)
+            : (baseSessionSettings.persistedMaxTokens ?? null)
+        })
       ),
     onAcpConfigOptionsReady: vi.fn(
       (
@@ -1434,6 +1442,140 @@ describe('ChatStatusBar model and session panels', () => {
 
     vi.runOnlyPendingTimers()
     vi.useRealTimers()
+  })
+
+  it('does not persist the displayed auto output on a bare focus and blur', async () => {
+    const { wrapper, draftStore } = await setup({
+      agentId: 'deepchat',
+      hasActiveSession: false,
+      modelConfig: { contextLength: 1_000_000, maxTokens: 32_000 }
+    })
+    await (wrapper.vm as any).selectModel('openai', 'gpt-4')
+    await flushPromises()
+    draftStore.updateGenerationSettings.mockClear()
+
+    const outputInput = findNumericInput(wrapper, 'maxTokens')
+    await outputInput.trigger('focus')
+    await outputInput.trigger('blur')
+
+    expect(draftStore.updateGenerationSettings).not.toHaveBeenCalled()
+    expect(draftStore.maxTokens).toBeUndefined()
+  })
+
+  it('blocks a small window on an explicit output that equals the auto value', async () => {
+    vi.useFakeTimers()
+    const { wrapper, agentSessionPresenter } = await setup({
+      hasActiveSession: true,
+      activeProviderId: 'openai',
+      activeModelId: 'gpt-4',
+      modelConfig: { contextLength: 1_000_000, maxTokens: 32_000 },
+      sessionSettings: {
+        contextLength: 128_000,
+        maxTokens: 32_000,
+        persistedMaxTokens: 32_000
+      }
+    })
+    await (wrapper.vm as any).selectModel('openai', 'gpt-4')
+    await flushPromises()
+
+    await commitNumericInput(wrapper, 'contextLength', '8192')
+    expect(wrapper.text()).toContain(
+      'chat.advancedSettings.validation.contextLengthAtLeastMaxTokens'
+    )
+    expect(agentSessionPresenter.updateSessionGenerationSettings).not.toHaveBeenCalled()
+
+    await commitNumericInput(wrapper, 'contextLength', '48000')
+    expect((wrapper.vm as any).localSettings.contextLength).toBe(48_000)
+    expect((wrapper.vm as any).localSettings.maxTokens).toBe(32_000)
+    expect(wrapper.text()).not.toContain(
+      'chat.advancedSettings.validation.contextLengthAtLeastMaxTokens'
+    )
+
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    expect(agentSessionPresenter.updateSessionGenerationSettings).toHaveBeenCalledWith(
+      expect.any(String),
+      { contextLength: 48_000 }
+    )
+    vi.runOnlyPendingTimers()
+    vi.useRealTimers()
+  })
+
+  it('does not merge a later window change into an explicit output commit', async () => {
+    vi.useFakeTimers()
+    const { wrapper, agentSessionPresenter } = await setup({
+      hasActiveSession: true,
+      activeProviderId: 'openai',
+      activeModelId: 'gpt-4',
+      modelConfig: { contextLength: 1_000_000, maxTokens: 32_000 },
+      sessionSettings: {
+        contextLength: 128_000,
+        maxTokens: 32_000,
+        persistedMaxTokens: null
+      }
+    })
+    await (wrapper.vm as any).selectModel('openai', 'gpt-4')
+    await flushPromises()
+
+    const outputInput = findNumericInput(wrapper, 'maxTokens')
+    await outputInput.trigger('focus')
+    await outputInput.setValue('3200')
+    await outputInput.setValue('32000')
+    await outputInput.trigger('blur')
+
+    await commitNumericInput(wrapper, 'contextLength', '8192')
+    expect(wrapper.text()).toContain(
+      'chat.advancedSettings.validation.contextLengthAtLeastMaxTokens'
+    )
+
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    expect(agentSessionPresenter.updateSessionGenerationSettings).toHaveBeenCalledTimes(1)
+    expect(agentSessionPresenter.updateSessionGenerationSettings).toHaveBeenCalledWith(
+      expect.any(String),
+      { maxTokens: 32_000 }
+    )
+    vi.runOnlyPendingTimers()
+    vi.useRealTimers()
+  })
+
+  it('recomputes an auto draft window in both directions and keeps maxTokens unset', async () => {
+    const { wrapper, draftStore } = await setup({
+      agentId: 'deepchat',
+      hasActiveSession: false,
+      modelConfig: { contextLength: 1_000_000, maxTokens: 32_000 }
+    })
+    await (wrapper.vm as any).selectModel('openai', 'gpt-4')
+    await flushPromises()
+
+    await commitNumericInput(wrapper, 'contextLength', '8192')
+    expect((wrapper.vm as any).localSettings.maxTokens).toBe(4096)
+    expect(draftStore.maxTokens).toBeUndefined()
+
+    await commitNumericInput(wrapper, 'contextLength', '32768')
+    expect((wrapper.vm as any).localSettings.maxTokens).toBe(16_384)
+    await commitNumericInput(wrapper, 'contextLength', '48000')
+    expect((wrapper.vm as any).localSettings.maxTokens).toBe(24_000)
+    await commitNumericInput(wrapper, 'contextLength', '2048')
+    expect((wrapper.vm as any).localSettings.maxTokens).toBe(1024)
+    expect(wrapper.text()).not.toContain(
+      'chat.advancedSettings.validation.contextLengthAtLeastMaxTokens'
+    )
+    expect(draftStore.toGenerationSettings()).toEqual({ contextLength: 2048 })
+  })
+
+  it('restores a draft context and derives its output on remount', async () => {
+    const { wrapper } = await setup({
+      agentId: 'deepchat',
+      hasActiveSession: false,
+      draftGenerationSettings: { contextLength: 48_000 },
+      modelConfig: { contextLength: 1_000_000, maxTokens: 32_000 }
+    })
+    await (wrapper.vm as any).selectModel('openai', 'gpt-4')
+    await flushPromises()
+
+    expect((wrapper.vm as any).localSettings.contextLength).toBe(48_000)
+    expect((wrapper.vm as any).localSettings.maxTokens).toBe(24_000)
   })
 
   it('keeps invalid drafts and field errors when an older session response returns later', async () => {

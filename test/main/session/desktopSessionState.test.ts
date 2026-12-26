@@ -12,13 +12,14 @@ function fixture(
   modelConfig: { contextLength: number; maxTokens: number } = {
     contextLength: 1_000_000,
     maxTokens: 32_000
-  }
+  },
+  modelConfigs: Record<string, { contextLength: number; maxTokens: number }> = {}
 ) {
   const db = dimDatabase()
   handles.push(db)
   const providers = {
-    getModelConfig: () => ({
-      ...modelConfig,
+    getModelConfig: (modelId: string) => ({
+      ...(modelConfigs[modelId] ?? modelConfig),
       temperature: 0.7,
       timeout: 60_000
     }),
@@ -167,6 +168,27 @@ it('preserves an explicit output that still fits a smaller context', async () =>
   })
 })
 
+it('does not persist a rejected half of an invalid initial limit pair', async () => {
+  const { data, state } = fixture()
+
+  await state.initSession('invalid-pair', {
+    providerId: 'ollama',
+    modelId: 'unknown-local-model',
+    permissionMode: 'default',
+    generationSettings: { contextLength: 8192, maxTokens: 32000 }
+  })
+
+  expect(data.deepchatSessionsTable.get('invalid-pair')).toMatchObject({
+    context_length: null,
+    max_tokens: null
+  })
+  expect(await state.getGenerationSettings('invalid-pair')).toMatchObject({
+    contextLength: 1_000_000,
+    maxTokens: 32_000,
+    persistedMaxTokens: null
+  })
+})
+
 it('restores a legacy window-only row with the output derived from its window', async () => {
   const { data, state } = fixture()
 
@@ -176,11 +198,12 @@ it('restores a legacy window-only row with the output derived from its window', 
 
   expect(await state.getGenerationSettings('legacy-window')).toMatchObject({
     contextLength: 8192,
-    maxTokens: 4096
+    maxTokens: 4096,
+    persistedMaxTokens: null
   })
 })
 
-it('persists the capped output when an explicit output no longer fits the context', async () => {
+it('rejects a window that would silently rewrite an explicit output', async () => {
   const { data, state } = fixture()
 
   await state.initSession('explicit-too-large', {
@@ -191,13 +214,85 @@ it('persists the capped output when an explicit output no longer fits the contex
   })
   expect(
     await state.updateGenerationSettings('explicit-too-large', { contextLength: 48000 })
-  ).toMatchObject({ contextLength: 48000, maxTokens: 48000 })
+  ).toMatchObject({ contextLength: 1_000_000, maxTokens: 65000, persistedMaxTokens: 65000 })
   expect(data.deepchatSessionsTable.get('explicit-too-large')).toMatchObject({
-    context_length: 48000,
-    max_tokens: 48000
+    context_length: null,
+    max_tokens: 65000
   })
-  expect(await state.getGenerationSettings('explicit-too-large')).toMatchObject({
-    contextLength: 48000,
-    maxTokens: 48000
+})
+
+it('keeps the real session output across a switch to a small model and rejects an unfit window', async () => {
+  const { data, state } = fixture(undefined, {
+    'large-model': { contextLength: 1_000_000, maxTokens: 32_000 },
+    'small-model': { contextLength: 8192, maxTokens: 4096 }
+  })
+
+  await state.initSession('only-output', {
+    providerId: 'ollama',
+    modelId: 'large-model',
+    permissionMode: 'default',
+    generationSettings: { maxTokens: 65000 }
+  })
+  expect(data.deepchatSessionsTable.get('only-output')).toMatchObject({
+    context_length: null,
+    max_tokens: 65000
+  })
+
+  data.deepchatSessionsTable.updateSessionModel('only-output', 'ollama', 'small-model')
+  expect(await state.getGenerationSettings('only-output')).toMatchObject({
+    contextLength: 8192,
+    maxTokens: 4096,
+    persistedMaxTokens: 65000
+  })
+
+  expect(
+    await state.updateGenerationSettings('only-output', { contextLength: 6000 })
+  ).toMatchObject({ contextLength: 8192, maxTokens: 4096, persistedMaxTokens: 65000 })
+  expect(data.deepchatSessionsTable.get('only-output')).toMatchObject({
+    context_length: null,
+    max_tokens: 65000
+  })
+
+  expect(
+    await state.updateGenerationSettings('only-output', { contextLength: 8192 })
+  ).toMatchObject({ contextLength: 8192, maxTokens: 4096, persistedMaxTokens: 65000 })
+  expect(data.deepchatSessionsTable.get('only-output')).toMatchObject({
+    context_length: null,
+    max_tokens: 65000
+  })
+
+  data.deepchatSessionsTable.updateSessionModel('only-output', 'ollama', 'large-model')
+  expect(await state.getGenerationSettings('only-output')).toMatchObject({
+    contextLength: 1_000_000,
+    maxTokens: 65000,
+    persistedMaxTokens: 65000
+  })
+})
+
+it('accepts a window that fits the real session output and re-reads it', async () => {
+  const { data, state } = fixture(undefined, {
+    'large-model': { contextLength: 1_000_000, maxTokens: 32_000 },
+    'small-model': { contextLength: 8192, maxTokens: 4096 }
+  })
+
+  await state.initSession('only-output-expand', {
+    providerId: 'ollama',
+    modelId: 'large-model',
+    permissionMode: 'default',
+    generationSettings: { maxTokens: 65000 }
+  })
+  data.deepchatSessionsTable.updateSessionModel('only-output-expand', 'ollama', 'small-model')
+
+  expect(
+    await state.updateGenerationSettings('only-output-expand', { contextLength: 100000 })
+  ).toMatchObject({ contextLength: 100000, maxTokens: 65000, persistedMaxTokens: 65000 })
+  expect(data.deepchatSessionsTable.get('only-output-expand')).toMatchObject({
+    context_length: 100000,
+    max_tokens: 65000
+  })
+  expect(await state.getGenerationSettings('only-output-expand')).toMatchObject({
+    contextLength: 100000,
+    maxTokens: 65000,
+    persistedMaxTokens: 65000
   })
 })

@@ -1279,6 +1279,7 @@ import {
 } from '@shared/utils/generationSettingsValidation'
 import {
   AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP,
+  DEFAULT_MODEL_MAX_TOKENS,
   DEFAULT_MODEL_TIMEOUT,
   MODEL_TIMEOUT_MAX_MS,
   MODEL_TIMEOUT_MIN_MS,
@@ -1400,7 +1401,8 @@ const numericErrorId = useId()
 const draftModelSelection = ref<ModelSelection | null>(null)
 const permissionMode = ref<PermissionMode>('full_access')
 const localSettings = ref<SessionGenerationSettings | null>(null)
-const modelDefaultMaxTokens = ref<number | null>(null)
+const modelRawMaxTokens = ref<number | null>(null)
+const persistedMaxTokens = ref<number | null>(null)
 const loadedSettingsSelection = ref<ModelSelection | null>(null)
 const systemPromptList = ref<SystemPrompt[]>([])
 const isModelPanelOpen = ref(false)
@@ -1442,6 +1444,7 @@ const {
   resetNumericInputFieldState,
   resetNumericInputState,
   hasNumericInputError,
+  hasNumericInputChanged,
   startNumericInputEdit,
   setNumericInputDraft,
   stopNumericInputEdit,
@@ -2272,7 +2275,7 @@ const resolveDefaultGenerationSettings = async (
   modelId: string,
   agentId: string = 'deepchat',
   capabilities: RendererModelCapabilities | null = null
-): Promise<SessionGenerationSettings> => {
+): Promise<{ settings: SessionGenerationSettings; rawMaxTokens: number }> => {
   const [agentConfig, modelConfig] = await Promise.all([
     resolveDeepChatAgentConfig(agentId),
     modelClient.getModelConfig(modelId, providerId)
@@ -2281,10 +2284,12 @@ const resolveDefaultGenerationSettings = async (
   const temperaturePolicy = capabilities?.requestPolicy.temperature
   const topPPolicy = capabilities?.requestPolicy.topP
   const portrait = capabilities?.reasoningPortrait ?? null
-  const { contextLength, maxTokens } = resolveModelTokenLimits(
-    toValidNonNegativeInteger(modelConfig.contextLength),
-    toValidNonNegativeInteger(modelConfig.maxTokens)
-  )
+  const modelContextLength = toValidNonNegativeInteger(modelConfig.contextLength)
+  const rawMaxTokens =
+    modelConfig.derivedMaxTokens === true
+      ? DEFAULT_MODEL_MAX_TOKENS
+      : toValidNonNegativeInteger(modelConfig.maxTokens)
+  const { contextLength, maxTokens } = resolveModelTokenLimits(modelContextLength, rawMaxTokens)
   const timeoutDefault = toValidNonNegativeInteger(modelConfig.timeout) ?? DEFAULT_MODEL_TIMEOUT
 
   const defaults: SessionGenerationSettings = {
@@ -2299,8 +2304,10 @@ const resolveDefaultGenerationSettings = async (
       timeoutDefault >= TIMEOUT_MIN && timeoutDefault <= TIMEOUT_MAX
         ? timeoutDefault
         : DEFAULT_MODEL_TIMEOUT,
-    maxTokens:
-      maxTokens <= contextLength ? maxTokens : resolveModelTokenLimits(contextLength).maxTokens
+    maxTokens: Math.max(
+      1,
+      Math.min(maxTokens, AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP, Math.floor(contextLength / 2))
+    )
   }
 
   const imageGeneration = normalizeImageGenerationOptions(modelConfig.imageGeneration)
@@ -2362,7 +2369,7 @@ const resolveDefaultGenerationSettings = async (
     }
   }
 
-  return defaults
+  return { settings: defaults, rawMaxTokens: rawMaxTokens ?? maxTokens }
 }
 
 const flushGenerationPatch = async () => {
@@ -2397,6 +2404,7 @@ const flushGenerationPatch = async () => {
       return
     }
     localSettings.value = { ...updated }
+    persistedMaxTokens.value = updated.persistedMaxTokens ?? null
     resetNumericInputState()
   } catch (error) {
     console.warn('[ChatStatusBar] Failed to update generation settings:', error)
@@ -2492,6 +2500,24 @@ const updateLocalGenerationSettings = (patch: Partial<SessionGenerationSettings>
   scheduleGenerationPersist(normalizedPatch)
 }
 
+const deriveMaxTokensForContext = (
+  contextLength: number,
+  rawMaxTokens: number | null = modelRawMaxTokens.value
+): number | undefined => {
+  if (
+    rawMaxTokens === null ||
+    !Number.isFinite(rawMaxTokens) ||
+    !Number.isFinite(contextLength) ||
+    contextLength <= 0
+  ) {
+    return undefined
+  }
+  return Math.max(
+    1,
+    Math.min(rawMaxTokens, AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP, Math.floor(contextLength / 2))
+  )
+}
+
 const runSyncGenerationSettings = async () => {
   const token = ++generationSyncToken
   clearPendingGenerationPersist()
@@ -2501,7 +2527,8 @@ const runSyncGenerationSettings = async () => {
 
   if (isAcpAgent.value) {
     localSettings.value = null
-    modelDefaultMaxTokens.value = null
+    modelRawMaxTokens.value = null
+    persistedMaxTokens.value = null
     loadedSettingsSelection.value = null
     modelCapabilities.clear()
     return
@@ -2510,7 +2537,8 @@ const runSyncGenerationSettings = async () => {
   const selection = effectiveModelSelection.value
   if (!selection) {
     localSettings.value = null
-    modelDefaultMaxTokens.value = null
+    modelRawMaxTokens.value = null
+    persistedMaxTokens.value = null
     loadedSettingsSelection.value = null
     modelCapabilities.clear()
     return
@@ -2541,16 +2569,19 @@ const runSyncGenerationSettings = async () => {
       if (token !== generationSyncToken) {
         return
       }
-      const defaults = await defaultSettingsPromise
+      const defaultSettings = await defaultSettingsPromise
       if (token !== generationSyncToken) {
         return
       }
-      modelDefaultMaxTokens.value = defaults?.maxTokens ?? null
+      const defaults = defaultSettings?.settings ?? null
+      modelRawMaxTokens.value = defaultSettings?.rawMaxTokens ?? null
       if (settings) {
         localSettings.value = { ...settings }
+        persistedMaxTokens.value = settings.persistedMaxTokens ?? null
         loadedSettingsSelection.value = { ...selection }
       } else if (defaults) {
         localSettings.value = defaults
+        persistedMaxTokens.value = null
         loadedSettingsSelection.value = { ...selection }
       }
       return
@@ -2559,12 +2590,14 @@ const runSyncGenerationSettings = async () => {
     }
   }
 
-  const defaults = await defaultSettingsPromise
-  if (token !== generationSyncToken || !defaults) {
+  const defaultSettings = await defaultSettingsPromise
+  if (token !== generationSyncToken || !defaultSettings) {
     return
   }
-  modelDefaultMaxTokens.value = defaults.maxTokens
+  const defaults = defaultSettings.settings
+  modelRawMaxTokens.value = defaultSettings.rawMaxTokens
   const draftOverrides = draftStore.toGenerationSettings()
+  const draftMaxTokens = draftStore.maxTokens
   const draftPortrait = capabilities?.reasoningPortrait
   const draftUsesUnsetEffortDefault =
     Boolean(draftPortrait?.budgetExclusiveWithEffort) ||
@@ -2572,6 +2605,12 @@ const runSyncGenerationSettings = async () => {
       normalizeReasoningEffort(draftPortrait, getReasoningEffortDefault(draftPortrait)) ===
         undefined)
   if (draftOverrides) {
+    if (Object.prototype.hasOwnProperty.call(draftOverrides, 'contextLength')) {
+      defaults.contextLength = draftOverrides.contextLength ?? defaults.contextLength
+    }
+    if (Object.prototype.hasOwnProperty.call(draftOverrides, 'maxTokens')) {
+      defaults.maxTokens = draftOverrides.maxTokens ?? defaults.maxTokens
+    }
     if (
       draftPortrait?.budgetExclusiveWithEffort &&
       Object.prototype.hasOwnProperty.call(draftOverrides, 'thinkingBudget')
@@ -2592,6 +2631,12 @@ const runSyncGenerationSettings = async () => {
       }
     }
   }
+  if (draftMaxTokens === undefined) {
+    defaults.maxTokens =
+      deriveMaxTokensForContext(defaults.contextLength, defaultSettings.rawMaxTokens) ??
+      defaults.maxTokens
+  }
+  persistedMaxTokens.value = draftMaxTokens ?? null
   localSettings.value = defaults
   loadedSettingsSelection.value = { ...selection }
 }
@@ -2964,32 +3009,9 @@ function onSystemPromptSelect(optionId: string) {
   updateLocalGenerationSettings({ systemPrompt: option.content })
 }
 
-const autoContextOutputTokens = computed(() => {
-  const settings = localSettings.value
-  const modelMaxTokens = modelDefaultMaxTokens.value
-  if (
-    !settings ||
-    modelMaxTokens === null ||
-    !Number.isFinite(settings.contextLength) ||
-    settings.contextLength <= 0
-  ) {
-    return undefined
-  }
-  return Math.max(
-    1,
-    Math.min(
-      modelMaxTokens,
-      AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP,
-      Math.floor(settings.contextLength / 2)
-    )
-  )
-})
-
-const isContextOutputAuto = computed(() => {
-  const settings = localSettings.value
-  const autoTokens = autoContextOutputTokens.value
-  return settings !== null && autoTokens !== undefined && settings.maxTokens === autoTokens
-})
+const isContextOutputAuto = computed(
+  () => localSettings.value !== null && persistedMaxTokens.value === null
+)
 
 const commitNumericField = (
   field: GenerationNumericField,
@@ -3006,7 +3028,7 @@ const commitNumericField = (
     maxTokens:
       usesChatGPTPlan.value || (field === 'contextLength' && isContextOutputAuto.value)
         ? undefined
-        : localSettings.value.maxTokens,
+        : (persistedMaxTokens.value ?? localSettings.value.maxTokens),
     thinkingBudgetRange: modelCapabilities.budgetRange.value ?? undefined
   })
   if (error) {
@@ -3155,12 +3177,11 @@ function contextLengthPatch(contextLength: number): Partial<SessionGenerationSet
 
 function applyAutoContextOutput(contextLength: number) {
   const settings = localSettings.value
-  const currentMaxTokens = settings?.maxTokens
-  if (!settings || !isContextOutputAuto.value || currentMaxTokens === undefined) {
+  if (!settings || !isContextOutputAuto.value) {
     return
   }
-  const autoTokens = Math.max(1, Math.floor(contextLength / 2))
-  if (autoTokens < currentMaxTokens) {
+  const autoTokens = deriveMaxTokensForContext(contextLength)
+  if (autoTokens !== undefined) {
     settings.maxTokens = autoTokens
   }
 }
@@ -3170,6 +3191,11 @@ function onContextLengthInput(value: string | number) {
 }
 
 function commitContextLengthInput() {
+  if (!hasNumericInputChanged('contextLength') && !hasNumericInputError('contextLength')) {
+    stopNumericInputEdit('contextLength')
+    resetNumericInputFieldState('contextLength')
+    return
+  }
   const next = commitNumericField('contextLength', numericInputDrafts.value.contextLength)
   if (next === undefined) {
     return
@@ -3191,6 +3217,7 @@ function stepMaxTokens(direction: -1 | 1) {
   if (committed === undefined) {
     return
   }
+  persistedMaxTokens.value = committed
   updateLocalGenerationSettings({ maxTokens: committed })
   resetNumericInputFieldState('maxTokens')
 }
@@ -3200,10 +3227,16 @@ function onMaxTokensInput(value: string | number) {
 }
 
 function commitMaxTokensInput() {
+  if (!hasNumericInputChanged('maxTokens') && !hasNumericInputError('maxTokens')) {
+    stopNumericInputEdit('maxTokens')
+    resetNumericInputFieldState('maxTokens')
+    return
+  }
   const next = commitNumericField('maxTokens', numericInputDrafts.value.maxTokens)
   if (next === undefined) {
     return
   }
+  persistedMaxTokens.value = next
   updateLocalGenerationSettings({ maxTokens: next })
   resetNumericInputFieldState('maxTokens')
 }

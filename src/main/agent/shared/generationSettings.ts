@@ -148,10 +148,16 @@ export function mapPersistedGenerationPatch(
   return patch
 }
 
+export type GenerationSettingsFieldAcceptance = {
+  contextLength?: boolean
+  maxTokens?: boolean
+}
+
 export function buildPersistedGenerationSettingsPatch(
   requestedPatch: Partial<SessionGenerationSettings>,
   sanitized: SessionGenerationSettings,
-  capabilitySnapshot?: ResolvedModelCapabilitySnapshot
+  capabilitySnapshot?: ResolvedModelCapabilitySnapshot,
+  accepted?: GenerationSettingsFieldAcceptance
 ): PersistedSessionGenerationSettings {
   const patch: PersistedSessionGenerationSettings = {}
 
@@ -173,14 +179,19 @@ export function buildPersistedGenerationSettingsPatch(
   if (
     requestedContextLength !== undefined &&
     requestedContextLength > 0 &&
-    sanitized.contextLength === requestedContextLength
+    (accepted
+      ? accepted.contextLength === true
+      : sanitized.contextLength === requestedContextLength)
   ) {
     patch.contextLength = sanitized.contextLength
   }
   const requestedMaxTokens = Object.prototype.hasOwnProperty.call(requestedPatch, 'maxTokens')
     ? toValidNonNegativeInteger(parseFiniteNumericValue(requestedPatch.maxTokens))
     : undefined
-  if (requestedMaxTokens !== undefined && sanitized.maxTokens === requestedMaxTokens) {
+  if (
+    requestedMaxTokens !== undefined &&
+    (accepted ? accepted.maxTokens === true : sanitized.maxTokens === requestedMaxTokens)
+  ) {
     patch.maxTokens = sanitized.maxTokens
   }
   if (Object.prototype.hasOwnProperty.call(requestedPatch, 'timeout')) {
@@ -225,7 +236,8 @@ export function buildPersistedGenerationSettingsPatch(
 export function buildPersistedGenerationSettingsReplacement(
   settings: SessionGenerationSettings,
   requestedPatch?: Partial<SessionGenerationSettings>,
-  capabilitySnapshot?: ResolvedModelCapabilitySnapshot
+  capabilitySnapshot?: ResolvedModelCapabilitySnapshot,
+  accepted?: GenerationSettingsFieldAcceptance
 ): PersistedSessionGenerationSettings {
   const requestedContextLength = toValidNonNegativeInteger(
     parseFiniteNumericValue(requestedPatch?.contextLength)
@@ -233,12 +245,14 @@ export function buildPersistedGenerationSettingsReplacement(
   const requestedMaxTokens = Object.prototype.hasOwnProperty.call(requestedPatch ?? {}, 'maxTokens')
     ? toValidNonNegativeInteger(parseFiniteNumericValue(requestedPatch?.maxTokens))
     : undefined
-  const acceptedContextLength =
-    requestedContextLength !== undefined &&
-    requestedContextLength > 0 &&
-    settings.contextLength === requestedContextLength
-  const acceptedMaxTokens =
-    requestedMaxTokens !== undefined && settings.maxTokens === requestedMaxTokens
+  const acceptedContextLength = accepted
+    ? accepted.contextLength === true
+    : requestedContextLength !== undefined &&
+      requestedContextLength > 0 &&
+      settings.contextLength === requestedContextLength
+  const acceptedMaxTokens = accepted
+    ? accepted.maxTokens === true
+    : requestedMaxTokens !== undefined && settings.maxTokens === requestedMaxTokens
   const explicitEffortReset = Boolean(
     requestedPatch &&
     Object.prototype.hasOwnProperty.call(requestedPatch, 'reasoningEffort') &&
@@ -382,7 +396,10 @@ export async function sanitizeGenerationSettings(
     providerId,
     modelId
   ),
-  options: { baseMaxTokensExplicit?: boolean } = {}
+  options: {
+    baseMaxTokensExplicit?: boolean
+    accepted?: GenerationSettingsFieldAcceptance
+  } = {}
 ): Promise<SessionGenerationSettings> {
   assertProviderModelRuntimeFacts(capabilityContext, providerId, modelId)
   const { modelConfig, capabilitySnapshot: snapshot } = capabilityContext
@@ -452,14 +469,11 @@ export async function sanitizeGenerationSettings(
     patchHasContextLength &&
     !patchHasMaxTokens &&
     parsedContextLengthValue !== undefined &&
-    parsedContextLengthValue > 0
+    parsedContextLengthValue > 0 &&
+    !baseMaxTokensExplicit
   ) {
-    if (!baseMaxTokensExplicit) {
-      const modelLimits = resolveModelTokenLimits(modelConfig.contextLength, modelConfig.maxTokens)
-      next.maxTokens = capAgentRequestMaxTokens(modelLimits.maxTokens, parsedContextLengthValue)
-    } else if (next.maxTokens > parsedContextLengthValue) {
-      next.maxTokens = parsedContextLengthValue
-    }
+    const modelLimits = resolveModelTokenLimits(modelConfig.contextLength, modelConfig.maxTokens)
+    next.maxTokens = capAgentRequestMaxTokens(modelLimits.maxTokens, parsedContextLengthValue)
   }
 
   const nextContextReference =
@@ -474,6 +488,7 @@ export async function sanitizeGenerationSettings(
     const numeric = toValidNonNegativeInteger(parsedContextLength)
     if (!error && numeric !== undefined) {
       next.contextLength = numeric
+      if (options.accepted) options.accepted.contextLength = true
     }
   }
 
@@ -484,6 +499,7 @@ export async function sanitizeGenerationSettings(
     const numeric = toValidNonNegativeInteger(parsedMaxTokens)
     if (!error && numeric !== undefined) {
       next.maxTokens = numeric
+      if (options.accepted) options.accepted.maxTokens = true
     }
   }
 
