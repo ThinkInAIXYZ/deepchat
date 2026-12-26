@@ -560,6 +560,7 @@ import {
   type ReasoningPortrait
 } from '@shared/types/model-db'
 import {
+  AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP,
   DEFAULT_MODEL_FUNCTION_CALL,
   DEFAULT_MODEL_MAX_TOKENS,
   DEFAULT_MODEL_SPEECH_RECOGNITION,
@@ -1384,7 +1385,14 @@ const handleContextLengthInput = (event: Event) => {
   }
 
   config.value.maxTokens = outputIsAuto
-    ? Math.max(1, Math.min(limitOutputCap.value, Math.floor(contextLength / 2)))
+    ? Math.max(
+        1,
+        Math.min(
+          limitOutputCap.value,
+          AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP,
+          Math.floor(contextLength / 2)
+        )
+      )
     : contextLength
 }
 
@@ -1407,7 +1415,14 @@ const reconcileLimitsBeforeSave = () => {
   }
 
   config.value.maxTokens = outputIsAuto
-    ? Math.max(1, Math.min(limitOutputCap.value, Math.floor(contextLength / 2)))
+    ? Math.max(
+        1,
+        Math.min(
+          limitOutputCap.value,
+          AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP,
+          Math.floor(contextLength / 2)
+        )
+      )
     : contextLength
 }
 

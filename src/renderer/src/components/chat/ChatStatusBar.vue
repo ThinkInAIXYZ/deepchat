@@ -1278,6 +1278,7 @@ import {
   validateGenerationNumericField
 } from '@shared/utils/generationSettingsValidation'
 import {
+  AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP,
   DEFAULT_MODEL_TIMEOUT,
   MODEL_TIMEOUT_MAX_MS,
   MODEL_TIMEOUT_MIN_MS,
@@ -2974,7 +2975,14 @@ const autoContextOutputTokens = computed(() => {
   ) {
     return undefined
   }
-  return Math.max(1, Math.min(modelMaxTokens, Math.floor(settings.contextLength / 2)))
+  return Math.max(
+    1,
+    Math.min(
+      modelMaxTokens,
+      AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP,
+      Math.floor(settings.contextLength / 2)
+    )
+  )
 })
 
 const isContextOutputAuto = computed(() => {
