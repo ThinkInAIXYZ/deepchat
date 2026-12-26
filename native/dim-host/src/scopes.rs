@@ -747,6 +747,9 @@ async fn imported_operator_prompt(
             if raw.role != "user" {
                 continue;
             }
+            if imported.unconsumed_message_ids.contains(&raw.id) {
+                continue;
+            }
             let current = snapshot_text(raw).ok_or_else(|| {
                 RpcError::service(
                     "storage_failed",
@@ -2735,6 +2738,46 @@ mod tests {
         ];
         let shared: Arc<dyn TimelineStore> = store;
         let accepted = imported_selected(&current, "turn-1", &owned, &shared).await;
+        assert_eq!(accepted.query, "real question");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn first_generation_restore_does_not_select_removed_draft() {
+        let timeline = replay("draft-first").await;
+        let payload = json!({
+            "formatVersion":1,
+            "productSessionId":"desktop",
+            "source":{"kind":"legacy"},
+            "messages":[
+                snapshot_row("Q", 1, "real question", json!({})),
+                snapshot_row("D", 2, "removed draft", json!({}))
+            ],
+            "pendingInputs":[{
+                "id":"draft",
+                "state":"retry_required",
+                "consumedAt":null,
+                "messageIds":["D"]
+            }],
+            "excludedContextMessageIds":["D"]
+        });
+        append(&timeline, "turn", turn("turn-1"));
+        append(&timeline, "chunk", chunk("draft-first", 0, &payload));
+        append(
+            &timeline,
+            "seal",
+            seal_with("draft-first", 1, Some("legacy")),
+        );
+        append(
+            &timeline,
+            "q",
+            imported("history:draft-first:0", Vec::new()),
+        );
+        append(
+            &timeline,
+            "d",
+            imported("history:draft-first:1", Vec::new()),
+        );
+        let accepted = selected(&timeline, "turn-1").await;
         assert_eq!(accepted.query, "real question");
     }
 
