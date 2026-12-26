@@ -1,22 +1,34 @@
 #!/usr/bin/env node
 /**
- * Cross-platform DeepChat NSH post-packaging assembly & signing orchestrator.
+ * Cross-platform DeepChat NSH packaging, signing, and dual-manifest assembly orchestrator.
  *
- * Wraps `nsh package apps/desktop-nsh` (whose compiled native binary embeds the full
- * Rust core: `deepchat-core`, `deepchat-storage`, and `deepchat-infra`, with zero
- * resident Node daemon) and post-assembles optional auxiliary runtime assets
- * (CLI, bundled plugins, skills, CDN assets, on-demand external tool runtimes, and
- * macOS `DeepChat Freefall.app`), followed by inside-out signing, optional notarization,
- * and update archive emission for `nsh update-manifest`.
+ * Wraps `nsh package apps/desktop-nsh` (pure-Rust in-process `deepchat-core` + `deepchat-storage`
+ * + `deepchat-infra`, zero resident Node daemon) and assembles:
+ *  - Bundled core resources (`model-db`, `acp-registry`, `runtime-versions.json`, `skills`, `cdn`, `cli`)
+ *  - Platform-filtered official unpacked plugins (`freefall`/`cua`, `feishu`, `nowledge-mem`, `memcode`)
+ *  - macOS `Contents/Helpers/DeepChat Freefall.app`, inside-out signing, notarization, DMG,
+ *    legacy Electron `Squirrel.Mac` ZIP + `latest-mac-<arch>.yml`, and NSH `macos-<nshArch>.tar.gz`
+ *  - Windows NSIS transition `.exe` (preserving Electron App GUID + `%APPDATA%\DeepChat` + `/S`),
+ *    `latest-win-<arch>.yml`, and NSH `windows-<nshArch>.zip`
+ *  - Linux AppImage + `.deb` + `latest-linux(-arm64).yml` and NSH `linux-<nshArch>.tar.gz`
  */
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
+import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { Scalar, stringify } from 'yaml'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '..')
 const NSH_APP_DIR = path.join(REPO_ROOT, 'apps', 'desktop-nsh')
+const MINIMUM_DARWIN_VERSION = '23.0.0'
+
+export function toNshArch(arch) {
+  if (arch === 'arm64' || arch === 'aarch64') return 'aarch64'
+  return 'x86_64'
+}
 
 export function parsePackageArgs(argv) {
   const opts = {
@@ -31,7 +43,9 @@ export function parsePackageArgs(argv) {
     outDir: path.join(REPO_ROOT, 'dist-nsh'),
     signIdentity: null,
     notarize: false,
+    requireInstaller: false,
     skipPrereqs: false,
+    skipDmg: false,
     dryRun: false
   }
   for (let i = 0; i < argv.length; i += 1) {
@@ -54,8 +68,12 @@ export function parsePackageArgs(argv) {
       i += 1
     } else if (arg === '--notarize') {
       opts.notarize = true
+    } else if (arg === '--require-installer') {
+      opts.requireInstaller = true
     } else if (arg === '--skip-prereqs') {
       opts.skipPrereqs = true
+    } else if (arg === '--skip-dmg') {
+      opts.skipDmg = true
     } else if (arg === '--dry-run') {
       opts.dryRun = true
     }
@@ -63,13 +81,30 @@ export function parsePackageArgs(argv) {
   return opts
 }
 
-function runStep(cmd, args, cwd = REPO_ROOT) {
+function runStep(cmd, args, cwd = REPO_ROOT, options = {}) {
   const rendered = [cmd, ...args].join(' ')
   console.log(`[package-nsh] > ${rendered}`)
-  const res = spawnSync(cmd, args, { cwd, stdio: 'inherit', env: process.env })
+  const res = spawnSync(cmd, args, {
+    cwd,
+    stdio: options.capture ? 'pipe' : 'inherit',
+    encoding: options.capture ? 'utf8' : undefined,
+    env: options.env ?? process.env
+  })
   if (res.status !== 0) {
+    if (options.capture) {
+      if (res.stdout) process.stderr.write(res.stdout)
+      if (res.stderr) process.stderr.write(res.stderr)
+    }
     throw new Error(`Command failed (${res.status ?? 'signal'}): ${rendered}`)
   }
+  return res
+}
+
+function commandExists(cmd) {
+  const probe = spawnSync(process.platform === 'win32' ? 'where' : 'which', [cmd], {
+    stdio: 'ignore'
+  })
+  return probe.status === 0
 }
 
 function copyIfExists(src, dest) {
@@ -77,6 +112,15 @@ function copyIfExists(src, dest) {
   fs.mkdirSync(path.dirname(dest), { recursive: true })
   fs.cpSync(src, dest, { recursive: true, force: true, dereference: true })
   return true
+}
+
+function hashFile(filePath) {
+  const buf = fs.readFileSync(filePath)
+  return {
+    bytes: buf.length,
+    sha256: createHash('sha256').update(buf).digest('hex'),
+    sha512: createHash('sha512').update(buf).digest('base64')
+  }
 }
 
 function isMachOBinary(filePath) {
@@ -100,13 +144,59 @@ function isMachOBinary(filePath) {
   }
 }
 
-function readAppMetadata() {
+export function readAppMetadata() {
   const nshJson = JSON.parse(fs.readFileSync(path.join(NSH_APP_DIR, 'nsh.json'), 'utf8'))
+  const rootPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'))
   return {
     name: nshJson.name || 'DeepChat',
     id: nshJson.id || 'com.wefonk.deepchat',
-    version: nshJson.version || '1.2.1-beta.1'
+    version: nshJson.version || rootPkg.version || '1.2.1-beta.1',
+    rootPackageVersion: rootPkg.version || null
   }
+}
+
+function copyOfficialPlugins(pluginsDestDir, opts) {
+  const pluginsSrcRoot = path.join(REPO_ROOT, 'plugins')
+  if (!fs.existsSync(pluginsSrcRoot)) return []
+
+  const platformNames =
+    opts.target === 'macos'
+      ? ['freefall', 'feishu', 'nowledge-mem', 'memcode']
+      : opts.target === 'windows'
+        ? ['cua', 'feishu', 'nowledge-mem', 'memcode']
+        : opts.arch === 'x64'
+          ? ['cua', 'feishu', 'nowledge-mem', 'memcode']
+          : ['feishu', 'nowledge-mem', 'memcode']
+
+  const targetOsKey =
+    opts.target === 'macos' ? 'darwin' : opts.target === 'windows' ? 'win32' : 'linux'
+  const assembled = []
+
+  for (const name of platformNames) {
+    const src = path.join(pluginsSrcRoot, name)
+    if (!fs.existsSync(path.join(src, 'plugin.json'))) continue
+    const dest = path.join(pluginsDestDir, name)
+    fs.mkdirSync(dest, { recursive: true })
+    for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'src') {
+        continue
+      }
+      const entrySrc = path.join(src, entry.name)
+      const entryDest = path.join(dest, entry.name)
+      if (entry.name === 'runtime' && entry.isDirectory()) {
+        // Keep only the target OS + target arch runtime directory!
+        const archRuntimeSrc = path.join(entrySrc, targetOsKey, opts.arch)
+        if (fs.existsSync(archRuntimeSrc)) {
+          copyIfExists(archRuntimeSrc, path.join(entryDest, targetOsKey, opts.arch))
+        }
+      } else {
+        copyIfExists(entrySrc, entryDest)
+      }
+    }
+    assembled.push(name)
+  }
+
+  return assembled
 }
 
 function assembleCoreAssets(coreDestDir, meta, opts) {
@@ -114,12 +204,18 @@ function assembleCoreAssets(coreDestDir, meta, opts) {
   const copied = {
     nativeRustCoreEmbedded: true,
     cli: copyIfExists(path.join(REPO_ROOT, 'out', 'cli'), path.join(coreDestDir, 'cli')),
-    bundledPlugins: copyIfExists(
-      path.join(REPO_ROOT, 'build', 'bundled-plugins'),
-      path.join(coreDestDir, 'plugins')
+    modelDb: copyIfExists(
+      path.join(REPO_ROOT, 'resources', 'model-db'),
+      path.join(coreDestDir, 'resources', 'model-db')
     ),
-    // Optional on-demand runtime binaries (e.g. runtime/node, runtime/uv) for external stdio MCP/tools.
-    runtime: copyIfExists(path.join(REPO_ROOT, 'runtime'), path.join(coreDestDir, 'runtime')),
+    acpRegistry: copyIfExists(
+      path.join(REPO_ROOT, 'resources', 'acp-registry'),
+      path.join(coreDestDir, 'resources', 'acp-registry')
+    ),
+    runtimeVersions: copyIfExists(
+      path.join(REPO_ROOT, 'resources', 'runtime-versions.json'),
+      path.join(coreDestDir, 'resources', 'runtime-versions.json')
+    ),
     skills: copyIfExists(
       path.join(REPO_ROOT, 'resources', 'skills'),
       path.join(coreDestDir, 'resources', 'skills')
@@ -127,21 +223,33 @@ function assembleCoreAssets(coreDestDir, meta, opts) {
     cdn: copyIfExists(
       path.join(REPO_ROOT, 'resources', 'cdn'),
       path.join(coreDestDir, 'resources', 'cdn')
-    )
+    ),
+    plugins: copyOfficialPlugins(path.join(coreDestDir, 'plugins'), opts),
+    // Optional on-demand runtime binaries (e.g. runtime/node, runtime/uv) for external stdio MCP/tools.
+    runtime: copyIfExists(path.join(REPO_ROOT, 'runtime'), path.join(coreDestDir, 'runtime'))
   }
 
-  // Wave 1–5 (M11–M15) guard: retired resident JS daemon, utility helpers, and DuckDB must never reappear.
-  const retiredHeadlessDir = path.join(coreDestDir, 'headless')
-  if (fs.existsSync(retiredHeadlessDir)) {
-    throw new Error(`Retired resident Headless Core directory present in bundle: ${retiredHeadlessDir}`)
+  // Wave 1–5 (M11–M15) guard: retired resident JS daemon, dim host, rtk, and DuckDB must never ship.
+  for (const retiredRel of [
+    'headless',
+    path.join('runtime', 'duckdb'),
+    path.join('runtime', 'dim'),
+    path.join('runtime', 'rtk')
+  ]) {
+    const retiredPath = path.join(coreDestDir, retiredRel)
+    if (fs.existsSync(retiredPath)) {
+      fs.rmSync(retiredPath, { recursive: true, force: true })
+    }
   }
-  const retiredDuckdbDir = path.join(coreDestDir, 'runtime', 'duckdb')
-  if (fs.existsSync(retiredDuckdbDir)) {
-    fs.rmSync(retiredDuckdbDir, { recursive: true, force: true })
+
+  // Remove empty .gitkeep files inside resources
+  const gitkeep = path.join(coreDestDir, 'resources', 'model-db', '.gitkeep')
+  if (fs.existsSync(gitkeep)) {
+    fs.rmSync(gitkeep, { force: true })
   }
 
   const provenance = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     coreMode: 'native-rust-in-process',
     appName: meta.name,
     bundleId: meta.id,
@@ -166,7 +274,7 @@ function signMacOsInsideOut(appBundlePath, signIdentity) {
     ? ['--force', '--sign', '-']
     : ['--force', '--options', 'runtime', '--timestamp', '--sign', signIdentity]
 
-  // 1. Sign nested Freefall helper if assembled
+  // 1. Sign nested Freefall helper if assembled (keep its entitlements when Developer ID signed)
   const helperApp = path.join(appBundlePath, 'Contents', 'Helpers', 'DeepChat Freefall.app')
   if (fs.existsSync(helperApp)) {
     runStep('codesign', [...commonFlags, '--deep', helperApp])
@@ -180,13 +288,9 @@ function signMacOsInsideOut(appBundlePath, signIdentity) {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name)
         if (entry.isSymbolicLink()) {
-          // Never leave stray symlinks inside a signed macOS bundle
           fs.rmSync(full, { force: true })
         } else if (entry.isDirectory()) {
           walk(full)
-        } else if (entry.name.endsWith('.duckdb_extension')) {
-          // DuckDB extensions carry a trailing metadata footer that Apple codesign rejects.
-          continue
         } else if (/\.(dylib|node|so)$/i.test(entry.name) || isMachOBinary(full)) {
           nativeFiles.push(full)
         }
@@ -207,69 +311,96 @@ function signMacOsInsideOut(appBundlePath, signIdentity) {
   runStep('codesign', ['--verify', '--deep', '--strict', appBundlePath])
 }
 
-function generateWindowsInnoExtension(outDir, meta, arch) {
-  const issPath = path.join(outDir, `DeepChat-${meta.version}-windows-${arch}.iss`)
-  const script = [
-    `; DeepChat NSH Windows Inno Setup Extension (preserves %APPDATA%\\DeepChat userData)`,
-    `[Setup]`,
-    `AppName=${meta.name}`,
-    `AppVersion=${meta.version}`,
-    `AppId={{${meta.id}}}`,
-    `DefaultDirName={autopf}\\${meta.name}`,
-    `DisableProgramGroupPage=yes`,
-    `OutputBaseFilename=DeepChat-${meta.version}-windows-${arch}-setup`,
-    `Compression=lzma2/ultra64`,
-    `SolidCompression=yes`,
-    ``,
-    `[Files]`,
-    `Source: "${meta.name}\\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs`,
-    ``,
-    `[UninstallRun]`,
-    `Filename: "{app}\\${meta.name}.exe"; Parameters: "--nsh-unregister"; Flags: runhidden; RunOnceId: "UnregisterNsh"`
-  ].join('\n')
-  fs.writeFileSync(issPath, `${script}\n`, 'utf8')
-  return issPath
+function submitNotarization(targetPath) {
+  const appleId = process.env.DEEPCHAT_APPLE_NOTARY_USERNAME
+  const teamId = process.env.DEEPCHAT_APPLE_NOTARY_TEAM_ID
+  const password = process.env.DEEPCHAT_APPLE_NOTARY_PASSWORD
+  if (appleId && teamId && password) {
+    runStep('xcrun', [
+      'notarytool',
+      'submit',
+      targetPath,
+      '--apple-id',
+      appleId,
+      '--team-id',
+      teamId,
+      '--password',
+      password,
+      '--wait'
+    ])
+  } else {
+    runStep('xcrun', [
+      'notarytool',
+      'submit',
+      targetPath,
+      '--keychain-profile',
+      process.env.APPLE_NOTARY_PROFILE || 'DeepChatNotary',
+      '--wait'
+    ])
+  }
 }
 
-function generateLinuxFlatpakExtension(outDir, meta) {
-  const manifestPath = path.join(outDir, `${meta.id}.flatpak.json`)
-  const manifest = {
-    'app-id': meta.id,
-    runtime: 'org.gnome.Platform',
-    'runtime-version': '47',
-    sdk: 'org.gnome.Sdk',
-    command: 'deepchat',
-    'finish-args': [
-      '--share=ipc',
-      '--socket=fallback-x11',
-      '--socket=wayland',
-      '--device=dri',
-      '--share=network',
-      '--talk-name=org.freedesktop.secrets',
-      '--filesystem=xdg-config/DeepChat:create'
-    ],
-    modules: [
-      {
-        name: 'deepchat-nsh',
-        buildsystem: 'simple',
-        'build-commands': [
-          'install -Dm755 DeepChat /app/bin/deepchat',
-          'cp -r core /app/share/deepchat/core'
-        ]
+function createMacDmg(appBundlePath, dmgPath, meta, signIdentity, notarize) {
+  const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'deepchat-nsh-dmg-'))
+  try {
+    const stagedApp = path.join(stagingDir, `${meta.name}.app`)
+    runStep('ditto', [appBundlePath, stagedApp])
+    fs.symlinkSync('/Applications', path.join(stagingDir, 'Applications'))
+    if (fs.existsSync(dmgPath)) {
+      fs.rmSync(dmgPath, { force: true })
+    }
+    runStep('hdiutil', [
+      'create',
+      '-volname',
+      `${meta.name} ${meta.version}`,
+      '-srcfolder',
+      stagingDir,
+      '-ov',
+      '-format',
+      'UDZO',
+      dmgPath
+    ])
+    if (signIdentity && signIdentity !== '-') {
+      runStep('codesign', ['--force', '--timestamp', '--sign', signIdentity, dmgPath])
+      if (notarize) {
+        submitNotarization(dmgPath)
+        runStep('xcrun', ['stapler', 'staple', dmgPath])
       }
-    ]
+    }
+  } finally {
+    fs.rmSync(stagingDir, { recursive: true, force: true })
   }
-  fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
-  return manifestPath
+}
+
+function writeElectronUpdaterYaml(filePath, { version, fileName, sha512, bytes, minimumSystemVersion }) {
+  const releaseDate = new Scalar(new Date().toISOString())
+  releaseDate.type = 'QUOTE_SINGLE'
+  const doc = {
+    version,
+    files: [
+      {
+        url: fileName,
+        sha512,
+        size: bytes
+      }
+    ],
+    path: fileName,
+    sha512,
+    releaseDate,
+    ...(minimumSystemVersion ? { minimumSystemVersion } : {})
+  }
+  fs.writeFileSync(filePath, stringify(doc), 'utf8')
 }
 
 export function buildPackagePlan(opts) {
   const meta = readAppMetadata()
-  const nshArch = opts.arch === 'x64' ? 'x86_64' : opts.arch
+  const nshArch = toNshArch(opts.arch)
+  const nshMacArch = opts.arch === 'x64' ? 'x86_64' : 'arm64'
   return {
     meta,
     target: opts.target,
     arch: opts.arch,
+    nshArch,
     nshPackageArgs: [
       'package',
       NSH_APP_DIR,
@@ -277,7 +408,7 @@ export function buildPackagePlan(opts) {
       opts.target,
       '-o',
       opts.outDir,
-      ...(opts.target === 'macos' ? ['--arch', nshArch] : []),
+      ...(opts.target === 'macos' ? ['--arch', nshMacArch] : []),
       ...(opts.format ? ['--format', opts.format] : [])
     ],
     coreRelativeDest:
@@ -302,66 +433,195 @@ async function main() {
     runStep('pnpm', ['run', 'nsh:locales:check'])
     runStep('pnpm', ['run', 'nsh:icons:check'])
     runStep('pnpm', ['run', 'check:core-no-electron'])
+    if (!fs.existsSync(path.join(REPO_ROOT, 'resources', 'model-db', 'providers.json'))) {
+      runStep('node', ['scripts/fetch-provider-db.mjs'])
+    }
+    if (!fs.existsSync(path.join(REPO_ROOT, 'resources', 'acp-registry', 'registry.json'))) {
+      runStep('node', ['scripts/fetch-acp-registry.mjs'])
+    }
     if (fs.existsSync(path.join(REPO_ROOT, 'scripts', 'build-cli.mjs'))) {
       runStep('pnpm', ['run', 'cli:build'])
     }
   }
 
-  // Always run `nsh package` WITHOUT `--sign` on macOS so we can inject `core/` & helpers before inside-out signing.
+  // Always run `nsh package` WITHOUT `--sign` on macOS so we inject `core/` & helpers before inside-out signing.
   runStep('nsh', plan.nshPackageArgs)
 
   const coreDest = path.join(opts.outDir, plan.coreRelativeDest)
   const provenance = assembleCoreAssets(coreDest, plan.meta, opts)
   console.log('[package-nsh] Assembled core assets:', JSON.stringify(provenance.assets))
 
+  const artifacts = []
+
   if (opts.target === 'macos') {
     const appBundle = path.join(opts.outDir, `${plan.meta.name}.app`)
-    const freefallHelperSrc = path.join(
-      REPO_ROOT,
-      'build',
-      'managed-helpers',
-      'DeepChat Freefall.app'
-    )
-    if (fs.existsSync(freefallHelperSrc)) {
-      copyIfExists(
-        freefallHelperSrc,
-        path.join(appBundle, 'Contents', 'Helpers', 'DeepChat Freefall.app')
+    const freefallCandidates = [
+      path.join(REPO_ROOT, 'build', 'managed-helpers', 'DeepChat Freefall.app'),
+      path.join(
+        REPO_ROOT,
+        'plugins',
+        'freefall',
+        'runtime',
+        'darwin',
+        opts.arch,
+        'DeepChat Freefall.app'
       )
+    ]
+    const freefallHelperSrc = freefallCandidates.find((p) => fs.existsSync(p))
+    if (freefallHelperSrc) {
+      // Preserve macOS app bundle structure & code signature layout cleanly with ditto
+      const destHelper = path.join(appBundle, 'Contents', 'Helpers', 'DeepChat Freefall.app')
+      fs.mkdirSync(path.dirname(destHelper), { recursive: true })
+      runStep('ditto', [freefallHelperSrc, destHelper])
     }
 
     if (opts.signIdentity) {
       signMacOsInsideOut(appBundle, opts.signIdentity)
     }
 
+    // 1. Legacy Electron Squirrel.Mac updater ZIP (ditto preserves signatures, resource forks & symlinks!)
+    const squirrelZipName = `${plan.meta.name}-${plan.meta.version}-mac-${opts.arch}.zip`
+    const squirrelZipPath = path.join(opts.outDir, squirrelZipName)
+    if (fs.existsSync(squirrelZipPath)) fs.rmSync(squirrelZipPath, { force: true })
+    runStep('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', appBundle, squirrelZipPath])
+
     if (opts.notarize && opts.signIdentity && opts.signIdentity !== '-') {
-      const zipPath = path.join(opts.outDir, `${plan.meta.name}-${plan.meta.version}-notarize.zip`)
-      runStep('ditto', ['-c', '-k', '--keepParent', appBundle, zipPath])
-      runStep('xcrun', [
-        'notarytool',
-        'submit',
-        zipPath,
-        '--keychain-profile',
-        process.env.APPLE_NOTARY_PROFILE || 'DeepChatNotary',
-        '--wait'
-      ])
+      submitNotarization(squirrelZipPath)
       runStep('xcrun', ['stapler', 'staple', appBundle])
       runStep('spctl', ['--assess', '--type', 'execute', '-v', appBundle])
+      // Rebuild Squirrel.Mac ZIP after stapling so notarization ticket is inside the shipped .app!
+      fs.rmSync(squirrelZipPath, { force: true })
+      runStep('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', appBundle, squirrelZipPath])
     }
 
-    // Emit update archive compatible with `nsh update-manifest`
-    const archivePath = path.join(
-      opts.outDir,
-      `${plan.meta.name}-${plan.meta.version}-macos-${opts.arch}.tar.gz`
-    )
-    runStep('tar', ['-czf', archivePath, '-C', opts.outDir, `${plan.meta.name}.app`])
-    console.log(`[package-nsh] Ready: ${appBundle} and ${archivePath}`)
+    const squirrelHashes = hashFile(squirrelZipPath)
+    artifacts.push({ role: 'electron-updater-zip', name: squirrelZipName, ...squirrelHashes })
+
+    const macYmlName = `latest-mac-${opts.arch}.yml`
+    writeElectronUpdaterYaml(path.join(opts.outDir, macYmlName), {
+      version: plan.meta.version,
+      fileName: squirrelZipName,
+      sha512: squirrelHashes.sha512,
+      bytes: squirrelHashes.bytes,
+      minimumSystemVersion: MINIMUM_DARWIN_VERSION
+    })
+
+    // 2. NSH update archive (exact `macos-<aarch64|x86_64>.tar.gz` name for `nsh update-manifest`)
+    const nshArchiveName = `${plan.meta.name}-${plan.meta.version}-macos-${plan.nshArch}.tar.gz`
+    const nshArchivePath = path.join(opts.outDir, nshArchiveName)
+    if (fs.existsSync(nshArchivePath)) fs.rmSync(nshArchivePath, { force: true })
+    runStep('tar', ['-czf', nshArchivePath, '-C', opts.outDir, `${plan.meta.name}.app`])
+    artifacts.push({ role: 'nsh-update-archive', name: nshArchiveName, ...hashFile(nshArchivePath) })
+
+    // 3. User-facing macOS DMG installer
+    if (!opts.skipDmg && commandExists('hdiutil')) {
+      const dmgName = `${plan.meta.name}-${plan.meta.version}-mac-${opts.arch}.dmg`
+      const dmgPath = path.join(opts.outDir, dmgName)
+      createMacDmg(appBundle, dmgPath, plan.meta, opts.signIdentity, opts.notarize)
+      artifacts.push({ role: 'installer-dmg', name: dmgName, ...hashFile(dmgPath) })
+    }
+
+    console.log(`[package-nsh] macOS artifacts ready in ${opts.outDir}`)
   } else if (opts.target === 'windows') {
-    const issPath = generateWindowsInnoExtension(opts.outDir, plan.meta, opts.arch)
-    console.log(`[package-nsh] Generated Inno Setup script: ${issPath}`)
+    const appDir = path.join(opts.outDir, plan.meta.name)
+    // 1. Repack NSH Windows update archive WITH `core/` assets included!
+    const nshZipName = `${plan.meta.name}-${plan.meta.version}-windows-${plan.nshArch}.zip`
+    const nshZipPath = path.join(opts.outDir, nshZipName)
+    if (fs.existsSync(nshZipPath)) fs.rmSync(nshZipPath, { force: true })
+    if (process.platform === 'win32') {
+      runStep('powershell', [
+        '-NoProfile',
+        '-Command',
+        `Compress-Archive -Path "${appDir}\\*" -DestinationPath "${nshZipPath}" -Force`
+      ])
+    } else if (commandExists('zip')) {
+      runStep('zip', ['-rq', nshZipPath, '.'], appDir)
+    }
+    if (fs.existsSync(nshZipPath)) {
+      artifacts.push({ role: 'nsh-update-archive', name: nshZipName, ...hashFile(nshZipPath) })
+    }
+
+    // 2. Build NSIS transition installer `.exe` compatible with legacy Electron `electron-updater` (`/S`)
+    const nsiScript = path.join(REPO_ROOT, 'build', 'nsis-nsh-installer.nsi')
+    const exeName = `${plan.meta.name}-${plan.meta.version}-windows-${opts.arch}.exe`
+    const exePath = path.join(opts.outDir, exeName)
+    if (commandExists('makensis')) {
+      runStep('makensis', [
+        `-DPRODUCT_NAME=${plan.meta.name}`,
+        `-DAPP_ID=${plan.meta.id}`,
+        `-DAPP_VERSION=${plan.meta.version}`,
+        `-DTARGET_ARCH=${opts.arch}`,
+        `-DSOURCE_DIR=${appDir}`,
+        `-DOUT_FILE=${exePath}`,
+        nsiScript
+      ])
+      const exeHashes = hashFile(exePath)
+      artifacts.push({ role: 'electron-updater-exe', name: exeName, ...exeHashes })
+      writeElectronUpdaterYaml(path.join(opts.outDir, `latest-win-${opts.arch}.yml`), {
+        version: plan.meta.version,
+        fileName: exeName,
+        sha512: exeHashes.sha512,
+        bytes: exeHashes.bytes
+      })
+    } else if (opts.requireInstaller) {
+      throw new Error('makensis is required to build Windows NSIS transition installer')
+    } else {
+      console.warn('[package-nsh] makensis not found; skipped Windows NSIS .exe generation.')
+    }
   } else if (opts.target === 'linux') {
-    const flatpakPath = generateLinuxFlatpakExtension(opts.outDir, plan.meta)
-    console.log(`[package-nsh] Generated Flatpak manifest: ${flatpakPath}`)
+    const appDir = path.join(opts.outDir, plan.meta.name)
+    // 1. Repack NSH Linux update archive WITH `core/` assets included!
+    const nshTarName = `${plan.meta.name}-${plan.meta.version}-linux-${plan.nshArch}.tar.gz`
+    const nshTarPath = path.join(opts.outDir, nshTarName)
+    if (fs.existsSync(nshTarPath)) fs.rmSync(nshTarPath, { force: true })
+    runStep('tar', ['-czf', nshTarPath, '-C', opts.outDir, plan.meta.name])
+    artifacts.push({ role: 'nsh-update-archive', name: nshTarName, ...hashFile(nshTarPath) })
+
+    // 2. Detect AppImage / .deb generated by `nsh package --format appimage|deb`
+    const outFiles = fs.readdirSync(opts.outDir)
+    const appImageFile = outFiles.find((f) => f.endsWith('.AppImage'))
+    if (appImageFile) {
+      const targetAppImageName = `${plan.meta.name}-${plan.meta.version}-linux-${opts.arch}.AppImage`
+      const srcPath = path.join(opts.outDir, appImageFile)
+      const destPath = path.join(opts.outDir, targetAppImageName)
+      if (srcPath !== destPath) {
+        fs.renameSync(srcPath, destPath)
+      }
+      const aiHashes = hashFile(destPath)
+      artifacts.push({ role: 'electron-updater-appimage', name: targetAppImageName, ...aiHashes })
+      const ymlName = opts.arch === 'arm64' ? 'latest-linux-arm64.yml' : 'latest-linux.yml'
+      writeElectronUpdaterYaml(path.join(opts.outDir, ymlName), {
+        version: plan.meta.version,
+        fileName: targetAppImageName,
+        sha512: aiHashes.sha512,
+        bytes: aiHashes.bytes
+      })
+    }
+    const debFile = outFiles.find((f) => f.endsWith('.deb'))
+    if (debFile) {
+      artifacts.push({
+        role: 'installer-deb',
+        name: debFile,
+        ...hashFile(path.join(opts.outDir, debFile))
+      })
+    }
   }
+
+  const packageMeta = {
+    schemaVersion: 1,
+    target: opts.target,
+    arch: opts.arch,
+    nshArch: plan.nshArch,
+    version: plan.meta.version,
+    bundleId: plan.meta.id,
+    createdAt: new Date().toISOString(),
+    artifacts
+  }
+  fs.writeFileSync(
+    path.join(opts.outDir, 'nsh-package-meta.json'),
+    `${JSON.stringify(packageMeta, null, 2)}\n`,
+    'utf8'
+  )
 }
 
 const isMain =

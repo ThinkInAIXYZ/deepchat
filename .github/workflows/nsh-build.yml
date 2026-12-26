@@ -64,5 +64,14 @@ jobs:
           cargo test --manifest-path native/deepchat-core/Cargo.toml
           cargo test --manifest-path apps/desktop-nsh/ext/deepchat-native/Cargo.toml
 
-      - name: Validate packaging assembly plan (secret-free PR check)
-        run: node scripts/package-nsh.mjs --target ${{ matrix.target }} --dry-run
+      - name: Validate packaging assembly plan & version sync (secret-free PR check)
+        run: |
+          node -e "
+            const fs = require('fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            const nsh = JSON.parse(fs.readFileSync('apps/desktop-nsh/nsh.json', 'utf8'));
+            if (pkg.version !== nsh.version) {
+              throw new Error('Version mismatch: package.json=' + pkg.version + ' vs nsh.json=' + nsh.version);
+            }
+          "
+          node scripts/package-nsh.mjs --target ${{ matrix.target }} --dry-run

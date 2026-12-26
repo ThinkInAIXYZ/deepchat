@@ -22,10 +22,18 @@ const OSCRYPT_SALT: &[u8] = b"saltysalt";
 const OSCRYPT_IV: [u8; 16] = [b' '; 16];
 const JOURNAL_FILE: &str = "nsh-secret-migration.journal.json";
 const MASTER_KEY_FALLBACK_FILE: &str = ".nsh-master-key.sealed";
+#[cfg(target_os = "windows")]
+const MASTER_KEY_DPAPI_FILE: &str = ".nsh-master-key.dpapi";
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const KEYCHAIN_SERVICE: &str = "com.wefonk.deepchat.nsh";
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const KEYCHAIN_ACCOUNT: &str = "master-key-v1";
+#[cfg(target_os = "macos")]
 const ELECTRON_KEYCHAIN_SERVICE: &str = "DeepChat Safe Storage";
+#[cfg(target_os = "macos")]
 const ELECTRON_KEYCHAIN_ACCOUNT: &str = "DeepChat";
+/// Standard Windows DPAPI CryptProtectData blob header (`dwVersion=1` + DPAPI provider GUID).
+const WINDOWS_DPAPI_HEADER: [u8; 8] = [0x01, 0x00, 0x00, 0x00, 0xD0, 0x8C, 0x9D, 0xDF];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MigrationJournal {
@@ -106,8 +114,134 @@ pub fn decrypt_electron_oscrypt(blob: &[u8], passphrase: &str, iterations: u32) 
     String::from_utf8(pt.to_vec()).map_err(|e| format!("decrypted payload is not utf-8: {e}"))
 }
 
+pub fn is_windows_dpapi_blob(raw: &[u8]) -> bool {
+    raw.len() >= 32 && raw[0..8] == WINDOWS_DPAPI_HEADER
+}
+
 pub fn is_legacy_electron_blob(raw: &[u8]) -> bool {
-    raw.len() >= 19 && (&raw[0..3] == b"v10" || &raw[0..3] == b"v11")
+    (raw.len() >= 19 && (&raw[0..3] == b"v10" || &raw[0..3] == b"v11"))
+        || is_windows_dpapi_blob(raw)
+}
+
+#[cfg(target_os = "windows")]
+mod win_dpapi {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    #[repr(C)]
+    struct DataBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
+    }
+
+    #[link(name = "crypt32")]
+    unsafe extern "system" {
+        fn CryptProtectData(
+            p_data_in: *const DataBlob,
+            sz_data_descr: *const u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut c_void,
+            p_prompt_struct: *const c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+
+        fn CryptUnprotectData(
+            p_data_in: *const DataBlob,
+            ppsz_data_descr: *mut *mut u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut c_void,
+            p_prompt_struct: *const c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
+    }
+
+    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x01;
+
+    pub fn protect(plaintext: &[u8]) -> Result<Vec<u8>, String> {
+        let mut input = plaintext.to_vec();
+        let in_blob = DataBlob {
+            cb_data: u32::try_from(input.len()).map_err(|_| "DPAPI input too large")?,
+            pb_data: input.as_mut_ptr(),
+        };
+        let mut out_blob = DataBlob {
+            cb_data: 0,
+            pb_data: ptr::null_mut(),
+        };
+        let ok = unsafe {
+            CryptProtectData(
+                &in_blob,
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 || out_blob.pb_data.is_null() {
+            return Err("Windows DPAPI CryptProtectData failed".into());
+        }
+        let result = unsafe {
+            let slice = std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize);
+            let vec = slice.to_vec();
+            LocalFree(out_blob.pb_data as *mut c_void);
+            vec
+        };
+        Ok(result)
+    }
+
+    pub fn unprotect(ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+        let mut input = ciphertext.to_vec();
+        let in_blob = DataBlob {
+            cb_data: u32::try_from(input.len()).map_err(|_| "DPAPI ciphertext too large")?,
+            pb_data: input.as_mut_ptr(),
+        };
+        let mut out_blob = DataBlob {
+            cb_data: 0,
+            pb_data: ptr::null_mut(),
+        };
+        let ok = unsafe {
+            CryptUnprotectData(
+                &in_blob,
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 || out_blob.pb_data.is_null() {
+            return Err("Windows DPAPI CryptUnprotectData failed".into());
+        }
+        let result = unsafe {
+            let slice = std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize);
+            let vec = slice.to_vec();
+            LocalFree(out_blob.pb_data as *mut c_void);
+            vec
+        };
+        Ok(result)
+    }
+}
+
+pub fn decrypt_windows_dpapi_string(blob: &[u8]) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let raw = win_dpapi::unprotect(blob)?;
+        String::from_utf8(raw).map_err(|e| format!("DPAPI decrypted payload is not utf-8: {e}"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = blob;
+        Err("Windows DPAPI decryption is only supported on Windows".into())
+    }
 }
 
 pub fn is_dcn1_blob(raw: &[u8]) -> bool {
@@ -158,6 +292,46 @@ pub fn load_or_create_master_key(user_data: &Path) -> Result<([u8; 32], String),
             rand::thread_rng().fill_bytes(&mut fresh);
             if write_macos_keychain_master_key(&fresh).is_ok() {
                 return Ok((fresh, "keychain".to_string()));
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if std::env::var("DEEPCHAT_DISABLE_OS_KEYCHAIN").ok().as_deref() != Some("1") {
+            fs::create_dir_all(user_data).map_err(|e| e.to_string())?;
+            let dpapi_file = user_data.join(MASTER_KEY_DPAPI_FILE);
+            if dpapi_file.exists() {
+                if let Ok(sealed) = fs::read(&dpapi_file) {
+                    if let Ok(plain) = win_dpapi::unprotect(&sealed) {
+                        if plain.len() == 32 {
+                            let mut key = [0u8; 32];
+                            key.copy_from_slice(&plain);
+                            return Ok((key, "dpapi".to_string()));
+                        }
+                    }
+                }
+            }
+            let mut fresh = [0u8; 32];
+            rand::thread_rng().fill_bytes(&mut fresh);
+            if let Ok(sealed) = win_dpapi::protect(&fresh) {
+                if fs::write(&dpapi_file, sealed).is_ok() {
+                    return Ok((fresh, "dpapi".to_string()));
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var("DEEPCHAT_DISABLE_OS_KEYCHAIN").ok().as_deref() != Some("1") {
+            if let Some(key) = read_linux_libsecret_master_key() {
+                return Ok((key, "gnome_libsecret".to_string()));
+            }
+            let mut fresh = [0u8; 32];
+            rand::thread_rng().fill_bytes(&mut fresh);
+            if write_linux_libsecret_master_key(&fresh).is_ok() {
+                return Ok((fresh, "gnome_libsecret".to_string()));
             }
         }
     }
@@ -263,7 +437,84 @@ fn read_electron_legacy_keychain_password() -> Option<String> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn read_linux_libsecret_master_key() -> Option<[u8; 32]> {
+    let output = std::process::Command::new("secret-tool")
+        .args([
+            "lookup",
+            "service",
+            KEYCHAIN_SERVICE,
+            "account",
+            KEYCHAIN_ACCOUNT,
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let b64 = String::from_utf8(output.stdout).ok()?;
+    let decoded = BASE64.decode(b64.trim()).ok()?;
+    if decoded.len() != 32 {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&decoded);
+    Some(key)
+}
+
+#[cfg(target_os = "linux")]
+fn write_linux_libsecret_master_key(key: &[u8; 32]) -> Result<(), String> {
+    use std::io::Write;
+    let encoded = BASE64.encode(key);
+    let mut child = std::process::Command::new("secret-tool")
+        .args([
+            "store",
+            "--label=DeepChat NSH Master Key",
+            "service",
+            KEYCHAIN_SERVICE,
+            "account",
+            KEYCHAIN_ACCOUNT,
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(encoded.as_bytes())
+            .map_err(|e| e.to_string())?;
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("secret-tool store failed".into())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_electron_legacy_keychain_password() -> Option<String> {
+    for args in [
+        ["lookup", "application", "DeepChat"].as_slice(),
+        ["lookup", "application", "deepchat"].as_slice(),
+        ["lookup", "xdg:schema", "chrome_libsecret_os_crypt_password_v2", "application", "DeepChat"].as_slice(),
+    ] {
+        if let Ok(output) = std::process::Command::new("secret-tool").args(args).output() {
+            if output.status.success() {
+                if let Ok(pass) = String::from_utf8(output.stdout) {
+                    let trimmed = pass.trim().to_string();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn read_electron_legacy_keychain_password() -> Option<String> {
     None
 }
@@ -273,6 +524,9 @@ fn candidate_secret_files(user_data: &Path) -> Vec<PathBuf> {
         user_data.join("database-security.json"),
         user_data.join("app-settings.json"),
         user_data.join("config.json"),
+        user_data.join("mcp-oauth-credentials.json"),
+        user_data.join("chatgpt-oauth-account.json"),
+        user_data.join("xai-grok-oauth.json"),
     ]
 }
 
@@ -389,8 +643,12 @@ pub fn unwrap_database_security_password(
                 return (true, Some(pt));
             }
         }
-        // 3. Fallback: direct Electron legacy OSCrypt decrypt if not yet migrated
-        if is_legacy_electron_blob(&bytes) {
+        // 3. Fallback: direct Electron legacy decrypt (Windows DPAPI or macOS/Linux OSCrypt)
+        if is_windows_dpapi_blob(&bytes) {
+            if let Ok(pt) = decrypt_windows_dpapi_string(&bytes) {
+                return (true, Some(pt));
+            }
+        } else if is_legacy_electron_blob(&bytes) {
             let pass = read_electron_legacy_keychain_password().unwrap_or_else(|| "peanuts".into());
             let iters = if &bytes[0..3] == b"v11" { 1 } else { 1003 };
             if let Ok(pt) = decrypt_electron_oscrypt(&bytes, &pass, iters) {
@@ -411,7 +669,16 @@ fn migrate_json_value(
     match val {
         Value::String(s) => {
             if let Ok(bytes) = BASE64.decode(s.trim()) {
-                if is_legacy_electron_blob(&bytes) {
+                if is_windows_dpapi_blob(&bytes) {
+                    let plaintext = decrypt_windows_dpapi_string(&bytes)?;
+                    let re_encrypted = encrypt_dcn1(new_key, &plaintext)?;
+                    let verified = decrypt_dcn1(new_key, &re_encrypted)?;
+                    if verified != plaintext {
+                        return Err("dcn1 round-trip verification mismatch".into());
+                    }
+                    *s = BASE64.encode(re_encrypted);
+                    *migrated_count += 1;
+                } else if is_legacy_electron_blob(&bytes) {
                     let iters = if &bytes[0..3] == b"v11" { 1 } else { iterations };
                     let plaintext = decrypt_electron_oscrypt(&bytes, legacy_passphrase, iters)?;
                     let re_encrypted = encrypt_dcn1(new_key, &plaintext)?;
@@ -655,5 +922,24 @@ mod tests {
 
         let (master_key, _) = load_or_create_master_key(dir.path()).unwrap();
         assert_eq!(decrypt_dcn1(&master_key, &new_bytes).unwrap(), "my-db-pass-123");
+    }
+
+    #[test]
+    fn detects_windows_dpapi_blobs_and_oauth_secret_files() {
+        let mut fake_dpapi = Vec::from(WINDOWS_DPAPI_HEADER);
+        fake_dpapi.extend_from_slice(&[0xaa; 40]);
+        assert!(is_windows_dpapi_blob(&fake_dpapi));
+        assert!(is_legacy_electron_blob(&fake_dpapi));
+
+        let dir = tempfile::tempdir().unwrap();
+        let oauth_path = dir.path().join("mcp-oauth-credentials.json");
+        fs::write(
+            &oauth_path,
+            json!({ "storage": "safeStorage", "wrapped": BASE64.encode(&fake_dpapi) }).to_string(),
+        )
+        .unwrap();
+        let status = inspect_migration_status(dir.path()).unwrap();
+        assert!(status.has_legacy_blobs);
+        assert_eq!(status.legacy_blob_count, 1);
     }
 }

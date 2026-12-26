@@ -36,10 +36,20 @@ fn resolve_app_and_resources_paths(opts: &CoreStartOptions) -> (PathBuf, PathBuf
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             if let Ok(exe) = std::env::current_exe() {
-                if let Some(macos_dir) = exe.parent() {
-                    let bundle_res = macos_dir.join("../Resources");
-                    if bundle_res.exists() {
-                        return bundle_res;
+                if let Some(exe_dir) = exe.parent() {
+                    // 1. Packaged macOS .app bundle: <App>.app/Contents/MacOS/DeepChat -> Contents/Resources
+                    let macos_res = exe_dir.join("../Resources");
+                    if macos_res.join("core").is_dir() || macos_res.join("nsh").is_dir() {
+                        return std::fs::canonicalize(&macos_res).unwrap_or(macos_res);
+                    }
+                    // 2. Packaged Windows / Linux directory or AppImage: <dir>/DeepChat(.exe) + <dir>/core
+                    if exe_dir.join("core").is_dir() {
+                        return std::fs::canonicalize(exe_dir).unwrap_or_else(|_| exe_dir.to_path_buf());
+                    }
+                    // 3. Packaged Linux .deb / Flatpak: /usr/bin/deepchat -> /usr/share/deepchat
+                    let linux_share = exe_dir.join("../share/deepchat");
+                    if linux_share.join("core").is_dir() {
+                        return std::fs::canonicalize(&linux_share).unwrap_or(linux_share);
                     }
                 }
             }
@@ -62,6 +72,24 @@ fn resolve_app_and_resources_paths(opts: &CoreStartOptions) -> (PathBuf, PathBuf
             app_path.clone()
         });
     (app_path, resources_path)
+}
+
+/// Cleans up legacy Electron `auto_update_marker.json` once NSH successfully boots into the updated build.
+fn reconcile_legacy_update_marker(user_data: &std::path::Path, current_version: &str) {
+    let marker = user_data.join("auto_update_marker.json");
+    if !marker.is_file() {
+        return;
+    }
+    if let Ok(raw) = std::fs::read_to_string(&marker) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            let marker_ver = val.get("version").and_then(Value::as_str).unwrap_or("");
+            if marker_ver.is_empty() || marker_ver == current_version {
+                let _ = std::fs::remove_file(&marker);
+                return;
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&marker);
 }
 
 pub type EventSink = Arc<dyn Fn(String) + Send + Sync + 'static>;
@@ -636,6 +664,8 @@ impl CoreSupervisor {
             }));
         }
 
+        reconcile_legacy_update_marker(&user_data, &app_version);
+
         let snap = CoreStatusSnapshot {
             state: "ready".into(),
             pid: None, // Pure in-process Rust core — zero resident Node child PID!
@@ -761,10 +791,15 @@ mod tests {
         unsafe { std::env::set_var("DEEPCHAT_DISABLE_OS_KEYCHAIN", "1") };
         let tmp = tempfile::tempdir().unwrap();
 
-        // Seed a legacy Electron 1.2.x config directory with floatingButtonEnabled=true
+        // Seed a legacy Electron 1.2.x config directory with floatingButtonEnabled=true + stale update marker
         std::fs::write(
             tmp.path().join("config.json"),
             r#"{"floatingButtonEnabled":true,"language":"zh-CN"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("auto_update_marker.json"),
+            r#"{"version":"1.2.1-beta.1","timestamp":1700000000000}"#,
         )
         .unwrap();
 
@@ -778,6 +813,10 @@ mod tests {
             .unwrap();
         let boot_ms = boot_started.elapsed().as_millis();
         assert_eq!(started["state"], "ready");
+        assert!(
+            !tmp.path().join("auto_update_marker.json").exists(),
+            "Legacy Electron auto_update_marker.json should be cleaned up on successful NSH boot"
+        );
         // Wave 5 Gate 4 Invariant: ZERO resident Node daemon child process!
         assert!(started["pid"].is_null());
         assert!(boot_ms < 2000, "Native Rust core cold start took {boot_ms}ms");

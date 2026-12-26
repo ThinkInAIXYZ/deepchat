@@ -1,0 +1,348 @@
+name: NSH Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (for example, v1.3.0 or v1.2.1-beta.2).
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nsh-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  CI: 'true'
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+jobs:
+  preflight:
+    name: nsh-release-preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      sha: ${{ steps.release.outputs.sha }}
+      version: ${{ steps.release.outputs.version }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
+
+      - name: Validate release tag, package.json, nsh.json, and CHANGELOG.md
+        id: release
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ -z "${RELEASE_TAG}" ]] || ! git check-ref-format "refs/tags/${RELEASE_TAG}" >/dev/null; then
+            echo 'Release tag is missing or invalid.' >&2
+            exit 1
+          fi
+          git fetch --force --tags origin
+          source_sha="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
+          git checkout --detach "${source_sha}"
+
+          node scripts/ci/release-preflight.mjs \
+            --tag "${RELEASE_TAG}" \
+            --source-sha "${source_sha}" \
+            --output-dir release-preflight
+
+          version="$(node -p "JSON.parse(require('fs').readFileSync('release-preflight/release-context.json', 'utf8')).version")"
+          nsh_version="$(node -p "JSON.parse(require('fs').readFileSync('apps/desktop-nsh/nsh.json', 'utf8')).version")"
+          if [[ "${version}" != "${nsh_version}" ]]; then
+            echo "apps/desktop-nsh/nsh.json version (${nsh_version}) does not match release version (${version})." >&2
+            exit 1
+          fi
+          prerelease="$(node -p "String(JSON.parse(require('fs').readFileSync('release-preflight/release-context.json', 'utf8')).prerelease)")"
+          {
+            echo "tag=${RELEASE_TAG}"
+            echo "sha=${source_sha}"
+            echo "version=${version}"
+            echo "prerelease=${prerelease}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Upload release preflight
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: deepchat-nsh-release-preflight
+          path: |
+            release-preflight/release-context.json
+            release-preflight/release-notes.md
+          if-no-files-found: error
+          overwrite: true
+
+  package-macos:
+    name: nsh-package-macos(${{ matrix.arch }})
+    needs: preflight
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x64]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          ref: ${{ needs.preflight.outputs.sha }}
+          fetch-depth: 1
+
+      - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: '24.22.1'
+          architecture: ${{ matrix.arch }}
+          package-manager-cache: false
+
+      - name: Install NSH CLI
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Import Apple Developer ID signing certificate
+        id: cert
+        if: env.CSC_LINK != '' && env.CSC_KEY_PASSWORD != ''
+        env:
+          CSC_LINK: ${{ secrets.DEEPCHAT_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.DEEPCHAT_CSC_KEY_PASS }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/deepchat-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          echo "$CSC_LINK" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$CSC_KEY_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk -F'"' '/Developer ID Application:/ { print $2; exit }')"
+          if [[ -z "$IDENTITY" ]]; then
+            echo 'Developer ID Application identity not found in imported certificate.' >&2
+            exit 1
+          fi
+          echo "identity=${IDENTITY}" >> "$GITHUB_OUTPUT"
+
+      - name: Package macOS NSH app, DMG, Squirrel.Mac ZIP, and NSH archive
+        env:
+          SIGN_IDENTITY: ${{ steps.cert.outputs.identity }}
+          DEEPCHAT_APPLE_NOTARY_USERNAME: ${{ secrets.DEEPCHAT_APPLE_NOTARY_USERNAME }}
+          DEEPCHAT_APPLE_NOTARY_TEAM_ID: ${{ secrets.DEEPCHAT_APPLE_NOTARY_TEAM_ID }}
+          DEEPCHAT_APPLE_NOTARY_PASSWORD: ${{ secrets.DEEPCHAT_APPLE_NOTARY_PASSWORD }}
+        run: |
+          sign_args=()
+          if [[ -n "$SIGN_IDENTITY" ]]; then
+            sign_args+=(--sign "$SIGN_IDENTITY")
+            if [[ -n "$DEEPCHAT_APPLE_NOTARY_USERNAME" && -n "$DEEPCHAT_APPLE_NOTARY_TEAM_ID" && -n "$DEEPCHAT_APPLE_NOTARY_PASSWORD" ]]; then
+              sign_args+=(--notarize)
+            fi
+          else
+            sign_args+=(--sign -)
+          fi
+          node scripts/package-nsh.mjs \
+            --target macos \
+            --arch "${{ matrix.arch }}" \
+            --out "dist-nsh/darwin-${{ matrix.arch }}" \
+            "${sign_args[@]}"
+
+      - name: Upload macOS NSH package
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: deepchat-nsh-darwin-${{ matrix.arch }}
+          path: dist-nsh/darwin-${{ matrix.arch }}/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  package-windows:
+    name: nsh-package-windows(${{ matrix.arch }})
+    needs: preflight
+    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-2025-vs2026' }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          ref: ${{ needs.preflight.outputs.sha }}
+          fetch-depth: 1
+
+      - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: '24.22.1'
+          architecture: ${{ matrix.arch }}
+          package-manager-cache: false
+
+      - name: Install NSH CLI and NSIS
+        shell: pwsh
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          "$env:USERPROFILE\.nsh\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+            "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Package Windows NSH zip and NSIS transition installer
+        shell: bash
+        run: |
+          node scripts/package-nsh.mjs \
+            --target windows \
+            --arch "${{ matrix.arch }}" \
+            --require-installer \
+            --out "dist-nsh/win32-${{ matrix.arch }}"
+
+      - name: Upload Windows NSH package
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: deepchat-nsh-win32-${{ matrix.arch }}
+          path: dist-nsh/win32-${{ matrix.arch }}/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  package-linux:
+    name: nsh-package-linux(${{ matrix.arch }})
+    needs: preflight
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          ref: ${{ needs.preflight.outputs.sha }}
+          fetch-depth: 1
+
+      - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: '24.22.1'
+          architecture: ${{ matrix.arch }}
+          package-manager-cache: false
+
+      - name: Install Linux GTK4 / WebKitGTK 6 / packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsecret-1-dev pkg-config fuse libfuse2
+
+      - name: Install NSH CLI
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Package Linux NSH AppImage, deb, and tar.gz
+        run: |
+          node scripts/package-nsh.mjs \
+            --target linux \
+            --arch "${{ matrix.arch }}" \
+            --format appimage \
+            --out "dist-nsh/linux-${{ matrix.arch }}"
+
+      - name: Upload Linux NSH package
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: deepchat-nsh-linux-${{ matrix.arch }}
+          path: dist-nsh/linux-${{ matrix.arch }}/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  assemble-and-publish:
+    name: nsh-assemble-and-draft-release
+    needs: [preflight, package-macos, package-windows, package-linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          ref: ${{ needs.preflight.outputs.sha }}
+          fetch-depth: 1
+
+      - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
+
+      - name: Install assembly dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Install NSH CLI
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: deepchat-nsh-release-preflight
+          path: release-preflight
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: deepchat-nsh-*
+          path: artifacts
+
+      - name: Assemble dual manifests (Electron latest*.yml + NSH latest.json) and SHA256SUMS
+        env:
+          NSH_UPDATER_SIGNING_KEY: ${{ secrets.NSH_UPDATER_SIGNING_KEY }}
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          key_args=()
+          if [[ -n "$NSH_UPDATER_SIGNING_KEY" ]]; then
+            printf '%s' "$NSH_UPDATER_SIGNING_KEY" > "$RUNNER_TEMP/nsh-updater.secret"
+            chmod 600 "$RUNNER_TEMP/nsh-updater.secret"
+            key_args+=(--nsh-key "$RUNNER_TEMP/nsh-updater.secret")
+          fi
+          node scripts/ci/assemble-nsh-release.mjs \
+            --artifacts-dir artifacts \
+            --output-dir release-assets \
+            --version "${RELEASE_VERSION}" \
+            --tag "${RELEASE_TAG}" \
+            --notes release-preflight/release-notes.md \
+            "${key_args[@]}"
+          rm -f "$RUNNER_TEMP/nsh-updater.secret"
+
+      - name: Create Draft GitHub Release
+        uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228
+        with:
+          token: ${{ github.token }}
+          tag_name: ${{ needs.preflight.outputs.tag }}
+          target_commitish: ${{ needs.preflight.outputs.sha }}
+          name: DeepChat V${{ needs.preflight.outputs.version }}
+          draft: true
+          prerelease: ${{ needs.preflight.outputs.prerelease == 'true' }}
+          files: release-assets/*
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          body_path: release-preflight/release-notes.md

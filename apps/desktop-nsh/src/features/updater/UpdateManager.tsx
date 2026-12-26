@@ -47,7 +47,18 @@ export function UpdateManager(props: UpdateManagerProps = {}) {
 
     try {
       if (nativeUpdaterConfigured) {
-        const result = await checkForUpdate({ channel: activeChannel, locale })
+        // Default feed in `nsh.json` (`updater.github`) serves stable releases.
+        // Try named `beta` channel if declared in `nsh.json`, falling back cleanly to default feed.
+        let result: AppUpdate | null
+        if (activeChannel === 'beta') {
+          try {
+            result = await checkForUpdate({ channel: 'beta', locale })
+          } catch {
+            result = await checkForUpdate({ locale })
+          }
+        } else {
+          result = await checkForUpdate({ locale })
+        }
         available.set(result)
         statusText.set(
           result
