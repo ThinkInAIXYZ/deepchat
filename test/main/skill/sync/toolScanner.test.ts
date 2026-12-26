@@ -230,4 +230,62 @@ describe('ToolScanner', () => {
       expect(result.skills).toHaveLength(0)
     })
   })
+
+  describe('frontmatter description parsing', () => {
+    const scanKiroFile = async (content: string) => {
+      vi.mocked(fs.promises.stat).mockResolvedValueOnce({
+        isDirectory: () => true
+      } as fs.Stats)
+      vi.mocked(fs.promises.readdir).mockResolvedValueOnce([
+        { name: 'skill.md', isFile: () => true, isDirectory: () => false }
+      ] as unknown as fs.Dirent[])
+      vi.mocked(fs.promises.readFile).mockResolvedValueOnce(content)
+      vi.mocked(fs.promises.stat).mockResolvedValueOnce({
+        mtime: new Date()
+      } as fs.Stats)
+
+      const result = await scanner.scanTool('kiro', '/project')
+      expect(result.skills).toHaveLength(1)
+      return result.skills[0].description
+    }
+
+    const body = '# Title\n\nBody paragraph.\n'
+
+    it('reads the description from LF frontmatter', async () => {
+      const content = '---\nname: lf\ndescription: Plain LF description\n---\n\n' + body
+      expect(await scanKiroFile(content)).toBe('Plain LF description')
+    })
+
+    it('reads the description from CRLF frontmatter', async () => {
+      const content = (
+        '---\nname: crlf\ndescription: CRLF only description\n---\n\n' + body
+      ).replace(/\n/g, '\r\n')
+      expect(await scanKiroFile(content)).toBe('CRLF only description')
+    })
+
+    it('reads the description from frontmatter with a UTF-8 BOM', async () => {
+      const content = '\uFEFF---\nname: bom\ndescription: BOM only description\n---\n\n' + body
+      expect(await scanKiroFile(content)).toBe('BOM only description')
+    })
+
+    it('reads the description from CRLF frontmatter with a UTF-8 BOM', async () => {
+      const content =
+        '\uFEFF' +
+        ('---\nname: bom\ndescription: BOM and CRLF description\n---\n\n' + body).replace(
+          /\n/g,
+          '\r\n'
+        )
+      expect(await scanKiroFile(content)).toBe('BOM and CRLF description')
+    })
+
+    it('strips quotes from a quoted description in CRLF frontmatter', async () => {
+      const content = '\uFEFF---\r\nname: quoted\r\ndescription: "Quoted description"\r\n---\r\n'
+      expect(await scanKiroFile(content)).toBe('Quoted description')
+    })
+
+    it('falls back to the first body paragraph when frontmatter has no description', async () => {
+      const content = '\uFEFF---\r\nname: nodesc\r\n---\r\n\r\n# Title\r\n\r\nBody paragraph.\r\n'
+      expect(await scanKiroFile(content)).toBe('Body paragraph.')
+    })
+  })
 })
