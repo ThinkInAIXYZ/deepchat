@@ -33,6 +33,14 @@ export function useGenerationNumericInputs(options: {
     timeout: null,
     thinkingBudget: null
   })
+  const numericInputDirty = ref<Record<GenerationNumericField, boolean>>({
+    temperature: false,
+    topP: false,
+    contextLength: false,
+    maxTokens: false,
+    timeout: false,
+    thinkingBudget: false
+  })
 
   const getCommittedNumericInputValue = (field: GenerationNumericField): string => {
     if (!localSettings.value) {
@@ -76,6 +84,7 @@ export function useGenerationNumericInputs(options: {
 
   const resetNumericInputFieldState = (field: GenerationNumericField): void => {
     clearNumericInputError(field)
+    numericInputDirty.value[field] = false
     syncNumericInputDraft(field)
   }
 
@@ -95,6 +104,7 @@ export function useGenerationNumericInputs(options: {
   const startNumericInputEdit = (field: GenerationNumericField): void => {
     activeNumericInput.value = field
     if (!hasNumericInputError(field)) {
+      numericInputDirty.value[field] = false
       syncNumericInputDraft(field)
     }
   }
@@ -104,12 +114,18 @@ export function useGenerationNumericInputs(options: {
       activeNumericInput.value = field
     }
     const nextValue = typeof value === 'string' ? value : String(value)
-    if (numericInputDrafts.value[field] !== nextValue) {
-      onDraftChange()
-    }
+    onDraftChange()
+    numericInputDirty.value[field] = true
     numericInputDrafts.value[field] = nextValue
     clearNumericInputError(field)
   }
+
+  const hasNumericInputChanged = (field: GenerationNumericField): boolean =>
+    numericInputDirty.value[field]
+
+  const hasNumericInputEdits = (): boolean =>
+    Object.values(numericInputDirty.value).some(Boolean) ||
+    Object.values(numericInputErrors.value).some(Boolean)
 
   const stopNumericInputEdit = (field: GenerationNumericField): void => {
     if (activeNumericInput.value === field) {
@@ -167,6 +183,8 @@ export function useGenerationNumericInputs(options: {
     resetNumericInputFieldState,
     resetNumericInputState,
     hasNumericInputError,
+    hasNumericInputChanged,
+    hasNumericInputEdits,
     startNumericInputEdit,
     setNumericInputDraft,
     stopNumericInputEdit,

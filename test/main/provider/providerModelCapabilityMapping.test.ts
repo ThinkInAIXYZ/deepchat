@@ -94,6 +94,34 @@ describe('ProviderSettings provider model capability mapping', () => {
     expect(storedRoute.endpointType).toBe('gemini')
   })
 
+  it('resolves a draft route when reading a model config', async () => {
+    const { ProviderSettings } = await loadProviderSettings()
+    const { ModelConfigHelper } = await import('../../../src/main/provider/modelConfig')
+    const presenter = Object.assign(Object.create(ProviderSettings.prototype), {
+      providerHelper: {
+        getProviderById: () => ({ id: 'new-api', apiType: 'new-api' })
+      },
+      providerModelHelper: {
+        getProviderModel: () => undefined,
+        getProviderModelRouteMetadata: () => undefined
+      },
+      modelConfigHelper: new ModelConfigHelper()
+    }) as InstanceType<typeof ProviderSettings>
+
+    expect(presenter.getModelConfig('route-test-model', 'new-api')).toMatchObject({
+      contextLength: 1_000_000,
+      maxTokens: 32_000
+    })
+    expect(
+      presenter.getModelConfig('route-test-model', 'new-api', undefined, undefined, {
+        endpointType: 'anthropic' as const
+      })
+    ).toMatchObject({
+      contextLength: 200_000,
+      maxTokens: 32_000
+    })
+  })
+
   it.each([
     ['provider-listed', 'xK9fQ2mZ', 'provider'],
     ['manually added', 'xK9fQ2mZ', 'custom'],

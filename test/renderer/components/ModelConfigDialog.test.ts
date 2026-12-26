@@ -38,9 +38,10 @@ type SetupOptions = {
   requestPolicy?: ModelRequestPolicy
   mode?: 'create' | 'edit'
   isCustomModel?: boolean
+  useRealInput?: boolean
   providerModels?: Array<Record<string, unknown>>
   customModels?: Array<Record<string, unknown>>
-  getModelConfig?: (...args: string[]) => Promise<Record<string, unknown>> | Record<string, unknown>
+  getModelConfig?: (...args: any[]) => Promise<Record<string, unknown>> | Record<string, unknown>
   getCapabilities?: (query: {
     providerId: string
     modelId: string
@@ -113,6 +114,9 @@ const setup = async (options: SetupOptions) => {
   }
   const modelConfigStore = {
     getModelConfig: vi
+      .fn()
+      .mockImplementation(options.getModelConfig ?? (() => Promise.resolve(defaultModelConfig))),
+    getModelConfigFresh: vi
       .fn()
       .mockImplementation(options.getModelConfig ?? (() => Promise.resolve(defaultModelConfig))),
     setModelConfig: vi.fn().mockResolvedValue(undefined),
@@ -206,7 +210,7 @@ const setup = async (options: SetupOptions) => {
         AlertDialogTitle: passthrough('AlertDialogTitle'),
         DcConfirmDialog: confirmDialogStub,
         DcButton: passthrough('Button'),
-        Input: passthrough('Input'),
+        ...(options.useRealInput ? {} : { Input: passthrough('Input') }),
         Label: passthrough('Label'),
         Switch: passthrough('Switch'),
         Select: passthrough('Select'),
@@ -221,6 +225,32 @@ const setup = async (options: SetupOptions) => {
   await flushPromises()
 
   return { wrapper, modelConfigStore, modelStore, modelClient }
+}
+
+const typeContextLength = async (
+  wrapper: Awaited<ReturnType<typeof setup>>['wrapper'],
+  value: string,
+  options: {
+    mode?: 'digits' | 'paste'
+    onStep?: (prefix: string) => Promise<void> | void
+  } = {}
+) => {
+  const input = wrapper.find('#contextLength')
+  expect(input.exists()).toBe(true)
+  await input.trigger('focus')
+  if (options.mode === 'paste') {
+    await input.setValue(value)
+    await options.onStep?.(value)
+    return input
+  }
+
+  await input.setValue('')
+  for (let index = 1; index <= value.length; index += 1) {
+    const prefix = value.slice(0, index)
+    await input.setValue(prefix)
+    await options.onStep?.(prefix)
+  }
+  return input
 }
 
 describe('ModelConfigDialog token limits', () => {
@@ -241,6 +271,672 @@ describe('ModelConfigDialog token limits', () => {
       expect(wrapper.get('#maxTokens').attributes('modelvalue')).toBe(String(output))
     }
   )
+})
+
+describe('ModelConfigDialog limit resolution for create mode', () => {
+  it('keeps the resolved limits of a manually added known model', async () => {
+    const { wrapper, modelConfigStore, modelStore } = await setup({
+      providerId: 'new-api',
+      providerApiType: 'new-api',
+      modelId: '',
+      modelName: '',
+      mode: 'create',
+      getModelConfig: () => ({ contextLength: 128_000, maxTokens: 16_384 })
+    })
+    const vm = wrapper.vm as any
+    vm.modelIdField = 'gpt-4o-mini'
+    vm.modelNameField = 'GPT-4o mini'
+    await vi.waitFor(() => expect(vm.limitResolutionStatus).toBe('ready'))
+    await flushPromises()
+
+    expect(vm.config.contextLength).toBe(128_000)
+    expect(vm.config.maxTokens).toBe(16_384)
+    expect(modelConfigStore.getModelConfigFresh).toHaveBeenLastCalledWith(
+      'gpt-4o-mini',
+      'new-api',
+      expect.objectContaining({ endpointType: 'openai' })
+    )
+
+    await vm.handleSave()
+    expect(modelStore.saveCustomModel).toHaveBeenCalledWith(
+      'new-api',
+      undefined,
+      expect.objectContaining({
+        id: 'gpt-4o-mini',
+        contextLength: 128_000,
+        maxTokens: 16_384
+      }),
+      expect.objectContaining({
+        contextLength: 128_000,
+        maxTokens: 16_384
+      })
+    )
+  })
+
+  it.each([
+    [8192, 4096],
+    [32768, 16384],
+    [48000, 24000]
+  ] as const)(
+    'derives %i output from %i when only the context is edited',
+    async (contextLength, maxTokens) => {
+      const { wrapper, modelStore } = await setup({
+        providerId: 'ollama',
+        modelId: '',
+        modelName: '',
+        mode: 'create',
+        useRealInput: true,
+        getModelConfig: () => ({
+          contextLength: 1_000_000,
+          maxTokens: 32_000,
+          derivedMaxTokens: true
+        })
+      })
+      const vm = wrapper.vm as any
+      vm.modelIdField = 'unknown-local-model'
+      vm.modelNameField = 'Unknown local model'
+      await vi.waitFor(() => expect(vm.limitResolutionStatus).toBe('ready'))
+
+      await typeContextLength(wrapper, String(contextLength))
+      expect(vm.config.contextLength).toBe(contextLength)
+      expect(vm.config.maxTokens).toBe(maxTokens)
+
+      await vm.handleSave()
+      expect(modelStore.saveCustomModel).toHaveBeenCalledWith(
+        'ollama',
+        undefined,
+        expect.objectContaining({ contextLength }),
+        expect.objectContaining({ contextLength, maxTokens, derivedMaxTokens: true })
+      )
+      expect(modelStore.saveCustomModel.mock.calls[0]![2]).not.toHaveProperty('maxTokens')
+    }
+  )
+
+  it('blocks saving until a failed limit lookup is replaced by hand-filled limits', async () => {
+    const { wrapper, modelStore } = await setup({
+      providerId: 'new-api',
+      providerApiType: 'new-api',
+      modelId: '',
+      modelName: '',
+      mode: 'create',
+      useRealInput: true,
+      getModelConfig: () => Promise.reject(new Error('limits unavailable'))
+    })
+    const vm = wrapper.vm as any
+    vm.modelIdField = 'gpt-4o-mini'
+    vm.modelNameField = 'GPT-4o mini'
+    await vi.waitFor(() => expect(vm.limitResolutionStatus).toBe('error'))
+    expect(vm.isValid).toBe(false)
+
+    await wrapper.find('#contextLength').setValue('128000')
+    await wrapper.find('#maxTokens').setValue('16384')
+    await nextTick()
+
+    expect(vm.isValid).toBe(true)
+    await vm.handleSave()
+    expect(modelStore.saveCustomModel).toHaveBeenCalledTimes(1)
+  })
+
+  it('re-resolves limits when the New API endpoint changes', async () => {
+    const getModelConfig = (
+      _modelId: string,
+      _providerId: string,
+      routeOverride?: { endpointType?: string }
+    ) =>
+      Promise.resolve(
+        routeOverride?.endpointType === 'anthropic'
+          ? { contextLength: 200_000, maxTokens: 32_000 }
+          : { contextLength: 128_000, maxTokens: 16_384 }
+      )
+    const { wrapper, modelConfigStore } = await setup({
+      providerId: 'new-api',
+      providerApiType: 'new-api',
+      modelId: '',
+      modelName: '',
+      mode: 'create',
+      getModelConfig
+    })
+    const vm = wrapper.vm as any
+    vm.modelIdField = 'gpt-4o-mini'
+    vm.modelNameField = 'GPT-4o mini'
+    await vi.waitFor(() => expect(vm.limitResolutionStatus).toBe('ready'))
+    expect(vm.config.contextLength).toBe(128_000)
+
+    vm.config.endpointType = 'anthropic'
+    await vi.waitFor(() => expect(vm.config.contextLength).toBe(200_000))
+    expect(vm.config.maxTokens).toBe(32_000)
+    expect(modelConfigStore.getModelConfigFresh).toHaveBeenLastCalledWith(
+      'gpt-4o-mini',
+      'new-api',
+      expect.objectContaining({ endpointType: 'anthropic' })
+    )
+  })
+})
+
+describe('ModelConfigDialog explicit limits', () => {
+  it.each([
+    [
+      'openai',
+      'gpt-4.1',
+      { contextLength: 128_000, maxTokens: 65_000, isUserDefined: true },
+      65_000
+    ],
+    [
+      'custom',
+      'known-small',
+      { contextLength: 16_000, maxTokens: 4096, isUserDefined: true },
+      4096
+    ],
+    ['mistral', 'voxtral-mini-latest', { contextLength: 8192, maxTokens: 8192 }, 8192]
+  ] as const)(
+    'preserves %s/%s output when only the timeout changes',
+    async (providerId, modelId, modelConfig, expectedMaxTokens) => {
+      const { wrapper, modelConfigStore } = await setup({
+        providerId,
+        modelId,
+        modelName: modelId,
+        modelConfig: { ...modelConfig }
+      })
+      const vm = wrapper.vm as any
+
+      vm.config.timeout = 12_345
+      await vm.handleSave()
+
+      expect(modelConfigStore.setModelConfig).toHaveBeenCalledWith(
+        modelId,
+        providerId,
+        expect.objectContaining({
+          contextLength: modelConfig.contextLength,
+          maxTokens: expectedMaxTokens,
+          timeout: 12_345
+        })
+      )
+    }
+  )
+
+  it('blocks saving a hand-filled output that exceeds the context', async () => {
+    const { wrapper, modelConfigStore } = await setup({
+      providerId: 'openai',
+      modelId: 'gpt-4.1',
+      modelName: 'GPT-4.1',
+      useRealInput: true
+    })
+    const vm = wrapper.vm as any
+
+    await wrapper.find('#maxTokens').setValue('32000')
+    await wrapper.find('#contextLength').setValue('8192')
+    await nextTick()
+
+    expect(vm.isValid).toBe(false)
+    expect(wrapper.text()).toContain(
+      'chat.advancedSettings.validation.maxTokensWithinContextLength'
+    )
+    await vm.handleSave()
+    expect(modelConfigStore.setModelConfig).not.toHaveBeenCalled()
+  })
+
+  it('blocks saving when the existing model config cannot be read', async () => {
+    const { wrapper, modelConfigStore } = await setup({
+      providerId: 'openai',
+      modelId: 'gpt-4.1',
+      modelName: 'GPT-4.1',
+      getModelConfig: () => Promise.reject(new Error('config read failed'))
+    })
+    const vm = wrapper.vm as any
+
+    expect(vm.isValid).toBe(false)
+    await vm.handleSave()
+    expect(modelConfigStore.setModelConfig).not.toHaveBeenCalled()
+  })
+  it('ignores stale limit responses when the model ID changes back', async () => {
+    const firstA = createDeferred<Record<string, unknown>>()
+    const secondB = createDeferred<Record<string, unknown>>()
+    const secondA = createDeferred<Record<string, unknown>>()
+    const responses = [firstA.promise, secondB.promise, secondA.promise]
+    const getModelConfig = () => responses.shift() ?? Promise.reject(new Error('unexpected call'))
+
+    const { wrapper, modelConfigStore } = await setup({
+      providerId: 'new-api',
+      providerApiType: 'new-api',
+      modelId: '',
+      modelName: '',
+      mode: 'create',
+      getModelConfig
+    })
+    const vm = wrapper.vm as any
+    vm.modelIdField = 'model-a'
+    await vi.waitFor(() => expect(modelConfigStore.getModelConfigFresh).toHaveBeenCalledTimes(1))
+
+    vm.modelIdField = 'model-b'
+    await vi.waitFor(() => expect(modelConfigStore.getModelConfigFresh).toHaveBeenCalledTimes(2))
+
+    vm.modelIdField = 'model-a'
+    await vi.waitFor(() => expect(modelConfigStore.getModelConfigFresh).toHaveBeenCalledTimes(3))
+
+    secondB.resolve({ contextLength: 200_000, maxTokens: 20_000 })
+    firstA.resolve({ contextLength: 300_000, maxTokens: 30_000 })
+    secondA.resolve({ contextLength: 128_000, maxTokens: 16_384 })
+    await flushPromises()
+
+    expect(vm.config.contextLength).toBe(128_000)
+    expect(vm.config.maxTokens).toBe(16_384)
+    expect(vm.limitResolutionStatus).toBe('ready')
+  })
+
+  it('re-resolves limits after a reset', async () => {
+    const { wrapper, modelConfigStore } = await setup({
+      providerId: 'new-api',
+      providerApiType: 'new-api',
+      modelId: 'gpt-4o-mini',
+      modelName: 'GPT-4o mini',
+      mode: 'edit',
+      isCustomModel: true,
+      modelConfig: { contextLength: 128_000, maxTokens: 16_384, isUserDefined: false }
+    })
+    const vm = wrapper.vm as any
+    expect(vm.config.contextLength).toBe(128_000)
+    expect(vm.config.maxTokens).toBe(16_384)
+
+    await vm.confirmReset()
+
+    expect(modelConfigStore.resetModelConfig).toHaveBeenCalledWith('gpt-4o-mini', 'new-api')
+    expect(vm.config.contextLength).toBe(128_000)
+    expect(vm.config.maxTokens).toBe(16_384)
+  })
+})
+
+describe('ModelConfigDialog typed context limits', () => {
+  it('keeps an explicit 4096 output while 16000 is typed to 32768', async () => {
+    const { wrapper, modelConfigStore } = await setup({
+      providerId: 'openai',
+      modelId: 'gpt-4.1',
+      modelName: 'GPT-4.1',
+      modelConfig: { contextLength: 16_000, maxTokens: 4096, isUserDefined: true },
+      useRealInput: true
+    })
+    const vm = wrapper.vm as any
+
+    await typeContextLength(wrapper, '32768', {
+      onStep: () => {
+        expect(vm.config.maxTokens).toBe(4096)
+      }
+    })
+    expect(vm.config.contextLength).toBe(32_768)
+    expect(vm.config.maxTokens).toBe(4096)
+
+    await vm.handleSave()
+    expect(modelConfigStore.setModelConfig).toHaveBeenCalledWith(
+      'gpt-4.1',
+      'openai',
+      expect.objectContaining({ contextLength: 32_768, maxTokens: 4096 })
+    )
+  })
+
+  it('keeps an explicit 65000 output while 128000 is typed to 160000', async () => {
+    const { wrapper, modelConfigStore } = await setup({
+      providerId: 'openai',
+      modelId: 'gpt-4.1',
+      modelName: 'GPT-4.1',
+      modelConfig: { contextLength: 128_000, maxTokens: 65_000, isUserDefined: true },
+      useRealInput: true
+    })
+    const vm = wrapper.vm as any
+
+    await typeContextLength(wrapper, '160000', {
+      onStep: () => {
+        expect(vm.config.maxTokens).toBe(65_000)
+      }
+    })
+    await vm.handleSave()
+
+    expect(modelConfigStore.setModelConfig).toHaveBeenCalledWith(
+      'gpt-4.1',
+      'openai',
+      expect.objectContaining({ contextLength: 160_000, maxTokens: 65_000 })
+    )
+  })
+
+  it('keeps the gpt-4o-mini 16384 output when 128000 is retyped', async () => {
+    const { wrapper, modelConfigStore } = await setup({
+      providerId: 'new-api',
+      providerApiType: 'new-api',
+      modelId: 'gpt-4o-mini',
+      modelName: 'GPT-4o mini',
+      modelConfig: { contextLength: 128_000, maxTokens: 16_384, isUserDefined: true },
+      useRealInput: true
+    })
+    const vm = wrapper.vm as any
+
+    await typeContextLength(wrapper, '128000', {
+      onStep: () => {
+        expect(vm.config.maxTokens).toBe(16_384)
+      }
+    })
+    await vm.handleSave()
+
+    expect(modelConfigStore.setModelConfig).toHaveBeenCalledWith(
+      'gpt-4o-mini',
+      'new-api',
+      expect.objectContaining({ contextLength: 128_000, maxTokens: 16_384 })
+    )
+  })
+
+  it('restores a known 8192 output when an auto window is typed from 8192 to 16384', async () => {
+    const { wrapper, modelConfigStore } = await setup({
+      providerId: 'mistral',
+      modelId: 'voxtral-mini-latest',
+      modelName: 'Voxtral Mini',
+      modelConfig: { contextLength: 8192, maxTokens: 8192, isUserDefined: false },
+      useRealInput: true
+    })
+    const vm = wrapper.vm as any
+
+    await typeContextLength(wrapper, '16384')
+    expect(vm.config.contextLength).toBe(16_384)
+    expect(vm.config.maxTokens).toBe(8192)
+
+    await vm.handleSave()
+    expect(modelConfigStore.setModelConfig).toHaveBeenCalledWith(
+      'voxtral-mini-latest',
+      'mistral',
+      expect.objectContaining({ contextLength: 16_384, maxTokens: 8192 })
+    )
+  })
+
+  it('does not copy a derived output into custom model metadata', async () => {
+    const { wrapper, modelStore } = await setup({
+      providerId: 'ollama',
+      modelId: '',
+      modelName: '',
+      mode: 'create',
+      useRealInput: true,
+      getModelConfig: () => ({
+        contextLength: 1_000_000,
+        maxTokens: 32_000,
+        derivedMaxTokens: true
+      })
+    })
+    const vm = wrapper.vm as any
+    vm.modelIdField = 'derived-custom-model'
+    vm.modelNameField = 'Derived custom model'
+    await vi.waitFor(() => expect(vm.limitResolutionStatus).toBe('ready'))
+
+    await typeContextLength(wrapper, '8192', { mode: 'paste' })
+    await vm.handleSave()
+
+    const modelPayload = modelStore.saveCustomModel.mock.calls[0]![2]
+    expect(modelPayload).toMatchObject({ contextLength: 8192 })
+    expect(modelPayload).not.toHaveProperty('maxTokens')
+    expect(modelStore.saveCustomModel).toHaveBeenCalledWith(
+      'ollama',
+      undefined,
+      modelPayload,
+      expect.objectContaining({
+        contextLength: 8192,
+        maxTokens: 4096,
+        derivedMaxTokens: true
+      })
+    )
+  })
+
+  it('keeps an explicit custom output in model metadata', async () => {
+    const { wrapper, modelStore } = await setup({
+      providerId: 'ollama',
+      modelId: '',
+      modelName: '',
+      mode: 'create',
+      useRealInput: true,
+      getModelConfig: () => ({
+        contextLength: 1_000_000,
+        maxTokens: 32_000,
+        derivedMaxTokens: true
+      })
+    })
+    const vm = wrapper.vm as any
+    vm.modelIdField = 'explicit-custom-model'
+    vm.modelNameField = 'Explicit custom model'
+    await vi.waitFor(() => expect(vm.limitResolutionStatus).toBe('ready'))
+
+    const outputInput = wrapper.find('#maxTokens')
+    await outputInput.trigger('focus')
+    await outputInput.setValue('4096')
+    await outputInput.trigger('blur')
+    await vm.handleSave()
+
+    const modelPayload = modelStore.saveCustomModel.mock.calls[0]![2]
+    expect(modelPayload).toMatchObject({ contextLength: 1_000_000, maxTokens: 4096 })
+    const configPayload = modelStore.saveCustomModel.mock.calls[0]![3]
+    expect(configPayload.maxTokens).toBe(4096)
+    expect(configPayload).not.toHaveProperty('derivedMaxTokens')
+  })
+
+  it.each(['digits', 'paste'] as const)(
+    'derives 4096 for an unknown model first set to 8192 via %s',
+    async (mode) => {
+      const { wrapper, modelConfigStore } = await setup({
+        providerId: 'ollama',
+        modelId: 'unknown-local-model',
+        modelName: 'Unknown local model',
+        modelConfig: {
+          contextLength: 1_000_000,
+          maxTokens: 32_000,
+          derivedMaxTokens: true,
+          isUserDefined: false
+        },
+        useRealInput: true
+      })
+      const vm = wrapper.vm as any
+
+      await typeContextLength(wrapper, '8192', { mode })
+      expect(vm.config.contextLength).toBe(8192)
+      expect(vm.config.maxTokens).toBe(4096)
+
+      await vm.handleSave()
+      expect(modelConfigStore.setModelConfig).toHaveBeenCalledWith(
+        'unknown-local-model',
+        'ollama',
+        expect.objectContaining({ contextLength: 8192, maxTokens: 4096 })
+      )
+    }
+  )
+
+  it('reloads the saved 8192 / 4096 pair after an auto window is saved', async () => {
+    const first = await setup({
+      providerId: 'ollama',
+      modelId: 'unknown-local-model',
+      modelName: 'Unknown local model',
+      modelConfig: {
+        contextLength: 1_000_000,
+        maxTokens: 32_000,
+        derivedMaxTokens: true,
+        isUserDefined: false
+      },
+      useRealInput: true
+    })
+    const firstVm = first.wrapper.vm as any
+
+    await typeContextLength(first.wrapper, '8192')
+    await firstVm.handleSave()
+    const saved = first.modelConfigStore.setModelConfig.mock.calls.at(-1)![2]
+    first.wrapper.unmount()
+
+    const second = await setup({
+      providerId: 'ollama',
+      modelId: 'unknown-local-model',
+      modelName: 'Unknown local model',
+      modelConfig: { ...saved, isUserDefined: true },
+      useRealInput: true
+    })
+
+    expect((second.wrapper.get('#contextLength').element as HTMLInputElement).value).toBe('8192')
+    expect((second.wrapper.get('#maxTokens').element as HTMLInputElement).value).toBe('4096')
+    expect((second.wrapper.vm as any).config.maxTokens).toBe(4096)
+  })
+
+  it('restores the original auto output when the baseline window is retyped', async () => {
+    const { wrapper } = await setup({
+      providerId: 'ollama',
+      modelId: 'unknown-local-model',
+      modelName: 'Unknown local model',
+      modelConfig: {
+        contextLength: 1_000_000,
+        maxTokens: 32_000,
+        derivedMaxTokens: true,
+        isUserDefined: false
+      },
+      useRealInput: true
+    })
+    const vm = wrapper.vm as any
+
+    await typeContextLength(wrapper, '8192')
+    expect(vm.config.maxTokens).toBe(4096)
+    await typeContextLength(wrapper, '1000000')
+    expect(vm.config.contextLength).toBe(1_000_000)
+    expect(vm.config.maxTokens).toBe(32_000)
+  })
+
+  it('keeps an explicit 65000 output when a pasted 48000 window conflicts', async () => {
+    const { wrapper, modelConfigStore } = await setup({
+      providerId: 'openai',
+      modelId: 'gpt-4.1',
+      modelName: 'GPT-4.1',
+      modelConfig: { contextLength: 128_000, maxTokens: 65_000, isUserDefined: true },
+      useRealInput: true
+    })
+    const vm = wrapper.vm as any
+
+    await typeContextLength(wrapper, '48000', { mode: 'paste' })
+    expect(vm.config.maxTokens).toBe(65_000)
+    expect(vm.isValid).toBe(false)
+    expect(wrapper.text()).toContain(
+      'chat.advancedSettings.validation.maxTokensWithinContextLength'
+    )
+
+    await vm.handleSave()
+    expect(modelConfigStore.setModelConfig).not.toHaveBeenCalled()
+  })
+
+  it('keeps an explicit 4096 output through a backspace correction', async () => {
+    const { wrapper, modelConfigStore } = await setup({
+      providerId: 'openai',
+      modelId: 'gpt-4.1',
+      modelName: 'GPT-4.1',
+      modelConfig: { contextLength: 16_000, maxTokens: 4096, isUserDefined: true },
+      useRealInput: true
+    })
+    const vm = wrapper.vm as any
+    const input = wrapper.find('#contextLength')
+
+    await input.setValue('32769')
+    expect(vm.config.maxTokens).toBe(4096)
+    await input.setValue('32768')
+    expect(vm.config.contextLength).toBe(32_768)
+    expect(vm.config.maxTokens).toBe(4096)
+
+    await vm.handleSave()
+    expect(modelConfigStore.setModelConfig).toHaveBeenCalledWith(
+      'gpt-4.1',
+      'openai',
+      expect.objectContaining({ contextLength: 32_768, maxTokens: 4096 })
+    )
+  })
+
+  it.each([
+    { contextLength: 32_768, maxTokens: 16_384, next: '8192', expected: [8192, 4096] },
+    { contextLength: 8192, maxTokens: 4096, next: '48000', expected: [48_000, 24_000] }
+  ])(
+    'keeps a derived $contextLength / $maxTokens config in sync when reopened',
+    async ({ contextLength, maxTokens, next, expected }) => {
+      const { wrapper, modelConfigStore } = await setup({
+        providerId: 'ollama',
+        modelId: 'unknown-local-model',
+        modelName: 'Unknown local model',
+        modelConfig: { contextLength, maxTokens, derivedMaxTokens: true, isUserDefined: true },
+        useRealInput: true
+      })
+      const vm = wrapper.vm as any
+
+      await typeContextLength(wrapper, next, { mode: 'paste' })
+      expect(vm.config.contextLength).toBe(expected[0])
+      expect(vm.config.maxTokens).toBe(expected[1])
+
+      await vm.handleSave()
+      expect(modelConfigStore.setModelConfig).toHaveBeenCalledWith(
+        'unknown-local-model',
+        'ollama',
+        expect.objectContaining({
+          contextLength: expected[0],
+          maxTokens: expected[1],
+          derivedMaxTokens: true
+        })
+      )
+    }
+  )
+
+  it('keeps a catalog 16384 output when the window is pasted to 24576', async () => {
+    const { wrapper, modelConfigStore } = await setup({
+      providerId: 'new-api',
+      providerApiType: 'new-api',
+      modelId: 'gpt-4o-mini',
+      modelName: 'GPT-4o mini',
+      modelConfig: { contextLength: 128_000, maxTokens: 16_384 },
+      useRealInput: true
+    })
+    const vm = wrapper.vm as any
+
+    await typeContextLength(wrapper, '24576', { mode: 'paste' })
+    expect(vm.config.contextLength).toBe(24_576)
+    expect(vm.config.maxTokens).toBe(16_384)
+
+    await vm.handleSave()
+    expect(modelConfigStore.setModelConfig).toHaveBeenCalledWith(
+      'gpt-4o-mini',
+      'new-api',
+      expect.objectContaining({ contextLength: 24_576, maxTokens: 16_384 })
+    )
+  })
+
+  it('does not treat an unmarked complete config as derived', async () => {
+    const { wrapper, modelConfigStore } = await setup({
+      providerId: 'openai',
+      modelId: 'gpt-4.1',
+      modelName: 'GPT-4.1',
+      modelConfig: { contextLength: 16_000, maxTokens: 4096, isUserDefined: false },
+      useRealInput: true
+    })
+    const vm = wrapper.vm as any
+
+    await typeContextLength(wrapper, '48000', { mode: 'paste' })
+    expect(vm.config.maxTokens).toBe(4096)
+
+    await vm.handleSave()
+    expect(modelConfigStore.setModelConfig).toHaveBeenCalledWith(
+      'gpt-4.1',
+      'openai',
+      expect.objectContaining({ contextLength: 48_000, maxTokens: 4096 })
+    )
+  })
+
+  it('keeps an unmarked 32000 output when the window grows to 48000', async () => {
+    const { wrapper, modelConfigStore } = await setup({
+      providerId: 'openai',
+      modelId: 'gpt-4.1',
+      modelName: 'GPT-4.1',
+      modelConfig: { contextLength: 128_000, maxTokens: 32_000, isUserDefined: true },
+      useRealInput: true
+    })
+    const vm = wrapper.vm as any
+
+    await typeContextLength(wrapper, '48000', { mode: 'paste' })
+    expect(vm.config.maxTokens).toBe(32_000)
+
+    await vm.handleSave()
+    expect(modelConfigStore.setModelConfig).toHaveBeenCalledWith(
+      'gpt-4.1',
+      'openai',
+      expect.objectContaining({ contextLength: 48_000, maxTokens: 32_000 })
+    )
+  })
 })
 
 describe('ModelConfigDialog confirmation labels', () => {
@@ -307,7 +1003,7 @@ describe('ModelConfigDialog reasoning portraits', () => {
     expect(modelClient.getCapabilities).toHaveBeenCalledTimes(1)
 
     const pending = createDeferred<Record<string, unknown>>()
-    modelConfigStore.getModelConfig.mockReturnValueOnce(pending.promise)
+    modelConfigStore.getModelConfigFresh.mockReturnValueOnce(pending.promise)
     await wrapper.setProps({ open: true })
     await wrapper.setProps({ open: false })
     pending.resolve({ reasoning: true })
@@ -984,7 +1680,7 @@ describe('ModelConfigDialog new-api endpoint normalization', () => {
     void (wrapper.vm as any).loadConfig()
     await nextTick()
 
-    expect(modelConfigStore.getModelConfig).toHaveBeenCalledTimes(2)
+    expect(modelConfigStore.getModelConfigFresh).toHaveBeenCalledTimes(2)
     expect((wrapper.vm as any).isLoadingModelConfig).toBe(true)
 
     firstLoad.resolve({
@@ -1057,5 +1753,109 @@ describe('ModelConfigDialog new-api endpoint normalization', () => {
     expect((wrapper.vm as any).config.endpointType).toBe('openai')
     expect((wrapper.vm as any).config.apiEndpoint).toBe(ApiEndpointType.Chat)
     expect((wrapper.vm as any).config.type).toBe(ModelType.Chat)
+  })
+})
+
+describe('ModelConfigDialog source limit conflicts', () => {
+  it('creates a catalog-matched custom model with a source conflict', async () => {
+    const { wrapper, modelStore } = await setup({
+      providerId: 'openrouter',
+      providerApiType: 'openai-compatible',
+      modelId: '',
+      modelName: '',
+      mode: 'create',
+      useRealInput: true,
+      getModelConfig: () => ({
+        contextLength: 8192,
+        maxTokens: 32_000,
+        derivedMaxTokens: false
+      })
+    })
+    const vm = wrapper.vm as any
+    vm.modelIdField = 'typesafe/jev-router'
+    vm.modelNameField = 'TypeSafe: Jev Router'
+    await vi.waitFor(() => expect(vm.limitResolutionStatus).toBe('ready'))
+
+    expect(vm.config).toMatchObject({ contextLength: 8192, maxTokens: 32_000 })
+    expect(wrapper.text()).not.toContain(
+      'chat.advancedSettings.validation.maxTokensWithinContextLength'
+    )
+
+    await vm.handleSave()
+    expect(modelStore.saveCustomModel).toHaveBeenCalledWith(
+      'openrouter',
+      undefined,
+      expect.objectContaining({
+        id: 'typesafe/jev-router',
+        contextLength: 8192,
+        maxTokens: 32_000
+      }),
+      expect.objectContaining({ contextLength: 8192, maxTokens: 32_000 })
+    )
+  })
+
+  it('saves a source-conflict model when only timeout changes', async () => {
+    const { wrapper, modelConfigStore } = await setup({
+      providerId: 'poe',
+      providerApiType: 'openai-compatible',
+      modelId: 'trytako/tako',
+      modelName: 'Tako',
+      modelConfig: {
+        contextLength: 2048,
+        maxTokens: 8192,
+        timeout: 600_000,
+        derivedMaxTokens: false,
+        isUserDefined: false
+      },
+      useRealInput: true
+    })
+    const vm = wrapper.vm as any
+    await vi.waitFor(() => expect(vm.limitResolutionStatus).toBe('ready'))
+
+    await wrapper.find('#timeout').setValue('120000')
+    expect(wrapper.text()).not.toContain(
+      'chat.advancedSettings.validation.maxTokensWithinContextLength'
+    )
+
+    await vm.handleSave()
+    expect(modelConfigStore.setModelConfig).toHaveBeenCalledWith(
+      'trytako/tako',
+      'poe',
+      expect.objectContaining({
+        contextLength: 2048,
+        maxTokens: 8192,
+        timeout: 120_000
+      })
+    )
+  })
+
+  it('still blocks a user-entered conflict and keeps the original output', async () => {
+    const { wrapper, modelStore } = await setup({
+      providerId: 'openrouter',
+      providerApiType: 'openai-compatible',
+      modelId: '',
+      modelName: '',
+      mode: 'create',
+      useRealInput: true,
+      getModelConfig: () => ({
+        contextLength: 8192,
+        maxTokens: 32_000,
+        derivedMaxTokens: false
+      })
+    })
+    const vm = wrapper.vm as any
+    vm.modelIdField = 'typesafe/jev-router'
+    vm.modelNameField = 'TypeSafe: Jev Router'
+    await vi.waitFor(() => expect(vm.limitResolutionStatus).toBe('ready'))
+
+    await typeContextLength(wrapper, '4096', { mode: 'digits' })
+    expect(vm.config.contextLength).toBe(4096)
+    expect(vm.config.maxTokens).toBe(32_000)
+    expect(wrapper.text()).toContain(
+      'chat.advancedSettings.validation.maxTokensWithinContextLength'
+    )
+
+    await vm.handleSave()
+    expect(modelStore.saveCustomModel).not.toHaveBeenCalled()
   })
 })

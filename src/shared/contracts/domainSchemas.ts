@@ -546,6 +546,7 @@ export const ModelConfigSchema = z.looseObject({
   reasoning: z.boolean(),
   type: z.enum(ModelType),
   isUserDefined: z.boolean().optional(),
+  derivedMaxTokens: z.boolean().optional(),
   thinkingBudget: z.number().int().optional(),
   reasoningEffort: ReasoningEffortSchema.optional(),
   reasoningVisibility: ReasoningVisibilitySchema.optional(),

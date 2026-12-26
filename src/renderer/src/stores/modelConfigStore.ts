@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import type { ModelConfig, IModelConfig } from '@shared/types/provider'
+import type { CapabilityRouteOverride } from '@shared/types/model-capabilities'
 import { createModelClient } from '../../api/ModelClient'
 
 export const useModelConfigStore = defineStore('modelConfig', () => {
@@ -21,9 +22,26 @@ export const useModelConfigStore = defineStore('modelConfig', () => {
     return config
   }
 
+  modelClient.onModelConfigChanged?.((payload) => {
+    if (payload.changeType === 'imported' || !payload.providerId || !payload.modelId) {
+      cache.value = {}
+      return
+    }
+    delete cache.value[getCacheKey(payload.modelId, payload.providerId)]
+  })
+
+  const getModelConfigFresh = async (
+    modelId: string,
+    providerId: string,
+    routeOverride?: CapabilityRouteOverride
+  ): Promise<ModelConfig> => {
+    return await modelClient.getModelConfig(modelId, providerId, routeOverride)
+  }
+
   const setModelConfig = async (modelId: string, providerId: string, config: ModelConfig) => {
-    await modelClient.setModelConfig(modelId, providerId, config)
-    cache.value[getCacheKey(modelId, providerId)] = config
+    const saved = await modelClient.setModelConfig(modelId, providerId, config)
+    cache.value[getCacheKey(modelId, providerId)] = saved
+    return saved
   }
 
   const resetModelConfig = async (modelId: string, providerId: string) => {
@@ -53,6 +71,7 @@ export const useModelConfigStore = defineStore('modelConfig', () => {
 
   return {
     getModelConfig,
+    getModelConfigFresh,
     setModelConfig,
     resetModelConfig,
     invalidateModelConfig,

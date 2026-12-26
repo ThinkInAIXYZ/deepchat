@@ -89,6 +89,7 @@ export interface SessionGenerationSettings {
   verbosity?: Verbosity
   imageGeneration?: ImageGenerationOptions
   videoGeneration?: VideoGenerationOptions
+  persistedMaxTokens?: number | null
 }
 
 export interface AgentTapeInfo {

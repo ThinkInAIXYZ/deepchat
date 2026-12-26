@@ -52,6 +52,7 @@ vi.mock('../../../src/main/provider/providerDbLoader', () => {
 import { ModelConfigHelper } from '../../../src/main/provider/modelConfig'
 import { modelCapabilities } from '../../../src/main/provider/modelCapabilities'
 import { resolveCapabilityIdentity } from '../../../src/main/provider/capabilityIdentity'
+import { ModelType } from '@shared/model'
 
 describe('Provider DB strict matching and user overrides', () => {
   beforeEach(() => {
@@ -333,6 +334,7 @@ describe('Provider DB strict matching and user overrides', () => {
     const cfg1 = helper.getModelConfig('partial-limit', 'test-provider')
     expect(cfg1.contextLength).toBe(16000)
     expect(cfg1.maxTokens).toBe(8000)
+    expect(cfg1.derivedMaxTokens).toBe(true)
     expect(cfg1.enableSearch).toBe(false)
     expect(cfg1.forcedSearch).toBe(false)
     expect(cfg1.searchStrategy).toBe('turbo')
@@ -340,11 +342,112 @@ describe('Provider DB strict matching and user overrides', () => {
     const cfg2 = helper.getModelConfig('no-limit', 'test-provider')
     expect(cfg2.contextLength).toBe(1_000_000)
     expect(cfg2.maxTokens).toBe(32_000)
+    expect(cfg2.derivedMaxTokens).toBe(true)
     expect(cfg2.functionCall).toBe(true)
     expect(cfg2.enableSearch).toBe(false)
     expect(cfg2.forcedSearch).toBe(false)
     expect(cfg2.searchStrategy).toBe('turbo')
   })
+
+  it('marks derived outputs separately from catalog and user limits', () => {
+    const helper = new ModelConfigHelper()
+    const baseConfig = {
+      vision: false,
+      functionCall: true,
+      reasoning: false,
+      type: ModelType.Chat,
+      isUserDefined: true
+    }
+
+    expect(helper.getModelConfig('no-limit', 'test-provider').derivedMaxTokens).toBe(true)
+    expect(helper.getModelConfig('test-model', 'test-provider').derivedMaxTokens).toBeUndefined()
+
+    helper.setModelConfig('no-limit', 'test-provider', {
+      ...baseConfig,
+      contextLength: 1_000_000,
+      maxTokens: 65_000
+    })
+    const explicitUser = helper.getModelConfig('no-limit', 'test-provider')
+    expect(explicitUser).toMatchObject({ contextLength: 1_000_000, maxTokens: 65_000 })
+    expect(explicitUser.derivedMaxTokens).toBeUndefined()
+
+    helper.setModelConfig('no-limit', 'test-provider', {
+      ...baseConfig,
+      contextLength: 16_000,
+      maxTokens: 9999,
+      derivedMaxTokens: true
+    })
+    const derivedUser = helper.getModelConfig('no-limit', 'test-provider')
+    expect(derivedUser).toMatchObject({ contextLength: 16_000, maxTokens: 8000 })
+    expect(derivedUser.derivedMaxTokens).toBe(true)
+  })
+
+  it('ignores derived custom facts when the user config is derived', () => {
+    const helper = new ModelConfigHelper()
+    helper.setModelConfig('custom-derived', 'test-provider', {
+      contextLength: 48_000,
+      maxTokens: 24_000,
+      derivedMaxTokens: true,
+      vision: false,
+      functionCall: true,
+      reasoning: false,
+      type: ModelType.Chat,
+      isUserDefined: true
+    })
+
+    const config = helper.getModelConfig('custom-derived', 'test-provider', undefined, undefined, {
+      id: 'custom-derived',
+      name: 'Custom derived',
+      providerId: 'test-provider',
+      group: 'custom',
+      isCustom: true,
+      contextLength: 8192,
+      maxTokens: 4096
+    })
+
+    expect(config).toMatchObject({ contextLength: 48_000, maxTokens: 24_000 })
+    expect(config.derivedMaxTokens).toBe(true)
+  })
+
+  it('derives a custom model output after its user config is removed', () => {
+    const helper = new ModelConfigHelper()
+
+    const config = helper.getModelConfig('custom-reset', 'test-provider', undefined, undefined, {
+      id: 'custom-reset',
+      name: 'Custom reset',
+      providerId: 'test-provider',
+      group: 'custom',
+      isCustom: true,
+      contextLength: 8192
+    })
+
+    expect(config).toMatchObject({ contextLength: 8192, maxTokens: 4096 })
+    expect(config.derivedMaxTokens).toBe(true)
+  })
+
+  it.each([
+    { contextLength: 8192, maxTokens: 32_000 },
+    { contextLength: 2048, maxTokens: 8192 }
+  ])(
+    're-reads source-conflict limits $contextLength/$maxTokens without rewriting them',
+    ({ contextLength, maxTokens }) => {
+      const helper = new ModelConfigHelper()
+      helper.setModelConfig('source-conflict', 'openrouter', {
+        contextLength,
+        maxTokens,
+        vision: false,
+        functionCall: true,
+        reasoning: false,
+        type: ModelType.Chat,
+        isUserDefined: true
+      })
+
+      const config = helper.getModelConfig('source-conflict', 'openrouter')
+
+      expect(config).toMatchObject({ contextLength, maxTokens })
+      expect(config.derivedMaxTokens).toBeUndefined()
+    }
+  )
 
   it('uses the effective context only for missing output limits', () => {
     const helper = new ModelConfigHelper()
@@ -360,6 +463,50 @@ describe('Provider DB strict matching and user overrides', () => {
     expect(resolve('partial-limit', 1_000_000).maxTokens).toBe(32_000)
     expect(resolve('no-limit', 8193).maxTokens).toBe(4096)
     expect(resolve('test-model', 1_000_000).maxTokens).toBe(2000)
+  })
+
+  it('derives an unmatched Anthropic fallback output from the supplied context', () => {
+    const helper = new ModelConfigHelper()
+    const anthropicFallback = helper.getModelConfig(
+      'claude-unmatched-window',
+      'anthropic',
+      undefined,
+      undefined,
+      {
+        id: 'claude-unmatched-window',
+        name: 'Claude unmatched window',
+        providerId: 'anthropic',
+        group: 'default',
+        contextLength: 16384
+      }
+    )
+
+    expect(anthropicFallback).toMatchObject({
+      contextLength: 16384,
+      maxTokens: 8192
+    })
+    expect(helper.getModelConfig('claude-unmatched-window', 'anthropic')).toMatchObject({
+      contextLength: 200_000,
+      maxTokens: 32_000
+    })
+  })
+
+  it('keeps resolved custom model facts above the generic fallback', () => {
+    const helper = new ModelConfigHelper()
+
+    expect(
+      helper.getModelConfig('gpt-4o-mini', 'new-api', undefined, undefined, {
+        id: 'gpt-4o-mini',
+        name: 'GPT-4o mini',
+        providerId: 'new-api',
+        group: 'custom',
+        contextLength: 128_000,
+        maxTokens: 16_384
+      })
+    ).toMatchObject({
+      contextLength: 128_000,
+      maxTokens: 16_384
+    })
   })
 
   it('uses the dominant catalog profile when limits differ but capabilities agree', () => {

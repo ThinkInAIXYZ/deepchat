@@ -310,7 +310,8 @@ export interface ProviderSettingsPort {
     modelId: string,
     providerId?: string,
     resolvedIdentity?: ResolvedCapabilityIdentity,
-    providerFacts?: MODEL_META
+    providerFacts?: MODEL_META,
+    routeOverride?: CapabilityRouteOverride
   ): ModelConfig
   setModelConfig(modelId: string, providerId: string, config: ModelConfig): void
   resetModelConfig(modelId: string, providerId: string): void
@@ -1431,7 +1432,8 @@ export class ProviderSettings implements ProviderSettingsPort {
     modelId: string,
     providerId?: string,
     resolvedIdentity?: ResolvedCapabilityIdentity,
-    providerFacts?: MODEL_META
+    providerFacts?: MODEL_META,
+    routeOverride?: CapabilityRouteOverride
   ): ModelConfig {
     const provider = providerId ? this.providerHelper?.getProviderById?.(providerId) : undefined
     return this.resolveModelConfigWithProvider(
@@ -1439,7 +1441,8 @@ export class ProviderSettings implements ProviderSettingsPort {
       providerId,
       resolvedIdentity,
       providerFacts,
-      provider
+      provider,
+      routeOverride
     )
   }
 
@@ -1448,7 +1451,8 @@ export class ProviderSettings implements ProviderSettingsPort {
     providerId: string | undefined,
     resolvedIdentity: ResolvedCapabilityIdentity | undefined,
     providerFacts: MODEL_META | undefined,
-    provider: LLM_PROVIDER | undefined
+    provider: LLM_PROVIDER | undefined,
+    routeOverride?: CapabilityRouteOverride
   ): ModelConfig {
     const capabilityProviderId = provider?.capabilityProviderId
     const rawProviderFacts =
@@ -1460,7 +1464,7 @@ export class ProviderSettings implements ProviderSettingsPort {
         ? this.resolveCapabilityRouteWithProvider(
             providerId,
             modelId,
-            undefined,
+            routeOverride,
             routeConfig,
             rawProviderFacts,
             provider
