@@ -89,6 +89,7 @@ import scrokroadIcon from '@/assets/llm-icons/scrokroad.svg?url'
 import beatapiIcon from '@/assets/llm-icons/beatapi.svg?url'
 import gutsverseIcon from '@/assets/llm-icons/gutsverse.svg?url'
 import ainestraIcon from '@/assets/llm-icons/ainestra.svg?url'
+import xinduIcon from '@/assets/llm-icons/xindu.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
 import genmagicIcon from '@/assets/llm-icons/genmagic.svg?url'
 import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
@@ -288,6 +289,7 @@ export const modelIcons = {
   beatapi: beatapiIcon,
   gutsverse: gutsverseIcon,
   ainestra: ainestraIcon,
+  xindu: xinduIcon,
   atlara: atlaraIcon,
   genmagic: genmagicIcon,
   lazu: lazuIcon,

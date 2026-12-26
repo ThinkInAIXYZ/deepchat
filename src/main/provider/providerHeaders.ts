@@ -15,6 +15,7 @@ const CROSS_ORIGIN_SENSITIVE_HEADERS = [
   'cookie',
   'host'
 ]
+const NON_FETCH_CREDENTIAL_HEADERS = ['api-key', 'x-api-key', 'x-goog-api-key']
 
 export const MASKED_PROVIDER_CUSTOM_HEADER_VALUE = '***MASKED***'
 
@@ -103,34 +104,44 @@ export async function fetchWithProviderHeaders(
   init?: RequestInit,
   fetchImpl: ProviderFetch = fetch
 ): Promise<Response> {
-  if (
-    !getValidProviderCustomHeaders(provider.customHeaders) ||
-    !isSameProviderOrigin(provider, input)
-  ) {
+  const hasCustomHeaders =
+    Boolean(getValidProviderCustomHeaders(provider.customHeaders)) &&
+    isSameProviderOrigin(provider, input)
+  const initialHeaders = mergeInputHeaders(input, init)
+  const hasNonStandardAuthHeader = NON_FETCH_CREDENTIAL_HEADERS.some((name) =>
+    initialHeaders.has(name)
+  )
+
+  if (!hasCustomHeaders && !hasNonStandardAuthHeader) {
     return fetchImpl(input, init)
   }
 
   const redirectMode = init?.redirect ?? (input instanceof Request ? input.redirect : 'follow')
   if (redirectMode !== 'follow') {
-    const headers = applyCustomHeaders(provider, input, mergeInputHeaders(input, init))
+    if (!hasCustomHeaders) {
+      return fetchImpl(input, init)
+    }
+    const headers = applyCustomHeaders(provider, input, initialHeaders)
     return fetchImpl(input instanceof Request ? input.clone() : input, { ...init, headers })
   }
 
   let currentInput = input
   let currentInit = { ...init }
+  let crossedOrigin = false
 
   for (let redirectCount = 0; ; redirectCount += 1) {
     const currentUrl = getRequestUrl(currentInput)
-    const headers = applyCustomHeaders(
-      provider,
-      currentInput,
-      mergeInputHeaders(currentInput, currentInit)
-    )
+    const headers =
+      hasCustomHeaders && !crossedOrigin
+        ? applyCustomHeaders(provider, currentInput, mergeInputHeaders(currentInput, currentInit))
+        : redirectCount === 0 && !hasCustomHeaders
+          ? currentInit.headers
+          : mergeInputHeaders(currentInput, currentInit)
     const response = await fetchImpl(
       currentInput instanceof Request ? currentInput.clone() : currentInput,
       {
         ...currentInit,
-        headers,
+        ...(headers !== undefined ? { headers } : {}),
         redirect: 'manual'
       }
     )
@@ -147,6 +158,7 @@ export async function fetchWithProviderHeaders(
     const nextUrl = new URL(location, currentUrl)
     const nextHeaders = mergeInputHeaders(currentInput, currentInit)
     if (nextUrl.origin !== currentUrl.origin) {
+      crossedOrigin = true
       stripCrossOriginHeaders(provider, nextHeaders)
     }
 

@@ -35,6 +35,18 @@ describe('ModelIcon', () => {
     expect(wrapper.get('img').attributes('src')).toBe(icon)
   })
 
+  it('gives Xindu its color mark and keeps model-family icons for its models', async () => {
+    const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
+    const xinduIcon = (await import('@/assets/llm-icons/xindu.svg?url')).default
+    const claudeIcon = (await import('@/assets/llm-icons/claude-color.svg?url')).default
+    const provider = mount(ModelIcon, { props: { modelId: 'Xindu', isDark: true } })
+    const model = mount(ModelIcon, { props: { modelId: 'claude-sonnet-4-6' } })
+
+    expect(provider.get('img').attributes('src')).toBe(xinduIcon)
+    expect(provider.get('img').classes()).not.toContain('invert')
+    expect(model.get('img').attributes('src')).toBe(claudeIcon)
+  })
+
   it('lets a model family outrank the vendor hosting it', async () => {
     const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
     const zhipuIcon = (await import('@/assets/llm-icons/zhipu-color.svg?url')).default

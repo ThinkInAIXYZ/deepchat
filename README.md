@@ -631,6 +631,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <img src="./src/renderer/src/assets/llm-icons/ainestra.svg" width="50" height="50" alt="Ainestra Cloud Icon"><br/>
       <a href="https://ainestracloud.com">Ainestra Cloud</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/xindu.svg" width="50" height="50" alt="Xindu Icon"><br/>
+      <a href="https://xindu.xyz">Xindu</a>
+    </td>
   </tr>
 
 </table>

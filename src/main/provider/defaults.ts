@@ -18,6 +18,7 @@ export const KUNAVO_BASE_URL = 'https://api.kunavo.com/v1'
 export const HOPBASE_BASE_URL = 'https://api.hop-base.com/v1'
 export const SCROKROAD_BASE_URL = 'https://api.scrokroad.com/v1'
 export const HOPSCOTCH_BASE_URL = 'https://api.hopscotchlabs.ai/v1'
+export const XINDU_BASE_URL = 'https://xindu.xyz/v1'
 
 const xiaomiTokenPlanWebsites = {
   official: 'https://platform.xiaomimimo.com/',
@@ -991,6 +992,17 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://api.ainestracloud.com/home',
       docs: 'https://docs.ainestracloud.com',
       models: 'https://ainestracloud.com/models/'
+    }
+  },
+  {
+    id: 'xindu',
+    name: 'Xindu',
+    baseUrl: XINDU_BASE_URL,
+    websites: {
+      official: 'https://xindu.xyz',
+      apiKey: 'https://xindu.xyz/console/token',
+      docs: 'https://xindu.xyz',
+      models: 'https://xindu.xyz/pricing'
     }
   },
   {
