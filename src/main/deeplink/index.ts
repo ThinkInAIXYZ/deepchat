@@ -46,6 +46,11 @@ class ProviderDeeplinkError extends Error {
   }
 }
 
+/** Reads a query with base64 values, where an unescaped "+" is a plus sign and not a space. */
+function parseBase64Query(search: string): URLSearchParams {
+  return new URLSearchParams(search.replace(/\+/g, '%2B'))
+}
+
 export class DeeplinkService {
   private startupUrl: string | null = null
   private pendingMcpInstallUrl: string | null = null
@@ -124,13 +129,13 @@ export class DeeplinkService {
         await this.handleStart(urlObj.searchParams)
       } else if (command === 'mcp') {
         if (subCommand === 'install') {
-          await this.handleMcpInstall(urlObj.searchParams)
+          await this.handleMcpInstall(parseBase64Query(urlObj.search))
         } else {
           console.warn('Unknown MCP subcommand:', subCommand)
         }
       } else if (command === 'provider') {
         if (subCommand === 'install') {
-          await this.handleProviderInstall(urlObj.searchParams)
+          await this.handleProviderInstall(parseBase64Query(urlObj.search))
         } else {
           console.warn('Unknown provider subcommand:', subCommand)
         }
