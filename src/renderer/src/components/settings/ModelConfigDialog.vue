@@ -982,9 +982,10 @@ const applyResolvedLimits = (resolved: ModelConfig) => {
   if (!maxTokensEdited.value) {
     const contextLength =
       config.value.contextLength > 0 ? config.value.contextLength : resolvedContextLength
-    config.value.maxTokens = contextLengthEdited.value
-      ? Math.max(1, Math.min(resolvedMaxTokens, Math.floor(contextLength / 2)))
-      : resolvedMaxTokens
+    config.value.maxTokens =
+      contextLength === resolvedContextLength
+        ? resolvedMaxTokens
+        : (autoOutputForContext(contextLength) ?? resolvedMaxTokens)
   }
 }
 
@@ -1371,29 +1372,34 @@ const initializeIdentityFields = () => {
   originalModelId.value = props.modelId ?? ''
 }
 
+const autoOutputForContext = (contextLength: number): number | undefined => {
+  if (!Number.isFinite(contextLength) || contextLength <= 0) {
+    return undefined
+  }
+  if (contextLength === baselineContextLength.value) {
+    return limitOutputCap.value
+  }
+  return Math.max(
+    1,
+    Math.min(
+      limitOutputCap.value,
+      AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP,
+      Math.floor(contextLength / 2)
+    )
+  )
+}
+
 const handleContextLengthInput = (event: Event) => {
   contextLengthEdited.value = true
+  if (maxTokensEdited.value || modelConfigIsUserDefined.value) {
+    return
+  }
+
   const contextLength = Number((event.target as HTMLInputElement | null)?.value)
-  if (!Number.isFinite(contextLength) || contextLength <= 0 || maxTokensEdited.value) {
-    return
+  const nextMaxTokens = autoOutputForContext(contextLength)
+  if (nextMaxTokens !== undefined) {
+    config.value.maxTokens = nextMaxTokens
   }
-
-  const outputIsAuto = !modelConfigIsUserDefined.value
-  const outputMustFit = config.value.maxTokens > contextLength
-  if (!outputMustFit && !(outputIsAuto && contextLength < baselineContextLength.value)) {
-    return
-  }
-
-  config.value.maxTokens = outputIsAuto
-    ? Math.max(
-        1,
-        Math.min(
-          limitOutputCap.value,
-          AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP,
-          Math.floor(contextLength / 2)
-        )
-      )
-    : contextLength
 }
 
 const handleMaxTokensInput = () => {
@@ -1401,29 +1407,14 @@ const handleMaxTokensInput = () => {
 }
 
 const reconcileLimitsBeforeSave = () => {
-  const contextLength = config.value.contextLength
-  if (!Number.isFinite(contextLength) || contextLength <= 0 || maxTokensEdited.value) {
+  if (maxTokensEdited.value || modelConfigIsUserDefined.value) {
     return
   }
 
-  const outputIsAuto = !modelConfigIsUserDefined.value
-  const outputMustFit = config.value.maxTokens > contextLength
-  const autoOutputShrank =
-    outputIsAuto && contextLengthEdited.value && contextLength < baselineContextLength.value
-  if (!outputMustFit && !autoOutputShrank) {
-    return
+  const nextMaxTokens = autoOutputForContext(config.value.contextLength)
+  if (nextMaxTokens !== undefined) {
+    config.value.maxTokens = nextMaxTokens
   }
-
-  config.value.maxTokens = outputIsAuto
-    ? Math.max(
-        1,
-        Math.min(
-          limitOutputCap.value,
-          AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP,
-          Math.floor(contextLength / 2)
-        )
-      )
-    : contextLength
 }
 
 let loadConfigRequestId = 0
