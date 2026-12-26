@@ -4,19 +4,22 @@ import type { UserMessageInlineItem } from '@shared/types/agent-interface'
 import {
   coreStatus,
   createFileClient,
+  createMcpClient,
   createSessionClient,
   createSkillClient,
   createWorkspaceClient,
+  offlinePreviewMode,
   showNativeOpenDialog
 } from '../../api'
 import { uiFontScale } from '../../stores/app'
 import {
+  isActiveStreaming,
   isSubmittingNewTurn,
   sendChatMessage,
   type PendingAttachment
 } from '../../stores/chatStreamStore'
 import { acpSessionCommands } from '../../stores/modelCatalogStore'
-import { selectedAgentId, selectedProjectPath } from '../../stores/projectStore'
+import { agents, selectedAgentId, selectedProjectPath } from '../../stores/projectStore'
 import {
   activeSession,
   activeSessionId,
@@ -30,10 +33,18 @@ import { pushToast, tr } from '../../ui'
 import { AttachmentShelf } from './AttachmentShelf'
 import { ComposerToolbar } from './ComposerToolbar'
 import {
+  buildOfflinePreviewAtSuggestions,
+  buildOfflinePreviewSkillSuggestions,
   buildSlashSuggestions,
   detectComposerTrigger,
-  filterSuggestions,
-  type ComposerSuggestionItem
+  filterComposerSuggestions,
+  flattenPromptResultToText,
+  MAX_AT_FILE_SUGGESTIONS,
+  MAX_AT_SESSION_SUGGESTIONS,
+  MAX_COMPOSER_SUGGESTIONS,
+  MAX_DOLLAR_SKILL_SUGGESTIONS,
+  type ComposerSuggestionItem,
+  type ComposerTriggerChar
 } from './extensions'
 import { SuggestionPopover } from './SuggestionPopover'
 
@@ -182,11 +193,24 @@ export function ChatComposer(props: ChatComposerProps = {}) {
 
   const currentAgentId = () => activeSession()?.agentId ?? selectedAgentId() ?? 'deepchat'
   const currentProjectDir = () => activeSession()?.projectDir ?? selectedProjectPath() ?? null
+  const isAcpSession = () => {
+    const sess = activeSession()
+    if (sess?.providerId === 'acp') return true
+    const agent = agents().find((a) => a.id === currentAgentId())
+    return agent?.type === 'acp'
+  }
   const isNewTurnLocked = () => !activeSessionId() && isSubmittingNewTurn()
   const draft = () => getComposerDraft(activeSessionId(), currentAgentId())
   const text = () => draft().text
   const attachments = () => draft().attachments
   const inlineItems = () => draft().inlineItems
+
+  // Short-lived in-popover caches so keystrokes filter immediately without spamming IPC.
+  let cachedSkillsKey: string | null = null
+  let cachedSkills: ComposerSuggestionItem[] | null = null
+  let cachedMcpLoaded = false
+  let cachedMcpPrompts: ComposerSuggestionItem[] = []
+  let cachedMcpTools: ComposerSuggestionItem[] = []
 
   const clearSuggestions = () => {
     suggestionQuerySeq += 1
@@ -195,6 +219,11 @@ export function ChatComposer(props: ChatComposerProps = {}) {
     suggestionsError.set(null)
     suggestionsEmptyMessage.set(null)
     highlightedIndex.set(0)
+    cachedSkillsKey = null
+    cachedSkills = null
+    cachedMcpLoaded = false
+    cachedMcpPrompts = []
+    cachedMcpTools = []
   }
 
   // Clear stale suggestions when switching session or project so old workspace files never leak (B05)
@@ -206,106 +235,129 @@ export function ChatComposer(props: ChatComposerProps = {}) {
     queueMicrotask(() => clearSuggestions())
   })
 
-  const loadDynamicSuggestions = async (
-    trigger: '@' | '/',
-    query: string,
-    subMode?: 'session' | 'skill'
-  ) => {
+  const fetchSkillSuggestions = async (): Promise<ComposerSuggestionItem[]> => {
+    const agentId = currentAgentId()
+    const projectDir = currentProjectDir()
+    const cacheKey = `${agentId}::${projectDir ?? ''}`
+    if (cachedSkillsKey === cacheKey && cachedSkills !== null) {
+      return cachedSkills
+    }
+    const skillClient = createSkillClient()
+    let rawSkills: Array<{ name: string; description?: string; disabled?: boolean }> = []
+    try {
+      rawSkills = await skillClient.getUnifiedSkillCatalog(agentId, projectDir ?? undefined)
+    } catch {
+      rawSkills = await skillClient.getAllSkills()
+    }
+    const seen = new Set<string>()
+    const mapped: ComposerSuggestionItem[] = []
+    for (const s of rawSkills ?? []) {
+      if (!s?.name || s.disabled || seen.has(s.name)) continue
+      seen.add(s.name)
+      mapped.push({
+        id: `skill-ref-${s.name}`,
+        kind: 'skill',
+        label: s.name,
+        detail: s.description || undefined,
+        insertText: '',
+        skillName: s.name,
+        inlineItem: {
+          type: 'skill',
+          offset: 0,
+          skillName: s.name
+        }
+      })
+    }
+    mapped.sort((a, b) => a.label.localeCompare(b.label))
+    cachedSkillsKey = cacheKey
+    cachedSkills = mapped
+    return mapped
+  }
+
+  const fetchMcpSlashItems = async (): Promise<{
+    prompts: ComposerSuggestionItem[]
+    tools: ComposerSuggestionItem[]
+  }> => {
+    if (cachedMcpLoaded) {
+      return { prompts: cachedMcpPrompts, tools: cachedMcpTools }
+    }
+    const mcpClient = createMcpClient()
+    const [promptsRes, toolsRes] = await Promise.allSettled([
+      mcpClient.getAllPrompts(),
+      mcpClient.getAllToolDefinitions()
+    ])
+    const prompts: ComposerSuggestionItem[] =
+      promptsRes.status === 'fulfilled'
+        ? (promptsRes.value ?? [])
+            .filter((p) => Boolean(p?.name))
+            .map((p) => ({
+              id: `prompt-${p.client?.name || 'mcp'}-${p.name}`,
+              kind: 'prompt' as const,
+              label: p.name,
+              detail: p.description || p.client?.name || undefined,
+              insertText: '',
+              promptEntry: p
+            }))
+            .sort((a, b) => a.label.localeCompare(b.label))
+        : []
+
+    const seenTools = new Set<string>()
+    const tools: ComposerSuggestionItem[] = []
+    if (toolsRes.status === 'fulfilled') {
+      for (const tool of toolsRes.value ?? []) {
+        const toolName = tool?.function?.name?.trim()
+        if (!toolName) continue
+        const serverName = tool.server?.name || 'mcp'
+        const key = `${serverName}:${toolName}`
+        if (seenTools.has(key)) continue
+        seenTools.add(key)
+        tools.push({
+          id: `tool-${serverName}-${toolName}`,
+          kind: 'tool',
+          label: toolName,
+          detail: tool.function?.description || serverName,
+          insertText: `@${toolName} `,
+          toolName
+        })
+      }
+      tools.sort((a, b) => a.label.localeCompare(b.label))
+    }
+
+    cachedMcpLoaded = true
+    cachedMcpPrompts = prompts
+    cachedMcpTools = tools
+    return { prompts, tools }
+  }
+
+  const loadDynamicSuggestions = async (trigger: ComposerTriggerChar, query: string) => {
     const seq = ++suggestionQuerySeq
     suggestionsError.set(null)
     suggestionsEmptyMessage.set(null)
 
-    if (trigger === '/') {
-      suggestionsLoading.set(false)
-      const slashItems = buildSlashSuggestions(query, acpSessionCommands())
-      suggestions.set(slashItems)
-      highlightedIndex.set(0)
-      return
-    }
-
-    if (subMode === 'session') {
-      const localMatches: ComposerSuggestionItem[] = sessions()
-        .filter(
-          (s) => s.id !== activeSessionId() && (!query || s.title.toLowerCase().includes(query))
-        )
-        .slice(0, 12)
-        .map((s) => ({
-          id: `session-ref-${s.id}`,
-          kind: 'session',
-          label: s.title,
-          detail: s.projectDir ? s.projectDir.split(/[/\\]/).pop() : 'Chat',
-          insertText: `@${s.title} `,
-          sessionId: s.id
-        }))
-      suggestions.set(localMatches)
-      highlightedIndex.set(0)
-      if (coreStatus().state === 'ready') {
-        suggestionsLoading.set(true)
-        try {
-          const candidates = await createSessionClient().searchReferenceCandidates({
-            projectDir: currentProjectDir(),
-            query,
-            excludeSessionId: activeSessionId() ?? undefined
-          })
-          if (seq !== suggestionQuerySeq) return
-          const remoteItems: ComposerSuggestionItem[] = (candidates?.items ?? [])
-            .slice(0, 15)
-            .map((item: { sessionId: string; title: string; projectDir?: string | null }) => ({
-              id: `session-ref-${item.sessionId}`,
-              kind: 'session' as const,
-              label: item.title || item.sessionId,
-              detail: item.projectDir ? item.projectDir.split(/[/\\]/).pop() : 'Session',
-              insertText: `@${item.title || item.sessionId} `,
-              sessionId: item.sessionId
-            }))
-          if (remoteItems.length > 0) {
-            suggestions.set(remoteItems)
-            highlightedIndex.set(0)
-          } else if (localMatches.length === 0) {
-            suggestionsEmptyMessage.set(tr('chat.spotlight.emptyTitle'))
-          }
-        } catch (err) {
-          if (seq === suggestionQuerySeq && localMatches.length === 0) {
-            suggestionsError.set(err instanceof Error ? err.message : String(err))
-          }
-        } finally {
-          if (seq === suggestionQuerySeq) suggestionsLoading.set(false)
+    if (trigger === '$') {
+      if (offlinePreviewMode()) {
+        suggestionsLoading.set(false)
+        const previewSkills = buildOfflinePreviewSkillSuggestions(query)
+        suggestions.set(previewSkills)
+        highlightedIndex.set(0)
+        if (previewSkills.length === 0) {
+          suggestionsEmptyMessage.set(tr('chat.spotlight.emptyTitle'))
         }
+        return
       }
-      return
-    }
 
-    if (subMode === 'skill') {
       if (coreStatus().state !== 'ready') {
         suggestions.set([])
         suggestionsLoading.set(false)
         return
       }
-      suggestionsLoading.set(true)
+
+      const needsFetch = cachedSkills === null
+      if (needsFetch) suggestionsLoading.set(true)
       try {
-        const allSkills = await createSkillClient().getAllSkills()
+        const allSkills = await fetchSkillSuggestions()
         if (seq !== suggestionQuerySeq) return
-        const filtered = (allSkills ?? [])
-          .filter(
-            (s) =>
-              !s.disabled &&
-              (!query ||
-                s.name.toLowerCase().includes(query) ||
-                (s.description && s.description.toLowerCase().includes(query)))
-          )
-          .slice(0, 12)
-          .map((s) => ({
-            id: `skill-ref-${s.name}`,
-            kind: 'skill' as const,
-            label: s.name,
-            detail: s.description || 'Skill',
-            insertText: `@${s.name} `,
-            inlineItem: {
-              type: 'skill' as const,
-              offset: 0,
-              skillName: s.name
-            }
-          }))
+        const filtered = filterComposerSuggestions(allSkills, query, MAX_DOLLAR_SKILL_SUGGESTIONS)
         suggestions.set(filtered)
         highlightedIndex.set(0)
         if (filtered.length === 0) {
@@ -322,74 +374,212 @@ export function ChatComposer(props: ChatComposerProps = {}) {
       return
     }
 
-    // Standard `@` trigger: show matching static mentions immediately, then query real workspace files (B05)
-    const baseItems = filterSuggestions('@', query)
-    suggestions.set(baseItems)
-    highlightedIndex.set(0)
+    if (trigger === '/') {
+      const sid = activeSessionId()
+      const acp = isAcpSession()
+      const generating = isActiveStreaming()
+      const acpCmds = acpSessionCommands()
 
-    const rootDir = currentProjectDir()
-    if (coreStatus().state === 'ready' && rootDir) {
-      suggestionsLoading.set(true)
-      try {
-        const workspaceClient = createWorkspaceClient()
-        if (!registeredMentionWorkspaces.has(rootDir)) {
-          await workspaceClient.registerWorkspace(rootDir, 'workspace')
-          registeredMentionWorkspaces.add(rootDir)
-        }
-        if (seq !== suggestionQuerySeq) return
-        let rawFiles = query
-          ? await workspaceClient.searchFiles(rootDir, query)
-          : await workspaceClient.readDirectory(rootDir)
-        if (seq !== suggestionQuerySeq) return
-
-        // If query matched nothing via searchFiles (e.g. cold index), fall back to shallow directory prefix filter
-        if (query && (!rawFiles || rawFiles.length === 0)) {
-          const dirEntries = await workspaceClient.readDirectory(rootDir).catch(() => [])
-          if (seq !== suggestionQuerySeq) return
-          const lowerQ = query.toLowerCase()
-          rawFiles = dirEntries.filter(
-            (node) =>
-              node.name.toLowerCase().includes(lowerQ) || node.path.toLowerCase().includes(lowerQ)
-          )
-        }
-
-        const fileItems: ComposerSuggestionItem[] = (rawFiles ?? [])
-          .filter((node) => !node.isDirectory && node.path)
-          .slice(0, 15)
-          .map((node) => {
-            const rel = toRelativeWorkspacePath(node.path, rootDir)
-            return {
-              id: `file-ref-${rel}`,
-              kind: 'file' as const,
-              label: node.name || rel.split(/[/\\]/).pop() || rel,
-              detail: rel,
-              insertText: `@${rel} `,
-              filePath: node.path,
-              relativePath: rel,
-              inlineItem: {
-                type: 'file-reference' as const,
-                offset: 0,
-                filePath: node.path,
-                relativePath: rel
-              }
-            }
-          })
-        const combined = [...fileItems, ...baseItems]
-        suggestions.set(combined)
+      if (offlinePreviewMode()) {
+        suggestionsLoading.set(false)
+        const previewItems = buildSlashSuggestions({
+          query,
+          sessionId: sid ?? '__preview__',
+          isAcpSession: acp,
+          isGenerating: false,
+          acpCommands: acpCmds,
+          skills: buildOfflinePreviewSkillSuggestions('')
+        })
+        suggestions.set(previewItems)
         highlightedIndex.set(0)
-        if (combined.length === 0 && query) {
-          suggestionsEmptyMessage.set(tr('chat.workspace.files.empty'))
+        if (previewItems.length === 0) {
+          suggestionsEmptyMessage.set(tr('chat.spotlight.emptyTitle'))
+        }
+        return
+      }
+
+      // Render synchronous commands immediately while skills/prompts/tools hydrate in parallel.
+      const initialSlash = buildSlashSuggestions({
+        query,
+        sessionId: sid,
+        isAcpSession: acp,
+        isGenerating: generating,
+        acpCommands: acpCmds,
+        skills: cachedSkills ?? [],
+        prompts: cachedMcpPrompts,
+        tools: cachedMcpTools
+      })
+      suggestions.set(initialSlash)
+      highlightedIndex.set(0)
+
+      if (coreStatus().state !== 'ready') {
+        suggestionsLoading.set(false)
+        if (initialSlash.length === 0) {
+          suggestionsEmptyMessage.set(tr('chat.spotlight.emptyTitle'))
+        }
+        return
+      }
+
+      const needsFetch = cachedSkills === null || !cachedMcpLoaded
+      if (needsFetch) suggestionsLoading.set(true)
+      try {
+        const [skillsRes, mcpRes] = await Promise.allSettled([
+          fetchSkillSuggestions(),
+          fetchMcpSlashItems()
+        ])
+        if (seq !== suggestionQuerySeq) return
+        const skillItems = skillsRes.status === 'fulfilled' ? skillsRes.value : []
+        const promptItems = mcpRes.status === 'fulfilled' ? mcpRes.value.prompts : []
+        const toolItems = mcpRes.status === 'fulfilled' ? mcpRes.value.tools : []
+        const fullSlash = buildSlashSuggestions({
+          query,
+          sessionId: sid,
+          isAcpSession: acp,
+          isGenerating: generating,
+          acpCommands: acpCmds,
+          skills: skillItems,
+          prompts: promptItems,
+          tools: toolItems
+        })
+        suggestions.set(fullSlash)
+        highlightedIndex.set(0)
+        if (fullSlash.length === 0) {
+          suggestionsEmptyMessage.set(tr('chat.spotlight.emptyTitle'))
         }
       } catch (err) {
-        registeredMentionWorkspaces.delete(rootDir)
-        if (seq === suggestionQuerySeq) {
+        if (seq === suggestionQuerySeq && initialSlash.length === 0) {
           suggestionsError.set(err instanceof Error ? err.message : String(err))
         }
       } finally {
         if (seq === suggestionQuerySeq) suggestionsLoading.set(false)
       }
-    } else if (baseItems.length === 0 && query) {
-      suggestionsEmptyMessage.set(tr('chat.spotlight.emptyTitle'))
+      return
+    }
+
+    // Standard `@` trigger: grouped Files + Sessions queried in parallel (matching Electron).
+    if (offlinePreviewMode()) {
+      suggestionsLoading.set(false)
+      const localOther = sessions().filter((s) => s.id !== activeSessionId())
+      const previewAt = buildOfflinePreviewAtSuggestions(query, localOther)
+      suggestions.set(previewAt)
+      highlightedIndex.set(0)
+      if (previewAt.length === 0) {
+        suggestionsEmptyMessage.set(tr('chat.spotlight.emptyTitle'))
+      }
+      return
+    }
+
+    if (coreStatus().state !== 'ready') {
+      suggestions.set([])
+      suggestionsLoading.set(false)
+      return
+    }
+
+    const rootDir = currentProjectDir()
+    const acp = isAcpSession()
+    const sid = activeSessionId()
+
+    const fetchWorkspaceFiles = async (): Promise<ComposerSuggestionItem[]> => {
+      if (!rootDir) return []
+      const workspaceClient = createWorkspaceClient()
+      if (!registeredMentionWorkspaces.has(rootDir)) {
+        await workspaceClient.registerWorkspace(rootDir, acp ? 'workdir' : 'workspace')
+        registeredMentionWorkspaces.add(rootDir)
+      }
+      let rawFiles = query
+        ? await workspaceClient.searchFiles(rootDir, query)
+        : await workspaceClient.searchFiles(rootDir, '**/*').catch(() => [])
+      if (!rawFiles || rawFiles.length === 0) {
+        const dirEntries = await workspaceClient.readDirectory(rootDir).catch(() => [])
+        const lowerQ = query.toLowerCase()
+        rawFiles = lowerQ
+          ? dirEntries.filter(
+              (node) =>
+                node.name.toLowerCase().includes(lowerQ) || node.path.toLowerCase().includes(lowerQ)
+            )
+          : dirEntries
+      }
+      return (rawFiles ?? [])
+        .filter((node) => !node.isDirectory && node.path)
+        .slice(0, MAX_AT_FILE_SUGGESTIONS)
+        .map((node) => {
+          const rel = toRelativeWorkspacePath(node.path, rootDir)
+          return {
+            id: `file-ref-${rel}`,
+            kind: 'file' as const,
+            label: node.name || rel.split(/[/\\]/).pop() || rel,
+            detail: rel,
+            insertText: `@${rel} `,
+            filePath: node.path,
+            relativePath: rel,
+            inlineItem: {
+              type: 'file-reference' as const,
+              offset: 0,
+              filePath: node.path,
+              relativePath: rel
+            }
+          }
+        })
+    }
+
+    const fetchReferenceSessions = async (): Promise<ComposerSuggestionItem[]> => {
+      if (acp) return []
+      const candidates = await createSessionClient().searchReferenceCandidates({
+        projectDir: rootDir,
+        query,
+        excludeSessionId: sid ?? undefined
+      })
+      return (candidates?.items ?? [])
+        .slice(0, MAX_AT_SESSION_SUGGESTIONS)
+        .map(
+          (item: {
+            sessionId: string
+            title: string
+            projectDir?: string | null
+            agentId?: string
+          }) => ({
+            id: `session-ref-${item.sessionId}`,
+            kind: 'session' as const,
+            label: item.title || item.sessionId,
+            detail: item.projectDir
+              ? item.projectDir.split(/[/\\]/).pop()
+              : item.agentId || 'DeepChat',
+            insertText: `@${item.title || item.sessionId} `,
+            sessionId: item.sessionId
+          })
+        )
+    }
+
+    suggestionsLoading.set(true)
+    try {
+      const [filesRes, sessionsRes] = await Promise.allSettled([
+        fetchWorkspaceFiles(),
+        fetchReferenceSessions()
+      ])
+      if (seq !== suggestionQuerySeq) return
+
+      if (filesRes.status === 'rejected' && rootDir) {
+        registeredMentionWorkspaces.delete(rootDir)
+      }
+
+      const fileItems = filesRes.status === 'fulfilled' ? filesRes.value : []
+      const sessionItems = sessionsRes.status === 'fulfilled' ? sessionsRes.value : []
+      const combined = [...fileItems, ...sessionItems].slice(0, MAX_COMPOSER_SUGGESTIONS)
+      suggestions.set(combined)
+      highlightedIndex.set(0)
+
+      if (combined.length === 0) {
+        if (filesRes.status === 'rejected' && sessionsRes.status === 'rejected') {
+          const reason = filesRes.reason
+          suggestionsError.set(reason instanceof Error ? reason.message : String(reason))
+        } else if (!rootDir && acp) {
+          suggestionsEmptyMessage.set(tr('chat.workspace.files.empty'))
+        } else {
+          suggestionsEmptyMessage.set(tr('chat.spotlight.emptyTitle'))
+        }
+      }
+    } finally {
+      if (seq === suggestionQuerySeq) suggestionsLoading.set(false)
     }
   }
 
@@ -398,7 +588,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
     updateComposerDraft(activeSessionId(), (prev) => ({ ...prev, text: next }), currentAgentId())
     const trig = detectComposerTrigger(next)
     if (trig) {
-      void loadDynamicSuggestions(trig.trigger, trig.query, trig.subMode)
+      void loadDynamicSuggestions(trig.trigger, trig.query)
     } else {
       clearSuggestions()
     }
@@ -457,14 +647,94 @@ export function ChatComposer(props: ChatComposerProps = {}) {
       return
     }
 
-    if (item.id === 'mention-session') {
-      const replaced = current.replace(/(^|\s)@[^\s]*$/, '$1@session:')
-      updateText(replaced)
+    if (item.kind === 'skill') {
+      const skillName = (item.skillName || item.label).trim()
+      const stripped = current.replace(/(^|\s)[/$][^\s]*$/, '$1')
+      const nextText = stripped.trim() ? stripped : ''
+      clearSuggestions()
+      updateComposerDraft(
+        sid,
+        (prev) => {
+          const alreadyPresent = prev.inlineItems.some(
+            (existing) => existing.type === 'skill' && existing.skillName === skillName
+          )
+          return {
+            ...prev,
+            text: nextText,
+            inlineItems:
+              skillName && !alreadyPresent
+                ? [
+                    ...prev.inlineItems,
+                    {
+                      type: 'skill',
+                      offset: nextText.length,
+                      skillName
+                    }
+                  ]
+                : prev.inlineItems
+          }
+        },
+        aid
+      )
+      if (sid && skillName && coreStatus().state === 'ready') {
+        try {
+          const skillClient = createSkillClient()
+          const active: string[] = await skillClient.getActiveSkills(sid).catch((): string[] => [])
+          if (!active.includes(skillName)) {
+            await skillClient.setActiveSkills(sid, [...active, skillName])
+          }
+        } catch (error) {
+          pushToast({
+            title: tr('common.error.operationFailed'),
+            description: error instanceof Error ? error.message : String(error),
+            tone: 'error',
+            durationMs: 3000
+          })
+        }
+      }
       return
     }
-    if (item.id === 'mention-skill') {
-      const replaced = current.replace(/(^|\s)@[^\s]*$/, '$1@skill:')
-      updateText(replaced)
+
+    if (item.kind === 'prompt') {
+      const stripped = current.replace(/(^|\s)\/[^\s]*$/, '$1')
+      const nextText = stripped.trim() ? stripped : ''
+      updateComposerDraft(sid, (prev) => ({ ...prev, text: nextText }), aid)
+      clearSuggestions()
+      if (item.promptEntry && coreStatus().state === 'ready') {
+        try {
+          const result = await createMcpClient().getPrompt(item.promptEntry)
+          const flattened = flattenPromptResultToText(result)
+          if (flattened) {
+            updateComposerDraft(
+              sid,
+              (prev) => {
+                const base = prev.text
+                const sep = base && !/\s$/.test(base) ? ' ' : ''
+                return { ...prev, text: `${base}${sep}${flattened} ` }
+              },
+              aid
+            )
+          }
+        } catch (error) {
+          pushToast({
+            title: tr('common.error.operationFailed'),
+            description: error instanceof Error ? error.message : String(error),
+            tone: 'error',
+            durationMs: 3000
+          })
+        }
+      }
+      return
+    }
+
+    if (item.kind === 'tool') {
+      const toolInsert = item.insertText || `@${item.toolName || item.label} `
+      const replaced = current.replace(
+        /(^|\s)\/[^\s]*$/,
+        (_m, lead: string) => `${lead}${toolInsert}`
+      )
+      updateComposerDraft(sid, (prev) => ({ ...prev, text: replaced }), aid)
+      clearSuggestions()
       return
     }
 
@@ -495,30 +765,51 @@ export function ChatComposer(props: ChatComposerProps = {}) {
           projectDir: currentProjectDir()
         } as UserMessageInlineItem
       }
-      const replaced = current.replace(/(^|\s)@[^\s]*$/, `$1${item.insertText}`)
+      const replaced = current.replace(
+        /(^|\s)@[^\s]*$/,
+        (_m, lead: string) => `${lead}${item.insertText}`
+      )
       updateComposerDraft(
         sid,
-        (prev) => ({
-          ...prev,
-          text: replaced,
-          inlineItems: [...prev.inlineItems, resolvedRef!]
-        }),
+        (prev) => {
+          const alreadyPresent = prev.inlineItems.some(
+            (existing) => existing.type === 'session' && existing.sessionId === item.sessionId
+          )
+          return {
+            ...prev,
+            text: replaced,
+            inlineItems: alreadyPresent ? prev.inlineItems : [...prev.inlineItems, resolvedRef!]
+          }
+        },
         aid
       )
       clearSuggestions()
       return
     }
 
-    const replaced = current.replace(/(^|\s)[@/][^\s]*$/, `$1${item.insertText}`)
+    const replaced = current.replace(
+      /(^|\s)[@/$][^\s]*$/,
+      (_m, lead: string) => `${lead}${item.insertText}`
+    )
     updateComposerDraft(
       sid,
-      (prev) => ({
-        ...prev,
-        text: replaced,
-        inlineItems: item.inlineItem
-          ? [...prev.inlineItems, { ...item.inlineItem, offset: replaced.length }]
-          : prev.inlineItems
-      }),
+      (prev) => {
+        if (!item.inlineItem) {
+          return { ...prev, text: replaced }
+        }
+        const alreadyPresent =
+          item.inlineItem.type === 'file-reference' &&
+          prev.inlineItems.some(
+            (existing) => existing.type === 'file-reference' && existing.filePath === item.filePath
+          )
+        return {
+          ...prev,
+          text: replaced,
+          inlineItems: alreadyPresent
+            ? prev.inlineItems
+            : [...prev.inlineItems, { ...item.inlineItem, offset: replaced.length }]
+        }
+      },
       aid
     )
     clearSuggestions()
@@ -959,14 +1250,21 @@ export function ChatComposer(props: ChatComposerProps = {}) {
             }}
             onRemoveInlineItem={(idx) => {
               if (isNewTurnLocked()) return
+              const sid = activeSessionId()
+              const removed = inlineItems()[idx]
               updateComposerDraft(
-                activeSessionId(),
+                sid,
                 (prev) => ({
                   ...prev,
                   inlineItems: prev.inlineItems.filter((_, i) => i !== idx)
                 }),
                 currentAgentId()
               )
+              if (removed?.type === 'skill' && sid && coreStatus().state === 'ready') {
+                void createSkillClient()
+                  .removeActiveSkill(sid, removed.skillName)
+                  .catch(() => {})
+              }
             }}
           />
 

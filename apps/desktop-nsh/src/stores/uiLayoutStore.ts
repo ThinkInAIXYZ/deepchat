@@ -1,5 +1,10 @@
 import { signal, type JSX } from 'nsh'
-import { activeSessionId, getSessionDraft, setSessionDraft } from './sessionStore'
+import {
+  activeSessionId,
+  getSessionDraft,
+  onSessionNavigation,
+  setSessionDraft
+} from './sessionStore'
 
 export type SidePanelMode = 'workspace' | 'terminal' | 'preview' | 'delegation' | 'browser'
 
@@ -31,7 +36,14 @@ export const traceDialogSlot = signal<SlotRenderer | null>(null)
 export const freefallGuideSlot = signal<SlotRenderer | null>(null)
 export const cliApprovalSlot = signal<SlotRenderer | null>(null)
 export const mcpOverlaysSlot = signal<SlotRenderer | null>(null)
+export const toolchainMissingBannerSlot = signal<SlotRenderer | null>(null)
 export const startupUpdateCheckSlot = signal<(() => void) | null>(null)
+
+onSessionNavigation(() => {
+  if (pluginsHubOpen()) {
+    pluginsHubOpen.set(false)
+  }
+})
 
 let sidebarAnimator: (() => void) | null = null
 

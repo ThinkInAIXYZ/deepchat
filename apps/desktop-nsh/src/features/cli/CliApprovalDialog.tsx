@@ -1,4 +1,5 @@
 import { cleanup, effect, Scroll, signal, Text, View } from 'nsh'
+import { Window } from 'nsh/desktop'
 import { coreStatus, createApprovalClient } from '../../api'
 import { Badge, Button, Dialog, tr } from '../../ui'
 
@@ -82,6 +83,22 @@ export function CliApprovalDialog() {
   }
 
   const current = () => queue()[0] ?? null
+
+  let lastFocusedRequestId: string | null = null
+  effect(() => {
+    const req = current()
+    if (!req) {
+      lastFocusedRequestId = null
+      return
+    }
+    if (req.requestId === lastFocusedRequestId) return
+    lastFocusedRequestId = req.requestId
+    try {
+      Window.get('main')?.focus()
+    } catch {
+      // ignore in headless/test environments
+    }
+  })
 
   // Expire stale CLI approvals locally so timed-out dialogs close cleanly without approving.
   effect(() => {

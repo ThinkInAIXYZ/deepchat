@@ -1,5 +1,6 @@
 import { cleanup, effect, Image, openUrl, Scroll, signal, Text, token, View } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
+import { Window } from 'nsh/desktop'
 import {
   isValidElicitationFormat,
   readElicitationFields,
@@ -338,6 +339,31 @@ export function McpOverlaysHost() {
   const activeConsent = () => consentQueue()[0] ?? null
   const activeElicitation = () => elicitationQueue()[0] ?? null
   const activeSampling = () => samplingQueue()[0] ?? null
+
+  let lastFocusedPromptKey: string | null = null
+  effect(() => {
+    const consentId = activeConsent()?.requestId
+    const elicitId = activeElicitation()?.requestId
+    const samplingId = activeSampling()?.requestId
+    const key = consentId
+      ? `consent:${consentId}`
+      : elicitId
+        ? `elicit:${elicitId}`
+        : samplingId
+          ? `sampling:${samplingId}`
+          : null
+    if (!key) {
+      lastFocusedPromptKey = null
+      return
+    }
+    if (key === lastFocusedPromptKey) return
+    lastFocusedPromptKey = key
+    try {
+      Window.get('main')?.focus()
+    } catch {
+      // ignore in headless/test environments
+    }
+  })
 
   // If the model catalog finishes loading while a sampling request is open, pick a default model.
   effect(() => {

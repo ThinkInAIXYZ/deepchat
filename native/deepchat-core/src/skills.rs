@@ -5,6 +5,7 @@ use deepchat_storage::StorageRuntime;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,6 +14,7 @@ use std::time::{Duration, SystemTime};
 use tokio::process::Command;
 
 const PUBLIC_SKILL_LIST_MAX_ITEMS: usize = 512;
+const MAX_SKILL_FILE_SIZE: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1046,7 +1048,10 @@ impl SkillService {
         } else {
             expand_tilde_path(tool.skills_dir)
         };
+        Self::scan_external_tool_in_dir(tool, &resolved_dir)
+    }
 
+    fn scan_external_tool_in_dir(tool: &ExternalToolDef, resolved_dir: &Path) -> Value {
         if !resolved_dir.is_dir() {
             return json!({
                 "toolId": tool.id,
@@ -1058,24 +1063,41 @@ impl SkillService {
         }
 
         let mut skills = Vec::new();
+        let mut seen_names = HashSet::new();
         if tool.file_pattern.contains('/') {
             let target_file = tool.file_pattern.split('/').next_back().unwrap_or("SKILL.md");
-            if let Ok(entries) = std::fs::read_dir(&resolved_dir) {
+            if let Ok(entries) = std::fs::read_dir(resolved_dir) {
                 for entry in entries.flatten() {
+                    let raw_name = entry.file_name().to_string_lossy().into_owned();
+                    if raw_name.starts_with('.') {
+                        continue;
+                    }
                     let sub = entry.path();
-                    if !sub.is_dir() {
+                    let Ok(sub_meta) = std::fs::symlink_metadata(&sub) else {
+                        continue;
+                    };
+                    if sub_meta.file_type().is_symlink() || !sub_meta.is_dir() {
                         continue;
                     }
                     let sf = sub.join(target_file);
-                    if !sf.is_file() {
+                    let Ok(sf_meta) = std::fs::symlink_metadata(&sf) else {
+                        continue;
+                    };
+                    if sf_meta.file_type().is_symlink()
+                        || !sf_meta.is_file()
+                        || sf_meta.len() > MAX_SKILL_FILE_SIZE
+                    {
                         continue;
                     }
-                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let norm_name = normalize_skill_name(&raw_name);
+                    if !is_valid_skill_name(&norm_name) || !seen_names.insert(norm_name.clone()) {
+                        continue;
+                    }
                     let content = std::fs::read_to_string(&sf).unwrap_or_default();
                     let fm = parse_skill_frontmatter(&content);
                     let mtime_iso = file_mtime_iso(&sf);
                     skills.push(json!({
-                        "name": normalize_skill_name(&name),
+                        "name": norm_name,
                         "description": fm.description,
                         "path": sf.display().to_string(),
                         "format": tool.format,
@@ -1085,22 +1107,32 @@ impl SkillService {
             }
         } else {
             let suffix = tool.file_pattern.trim_start_matches('*');
-            if let Ok(entries) = std::fs::read_dir(&resolved_dir) {
+            if let Ok(entries) = std::fs::read_dir(resolved_dir) {
                 for entry in entries.flatten() {
-                    let p = entry.path();
-                    if !p.is_file() {
+                    let fname = entry.file_name().to_string_lossy().into_owned();
+                    if fname.starts_with('.') || !fname.ends_with(suffix) {
                         continue;
                     }
-                    let fname = entry.file_name().to_string_lossy().into_owned();
-                    if !fname.ends_with(suffix) {
+                    let p = entry.path();
+                    let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                        continue;
+                    };
+                    if meta.file_type().is_symlink()
+                        || !meta.is_file()
+                        || meta.len() > MAX_SKILL_FILE_SIZE
+                    {
                         continue;
                     }
                     let raw_name = fname.strip_suffix(suffix).unwrap_or(&fname);
+                    let norm_name = normalize_skill_name(raw_name);
+                    if !is_valid_skill_name(&norm_name) || !seen_names.insert(norm_name.clone()) {
+                        continue;
+                    }
                     let content = std::fs::read_to_string(&p).unwrap_or_default();
                     let fm = parse_skill_frontmatter(&content);
                     let mtime_iso = file_mtime_iso(&p);
                     skills.push(json!({
-                        "name": normalize_skill_name(raw_name),
+                        "name": norm_name,
                         "description": fm.description,
                         "path": p.display().to_string(),
                         "format": tool.format,
@@ -1124,7 +1156,7 @@ impl SkillService {
         })
     }
 
-    fn scan_all_external_tools_sync(&self) -> (Vec<Value>, Vec<Value>) {
+    fn scan_all_external_tools_raw() -> Vec<Value> {
         let mut results = Vec::new();
         for tool in EXTERNAL_TOOLS {
             if tool.is_project_level {
@@ -1132,6 +1164,10 @@ impl SkillService {
             }
             results.push(Self::scan_external_tool(tool, None));
         }
+        results
+    }
+
+    fn compute_external_discoveries(&self, results: &[Value]) -> Vec<Value> {
         let seen: HashMap<String, HashSet<String>> =
             with_main_db(&self.storage, &self.main_db_handle, |conn| {
                 Ok(get_app_setting(conn, "skillSync.seenSkills")
@@ -1141,7 +1177,7 @@ impl SkillService {
             .unwrap_or_default();
 
         let mut discoveries = Vec::new();
-        for res in &results {
+        for res in results {
             let tid = res.get("toolId").and_then(Value::as_str).unwrap_or("");
             let tname = res.get("toolName").and_then(Value::as_str).unwrap_or(tid);
             let known = seen.get(tid);
@@ -1169,7 +1205,232 @@ impl SkillService {
         if let Ok(mut g) = self.last_discoveries.lock() {
             *g = discoveries.clone();
         }
-        (results, discoveries)
+        discoveries
+    }
+
+    fn build_agent_import_preview_from_scan(
+        &self,
+        tool_id: &str,
+        scan: &Value,
+        filter_names: Option<&HashSet<String>>,
+    ) -> Value {
+        let existing_list = self.discover_all_skills(None);
+        let existing_names: HashSet<String> = existing_list.iter().map(|s| s.name.clone()).collect();
+        let existing_map: HashMap<String, DiscoveredSkill> = existing_list
+            .into_iter()
+            .map(|s| (s.name.clone(), s))
+            .collect();
+        let bindings = self.load_agent_bindings();
+        let skills_root = self.skills_root();
+        let mut items = Vec::new();
+        if let Some(arr) = scan.get("skills").and_then(Value::as_array) {
+            for sk in arr {
+                let name = sk.get("name").and_then(Value::as_str).unwrap_or("");
+                if let Some(flt) = filter_names {
+                    if !flt.contains(name) {
+                        continue;
+                    }
+                }
+                let desc = sk.get("description").and_then(Value::as_str).unwrap_or("");
+                let path_str = sk.get("path").and_then(Value::as_str).unwrap_or("");
+                let src_hash = hash_skill_source(Path::new(path_str));
+                let (status, suggested, affected) = if src_hash.is_none() {
+                    ("unavailable", None, Vec::new())
+                } else if let Some(ex) = existing_map.get(name) {
+                    let aff: Vec<String> = bindings
+                        .iter()
+                        .filter(|(_, list)| list.iter().any(|n| n == name))
+                        .map(|(aid, _)| aid.clone())
+                        .collect();
+                    let ex_hash = hash_skill_dir(&ex.skill_root);
+                    if src_hash.is_some() && src_hash == ex_hash {
+                        ("same", None, aff)
+                    } else {
+                        (
+                            "conflict",
+                            Some(next_copy_skill_name(name, &existing_names, &skills_root)),
+                            aff,
+                        )
+                    }
+                } else {
+                    ("ready", None, Vec::new())
+                };
+                let mut item = json!({
+                    "name": name,
+                    "description": desc,
+                    "status": status,
+                    "affectedAgentIds": affected,
+                });
+                if let Some(s) = suggested {
+                    item["suggestedTargetName"] = json!(s);
+                }
+                items.push(item);
+            }
+        }
+        json!({
+            "source": { "kind": "external", "toolId": tool_id },
+            "items": items,
+        })
+    }
+
+    fn execute_agent_import_from_scan(&self, scan: &Value, selections: &[Value]) -> Value {
+        let skill_paths: HashMap<String, PathBuf> = scan
+            .get("skills")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|sk| {
+                        let n = sk.get("name").and_then(Value::as_str)?;
+                        let p = sk.get("path").and_then(Value::as_str)?;
+                        Some((n.to_string(), PathBuf::from(p)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let existing_list = self.discover_all_skills(None);
+        let mut existing_names: HashSet<String> =
+            existing_list.iter().map(|s| s.name.clone()).collect();
+        let existing_map: HashMap<String, DiscoveredSkill> = existing_list
+            .into_iter()
+            .map(|s| (s.name.clone(), s))
+            .collect();
+        let bindings = self.load_agent_bindings();
+        let skills_root = self.skills_root();
+
+        let mut imported = Vec::new();
+        let mut reused = Vec::new();
+        let mut skipped = Vec::new();
+        let mut failed = Vec::new();
+
+        for sel in selections {
+            let sname = sel.get("skillName").and_then(Value::as_str).unwrap_or("");
+            let strategy = sel
+                .get("strategy")
+                .and_then(Value::as_str)
+                .unwrap_or("skip");
+            let ack_agents: HashSet<String> = sel
+                .get("acknowledgedAgentIds")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let Some(src_file) = skill_paths.get(sname) else {
+                failed.push(json!({ "skillName": sname, "reason": "Source skill file not found" }));
+                continue;
+            };
+            let Some(src_hash) = hash_skill_source(src_file) else {
+                failed.push(json!({ "skillName": sname, "reason": "Source skill is unavailable or exceeds size limit" }));
+                continue;
+            };
+
+            let mut target_name = sname.to_string();
+            let mut install_strategy = "error";
+            if let Some(ex) = existing_map.get(sname) {
+                let ex_hash = hash_skill_dir(&ex.skill_root);
+                if ex_hash.as_deref() == Some(src_hash.as_str()) {
+                    reused.push(sname.to_string());
+                    continue;
+                }
+                match strategy {
+                    "skip" => {
+                        skipped.push(sname.to_string());
+                        continue;
+                    }
+                    "rename" => {
+                        target_name = next_copy_skill_name(sname, &existing_names, &skills_root);
+                        install_strategy = "error";
+                    }
+                    "overwrite" => {
+                        let affected: Vec<String> = bindings
+                            .iter()
+                            .filter(|(_, list)| list.iter().any(|n| n == sname))
+                            .map(|(aid, _)| aid.clone())
+                            .collect();
+                        if affected.iter().any(|aid| !ack_agents.contains(aid)) {
+                            failed.push(json!({
+                                "skillName": sname,
+                                "reason": "Overwrite requires acknowledging all enabled agents for this skill",
+                            }));
+                            continue;
+                        }
+                        install_strategy = "overwrite";
+                    }
+                    other => {
+                        failed.push(json!({
+                            "skillName": sname,
+                            "reason": format!("Unsupported conflict strategy: {other}"),
+                        }));
+                        continue;
+                    }
+                }
+            }
+
+            let install_res = if src_file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md"))
+            {
+                if let Some(parent) = src_file.parent() {
+                    self.install_folder_inner(
+                        parent,
+                        install_strategy,
+                        Some(&target_name),
+                        "imported",
+                    )
+                } else {
+                    Err("Invalid skill parent folder".into())
+                }
+            } else {
+                let tmp = self
+                    .storage
+                    .user_data_dir
+                    .join("temp")
+                    .join(format!("ext-import-{}", uuid::Uuid::new_v4()))
+                    .join(&target_name);
+                let _ = std::fs::create_dir_all(&tmp);
+                let copy_res = std::fs::copy(src_file, tmp.join("SKILL.md"))
+                    .map_err(|e| e.to_string())
+                    .and_then(|_| {
+                        self.install_folder_inner(
+                            &tmp,
+                            install_strategy,
+                            Some(&target_name),
+                            "imported",
+                        )
+                    });
+                if let Some(p) = tmp.parent() {
+                    let _ = std::fs::remove_dir_all(p);
+                }
+                copy_res
+            };
+
+            match install_res {
+                Ok((final_name, was_skipped, _)) => {
+                    if was_skipped {
+                        skipped.push(sname.to_string());
+                    } else {
+                        existing_names.insert(final_name.clone());
+                        imported.push(final_name);
+                    }
+                }
+                Err(e) => failed.push(json!({ "skillName": sname, "reason": e })),
+            }
+        }
+        if !imported.is_empty() {
+            self.emit_catalog_changed("installed", None, None);
+        }
+        json!({
+            "success": failed.is_empty(),
+            "imported": imported,
+            "reused": reused,
+            "skipped": skipped,
+            "failed": failed,
+        })
     }
 
     pub async fn handle_route(&self, route: &str, input: &Value) -> Option<Result<Value, String>> {
@@ -2195,36 +2456,42 @@ impl SkillService {
 
             // === External Agent Skill Import (3 routes) ===
             "skills.listAgentImportSources" => {
-                let mut sources = Vec::new();
-                for tool in EXTERNAL_TOOLS {
-                    if tool.is_project_level {
-                        continue;
+                let scan_res = tokio::task::spawn_blocking(|| {
+                    let mut sources = Vec::new();
+                    for tool in EXTERNAL_TOOLS {
+                        if tool.is_project_level {
+                            continue;
+                        }
+                        let scan = Self::scan_external_tool(tool, None);
+                        let available = scan
+                            .get("available")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let count = scan
+                            .get("skills")
+                            .and_then(Value::as_array)
+                            .map(|a| a.len())
+                            .unwrap_or(0);
+                        sources.push(json!({
+                            "id": format!("external:{}", tool.id),
+                            "source": { "kind": "external", "toolId": tool.id },
+                            "name": tool.name,
+                            "available": available,
+                            "skillCount": count,
+                        }));
                     }
-                    let scan = Self::scan_external_tool(tool, None);
-                    let available = scan
-                        .get("available")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let count = scan
-                        .get("skills")
-                        .and_then(Value::as_array)
-                        .map(|a| a.len())
-                        .unwrap_or(0);
-                    sources.push(json!({
-                        "id": format!("external:{}", tool.id),
-                        "source": { "kind": "external", "toolId": tool.id },
-                        "name": tool.name,
-                        "available": available,
-                        "skillCount": count,
-                    }));
-                }
-                Some(Ok(json!({ "sources": sources })))
+                    sources
+                })
+                .await
+                .map_err(|e| format!("External skill scan failed: {e}"));
+                Some(scan_res.map(|sources| json!({ "sources": sources })))
             }
             "skills.previewAgentImport" => {
                 let tool_id = input
                     .pointer("/source/toolId")
                     .and_then(Value::as_str)
-                    .unwrap_or("");
+                    .unwrap_or("")
+                    .to_string();
                 let filter_names: Option<HashSet<String>> = input
                     .get("skillNames")
                     .and_then(Value::as_array)
@@ -2237,157 +2504,42 @@ impl SkillService {
                 let Some(tool) = EXTERNAL_TOOLS.iter().find(|t| t.id == tool_id) else {
                     return Some(Err(format!("Unknown external skill tool: {tool_id}")));
                 };
-                let scan = Self::scan_external_tool(tool, None);
-                let existing_map: HashMap<String, DiscoveredSkill> = self
-                    .discover_all_skills(None)
-                    .into_iter()
-                    .map(|s| (s.name.clone(), s))
-                    .collect();
-                let bindings = self.load_agent_bindings();
-                let mut items = Vec::new();
-                if let Some(arr) = scan.get("skills").and_then(Value::as_array) {
-                    for sk in arr {
-                        let name = sk.get("name").and_then(Value::as_str).unwrap_or("");
-                        if let Some(ref flt) = filter_names {
-                            if !flt.contains(name) {
-                                continue;
-                            }
-                        }
-                        let desc = sk.get("description").and_then(Value::as_str).unwrap_or("");
-                        let path_str = sk.get("path").and_then(Value::as_str).unwrap_or("");
-                        let (status, suggested, affected) = if let Some(ex) = existing_map.get(name)
-                        {
-                            let aff: Vec<String> = bindings
-                                .iter()
-                                .filter(|(_, list)| list.iter().any(|n| n == name))
-                                .map(|(aid, _)| aid.clone())
-                                .collect();
-                            if files_content_equal(Path::new(path_str), &ex.skill_md_path) {
-                                ("same", None, aff)
-                            } else {
-                                ("conflict", Some(format!("{name}-imported")), aff)
-                            }
-                        } else {
-                            ("ready", None, Vec::new())
-                        };
-                        let mut item = json!({
-                            "name": name,
-                            "description": desc,
-                            "status": status,
-                            "affectedAgentIds": affected,
-                        });
-                        if let Some(s) = suggested {
-                            item["suggestedTargetName"] = json!(s);
-                        }
-                        items.push(item);
-                    }
-                }
-                Some(Ok(json!({
-                    "preview": {
-                        "source": { "kind": "external", "toolId": tool_id },
-                        "items": items,
-                    }
-                })))
+                let scan = match tokio::task::spawn_blocking(move || {
+                    Self::scan_external_tool(tool, None)
+                })
+                .await
+                {
+                    Ok(s) => s,
+                    Err(e) => return Some(Err(format!("External skill preview scan failed: {e}"))),
+                };
+                let preview =
+                    self.build_agent_import_preview_from_scan(&tool_id, &scan, filter_names.as_ref());
+                Some(Ok(json!({ "preview": preview })))
             }
             "skills.executeAgentImport" => {
                 let tool_id = input
                     .pointer("/source/toolId")
                     .and_then(Value::as_str)
-                    .unwrap_or("");
+                    .unwrap_or("")
+                    .to_string();
                 let Some(tool) = EXTERNAL_TOOLS.iter().find(|t| t.id == tool_id) else {
                     return Some(Err(format!("Unknown external skill tool: {tool_id}")));
                 };
-                let scan = Self::scan_external_tool(tool, None);
-                let skill_paths: HashMap<String, PathBuf> = scan
-                    .get("skills")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|sk| {
-                                let n = sk.get("name").and_then(Value::as_str)?;
-                                let p = sk.get("path").and_then(Value::as_str)?;
-                                Some((n.to_string(), PathBuf::from(p)))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-
+                let scan = match tokio::task::spawn_blocking(move || {
+                    Self::scan_external_tool(tool, None)
+                })
+                .await
+                {
+                    Ok(s) => s,
+                    Err(e) => return Some(Err(format!("External skill import scan failed: {e}"))),
+                };
                 let selections = input
                     .get("items")
                     .and_then(Value::as_array)
                     .cloned()
                     .unwrap_or_default();
-                let mut imported = Vec::new();
-                let reused: Vec<String> = Vec::new();
-                let mut skipped = Vec::new();
-                let mut failed = Vec::new();
-
-                for sel in selections {
-                    let sname = sel
-                        .get("skillName")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let strategy = sel
-                        .get("strategy")
-                        .and_then(Value::as_str)
-                        .unwrap_or("skip");
-                    let Some(src_file) = skill_paths.get(sname) else {
-                        failed.push(json!({ "skillName": sname, "reason": "Source skill file not found" }));
-                        continue;
-                    };
-                    let install_res = if src_file
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md"))
-                    {
-                        if let Some(parent) = src_file.parent() {
-                            self.install_folder_inner(parent, strategy, Some(sname), "imported")
-                        } else {
-                            Err("Invalid skill parent folder".into())
-                        }
-                    } else {
-                        // Single markdown file: wrap in a temp folder with SKILL.md
-                        let tmp = self
-                            .storage
-                            .user_data_dir
-                            .join("temp")
-                            .join(format!("ext-import-{}", uuid::Uuid::new_v4()))
-                            .join(sname);
-                        let _ = std::fs::create_dir_all(&tmp);
-                        let copy_res = std::fs::copy(src_file, tmp.join("SKILL.md"))
-                            .map_err(|e| e.to_string())
-                            .and_then(|_| {
-                                self.install_folder_inner(&tmp, strategy, Some(sname), "imported")
-                            });
-                        if let Some(p) = tmp.parent() {
-                            let _ = std::fs::remove_dir_all(p);
-                        }
-                        copy_res
-                    };
-
-                    match install_res {
-                        Ok((final_name, was_skipped, _)) => {
-                            if was_skipped {
-                                skipped.push(sname.to_string());
-                            } else {
-                                imported.push(final_name);
-                            }
-                        }
-                        Err(e) => failed.push(json!({ "skillName": sname, "reason": e })),
-                    }
-                }
-                if !imported.is_empty() {
-                    self.emit_catalog_changed("installed", None, None);
-                }
-                Some(Ok(json!({
-                    "result": {
-                        "success": failed.is_empty(),
-                        "imported": imported,
-                        "reused": reused,
-                        "skipped": skipped,
-                        "failed": failed,
-                    }
-                })))
+                let result = self.execute_agent_import_from_scan(&scan, &selections);
+                Some(Ok(json!({ "result": result })))
             }
 
             // === skillSync.* (4 routes — exact Zod contracts) ===
@@ -2422,7 +2574,11 @@ impl SkillService {
             }
             "skillSync.scanExternalTools" => {
                 self.emit("skillSync.scan.started", json!({ "version": now_ms() }));
-                let (results, discoveries) = self.scan_all_external_tools_sync();
+                let results = match tokio::task::spawn_blocking(Self::scan_all_external_tools_raw).await {
+                    Ok(r) => r,
+                    Err(e) => return Some(Err(format!("External tool scan failed: {e}"))),
+                };
+                let discoveries = self.compute_external_discoveries(&results);
                 let ts = now_ms();
                 self.emit(
                     "skillSync.scan.completed",
@@ -2444,7 +2600,11 @@ impl SkillService {
                 Some(Ok(json!({ "discoveries": discoveries })))
             }
             "skillSync.acknowledgeDiscoveries" => {
-                let (results, _) = self.scan_all_external_tools_sync();
+                let results = match tokio::task::spawn_blocking(Self::scan_all_external_tools_raw).await {
+                    Ok(r) => r,
+                    Err(e) => return Some(Err(format!("External tool scan failed: {e}"))),
+                };
+                let _ = self.compute_external_discoveries(&results);
                 let mut seen: HashMap<String, Vec<String>> = HashMap::new();
                 for res in &results {
                     let tid = res.get("toolId").and_then(Value::as_str).unwrap_or("");
@@ -2594,8 +2754,8 @@ fn is_valid_skill_name(name: &str) -> bool {
 }
 
 fn normalize_skill_name(raw: &str) -> String {
-    let cleaned: String = raw
-        .trim()
+    let trimmed = raw.trim();
+    let mut cleaned: String = trimmed
         .to_ascii_lowercase()
         .chars()
         .map(|c| {
@@ -2606,7 +2766,128 @@ fn normalize_skill_name(raw: &str) -> String {
             }
         })
         .collect();
-    cleaned.trim_start_matches(['.', '_', '-']).to_string()
+    while cleaned.contains("..") {
+        cleaned = cleaned.replace("..", "-");
+    }
+    while cleaned.contains("--") {
+        cleaned = cleaned.replace("--", "-");
+    }
+    let candidate = cleaned.trim_matches(['.', '_', '-']);
+    if !candidate.is_empty() && is_valid_skill_name(candidate) {
+        return candidate.chars().take(255).collect();
+    }
+    let digest = Sha256::digest(trimmed.as_bytes());
+    let short_hex: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    format!("skill-{short_hex}")
+}
+
+fn next_copy_skill_name(
+    base_name: &str,
+    existing_names: &HashSet<String>,
+    skills_root: &Path,
+) -> String {
+    let first = format!("{base_name}-copy");
+    if !existing_names.contains(&first) && !skills_root.join(&first).exists() {
+        return first;
+    }
+    for n in 2..1000 {
+        let candidate = format!("{base_name}-copy-{n}");
+        if !existing_names.contains(&candidate) && !skills_root.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    format!("{base_name}-copy-{}", &uuid::Uuid::new_v4().to_string()[..8])
+}
+
+fn hash_skill_dir(root: &Path) -> Option<String> {
+    if !root.is_dir() {
+        return None;
+    }
+    let mut files: BTreeMap<String, String> = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let fname = entry.file_name().to_string_lossy().into_owned();
+            if fname.starts_with('.') {
+                continue;
+            }
+            let p = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(p);
+            } else if meta.is_file() {
+                if meta.len() > MAX_SKILL_FILE_SIZE {
+                    return None;
+                }
+                let bytes = std::fs::read(&p).ok()?;
+                let rel = p
+                    .strip_prefix(root)
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let hex: String = Sha256::digest(&bytes)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                files.insert(rel, hex);
+            }
+        }
+    }
+    if files.is_empty() {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    for (rel, hex) in &files {
+        hasher.update(rel.as_bytes());
+        hasher.update(b":");
+        hasher.update(hex.as_bytes());
+        hasher.update(b"\n");
+    }
+    Some(
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+
+fn hash_skill_source(path: &Path) -> Option<String> {
+    if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md"))
+    {
+        return path.parent().and_then(hash_skill_dir);
+    }
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_SKILL_FILE_SIZE {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let file_hex: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let mut hasher = Sha256::new();
+    hasher.update(b"SKILL.md:");
+    hasher.update(file_hex.as_bytes());
+    hasher.update(b"\n");
+    Some(
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
 }
 
 fn parse_skill_frontmatter(content: &str) -> ParsedFrontmatter {
@@ -2664,11 +2945,22 @@ fn parse_inline_yaml_list(raw: &str) -> Vec<String> {
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     for entry in std::fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
+        let fname = entry.file_name().to_string_lossy().into_owned();
+        if fname.starts_with('.') {
+            continue;
+        }
         let s_path = entry.path();
+        let meta = std::fs::symlink_metadata(&s_path).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         let d_path = dst.join(entry.file_name());
-        if s_path.is_dir() {
+        if meta.is_dir() {
             copy_dir_recursive(&s_path, &d_path)?;
-        } else if s_path.is_file() {
+        } else if meta.is_file() {
+            if meta.len() > MAX_SKILL_FILE_SIZE {
+                return Err(format!("Skill file `{fname}` exceeds maximum size (2 MB)"));
+            }
             std::fs::copy(&s_path, &d_path).map_err(|e| e.to_string())?;
         }
     }
@@ -2894,4 +3186,167 @@ fn scan_git_repo_dir(root: &Path, existing: &HashSet<String>) -> (&'static str, 
         })
         .collect();
     (format, items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::open_main_db_handle;
+
+    fn make_skill_service(dir: &Path) -> SkillService {
+        let storage = Arc::new(StorageRuntime::start(dir.to_path_buf()).unwrap());
+        let handle = open_main_db_handle(&storage, None, None).unwrap();
+        SkillService::new(storage, handle)
+    }
+
+    #[test]
+    fn normalize_skill_name_handles_non_ascii_deterministically() {
+        let slug1 = normalize_skill_name("中文技能");
+        let slug2 = normalize_skill_name("中文技能");
+        let slug3 = normalize_skill_name("另一个技能");
+        assert_eq!(slug1, slug2);
+        assert_ne!(slug1, slug3);
+        assert!(slug1.starts_with("skill-"));
+        assert!(is_valid_skill_name(&slug1));
+        assert_eq!(normalize_skill_name("Code Review v1.2"), "code-review-v1.2");
+    }
+
+    #[test]
+    fn external_scan_skips_symlinks_hidden_dirs_oversized_and_normalizes_non_ascii() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ext_root = tmp.path().join("ext-skills");
+        std::fs::create_dir_all(&ext_root).unwrap();
+
+        // 1. Valid ASCII skill with references & scripts
+        let alpha = ext_root.join("alpha-skill");
+        std::fs::create_dir_all(alpha.join("scripts")).unwrap();
+        std::fs::write(
+            alpha.join("SKILL.md"),
+            "---\nname: alpha-skill\ndescription: Alpha helper\n---\nBody",
+        )
+        .unwrap();
+        std::fs::write(alpha.join("scripts/run.sh"), "echo alpha\n").unwrap();
+
+        // 2. Pure non-ASCII folder name
+        let non_ascii = ext_root.join("代码审查");
+        std::fs::create_dir_all(&non_ascii).unwrap();
+        std::fs::write(
+            non_ascii.join("SKILL.md"),
+            "---\ndescription: Chinese skill\n---\nHello",
+        )
+        .unwrap();
+
+        // 3. Hidden dot-prefixed directory -> must be skipped
+        let hidden = ext_root.join(".hidden-skill");
+        std::fs::create_dir_all(&hidden).unwrap();
+        std::fs::write(hidden.join("SKILL.md"), "---\ndescription: Hidden\n---").unwrap();
+
+        // 4. Oversized SKILL.md (> 2 MB) -> must be skipped
+        let huge = ext_root.join("huge-skill");
+        std::fs::create_dir_all(&huge).unwrap();
+        std::fs::write(huge.join("SKILL.md"), vec![b'a'; (MAX_SKILL_FILE_SIZE + 10) as usize])
+            .unwrap();
+
+        // 5. Symlink loop directory -> must be skipped without looping!
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::fs::symlink(&ext_root, ext_root.join("loop-link"));
+        }
+
+        let tool = EXTERNAL_TOOLS.iter().find(|t| t.id == "claude-code").unwrap();
+        let scan = SkillService::scan_external_tool_in_dir(tool, &ext_root);
+        assert_eq!(scan["available"], true);
+        let skills = scan["skills"].as_array().unwrap();
+        let names: Vec<&str> = skills.iter().filter_map(|s| s["name"].as_str()).collect();
+        assert!(names.contains(&"alpha-skill"));
+        let expected_slug = normalize_skill_name("代码审查");
+        assert!(names.contains(&expected_slug.as_str()));
+        assert!(!names.iter().any(|n| n.contains("hidden")));
+        assert!(!names.contains(&"huge-skill"));
+        assert!(!names.contains(&"loop-link"));
+    }
+
+    #[test]
+    fn preview_and_execute_agent_import_full_dir_hash_copy_suffix_reused_and_ack() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_skill_service(tmp.path());
+        let ext_root = tmp.path().join("external");
+        let sk_dir = ext_root.join("my-skill");
+        std::fs::create_dir_all(sk_dir.join("references")).unwrap();
+        std::fs::write(sk_dir.join("SKILL.md"), "---\ndescription: v1\n---\ncontent").unwrap();
+        std::fs::write(sk_dir.join("references/ref.md"), "ref-v1").unwrap();
+
+        let tool = EXTERNAL_TOOLS.iter().find(|t| t.id == "claude-code").unwrap();
+        let scan = SkillService::scan_external_tool_in_dir(tool, &ext_root);
+
+        // First preview: ready
+        let p1 = svc.build_agent_import_preview_from_scan("claude-code", &scan, None);
+        assert_eq!(p1["items"][0]["status"], "ready");
+
+        // Execute initial import
+        let r1 = svc.execute_agent_import_from_scan(
+            &scan,
+            &[json!({ "skillName": "my-skill", "strategy": "skip" })],
+        );
+        assert_eq!(r1["success"], true);
+        assert_eq!(r1["imported"], json!(["my-skill"]));
+        assert!(svc.skills_root().join("my-skill/references/ref.md").is_file());
+
+        // Second preview with identical files -> same
+        let p2 = svc.build_agent_import_preview_from_scan("claude-code", &scan, None);
+        assert_eq!(p2["items"][0]["status"], "same");
+
+        // Execute on identical skill -> tracked in `reused`, not skipped!
+        let r2 = svc.execute_agent_import_from_scan(
+            &scan,
+            &[json!({ "skillName": "my-skill", "strategy": "skip" })],
+        );
+        assert_eq!(r2["reused"], json!(["my-skill"]));
+        assert_eq!(r2["imported"], json!([]));
+        assert_eq!(r2["skipped"], json!([]));
+
+        // Modify only references/ref.md (same SKILL.md!) -> full-dir hash detects conflict!
+        std::fs::write(sk_dir.join("references/ref.md"), "ref-v2").unwrap();
+        svc.assign_skill_to_agent("deepchat", "my-skill");
+
+        let p3 = svc.build_agent_import_preview_from_scan("claude-code", &scan, None);
+        assert_eq!(p3["items"][0]["status"], "conflict");
+        assert_eq!(p3["items"][0]["suggestedTargetName"], "my-skill-copy");
+        assert_eq!(p3["items"][0]["affectedAgentIds"], json!(["deepchat"]));
+
+        // Execute rename -> creates `my-skill-copy` matching preview's suggestedTargetName!
+        let r3 = svc.execute_agent_import_from_scan(
+            &scan,
+            &[json!({ "skillName": "my-skill", "strategy": "rename" })],
+        );
+        assert_eq!(r3["imported"], json!(["my-skill-copy"]));
+
+        // Next preview rename suggestion increments to `my-skill-copy-2`
+        let p4 = svc.build_agent_import_preview_from_scan("claude-code", &scan, None);
+        assert_eq!(p4["items"][0]["suggestedTargetName"], "my-skill-copy-2");
+
+        // Overwrite without acknowledging affected agent fails safely
+        let r_unack = svc.execute_agent_import_from_scan(
+            &scan,
+            &[json!({ "skillName": "my-skill", "strategy": "overwrite" })],
+        );
+        assert_eq!(r_unack["success"], false);
+        assert_eq!(r_unack["failed"].as_array().unwrap().len(), 1);
+
+        // Overwrite with acknowledgedAgentIds succeeds
+        let r_ack = svc.execute_agent_import_from_scan(
+            &scan,
+            &[json!({
+                "skillName": "my-skill",
+                "strategy": "overwrite",
+                "acknowledgedAgentIds": ["deepchat"]
+            })],
+        );
+        assert_eq!(r_ack["success"], true);
+        assert_eq!(r_ack["imported"], json!(["my-skill"]));
+        assert_eq!(
+            std::fs::read_to_string(svc.skills_root().join("my-skill/references/ref.md")).unwrap(),
+            "ref-v2"
+        );
+    }
 }

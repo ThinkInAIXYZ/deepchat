@@ -1,6 +1,7 @@
 use crate::files::sanitize_svg;
 use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::{get_app_setting, now_ms, set_app_setting, with_main_db};
+use crate::tools::ToolsAndToolchainsService;
 use deepchat_infra::InfraServices;
 use deepchat_storage::StorageRuntime;
 use rusqlite::{OptionalExtension, params};
@@ -60,6 +61,7 @@ pub struct AcpService {
     main_db_handle: String,
     #[allow(dead_code)]
     infra: Arc<InfraServices>,
+    tools: Arc<ToolsAndToolchainsService>,
     ctx: OnceLock<Arc<CoreRuntimeContext>>,
     challenges: Mutex<HashMap<String, Value>>,
     auth_runs: Arc<Mutex<HashMap<String, AcpAuthRunState>>>,
@@ -75,11 +77,13 @@ impl AcpService {
         storage: Arc<StorageRuntime>,
         main_db_handle: String,
         infra: Arc<InfraServices>,
+        tools: Arc<ToolsAndToolchainsService>,
     ) -> Self {
         Self {
             storage,
             main_db_handle,
             infra,
+            tools,
             ctx: OnceLock::new(),
             challenges: Mutex::new(HashMap::new()),
             auth_runs: Arc::new(Mutex::new(HashMap::new())),
@@ -416,7 +420,7 @@ impl AcpService {
                     .unwrap_or(agent_id)
                     .to_string();
                 return Ok(AcpLaunchSpec {
-                    program: cmd.to_string(),
+                    program: self.tools.rewrite_command(cmd),
                     args,
                     env,
                     display_name,
@@ -462,7 +466,8 @@ impl AcpService {
                         let program = if installed_bin.is_file() {
                             installed_bin.display().to_string()
                         } else {
-                            cmd_rel.trim_start_matches("./").to_string()
+                            self.tools
+                                .rewrite_command(cmd_rel.trim_start_matches("./"))
                         };
                         let args: Vec<String> = target
                             .get("args")
@@ -507,7 +512,7 @@ impl AcpService {
                         }
                     }
                     return Ok(AcpLaunchSpec {
-                        program: "npx".into(),
+                        program: self.tools.rewrite_command("npx"),
                         args,
                         env,
                         display_name,
@@ -531,7 +536,7 @@ impl AcpService {
                         }
                     }
                     return Ok(AcpLaunchSpec {
-                        program: "uvx".into(),
+                        program: self.tools.rewrite_command("uvx"),
                         args,
                         env,
                         display_name,
@@ -635,7 +640,7 @@ impl AcpService {
 
         // 2. NPX distribution
         if dist.get("npx").is_some() {
-            let available = command_in_path("npx");
+            let available = self.tools.resolve_command_binary("npx").is_some();
             let st = json!({
                 "status": if available { "installed" } else { "error" },
                 "distributionType": "npx",
@@ -653,7 +658,7 @@ impl AcpService {
 
         // 3. UVX distribution
         if dist.get("uvx").is_some() {
-            let available = command_in_path("uvx");
+            let available = self.tools.resolve_command_binary("uvx").is_some();
             let st = json!({
                 "status": if available { "installed" } else { "error" },
                 "distributionType": "uvx",
@@ -789,7 +794,21 @@ impl AcpService {
         if !workdir.trim().is_empty() && Path::new(workdir).is_dir() {
             cmd.current_dir(workdir);
         }
+        let augmented_path = self.tools.augmented_path_env(
+            spec.env
+                .get("PATH")
+                .or_else(|| spec.env.get("Path"))
+                .map(String::as_str),
+        );
+        if !augmented_path.is_empty() {
+            cmd.env("PATH", &augmented_path);
+            #[cfg(windows)]
+            cmd.env("Path", &augmented_path);
+        }
         for (k, v) in &spec.env {
+            if k == "PATH" || (cfg!(windows) && k.eq_ignore_ascii_case("path")) {
+                continue;
+            }
             cmd.env(k, v);
         }
         #[cfg(unix)]
@@ -1027,7 +1046,7 @@ impl AcpService {
                 };
 
                 // Build auth command: prefer login subcommand for known agent CLIs when terminal-login
-                let (program, args) = build_auth_command(&agent_id, method_id, &spec);
+                let (program, args) = build_auth_command(&agent_id, method_id, &spec, &self.tools);
                 let mut cmd = Command::new(&program);
                 cmd.args(&args)
                     .stdin(Stdio::piped())
@@ -1036,7 +1055,21 @@ impl AcpService {
                 if !workdir.is_empty() && Path::new(&workdir).is_dir() {
                     cmd.current_dir(&workdir);
                 }
+                let augmented_path = self.tools.augmented_path_env(
+                    spec.env
+                        .get("PATH")
+                        .or_else(|| spec.env.get("Path"))
+                        .map(String::as_str),
+                );
+                if !augmented_path.is_empty() {
+                    cmd.env("PATH", &augmented_path);
+                    #[cfg(windows)]
+                    cmd.env("Path", &augmented_path);
+                }
                 for (k, v) in &spec.env {
+                    if k == "PATH" || (cfg!(windows) && k.eq_ignore_ascii_case("path")) {
+                        continue;
+                    }
                     cmd.env(k, v);
                 }
                 #[cfg(unix)]
@@ -1761,47 +1794,26 @@ fn next_monotonic_ms(clock: &AtomicI64) -> i64 {
     }
 }
 
-fn command_in_path(program: &str) -> bool {
-    if Path::new(program).is_file() {
-        return true;
-    }
-    let Some(path_var) = std::env::var_os("PATH") else {
-        return false;
-    };
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(program);
-        if candidate.is_file() {
-            return true;
-        }
-        #[cfg(target_os = "windows")]
-        for ext in [".exe", ".cmd", ".bat"] {
-            if dir.join(format!("{program}{ext}")).is_file() {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 fn build_auth_command(
     agent_id: &str,
     _method_id: &str,
     spec: &AcpLaunchSpec,
+    tools: &ToolsAndToolchainsService,
 ) -> (String, Vec<String>) {
     match agent_id {
         "claude-acp" => {
-            if command_in_path("claude") {
-                return ("claude".into(), vec!["login".into()]);
+            if let Some(bin) = tools.resolve_command_binary("claude") {
+                return (bin.display().to_string(), vec!["login".into()]);
             }
         }
         "codex-acp" => {
-            if command_in_path("codex") {
-                return ("codex".into(), vec!["login".into()]);
+            if let Some(bin) = tools.resolve_command_binary("codex") {
+                return (bin.display().to_string(), vec!["login".into()]);
             }
         }
         "gemini" => {
-            if command_in_path("gemini") {
-                return ("gemini".into(), vec!["auth".into(), "login".into()]);
+            if let Some(bin) = tools.resolve_command_binary("gemini") {
+                return (bin.display().to_string(), vec!["auth".into(), "login".into()]);
             }
         }
         _ => {}

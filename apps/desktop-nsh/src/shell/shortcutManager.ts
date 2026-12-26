@@ -1,9 +1,14 @@
 import { keymap, signal, type KeyEvent } from 'nsh'
-import { GlobalShortcut, isAvailable, Window } from 'nsh/desktop'
+import { focusedWindow, GlobalShortcut, isAvailable, Window } from 'nsh/desktop'
 import { coreStatus, createConfigClient } from '../api'
 import { adjustUiFontScale, openSettingsSection } from '../stores/app'
 import { activeSessionId, startNewThread } from '../stores/sessionStore'
-import { commandPaletteOpen, toggleSidebar, toggleSidePanel } from '../stores/uiLayoutStore'
+import {
+  commandPaletteOpen,
+  pluginsHubOpen,
+  toggleSidebar,
+  toggleSidePanel
+} from '../stores/uiLayoutStore'
 
 export interface ShortcutDefinition {
   id: string
@@ -220,6 +225,27 @@ export function disposeAppShortcuts(): void {
   }
 }
 
+function safeFocusedWindowId(): string | null {
+  try {
+    return focusedWindow()?.id ?? null
+  } catch {
+    return null
+  }
+}
+
+function focusMainWindowIfNeeded(): void {
+  try {
+    const main = Window.get('main')
+    if (!main) return
+    if (safeFocusedWindowId() !== 'main') {
+      main.show()
+      main.focus()
+    }
+  } catch {
+    // ignore in headless/test environments
+  }
+}
+
 export async function applyShortcutConfig(config: Record<string, string>): Promise<void> {
   const merged: Record<string, string> = {}
   for (const def of KNOWN_SHORTCUTS) {
@@ -240,8 +266,14 @@ export async function applyShortcutConfig(config: Record<string, string>): Promi
   activeKeymapCleanups = []
 
   const actionHandlers: Record<string, () => void> = {
-    NewConversation: () => startNewThread(),
-    QuickSearch: () => commandPaletteOpen.update((v) => !v),
+    NewConversation: () => {
+      focusMainWindowIfNeeded()
+      startNewThread()
+    },
+    QuickSearch: () => {
+      focusMainWindowIfNeeded()
+      commandPaletteOpen.update((v) => !v)
+    },
     ToggleSidebar: () => toggleSidebar(),
     ToggleWorkspace: () => toggleSidePanel('workspace'),
     ToggleTerminal: () => toggleSidePanel('terminal'),
@@ -250,14 +282,20 @@ export async function applyShortcutConfig(config: Record<string, string>): Promi
     ZoomOut: () => adjustUiFontScale('out'),
     ZoomReset: () => adjustUiFontScale('reset'),
     CleanChatHistory: () => {
+      const focusedId = safeFocusedWindowId()
+      if ((focusedId && focusedId !== 'main') || pluginsHubOpen()) return
       const sid = activeSessionId()
       if (sid) {
+        focusMainWindowIfNeeded()
         pendingSessionShortcutAction.set({ type: 'clear', sessionId: sid, nonce: Date.now() })
       }
     },
     DeleteConversation: () => {
+      const focusedId = safeFocusedWindowId()
+      if ((focusedId && focusedId !== 'main') || pluginsHubOpen()) return
       const sid = activeSessionId()
       if (sid) {
+        focusMainWindowIfNeeded()
         pendingSessionShortcutAction.set({ type: 'delete', sessionId: sid, nonce: Date.now() })
       }
     }

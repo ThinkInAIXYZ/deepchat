@@ -333,7 +333,11 @@ export function DeepLinkConfirmationDialog() {
         await loadModelCatalog()
         pendingDeepLink.set(null)
         openSettingsSection('providers')
-        pushToast({ title: 'Provider configured from deep link', tone: 'success' })
+        pushToast({
+          title: 'Provider configured from deep link',
+          tone: 'success',
+          windowId: 'settings'
+        })
       } else {
         const mcpClient = createMcpClient()
         for (const srv of action.servers) {
@@ -343,7 +347,8 @@ export function DeepLinkConfirmationDialog() {
         openSettingsSection('mcp')
         pushToast({
           title: `Added ${action.servers.length} MCP server(s)`,
-          tone: 'success'
+          tone: 'success',
+          windowId: 'settings'
         })
       }
     } catch (error) {

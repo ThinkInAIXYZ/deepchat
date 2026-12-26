@@ -330,6 +330,50 @@ impl SessionService {
         Ok(())
     }
 
+    pub fn activate_skills(&self, session_id: &str, skills: &[String]) -> Result<(), String> {
+        let incoming: Vec<String> = skills
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        if session_id.trim().is_empty() || incoming.is_empty() {
+            return Ok(());
+        }
+        let now = now_ms();
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let existing_raw: Option<String> = conn
+                .query_row(
+                    "SELECT active_skills FROM new_sessions WHERE id = ?1",
+                    params![session_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some(raw) = existing_raw else {
+                return Ok(());
+            };
+            let mut merged: Vec<String> =
+                serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default();
+            let mut changed = false;
+            for name in incoming {
+                if !merged.iter().any(|existing| existing == &name) {
+                    merged.push(name);
+                    changed = true;
+                }
+            }
+            if changed {
+                let encoded = serde_json::to_string(&merged).unwrap_or_else(|_| "[]".into());
+                conn.execute(
+                    "UPDATE new_sessions SET active_skills = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![encoded, now, session_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn apply_detached_run_options(
         &self,
         session_id: &str,
@@ -819,7 +863,7 @@ impl SessionService {
         cached_tokens: u64,
     ) {
         let now = now_ms();
-        let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        let date = chrono::Local::now().format("%Y-%m-%d").to_string();
         let total = input_tokens + output_tokens;
         let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let _ = conn.execute(
@@ -2043,11 +2087,28 @@ impl SessionService {
                 .and_then(Value::as_str)
                 .unwrap_or("full_access"),
         );
-        let active_skills: Vec<String> = input
+        let mut active_skills: Vec<String> = input
             .get("activeSkills")
             .and_then(Value::as_array)
             .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
             .unwrap_or_default();
+        if let Some(inlines) = input.get("inlineItems").and_then(Value::as_array) {
+            for item in inlines {
+                if item.get("type").and_then(Value::as_str) == Some("skill") {
+                    if let Some(name) = item
+                        .get("skillName")
+                        .or_else(|| item.get("name"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if !active_skills.iter().any(|existing| existing == name) {
+                            active_skills.push(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
         let disabled_tools: Vec<String> = input
             .get("disabledAgentTools")
             .and_then(Value::as_array)
@@ -3916,6 +3977,10 @@ impl SessionService {
 
     fn handle_usage_dashboard(&self) -> Result<Value, String> {
         let now = now_ms();
+        let today = chrono::Local::now().date_naive();
+        let start_date = today - chrono::Duration::days((USAGE_CALENDAR_DAYS - 1) as i64);
+        let start_date_str = start_date.format("%Y-%m-%d").to_string();
+
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let (in_tok, out_tok, tot_tok, cached_tok, msg_cnt, sess_cnt, started_at): (
                 i64,
@@ -3931,9 +3996,12 @@ impl SessionService {
                             COALESCE(SUM(output_tokens), 0),
                             COALESCE(SUM(total_tokens), 0),
                             COALESCE(SUM(cached_input_tokens), 0),
-                            COUNT(*),
-                            COUNT(DISTINCT session_id),
-                            MIN(created_at)
+                            COALESCE(SUM(CASE WHEN usage_category = 'chat' THEN 1 ELSE 0 END), 0),
+                            COUNT(DISTINCT CASE WHEN usage_category = 'chat' THEN session_id END),
+                            COALESCE(
+                                MIN(CASE WHEN usage_category = 'chat' THEN created_at END),
+                                MIN(created_at)
+                            )
                      FROM deepchat_usage_stats",
                     [],
                     |r| {
@@ -3956,64 +4024,54 @@ impl SessionService {
                 0.0
             };
 
+            let (most_active_date, most_active_count): (Option<String>, i64) = conn
+                .query_row(
+                    "SELECT usage_date, COUNT(*) AS cnt
+                     FROM deepchat_usage_stats
+                     WHERE usage_category = 'chat'
+                     GROUP BY usage_date
+                     ORDER BY cnt DESC, usage_date ASC
+                     LIMIT 1",
+                    [],
+                    |r| Ok((Some(r.get::<_, String>(0)?), r.get::<_, i64>(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+                .unwrap_or((None, 0));
+
             let mut daily_stmt = conn
                 .prepare(
-                    "SELECT usage_date, COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
-                            COALESCE(SUM(total_tokens), 0), COALESCE(SUM(cached_input_tokens), 0)
+                    "SELECT usage_date,
+                            COUNT(*),
+                            COALESCE(SUM(input_tokens), 0),
+                            COALESCE(SUM(output_tokens), 0),
+                            COALESCE(SUM(total_tokens), 0),
+                            COALESCE(SUM(cached_input_tokens), 0)
                      FROM deepchat_usage_stats
-                     GROUP BY usage_date ORDER BY usage_date ASC LIMIT 365",
+                     WHERE usage_category = 'chat' AND usage_date >= ?1
+                     GROUP BY usage_date
+                     ORDER BY usage_date ASC",
                 )
                 .map_err(|e| e.to_string())?;
-            let daily_raw: Vec<(String, i64, i64, i64, i64, i64)> = daily_stmt
-                .query_map([], |r| {
+            let daily_buckets: HashMap<String, UsageCalendarBucket> = daily_stmt
+                .query_map(params![start_date_str], |r| {
                     Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
+                        r.get::<_, String>(0)?,
+                        UsageCalendarBucket {
+                            message_count: r.get::<_, i64>(1)?.max(0),
+                            input_tokens: r.get::<_, i64>(2)?.max(0),
+                            output_tokens: r.get::<_, i64>(3)?.max(0),
+                            total_tokens: r.get::<_, i64>(4)?.max(0),
+                            cached_input_tokens: r.get::<_, i64>(5)?.max(0),
+                        },
                     ))
                 })
                 .map_err(|e| e.to_string())?
                 .flatten()
                 .collect();
 
-            let max_day_msgs = daily_raw.iter().map(|d| d.1).max().unwrap_or(0);
-            let mut most_active_date: Option<String> = None;
-            let mut most_active_count = 0i64;
-            let calendar: Vec<Value> = daily_raw
-                .into_iter()
-                .map(|(date, cnt, it, ot, tt, ct)| {
-                    if cnt >= most_active_count {
-                        most_active_count = cnt;
-                        most_active_date = Some(date.clone());
-                    }
-                    let level: u8 = if cnt <= 0 || max_day_msgs <= 0 {
-                        0
-                    } else {
-                        let ratio = cnt as f64 / max_day_msgs as f64;
-                        if ratio >= 0.75 {
-                            4
-                        } else if ratio >= 0.5 {
-                            3
-                        } else if ratio >= 0.25 {
-                            2
-                        } else {
-                            1
-                        }
-                    };
-                    json!({
-                        "date": date,
-                        "messageCount": cnt.max(0),
-                        "inputTokens": it.max(0),
-                        "outputTokens": ot.max(0),
-                        "totalTokens": tt.max(0),
-                        "cachedInputTokens": ct.max(0),
-                        "level": level,
-                    })
-                })
-                .collect();
+            let calendar =
+                build_usage_dashboard_calendar(today, &daily_buckets, USAGE_CALENDAR_DAYS);
 
             let mut prov_stmt = conn
                 .prepare(
@@ -5888,4 +5946,237 @@ fn build_multipart_audio_body(
     body.extend_from_slice(bytes);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     body
+}
+
+const USAGE_CALENDAR_DAYS: usize = 365;
+
+#[derive(Debug, Default, Clone, Copy)]
+struct UsageCalendarBucket {
+    message_count: i64,
+    input_tokens: i64,
+    output_tokens: i64,
+    total_tokens: i64,
+    cached_input_tokens: i64,
+}
+
+fn percentile_i64(sorted: &[i64], p: f64) -> i64 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let idx = ((p * (sorted.len() - 1) as f64).floor() as usize).min(sorted.len() - 1);
+    sorted[idx]
+}
+
+fn build_usage_dashboard_calendar(
+    today: chrono::NaiveDate,
+    buckets: &HashMap<String, UsageCalendarBucket>,
+    total_days: usize,
+) -> Vec<Value> {
+    if total_days == 0 {
+        return Vec::new();
+    }
+    let start_date = today - chrono::Duration::days((total_days - 1) as i64);
+    let mut rows: Vec<(String, UsageCalendarBucket)> = Vec::with_capacity(total_days);
+
+    for offset in 0..total_days {
+        let date = start_date + chrono::Duration::days(offset as i64);
+        let key = date.format("%Y-%m-%d").to_string();
+        let bucket = buckets.get(&key).copied().unwrap_or_default();
+        rows.push((key, bucket));
+    }
+
+    let mut non_zero_totals: Vec<i64> = rows
+        .iter()
+        .map(|(_, b)| b.total_tokens)
+        .filter(|&v| v > 0)
+        .collect();
+    non_zero_totals.sort_unstable();
+
+    let q1 = percentile_i64(&non_zero_totals, 0.25);
+    let q2 = percentile_i64(&non_zero_totals, 0.5);
+    let q3 = percentile_i64(&non_zero_totals, 0.75);
+
+    rows.into_iter()
+        .map(|(date, bucket)| {
+            let level: u8 = if bucket.total_tokens <= 0 {
+                0
+            } else if bucket.total_tokens <= q1 {
+                1
+            } else if bucket.total_tokens <= q2 {
+                2
+            } else if bucket.total_tokens <= q3 {
+                3
+            } else {
+                4
+            };
+            json!({
+                "date": date,
+                "messageCount": bucket.message_count.max(0),
+                "inputTokens": bucket.input_tokens.max(0),
+                "outputTokens": bucket.output_tokens.max(0),
+                "totalTokens": bucket.total_tokens.max(0),
+                "cachedInputTokens": bucket.cached_input_tokens.max(0),
+                "level": level,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::open_main_db_handle;
+
+    #[test]
+    fn usage_calendar_is_dense_365_days_monotonic_with_quartile_levels() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 26).expect("valid date");
+        let mut buckets = HashMap::new();
+        buckets.insert(
+            "2026-01-10".to_string(),
+            UsageCalendarBucket {
+                message_count: 2,
+                input_tokens: 70,
+                output_tokens: 30,
+                total_tokens: 100,
+                cached_input_tokens: 10,
+            },
+        );
+        buckets.insert(
+            "2026-05-20".to_string(),
+            UsageCalendarBucket {
+                message_count: 4,
+                input_tokens: 150,
+                output_tokens: 50,
+                total_tokens: 200,
+                cached_input_tokens: 20,
+            },
+        );
+        buckets.insert(
+            "2026-09-15".to_string(),
+            UsageCalendarBucket {
+                message_count: 6,
+                input_tokens: 210,
+                output_tokens: 90,
+                total_tokens: 300,
+                cached_input_tokens: 30,
+            },
+        );
+        buckets.insert(
+            "2026-12-26".to_string(),
+            UsageCalendarBucket {
+                message_count: 9,
+                input_tokens: 300,
+                output_tokens: 100,
+                total_tokens: 400,
+                cached_input_tokens: 40,
+            },
+        );
+
+        let cal = build_usage_dashboard_calendar(today, &buckets, USAGE_CALENDAR_DAYS);
+        assert_eq!(cal.len(), 365);
+        assert_eq!(cal.first().unwrap()["date"].as_str(), Some("2025-12-27"));
+        assert_eq!(cal.last().unwrap()["date"].as_str(), Some("2026-12-26"));
+
+        let mut prev_date: Option<chrono::NaiveDate> = None;
+        for entry in &cal {
+            let d = chrono::NaiveDate::parse_from_str(
+                entry["date"].as_str().expect("date string"),
+                "%Y-%m-%d",
+            )
+            .expect("valid YYYY-MM-DD");
+            if let Some(prev) = prev_date {
+                assert_eq!(d - prev, chrono::Duration::days(1));
+            }
+            prev_date = Some(d);
+        }
+
+        let by_date: HashMap<&str, &Value> = cal
+            .iter()
+            .map(|v| (v["date"].as_str().unwrap(), v))
+            .collect();
+        assert_eq!(by_date["2025-12-27"]["totalTokens"].as_i64(), Some(0));
+        assert_eq!(by_date["2025-12-27"]["level"].as_u64(), Some(0));
+        assert_eq!(by_date["2026-01-10"]["level"].as_u64(), Some(1));
+        assert_eq!(by_date["2026-05-20"]["level"].as_u64(), Some(2));
+        assert_eq!(by_date["2026-09-15"]["level"].as_u64(), Some(3));
+        assert_eq!(by_date["2026-12-26"]["level"].as_u64(), Some(4));
+    }
+
+    #[test]
+    fn handle_usage_dashboard_returns_dense_365_days_and_filters_chat_calendar() {
+        let dir = std::env::temp_dir().join(format!(
+            "deepchat-usage-cal-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let storage = Arc::new(
+            StorageRuntime::start_in_process(dir.clone()).expect("start storage runtime"),
+        );
+        let db_handle = open_main_db_handle(&storage, None, None).expect("open main db");
+        let events: CoreEventSink = Arc::new(|_, _| {});
+        let svc = SessionService::new(Arc::clone(&storage), db_handle.clone(), events);
+
+        let today = chrono::Local::now().date_naive();
+        let day_1 = (today - chrono::Duration::days(3)).format("%Y-%m-%d").to_string();
+        let day_2 = (today - chrono::Duration::days(2)).format("%Y-%m-%d").to_string();
+        let day_3 = (today - chrono::Duration::days(1)).format("%Y-%m-%d").to_string();
+        let day_4 = today.format("%Y-%m-%d").to_string();
+        let now = now_ms();
+
+        with_main_db(&storage, &db_handle, |conn| {
+            for (idx, (d, tot)) in [
+                (&day_1, 100i64),
+                (&day_2, 200i64),
+                (&day_3, 300i64),
+                (&day_4, 400i64),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                conn.execute(
+                    "INSERT INTO deepchat_usage_stats
+                     (usage_id, message_id, usage_category, session_id, usage_date, provider_id, model_id, input_tokens, output_tokens, total_tokens, cached_input_tokens, source, created_at, updated_at)
+                     VALUES (?1, ?1, 'chat', 's1', ?2, 'openai', 'gpt-5', ?3, 0, ?3, 0, 'live', ?4, ?4)",
+                    params![format!("u-{idx}"), d, tot, now - ((4 - idx as i64) * 1000)],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            // Insert a compaction row on an otherwise empty date; it must not pollute the chat calendar.
+            let compaction_day = (today - chrono::Duration::days(10))
+                .format("%Y-%m-%d")
+                .to_string();
+            conn.execute(
+                "INSERT INTO deepchat_usage_stats
+                 (usage_id, message_id, usage_category, session_id, usage_date, provider_id, model_id, input_tokens, output_tokens, total_tokens, cached_input_tokens, source, created_at, updated_at)
+                 VALUES ('u-comp', 'm-comp', 'compaction', 's1', ?1, 'openai', 'gpt-5', 5000, 0, 5000, 0, 'live', ?2, ?2)",
+                params![compaction_day, now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .expect("seed usage rows");
+
+        let res = svc.handle_usage_dashboard().expect("usage dashboard");
+        let cal = res["dashboard"]["calendar"].as_array().expect("calendar array");
+        assert_eq!(cal.len(), 365);
+        assert_eq!(cal.last().unwrap()["date"].as_str(), Some(day_4.as_str()));
+
+        let by_date: HashMap<&str, &Value> = cal
+            .iter()
+            .map(|v| (v["date"].as_str().unwrap(), v))
+            .collect();
+        assert_eq!(by_date[day_1.as_str()]["level"].as_u64(), Some(1));
+        assert_eq!(by_date[day_2.as_str()]["level"].as_u64(), Some(2));
+        assert_eq!(by_date[day_3.as_str()]["level"].as_u64(), Some(3));
+        assert_eq!(by_date[day_4.as_str()]["level"].as_u64(), Some(4));
+
+        let compaction_day = (today - chrono::Duration::days(10))
+            .format("%Y-%m-%d")
+            .to_string();
+        assert_eq!(by_date[compaction_day.as_str()]["messageCount"].as_i64(), Some(0));
+        assert_eq!(by_date[compaction_day.as_str()]["level"].as_u64(), Some(0));
+        assert_eq!(res["dashboard"]["summary"]["messageCount"].as_i64(), Some(4));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

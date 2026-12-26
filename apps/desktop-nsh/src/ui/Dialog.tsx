@@ -1,7 +1,11 @@
-import { Text, View, type JSX, type StyleProp, type ViewStyle } from 'nsh'
+import { cleanup, effect, Text, View, type JSX, type StyleProp, type ViewStyle } from 'nsh'
 import { Button as BaseButton, Dialog as BaseDialog } from 'nsh/base'
+import { currentWindow } from 'nsh/desktop'
 import { Icon } from './Icon'
 import { tr } from './i18n'
+import { setModalDialogToastHost, ToastViewport } from './Toast'
+
+let nextDialogHostSeq = 1
 
 export interface DialogProps {
   open: boolean
@@ -19,6 +23,39 @@ export interface DialogProps {
 }
 
 export function Dialog(props: DialogProps) {
+  let winId = 'main'
+  try {
+    winId = currentWindow()?.id?.trim() || 'main'
+  } catch {
+    winId = 'main'
+  }
+
+  const hostId = `dialog-host-${nextDialogHostSeq++}`
+  let syncGen = 0
+
+  const syncModalHost = (active: boolean) => {
+    const gen = ++syncGen
+    queueMicrotask(() => {
+      if (gen !== syncGen) return
+      setModalDialogToastHost(winId, active, hostId)
+    })
+  }
+
+  effect(() => {
+    if (!props.open) {
+      syncModalHost(false)
+      return
+    }
+    syncModalHost(true)
+    return () => {
+      syncModalHost(false)
+    }
+  })
+
+  cleanup(() => {
+    syncModalHost(false)
+  })
+
   return (
     <BaseDialog
       open={props.open}
@@ -72,6 +109,9 @@ export function Dialog(props: DialogProps) {
           </View>
         </If>
       </View>
+      <If when={props.open}>
+        <ToastViewport windowId={winId} modalLayer modalHostId={hostId} />
+      </If>
     </BaseDialog>
   )
 }

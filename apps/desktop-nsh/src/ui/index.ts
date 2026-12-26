@@ -28,11 +28,17 @@ export { TextArea, type TextAreaProps } from './TextArea'
 export {
   clearToasts,
   dismissToast,
+  dismissToastsForWindow,
+  hasModalDialogToastHost,
   pushToast,
+  registerToastWindowOpenState,
+  setActiveToastWindow,
+  setModalDialogToastHost,
   ToastViewport,
   type ToastAction,
   type ToastMessage,
-  type ToastTone
+  type ToastTone,
+  type ToastViewportProps
 } from './Toast'
 export { ToggleRow, type ToggleRowProps } from './ToggleRow'
 export { Tooltip, type TooltipProps } from './Tooltip'

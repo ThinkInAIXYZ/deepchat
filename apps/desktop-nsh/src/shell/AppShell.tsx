@@ -1,4 +1,4 @@
-import { cleanup, reduceMotion, signal, Text, token, View, type ViewRef } from 'nsh'
+import { cleanup, effect, reduceMotion, signal, Text, token, View, type ViewRef } from 'nsh'
 import { ResizablePanel, ResizablePanelGroup } from 'nsh/base'
 import { Window } from 'nsh/desktop'
 import type { HistorySearchHit } from '@shared/contracts/routes/sessions.routes'
@@ -50,9 +50,21 @@ import {
   tapeInspectorSlot,
   toggleSidebar,
   toggleSidePanel,
+  toolchainMissingBannerSlot,
   traceDialogSlot
 } from '../stores/uiLayoutStore'
-import { Button, CommandPalette, Dialog, Icon, ToastViewport, tr, type CommandItem } from '../ui'
+import {
+  Button,
+  CommandPalette,
+  Dialog,
+  dismissToastsForWindow,
+  Icon,
+  registerToastWindowOpenState,
+  setActiveToastWindow,
+  ToastViewport,
+  tr,
+  type CommandItem
+} from '../ui'
 import { ChatView } from '../features/chat/ChatView'
 import { NewThreadView } from '../features/chat/NewThreadView'
 import { WelcomeView } from '../features/onboarding/WelcomeView'
@@ -87,6 +99,38 @@ function hydrateAllFromCore(): void {
 
 export function AppShell(props: AppShellProps) {
   installNshApiBridge()
+  registerToastWindowOpenState('settings', () => settingsWindowOpen())
+  registerToastWindowOpenState('unlock', () => unlockWindowOpen())
+
+  let prevSettingsOpen = settingsWindowOpen()
+  effect(() => {
+    const open = settingsWindowOpen()
+    if (open === prevSettingsOpen) return
+    prevSettingsOpen = open
+    queueMicrotask(() => {
+      if (open) {
+        setActiveToastWindow('settings')
+      } else {
+        dismissToastsForWindow('settings')
+        setActiveToastWindow('main')
+      }
+    })
+  })
+
+  let prevUnlockOpen = unlockWindowOpen()
+  effect(() => {
+    const open = unlockWindowOpen()
+    if (open === prevUnlockOpen) return
+    prevUnlockOpen = open
+    queueMicrotask(() => {
+      if (open) {
+        setActiveToastWindow('unlock')
+      } else {
+        dismissToastsForWindow('unlock')
+        setActiveToastWindow('main')
+      }
+    })
+  })
 
   const paletteQuery = signal('')
   const paletteHistoryHits = signal<HistorySearchHit[]>([])
@@ -333,13 +377,18 @@ export function AppShell(props: AppShellProps) {
         </View>
       </If>
 
-      <If when={onboardingRequired()}>
+      <If when={toolchainMissingBannerSlot()}>{(render) => render()()}</If>
+
+      <If when={pluginsHubOpen() ? pluginsHubSlot() : null}>
+        {(render) => <View class="flex-1 min-h-0 min-w-0 bg-background">{render()()}</View>}
+      </If>
+      <If when={!pluginsHubOpen() && onboardingRequired()}>
         <WelcomeView />
       </If>
-      <If when={!onboardingRequired() && !activeSessionId()}>
+      <If when={!pluginsHubOpen() && !onboardingRequired() && !activeSessionId()}>
         <NewThreadView />
       </If>
-      <If when={!onboardingRequired() && Boolean(activeSessionId())}>
+      <If when={!pluginsHubOpen() && !onboardingRequired() && Boolean(activeSessionId())}>
         <ChatView />
       </If>
     </View>
@@ -353,6 +402,9 @@ export function AppShell(props: AppShellProps) {
         defaultSize={{ width: 1200, height: 800 }}
         minSize={{ width: 880, height: 600 }}
         titleBar={{ style: 'hidden' }}
+        onFocusChange={(e) => {
+          if (e.focused) setActiveToastWindow('main')
+        }}
       >
         <View class="flex-1 bg-sidebar">
           <TitleBar />
@@ -431,19 +483,6 @@ export function AppShell(props: AppShellProps) {
 
           <DeepLinkConfirmationDialog />
 
-          <If when={pluginsHubOpen() ? pluginsHubSlot() : null}>
-            {(render) => (
-              <Dialog
-                open={pluginsHubOpen()}
-                title={tr('routes.plugins')}
-                width={880}
-                onClose={() => pluginsHubOpen.set(false)}
-              >
-                {render()()}
-              </Dialog>
-            )}
-          </If>
-
           <If when={tapeInspectorOpen() ? tapeInspectorSlot() : null}>
             {(render) => (
               <Dialog
@@ -459,11 +498,10 @@ export function AppShell(props: AppShellProps) {
 
           <If when={traceDialogSlot()}>{(render) => render()()}</If>
           <MessageMemoryImpactDialog />
-          <If when={freefallGuideSlot()}>{(render) => render()()}</If>
           <If when={cliApprovalSlot()}>{(render) => render()()}</If>
           <If when={mcpOverlaysSlot()}>{(render) => render()()}</If>
 
-          <ToastViewport />
+          <ToastViewport windowId="main" />
         </View>
       </Window>
 
@@ -476,6 +514,9 @@ export function AppShell(props: AppShellProps) {
         titleBar={{ style: 'hidden' }}
         closeOnPress={!hasUnsavedSettingsChanges()}
         onClosePress={() => requestCloseSettingsWindow()}
+        onFocusChange={(e) => {
+          if (e.focused) setActiveToastWindow('settings')
+        }}
         onOpenChange={(ev) => {
           if (!ev.open && hasUnsavedSettingsChanges()) {
             requestCloseSettingsWindow()
@@ -498,6 +539,7 @@ export function AppShell(props: AppShellProps) {
               />
             </View>
           </If>
+          <ToastViewport windowId="settings" />
         </View>
       </Window>
 
@@ -507,10 +549,18 @@ export function AppShell(props: AppShellProps) {
         kind="dialog"
         open={unlockWindowOpen()}
         defaultSize={{ width: 440, height: 280 }}
+        onFocusChange={(e) => {
+          if (e.focused) setActiveToastWindow('unlock')
+        }}
         onOpenChange={(ev) => unlockWindowOpen.set(ev.open)}
       >
-        <DatabaseUnlockDialog />
+        <View class="flex-1">
+          <DatabaseUnlockDialog />
+          <ToastViewport windowId="unlock" />
+        </View>
       </Window>
+
+      <If when={freefallGuideSlot()}>{(render) => render()()}</If>
     </>
   )
 }

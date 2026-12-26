@@ -31,6 +31,52 @@ const CANDIDATE_NPM_REGISTRIES: &[&str] = &[
     "https://registry.npmjs.org/",
     "https://registry.npmmirror.com/",
 ];
+const PLUGIN_MCP_GUARD_ERR: &str =
+    "Plugin-managed MCP servers must be managed from the Plugins page.";
+
+/// Returns `true` if the MCP server config belongs to a plugin (either explicitly tagged via
+/// `ownerPluginId` / `source == "plugin"` / `managedByPlugin`, or a known retired/official
+/// DeepChat plugin server name).
+pub fn is_plugin_owned_mcp_config(name: &str, cfg: &Value) -> bool {
+    if cfg
+        .get("ownerPluginId")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return true;
+    }
+    if cfg
+        .get("source")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.eq_ignore_ascii_case("plugin"))
+    {
+        return true;
+    }
+    if cfg
+        .get("managedByPlugin")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    if matches!(name, "cua-driver" | "deepchat/computer-use") {
+        return true;
+    }
+    if matches!(
+        name,
+        "freefall" | "feishu-tools" | "nowledge-mem-connection" | "memcode-connection"
+    ) {
+        let source = cfg.get("source").and_then(Value::as_str).unwrap_or("");
+        if source.is_empty()
+            || source.eq_ignore_ascii_case("plugin")
+            || source.eq_ignore_ascii_case("deepchat")
+            || source.eq_ignore_ascii_case("builtin")
+        {
+            return true;
+        }
+    }
+    false
+}
 
 /// Callback injected by `ext/deepchat-native` so `McpAppHost` registers interactive app HTML
 /// directly into `SandboxHttpServer` with ZERO Node hop!
@@ -341,7 +387,7 @@ impl McpService {
     }
 
     fn emit_config_changed(&self) {
-        let servers = self.list_server_configs().unwrap_or_default();
+        let servers = self.list_non_plugin_server_configs().unwrap_or_default();
         let enabled = self.get_mcp_enabled_sync();
         self.emit(
             "mcp.config.changed",
@@ -605,6 +651,57 @@ impl McpService {
             }
             Ok(out)
         })
+    }
+
+    pub fn list_non_plugin_server_configs(&self) -> Result<HashMap<String, Value>, String> {
+        let managed_names: HashSet<String> = self
+            .managed_plugin_servers
+            .lock()
+            .map(|g| g.keys().cloned().collect())
+            .unwrap_or_default();
+        let mut configs = self.list_server_configs()?;
+        configs.retain(|name, cfg| {
+            !managed_names.contains(name) && !is_plugin_owned_mcp_config(name, cfg)
+        });
+        Ok(configs)
+    }
+
+    fn is_plugin_owned_server(&self, name: &str) -> bool {
+        if self
+            .managed_plugin_servers
+            .lock()
+            .ok()
+            .is_some_and(|g| g.contains_key(name))
+        {
+            return true;
+        }
+        if matches!(name, "cua-driver" | "deepchat/computer-use") {
+            return true;
+        }
+        if let Ok(configs) = self.list_server_configs() {
+            if let Some(cfg) = configs.get(name) {
+                if is_plugin_owned_mcp_config(name, cfg) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn guard_not_plugin_owned(
+        &self,
+        name: &str,
+        incoming_cfg: Option<&Value>,
+    ) -> Result<(), String> {
+        if self.is_plugin_owned_server(name) {
+            return Err(PLUGIN_MCP_GUARD_ERR.to_string());
+        }
+        if let Some(cfg) = incoming_cfg {
+            if is_plugin_owned_mcp_config(name, cfg) {
+                return Err(PLUGIN_MCP_GUARD_ERR.to_string());
+            }
+        }
+        Ok(())
     }
 
     fn find_server_by_id(&self, server_id: &str) -> Result<Option<(String, Value)>, String> {
@@ -992,26 +1089,8 @@ impl McpService {
             })
             .unwrap_or_default();
 
-        // On-demand isolated `runtime/node` / `runtime/uv` resolution ONLY when started!
-        let resolved_program = if raw_cmd == "node" {
-            self.tools
-                .resolve_toolchain_binary("node")
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "node".into())
-        } else if raw_cmd == "uv" || raw_cmd == "uvx" {
-            self.tools
-                .resolve_toolchain_binary("uv")
-                .and_then(|p| {
-                    if raw_cmd == "uvx" {
-                        p.parent().map(|d| d.join("uvx").display().to_string())
-                    } else {
-                        Some(p.display().to_string())
-                    }
-                })
-                .unwrap_or_else(|| raw_cmd.to_string())
-        } else {
-            raw_cmd.to_string()
-        };
+        // On-demand isolated `node`/`npm`/`npx`/`corepack`/`uv`/`uvx`/`cloudflared` resolution
+        let resolved_program = self.tools.rewrite_command(raw_cmd);
 
         let mut cmd = Command::new(&resolved_program);
         cmd.args(&args)
@@ -1030,7 +1109,6 @@ impl McpService {
         if inherit_mode != "legacy" {
             cmd.env_clear();
             for key in [
-                "PATH",
                 "HOME",
                 "USER",
                 "TMPDIR",
@@ -1045,6 +1123,8 @@ impl McpService {
                 }
             }
         }
+        let base_path = std::env::var("PATH").ok();
+        cmd.env("PATH", self.tools.augmented_path_env(base_path.as_deref()));
         if let Some(reg) = cfg
             .get("customNpmRegistry")
             .and_then(Value::as_str)
@@ -1579,6 +1659,124 @@ impl McpService {
         removed
     }
 
+    pub fn unregister_plugin_mcp_server_by_id(&self, plugin_id: &str, server_id: &str) -> bool {
+        if let Ok(mut g) = self.managed_plugin_servers.lock() {
+            if g.get(server_id).is_some_and(|s| s.plugin_id == plugin_id) {
+                g.remove(server_id);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn get_managed_server_auth_status(&self, plugin_id: &str, server_id: &str) -> Value {
+        let auth_key = format!("plugin:{plugin_id}:{server_id}");
+        let cfg = self
+            .managed_plugin_servers
+            .lock()
+            .ok()
+            .and_then(|g| g.get(server_id).map(|s| s.config.clone()))
+            .unwrap_or_else(|| json!({ "type": "http", "authorization": { "mode": "interactive" } }));
+        self.build_server_auth_status(server_id, &auth_key, &cfg, None)
+    }
+
+    pub fn start_managed_server_auth(
+        &self,
+        plugin_id: &str,
+        server_id: &str,
+        auth_url: Option<&str>,
+    ) -> Value {
+        let auth_key = format!("plugin:{plugin_id}:{server_id}");
+        if let Ok(mut g) = self.auth_states.lock() {
+            g.insert(auth_key.clone(), "authenticating".into());
+        }
+        let cfg = self
+            .managed_plugin_servers
+            .lock()
+            .ok()
+            .and_then(|g| g.get(server_id).map(|s| s.config.clone()))
+            .unwrap_or_else(|| json!({ "type": "http", "authorization": { "mode": "interactive" } }));
+        let target_url = auth_url
+            .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+            .or_else(|| {
+                cfg.pointer("/authorization/authorizationServerIssuer")
+                    .and_then(Value::as_str)
+                    .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+            })
+            .or_else(|| {
+                cfg.get("baseUrl")
+                    .and_then(Value::as_str)
+                    .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+            });
+        if let (Some(ctx), Some(url)) = (self.ctx.get(), target_url) {
+            let _ = ctx.host.open_external(url);
+        }
+        self.build_server_auth_status(server_id, &auth_key, &cfg, None)
+    }
+
+    pub fn complete_managed_server_auth(
+        &self,
+        plugin_id: &str,
+        server_id: &str,
+        callback_url: &str,
+    ) -> Result<Value, String> {
+        let auth_key = format!("plugin:{plugin_id}:{server_id}");
+        let parsed =
+            url::Url::parse(callback_url).map_err(|e| format!("Invalid callback URL: {e}"))?;
+        let params_map: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
+        let cfg = self
+            .managed_plugin_servers
+            .lock()
+            .ok()
+            .and_then(|g| g.get(server_id).map(|s| s.config.clone()))
+            .unwrap_or_else(|| json!({ "type": "http", "authorization": { "mode": "interactive" } }));
+        let mut err_opt: Option<String> = None;
+        if let Some(err) = params_map.get("error") {
+            err_opt = Some(
+                params_map
+                    .get("error_description")
+                    .cloned()
+                    .unwrap_or_else(|| err.clone()),
+            );
+            if let Ok(mut g) = self.auth_states.lock() {
+                g.insert(auth_key.clone(), "error".into());
+            }
+        } else if let Some(tok) = params_map
+            .get("access_token")
+            .or_else(|| params_map.get("code"))
+        {
+            let _ = self.save_server_token(&auth_key, tok);
+            if let Ok(mut g) = self.auth_states.lock() {
+                g.remove(&auth_key);
+            }
+        } else {
+            err_opt = Some("Callback URL missing authorization code".into());
+            if let Ok(mut g) = self.auth_states.lock() {
+                g.insert(auth_key.clone(), "error".into());
+            }
+        }
+        Ok(self.build_server_auth_status(server_id, &auth_key, &cfg, err_opt))
+    }
+
+    pub async fn logout_managed_server_auth(&self, plugin_id: &str, server_id: &str) -> Value {
+        let auth_key = format!("plugin:{plugin_id}:{server_id}");
+        if let Ok(mut g) = self.memory_tokens.lock() {
+            g.remove(&auth_key);
+        }
+        if let Ok(mut g) = self.auth_states.lock() {
+            g.remove(&auth_key);
+        }
+        let _ = self.delete_mcp_setting(&format!("oauth:{auth_key}"));
+        let _ = self.stop_server(server_id).await;
+        let cfg = self
+            .managed_plugin_servers
+            .lock()
+            .ok()
+            .and_then(|g| g.get(server_id).map(|s| s.config.clone()))
+            .unwrap_or_else(|| json!({ "type": "http", "authorization": { "mode": "interactive" } }));
+        self.build_server_auth_status(server_id, &auth_key, &cfg, None)
+    }
+
     pub async fn stop_managed_plugin_servers(&self, server_ids: Vec<String>) {
         for sid in server_ids {
             let _ = self.stop_server(&sid).await;
@@ -1632,10 +1830,26 @@ impl McpService {
             config_generation: 1,
             binding_hash: Self::compute_binding_hash(&spec.config),
         };
-        let state = self
-            .start_stdio_server(&spec.server_id, &spec.config, identity)
-            .await?;
+        let server_type = spec
+            .config
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("stdio");
+        let state = match server_type {
+            "http" | "sse" => {
+                self.start_remote_server(&spec.server_id, &spec.config, identity)
+                    .await?
+            }
+            _ => {
+                self.start_stdio_server(&spec.server_id, &spec.config, identity)
+                    .await?
+            }
+        };
         let tool_count = state.tools.len();
+        let era_diag = match state.era {
+            NegotiatedProtocolEra::LegacySse => "legacy",
+            _ => "modern",
+        };
         self.running
             .lock()
             .await
@@ -1644,7 +1858,7 @@ impl McpService {
             d.connection_state = "running".into();
             d.lifecycle_status = "connected".into();
             d.last_error = None;
-            d.era = "modern".into();
+            d.era = era_diag.into();
         });
         self.emit_server_status(&spec.server_id, "connected", true, Some("on-demand"), None, None);
         Ok(tool_count)
@@ -2998,9 +3212,10 @@ impl McpService {
         }
         match route {
             // === Core Server Config & Lifecycle ===
-            "mcp.getServers" | "config.getMcpServers" => {
-                Some(self.list_server_configs().map(|s| json!({ "servers": s })))
-            }
+            "mcp.getServers" | "config.getMcpServers" | "mcp.listServers" => Some(
+                self.list_non_plugin_server_configs()
+                    .map(|s| json!({ "servers": s })),
+            ),
             "config.getAgentMcpSelections" => {
                 let agent_id = input
                     .get("agentId")
@@ -3030,7 +3245,7 @@ impl McpService {
                             }
                         }
                     }
-                    // Fallback: return currently enabled server names
+                    // Fallback: return currently enabled non-plugin server names
                     let mut stmt = conn
                         .prepare("SELECT name, config_json FROM mcp_servers")
                         .map_err(|e| e.to_string())?;
@@ -3041,6 +3256,9 @@ impl McpService {
                         .flatten()
                     {
                         if let Ok(val) = serde_json::from_str::<Value>(&row.1) {
+                            if is_plugin_owned_mcp_config(&row.0, &val) {
+                                continue;
+                            }
                             if val.get("enabled").and_then(Value::as_bool).unwrap_or(false) {
                                 selections.push(row.0);
                             }
@@ -3063,9 +3281,18 @@ impl McpService {
                 Some(res)
             }
             "mcp.getClients" => {
+                let managed_names: HashSet<String> = self
+                    .managed_plugin_servers
+                    .lock()
+                    .map(|g| g.keys().cloned().collect())
+                    .unwrap_or_default();
                 let running = self.running.lock().await;
                 let clients: Vec<Value> = running
                     .values()
+                    .filter(|s| {
+                        !managed_names.contains(&s.name)
+                            && !matches!(s.name.as_str(), "cua-driver" | "deepchat/computer-use")
+                    })
                     .map(|s| {
                         let tools: Vec<Value> = s
                             .tools
@@ -3104,6 +3331,9 @@ impl McpService {
                     .get("config")
                     .cloned()
                     .unwrap_or_else(|| input.clone());
+                if let Err(err) = self.guard_not_plugin_owned(name, Some(&cfg)) {
+                    return Some(Err(err));
+                }
                 let exists = self
                     .list_server_configs()
                     .map(|m| m.contains_key(name))
@@ -3128,6 +3358,9 @@ impl McpService {
                     .or_else(|| input.get("updates"))
                     .cloned()
                     .unwrap_or_else(|| json!({}));
+                if let Err(err) = self.guard_not_plugin_owned(name, Some(&patch)) {
+                    return Some(Err(err));
+                }
                 let mut cur = self
                     .list_server_configs()
                     .ok()
@@ -3150,6 +3383,9 @@ impl McpService {
                     .or_else(|| input.get("name"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                if let Err(err) = self.guard_not_plugin_owned(name, None) {
+                    return Some(Err(err));
+                }
                 let was_builtin = self
                     .list_server_configs()
                     .ok()
@@ -3186,6 +3422,9 @@ impl McpService {
                     .or_else(|| input.get("name"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                if let Err(err) = self.guard_not_plugin_owned(name, None) {
+                    return Some(Err(err));
+                }
                 let enabled = input
                     .get("enabled")
                     .and_then(Value::as_bool)
@@ -3219,6 +3458,9 @@ impl McpService {
                     .or_else(|| input.get("name"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                if let Err(err) = self.guard_not_plugin_owned(name, None) {
+                    return Some(Err(err));
+                }
                 Some(self.start_server(name).await.map(|_| json!({ "started": true })))
             }
             "mcp.stopServer" => {
@@ -3227,13 +3469,16 @@ impl McpService {
                     .or_else(|| input.get("name"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                if let Err(err) = self.guard_not_plugin_owned(name, None) {
+                    return Some(Err(err));
+                }
                 let _ = self.stop_server(name).await;
                 Some(Ok(json!({ "stopped": true })))
             }
 
-            // === Public Strict MCP Routes (7 routes) ===
+            // === Public Strict MCP Routes (7 routes + getPublic) ===
             "mcp.listPublic" => {
-                let configs = match self.list_server_configs() {
+                let configs = match self.list_non_plugin_server_configs() {
                     Ok(c) => c,
                     Err(e) => return Some(Err(e)),
                 };
@@ -3251,12 +3496,32 @@ impl McpService {
                     .collect();
                 Some(Ok(json!({ "servers": items, "truncated": truncated })))
             }
+            "mcp.getPublic" => {
+                let name = input
+                    .get("serverName")
+                    .or_else(|| input.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let configs = match self.list_non_plugin_server_configs() {
+                    Ok(c) => c,
+                    Err(e) => return Some(Err(e)),
+                };
+                let Some(cfg) = configs.get(name) else {
+                    return Some(Err(format!("MCP server not found: {name}")));
+                };
+                let is_running = self.running.lock().await.contains_key(name);
+                let server = self.build_public_server(name, cfg, is_running);
+                Some(Ok(json!({ "server": server })))
+            }
             "mcp.addPublic" => {
                 let name = input
                     .get("serverName")
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let raw_cfg = input.get("config").cloned().unwrap_or_else(|| json!({}));
+                if let Err(err) = self.guard_not_plugin_owned(name, Some(&raw_cfg)) {
+                    return Some(Err(err));
+                }
                 if self
                     .list_server_configs()
                     .map(|m| m.contains_key(name))
@@ -3280,6 +3545,9 @@ impl McpService {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let updates = input.get("updates").cloned().unwrap_or_else(|| json!({}));
+                if let Err(err) = self.guard_not_plugin_owned(name, Some(&updates)) {
+                    return Some(Err(err));
+                }
                 let Some(mut cur) = self
                     .list_server_configs()
                     .ok()
@@ -3303,6 +3571,9 @@ impl McpService {
                     .get("serverName")
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                if let Err(err) = self.guard_not_plugin_owned(name, None) {
+                    return Some(Err(err));
+                }
                 let enabled = input
                     .get("enabled")
                     .and_then(Value::as_bool)
@@ -3334,6 +3605,9 @@ impl McpService {
                     .get("serverName")
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                if let Err(err) = self.guard_not_plugin_owned(name, None) {
+                    return Some(Err(err));
+                }
                 if let Err(e) = self.start_server(name).await {
                     return Some(Err(e));
                 }
@@ -3353,6 +3627,9 @@ impl McpService {
                     .get("serverName")
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                if let Err(err) = self.guard_not_plugin_owned(name, None) {
+                    return Some(Err(err));
+                }
                 let _ = self.stop_server(name).await;
                 let Some(cfg) = self
                     .list_server_configs()
@@ -3369,6 +3646,9 @@ impl McpService {
                     .get("serverName")
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                if let Err(err) = self.guard_not_plugin_owned(name, None) {
+                    return Some(Err(err));
+                }
                 let _ = self.stop_server(name).await;
                 let res = with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     let changes = conn
@@ -5171,4 +5451,205 @@ fn validate_schema_walk(val: &Value, depth: usize, nodes: &mut usize) -> Result<
         _ => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::open_main_db_handle;
+
+    fn build_test_mcp(dir: &std::path::Path) -> (Arc<StorageRuntime>, String, McpService) {
+        let storage = Arc::new(StorageRuntime::start(dir.to_path_buf()).unwrap());
+        let handle = open_main_db_handle(&storage, None, Some(&[9u8; 32])).unwrap();
+        let events: crate::CoreEventSink = Arc::new(|_, _| {});
+        let ctx = Arc::new(CoreRuntimeContext::new(
+            dir.to_path_buf(),
+            dir.to_path_buf(),
+            dir.to_path_buf(),
+            "1.2.1-test".into(),
+            Some([9u8; 32]),
+            Arc::clone(&events),
+            Arc::new(crate::runtime_ctx::StandaloneHostBridge),
+        ));
+        let oauth = Arc::new(crate::oauth::OAuthManager::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            Arc::clone(&ctx),
+        ));
+        let providers = Arc::new(crate::providers::ProviderCatalogService::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            Arc::clone(&ctx),
+            oauth,
+        ));
+        let llm = Arc::new(crate::llm::NativeLlmEngine::new(providers));
+        let knowledge = Arc::new(KnowledgeService::new(Arc::clone(&storage), Arc::clone(&llm)));
+        let sessions = Arc::new(SessionService::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            events,
+        ));
+        let tools = Arc::new(ToolsAndToolchainsService::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            dir.to_path_buf(),
+        ));
+        let mcp = McpService::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            tools,
+            knowledge,
+            sessions,
+            Some([9u8; 32]),
+        );
+        (storage, handle, mcp)
+    }
+
+    #[test]
+    fn is_plugin_owned_mcp_config_detects_plugin_and_legacy_entries() {
+        assert!(is_plugin_owned_mcp_config(
+            "custom-name",
+            &json!({ "ownerPluginId": "com.example.plugin", "type": "stdio" })
+        ));
+        assert!(is_plugin_owned_mcp_config(
+            "another-name",
+            &json!({ "source": "plugin", "type": "http" })
+        ));
+        assert!(is_plugin_owned_mcp_config(
+            "cua-driver",
+            &json!({ "type": "stdio", "command": "/path/cua-driver" })
+        ));
+        assert!(is_plugin_owned_mcp_config(
+            "deepchat/computer-use",
+            &json!({ "type": "inmemory" })
+        ));
+        assert!(is_plugin_owned_mcp_config(
+            "feishu-tools",
+            &json!({ "type": "stdio", "command": "node" })
+        ));
+        assert!(!is_plugin_owned_mcp_config(
+            "bochaSearch",
+            &json!({ "type": "inmemory", "source": "builtin" })
+        ));
+        assert!(!is_plugin_owned_mcp_config(
+            "my-user-mcp",
+            &json!({ "type": "stdio", "command": "npx" })
+        ));
+    }
+
+    #[tokio::test]
+    async fn plugin_owned_servers_are_isolated_from_listing_and_mutation_routes() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Seed legacy mcp-settings.json with both a user server and legacy plugin servers
+        std::fs::write(
+            tmp.path().join("mcp-settings.json"),
+            serde_json::to_string(&json!({
+                "mcpServers": {
+                    "cua-driver": { "type": "stdio", "command": "/old/cua-driver", "enabled": true },
+                    "plugin-tagged": { "type": "http", "baseUrl": "https://p.example/mcp", "ownerPluginId": "com.deepchat.plugins.memcode" },
+                    "user-fs": { "type": "stdio", "command": "npx", "args": ["-y", "fs"], "enabled": false }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let (storage, handle, mcp) = build_test_mcp(tmp.path());
+
+        // Legacy migration must have skipped cua-driver and plugin-tagged, while importing user-fs
+        let get_res = mcp
+            .handle_route("mcp.getServers", &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        let servers_obj = get_res["servers"].as_object().unwrap();
+        assert!(servers_obj.contains_key("user-fs"));
+        assert!(!servers_obj.contains_key("cua-driver"));
+        assert!(!servers_obj.contains_key("plugin-tagged"));
+
+        // Even if a stale plugin row was inserted directly into SQLite AND a managed plugin server is registered,
+        // generic MCP routes must exclude them and reject mutations!
+        with_main_db(&storage, &handle, |conn| {
+            conn.execute(
+                "INSERT INTO mcp_servers (name, config_json, sort_order, created_at, updated_at) VALUES (?1, ?2, 0, 1, 1)",
+                params!["stale-plugin-db", json!({ "source": "plugin", "type": "stdio", "command": "node" }).to_string()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+
+        mcp.register_plugin_mcp_server(ManagedPluginMcpServer {
+            plugin_id: "com.deepchat.plugins.freefall".into(),
+            server_id: "freefall".into(),
+            tool_prefix: Some("deepchat_mcp_freefall_".into()),
+            config: json!({ "type": "stdio", "command": "/bin/true" }),
+            catalog_tools: Vec::new(),
+            tool_policies: HashMap::new(),
+            start_mode: "onDemand".into(),
+        });
+
+        for list_route in ["mcp.getServers", "config.getMcpServers", "mcp.listServers"] {
+            let res = mcp
+                .handle_route(list_route, &json!({}))
+                .await
+                .unwrap()
+                .unwrap();
+            let obj = res["servers"].as_object().unwrap();
+            assert!(!obj.contains_key("stale-plugin-db"), "{list_route} leaked stale-plugin-db");
+            assert!(!obj.contains_key("freefall"), "{list_route} leaked freefall");
+            assert!(obj.contains_key("user-fs"));
+        }
+
+        let pub_list = mcp
+            .handle_route("mcp.listPublic", &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        let pub_names: Vec<&str> = pub_list["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["name"].as_str())
+            .collect();
+        assert!(!pub_names.contains(&"stale-plugin-db"));
+        assert!(!pub_names.contains(&"freefall"));
+        assert!(pub_names.contains(&"user-fs"));
+
+        assert!(
+            mcp.handle_route("mcp.getPublic", &json!({ "serverName": "freefall" }))
+                .await
+                .unwrap()
+                .is_err()
+        );
+        assert!(
+            mcp.handle_route("mcp.getPublic", &json!({ "serverName": "user-fs" }))
+                .await
+                .unwrap()
+                .is_ok()
+        );
+
+        // Mutations against both managed plugin server and DB plugin-owned server must be rejected
+        for target in ["freefall", "stale-plugin-db", "cua-driver"] {
+            for (route, payload) in [
+                ("mcp.updateServer", json!({ "serverName": target, "config": { "descriptions": "hack" } })),
+                ("mcp.removeServer", json!({ "serverName": target })),
+                ("mcp.setServerEnabled", json!({ "serverName": target, "enabled": true })),
+                ("mcp.startServer", json!({ "serverName": target })),
+                ("mcp.stopServer", json!({ "serverName": target })),
+                ("mcp.updatePublic", json!({ "serverName": target, "updates": { "description": "hack" } })),
+                ("mcp.setPublicStatus", json!({ "serverName": target, "enabled": true })),
+                ("mcp.startPublic", json!({ "serverName": target })),
+                ("mcp.stopPublic", json!({ "serverName": target })),
+                ("mcp.removePublic", json!({ "serverName": target })),
+            ] {
+                let err = mcp
+                    .handle_route(route, &payload)
+                    .await
+                    .unwrap()
+                    .expect_err(&format!("{route} should reject plugin server `{target}`"));
+                assert_eq!(err, PLUGIN_MCP_GUARD_ERR);
+            }
+        }
+    }
 }

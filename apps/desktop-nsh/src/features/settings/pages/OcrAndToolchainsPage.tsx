@@ -1,7 +1,8 @@
-import { effect, signal, Text, View } from 'nsh'
+import { cleanup, effect, signal, Text, View } from 'nsh'
 import type { OcrRuntimeStatus } from '@shared/contracts/routes/ocr.routes'
 import {
   TOOLCHAIN_KINDS,
+  type ToolchainInstallProgress,
   type ToolchainKind,
   type ToolchainKindStatus,
   type ToolchainSource,
@@ -47,6 +48,49 @@ function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${Math.round(bytes)} B`
+}
+
+function formatDownloadReason(reason: string | null | undefined): string {
+  if (!reason) return tr('common.error.operationFailed')
+  const key = `settings.toolchains.downloadReasons.${reason}`
+  const translated = tr(key)
+  return translated === key ? reason : translated
+}
+
+function computeInstallProgress(install: ToolchainInstallProgress | null): {
+  determinate: boolean
+  percent: number
+  label: string
+} {
+  if (!install || install.phase === 'idle') {
+    return { determinate: false, percent: 0, label: '' }
+  }
+  if (install.phase === 'downloading' && install.totalBytes !== null && install.totalBytes > 0) {
+    const percent = Math.min(
+      100,
+      Math.max(2, Math.round((install.receivedBytes / install.totalBytes) * 100))
+    )
+    return {
+      determinate: true,
+      percent,
+      label: `${formatBytes(install.receivedBytes)} / ${formatBytes(install.totalBytes)} (${percent}%)`
+    }
+  }
+  const indeterminatePct =
+    install.phase === 'probing'
+      ? 18
+      : install.phase === 'downloading'
+        ? 45
+        : install.phase === 'verifying'
+          ? 78
+          : install.phase === 'extracting'
+            ? 88
+            : 96
+  const label =
+    install.receivedBytes > 0
+      ? `${install.phase} · ${formatBytes(install.receivedBytes)}`
+      : install.phase
+  return { determinate: false, percent: indeterminatePct, label }
 }
 
 function mapOcrRuntimeStatus(raw: OcrRuntimeStatus): OcrStatusView {
@@ -162,6 +206,13 @@ export function OcrAndToolchainsPage() {
     })
   }
 
+  const detachToolchainEvents = () => {
+    stopToolchainChanged?.()
+    stopToolchainChanged = null
+    stopToolchainProgress?.()
+    stopToolchainProgress = null
+  }
+
   effect(() => {
     const ready = coreStatus().state === 'ready'
     if (ready && !hydrated) {
@@ -172,11 +223,12 @@ export function OcrAndToolchainsPage() {
       })
     } else if (!ready) {
       hydrated = false
-      stopToolchainChanged?.()
-      stopToolchainChanged = null
-      stopToolchainProgress?.()
-      stopToolchainProgress = null
+      detachToolchainEvents()
     }
+  })
+
+  cleanup(() => {
+    detachToolchainEvents()
   })
 
   const updateAutoExtract = async (val: boolean) => {
@@ -275,6 +327,32 @@ export function OcrAndToolchainsPage() {
     }
   }
 
+  const runInstallOrRepair = async (kind: ToolchainKind, mode: 'install' | 'repair') => {
+    if (busyKind() || coreStatus().state !== 'ready') return
+    busyKind.set(kind)
+    try {
+      const client = createToolchainClient()
+      const res = mode === 'repair' ? await client.repair(kind) : await client.install(kind)
+      await refresh()
+      if (res && res.status === 'cancelled') {
+        return
+      }
+      pushToast({
+        title: `${toolchainTitle(kind)} · ${tr('settings.toolchains.availability.ready')}`,
+        tone: 'success'
+      })
+    } catch (error) {
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: error instanceof Error ? error.message : String(error),
+        tone: 'error'
+      })
+      await refresh()
+    } finally {
+      busyKind.set(null)
+    }
+  }
+
   // K10: Direct source switching among bundled, managed, system, custom, unconfigured
   const changeToolchainSource = async (tc: ToolchainKindStatus, nextSource: ToolchainSource) => {
     const client = createToolchainClient()
@@ -287,7 +365,7 @@ export function OcrAndToolchainsPage() {
         await runToolchainOp(tc.kind, () => client.setSource(tc.kind, { source: 'managed' }))
         return
       }
-      await runToolchainOp(tc.kind, () => client.install(tc.kind))
+      await runInstallOrRepair(tc.kind, 'install')
       return
     }
     await runToolchainOp(tc.kind, () => client.setSource(tc.kind, { source: nextSource }))
@@ -426,6 +504,9 @@ export function OcrAndToolchainsPage() {
                   ? 'idle'
                   : 'warning'
             const resolvedPathText = () => tc().resolvedPath || tc().selection.customPath || ''
+            const progressInfo = () => computeInstallProgress(tc().install)
+            const canRevert = () =>
+              tc().bundledAvailable || (Boolean(tc().system) && tc().selection.source !== 'system')
             return (
               <View
                 testID={`toolchain-card-${tc().kind}`}
@@ -458,9 +539,17 @@ export function OcrAndToolchainsPage() {
                 </View>
 
                 <If when={Boolean(tc().system)}>
-                  <Text class="text-xs text-muted-foreground">
-                    {tr('settings.toolchains.systemDetected', { path: tc().system!.path })}
-                  </Text>
+                  <View
+                    testID={`toolchain-system-detected-${tc().kind}`}
+                    class="rounded-md border border-success/30 bg-success-bg px-3 py-2 gap-0.5"
+                  >
+                    <Text class="text-xs font-medium text-success">
+                      {tr('settings.toolchains.systemDetected', { path: tc().system!.path })}
+                    </Text>
+                    <Text class="text-xs text-muted-foreground">
+                      {tr('settings.toolchains.systemDetectedHint')}
+                    </Text>
+                  </View>
                 </If>
 
                 <SettingsFieldRow
@@ -516,32 +605,42 @@ export function OcrAndToolchainsPage() {
                 </If>
 
                 <If when={installing()}>
-                  <Text class="text-xs text-muted-foreground">
-                    {tr('settings.toolchains.installing')} ({tc().install!.phase}
-                    {tc().install!.totalBytes
-                      ? ` · ${formatBytes(tc().install!.receivedBytes)} / ${formatBytes(tc().install!.totalBytes!)}`
-                      : ''}
-                    )
-                  </Text>
+                  <View testID={`toolchain-progress-${tc().kind}`} class="gap-1.5">
+                    <View class="flex-row items-center justify-between gap-2">
+                      <Text class="text-xs text-muted-foreground">
+                        {tr('settings.toolchains.installing')}
+                      </Text>
+                      <Text class="text-xs font-mono text-muted-foreground">
+                        {progressInfo().label}
+                      </Text>
+                    </View>
+                    <View class="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                      <View
+                        class={
+                          progressInfo().determinate
+                            ? 'h-full rounded-full bg-primary transition-all duration-150'
+                            : 'h-full rounded-full bg-primary animate-pulse'
+                        }
+                        style={{ width: `${progressInfo().percent}%` }}
+                      />
+                    </View>
+                  </View>
                 </If>
 
                 <If when={Boolean(tc().install?.error)}>
-                  <InlineError message={`Download failed: ${tc().install!.error}`} />
+                  <InlineError message={formatDownloadReason(tc().install!.error)} />
                 </If>
 
                 <View class="flex-row items-center gap-1.5 flex-wrap">
                   <Button
                     testID={`toolchain-install-${tc().kind}`}
-                    variant="outline"
+                    variant={tc().availability !== 'ready' ? 'primary' : 'outline'}
                     size="sm"
+                    icon="download"
                     label={tr('settings.toolchains.install')}
                     loading={busyKind() === tc().kind}
                     disabled={isBusy()}
-                    onPress={() =>
-                      void runToolchainOp(tc().kind, () =>
-                        createToolchainClient().install(tc().kind)
-                      )
-                    }
+                    onPress={() => void runInstallOrRepair(tc().kind, 'install')}
                   />
                   <If when={tc().selection.source === 'managed'}>
                     <Button
@@ -549,14 +648,10 @@ export function OcrAndToolchainsPage() {
                       size="sm"
                       label={tr('settings.toolchains.repair')}
                       disabled={isBusy()}
-                      onPress={() =>
-                        void runToolchainOp(tc().kind, () =>
-                          createToolchainClient().repair(tc().kind)
-                        )
-                      }
+                      onPress={() => void runInstallOrRepair(tc().kind, 'repair')}
                     />
                   </If>
-                  <If when={tc().bundledAvailable}>
+                  <If when={canRevert()}>
                     <Button
                       testID={`toolchain-revert-${tc().kind}`}
                       variant="outline"

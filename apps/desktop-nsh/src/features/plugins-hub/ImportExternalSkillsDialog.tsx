@@ -3,16 +3,34 @@ import { Button as BaseButton } from 'nsh/base'
 import type {
   AgentSkillImportConflictStrategy,
   AgentSkillImportPreviewItem,
+  AgentSkillImportPreviewStatus,
   AgentSkillImportResult,
   AgentSkillImportSourceInfo
 } from '@shared/types/agentSkillImport'
 import { coreStatus, createSkillClient } from '../../api'
-import { Badge, Button, Checkbox, Dialog, EmptyState, InlineError, RadioGroup, tr } from '../../ui'
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Dialog,
+  EmptyState,
+  InlineError,
+  RadioGroup,
+  tr,
+  type BadgeVariant
+} from '../../ui'
 
 export interface ImportExternalSkillsDialogProps {
   open: boolean
   onClose: () => void
   onImported: () => void
+}
+
+function statusBadgeVariant(status: AgentSkillImportPreviewStatus): BadgeVariant {
+  if (status === 'ready') return 'success'
+  if (status === 'conflict') return 'warning'
+  if (status === 'unavailable') return 'destructive'
+  return 'outline'
 }
 
 export function ImportExternalSkillsDialog(props: ImportExternalSkillsDialogProps) {
@@ -29,9 +47,13 @@ export function ImportExternalSkillsDialog(props: ImportExternalSkillsDialogProp
   const errorText = signal<string | null>(null)
   const result = signal<AgentSkillImportResult | null>(null)
 
-  let requestSeq = 0
+  // Independent sequence counters prevent loadPreviewForSource() from invalidating loadSources().
+  let sourcesSeq = 0
+  let previewSeq = 0
 
   const selectedSource = () => sources().find((s) => s.id === selectedSourceId()) ?? null
+
+  const selectableItems = () => previewItems().filter((item) => item.status !== 'unavailable')
 
   const resetPreview = () => {
     previewItems.set([])
@@ -44,11 +66,12 @@ export function ImportExternalSkillsDialog(props: ImportExternalSkillsDialogProp
     source: AgentSkillImportSourceInfo | null,
     preferredNames?: Set<string>
   ) => {
+    const seq = ++previewSeq
     if (!source || !source.available || coreStatus().state !== 'ready') {
+      loadingPreview.set(false)
       resetPreview()
       return
     }
-    const seq = ++requestSeq
     loadingPreview.set(true)
     errorStage.set(null)
     errorText.set(null)
@@ -57,10 +80,11 @@ export function ImportExternalSkillsDialog(props: ImportExternalSkillsDialogProp
       const preview = await createSkillClient().previewAgentImport({
         source: { kind: 'external', toolId: source.source.toolId }
       })
-      if (seq !== requestSeq || !props.open || selectedSourceId() !== source.id) return
-      previewItems.set(preview.items)
+      if (seq !== previewSeq || !props.open || selectedSourceId() !== source.id) return
+      const items = Array.isArray(preview?.items) ? preview.items : []
+      previewItems.set(items)
       selectedNames.set(
-        preview.items
+        items
           .filter(
             (item) =>
               item.status !== 'unavailable' && (!preferredNames || preferredNames.has(item.name))
@@ -69,20 +93,22 @@ export function ImportExternalSkillsDialog(props: ImportExternalSkillsDialogProp
       )
       strategies.set(
         Object.fromEntries(
-          preview.items.map((item) => [item.name, item.status === 'conflict' ? 'rename' : 'skip'])
+          items.map((item) => [item.name, item.status === 'conflict' ? 'rename' : 'skip'])
         )
       )
     } catch (err) {
-      if (seq !== requestSeq) return
+      if (seq !== previewSeq) return
       errorStage.set('preview')
       errorText.set(err instanceof Error ? err.message : tr('common.error.requestFailed'))
     } finally {
-      if (seq === requestSeq) loadingPreview.set(false)
+      if (seq === previewSeq) loadingPreview.set(false)
     }
   }
 
   const loadSources = async () => {
-    const seq = ++requestSeq
+    const seq = ++sourcesSeq
+    previewSeq += 1
+    loadingPreview.set(false)
     resetPreview()
     sources.set([])
     selectedSourceId.set('')
@@ -90,27 +116,34 @@ export function ImportExternalSkillsDialog(props: ImportExternalSkillsDialogProp
     errorText.set(null)
 
     if (coreStatus().state !== 'ready') {
+      loadingSources.set(false)
       errorStage.set('load')
       errorText.set(tr('common.error.requestFailed'))
       return
     }
 
     loadingSources.set(true)
+    let firstAvail: AgentSkillImportSourceInfo | null = null
     try {
       const list = await createSkillClient().listAgentImportSources()
-      if (seq !== requestSeq || !props.open) return
-      sources.set(list)
-      const firstAvail = list.find((s) => s.available) ?? null
+      if (seq !== sourcesSeq || !props.open) return
+      const normalized = Array.isArray(list) ? list : []
+      sources.set(normalized)
+      firstAvail =
+        normalized.find((s) => s.available && s.skillCount > 0) ??
+        normalized.find((s) => s.available) ??
+        null
       selectedSourceId.set(firstAvail?.id ?? '')
-      if (firstAvail) {
-        void loadPreviewForSource(firstAvail)
-      }
     } catch (err) {
-      if (seq !== requestSeq) return
+      if (seq !== sourcesSeq) return
       errorStage.set('load')
       errorText.set(err instanceof Error ? err.message : tr('common.error.requestFailed'))
     } finally {
-      if (seq === requestSeq) loadingSources.set(false)
+      if (seq === sourcesSeq) loadingSources.set(false)
+    }
+
+    if (seq === sourcesSeq && props.open && firstAvail) {
+      void loadPreviewForSource(firstAvail)
     }
   }
 
@@ -120,7 +153,10 @@ export function ImportExternalSkillsDialog(props: ImportExternalSkillsDialogProp
       if (isOpen) {
         void loadSources()
       } else {
-        requestSeq += 1
+        sourcesSeq += 1
+        previewSeq += 1
+        loadingSources.set(false)
+        loadingPreview.set(false)
         resetPreview()
         errorStage.set(null)
         errorText.set(null)
@@ -136,6 +172,16 @@ export function ImportExternalSkillsDialog(props: ImportExternalSkillsDialogProp
       else set.delete(name)
       return Array.from(set)
     })
+  }
+
+  const toggleAllSelectable = () => {
+    if (executing()) return
+    const allSelectable = selectableItems().map((item) => item.name)
+    if (selectedNames().length >= allSelectable.length) {
+      selectedNames.set([])
+    } else {
+      selectedNames.set(allSelectable)
+    }
   }
 
   const updateStrategy = (name: string, val: string) => {
@@ -246,7 +292,7 @@ export function ImportExternalSkillsDialog(props: ImportExternalSkillsDialogProp
 
         <If when={!loadingSources() && Boolean(result())}>
           <View class="gap-3">
-            <View class="rounded-lg border border-border bg-muted/30 p-3.5 gap-1">
+            <View class="rounded-lg border border-border bg-muted/30 p-3.5 gap-2">
               <Text class="text-sm font-semibold text-foreground">
                 {result()?.failed.length
                   ? tr('settings.skills.agentImport.resultPartial')
@@ -260,6 +306,37 @@ export function ImportExternalSkillsDialog(props: ImportExternalSkillsDialogProp
                   failed: result()?.failed.length ?? 0
                 })}
               </Text>
+              <If when={Boolean(result()?.imported.length)}>
+                <View class="flex-row flex-wrap gap-1.5 pt-1">
+                  <Each of={result()?.imported ?? []}>
+                    {(name) => <Badge label={name()} variant="success" />}
+                  </Each>
+                </View>
+              </If>
+              <If when={Boolean(result()?.reused.length)}>
+                <View class="flex-row flex-wrap gap-1.5">
+                  <Each of={result()?.reused ?? []}>
+                    {(name) => (
+                      <Badge
+                        label={`${name()} · ${tr('settings.skills.agentImport.status.same')}`}
+                        variant="outline"
+                      />
+                    )}
+                  </Each>
+                </View>
+              </If>
+              <If when={Boolean(result()?.skipped.length)}>
+                <View class="flex-row flex-wrap gap-1.5">
+                  <Each of={result()?.skipped ?? []}>
+                    {(name) => (
+                      <Badge
+                        label={`${name()} · ${tr('settings.skills.agentImport.strategy.skip')}`}
+                        variant="secondary"
+                      />
+                    )}
+                  </Each>
+                </View>
+              </If>
             </View>
             <If when={Boolean(result()?.failed.length)}>
               <Scroll style={{ maxHeight: 180 }}>
@@ -311,12 +388,19 @@ export function ImportExternalSkillsDialog(props: ImportExternalSkillsDialogProp
                             : 'rounded-lg border border-border bg-card px-3 py-2 gap-0.5 disabled:opacity-45 hover:bg-accent/50'
                         }
                       >
-                        <Text class="text-xs font-medium text-foreground">{src().name}</Text>
-                        <Text class="text-xs text-muted-foreground">
-                          {tr('settings.skills.agentImport.skillCount', {
-                            count: src().skillCount
-                          })}
-                        </Text>
+                        <View class="flex-row items-center gap-1.5">
+                          <Text class="text-xs font-medium text-foreground">{src().name}</Text>
+                          <Badge
+                            label={
+                              src().available
+                                ? tr('settings.skills.agentImport.skillCount', {
+                                    count: src().skillCount
+                                  })
+                                : tr('settings.skills.agentImport.status.unavailable')
+                            }
+                            variant={src().available && src().skillCount > 0 ? 'info' : 'outline'}
+                          />
+                        </View>
                       </BaseButton>
                     )
                   }}
@@ -327,9 +411,24 @@ export function ImportExternalSkillsDialog(props: ImportExternalSkillsDialogProp
 
           <If when={Boolean(selectedSource())}>
             <View class="gap-2">
-              <Text class="text-xs font-semibold text-foreground">
-                {tr('settings.skills.agentImport.previewTitle')}
-              </Text>
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-xs font-semibold text-foreground">
+                  {tr('settings.skills.agentImport.previewTitle')}
+                </Text>
+                <If when={!loadingPreview() && selectableItems().length > 0}>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    label={
+                      selectedNames().length >= selectableItems().length
+                        ? tr('settings.skills.sync.deselectAll')
+                        : tr('settings.skills.sync.selectAll')
+                    }
+                    disabled={executing()}
+                    onPress={toggleAllSelectable}
+                  />
+                </If>
+              </View>
               <If when={loadingPreview()}>
                 <Text class="text-xs text-muted-foreground py-4">{tr('common.loading')}</Text>
               </If>
@@ -365,13 +464,28 @@ export function ImportExternalSkillsDialog(props: ImportExternalSkillsDialogProp
                                     label={tr(
                                       `settings.skills.agentImport.status.${item().status}`
                                     )}
-                                    variant={item().status === 'conflict' ? 'warning' : 'outline'}
+                                    variant={statusBadgeVariant(item().status)}
                                   />
+                                  <If
+                                    when={
+                                      item().status === 'conflict' &&
+                                      (strategies()[item().name] ?? 'rename') === 'rename' &&
+                                      Boolean(item().suggestedTargetName)
+                                    }
+                                  >
+                                    <Badge
+                                      label={`→ ${item().suggestedTargetName}`}
+                                      variant="outline"
+                                    />
+                                  </If>
                                 </View>
                                 <If when={Boolean(item().description)}>
                                   <Text class="text-xs text-muted-foreground">
                                     {item().description}
                                   </Text>
+                                </If>
+                                <If when={Boolean(item().warning)}>
+                                  <Text class="text-xs text-destructive">{item().warning}</Text>
                                 </If>
                                 <If
                                   when={

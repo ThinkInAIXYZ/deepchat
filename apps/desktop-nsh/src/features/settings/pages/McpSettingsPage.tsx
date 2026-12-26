@@ -263,12 +263,17 @@ export function McpSettingsPage() {
       mcpEnabled.set(enabled)
       const runningNames = new Set(clients.filter((c) => c.isRunning).map((c) => c.name))
       const mapped: McpServerItem[] = Object.entries(serverMap)
+        .filter(([, cfg]) => {
+          const rec = cfg as MCPServerConfig & { managedByPlugin?: boolean }
+          return !(rec.ownerPluginId || rec.source === 'plugin' || rec.managedByPlugin)
+        })
         .map(([name, cfg]) => ({
           name,
           config: cfg,
           running: runningNames.has(name),
-          isBuiltIn: cfg.type === 'inmemory' || cfg.source === 'deepchat',
-          isManaged: cfg.source === 'deepchat'
+          isBuiltIn:
+            cfg.type === 'inmemory' || cfg.source === 'deepchat' || cfg.source === 'builtin',
+          isManaged: cfg.source === 'deepchat' || cfg.source === 'builtin'
         }))
         .sort((a, b) => {
           if (a.running !== b.running) return a.running ? -1 : 1

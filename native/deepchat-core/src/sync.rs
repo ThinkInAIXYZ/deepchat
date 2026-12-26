@@ -4,6 +4,7 @@ use crate::schema::{
     decrypt_secret, encrypt_secret, get_app_setting, get_or_create_device_id, main_db_path, now_ms,
     set_app_setting, table_columns, with_main_db,
 };
+use crate::tools::ToolsAndToolchainsService;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
@@ -141,6 +142,7 @@ pub struct SyncService {
     main_db_handle: String,
     infra: Arc<InfraServices>,
     chat: Arc<ChatService>,
+    tools: Arc<ToolsAndToolchainsService>,
     master_key: Option<[u8; 32]>,
     ctx: Arc<OnceLock<Arc<CoreRuntimeContext>>>,
     host_id: String,
@@ -164,6 +166,7 @@ impl SyncService {
         main_db_handle: String,
         infra: Arc<InfraServices>,
         chat: Arc<ChatService>,
+        tools: Arc<ToolsAndToolchainsService>,
         master_key: Option<[u8; 32]>,
     ) -> Self {
         let (host_id, saved_host_cfg, saved_peer) =
@@ -197,6 +200,7 @@ impl SyncService {
             main_db_handle,
             infra,
             chat,
+            tools,
             master_key,
             ctx: Arc::new(OnceLock::new()),
             host_id,
@@ -658,40 +662,7 @@ impl SyncService {
     }
 
     fn resolve_cloudflared_binary(&self) -> Option<PathBuf> {
-        let exe_name = if cfg!(windows) {
-            "cloudflared.exe"
-        } else {
-            "cloudflared"
-        };
-        let mut candidates = vec![
-            self.storage
-                .user_data_dir
-                .join("toolchains")
-                .join("cloudflared")
-                .join(exe_name),
-            self.storage
-                .user_data_dir
-                .join("toolchains")
-                .join(exe_name),
-        ];
-        if let Ok(Some(custom)) = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            Ok(get_app_setting(conn, "toolchains.cloudflared.customPath")
-                .and_then(|v| v.as_str().map(PathBuf::from)))
-        }) {
-            candidates.insert(0, custom);
-        }
-        if let Ok(path_env) = std::env::var("PATH") {
-            for dir in std::env::split_paths(&path_env) {
-                candidates.push(dir.join(exe_name));
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            candidates.push(PathBuf::from("/opt/homebrew/bin/cloudflared"));
-            candidates.push(PathBuf::from("/usr/local/bin/cloudflared"));
-            candidates.push(PathBuf::from("/usr/bin/cloudflared"));
-        }
-        candidates.into_iter().find(|p| p.is_file())
+        self.tools.resolve_binary("cloudflared")
     }
 
     fn stop_tunnel_process(&self) {

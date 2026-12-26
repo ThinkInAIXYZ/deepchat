@@ -119,6 +119,7 @@ pub fn open_main_db_handle(
     ensure_core_schema(&conn)?;
     ensure_schema_column_migrations(&conn)?;
     migrate_legacy_electron_json_configs(&storage.user_data_dir, &conn, master_key);
+    cleanup_stale_plugin_mcp_rows(&conn);
     let _ = deepchat_storage::duckdb_importer::inspect_legacy_duckdb_directory(
         &storage.user_data_dir,
     );
@@ -371,6 +372,9 @@ pub fn migrate_legacy_electron_json_configs(
         if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
             if let Some(Value::Object(servers)) = map.get("mcpServers") {
                 for (idx, (name, cfg)) in servers.iter().enumerate() {
+                    if crate::mcp::is_plugin_owned_mcp_config(name, cfg) {
+                        continue;
+                    }
                     let _ = conn.execute(
                         "INSERT OR IGNORE INTO mcp_servers (name, config_json, sort_order, created_at, updated_at)
                          VALUES (?1, ?2, ?3, ?4, ?4)",
@@ -525,6 +529,48 @@ pub fn migrate_legacy_electron_json_configs(
     let _ = conn.execute(
         "INSERT OR IGNORE INTO config_migrations (id, applied_at) VALUES (?1, ?2)",
         params![marker, now],
+    );
+}
+
+/// One-time safe cleanup removing stale plugin-owned MCP rows (such as legacy Electron
+/// `cua-driver`, `deepchat/computer-use`, `source = 'plugin'`, or non-empty `ownerPluginId`)
+/// from SQLite `mcp_servers` so plugin-managed servers never leak into generic MCP Settings.
+pub fn cleanup_stale_plugin_mcp_rows(conn: &Connection) {
+    let marker = "nsh_cleanup_plugin_mcp_v1";
+    let already_done: bool = conn
+        .query_row(
+            "SELECT 1 FROM config_migrations WHERE id = ?1",
+            params![marker],
+            |_| Ok(true),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .unwrap_or(false);
+    if already_done {
+        return;
+    }
+
+    let mut to_delete: Vec<String> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT name, config_json FROM mcp_servers") {
+        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+            for (name, raw) in rows.flatten() {
+                let is_plugin_owned = match serde_json::from_str::<Value>(&raw) {
+                    Ok(cfg) => crate::mcp::is_plugin_owned_mcp_config(&name, &cfg),
+                    Err(_) => matches!(name.as_str(), "cua-driver" | "deepchat/computer-use"),
+                };
+                if is_plugin_owned {
+                    to_delete.push(name);
+                }
+            }
+        }
+    }
+    for name in to_delete {
+        let _ = conn.execute("DELETE FROM mcp_servers WHERE name = ?1", params![name]);
+    }
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO config_migrations (id, applied_at) VALUES (?1, ?2)",
+        params![marker, now_ms()],
     );
 }
 

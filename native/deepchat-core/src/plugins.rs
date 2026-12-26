@@ -19,7 +19,10 @@ use tokio::process::Command;
 const MAX_CRASHES_BEFORE_QUARANTINE: u32 = 3;
 const FREEFALL_PLUGIN_ID: &str = "com.deepchat.plugins.freefall";
 const CUA_PLUGIN_ID: &str = "com.deepchat.plugins.cua";
+const FEISHU_PLUGIN_ID: &str = "com.deepchat.plugins.feishu";
 const NOWLEDGE_PLUGIN_ID: &str = "com.deepchat.plugins.nowledge-mem";
+const MEMCODE_PLUGIN_ID: &str = "com.deepchat.plugins.memcode";
+const DEFAULT_MEMCODE_MCP_URL: &str = "https://mcp.memcode.in/mcp";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -261,6 +264,174 @@ impl PluginSupervisor {
         }
     }
 
+    fn load_disabled_mcp_servers(&self) -> HashSet<String> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            Ok(get_app_setting(conn, "plugins.disabledMcpServers")
+                .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .collect())
+        })
+        .unwrap_or_default()
+    }
+
+    fn save_disabled_mcp_servers(&self, set: &HashSet<String>) -> Result<(), String> {
+        let mut list: Vec<&String> = set.iter().collect();
+        list.sort();
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            set_app_setting(conn, "plugins.disabledMcpServers", &json!(list), false)
+        })
+    }
+
+    pub async fn set_plugin_mcp_server_enabled(
+        &self,
+        plugin_id: &str,
+        server_id: &str,
+        enabled: bool,
+    ) -> Result<Value, String> {
+        let has_server = self
+            .plugin_meta
+            .lock()
+            .ok()
+            .and_then(|g| g.get(plugin_id).cloned())
+            .is_some_and(|m| {
+                m.mcp_servers.iter().any(|srv| {
+                    srv.get("id")
+                        .or_else(|| srv.get("name"))
+                        .and_then(Value::as_str)
+                        == Some(server_id)
+                })
+            });
+        if !has_server {
+            return Err(format!(
+                "MCP server `{server_id}` does not belong to plugin `{plugin_id}`"
+            ));
+        }
+
+        let key = format!("{plugin_id}::{server_id}");
+        let mut disabled = self.load_disabled_mcp_servers();
+        if enabled {
+            disabled.remove(&key);
+        } else {
+            disabled.insert(key);
+        }
+        self.save_disabled_mcp_servers(&disabled)?;
+
+        if !enabled {
+            if let Some(mcp) = self.mcp.get() {
+                mcp.unregister_plugin_mcp_server_by_id(plugin_id, server_id);
+                mcp.stop_managed_plugin_servers(vec![server_id.to_string()])
+                    .await;
+            }
+        } else {
+            self.register_plugin_mcp_servers(plugin_id);
+        }
+
+        let status = self.build_plugin_list_item(plugin_id);
+        Ok(json!({ "ok": true, "status": status }))
+    }
+
+    fn load_feishu_config_raw(&self) -> (String, String, String, String) {
+        let saved = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            Ok(get_app_setting(conn, &format!("plugin.config.{FEISHU_PLUGIN_ID}")))
+        })
+        .ok()
+        .flatten();
+        let brand = saved
+            .as_ref()
+            .and_then(|v| v.get("brand").and_then(Value::as_str))
+            .filter(|s| matches!(*s, "feishu" | "lark"))
+            .unwrap_or("feishu")
+            .to_string();
+        let app_id = saved
+            .as_ref()
+            .and_then(|v| v.get("appId").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_string();
+        let raw_secret = saved
+            .as_ref()
+            .and_then(|v| {
+                v.get("encryptedAppSecret")
+                    .or_else(|| v.get("appSecret"))
+                    .and_then(Value::as_str)
+            })
+            .unwrap_or("");
+        let app_secret = decrypt_secret(self.master_key().as_ref(), raw_secret);
+        let tool_preset = saved
+            .as_ref()
+            .and_then(|v| {
+                v.get("toolPreset")
+                    .or_else(|| v.get("preset"))
+                    .and_then(Value::as_str)
+            })
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("preset.default")
+            .to_string();
+        (brand, app_id, app_secret, tool_preset)
+    }
+
+    fn sync_feishu_config_file(
+        root_dir: Option<&str>,
+        brand: &str,
+        app_id: &str,
+        app_secret: &str,
+        tool_preset: &str,
+    ) {
+        let Some(root) = root_dir.filter(|s| !s.trim().is_empty()) else {
+            return;
+        };
+        let path = Path::new(root).join("config.json");
+        let payload = json!({
+            "brand": brand,
+            "appId": app_id,
+            "appSecret": app_secret,
+            "preset": tool_preset,
+            "toolPreset": tool_preset,
+        });
+        if let Ok(text) = serde_json::to_string_pretty(&payload) {
+            let _ = std::fs::write(path, text);
+        }
+    }
+
+    fn load_memcode_base_url(&self) -> String {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            Ok(
+                get_app_setting(conn, &format!("plugin.config.{MEMCODE_PLUGIN_ID}"))
+                    .and_then(|v| v.get("baseUrl").and_then(Value::as_str).map(String::from))
+                    .filter(|s| s.starts_with("http://") || s.starts_with("https://")),
+            )
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| DEFAULT_MEMCODE_MCP_URL.to_string())
+    }
+
+    fn load_user_plugin_mcp_vars(&self, plugin_id: &str, server_name: &str) -> HashMap<String, String> {
+        let base_name = server_name
+            .strip_prefix(&format!("{plugin_id}."))
+            .unwrap_or(server_name);
+        let keys = [
+            format!("plugin.mcpVars.{plugin_id}.{base_name}"),
+            format!("plugin.mcpVars.{plugin_id}.{plugin_id}.{base_name}"),
+        ];
+        let mut out = HashMap::new();
+        for key in keys {
+            if let Ok(Some(Value::Object(map))) = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                Ok(get_app_setting(conn, &key))
+            }) {
+                for (k, v) in map {
+                    if let Some(enc) = v.as_str() {
+                        let plain = decrypt_secret(self.master_key().as_ref(), enc);
+                        if !plain.is_empty() {
+                            out.entry(k).or_insert(plain);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     fn register_plugin_mcp_servers(&self, plugin_id: &str) {
         let Some(mcp) = self.mcp.get() else {
             return;
@@ -280,9 +451,20 @@ impl PluginSupervisor {
         if meta.mcp_servers.is_empty() {
             return;
         }
+        if !rec.official {
+            let mcp_selected = meta
+                .user_plugin
+                .as_ref()
+                .and_then(|u| u.pointer("/selection/mcp").and_then(Value::as_bool))
+                .unwrap_or(false);
+            if !mcp_selected {
+                return;
+            }
+        }
 
         let arch = normalize_arch();
         let target_plat = normalize_os();
+        let disabled_servers = self.load_disabled_mcp_servers();
         let helper_cmd = self
             .detect_helper_binary(&rec, &meta)
             .map(|p| p.display().to_string());
@@ -314,11 +496,111 @@ impl PluginSupervisor {
             else {
                 continue;
             };
+            if disabled_servers.contains(&format!("{plugin_id}::{server_id}")) {
+                mcp.unregister_plugin_mcp_server_by_id(plugin_id, server_id);
+                continue;
+            }
             let transport = srv
                 .get("transport")
                 .or_else(|| srv.get("type"))
                 .and_then(Value::as_str)
                 .unwrap_or("stdio");
+            let start_mode = srv
+                .get("startMode")
+                .and_then(Value::as_str)
+                .unwrap_or("onDemand")
+                .to_string();
+            let display_name = srv
+                .get("displayName")
+                .and_then(Value::as_str)
+                .unwrap_or(server_id);
+            let catalog_tools = srv
+                .get("toolCatalog")
+                .and_then(Value::as_str)
+                .and_then(|rel| {
+                    let root = rec.root_dir.as_deref()?;
+                    load_plugin_tool_catalog(Path::new(root), rel, target_plat, arch)
+                })
+                .unwrap_or_default();
+            let policies = meta
+                .tool_policies
+                .get(server_id)
+                .cloned()
+                .unwrap_or_default();
+            let extra_vars = self.load_user_plugin_mcp_vars(plugin_id, server_id);
+
+            if transport == "http" || transport == "sse" {
+                let mut headers_map = serde_json::Map::new();
+                let mut authorization: Option<Value> = None;
+                let base_url = if plugin_id == NOWLEDGE_PLUGIN_ID {
+                    let state = self.load_nowledge_state();
+                    let url = state
+                        .pointer("/connection/mcpUrl")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                        .unwrap_or_else(|| "http://127.0.0.1:14242/mcp".to_string());
+                    if let Some(key) = self.load_nowledge_api_key() {
+                        headers_map.insert("Authorization".into(), json!(format!("Bearer {key}")));
+                    }
+                    url
+                } else if plugin_id == MEMCODE_PLUGIN_ID {
+                    authorization = Some(json!({ "mode": "interactive" }));
+                    self.load_memcode_base_url()
+                } else {
+                    let raw_url = srv
+                        .get("url")
+                        .or_else(|| srv.get("baseUrl"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    expand_plugin_template(
+                        raw_url,
+                        rec.root_dir.as_deref(),
+                        arch,
+                        target_plat,
+                        &extra_vars,
+                    )
+                };
+                if base_url.trim().is_empty() {
+                    continue;
+                }
+                if let Some(hdrs) = srv.get("headers").and_then(Value::as_object) {
+                    for (k, v) in hdrs {
+                        if let Some(s) = v.as_str() {
+                            let expanded = expand_plugin_template(
+                                s,
+                                rec.root_dir.as_deref(),
+                                arch,
+                                target_plat,
+                                &extra_vars,
+                            );
+                            headers_map.insert(k.clone(), json!(expanded));
+                        }
+                    }
+                }
+                let mut cfg = json!({
+                    "type": transport,
+                    "baseUrl": base_url,
+                    "customHeaders": Value::Object(headers_map),
+                    "descriptions": display_name,
+                    "icons": "plugin",
+                    "ownerPluginId": plugin_id,
+                    "source": "plugin",
+                });
+                if let Some(auth) = authorization {
+                    cfg["authorization"] = auth;
+                }
+                mcp.register_plugin_mcp_server(ManagedPluginMcpServer {
+                    plugin_id: plugin_id.to_string(),
+                    server_id: server_id.to_string(),
+                    tool_prefix: tool_prefix.clone(),
+                    config: cfg,
+                    catalog_tools,
+                    tool_policies: policies,
+                    start_mode,
+                });
+                continue;
+            }
+
             if transport != "stdio" {
                 continue;
             }
@@ -333,7 +615,13 @@ impl PluginSupervisor {
                     None => continue,
                 }
             } else if !raw_cmd.is_empty() {
-                raw_cmd.to_string()
+                expand_plugin_template(
+                    raw_cmd,
+                    rec.root_dir.as_deref(),
+                    arch,
+                    target_plat,
+                    &extra_vars,
+                )
             } else {
                 continue;
             };
@@ -345,8 +633,13 @@ impl PluginSupervisor {
                     a.iter()
                         .filter_map(Value::as_str)
                         .map(|s| {
-                            s.replace("${arch}", arch)
-                                .replace("${target.platform}", target_plat)
+                            expand_plugin_template(
+                                s,
+                                rec.root_dir.as_deref(),
+                                arch,
+                                target_plat,
+                                &extra_vars,
+                            )
                         })
                         .collect()
                 })
@@ -356,42 +649,52 @@ impl PluginSupervisor {
                 .get("inheritEnv")
                 .and_then(Value::as_str)
                 .unwrap_or("minimal");
-            let start_mode = srv
-                .get("startMode")
-                .and_then(Value::as_str)
-                .unwrap_or("onDemand")
-                .to_string();
-            let display_name = srv
-                .get("displayName")
-                .and_then(Value::as_str)
-                .unwrap_or(server_id);
 
-            let catalog_tools = srv
-                .get("toolCatalog")
-                .and_then(Value::as_str)
-                .and_then(|rel| {
-                    let root = rec.root_dir.as_deref()?;
-                    load_plugin_tool_catalog(Path::new(root), rel, target_plat, arch)
-                })
-                .unwrap_or_default();
-
-            let policies = meta
-                .tool_policies
-                .get(server_id)
-                .cloned()
-                .unwrap_or_default();
+            let mut env_map = serde_json::Map::new();
+            env_map.insert("DEEPCHAT_PLUGIN_ID".into(), json!(plugin_id));
+            if let Some(declared_env) = srv.get("env").and_then(Value::as_object) {
+                for (k, v) in declared_env {
+                    if let Some(s) = v.as_str() {
+                        let expanded = expand_plugin_template(
+                            s,
+                            rec.root_dir.as_deref(),
+                            arch,
+                            target_plat,
+                            &extra_vars,
+                        );
+                        env_map.insert(k.clone(), json!(expanded));
+                    }
+                }
+            }
+            for (k, v) in &extra_vars {
+                env_map.entry(k.clone()).or_insert_with(|| json!(v));
+            }
+            if plugin_id == FEISHU_PLUGIN_ID {
+                let (brand, app_id, app_secret, tool_preset) = self.load_feishu_config_raw();
+                env_map.insert("FEISHU_BRAND".into(), json!(brand));
+                env_map.insert("FEISHU_APP_ID".into(), json!(app_id));
+                env_map.insert("FEISHU_APP_SECRET".into(), json!(app_secret));
+                env_map.insert("FEISHU_MCP_PRESET".into(), json!(tool_preset));
+                Self::sync_feishu_config_file(
+                    rec.root_dir.as_deref(),
+                    &brand,
+                    &app_id,
+                    &app_secret,
+                    &tool_preset,
+                );
+            }
 
             let cfg = json!({
                 "type": "stdio",
                 "command": resolved_cmd,
                 "args": args,
-                "env": {
-                    "DEEPCHAT_PLUGIN_ID": plugin_id,
-                },
+                "env": Value::Object(env_map),
                 "inheritEnv": inherit_env,
                 "protocolVersion": runtime_proto,
                 "descriptions": display_name,
                 "icons": "plugin",
+                "ownerPluginId": plugin_id,
+                "source": "plugin",
             });
 
             mcp.register_plugin_mcp_server(ManagedPluginMcpServer {
@@ -943,6 +1246,7 @@ impl PluginSupervisor {
             item["runtime"] = rt;
         }
         if !meta.mcp_servers.is_empty() {
+            let disabled_servers = self.load_disabled_mcp_servers();
             let servers: Vec<Value> = meta
                 .mcp_servers
                 .iter()
@@ -952,7 +1256,9 @@ impl PluginSupervisor {
                         .or_else(|| srv.get("name"))
                         .and_then(Value::as_str)
                         .unwrap_or("mcp");
-                    let actually_running = rec.enabled
+                    let srv_enabled =
+                        rec.enabled && !disabled_servers.contains(&format!("{}::{sid}", rec.id));
+                    let actually_running = srv_enabled
                         && !rec.quarantined
                         && self
                             .mcp
@@ -967,7 +1273,7 @@ impl PluginSupervisor {
                     };
                     json!({
                         "serverId": sid,
-                        "enabled": rec.enabled,
+                        "enabled": srv_enabled,
                         "running": actually_running,
                         "lifecycleState": lc,
                     })
@@ -979,7 +1285,17 @@ impl PluginSupervisor {
             item["settings"] = settings.clone();
         }
         if let Some(up) = &meta.user_plugin {
-            item["userPlugin"] = up.clone();
+            let mut normalized_up = up.clone();
+            if let Some(setup_obj) = normalized_up.get_mut("setup").and_then(Value::as_object_mut) {
+                let prefix = format!("{}.", rec.id);
+                let mut canonical = serde_json::Map::new();
+                for (k, v) in setup_obj.iter() {
+                    let base = k.strip_prefix(&prefix).unwrap_or(k).to_string();
+                    canonical.entry(base).or_insert_with(|| v.clone());
+                }
+                *setup_obj = canonical;
+            }
+            item["userPlugin"] = normalized_up;
         }
         item
     }
@@ -1371,6 +1687,11 @@ impl PluginSupervisor {
                         true,
                     )
                 });
+                if let Some(mcp) = self.mcp.get() {
+                    mcp.stop_managed_plugin_servers(vec!["nowledge-mem-connection".into()])
+                        .await;
+                }
+                self.register_plugin_mcp_servers(NOWLEDGE_PLUGIN_ID);
                 let state = self.load_nowledge_state();
                 let status = self.build_plugin_list_item(NOWLEDGE_PLUGIN_ID);
                 json!({ "ok": true, "data": state, "status": status })
@@ -1693,7 +2014,161 @@ impl PluginSupervisor {
                 "ok": false,
                 "error": "Helper uninstall is not implemented for this runtime."
             }),
+            "mcp.setServerEnabled" => {
+                let server_id = payload
+                    .and_then(|p| p.get("serverId").and_then(Value::as_str))
+                    .unwrap_or("");
+                let enabled = payload
+                    .and_then(|p| p.get("enabled").and_then(Value::as_bool))
+                    .unwrap_or(true);
+                match self
+                    .set_plugin_mcp_server_enabled(plugin_id, server_id, enabled)
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(e) => json!({ "ok": false, "error": e }),
+                }
+            }
+            "memcode.getAuthStatus" => {
+                let base_url = self.load_memcode_base_url();
+                let auth = self
+                    .mcp
+                    .get()
+                    .map(|m| m.get_managed_server_auth_status(MEMCODE_PLUGIN_ID, "memcode-connection"))
+                    .unwrap_or_else(|| json!({ "state": "none", "authenticated": false, "mode": "interactive" }));
+                json!({
+                    "ok": true,
+                    "data": {
+                        "serverId": "memcode-connection",
+                        "baseUrl": base_url,
+                        "auth": auth,
+                    },
+                    "status": self.build_plugin_list_item(MEMCODE_PLUGIN_ID),
+                })
+            }
+            "memcode.startAuth" => {
+                let auth_url = payload
+                    .and_then(|p| p.get("authUrl").and_then(Value::as_str))
+                    .or(Some("https://mcp.memcode.in/oauth/authorize"));
+                let auth = self
+                    .mcp
+                    .get()
+                    .map(|m| {
+                        m.start_managed_server_auth(
+                            MEMCODE_PLUGIN_ID,
+                            "memcode-connection",
+                            auth_url,
+                        )
+                    })
+                    .unwrap_or_else(|| json!({ "state": "authenticating", "authenticated": false }));
+                json!({
+                    "ok": true,
+                    "data": { "serverId": "memcode-connection", "baseUrl": self.load_memcode_base_url(), "auth": auth },
+                    "status": self.build_plugin_list_item(MEMCODE_PLUGIN_ID),
+                })
+            }
+            "memcode.completeAuth" => {
+                let cb = payload
+                    .and_then(|p| p.get("callbackUrl").and_then(Value::as_str))
+                    .unwrap_or("");
+                let Some(mcp) = self.mcp.get() else {
+                    return json!({ "ok": false, "error": "MCP service unavailable" });
+                };
+                match mcp.complete_managed_server_auth(MEMCODE_PLUGIN_ID, "memcode-connection", cb) {
+                    Ok(auth) => json!({
+                        "ok": true,
+                        "data": { "serverId": "memcode-connection", "baseUrl": self.load_memcode_base_url(), "auth": auth },
+                        "status": self.build_plugin_list_item(MEMCODE_PLUGIN_ID),
+                    }),
+                    Err(e) => json!({ "ok": false, "error": e }),
+                }
+            }
+            "memcode.logout" => {
+                let auth = match self.mcp.get() {
+                    Some(mcp) => {
+                        mcp.logout_managed_server_auth(MEMCODE_PLUGIN_ID, "memcode-connection")
+                            .await
+                    }
+                    None => json!({ "state": "none", "authenticated": false }),
+                };
+                json!({
+                    "ok": true,
+                    "data": { "serverId": "memcode-connection", "baseUrl": self.load_memcode_base_url(), "auth": auth },
+                    "status": self.build_plugin_list_item(MEMCODE_PLUGIN_ID),
+                })
+            }
+            "user.reload" => {
+                if rec.official {
+                    return json!({ "ok": true, "status": self.build_plugin_list_item(plugin_id) });
+                }
+                let Some(root_str) = rec.root_dir.as_deref() else {
+                    return json!({ "ok": false, "error": "User plugin root directory missing" });
+                };
+                let root = Path::new(root_str);
+                match parse_user_plugin_package(root) {
+                    Ok((package, digest)) => {
+                        if let Ok((digests, _)) = compute_dir_digests(root) {
+                            if let Ok(mut pg) = self.plugins.lock() {
+                                if let Some(r) = pg.get_mut(plugin_id) {
+                                    r.integrity_digests = digests;
+                                    if let Some(ver) = package.get("version").and_then(Value::as_str) {
+                                        r.version = ver.to_string();
+                                    }
+                                }
+                            }
+                        }
+                        if let Ok(mut mg) = self.plugin_meta.lock() {
+                            if let Some(m) = mg.get_mut(plugin_id) {
+                                if let Some(up) = m.user_plugin.as_mut().and_then(Value::as_object_mut) {
+                                    up.insert("digest".into(), json!(digest));
+                                    up.insert("package".into(), package.clone());
+                                }
+                                if let Some(srvs) = package.get("mcpServers").and_then(Value::as_array) {
+                                    m.mcp_servers = srvs.clone();
+                                }
+                            }
+                        }
+                        self.persist_state();
+                        self.register_plugin_mcp_servers(plugin_id);
+                        json!({ "ok": true, "status": self.build_plugin_list_item(plugin_id) })
+                    }
+                    Err(e) => json!({ "ok": false, "error": e }),
+                }
+            }
+            "shell.openExternal" => {
+                if let Some(url) = payload
+                    .and_then(|p| p.get("url").and_then(Value::as_str))
+                    .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+                {
+                    if let Some(ctx) = self.ctx.get() {
+                        let _ = ctx.host.open_external(url);
+                    }
+                    json!({ "ok": true })
+                } else {
+                    json!({ "ok": false, "error": "Invalid external URL" })
+                }
+            }
             "config.get" => {
+                if plugin_id == FEISHU_PLUGIN_ID {
+                    let (brand, app_id, app_secret, tool_preset) = self.load_feishu_config_raw();
+                    return json!({
+                        "ok": true,
+                        "data": {
+                            "brand": brand,
+                            "appId": app_id,
+                            "hasAppSecret": !app_secret.is_empty(),
+                            "appSecret": "",
+                            "toolPreset": tool_preset,
+                            "preset": tool_preset,
+                        }
+                    });
+                }
+                if plugin_id == MEMCODE_PLUGIN_ID {
+                    return json!({
+                        "ok": true,
+                        "data": { "baseUrl": self.load_memcode_base_url() }
+                    });
+                }
                 let key = format!("plugin.config.{plugin_id}");
                 let data = with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     Ok(get_app_setting(conn, &key).unwrap_or_else(|| json!({})))
@@ -1702,13 +2177,94 @@ impl PluginSupervisor {
                 json!({ "ok": true, "data": data })
             }
             "config.set" => {
+                if plugin_id == FEISHU_PLUGIN_ID {
+                    let val = payload.cloned().unwrap_or_else(|| json!({}));
+                    let (prev_brand, prev_app_id, prev_secret, prev_preset) =
+                        self.load_feishu_config_raw();
+                    let brand = val
+                        .get("brand")
+                        .and_then(Value::as_str)
+                        .filter(|s| matches!(*s, "feishu" | "lark"))
+                        .map(String::from)
+                        .unwrap_or(prev_brand);
+                    let app_id = val
+                        .get("appId")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or(prev_app_id);
+                    let incoming_secret = val
+                        .get("appSecret")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    let effective_secret = if incoming_secret.is_empty() {
+                        prev_secret
+                    } else {
+                        incoming_secret.to_string()
+                    };
+                    let tool_preset = val
+                        .get("toolPreset")
+                        .or_else(|| val.get("preset"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .unwrap_or(prev_preset);
+                    let enc_secret = if effective_secret.is_empty() {
+                        String::new()
+                    } else {
+                        encrypt_secret(self.master_key().as_ref(), &effective_secret)
+                    };
+                    let stored = json!({
+                        "brand": brand,
+                        "appId": app_id,
+                        "encryptedAppSecret": enc_secret,
+                        "toolPreset": tool_preset,
+                        "preset": tool_preset,
+                    });
+                    let key = format!("plugin.config.{FEISHU_PLUGIN_ID}");
+                    let res = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        set_app_setting(conn, &key, &stored, true)
+                    });
+                    if let Err(e) = res {
+                        return json!({ "ok": false, "error": e });
+                    }
+                    Self::sync_feishu_config_file(
+                        rec.root_dir.as_deref(),
+                        &brand,
+                        &app_id,
+                        &effective_secret,
+                        &tool_preset,
+                    );
+                    if let Some(mcp) = self.mcp.get() {
+                        mcp.stop_managed_plugin_servers(vec!["feishu-tools".into()])
+                            .await;
+                    }
+                    self.register_plugin_mcp_servers(FEISHU_PLUGIN_ID);
+                    return json!({
+                        "ok": true,
+                        "data": {
+                            "brand": brand,
+                            "appId": app_id,
+                            "hasAppSecret": !effective_secret.is_empty(),
+                            "toolPreset": tool_preset,
+                            "preset": tool_preset,
+                        },
+                        "status": self.build_plugin_list_item(FEISHU_PLUGIN_ID),
+                    });
+                }
                 let key = format!("plugin.config.{plugin_id}");
                 let val = payload.cloned().unwrap_or_else(|| json!({}));
                 let res = with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     set_app_setting(conn, &key, &val, false)
                 });
                 match res {
-                    Ok(()) => json!({ "ok": true }),
+                    Ok(()) => {
+                        if plugin_id == MEMCODE_PLUGIN_ID {
+                            self.register_plugin_mcp_servers(MEMCODE_PLUGIN_ID);
+                        }
+                        json!({ "ok": true, "status": self.build_plugin_list_item(plugin_id) })
+                    }
                     Err(e) => json!({ "ok": false, "error": e }),
                 }
             }
@@ -1858,16 +2414,25 @@ impl PluginSupervisor {
             }
             "plugins.configureMcp" => {
                 let pid = input.get("pluginId").and_then(Value::as_str).unwrap_or("");
-                let server_name = input
+                let raw_server_name = input
                     .get("serverName")
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                let base_server_name = raw_server_name
+                    .strip_prefix(&format!("{pid}."))
+                    .unwrap_or(raw_server_name);
                 let values = input
                     .get("values")
                     .and_then(Value::as_object)
                     .cloned()
                     .unwrap_or_default();
-                let mut encrypted_map = serde_json::Map::new();
+                let key = format!("plugin.mcpVars.{pid}.{base_server_name}");
+                let mut encrypted_map = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    Ok(get_app_setting(conn, &key)
+                        .and_then(|v| v.as_object().cloned())
+                        .unwrap_or_default())
+                })
+                .unwrap_or_default();
                 for (k, v) in &values {
                     if let Some(s) = v.as_str() {
                         encrypted_map.insert(
@@ -1876,11 +2441,11 @@ impl PluginSupervisor {
                         );
                     }
                 }
-                let key = format!("plugin.mcpVars.{pid}.{server_name}");
                 let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     set_app_setting(conn, &key, &Value::Object(encrypted_map), true)
                 });
-                // Remove satisfied keys from userPlugin.setup
+                // Remove satisfied keys from userPlugin.setup (supporting both `server.name` and `${pid}.${server.name}`)
+                let prefixed_key = format!("{pid}.{base_server_name}");
                 if let Ok(mut mg) = self.plugin_meta.lock() {
                     if let Some(meta) = mg.get_mut(pid) {
                         if let Some(setup) = meta
@@ -1889,19 +2454,42 @@ impl PluginSupervisor {
                             .and_then(|u| u.get_mut("setup"))
                             .and_then(Value::as_object_mut)
                         {
-                            if let Some(req_arr) =
-                                setup.get_mut(server_name).and_then(Value::as_array_mut)
-                            {
-                                req_arr.retain(|v| {
-                                    v.as_str().is_none_or(|name| !values.contains_key(name))
-                                });
+                            for candidate in [base_server_name, raw_server_name, prefixed_key.as_str()] {
+                                if let Some(req_arr) =
+                                    setup.get_mut(candidate).and_then(Value::as_array_mut)
+                                {
+                                    req_arr.retain(|v| {
+                                        v.as_str().is_none_or(|name| !values.contains_key(name))
+                                    });
+                                }
+                            }
+                            if setup.contains_key(&prefixed_key) && setup.contains_key(base_server_name) {
+                                setup.remove(&prefixed_key);
                             }
                         }
                     }
                 }
                 self.persist_state();
+                if let Some(mcp) = self.mcp.get() {
+                    mcp.stop_managed_plugin_servers(vec![base_server_name.to_string()])
+                        .await;
+                }
+                self.register_plugin_mcp_servers(pid);
                 let status = self.build_plugin_list_item(pid);
                 Some(Ok(json!({ "result": { "ok": true, "status": status } })))
+            }
+            "plugins.setMcpServerEnabled" => {
+                let pid = input.get("pluginId").and_then(Value::as_str).unwrap_or("");
+                let sid = input.get("serverId").and_then(Value::as_str).unwrap_or("");
+                let enabled = input
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let result = match self.set_plugin_mcp_server_enabled(pid, sid, enabled).await {
+                    Ok(v) => v,
+                    Err(e) => json!({ "ok": false, "error": e }),
+                };
+                Some(Ok(json!({ "result": result })))
             }
             "plugins.retryHook" => {
                 let pid = input.get("pluginId").and_then(Value::as_str).unwrap_or("");
@@ -2443,5 +3031,239 @@ fn resolve_macos_accessibility_tier(macos_version: Option<&str>) -> &'static str
         "deviceControl"
     } else {
         "legacy"
+    }
+}
+
+fn expand_plugin_template(
+    raw: &str,
+    plugin_root: Option<&str>,
+    arch: &str,
+    target_plat: &str,
+    extra_vars: &HashMap<String, String>,
+) -> String {
+    let mut out = raw
+        .replace("${arch}", arch)
+        .replace("${target.platform}", target_plat);
+    if let Some(root) = plugin_root {
+        out = out
+            .replace("${plugin.root}", root)
+            .replace("${PLUGIN_ROOT}", root)
+            .replace("${CLAUDE_PLUGIN_ROOT}", root);
+    }
+    for (k, v) in extra_vars {
+        out = out
+            .replace(&format!("${{{k}}}"), v)
+            .replace(&format!("${{env:{k}}}"), v);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::knowledge::KnowledgeService;
+    use crate::llm::NativeLlmEngine;
+    use crate::schema::open_main_db_handle;
+    use crate::sessions::SessionService;
+    use crate::tools::ToolsAndToolchainsService;
+
+    fn make_plugin_and_mcp(dir: &Path) -> (PluginSupervisor, Arc<McpService>) {
+        let storage = Arc::new(StorageRuntime::start(dir.to_path_buf()).unwrap());
+        let handle = open_main_db_handle(&storage, None, Some(&[5u8; 32])).unwrap();
+        let events: crate::CoreEventSink = Arc::new(|_, _| {});
+        let ctx = Arc::new(CoreRuntimeContext::new(
+            dir.to_path_buf(),
+            dir.to_path_buf(),
+            dir.to_path_buf(),
+            "1.2.1-test".into(),
+            Some([5u8; 32]),
+            Arc::clone(&events),
+            Arc::new(crate::runtime_ctx::StandaloneHostBridge),
+        ));
+        let oauth = Arc::new(crate::oauth::OAuthManager::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            Arc::clone(&ctx),
+        ));
+        let providers = Arc::new(crate::providers::ProviderCatalogService::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            Arc::clone(&ctx),
+            oauth,
+        ));
+        let llm = Arc::new(NativeLlmEngine::new(providers));
+        let knowledge = Arc::new(KnowledgeService::new(Arc::clone(&storage), Arc::clone(&llm)));
+        let sessions = Arc::new(SessionService::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            events,
+        ));
+        let tools = Arc::new(ToolsAndToolchainsService::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            dir.to_path_buf(),
+        ));
+        let mcp = Arc::new(McpService::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            tools,
+            knowledge,
+            sessions,
+            Some([5u8; 32]),
+        ));
+        let sup = PluginSupervisor::new(Arc::clone(&storage), handle);
+        sup.set_mcp(Arc::clone(&mcp));
+        (sup, mcp)
+    }
+
+    #[tokio::test]
+    async fn feishu_config_persists_syncs_file_and_expands_plugin_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, mcp) = make_plugin_and_mcp(tmp.path());
+        let fake_feishu_root = tmp.path().join("feishu-plugin");
+        std::fs::create_dir_all(&fake_feishu_root).unwrap();
+
+        if let Ok(mut pg) = sup.plugins.lock() {
+            if let Some(r) = pg.get_mut(FEISHU_PLUGIN_ID) {
+                r.root_dir = Some(fake_feishu_root.display().to_string());
+            }
+        }
+        if let Ok(mut mg) = sup.plugin_meta.lock() {
+            if let Some(m) = mg.get_mut(FEISHU_PLUGIN_ID) {
+                m.mcp_servers = vec![json!({
+                    "id": "feishu-tools",
+                    "displayName": "Feishu/Lark Tools",
+                    "transport": "stdio",
+                    "command": "node",
+                    "args": ["${plugin.root}/mcp/serve.mjs"],
+                    "env": {}
+                })];
+            }
+        }
+
+        let set_res = sup
+            .handle_invoke_action(
+                FEISHU_PLUGIN_ID,
+                "config.set",
+                Some(&json!({
+                    "brand": "lark",
+                    "appId": "cli_test_123",
+                    "appSecret": "sec_test_456",
+                    "toolPreset": "preset.doc.default"
+                })),
+            )
+            .await;
+        assert_eq!(set_res["ok"], true);
+        assert_eq!(set_res["data"]["hasAppSecret"], true);
+        assert_eq!(set_res["data"]["toolPreset"], "preset.doc.default");
+
+        // Verify config.json written to plugin root
+        let written: Value = serde_json::from_str(
+            &std::fs::read_to_string(fake_feishu_root.join("config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(written["brand"], "lark");
+        assert_eq!(written["appId"], "cli_test_123");
+        assert_eq!(written["appSecret"], "sec_test_456");
+        assert_eq!(written["preset"], "preset.doc.default");
+
+        // Enable Feishu plugin and verify feishu-tools is isolated from MCP settings AND toggleable via plugin route
+        sup.enable_plugin(FEISHU_PLUGIN_ID).unwrap();
+        let mcp_servers = mcp
+            .handle_route("mcp.getServers", &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!mcp_servers["servers"].as_object().unwrap().contains_key("feishu-tools"));
+
+        // Toggle plugin-owned MCP server off & on
+        let off = sup
+            .set_plugin_mcp_server_enabled(FEISHU_PLUGIN_ID, "feishu-tools", false)
+            .await
+            .unwrap();
+        assert_eq!(off["status"]["mcpServers"][0]["enabled"], false);
+        let on = sup
+            .set_plugin_mcp_server_enabled(FEISHU_PLUGIN_ID, "feishu-tools", true)
+            .await
+            .unwrap();
+        assert_eq!(on["status"]["mcpServers"][0]["enabled"], true);
+    }
+
+    #[tokio::test]
+    async fn http_plugins_register_and_user_plugin_setup_keys_stay_consistent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, mcp) = make_plugin_and_mcp(tmp.path());
+
+        // Memcode HTTP server registers cleanly and stays isolated from MCP settings
+        if let Ok(mut mg) = sup.plugin_meta.lock() {
+            if let Some(m) = mg.get_mut(MEMCODE_PLUGIN_ID) {
+                m.mcp_servers = vec![json!({
+                    "id": "memcode-connection",
+                    "displayName": "Memcode",
+                    "transport": "http"
+                })];
+            }
+        }
+        sup.enable_plugin(MEMCODE_PLUGIN_ID).unwrap();
+        let auth = sup
+            .handle_invoke_action(MEMCODE_PLUGIN_ID, "memcode.getAuthStatus", None)
+            .await;
+        assert_eq!(auth["ok"], true);
+        assert_eq!(auth["data"]["baseUrl"], DEFAULT_MEMCODE_MCP_URL);
+        let mcp_servers = mcp
+            .handle_route("mcp.getServers", &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!mcp_servers["servers"].as_object().unwrap().contains_key("memcode-connection"));
+
+        // User plugin setup key consistency (`server.name` AND `${pid}.${server.name}`)
+        let pkg_dir = tmp.path().join("my-user-plugin");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::write(
+            pkg_dir.join("plugin.json"),
+            r#"{"name":"Demo User Plugin","version":"1.0.0","publisher":"Dev"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_dir.join(".mcp.json"),
+            r#"{"mcpServers":{"demo-srv":{"command":"node","args":["index.js"],"env":{"API_TOKEN":"${API_TOKEN}"}}}}"#,
+        )
+        .unwrap();
+        let prep = sup
+            .inspect_user_plugin_source(&json!({
+                "kind": "directory",
+                "path": pkg_dir.display().to_string()
+            }))
+            .await
+            .unwrap();
+        let op_id = prep["operationId"].as_str().unwrap();
+        let inst = sup
+            .install_prepared_user_plugin(
+                op_id,
+                None,
+                &json!({ "skills": false, "hooks": false, "mcp": true }),
+            )
+            .unwrap();
+        let pid = inst["status"]["id"].as_str().unwrap().to_string();
+        assert_eq!(inst["status"]["userPlugin"]["setup"]["demo-srv"], json!(["API_TOKEN"]));
+
+        // Configure using prefixed `${pid}.demo-srv` -> still clears canonical `demo-srv` setup key!
+        let cfg_res = sup
+            .handle_route(
+                "plugins.configureMcp",
+                &json!({
+                    "pluginId": pid,
+                    "serverName": format!("{pid}.demo-srv"),
+                    "values": { "API_TOKEN": "tok-123" }
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cfg_res["result"]["status"]["userPlugin"]["setup"]["demo-srv"],
+            json!([])
+        );
     }
 }

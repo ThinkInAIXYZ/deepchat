@@ -15,6 +15,7 @@ import { updaterCardSlot } from './features/settings/pages/AboutPage'
 import { advancedSettingsPageSlot, SettingsWindow } from './features/settings/SettingsWindow'
 import { BrowserPanel } from './features/sidepanel/browser/BrowserPanel'
 import { ChatSidePanel } from './features/sidepanel/ChatSidePanel'
+import { ToolchainMissingBanner } from './features/toolchains/ToolchainMissingBanner'
 import { scheduleStartupUpdateCheck, UpdateManager } from './features/updater/UpdateManager'
 import { infographicCustomRenderer, mermaidCustomRenderer } from './stores/chatStreamStore'
 import {
@@ -27,6 +28,7 @@ import {
   sidePanelSlot,
   startupUpdateCheckSlot,
   tapeInspectorSlot,
+  toolchainMissingBannerSlot,
   traceDialogSlot
 } from './stores/uiLayoutStore'
 
@@ -57,4 +59,5 @@ export function registerNshFeatureSlots(): void {
   mcpOverlaysSlot.set(() => <McpOverlaysHost />)
   updaterCardSlot.set((props) => <UpdateManager channel={props.channel} />)
   startupUpdateCheckSlot.set(scheduleStartupUpdateCheck)
+  toolchainMissingBannerSlot.set(() => <ToolchainMissingBanner />)
 }

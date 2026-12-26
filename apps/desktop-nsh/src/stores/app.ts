@@ -1,8 +1,10 @@
 import { colorScheme, setColorScheme, setTheme, signal } from 'nsh'
+import { Window } from 'nsh/desktop'
 import { availableLocales, setLocale, type LocaleTag } from 'nsh/i18n'
 import type { SettingsChange, SettingsSnapshotValues } from '@shared/contracts/routes'
 import baseTheme from '../../theme.json'
 import { coreStatus, createConfigClient, createSettingsClient } from '../api'
+import { setActiveToastWindow } from '../ui'
 
 export type ThemePreference = 'system' | 'light' | 'dark'
 
@@ -210,4 +212,12 @@ export async function hydrateAppearanceFromCore(): Promise<void> {
 export function openSettingsSection(section = 'overview'): void {
   settingsActiveSection.set(section)
   settingsWindowOpen.set(true)
+  setActiveToastWindow('settings')
+  queueMicrotask(() => {
+    try {
+      Window.get('settings')?.focus()
+    } catch {
+      // ignore in headless/test environments
+    }
+  })
 }

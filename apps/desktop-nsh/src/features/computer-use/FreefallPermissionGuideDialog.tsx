@@ -14,7 +14,19 @@ import {
 import { FREEFALL_PLUGIN_ID } from '@shared/types/plugin'
 import { coreStatus, createPluginClient } from '../../api'
 import { freefallGuideOpen } from '../../stores/uiLayoutStore'
-import { Badge, Button, Icon, InlineError, StatusPill, tr, type IconName } from '../../ui'
+import {
+  Badge,
+  Button,
+  dismissToastsForWindow,
+  Icon,
+  InlineError,
+  registerToastWindowOpenState,
+  setActiveToastWindow,
+  StatusPill,
+  ToastViewport,
+  tr,
+  type IconName
+} from '../../ui'
 
 const FALLBACK_SETTINGS_URLS: Record<FreefallPermissionKey, string> = {
   screen_recording: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
@@ -24,9 +36,32 @@ const FALLBACK_SETTINGS_URLS: Record<FreefallPermissionKey, string> = {
 
 export function openFreefallPermissionGuide(): void {
   freefallGuideOpen.set(true)
+  setActiveToastWindow('permission-guide')
+  queueMicrotask(() => {
+    try {
+      Window.get('permission-guide')?.focus()
+    } catch {
+      // ignore in headless/test environments
+    }
+  })
 }
 
 export function FreefallPermissionGuideDialog() {
+  registerToastWindowOpenState('permission-guide', () => freefallGuideOpen())
+
+  let prevGuideOpen = freefallGuideOpen()
+  effect(() => {
+    const isOpen = freefallGuideOpen()
+    if (isOpen === prevGuideOpen) return
+    prevGuideOpen = isOpen
+    queueMicrotask(() => {
+      if (isOpen) {
+        setActiveToastWindow('permission-guide')
+      } else {
+        dismissToastsForWindow('permission-guide')
+      }
+    })
+  })
   const snapshot = signal<FreefallPermissionsSnapshot | null>(null)
   const checking = signal(false)
   const openingPermission = signal<FreefallPermissionKey | null>(null)
@@ -228,7 +263,7 @@ export function FreefallPermissionGuideDialog() {
   }
 
   if (platform.os !== 'macos') {
-    return <View />
+    return null
   }
 
   return (
@@ -238,145 +273,155 @@ export function FreefallPermissionGuideDialog() {
       kind="dialog"
       open={freefallGuideOpen()}
       defaultSize={{ width: 560, height: 480 }}
+      onFocusChange={(e) => {
+        if (e.focused) setActiveToastWindow('permission-guide')
+      }}
       onOpenChange={(ev) => freefallGuideOpen.set(ev.open)}
     >
-      <View
-        testID="freefall-permission-guide"
-        class="flex-1 bg-background p-5 justify-between gap-4"
-      >
-        <View class="gap-1.5">
-          <View class="flex-row items-center justify-between gap-2">
-            <View class="flex-row items-center gap-2">
-              <Text class="text-base font-semibold text-foreground">
-                {tr('settings.plugins.freefallPermissions.title')}
-              </Text>
-              <Badge label="macOS 14+" variant="info" />
+      <View class="flex-1 bg-background">
+        <View testID="freefall-permission-guide" class="flex-1 p-5 justify-between gap-4">
+          <View class="gap-1.5">
+            <View class="flex-row items-center justify-between gap-2">
+              <View class="flex-row items-center gap-2">
+                <Text class="text-base font-semibold text-foreground">
+                  {tr('settings.plugins.freefallPermissions.title')}
+                </Text>
+                <Badge label="macOS 14+" variant="info" />
+              </View>
+              <If when={allGranted()}>
+                <Badge
+                  label={tr('settings.plugins.freefallPermissions.allReadyBadge')}
+                  variant="success"
+                />
+              </If>
+              <If when={!allGranted() && Boolean(snapshot()) && !snapshot()?.error}>
+                <Badge
+                  label={tr('settings.plugins.freefallPermissions.progressBadge', {
+                    granted: grantedCount(),
+                    missing: missingCount()
+                  })}
+                  variant="warning"
+                />
+              </If>
             </View>
-            <If when={allGranted()}>
-              <Badge
-                label={tr('settings.plugins.freefallPermissions.allReadyBadge')}
-                variant="success"
-              />
-            </If>
-            <If when={!allGranted() && Boolean(snapshot()) && !snapshot()?.error}>
-              <Badge
-                label={tr('settings.plugins.freefallPermissions.progressBadge', {
-                  granted: grantedCount(),
-                  missing: missingCount()
-                })}
-                variant="warning"
-              />
-            </If>
+            <Text class="text-xs text-muted-foreground">{hintText()}</Text>
           </View>
-          <Text class="text-xs text-muted-foreground">{hintText()}</Text>
-        </View>
 
-        <View class="gap-2.5 flex-1">
-          <If when={checkError()}>{(err) => <InlineError message={err()} />}</If>
+          <View class="gap-2.5 flex-1">
+            <If when={checkError()}>{(err) => <InlineError message={err()} />}</If>
 
-          <Each of={[...FREEFALL_PERMISSION_ORDER]}>
-            {(key, idx) => {
-              const state = (): FreefallPermissionState => {
-                const snap = snapshot()
-                return snap ? getFreefallPermissionState(snap, key()) : 'unknown'
-              }
-              const isStep = () => firstMissing() === key()
-              return (
-                <View
-                  testID={`freefall-permission-row-${key()}`}
-                  class="rounded-lg border border-border bg-card p-3 flex-row items-center justify-between gap-3"
-                >
-                  <View class="flex-row items-start gap-2.5 flex-1 min-w-0">
-                    <View class="h-8 w-8 rounded-lg bg-muted/60 items-center justify-center shrink-0">
-                      <Icon
-                        name={permissionIcon(key())}
-                        size={15}
-                        color={state() === 'granted' ? token('success') : token('muted-foreground')}
-                      />
-                    </View>
-                    <View class="gap-0.5 flex-1 min-w-0">
-                      <View class="flex-row items-center gap-1.5 flex-wrap">
-                        <Text class="text-xs font-semibold text-foreground">
-                          {permissionName(key())}
-                        </Text>
-                        <If when={isStep()}>
-                          <Badge
-                            label={tr('settings.plugins.freefallPermissions.stepTag', {
-                              current: idx() + 1,
-                              total: 3
-                            })}
-                            variant="info"
-                          />
-                        </If>
-                        <StatusPill status={statePillStatus(state())} label={stateLabel(state())} />
+            <Each of={[...FREEFALL_PERMISSION_ORDER]}>
+              {(key, idx) => {
+                const state = (): FreefallPermissionState => {
+                  const snap = snapshot()
+                  return snap ? getFreefallPermissionState(snap, key()) : 'unknown'
+                }
+                const isStep = () => firstMissing() === key()
+                return (
+                  <View
+                    testID={`freefall-permission-row-${key()}`}
+                    class="rounded-lg border border-border bg-card p-3 flex-row items-center justify-between gap-3"
+                  >
+                    <View class="flex-row items-start gap-2.5 flex-1 min-w-0">
+                      <View class="h-8 w-8 rounded-lg bg-muted/60 items-center justify-center shrink-0">
+                        <Icon
+                          name={permissionIcon(key())}
+                          size={15}
+                          color={
+                            state() === 'granted' ? token('success') : token('muted-foreground')
+                          }
+                        />
                       </View>
-                      <Text class="text-xs text-muted-foreground">{permissionPurpose(key())}</Text>
+                      <View class="gap-0.5 flex-1 min-w-0">
+                        <View class="flex-row items-center gap-1.5 flex-wrap">
+                          <Text class="text-xs font-semibold text-foreground">
+                            {permissionName(key())}
+                          </Text>
+                          <If when={isStep()}>
+                            <Badge
+                              label={tr('settings.plugins.freefallPermissions.stepTag', {
+                                current: idx() + 1,
+                                total: 3
+                              })}
+                              variant="info"
+                            />
+                          </If>
+                          <StatusPill
+                            status={statePillStatus(state())}
+                            label={stateLabel(state())}
+                          />
+                        </View>
+                        <Text class="text-xs text-muted-foreground">
+                          {permissionPurpose(key())}
+                        </Text>
+                      </View>
                     </View>
+                    <If when={state() === 'granted'}>
+                      <Text class="text-xs text-muted-foreground shrink-0">
+                        {tr('settings.plugins.freefallPermissions.noActionNeeded')}
+                      </Text>
+                    </If>
+                    <If when={state() !== 'granted'}>
+                      <Button
+                        testID={`freefall-open-permission-${key()}`}
+                        variant={isStep() ? 'primary' : 'outline'}
+                        size="sm"
+                        icon="external-link"
+                        loading={openingPermission() === key()}
+                        disabled={checking() || openingPermission() !== null}
+                        label={tr('settings.plugins.freefallPermissions.openSettings')}
+                        onPress={() => void openSystemPermission(key())}
+                      />
+                    </If>
                   </View>
-                  <If when={state() === 'granted'}>
-                    <Text class="text-xs text-muted-foreground shrink-0">
-                      {tr('settings.plugins.freefallPermissions.noActionNeeded')}
-                    </Text>
-                  </If>
-                  <If when={state() !== 'granted'}>
-                    <Button
-                      testID={`freefall-open-permission-${key()}`}
-                      variant={isStep() ? 'primary' : 'outline'}
-                      size="sm"
-                      icon="external-link"
-                      loading={openingPermission() === key()}
-                      disabled={checking() || openingPermission() !== null}
-                      label={tr('settings.plugins.freefallPermissions.openSettings')}
-                      onPress={() => void openSystemPermission(key())}
-                    />
-                  </If>
-                </View>
-              )
-            }}
-          </Each>
+                )
+              }}
+            </Each>
 
-          <If when={feedbackMessage()}>
-            {(msg) => (
-              <Text testID="freefall-permission-feedback" class="text-xs text-muted-foreground">
-                {msg()}
-              </Text>
-            )}
-          </If>
-        </View>
-
-        <View class="flex-row justify-between items-center gap-2">
-          <View class="flex-row items-center gap-2">
-            <Button
-              testID="freefall-permissions-recheck"
-              variant="secondary"
-              size="sm"
-              icon="refresh-cw"
-              loading={checking()}
-              label={
-                checking()
-                  ? tr('settings.plugins.freefallPermissions.checkingButton')
-                  : tr('settings.plugins.freefallPermissions.recheck')
-              }
-              onPress={() => void verifyPermissions(true)}
-            />
-            <If when={Boolean(snapshot()?.hostAppPath || snapshot()?.helperAppPath)}>
-              <Button
-                testID="freefall-reveal-helper"
-                variant="ghost"
-                size="sm"
-                icon="folder"
-                label={tr('settings.plugins.freefallPermissions.revealInFinder')}
-                onPress={() => void revealHelper()}
-              />
+            <If when={feedbackMessage()}>
+              {(msg) => (
+                <Text testID="freefall-permission-feedback" class="text-xs text-muted-foreground">
+                  {msg()}
+                </Text>
+              )}
             </If>
           </View>
-          <Button
-            variant="primary"
-            size="sm"
-            label={tr('common.close')}
-            onPress={() => freefallGuideOpen.set(false)}
-          />
+
+          <View class="flex-row justify-between items-center gap-2">
+            <View class="flex-row items-center gap-2">
+              <Button
+                testID="freefall-permissions-recheck"
+                variant="secondary"
+                size="sm"
+                icon="refresh-cw"
+                loading={checking()}
+                label={
+                  checking()
+                    ? tr('settings.plugins.freefallPermissions.checkingButton')
+                    : tr('settings.plugins.freefallPermissions.recheck')
+                }
+                onPress={() => void verifyPermissions(true)}
+              />
+              <If when={Boolean(snapshot()?.hostAppPath || snapshot()?.helperAppPath)}>
+                <Button
+                  testID="freefall-reveal-helper"
+                  variant="ghost"
+                  size="sm"
+                  icon="folder"
+                  label={tr('settings.plugins.freefallPermissions.revealInFinder')}
+                  onPress={() => void revealHelper()}
+                />
+              </If>
+            </View>
+            <Button
+              variant="primary"
+              size="sm"
+              label={tr('common.close')}
+              onPress={() => freefallGuideOpen.set(false)}
+            />
+          </View>
         </View>
+        <ToastViewport windowId="permission-guide" />
       </View>
     </Window>
   )

@@ -1,5 +1,5 @@
 import { Scroll, signal, Text, token, View } from 'nsh'
-import { Button as BaseButton, Collapsible } from 'nsh/base'
+import { Button as BaseButton, Collapsible, Tooltip as BaseTooltip } from 'nsh/base'
 import {
   cycleThemePreference,
   openSettingsSection,
@@ -102,8 +102,14 @@ export function Sidebar() {
   const expandedWorkspaces = signal<Record<string, boolean>>({})
 
   const handleSelectSession = (session: SessionSummary) => {
+    pluginsHubOpen.set(false)
     selectSession(session.id)
     void loadSessionMessages(session.id)
+  }
+
+  const handleStartNewThread = (projectDir?: string | null) => {
+    pluginsHubOpen.set(false)
+    startNewThread(projectDir)
   }
 
   const activeFilterLabel = () => {
@@ -167,7 +173,7 @@ export function Sidebar() {
     knownSessionCount?: number
   ) => {
     if (knownSessionCount === 0 && loadedSessionsCount === 0) {
-      startNewThread(path)
+      handleStartNewThread(path)
       return
     }
     const willOpen = !expandedWorkspaces()[path]
@@ -180,7 +186,7 @@ export function Sidebar() {
   }
 
   const renderSessionRow = (getSession: () => SessionSummary) => {
-    const isActive = () => activeSessionId() === getSession().id
+    const isActive = () => !pluginsHubOpen() && activeSessionId() === getSession().id
     return (
       <ContextMenu
         items={[
@@ -252,7 +258,7 @@ export function Sidebar() {
           <BaseButton
             testID="sidebar-new-chat-btn"
             accessibilityLabel={tr('common.newChat')}
-            onPress={() => startNewThread()}
+            onPress={() => handleStartNewThread()}
             class="h-8 w-8 rounded-lg border border-sidebar-border bg-card items-center justify-center hover:bg-accent"
           >
             <Icon name="square-pen" size={15} color={token('foreground')} />
@@ -270,8 +276,13 @@ export function Sidebar() {
             <BaseButton
               testID="sidebar-plugins-btn"
               accessibilityLabel={tr('routes.plugins')}
+              selected={pluginsHubOpen()}
               onPress={() => pluginsHubOpen.set(true)}
-              class="h-8 w-8 rounded-lg items-center justify-center hover:bg-sidebar-accent"
+              class={
+                pluginsHubOpen()
+                  ? 'h-8 w-8 rounded-lg border border-sidebar-border bg-card items-center justify-center'
+                  : 'h-8 w-8 rounded-lg items-center justify-center hover:bg-sidebar-accent'
+              }
             >
               <Icon name="blocks" size={15} color={token('foreground')} />
             </BaseButton>
@@ -328,7 +339,7 @@ export function Sidebar() {
 
             <BaseButton
               testID="sidebar-new-chat-btn"
-              onPress={() => startNewThread()}
+              onPress={() => handleStartNewThread()}
               class="h-9 w-full flex-row items-center gap-2 px-2.5 rounded-lg border border-input/70 bg-card hover:bg-accent"
             >
               <Icon name="square-pen" size={15} color={token('foreground')} />
@@ -380,7 +391,7 @@ export function Sidebar() {
                     <BaseButton
                       testID="sidebar-chat-new-btn"
                       accessibilityLabel={tr('common.newChat')}
-                      onPress={() => startNewThread(defaultChatWorkspacePath() || null)}
+                      onPress={() => handleStartNewThread(defaultChatWorkspacePath() || null)}
                       class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-sidebar-accent"
                     >
                       <Icon name="plus" size={14} color={token('muted-foreground')} />
@@ -508,6 +519,8 @@ export function Sidebar() {
                         hasMoreForGroup(group().path, group().sessions.length, group().sessionCount)
                       const hasExpandedContent = () =>
                         batch().loading || group().sessions.length > 0 || showGroupMore()
+                      const isEmptyWorkspace = () =>
+                        group().sessionCount === 0 && group().sessions.length === 0
                       return (
                         <View class="mt-1">
                           <Collapsible
@@ -552,7 +565,7 @@ export function Sidebar() {
                               </View>
                             }
                           >
-                            <View class="flex-row items-center justify-between gap-1 px-1.5 py-1 rounded-md transition-colors duration-150 hover:bg-sidebar-accent">
+                            <View class="group flex-row items-center justify-between gap-1 px-1.5 py-1 rounded-md transition-colors duration-150 hover:bg-sidebar-accent">
                               <BaseButton
                                 testID={`sidebar-workspace-row-${group().name}`}
                                 onPress={() =>
@@ -572,6 +585,30 @@ export function Sidebar() {
                                   <Icon name="circle-alert" size={13} color={token('warning')} />
                                 </If>
                               </BaseButton>
+                              <If when={group().exists}>
+                                <BaseButton
+                                  testID={`sidebar-workspace-new-${group().name}`}
+                                  accessibilityLabel={tr('common.newChat')}
+                                  tooltip={
+                                    <BaseTooltip
+                                      placement="top"
+                                      class="rounded-md bg-popover border border-border px-2 py-1"
+                                    >
+                                      <Text class="text-xs text-popover-foreground">
+                                        {tr('common.newChat')}
+                                      </Text>
+                                    </BaseTooltip>
+                                  }
+                                  onPress={() => handleStartNewThread(group().path)}
+                                  class={
+                                    isEmptyWorkspace()
+                                      ? 'h-6 w-6 rounded-md items-center justify-center transition-all duration-150 hover:bg-accent opacity-100'
+                                      : 'h-6 w-6 rounded-md items-center justify-center transition-all duration-150 hover:bg-accent opacity-60 hover:opacity-100 group-hover:opacity-100 focus-visible:opacity-100'
+                                  }
+                                >
+                                  <Icon name="plus" size={13} color={token('muted-foreground')} />
+                                </BaseButton>
+                              </If>
                               <DropdownMenu
                                 align="end"
                                 items={[
@@ -579,7 +616,7 @@ export function Sidebar() {
                                     id: 'new-in-workspace',
                                     label: tr('common.newChat'),
                                     icon: 'plus',
-                                    onSelect: () => startNewThread(group().path)
+                                    onSelect: () => handleStartNewThread(group().path)
                                   },
                                   {
                                     id: 'open-folder',
@@ -677,11 +714,24 @@ export function Sidebar() {
           <View class="px-2.5 pt-2 pb-0 border-t border-sidebar-border/70 gap-1">
             <BaseButton
               testID="sidebar-plugins-btn"
+              selected={pluginsHubOpen()}
               onPress={() => pluginsHubOpen.set(true)}
-              class="h-8 w-full flex-row items-center gap-2.5 px-2 rounded-md hover:bg-sidebar-accent"
+              class={
+                pluginsHubOpen()
+                  ? 'h-8 w-full flex-row items-center gap-2.5 px-2 rounded-md border border-sidebar-border bg-card'
+                  : 'h-8 w-full flex-row items-center gap-2.5 px-2 rounded-md hover:bg-sidebar-accent'
+              }
             >
               <Icon name="blocks" size={15} color={token('foreground')} />
-              <Text class="text-sm text-sidebar-foreground">{tr('routes.plugins')}</Text>
+              <Text
+                class={
+                  pluginsHubOpen()
+                    ? 'text-sm font-medium text-foreground'
+                    : 'text-sm text-sidebar-foreground'
+                }
+              >
+                {tr('routes.plugins')}
+              </Text>
             </BaseButton>
 
             <BaseButton

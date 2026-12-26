@@ -182,21 +182,22 @@ impl DeepChatCore {
         ));
         knowledge.set_ctx(Arc::clone(&ctx));
 
-        let sync = Arc::new(SyncService::new(
-            Arc::clone(&storage),
-            main_db_handle.clone(),
-            Arc::clone(&infra),
-            Arc::clone(&chat),
-            master_key,
-        ));
-        sync.set_ctx(Arc::clone(&ctx));
-
         let tools = Arc::new(ToolsAndToolchainsService::new(
             Arc::clone(&storage),
             main_db_handle.clone(),
             app_path,
         ));
         tools.set_ctx(Arc::clone(&ctx));
+
+        let sync = Arc::new(SyncService::new(
+            Arc::clone(&storage),
+            main_db_handle.clone(),
+            Arc::clone(&infra),
+            Arc::clone(&chat),
+            Arc::clone(&tools),
+            master_key,
+        ));
+        sync.set_ctx(Arc::clone(&ctx));
 
         let scheduler = Arc::new(CronSchedulerService::new(
             Arc::clone(&storage),
@@ -222,6 +223,7 @@ impl DeepChatCore {
             Arc::clone(&storage),
             main_db_handle.clone(),
             Arc::clone(&infra),
+            Arc::clone(&tools),
         ));
         acp.set_ctx(Arc::clone(&ctx));
 

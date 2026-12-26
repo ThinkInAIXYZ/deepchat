@@ -63,11 +63,25 @@ export const activeSessionId = signal<string | null>(null)
 export const newThreadDraftSessionId = signal<string | null>(null)
 
 const activeSessionChangeListeners = new Set<(sessionId: string | null) => void>()
+const sessionNavigationListeners = new Set<() => void>()
 
 export function onActiveSessionChange(listener: (sessionId: string | null) => void): () => void {
   activeSessionChangeListeners.add(listener)
   return () => {
     activeSessionChangeListeners.delete(listener)
+  }
+}
+
+export function onSessionNavigation(listener: () => void): () => void {
+  sessionNavigationListeners.add(listener)
+  return () => {
+    sessionNavigationListeners.delete(listener)
+  }
+}
+
+function notifySessionNavigation(): void {
+  for (const listener of sessionNavigationListeners) {
+    listener()
   }
 }
 
@@ -807,6 +821,7 @@ export async function discardNewThreadDraftSession(): Promise<boolean> {
 }
 
 export function startNewThread(projectDir?: string | null): void {
+  notifySessionNavigation()
   void discardNewThreadDraftSession()
   setActiveSessionId(null)
   if (projectDir !== undefined) {
@@ -1069,6 +1084,7 @@ export async function createNewSession(options?: {
       }
       animateSingleRowMutation()
       sessions.update((list) => [created, ...list.filter((s) => s.id !== created.id)])
+      notifySessionNavigation()
       setActiveSessionId(created.id)
       return created
     } catch (error) {
@@ -1101,11 +1117,13 @@ export async function createNewSession(options?: {
   }
   animateSingleRowMutation()
   sessions.update((list) => [local, ...list])
+  notifySessionNavigation()
   setActiveSessionId(local.id)
   return local
 }
 
 export function selectSession(sessionId: string | null): void {
+  notifySessionNavigation()
   setActiveSessionId(sessionId)
   if (sessionId) {
     sessions.update((list) =>

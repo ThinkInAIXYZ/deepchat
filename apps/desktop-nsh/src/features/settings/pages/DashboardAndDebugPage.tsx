@@ -60,9 +60,78 @@ interface DashboardState {
 }
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000
-const CELL_SIZE = 9
-const CELL_GAP = 2
-const CELL_PITCH = CELL_SIZE + CELL_GAP
+const CALENDAR_TOTAL_DAYS = 365
+const WEEKDAY_COL_WIDTH = 28
+const WEEKDAY_GRID_GAP = 8
+const MIN_CELL_SIZE = 10
+const MAX_CELL_SIZE = 18
+
+function formatLocalDateKey(date: Date): string {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function buildFallbackCalendar(totalDays = CALENDAR_TOTAL_DAYS): CalendarDay[] {
+  const today = new Date()
+  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate())
+  start.setDate(start.getDate() - (totalDays - 1))
+
+  const rawDays: CalendarDay[] = []
+  for (let offset = 0; offset < totalDays; offset += 1) {
+    const date = new Date(start)
+    date.setDate(start.getDate() + offset)
+    const key = formatLocalDateKey(date)
+    const wave = (offset * 37 + (offset % 7) * 13) % 19
+    const active = offset >= totalDays - 14 || wave % 3 === 0
+    if (!active) {
+      rawDays.push({
+        date: key,
+        messageCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        cachedInputTokens: 0,
+        level: 0
+      })
+      continue
+    }
+    const messages = 4 + ((offset * 11 + wave) % 21)
+    const inputTokens = messages * (650 + (wave % 5) * 180)
+    const outputTokens = Math.round(inputTokens * 0.32)
+    const cachedInputTokens = Math.round(inputTokens * 0.3)
+    rawDays.push({
+      date: key,
+      messageCount: messages,
+      inputTokens,
+      outputTokens,
+      totalTokens: inputTokens + outputTokens,
+      cachedInputTokens,
+      level: 0
+    })
+  }
+
+  const nonZeroTotals = rawDays
+    .map((d) => d.totalTokens)
+    .filter((v) => v > 0)
+    .sort((a, b) => a - b)
+  const percentile = (p: number) => {
+    if (nonZeroTotals.length === 0) return 0
+    const idx = Math.min(nonZeroTotals.length - 1, Math.floor(p * (nonZeroTotals.length - 1)))
+    return nonZeroTotals[idx]
+  }
+  const q1 = percentile(0.25)
+  const q2 = percentile(0.5)
+  const q3 = percentile(0.75)
+
+  return rawDays.map((d) => {
+    if (d.totalTokens <= 0) return d
+    const level: 0 | 1 | 2 | 3 | 4 =
+      d.totalTokens <= q1 ? 1 : d.totalTokens <= q2 ? 2 : d.totalTokens <= q3 ? 3 : 4
+    return { ...d, level }
+  })
+}
 
 const EMPTY_DASHBOARD: DashboardState = {
   recordingStartedAt: null,
@@ -83,8 +152,14 @@ const EMPTY_DASHBOARD: DashboardState = {
   categoryBreakdown: []
 }
 
+const FALLBACK_CALENDAR = buildFallbackCalendar()
+const FALLBACK_MOST_ACTIVE = FALLBACK_CALENDAR.reduce(
+  (best, day) => (day.messageCount > best.messageCount ? day : best),
+  FALLBACK_CALENDAR[0]
+)
+
 const FALLBACK_DASHBOARD: DashboardState = {
-  recordingStartedAt: Date.now() - 14 * MS_PER_DAY,
+  recordingStartedAt: Date.now() - 180 * MS_PER_DAY,
   backfillStatus: { status: 'completed' },
   summary: {
     messageCount: 128,
@@ -94,73 +169,12 @@ const FALLBACK_DASHBOARD: DashboardState = {
     totalTokens: 121800,
     cachedInputTokens: 31200,
     cacheHitRate: 0.338,
-    mostActiveDay: { date: '2026-12-20', messageCount: 24 }
-  },
-  calendar: [
-    {
-      date: '2026-12-15',
-      messageCount: 12,
-      inputTokens: 9200,
-      outputTokens: 3200,
-      totalTokens: 12400,
-      cachedInputTokens: 3000,
-      level: 1
-    },
-    {
-      date: '2026-12-16',
-      messageCount: 18,
-      inputTokens: 14600,
-      outputTokens: 5200,
-      totalTokens: 19800,
-      cachedInputTokens: 5100,
-      level: 2
-    },
-    {
-      date: '2026-12-17',
-      messageCount: 15,
-      inputTokens: 11200,
-      outputTokens: 4000,
-      totalTokens: 15200,
-      cachedInputTokens: 4200,
-      level: 2
-    },
-    {
-      date: '2026-12-18',
-      messageCount: 24,
-      inputTokens: 21400,
-      outputTokens: 7000,
-      totalTokens: 28400,
-      cachedInputTokens: 8900,
-      level: 4
-    },
-    {
-      date: '2026-12-19',
-      messageCount: 20,
-      inputTokens: 16800,
-      outputTokens: 5300,
-      totalTokens: 22100,
-      cachedInputTokens: 6000,
-      level: 3
-    },
-    {
-      date: '2026-12-20',
-      messageCount: 9,
-      inputTokens: 7100,
-      outputTokens: 2500,
-      totalTokens: 9600,
-      cachedInputTokens: 2100,
-      level: 1
-    },
-    {
-      date: '2026-12-21',
-      messageCount: 14,
-      inputTokens: 10900,
-      outputTokens: 3400,
-      totalTokens: 14300,
-      cachedInputTokens: 3400,
-      level: 2
+    mostActiveDay: {
+      date: FALLBACK_MOST_ACTIVE?.date ?? null,
+      messageCount: FALLBACK_MOST_ACTIVE?.messageCount ?? 0
     }
-  ],
+  },
+  calendar: FALLBACK_CALENDAR,
   providerBreakdown: [
     {
       id: 'openai',
@@ -283,17 +297,18 @@ function buildMonthLabels(
 ): Array<{ key: string; label: string; span: number }> {
   const formatter = new Intl.DateTimeFormat(localeTag, { month: 'short' })
   const labels: Array<{ key: string; label: string; span: number }> = []
-  let lastMonth = ''
+  let lastMonthId = ''
 
   weeks.forEach((week, weekIndex) => {
     const firstDay = week.find(Boolean)
     if (!firstDay) return
     const parsed = new Date(`${firstDay.date}T00:00:00`)
     if (Number.isNaN(parsed.getTime())) return
+    const monthId = `${parsed.getFullYear()}-${parsed.getMonth()}`
     const label = formatter.format(parsed)
-    if (label !== lastMonth) {
-      labels.push({ key: `${label}-${weekIndex}`, label, span: 1 })
-      lastMonth = label
+    if (monthId !== lastMonthId) {
+      labels.push({ key: `${monthId}-${weekIndex}`, label, span: 1 })
+      lastMonthId = monthId
     } else if (labels.length > 0) {
       labels[labels.length - 1].span += 1
     }
@@ -335,6 +350,7 @@ export function DashboardAndDebugPage() {
   const errorMessage = signal<string | null>(null)
   const hoveredDay = signal<CalendarDay | null>(null)
   const hoveredBarIdx = signal<number | null>(null)
+  const heatmapContainerWidth = signal(680)
   let hydratedCoreReady = false
 
   const refresh = async () => {
@@ -397,6 +413,18 @@ export function DashboardAndDebugPage() {
   }
   const monthLabels = () => buildMonthLabels(calendarWeeks(), activeLocaleTag())
   const weekdayLabels = () => buildWeekdayLabels(activeLocaleTag())
+  const heatmapMetrics = () => {
+    const weekCount = Math.max(1, calendarWeeks().length)
+    const containerW = heatmapContainerWidth()
+    const availWidth = Math.max(0, containerW - WEEKDAY_COL_WIDTH - WEEKDAY_GRID_GAP)
+    const gap = availWidth >= weekCount * 11 + Math.max(0, weekCount - 1) * 3 ? 3 : 2
+    const fitted = Math.floor((availWidth - gap * Math.max(0, weekCount - 1)) / weekCount)
+    const cellSize = Math.max(MIN_CELL_SIZE, Math.min(MAX_CELL_SIZE, fitted))
+    const cellPitch = cellSize + gap
+    const gridWidth = weekCount * cellSize + Math.max(0, weekCount - 1) * gap
+    const needsHorizontalScroll = containerW > 0 && gridWidth > availWidth
+    return { cellSize, gap, cellPitch, gridWidth, needsHorizontalScroll }
+  }
 
   const recentDailySeries = () => {
     const all = dashboard().calendar
@@ -437,6 +465,75 @@ export function DashboardAndDebugPage() {
     if (idx === null) return null
     return recentDailySeries()[idx] ?? null
   }
+
+  const renderHeatmapGrid = () => (
+    <View testID="dashboard-calendar-heatmap" class="gap-1.5">
+      <View
+        class="flex-row items-end"
+        style={{ paddingLeft: WEEKDAY_COL_WIDTH + WEEKDAY_GRID_GAP }}
+      >
+        <Each of={monthLabels()}>
+          {(month, idx) => {
+            const isLast = () => idx() === monthLabels().length - 1
+            const spanWidth = () =>
+              Math.max(
+                0,
+                month().span * heatmapMetrics().cellPitch - (isLast() ? heatmapMetrics().gap : 0)
+              )
+            const showLabel = () => month().span >= 2 && spanWidth() >= 24
+            return (
+              <View style={{ width: spanWidth() }}>
+                <Text class="text-muted-foreground truncate" style={{ fontSize: 10 }}>
+                  {showLabel() ? month().label : ''}
+                </Text>
+              </View>
+            )
+          }}
+        </Each>
+      </View>
+
+      <View class="flex-row items-start" style={{ gap: WEEKDAY_GRID_GAP }}>
+        <View style={{ width: WEEKDAY_COL_WIDTH, gap: heatmapMetrics().gap }}>
+          <Each of={weekdayLabels()}>
+            {(label) => (
+              <View class="justify-center" style={{ height: heatmapMetrics().cellSize }}>
+                <Text class="text-muted-foreground" style={{ fontSize: 9 }}>
+                  {label()}
+                </Text>
+              </View>
+            )}
+          </Each>
+        </View>
+
+        <View class="flex-row" style={{ gap: heatmapMetrics().gap }}>
+          <Each of={calendarWeeks()}>
+            {(week) => (
+              <View style={{ gap: heatmapMetrics().gap }}>
+                <Each of={week()}>
+                  {(day) => (
+                    <View
+                      class={day() ? 'border border-border' : undefined}
+                      style={{
+                        width: heatmapMetrics().cellSize,
+                        height: heatmapMetrics().cellSize,
+                        borderRadius: 2,
+                        backgroundColor: day() ? heatmapLevelColor(day()!.level) : 'transparent'
+                      }}
+                      onMouseEnter={() => {
+                        const d = day()
+                        if (d) hoveredDay.set(d)
+                      }}
+                      onMouseLeave={() => hoveredDay.set(null)}
+                    />
+                  )}
+                </Each>
+              </View>
+            )}
+          </Each>
+        </View>
+      </View>
+    </View>
+  )
 
   return (
     <SettingsPageShell
@@ -730,68 +827,22 @@ export function DashboardAndDebugPage() {
           <Text class="text-xs text-muted-foreground">{tr('settings.dashboard.empty.title')}</Text>
         </If>
         <If when={calendarWeeks().length > 0}>
-          <Scroll horizontal class="w-full pb-1">
-            <View testID="dashboard-calendar-heatmap" class="gap-1.5">
-              <View class="flex-row items-end" style={{ paddingLeft: 32 }}>
-                <Each of={monthLabels()}>
-                  {(month) => (
-                    <View
-                      style={{
-                        width: month().span * CELL_PITCH
-                      }}
-                    >
-                      <Text class="text-muted-foreground truncate" style={{ fontSize: 10 }}>
-                        {month().span >= 2 ? month().label : ''}
-                      </Text>
-                    </View>
-                  )}
-                </Each>
-              </View>
-
-              <View class="flex-row items-start" style={{ gap: 6 }}>
-                <View style={{ width: 26, gap: CELL_GAP }}>
-                  <Each of={weekdayLabels()}>
-                    {(label) => (
-                      <View class="justify-center" style={{ height: CELL_SIZE }}>
-                        <Text class="text-muted-foreground" style={{ fontSize: 9 }}>
-                          {label()}
-                        </Text>
-                      </View>
-                    )}
-                  </Each>
-                </View>
-
-                <View class="flex-row" style={{ gap: CELL_GAP }}>
-                  <Each of={calendarWeeks()}>
-                    {(week) => (
-                      <View style={{ gap: CELL_GAP }}>
-                        <Each of={week()}>
-                          {(day) => (
-                            <View
-                              class={day() ? 'border border-border' : undefined}
-                              style={{
-                                width: CELL_SIZE,
-                                height: CELL_SIZE,
-                                borderRadius: 2,
-                                backgroundColor: day()
-                                  ? heatmapLevelColor(day()!.level)
-                                  : 'transparent'
-                              }}
-                              onMouseEnter={() => {
-                                const d = day()
-                                if (d) hoveredDay.set(d)
-                              }}
-                              onMouseLeave={() => hoveredDay.set(null)}
-                            />
-                          )}
-                        </Each>
-                      </View>
-                    )}
-                  </Each>
-                </View>
-              </View>
-            </View>
-          </Scroll>
+          <View
+            class="w-full"
+            onLayout={(ev) => {
+              const nextW = Math.floor(ev.bounds.size.width)
+              if (nextW > 0 && Math.abs(nextW - heatmapContainerWidth()) >= 2) {
+                heatmapContainerWidth.set(nextW)
+              }
+            }}
+          >
+            <If when={!heatmapMetrics().needsHorizontalScroll}>{renderHeatmapGrid()}</If>
+            <If when={heatmapMetrics().needsHorizontalScroll}>
+              <Scroll horizontal class="w-full pb-1">
+                {renderHeatmapGrid()}
+              </Scroll>
+            </If>
+          </View>
         </If>
       </SettingsSectionCard>
 

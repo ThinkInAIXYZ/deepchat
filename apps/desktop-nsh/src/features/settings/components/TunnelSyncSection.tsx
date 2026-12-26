@@ -1,13 +1,15 @@
-import { Clipboard, effect, signal, Text, View } from 'nsh'
+import { cleanup, Clipboard, effect, signal, Text, token, View } from 'nsh'
 import type { SyncHostDeviceView } from '@shared/contracts/syncHost'
 import type { SyncTunnelConfig } from '@shared/contracts/routes/syncHost.routes'
 import type { SyncPeerStatus } from '@shared/contracts/routes/syncPeer.routes'
-import type { ToolchainKindStatus } from '@shared/types/toolchains'
+import type { ToolchainInstallProgress, ToolchainKindStatus } from '@shared/types/toolchains'
 import { coreStatus, createToolchainClient, createTunnelSyncClient } from '../../../api'
+import { settingsActiveSection } from '../../../stores/app'
 import {
   Badge,
   Button,
   ConfirmDialog,
+  Icon,
   InlineError,
   Input,
   pushToast,
@@ -27,6 +29,56 @@ function formatMib(bytes: number): string {
   return `${(Math.max(0, bytes) / (1024 * 1024)).toFixed(1)} MiB`
 }
 
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${Math.round(bytes)} B`
+}
+
+function formatDownloadReason(reason: string | null | undefined): string {
+  if (!reason) return tr('common.error.operationFailed')
+  const key = `settings.toolchains.downloadReasons.${reason}`
+  const translated = tr(key)
+  return translated === key ? reason : translated
+}
+
+function computeCloudflaredProgress(install: ToolchainInstallProgress | null): {
+  determinate: boolean
+  percent: number
+  label: string
+} {
+  if (!install || install.phase === 'idle') {
+    return { determinate: false, percent: 0, label: '' }
+  }
+  if (install.phase === 'downloading' && install.totalBytes !== null && install.totalBytes > 0) {
+    const percent = Math.min(
+      100,
+      Math.max(2, Math.round((install.receivedBytes / install.totalBytes) * 100))
+    )
+    return {
+      determinate: true,
+      percent,
+      label: `${formatBytes(install.receivedBytes)} / ${formatBytes(install.totalBytes)} (${percent}%)`
+    }
+  }
+  const indeterminatePct =
+    install.phase === 'probing'
+      ? 18
+      : install.phase === 'downloading'
+        ? 45
+        : install.phase === 'verifying'
+          ? 78
+          : install.phase === 'extracting'
+            ? 88
+            : 96
+  const label =
+    install.receivedBytes > 0
+      ? `${install.phase} · ${formatBytes(install.receivedBytes)}`
+      : install.phase
+  return { determinate: false, percent: indeterminatePct, label }
+}
+
 function resolveTunnelText(raw: string | null | undefined): string {
   if (!raw) return ''
   if (/^sync\.[a-zA-Z0-9_.-]+$/.test(raw)) {
@@ -40,6 +92,8 @@ export function TunnelSyncSection() {
   const peerStatus = signal<SyncPeerStatus | null>(null)
   const devices = signal<SyncHostDeviceView[]>([])
   const cloudflaredStatus = signal<ToolchainKindStatus | null>(null)
+  const cloudflaredInstallProgress = signal<ToolchainInstallProgress | null>(null)
+  const installingCloudflared = signal(false)
   const busy = signal(false)
   const errorMsg = signal<string | null>(null)
 
@@ -68,6 +122,16 @@ export function TunnelSyncSection() {
   let hostDraftHydrated = false
   let stopChanged: (() => void) | null = null
   let stopToolchain: (() => void) | null = null
+  let stopToolchainProgress: (() => void) | null = null
+
+  const detachListeners = () => {
+    stopChanged?.()
+    stopChanged = null
+    stopToolchain?.()
+    stopToolchain = null
+    stopToolchainProgress?.()
+    stopToolchainProgress = null
+  }
 
   const refresh = async () => {
     if (coreStatus().state !== 'ready') return
@@ -96,7 +160,9 @@ export function TunnelSyncSection() {
       }
       if (pStatus) peerStatus.set(pStatus)
       devices.set(devRes.devices ?? [])
-      cloudflaredStatus.set(tcRes?.cloudflared ?? null)
+      const cf = tcRes?.cloudflared ?? null
+      cloudflaredStatus.set(cf)
+      cloudflaredInstallProgress.set(cf?.install ?? null)
     } catch (err) {
       errorMsg.set(err instanceof Error ? err.message : tr('common.error.requestFailed'))
     }
@@ -107,20 +173,76 @@ export function TunnelSyncSection() {
     if (ready && !hydrated) {
       hydrated = true
       queueMicrotask(() => {
-        stopChanged?.()
-        stopToolchain?.()
+        detachListeners()
+        const tcClient = createToolchainClient()
         stopChanged = createTunnelSyncClient().onChanged(() => void refresh())
-        stopToolchain = createToolchainClient().onChanged(() => void refresh())
+        stopToolchain = tcClient.onChanged(() => void refresh())
+        stopToolchainProgress = tcClient.onProgress((progress) => {
+          if (progress.kind !== 'cloudflared') return
+          const nextInstall: ToolchainInstallProgress = {
+            kind: progress.kind,
+            phase: progress.phase,
+            receivedBytes: progress.receivedBytes,
+            totalBytes: progress.totalBytes,
+            error: progress.error
+          }
+          cloudflaredInstallProgress.set(
+            progress.phase === 'idle' && progress.error === null ? null : nextInstall
+          )
+        })
         void refresh()
       })
     } else if (!ready) {
       hydrated = false
-      stopChanged?.()
-      stopChanged = null
-      stopToolchain?.()
-      stopToolchain = null
+      detachListeners()
     }
   })
+
+  cleanup(() => {
+    detachListeners()
+  })
+
+  const cloudflaredInstalling = () => {
+    const prog = cloudflaredInstallProgress()
+    return installingCloudflared() || (prog !== null && prog.phase !== 'idle')
+  }
+
+  const cloudflaredProgressInfo = () => computeCloudflaredProgress(cloudflaredInstallProgress())
+
+  const installCloudflaredInline = async () => {
+    if (cloudflaredInstalling() || coreStatus().state !== 'ready') return
+    installingCloudflared.set(true)
+    errorMsg.set(null)
+    try {
+      const res = await createToolchainClient().install('cloudflared')
+      await refresh()
+      if (res && res.status === 'cancelled') {
+        return
+      }
+      pushToast({
+        title: `${tr('settings.toolchains.cloudflaredTitle')} · ${tr('settings.toolchains.availability.ready')}`,
+        tone: 'success'
+      })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : tr('common.error.operationFailed')
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        description: msg,
+        tone: 'error'
+      })
+      await refresh()
+    } finally {
+      installingCloudflared.set(false)
+    }
+  }
+
+  const cancelCloudflaredInstall = async () => {
+    if (coreStatus().state !== 'ready') return
+    await createToolchainClient()
+      .cancelInstall('cloudflared')
+      .catch(() => null)
+    await refresh()
+  }
 
   const runAction = async (fn: () => Promise<unknown>): Promise<boolean> => {
     if (busy() || coreStatus().state !== 'ready') return false
@@ -254,10 +376,21 @@ export function TunnelSyncSection() {
       title={tr('sync.tunnel.title')}
       description={tr('sync.tunnel.description')}
       action={
-        <View class="flex-row items-center gap-2">
+        <View class="flex-row items-center gap-2 flex-wrap">
           <Badge
-            label={`cloudflared: ${tr(`settings.toolchains.availability.${cloudflaredStatus()?.availability ?? 'unconfigured'}`)}`}
+            label={
+              cloudflaredStatus()?.availability === 'ready' && cloudflaredStatus()?.resolvedVersion
+                ? `cloudflared ${cloudflaredStatus()!.resolvedVersion}`
+                : `cloudflared: ${tr(`settings.toolchains.availability.${cloudflaredStatus()?.availability ?? 'unconfigured'}`)}`
+            }
             variant={cloudflaredStatus()?.availability === 'ready' ? 'success' : 'outline'}
+          />
+          <Button
+            variant="ghost"
+            size="sm"
+            icon="wrench"
+            label={tr('sync.tunnel.manageToolchain')}
+            onPress={() => settingsActiveSection.set('ocr')}
           />
           <Button
             variant="outline"
@@ -272,6 +405,95 @@ export function TunnelSyncSection() {
     >
       <If when={Boolean(errorMsg())}>
         <InlineError message={errorMsg()!} />
+      </If>
+
+      <If
+        when={
+          cloudflaredStatus()?.availability !== 'ready' ||
+          cloudflaredInstalling() ||
+          Boolean(cloudflaredInstallProgress()?.error)
+        }
+      >
+        <View
+          testID="tunnel-cloudflared-missing-callout"
+          class="rounded-lg border border-warning/50 bg-warning-bg p-3 gap-2.5"
+        >
+          <View class="flex-row items-start gap-2">
+            <Icon
+              name="alert-triangle"
+              size={16}
+              color={token('warning')}
+              class="mt-0.5 shrink-0"
+            />
+            <View class="flex-1 min-w-0 gap-0.5">
+              <Text class="text-xs font-medium text-foreground">
+                {tr('settings.toolchains.cloudflaredTitle')} ·{' '}
+                {tr(
+                  `settings.toolchains.availability.${cloudflaredStatus()?.availability ?? 'unconfigured'}`
+                )}
+              </Text>
+              <Text class="text-xs text-muted-foreground">{tr('sync.tunnel.installHelp')}</Text>
+            </View>
+          </View>
+
+          <If when={cloudflaredInstalling()}>
+            <View testID="tunnel-cloudflared-progress" class="gap-1.5">
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-xs text-muted-foreground">
+                  {tr('settings.toolchains.installing')}
+                </Text>
+                <Text class="text-xs font-mono text-muted-foreground">
+                  {cloudflaredProgressInfo().label}
+                </Text>
+              </View>
+              <View class="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                <View
+                  class={
+                    cloudflaredProgressInfo().determinate
+                      ? 'h-full rounded-full bg-primary transition-all duration-150'
+                      : 'h-full rounded-full bg-primary animate-pulse'
+                  }
+                  style={{ width: `${cloudflaredProgressInfo().percent}%` }}
+                />
+              </View>
+            </View>
+          </If>
+
+          <If when={Boolean(cloudflaredInstallProgress()?.error)}>
+            <InlineError message={formatDownloadReason(cloudflaredInstallProgress()!.error)} />
+          </If>
+
+          <View class="flex-row items-center gap-2 flex-wrap">
+            <Button
+              testID="tunnel-install-cloudflared-btn"
+              variant="primary"
+              size="sm"
+              icon="download"
+              loading={cloudflaredInstalling()}
+              disabled={cloudflaredInstalling()}
+              label={tr('settings.toolchains.install')}
+              onPress={() => void installCloudflaredInline()}
+            />
+            <If when={cloudflaredInstalling()}>
+              <Button
+                testID="tunnel-cancel-cloudflared-btn"
+                variant="outline"
+                size="sm"
+                icon="x"
+                label={tr('settings.toolchains.cancelInstall')}
+                onPress={() => void cancelCloudflaredInstall()}
+              />
+            </If>
+            <Button
+              testID="tunnel-manage-toolchain-btn"
+              variant="outline"
+              size="sm"
+              icon="wrench"
+              label={tr('sync.tunnel.manageToolchain')}
+              onPress={() => settingsActiveSection.set('ocr')}
+            />
+          </View>
+        </View>
       </If>
 
       {/* Host Role */}

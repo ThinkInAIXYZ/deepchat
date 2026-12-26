@@ -1,8 +1,18 @@
-import { cleanup, Clipboard, Image, Scroll, signal, Text, View, WebView } from 'nsh'
+import { cleanup, Clipboard, effect, Image, Scroll, signal, Text, View, WebView } from 'nsh'
 import { Window } from 'nsh/desktop'
 import { coreStatus, createFileClient, registerSandboxHtmlView, SandboxServer } from '../../api'
 import { isDarkAppearance } from '../../stores/app'
-import { Badge, Button, Icon, pushToast, tr } from '../../ui'
+import {
+  Badge,
+  Button,
+  dismissToastsForWindow,
+  Icon,
+  pushToast,
+  registerToastWindowOpenState,
+  setActiveToastWindow,
+  ToastViewport,
+  tr
+} from '../../ui'
 import {
   buildInfographicHtml,
   buildInteractiveMermaidHtml,
@@ -18,6 +28,14 @@ export function openInteractiveArtifactPreview(title: string, html: string): voi
   interactivePreviewTitle.set(title)
   interactivePreviewHtml.set(html)
   interactivePreviewOpen.set(true)
+  setActiveToastWindow('artifact-preview')
+  queueMicrotask(() => {
+    try {
+      Window.get('artifact-preview')?.focus()
+    } catch {
+      // ignore in headless/test environments
+    }
+  })
 }
 
 async function handleArtifactPreviewMessage(rawData: string): Promise<void> {
@@ -35,7 +53,8 @@ async function handleArtifactPreviewMessage(rawData: string): Promise<void> {
         pushToast({
           title: tr('common.copySuccess'),
           tone: 'success',
-          durationMs: 2000
+          durationMs: 2000,
+          windowId: 'artifact-preview'
         })
       }
       return
@@ -52,7 +71,8 @@ async function handleArtifactPreviewMessage(rawData: string): Promise<void> {
             title: tr('common.saved'),
             description: res.path,
             tone: 'success',
-            durationMs: 2500
+            durationMs: 2500,
+            windowId: 'artifact-preview'
           })
         }
       }
@@ -62,13 +82,29 @@ async function handleArtifactPreviewMessage(rawData: string): Promise<void> {
       title: tr('common.copyFailed'),
       description: err instanceof Error ? err.message : String(err),
       tone: 'error',
-      durationMs: 3000
+      durationMs: 3000,
+      windowId: 'artifact-preview'
     })
   }
 }
 
 export function InteractiveArtifactPreviewWindow() {
   const viewId = `artifact-win-${Math.random().toString(36).slice(2, 8)}`
+  registerToastWindowOpenState('artifact-preview', () => interactivePreviewOpen())
+
+  let prevOpen = interactivePreviewOpen()
+  effect(() => {
+    const open = interactivePreviewOpen()
+    if (open === prevOpen) return
+    prevOpen = open
+    queueMicrotask(() => {
+      if (open) {
+        setActiveToastWindow('artifact-preview')
+      } else {
+        dismissToastsForWindow('artifact-preview')
+      }
+    })
+  })
 
   cleanup(() => {
     try {
@@ -94,6 +130,9 @@ export function InteractiveArtifactPreviewWindow() {
       title={interactivePreviewTitle() || tr('artifacts.preview')}
       open={interactivePreviewOpen()}
       defaultSize={{ width: 860, height: 640 }}
+      onFocusChange={(e) => {
+        if (e.focused) setActiveToastWindow('artifact-preview')
+      }}
       onOpenChange={(ev) => interactivePreviewOpen.set(ev.open)}
     >
       <View class="flex-1 bg-background">
@@ -109,6 +148,7 @@ export function InteractiveArtifactPreviewWindow() {
             />
           )}
         </If>
+        <ToastViewport windowId="artifact-preview" />
       </View>
     </Window>
   )

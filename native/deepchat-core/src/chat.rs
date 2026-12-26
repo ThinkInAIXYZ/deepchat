@@ -204,6 +204,28 @@ impl ChatService {
             return Err("message content cannot be empty".into());
         }
 
+        // Persist skills activated via turn payload or composer `/`/`$` inlineItems BEFORE
+        // assembling the system prompt so `get_active_skills_prompt` injects their SKILL.md!
+        let mut turn_skills = active_skills.clone();
+        for item in &inline_items {
+            if item.get("type").and_then(Value::as_str) == Some("skill") {
+                if let Some(name) = item
+                    .get("skillName")
+                    .or_else(|| item.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !turn_skills.iter().any(|existing| existing == name) {
+                        turn_skills.push(name.to_string());
+                    }
+                }
+            }
+        }
+        if !turn_skills.is_empty() {
+            let _ = self.sessions.activate_skills(session_id, &turn_skills);
+        }
+
         let session = self
             .sessions
             .get_session(session_id)?
@@ -2149,6 +2171,20 @@ fn build_user_history_message(
                         parts.push(json!({
                             "type": "text",
                             "text": format!("[Referenced Session: {title} ({sid})]"),
+                        }));
+                    }
+                }
+                "skill" => {
+                    let skill_name = item
+                        .get("skillName")
+                        .or_else(|| item.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if !skill_name.is_empty() {
+                        parts.push(json!({
+                            "type": "text",
+                            "text": format!("[Activated Skill: {skill_name}]"),
                         }));
                     }
                 }
