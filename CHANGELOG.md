@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.2.1-beta.7 (2026-12-26)
+- Added Roam Virtual Office and Postey MCP presets with browser sign-in. Both are listed but disabled by default.
+- Added Ainestra Cloud and Xindu OpenAI-compatible providers with model discovery, plus the opt-in dory2-metal local provider for Apple silicon.
+- Hardened OpenAI-compatible provider discovery with endpoint filtering, clearer errors, URL normalization, timeout diagnostics, cache preservation, and cross-origin credential safety; corrected TokenFlux's default service address.
+- Kept DeepChat product context anchored across tool steps and turns so Responses prefix caching can be reused while memory remains authoritative on every request.
+- Fixed permission and memory JSON parsing when model replies contain surrounding prose, code fences, or unrelated braces; ambiguous decisions still ask the user.
+- Fixed MCP and provider install deeplinks to preserve raw `+` characters in Base64 payloads.
+- MCP 中心新增 Roam Virtual Office 与 Postey 预设，支持浏览器登录；两者默认列出但保持禁用。
+- 新增 Ainestra Cloud 与 Xindu OpenAI 兼容服务商，支持模型发现，并新增适用于 Apple Silicon 的可选 dory2-metal 本地服务商。
+- 强化 OpenAI 兼容服务商的模型发现、错误诊断、URL 规范化、超时与缓存处理，并防止跨源重定向泄露认证信息；修正 TokenFlux 默认服务地址。
+- 将 DeepChat 产品上下文固定在工具步骤与轮次之间，保持 Responses 前缀可缓存，同时确保记忆在每次请求中实时生效。
+- 修复模型回复包含说明文字、代码围栏或其他花括号时，权限与记忆 JSON 解析失败的问题；歧义决策仍会请求用户确认。
+- 修复 MCP 与服务商安装链接，保留 Base64 载荷中未转义的 `+` 字符。
+
 ## v1.2.1-beta.6 (2026-12-25)
 - Added Guts Verse as a built-in OpenAI-compatible provider with API-key verification and a curated model catalog; it is disabled by default.
 - Added optional FeedMCP, Taskade, and QuestionPunk MCP presets with browser sign-in. All are listed but disabled by default.
