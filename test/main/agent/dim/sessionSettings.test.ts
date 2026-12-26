@@ -104,7 +104,14 @@ function createFixture(providerId: string, apiType: 'anthropic' | 'gemini', mode
     nativeConfigure,
     profilesEnsure,
     provider,
-    providerId
+    providerId,
+    latestConfigureLimits: () => {
+      const call = [...controlsCall.mock.calls]
+        .reverse()
+        .find(([operation]) => operation === 'native_configure')
+      expect(call).toBeDefined()
+      return (call![2] as { limits: Record<string, unknown> }).limits
+    }
   }
 }
 
@@ -273,6 +280,14 @@ function createUnsetDefaultEffortFixture(options: {
     return (call![2] as { config: Record<string, unknown> }).config
   }
 
+  const latestConfigureLimits = () => {
+    const call = [...controlsCall.mock.calls]
+      .reverse()
+      .find(([operation]) => operation === 'native_configure')
+    expect(call).toBeDefined()
+    return (call![2] as { limits: Record<string, unknown> }).limits
+  }
+
   const persistedReasoningEffort = (sessionId: string) =>
     database.sqlite
       .prepare('SELECT reasoning_effort AS value FROM deepchat_sessions WHERE id = ?')
@@ -283,6 +298,7 @@ function createUnsetDefaultEffortFixture(options: {
     modelConfig,
     sessionSettings,
     latestConfigureConfig,
+    latestConfigureLimits,
     persistedReasoningEffort
   }
 }
@@ -378,4 +394,41 @@ it('keeps cleared reasoning effort unset across reload while preserving untouche
   )
   await fixture.sessionSettings.prepare(draftBinding)
   expect(fixture.latestConfigureConfig()).not.toHaveProperty('reasoning')
+})
+
+it('applies a window-only session budget to the native configuration', async () => {
+  const providerId = 'anthropic'
+  const modelId = 'claude-window-only'
+  const fixture = createFixture(providerId, 'anthropic', modelId)
+  const modelConfig = fixture.settings.getModelConfig() as ModelConfig
+  modelConfig.contextLength = 1_000_000
+  modelConfig.maxTokens = 32_000
+
+  await fixture.sessionSettings.initSession('window-only', {
+    providerId,
+    modelId,
+    generationSettings: { contextLength: 8192 }
+  })
+  const binding = fixture.database.data.dimSessionBindingsTable.bind(
+    'window-only',
+    'native-window-only'
+  )
+  await fixture.sessionSettings.prepare(binding)
+  expect(fixture.latestConfigureLimits()).toEqual({ contextWindow: 8192, maxOutputTokens: 4096 })
+
+  await fixture.sessionSettings.updateGenerationSettings('window-only', {
+    contextLength: 32768
+  })
+  expect(fixture.latestConfigureLimits()).toEqual({
+    contextWindow: 32768,
+    maxOutputTokens: 16384
+  })
+
+  await fixture.sessionSettings.updateGenerationSettings('window-only', {
+    contextLength: 48000
+  })
+  expect(fixture.latestConfigureLimits()).toEqual({
+    contextWindow: 48000,
+    maxOutputTokens: 24000
+  })
 })

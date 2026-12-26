@@ -1312,9 +1312,12 @@ describe('ChatStatusBar model and session panels', () => {
     await findNumericButton(wrapper, 'thinkingBudget', 'increment').trigger('click')
     expect((wrapper.vm as any).localSettings.thinkingBudget).toBe(640)
 
+    await commitNumericInput(wrapper, 'maxTokens', '3000')
+    expect((wrapper.vm as any).localSettings.maxTokens).toBe(3000)
+
     await commitNumericInput(wrapper, 'contextLength', '2048')
     expect((wrapper.vm as any).localSettings.contextLength).toBe(14976)
-    expect((wrapper.vm as any).localSettings.maxTokens).toBe(4096)
+    expect((wrapper.vm as any).localSettings.maxTokens).toBe(3000)
     expect((findNumericInput(wrapper, 'contextLength').element as HTMLInputElement).value).toBe(
       '2048'
     )
@@ -1399,6 +1402,38 @@ describe('ChatStatusBar model and session panels', () => {
     await findThinkingBudgetToggle(wrapper).trigger('click')
     expect(findThinkingBudgetToggle(wrapper).attributes('data-model-value')).toBe('false')
     expect((wrapper.vm as any).localSettings.thinkingBudget).toBeUndefined()
+  })
+
+  it('commits a context-only window without blocking on the default output budget', async () => {
+    vi.useFakeTimers()
+
+    const { wrapper, agentSessionPresenter } = await setup({
+      hasActiveSession: true,
+      activeProviderId: 'openai',
+      activeModelId: 'gpt-4',
+      modelConfig: { contextLength: 1_000_000, maxTokens: 32_000 },
+      sessionSettings: { contextLength: 1_000_000, maxTokens: 32_000 }
+    })
+
+    await (wrapper.vm as any).selectModel('openai', 'gpt-4')
+    await flushPromises()
+
+    await commitNumericInput(wrapper, 'contextLength', '8192')
+    expect(wrapper.text()).not.toContain(
+      'chat.advancedSettings.validation.contextLengthAtLeastMaxTokens'
+    )
+    expect((wrapper.vm as any).localSettings.contextLength).toBe(8192)
+    expect((wrapper.vm as any).localSettings.maxTokens).toBe(4096)
+
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    expect(agentSessionPresenter.updateSessionGenerationSettings).toHaveBeenCalledWith(
+      expect.any(String),
+      { contextLength: 8192 }
+    )
+
+    vi.runOnlyPendingTimers()
+    vi.useRealTimers()
   })
 
   it('keeps invalid drafts and field errors when an older session response returns later', async () => {

@@ -164,10 +164,23 @@ export function buildPersistedGenerationSettingsPatch(
   if (Object.prototype.hasOwnProperty.call(requestedPatch, 'topP')) {
     patch.topP = sanitized.topP
   }
-  if (Object.prototype.hasOwnProperty.call(requestedPatch, 'contextLength')) {
+  const requestedContextLength = Object.prototype.hasOwnProperty.call(
+    requestedPatch,
+    'contextLength'
+  )
+    ? toValidNonNegativeInteger(parseFiniteNumericValue(requestedPatch.contextLength))
+    : undefined
+  if (
+    requestedContextLength !== undefined &&
+    requestedContextLength > 0 &&
+    sanitized.contextLength === requestedContextLength
+  ) {
     patch.contextLength = sanitized.contextLength
   }
-  if (Object.prototype.hasOwnProperty.call(requestedPatch, 'maxTokens')) {
+  const requestedMaxTokens = Object.prototype.hasOwnProperty.call(requestedPatch, 'maxTokens')
+    ? toValidNonNegativeInteger(parseFiniteNumericValue(requestedPatch.maxTokens))
+    : undefined
+  if (requestedMaxTokens !== undefined && sanitized.maxTokens === requestedMaxTokens) {
     patch.maxTokens = sanitized.maxTokens
   }
   if (Object.prototype.hasOwnProperty.call(requestedPatch, 'timeout')) {
@@ -214,6 +227,18 @@ export function buildPersistedGenerationSettingsReplacement(
   requestedPatch?: Partial<SessionGenerationSettings>,
   capabilitySnapshot?: ResolvedModelCapabilitySnapshot
 ): PersistedSessionGenerationSettings {
+  const requestedContextLength = toValidNonNegativeInteger(
+    parseFiniteNumericValue(requestedPatch?.contextLength)
+  )
+  const requestedMaxTokens = Object.prototype.hasOwnProperty.call(requestedPatch ?? {}, 'maxTokens')
+    ? toValidNonNegativeInteger(parseFiniteNumericValue(requestedPatch?.maxTokens))
+    : undefined
+  const acceptedContextLength =
+    requestedContextLength !== undefined &&
+    requestedContextLength > 0 &&
+    settings.contextLength === requestedContextLength
+  const acceptedMaxTokens =
+    requestedMaxTokens !== undefined && settings.maxTokens === requestedMaxTokens
   const explicitEffortReset = Boolean(
     requestedPatch &&
     Object.prototype.hasOwnProperty.call(requestedPatch, 'reasoningEffort') &&
@@ -225,8 +250,8 @@ export function buildPersistedGenerationSettingsReplacement(
     systemPrompt: settings.systemPrompt,
     temperature: settings.temperature,
     topP: settings.topP,
-    contextLength: settings.contextLength,
-    maxTokens: settings.maxTokens,
+    contextLength: acceptedContextLength ? settings.contextLength : undefined,
+    maxTokens: acceptedMaxTokens ? settings.maxTokens : undefined,
     timeout: settings.timeout,
     thinkingBudget: settings.thinkingBudget,
     reasoningEffort: explicitEffortReset
@@ -356,7 +381,8 @@ export async function sanitizeGenerationSettings(
     providerSettings,
     providerId,
     modelId
-  )
+  ),
+  options: { baseMaxTokensExplicit?: boolean } = {}
 ): Promise<SessionGenerationSettings> {
   assertProviderModelRuntimeFacts(capabilityContext, providerId, modelId)
   const { modelConfig, capabilitySnapshot: snapshot } = capabilityContext
@@ -411,18 +437,37 @@ export async function sanitizeGenerationSettings(
 
   const parsedContextLength = parseFiniteNumericValue(patch.contextLength)
   const parsedMaxTokens = parseFiniteNumericValue(patch.maxTokens)
-  const nextContextReference =
-    Object.prototype.hasOwnProperty.call(patch, 'contextLength') &&
-    toValidNonNegativeInteger(parsedContextLength) !== undefined
-      ? toValidNonNegativeInteger(parsedContextLength)
-      : next.contextLength
-  const nextMaxTokensReference =
-    Object.prototype.hasOwnProperty.call(patch, 'maxTokens') &&
-    toValidNonNegativeInteger(parsedMaxTokens) !== undefined
-      ? toValidNonNegativeInteger(parsedMaxTokens)
-      : next.maxTokens
+  const patchHasContextLength = Object.prototype.hasOwnProperty.call(patch, 'contextLength')
+  const patchHasMaxTokens = Object.prototype.hasOwnProperty.call(patch, 'maxTokens')
+  const parsedContextLengthValue = patchHasContextLength
+    ? toValidNonNegativeInteger(parsedContextLength)
+    : undefined
+  const parsedMaxTokensValue = patchHasMaxTokens
+    ? toValidNonNegativeInteger(parsedMaxTokens)
+    : undefined
 
-  if (Object.prototype.hasOwnProperty.call(patch, 'contextLength')) {
+  const baseMaxTokensExplicit = options.baseMaxTokensExplicit ?? baseSettings !== undefined
+
+  if (
+    patchHasContextLength &&
+    !patchHasMaxTokens &&
+    parsedContextLengthValue !== undefined &&
+    parsedContextLengthValue > 0
+  ) {
+    if (!baseMaxTokensExplicit) {
+      const modelLimits = resolveModelTokenLimits(modelConfig.contextLength, modelConfig.maxTokens)
+      next.maxTokens = capAgentRequestMaxTokens(modelLimits.maxTokens, parsedContextLengthValue)
+    } else if (next.maxTokens > parsedContextLengthValue) {
+      next.maxTokens = parsedContextLengthValue
+    }
+  }
+
+  const nextContextReference =
+    parsedContextLengthValue !== undefined ? parsedContextLengthValue : next.contextLength
+  const nextMaxTokensReference =
+    parsedMaxTokensValue !== undefined ? parsedMaxTokensValue : next.maxTokens
+
+  if (patchHasContextLength) {
     const error = validateGenerationNumericField('contextLength', patch.contextLength, {
       maxTokens: nextMaxTokensReference
     })
@@ -432,7 +477,7 @@ export async function sanitizeGenerationSettings(
     }
   }
 
-  if (Object.prototype.hasOwnProperty.call(patch, 'maxTokens')) {
+  if (patchHasMaxTokens) {
     const error = validateGenerationNumericField('maxTokens', patch.maxTokens, {
       contextLength: nextContextReference
     })

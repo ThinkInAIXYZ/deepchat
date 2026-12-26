@@ -1399,6 +1399,7 @@ const numericErrorId = useId()
 const draftModelSelection = ref<ModelSelection | null>(null)
 const permissionMode = ref<PermissionMode>('full_access')
 const localSettings = ref<SessionGenerationSettings | null>(null)
+const modelDefaultMaxTokens = ref<number | null>(null)
 const loadedSettingsSelection = ref<ModelSelection | null>(null)
 const systemPromptList = ref<SystemPrompt[]>([])
 const isModelPanelOpen = ref(false)
@@ -2499,6 +2500,7 @@ const runSyncGenerationSettings = async () => {
 
   if (isAcpAgent.value) {
     localSettings.value = null
+    modelDefaultMaxTokens.value = null
     loadedSettingsSelection.value = null
     modelCapabilities.clear()
     return
@@ -2507,6 +2509,7 @@ const runSyncGenerationSettings = async () => {
   const selection = effectiveModelSelection.value
   if (!selection) {
     localSettings.value = null
+    modelDefaultMaxTokens.value = null
     loadedSettingsSelection.value = null
     modelCapabilities.clear()
     return
@@ -2518,25 +2521,34 @@ const runSyncGenerationSettings = async () => {
   }
 
   const sessionId = sessionStore.activeSessionId
+  const defaultAgentId = sessionId
+    ? (sessionStore.activeSession?.agentId ?? 'deepchat')
+    : (selectedDeepChatAgentId.value ?? 'deepchat')
+  const defaultSettingsPromise = resolveDefaultGenerationSettings(
+    selection.providerId,
+    selection.modelId,
+    defaultAgentId,
+    capabilities
+  ).catch((error) => {
+    console.warn('[ChatStatusBar] Failed to resolve default generation settings:', error)
+    return null
+  })
+
   if (sessionId) {
     try {
       const settings = await sessionClient.getSessionGenerationSettings(sessionId)
       if (token !== generationSyncToken) {
         return
       }
+      const defaults = await defaultSettingsPromise
+      if (token !== generationSyncToken) {
+        return
+      }
+      modelDefaultMaxTokens.value = defaults?.maxTokens ?? null
       if (settings) {
         localSettings.value = { ...settings }
         loadedSettingsSelection.value = { ...selection }
-      } else {
-        const defaults = await resolveDefaultGenerationSettings(
-          selection.providerId,
-          selection.modelId,
-          sessionStore.activeSession?.agentId ?? 'deepchat',
-          capabilities
-        )
-        if (token !== generationSyncToken) {
-          return
-        }
+      } else if (defaults) {
         localSettings.value = defaults
         loadedSettingsSelection.value = { ...selection }
       }
@@ -2546,15 +2558,11 @@ const runSyncGenerationSettings = async () => {
     }
   }
 
-  const defaults = await resolveDefaultGenerationSettings(
-    selection.providerId,
-    selection.modelId,
-    selectedDeepChatAgentId.value ?? 'deepchat',
-    capabilities
-  )
-  if (token !== generationSyncToken) {
+  const defaults = await defaultSettingsPromise
+  if (token !== generationSyncToken || !defaults) {
     return
   }
+  modelDefaultMaxTokens.value = defaults.maxTokens
   const draftOverrides = draftStore.toGenerationSettings()
   const draftPortrait = capabilities?.reasoningPortrait
   const draftUsesUnsetEffortDefault =
@@ -2955,6 +2963,26 @@ function onSystemPromptSelect(optionId: string) {
   updateLocalGenerationSettings({ systemPrompt: option.content })
 }
 
+const autoContextOutputTokens = computed(() => {
+  const settings = localSettings.value
+  const modelMaxTokens = modelDefaultMaxTokens.value
+  if (
+    !settings ||
+    modelMaxTokens === null ||
+    !Number.isFinite(settings.contextLength) ||
+    settings.contextLength <= 0
+  ) {
+    return undefined
+  }
+  return Math.max(1, Math.min(modelMaxTokens, Math.floor(settings.contextLength / 2)))
+})
+
+const isContextOutputAuto = computed(() => {
+  const settings = localSettings.value
+  const autoTokens = autoContextOutputTokens.value
+  return settings !== null && autoTokens !== undefined && settings.maxTokens === autoTokens
+})
+
 const commitNumericField = (
   field: GenerationNumericField,
   rawValue: string | number
@@ -2967,7 +2995,10 @@ const commitNumericField = (
 
   const error = validateGenerationNumericField(field, rawValue, {
     contextLength: localSettings.value.contextLength,
-    maxTokens: usesChatGPTPlan.value ? undefined : localSettings.value.maxTokens,
+    maxTokens:
+      usesChatGPTPlan.value || (field === 'contextLength' && isContextOutputAuto.value)
+        ? undefined
+        : localSettings.value.maxTokens,
     thinkingBudgetRange: modelCapabilities.budgetRange.value ?? undefined
   })
   if (error) {
@@ -3102,6 +3133,7 @@ function stepContextLength(direction: -1 | 1) {
   if (committed === undefined) {
     return
   }
+  applyAutoContextOutput(committed)
   updateLocalGenerationSettings(contextLengthPatch(committed))
   resetNumericInputFieldState('contextLength')
 }
@@ -3113,6 +3145,18 @@ function contextLengthPatch(contextLength: number): Partial<SessionGenerationSet
     : { contextLength }
 }
 
+function applyAutoContextOutput(contextLength: number) {
+  const settings = localSettings.value
+  const currentMaxTokens = settings?.maxTokens
+  if (!settings || !isContextOutputAuto.value || currentMaxTokens === undefined) {
+    return
+  }
+  const autoTokens = Math.max(1, Math.floor(contextLength / 2))
+  if (autoTokens < currentMaxTokens) {
+    settings.maxTokens = autoTokens
+  }
+}
+
 function onContextLengthInput(value: string | number) {
   setNumericInputDraft('contextLength', value)
 }
@@ -3122,6 +3166,7 @@ function commitContextLengthInput() {
   if (next === undefined) {
     return
   }
+  applyAutoContextOutput(next)
   updateLocalGenerationSettings(contextLengthPatch(next))
   resetNumericInputFieldState('contextLength')
 }

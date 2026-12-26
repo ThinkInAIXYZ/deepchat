@@ -141,15 +141,26 @@ export class DesktopSessionState implements SessionStatePort {
       row.model_id,
       patch,
       base,
-      capabilityContext
+      capabilityContext,
+      { baseMaxTokensExplicit: row.max_tokens !== null }
     )
     const current = this.require(sessionId)
     if (current.provider_id !== row.provider_id || current.model_id !== row.model_id)
       throw new Error('Session model changed while updating generation settings')
-    this.options.database.deepchatSessionsTable.updateGenerationSettings(
-      sessionId,
-      buildPersistedGenerationSettingsPatch(patch, settings, capabilityContext.capabilitySnapshot)
+    const persistedPatch = buildPersistedGenerationSettingsPatch(
+      patch,
+      settings,
+      capabilityContext.capabilitySnapshot
     )
+    if (
+      row.max_tokens !== null &&
+      settings.maxTokens !== base.maxTokens &&
+      Object.prototype.hasOwnProperty.call(patch, 'contextLength') &&
+      !Object.prototype.hasOwnProperty.call(patch, 'maxTokens')
+    ) {
+      persistedPatch.maxTokens = settings.maxTokens
+    }
+    this.options.database.deepchatSessionsTable.updateGenerationSettings(sessionId, persistedPatch)
     return settings
   }
   async setSessionProjectDir(sessionId: string, projectDir: string | null): Promise<void> {
