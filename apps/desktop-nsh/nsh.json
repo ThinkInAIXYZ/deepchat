@@ -28,7 +28,11 @@
     }
   },
   "updater": {
-    "github": "ThinkInAIXYZ/deepchat"
+    "github": "ThinkInAIXYZ/deepchat",
+    "publicKey": "WbFLpYM6N9bg+Au1bNo1A+2izDzg1dCwGz4RnQ3eyAE=",
+    "channels": {
+      "beta": "https://github.com/ThinkInAIXYZ/deepchat/releases/download/nsh-beta/latest.json"
+    }
   },
   "resolve": {
     "alias": {

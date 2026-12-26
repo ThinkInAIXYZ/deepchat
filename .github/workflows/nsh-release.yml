@@ -312,17 +312,21 @@ jobs:
           pattern: deepchat-nsh-*
           path: artifacts
 
-      - name: Assemble dual manifests (Electron latest*.yml + NSH latest.json) and SHA256SUMS
+      - name: Assemble dual manifests (Electron latest*.yml + signed NSH latest.json) and SHA256SUMS
         env:
           NSH_UPDATER_SIGNING_KEY: ${{ secrets.NSH_UPDATER_SIGNING_KEY }}
           RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
         run: |
+          has_pubkey="$(node -p "Boolean(JSON.parse(require('fs').readFileSync('apps/desktop-nsh/nsh.json', 'utf8'))?.updater?.publicKey)")"
           key_args=()
           if [[ -n "$NSH_UPDATER_SIGNING_KEY" ]]; then
-            printf '%s' "$NSH_UPDATER_SIGNING_KEY" > "$RUNNER_TEMP/nsh-updater.secret"
+            printf '%s\n' "$NSH_UPDATER_SIGNING_KEY" > "$RUNNER_TEMP/nsh-updater.secret"
             chmod 600 "$RUNNER_TEMP/nsh-updater.secret"
             key_args+=(--nsh-key "$RUNNER_TEMP/nsh-updater.secret")
+          elif [[ "$has_pubkey" == "true" ]]; then
+            echo 'Missing required GitHub Secret NSH_UPDATER_SIGNING_KEY for signed updater manifest.' >&2
+            exit 1
           fi
           node scripts/ci/assemble-nsh-release.mjs \
             --artifacts-dir artifacts \
