@@ -33,6 +33,72 @@ const CANDIDATE_NPM_REGISTRIES: &[&str] = &[
 ];
 const PLUGIN_MCP_GUARD_ERR: &str =
     "Plugin-managed MCP servers must be managed from the Plugins page.";
+const BRAVE_RATE_LIMIT_INTERVAL: Duration = Duration::from_millis(1100);
+const BRAVE_RATE_LIMIT_PER_MONTH: u64 = 15_000;
+const SUPERSEDED_MAKERSMCP_PINS: &[&str] = &[
+    "makersmcp@0.2.8",
+    "makersmcp@0.2.9",
+    "makersmcp@0.2.10",
+];
+const CURRENT_MAKERSMCP_ARGS: &[&str] = &["-y", "makersmcp@0.2.12"];
+const EXTERNAL_PRESET_NAMES: &[&str] = &[
+    "feedmcp",
+    "makersmcp",
+    "claude-mem",
+    "magic-hour",
+    "taskade",
+    "questionpunk",
+    "roam-virtual-office",
+    "postey",
+    "loopling",
+];
+const MAX_MCP_LIST_PAGES: usize = 1000;
+
+struct BraveRateLimiterState {
+    monthly_count: u64,
+    next_request_at: Option<tokio::time::Instant>,
+}
+
+/// Serialized rate limiter shared across Brave Search API calls so sequential/concurrent
+/// web & local search requests never burst past 1 req / 1100ms or 15,000 req / month.
+struct BraveRateLimiter {
+    state: AsyncMutex<BraveRateLimiterState>,
+    interval: Duration,
+    per_month: u64,
+}
+
+impl BraveRateLimiter {
+    fn new() -> Self {
+        Self::with_limits(BRAVE_RATE_LIMIT_INTERVAL, BRAVE_RATE_LIMIT_PER_MONTH)
+    }
+
+    fn with_limits(interval: Duration, per_month: u64) -> Self {
+        Self {
+            state: AsyncMutex::new(BraveRateLimiterState {
+                monthly_count: 0,
+                next_request_at: None,
+            }),
+            interval,
+            per_month,
+        }
+    }
+
+    async fn wait_turn(&self) -> Result<(), String> {
+        let mut guard = self.state.lock().await;
+        if guard.monthly_count >= self.per_month {
+            return Err("Brave Search rate limit exceeded".into());
+        }
+        if let Some(next_at) = guard.next_request_at {
+            let now = tokio::time::Instant::now();
+            if next_at > now {
+                tokio::time::sleep_until(next_at).await;
+            }
+        }
+        guard.monthly_count += 1;
+        guard.next_request_at = Some(tokio::time::Instant::now() + self.interval);
+        Ok(())
+    }
+}
 
 /// Returns `true` if the MCP server config belongs to a plugin (either explicitly tagged via
 /// `ownerPluginId` / `source == "plugin"` / `managedByPlugin`, or a known retired/official
@@ -313,6 +379,7 @@ pub struct McpService {
     memory_credentials: Mutex<HashMap<String, String>>,
     auth_states: Mutex<HashMap<String, String>>,
     enterprise_auth_states: Mutex<HashMap<String, Value>>,
+    brave_rate_limiter: Arc<BraveRateLimiter>,
     next_rpc_id: AtomicU64,
     event_version: AtomicU64,
 }
@@ -351,10 +418,13 @@ impl McpService {
             memory_credentials: Mutex::new(HashMap::new()),
             auth_states: Mutex::new(HashMap::new()),
             enterprise_auth_states: Mutex::new(HashMap::new()),
+            brave_rate_limiter: Arc::new(BraveRateLimiter::new()),
             next_rpc_id: AtomicU64::new(1),
             event_version: AtomicU64::new(1),
         };
         svc.seed_builtin_inmemory_servers();
+        svc.seed_builtin_external_presets();
+        svc.update_stock_makersmcp_version();
         svc
     }
 
@@ -599,6 +669,201 @@ impl McpService {
             }
             Ok(())
         });
+    }
+
+    fn seed_builtin_external_presets(&self) {
+        let removed: HashSet<String> = self
+            .get_mcp_setting("removedBuiltInServers")
+            .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+
+        // Seed external presets without `source: "builtin"` so users can edit API keys / headers
+        // (such as `magic-hour`'s Authorization header) and remove them cleanly.
+        let presets: Vec<(&str, Value)> = vec![
+            (
+                "feedmcp",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "FeedMCP MCP: read-only public data from 21 social platforms, including Xiaohongshu, Douyin, WeChat Official Accounts, Weibo, Bilibili, Zhihu, Kuaishou, TikTok, YouTube, X, Instagram and Reddit: posts, comments, creator profiles, trends, video transcripts and ad libraries. Four tools: find picks an endpoint, describe shows its parameters and price, call runs it, account shows the balance. Sign in with your FeedMCP account in the browser (OAuth); no API key needed. To use an API key instead, add the header Authorization: Bearer YOUR_FEEDMCP_API_KEY (keys at https://feedmcp.com/console/keys/). Only call is billed, to your FeedMCP balance; failed calls are free, and new accounts get $0.10 of trial credit. Docs: https://feedmcp.com/docs/mcp/",
+                    "icons": "📡",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://api.feedmcp.com/mcp/login",
+                }),
+            ),
+            (
+                "makersmcp",
+                json!({
+                    "command": "npx",
+                    "args": CURRENT_MAKERSMCP_ARGS,
+                    "env": { "MAKERSMCP_OUT": "~/makersmcp" },
+                    "descriptions": "MakersMCP: free, open source kits for makers, run on this computer with no account or key: easybrandkit, easyfontkit, easyscreenshotkit, launch-film, reframekit, easycaptionkit, musicfit, voiceoverfit and easysfxkit, for brand kits, site fonts, screenshots and demo videos, launch films, reframed videos, captions, music or a voice fitted to a video, and sound effects on its moments. Most kits need Chrome, Chromium, Edge or Brave, and the video, music, voice and sound effect kits ffmpeg 4.4 or newer. Files go to ~/makersmcp, or next to the video a tool changes. The hosted server at https://mcp.makersmcp.com/v1 needs nothing installed, only a free account. Docs: https://makersmcp.com/setup/",
+                    "icons": "🧰",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "stdio",
+                }),
+            ),
+            (
+                "claude-mem",
+                json!({
+                    "command": "npx",
+                    "args": ["-y", "claude-mem@17.18.1", "mcp"],
+                    "env": {},
+                    "descriptions": "Claude-Mem MCP: local-first persistent memory stored on your machine (no cloud account or API key); requires the local worker from npx claude-mem install. Search, browse timeline context, fetch observations and save memories across sessions (search, timeline, get_observations, save_memory). Runs locally via npx. Docs: https://github.com/thedotmack/claude-mem#readme",
+                    "icons": "🧠",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "stdio",
+                }),
+            ),
+            (
+                "magic-hour",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "Magic Hour MCP: create and edit images, video and audio, including text to video, image to video, lip sync and voice generation. Requires a Magic Hour API key from https://magichour.ai/developer. Set the Authorization header to Bearer YOUR_MAGIC_HOUR_API_KEY. Creating media uses your Magic Hour credits. Docs: https://docs.magichour.ai/integration/model-context-protocol",
+                    "icons": "🎬",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://mcp.magichour.ai/?profile=core",
+                    "customHeaders": {
+                        "Authorization": "Bearer YOUR_MAGIC_HOUR_API_KEY"
+                    },
+                }),
+            ),
+            (
+                "taskade",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "Taskade MCP: read and update projects, tasks, AI agents and automations in your Taskade workspace. Sign in with your Taskade account in the browser (OAuth). No API key needed. Works on every Taskade plan, Free included. Docs: https://www.taskade.com/docs/mcp",
+                    "icons": "✅",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://www.taskade.com/mcp",
+                }),
+            ),
+            (
+                "questionpunk",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "QuestionPunk MCP: create and edit surveys and AI-moderated interviews, publish them, and read responses, reports and cross-tabs. Sign in with your QuestionPunk account in the browser (OAuth); no API key needed. Voice interviews, premium AI models, AI persona tests and AI analysis use your QuestionPunk credits. Docs: https://www.questionpunk.com/features/mcp-server",
+                    "icons": "📋",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://app.questionpunk.com/api/v1",
+                }),
+            ),
+            (
+                "roam-virtual-office",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "Roam Virtual Office MCP: search and read your Roam meetings, transcripts and chats, check your calendar, and post messages or create events as you. Sign in with your Roam account in the browser (OAuth). No API key needed. A Roam admin may have to approve the connection before tools return data. Docs: https://developer.ro.am/docs/integrations/mcp",
+                    "icons": "🏢",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://api.ro.am/mcp",
+                }),
+            ),
+            (
+                "postey",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "Postey MCP: draft, schedule and publish posts to X, LinkedIn, Instagram, TikTok, YouTube, Threads, Bluesky, Facebook and Pinterest, with separate text for each network. It can also send a link by DM to people who comment on an Instagram or X post, answer comments and read analytics. Sign in with your Postey account in the browser (OAuth); no API key needed. Needs a paid Postey plan or the 7-day free trial. Docs: https://postey.ai/mcp",
+                    "icons": "📮",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://mcp.postey.ai/mcp",
+                }),
+            ),
+            (
+                "loopling",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "loopling MCP: make AI video clips, or order a finished short film. Sign in with your loopling account in the browser (OAuth); no API key needed. A clip is quoted first and charged to your prepaid clip balance; clip_make is the only tool that spends. Films are paid for on a page in your own browser. Docs: https://github.com/loopling-ai/loopling-plugins/tree/main/mcp",
+                    "icons": "🎥",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://loopling.ai/mcp",
+                }),
+            ),
+        ];
+
+        let now = now_ms();
+        let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            for (idx, (name, mut cfg)) in presets.into_iter().enumerate() {
+                if removed.contains(name) {
+                    continue;
+                }
+                let exists: bool = conn
+                    .query_row(
+                        "SELECT 1 FROM mcp_servers WHERE name = ?1",
+                        params![name],
+                        |_| Ok(true),
+                    )
+                    .optional()
+                    .unwrap_or(None)
+                    .unwrap_or(false);
+                if !exists {
+                    attach_identity_metadata(&mut cfg, None);
+                    let _ = conn.execute(
+                        "INSERT INTO mcp_servers (name, config_json, sort_order, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?4)",
+                        params![name, cfg.to_string(), (100 + idx) as i64, now],
+                    );
+                }
+            }
+            Ok(())
+        });
+    }
+
+    fn update_stock_makersmcp_version(&self) {
+        let Ok(mut configs) = self.list_server_configs() else {
+            return;
+        };
+        let Some(mut current) = configs.remove("makersmcp") else {
+            return;
+        };
+        let is_npx = current.get("command").and_then(Value::as_str) == Some("npx");
+        let args_match = current
+            .get("args")
+            .and_then(Value::as_array)
+            .is_some_and(|args| {
+                args.len() == 2
+                    && args[0].as_str() == Some("-y")
+                    && args[1]
+                        .as_str()
+                        .is_some_and(|pin| SUPERSEDED_MAKERSMCP_PINS.contains(&pin))
+            });
+        if !is_npx || !args_match {
+            return;
+        }
+        if let Some(m) = current.as_object_mut() {
+            m.insert("args".into(), json!(CURRENT_MAKERSMCP_ARGS));
+        }
+        let _ = self.save_server_config("makersmcp", current);
     }
 
     /// Computes non-secret binding hash covering transport, endpoint/command, and auth identity.
@@ -976,18 +1241,43 @@ impl McpService {
                     "required": ["query"]
                 }
             })],
-            "braveSearch" => vec![json!({
-                "name": "brave_web_search",
-                "description": "Search the web using Brave Search API",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string" },
-                        "count": { "type": "integer" }
+            "braveSearch" => vec![
+                json!({
+                    "name": "brave_web_search",
+                    "description": "Performs a web search using the Brave Search API, ideal for general queries, news, articles, and online content. Maximum 20 results per request, with offset for pagination.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "query": { "type": "string", "description": "Search query (max 400 chars, 50 words)" },
+                            "count": { "type": "integer", "description": "Number of results (1-20, default 10)" },
+                            "offset": { "type": "integer", "description": "Pagination offset (max 9, default 0)" }
+                        },
+                        "required": ["query"]
                     },
-                    "required": ["query"]
-                }
-            })],
+                    "annotations": {
+                        "title": "Brave Web Search",
+                        "readOnlyHint": true,
+                        "openWorldHint": true
+                    }
+                }),
+                json!({
+                    "name": "brave_local_search",
+                    "description": "Searches for local businesses and places using Brave's Local Search API. Best for queries related to physical locations, businesses, restaurants, services, etc. Automatically falls back to web search if no local results are found.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "query": { "type": "string", "description": "Local search query (e.g. 'pizza near Central Park')" },
+                            "count": { "type": "integer", "description": "Number of results (1-20, default 5)" }
+                        },
+                        "required": ["query"]
+                    },
+                    "annotations": {
+                        "title": "Brave Local Search",
+                        "readOnlyHint": true,
+                        "openWorldHint": true
+                    }
+                }),
+            ],
             "contextSearch" => vec![json!({
                 "name": "context_web_search",
                 "description": "Search web pages using Context.dev API",
@@ -1207,45 +1497,28 @@ impl McpService {
         let has_prompts_cap = caps.and_then(|c| c.get("prompts")).is_some();
         let has_resources_cap = caps.and_then(|c| c.get("resources")).is_some();
 
-        let tools_res = handle
-            .send_rpc("tools/list", json!({}))
-            .await
-            .unwrap_or_else(|_| json!({}));
-        let validated_tools = extract_validated_tools(&tools_res);
+        let raw_tools = Self::paginate_stdio_list(&mut handle, "tools/list", "tools").await;
+        let validated_tools = extract_validated_tools(&json!({ "tools": raw_tools }));
 
         let prompts = if has_prompts_cap {
-            handle
-                .send_rpc("prompts/list", json!({}))
-                .await
-                .ok()
-                .and_then(|v| v.get("prompts").and_then(Value::as_array).cloned())
-                .unwrap_or_default()
+            Self::paginate_stdio_list(&mut handle, "prompts/list", "prompts").await
         } else {
             Vec::new()
         };
 
         let resources = if has_resources_cap {
-            handle
-                .send_rpc("resources/list", json!({}))
-                .await
-                .ok()
-                .and_then(|v| v.get("resources").and_then(Value::as_array).cloned())
-                .unwrap_or_default()
+            Self::paginate_stdio_list(&mut handle, "resources/list", "resources").await
         } else {
             Vec::new()
         };
 
         let resource_templates = if has_resources_cap {
-            handle
-                .send_rpc("resources/templates/list", json!({}))
-                .await
-                .ok()
-                .and_then(|v| {
-                    v.get("resourceTemplates")
-                        .and_then(Value::as_array)
-                        .cloned()
-                })
-                .unwrap_or_default()
+            Self::paginate_stdio_list(
+                &mut handle,
+                "resources/templates/list",
+                "resourceTemplates",
+            )
+            .await
         } else {
             Vec::new()
         };
@@ -1449,36 +1722,20 @@ impl McpService {
         let has_prompts_cap = caps.and_then(|c| c.get("prompts")).is_some();
         let has_resources_cap = caps.and_then(|c| c.get("resources")).is_some();
 
-        if let Ok(res) = self.remote_rpc(&state, "tools/list", json!({})).await {
-            state.tools = extract_validated_tools(&res);
-        }
+        let raw_tools = self.paginate_remote_list(&state, "tools/list", "tools").await;
+        state.tools = extract_validated_tools(&json!({ "tools": raw_tools }));
         if has_prompts_cap {
-            if let Ok(res) = self.remote_rpc(&state, "prompts/list", json!({})).await {
-                state.prompts = res
-                    .get("prompts")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-            }
+            state.prompts = self
+                .paginate_remote_list(&state, "prompts/list", "prompts")
+                .await;
         }
         if has_resources_cap {
-            if let Ok(res) = self.remote_rpc(&state, "resources/list", json!({})).await {
-                state.resources = res
-                    .get("resources")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-            }
-            if let Ok(res) = self
-                .remote_rpc(&state, "resources/templates/list", json!({}))
-                .await
-            {
-                state.resource_templates = res
-                    .get("resourceTemplates")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-            }
+            state.resources = self
+                .paginate_remote_list(&state, "resources/list", "resources")
+                .await;
+            state.resource_templates = self
+                .paginate_remote_list(&state, "resources/templates/list", "resourceTemplates")
+                .await;
         }
 
         Ok(state)
@@ -1592,6 +1849,379 @@ impl McpService {
             ));
         }
         read_rpc_http_response(resp, id).await
+    }
+
+    async fn paginate_stdio_list(
+        handle: &mut StdioProcessHandle,
+        method: &str,
+        list_key: &str,
+    ) -> Vec<Value> {
+        let mut items = Vec::new();
+        let mut seen_cursors: HashSet<String> = HashSet::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_MCP_LIST_PAGES {
+            let params = match &cursor {
+                Some(c) => json!({ "cursor": c }),
+                None => json!({}),
+            };
+            let Ok(res) = handle.send_rpc(method, params).await else {
+                break;
+            };
+            if let Some(arr) = res.get(list_key).and_then(Value::as_array) {
+                items.extend(arr.iter().cloned());
+            }
+            let next_cursor = res
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            match next_cursor {
+                Some(nc) if seen_cursors.insert(nc.clone()) => cursor = Some(nc),
+                _ => break,
+            }
+        }
+        items
+    }
+
+    async fn paginate_remote_list(
+        &self,
+        state: &RunningServerState,
+        method: &str,
+        list_key: &str,
+    ) -> Vec<Value> {
+        let mut items = Vec::new();
+        let mut seen_cursors: HashSet<String> = HashSet::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_MCP_LIST_PAGES {
+            let params = match &cursor {
+                Some(c) => json!({ "cursor": c }),
+                None => json!({}),
+            };
+            let Ok(res) = self.remote_rpc(state, method, params).await else {
+                break;
+            };
+            if let Some(arr) = res.get(list_key).and_then(Value::as_array) {
+                items.extend(arr.iter().cloned());
+            }
+            let next_cursor = res
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            match next_cursor {
+                Some(nc) if seen_cursors.insert(nc.clone()) => cursor = Some(nc),
+                _ => break,
+            }
+        }
+        items
+    }
+
+    async fn brave_web_search_with_base(
+        &self,
+        api_base: &str,
+        api_key: &str,
+        query: &str,
+        count: u64,
+        offset: u64,
+        limiter: &BraveRateLimiter,
+    ) -> Result<Vec<Value>, String> {
+        limiter.wait_turn().await?;
+        let clamped_count = count.clamp(1, 20);
+        let endpoint = format!("{}/res/v1/web/search", api_base.trim_end_matches('/'));
+        let search_url = url::Url::parse_with_params(
+            &endpoint,
+            &[
+                ("q", query),
+                ("count", &clamped_count.to_string()),
+                ("offset", &offset.to_string()),
+            ],
+        )
+        .map_err(|e| format!("Brave search URL error: {e}"))?;
+        let resp = self
+            .http_client(20)
+            .get(search_url)
+            .header("Accept", "application/json")
+            .header("X-Subscription-Token", api_key)
+            .send()
+            .await
+            .map_err(|e| format!("Brave web search failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "Brave API error: HTTP {}",
+                resp.status().as_u16()
+            ));
+        }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Brave web search response parse failed: {e}"))?;
+        let results = body
+            .pointer("/web/results")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(results
+            .iter()
+            .enumerate()
+            .map(|(idx, r)| {
+                let title = r.get("title").and_then(Value::as_str).unwrap_or("");
+                let description = r.get("description").and_then(Value::as_str).unwrap_or("");
+                let url_str = r.get("url").and_then(Value::as_str).unwrap_or("");
+                let blob = json!({
+                    "title": title,
+                    "url": url_str,
+                    "rank": idx + 1,
+                    "content": description,
+                });
+                json!({
+                    "type": "resource",
+                    "resource": {
+                        "uri": url_str,
+                        "mimeType": "application/deepchat-webpage",
+                        "text": blob.to_string(),
+                    }
+                })
+            })
+            .collect())
+    }
+
+    async fn brave_local_search_with_base(
+        &self,
+        api_base: &str,
+        api_key: &str,
+        query: &str,
+        count: u64,
+        limiter: &BraveRateLimiter,
+    ) -> Result<(Vec<Value>, bool), String> {
+        let base = api_base.trim_end_matches('/');
+        let clamped_count = count.clamp(1, 20);
+
+        // Step 1: Location ID discovery via web/search?result_filter=locations
+        limiter.wait_turn().await?;
+        let search_url = url::Url::parse_with_params(
+            &format!("{base}/res/v1/web/search"),
+            &[
+                ("q", query),
+                ("search_lang", "en"),
+                ("result_filter", "locations"),
+                ("count", &clamped_count.to_string()),
+            ],
+        )
+        .map_err(|e| format!("Brave local search URL error: {e}"))?;
+        let web_resp = self
+            .http_client(20)
+            .get(search_url)
+            .header("Accept", "application/json")
+            .header("X-Subscription-Token", api_key)
+            .send()
+            .await
+            .map_err(|e| format!("Brave local search failed: {e}"))?;
+        if !web_resp.status().is_success() {
+            return Err(format!(
+                "Brave API error: HTTP {}",
+                web_resp.status().as_u16()
+            ));
+        }
+        let web_data: Value = web_resp
+            .json()
+            .await
+            .map_err(|e| format!("Brave local search parse failed: {e}"))?;
+        let location_ids: Vec<String> = web_data
+            .pointer("/locations/results")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        item.get("id")
+                            .and_then(Value::as_str)
+                            .filter(|id| !id.is_empty())
+                            .map(String::from)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if location_ids.is_empty() {
+            let web_results = self
+                .brave_web_search_with_base(api_base, api_key, query, clamped_count, 0, limiter)
+                .await?;
+            return Ok((web_results, false));
+        }
+
+        // Step 2: Fetch POI details sequentially under the shared rate limiter
+        limiter.wait_turn().await?;
+        let mut pois_url = url::Url::parse(&format!("{base}/res/v1/local/pois"))
+            .map_err(|e| format!("Brave POI URL error: {e}"))?;
+        {
+            let mut pairs = pois_url.query_pairs_mut();
+            for id in &location_ids {
+                pairs.append_pair("ids", id);
+            }
+        }
+        let pois_resp = self
+            .http_client(20)
+            .get(pois_url)
+            .header("Accept", "application/json")
+            .header("X-Subscription-Token", api_key)
+            .send()
+            .await
+            .map_err(|e| format!("Brave POI lookup failed: {e}"))?;
+        if !pois_resp.status().is_success() {
+            return Err(format!(
+                "Brave API error: HTTP {}",
+                pois_resp.status().as_u16()
+            ));
+        }
+        let pois_data: Value = pois_resp
+            .json()
+            .await
+            .map_err(|e| format!("Brave POI parse failed: {e}"))?;
+        let pois = pois_data
+            .get("results")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if pois.is_empty() {
+            let web_results = self
+                .brave_web_search_with_base(api_base, api_key, query, clamped_count, 0, limiter)
+                .await?;
+            return Ok((web_results, false));
+        }
+
+        // Step 3: Fetch POI descriptions sequentially under the shared rate limiter
+        limiter.wait_turn().await?;
+        let mut desc_url = url::Url::parse(&format!("{base}/res/v1/local/descriptions"))
+            .map_err(|e| format!("Brave descriptions URL error: {e}"))?;
+        {
+            let mut pairs = desc_url.query_pairs_mut();
+            for id in &location_ids {
+                pairs.append_pair("ids", id);
+            }
+        }
+        let desc_resp = self
+            .http_client(20)
+            .get(desc_url)
+            .header("Accept", "application/json")
+            .header("X-Subscription-Token", api_key)
+            .send()
+            .await
+            .map_err(|e| format!("Brave descriptions lookup failed: {e}"))?;
+        if !desc_resp.status().is_success() {
+            return Err(format!(
+                "Brave API error: HTTP {}",
+                desc_resp.status().as_u16()
+            ));
+        }
+        let desc_data: Value = desc_resp
+            .json()
+            .await
+            .map_err(|e| format!("Brave descriptions parse failed: {e}"))?;
+        let descriptions: HashMap<String, String> = desc_data
+            .get("results")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let id = item.get("id").and_then(Value::as_str)?;
+                        let desc = item
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())?;
+                        Some((id.to_string(), desc.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        // Step 4: Format POI blocks using updated Brave local schema fields
+        let blocks: Vec<Value> = pois
+            .iter()
+            .enumerate()
+            .map(|(idx, poi)| {
+                let id = poi.get("id").and_then(Value::as_str).unwrap_or("");
+                let title = poi.get("title").and_then(Value::as_str).unwrap_or("");
+                let address = poi
+                    .pointer("/postal_address/displayAddress")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("N/A");
+                let phone = poi
+                    .pointer("/contact/telephone")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("N/A");
+                let rating_value = poi
+                    .pointer("/rating/ratingValue")
+                    .and_then(|v| {
+                        if let Some(n) = v.as_f64() {
+                            if n.fract() == 0.0 {
+                                Some(format!("{n:.0}"))
+                            } else {
+                                Some(n.to_string())
+                            }
+                        } else {
+                            v.as_str().map(String::from)
+                        }
+                    })
+                    .unwrap_or_else(|| "N/A".to_string());
+                let review_count = poi
+                    .pointer("/rating/reviewCount")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rating = format!("{rating_value} ({review_count} reviews)");
+                let price_range = poi
+                    .get("price_range")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("N/A");
+                let hours_parts: Vec<String> = poi
+                    .pointer("/opening_hours/days")
+                    .and_then(Value::as_array)
+                    .map(|days| {
+                        days.iter()
+                            .filter_map(Value::as_array)
+                            .flatten()
+                            .filter_map(|slot| {
+                                let abbr = slot.get("abbr_name").and_then(Value::as_str)?;
+                                let opens = slot.get("opens").and_then(Value::as_str)?;
+                                let closes = slot.get("closes").and_then(Value::as_str)?;
+                                Some(format!("{abbr} {opens}-{closes}"))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let hours = if hours_parts.is_empty() {
+                    "N/A".to_string()
+                } else {
+                    hours_parts.join(", ")
+                };
+                let description = descriptions
+                    .get(id)
+                    .map(String::as_str)
+                    .unwrap_or("No description available");
+
+                let blob = json!({
+                    "title": title,
+                    "address": address,
+                    "phone": phone,
+                    "rating": rating,
+                    "priceRange": price_range,
+                    "hours": hours,
+                    "description": description,
+                    "rank": idx + 1,
+                });
+                json!({
+                    "type": "resource",
+                    "resource": {
+                        "uri": format!("brave-local://{id}"),
+                        "mimeType": "application/deepchat-local-business",
+                        "text": blob.to_string(),
+                    }
+                })
+            })
+            .collect();
+
+        Ok((blocks, true))
     }
 
     /// Stops a running MCP server and reaps any on-demand stdio child process within <= 5s!
@@ -2252,30 +2882,67 @@ impl McpService {
                     "isError": false,
                 }))
             }
-            ("braveSearch", _) => {
+            ("braveSearch", "brave_local_search") => {
                 let q = args.get("query").and_then(Value::as_str).unwrap_or("");
-                let count = args.get("count").and_then(Value::as_u64).unwrap_or(8);
+                let count = args.get("count").and_then(Value::as_u64).unwrap_or(5);
                 let api_key = env
                     .get("apiKey")
                     .and_then(Value::as_str)
                     .filter(|k| !k.is_empty() && !k.starts_with("YOUR_"))
                     .ok_or_else(|| "Brave Search API key not configured".to_string())?;
-                let search_url = url::Url::parse_with_params(
-                    "https://api.search.brave.com/res/v1/web/search",
-                    &[("q", q), ("count", &count.to_string())],
-                )
-                .map_err(|e| format!("Brave search URL error: {e}"))?;
-                let resp = self
-                    .http_client(20)
-                    .get(search_url)
-                    .header("X-Subscription-Token", api_key)
-                    .send()
-                    .await
-                    .map_err(|e| format!("Brave search failed: {e}"))?;
-                let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+                let (results, is_local) = self
+                    .brave_local_search_with_base(
+                        "https://api.search.brave.com",
+                        api_key,
+                        q,
+                        count,
+                        &self.brave_rate_limiter,
+                    )
+                    .await?;
+                let summary_text = if is_local {
+                    format!("Found {} local results for \"{}\"", results.len(), q)
+                } else {
+                    format!(
+                        "No local results found; fell back to web search ({} results for \"{}\")",
+                        results.len(),
+                        q
+                    )
+                };
+                let mut content = Vec::with_capacity(results.len() + 1);
+                content.push(json!({ "type": "text", "text": summary_text }));
+                content.extend(results.iter().cloned());
                 Ok(json!({
-                    "content": [{ "type": "text", "text": serde_json::to_string_pretty(&body).unwrap_or_default() }],
-                    "structuredContent": body,
+                    "content": content,
+                    "structuredContent": { "results": results, "isLocal": is_local },
+                    "isError": false,
+                }))
+            }
+            ("braveSearch", _) => {
+                let q = args.get("query").and_then(Value::as_str).unwrap_or("");
+                let count = args.get("count").and_then(Value::as_u64).unwrap_or(10);
+                let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
+                let api_key = env
+                    .get("apiKey")
+                    .and_then(Value::as_str)
+                    .filter(|k| !k.is_empty() && !k.starts_with("YOUR_"))
+                    .ok_or_else(|| "Brave Search API key not configured".to_string())?;
+                let results = self
+                    .brave_web_search_with_base(
+                        "https://api.search.brave.com",
+                        api_key,
+                        q,
+                        count,
+                        offset,
+                        &self.brave_rate_limiter,
+                    )
+                    .await?;
+                let summary_text = format!("Found {} results for \"{}\"", results.len(), q);
+                let mut content = Vec::with_capacity(results.len() + 1);
+                content.push(json!({ "type": "text", "text": summary_text }));
+                content.extend(results.iter().cloned());
+                Ok(json!({
+                    "content": content,
+                    "structuredContent": { "results": results },
                     "isError": false,
                 }))
             }
@@ -3386,14 +4053,15 @@ impl McpService {
                 if let Err(err) = self.guard_not_plugin_owned(name, None) {
                     return Some(Err(err));
                 }
-                let was_builtin = self
-                    .list_server_configs()
-                    .ok()
-                    .and_then(|m| m.get(name).cloned())
-                    .is_some_and(|c| {
-                        c.get("type").and_then(Value::as_str) == Some("inmemory")
-                            || c.get("source").and_then(Value::as_str) == Some("builtin")
-                    });
+                let was_builtin = EXTERNAL_PRESET_NAMES.contains(&name)
+                    || self
+                        .list_server_configs()
+                        .ok()
+                        .and_then(|m| m.get(name).cloned())
+                        .is_some_and(|c| {
+                            c.get("type").and_then(Value::as_str) == Some("inmemory")
+                                || c.get("source").and_then(Value::as_str) == Some("builtin")
+                        });
                 let _ = self.stop_server(name).await;
                 let res = with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     conn.execute("DELETE FROM mcp_servers WHERE name = ?1", params![name])
@@ -3649,6 +4317,15 @@ impl McpService {
                 if let Err(err) = self.guard_not_plugin_owned(name, None) {
                     return Some(Err(err));
                 }
+                let was_builtin = EXTERNAL_PRESET_NAMES.contains(&name)
+                    || self
+                        .list_server_configs()
+                        .ok()
+                        .and_then(|m| m.get(name).cloned())
+                        .is_some_and(|c| {
+                            c.get("type").and_then(Value::as_str) == Some("inmemory")
+                                || c.get("source").and_then(Value::as_str) == Some("builtin")
+                        });
                 let _ = self.stop_server(name).await;
                 let res = with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     let changes = conn
@@ -3661,6 +4338,16 @@ impl McpService {
                 });
                 if let Err(e) = res {
                     return Some(Err(e));
+                }
+                if was_builtin {
+                    let mut removed: Vec<String> = self
+                        .get_mcp_setting("removedBuiltInServers")
+                        .and_then(|v| serde_json::from_value(v).ok())
+                        .unwrap_or_default();
+                    if !removed.iter().any(|s| s == name) {
+                        removed.push(name.to_string());
+                        let _ = self.set_mcp_setting("removedBuiltInServers", &json!(removed));
+                    }
                 }
                 self.emit_config_changed();
                 Some(Ok(json!({ "serverName": name, "removed": true })))
@@ -5651,5 +6338,313 @@ mod tests {
                 assert_eq!(err, PLUGIN_MCP_GUARD_ERR);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn external_presets_seed_respect_removed_and_upgrade_stock_makersmcp() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (storage, handle, mcp) = build_test_mcp(tmp.path());
+        let configs = mcp.list_server_configs().unwrap();
+
+        for name in EXTERNAL_PRESET_NAMES {
+            let cfg = configs.get(*name).unwrap_or_else(|| panic!("missing preset {name}"));
+            assert_eq!(cfg["enabled"], false);
+            assert_eq!(cfg["disable"], false);
+            assert!(
+                cfg.get("source").is_none(),
+                "external preset {name} must not set source=builtin"
+            );
+        }
+        assert_eq!(configs["feedmcp"]["baseUrl"], "https://api.feedmcp.com/mcp/login");
+        assert_eq!(configs["makersmcp"]["args"], json!(["-y", "makersmcp@0.2.12"]));
+        assert_eq!(configs["makersmcp"]["env"]["MAKERSMCP_OUT"], "~/makersmcp");
+        assert_eq!(
+            configs["claude-mem"]["args"],
+            json!(["-y", "claude-mem@17.18.1", "mcp"])
+        );
+        assert_eq!(
+            configs["magic-hour"]["customHeaders"]["Authorization"],
+            "Bearer YOUR_MAGIC_HOUR_API_KEY"
+        );
+        assert_eq!(configs["taskade"]["baseUrl"], "https://www.taskade.com/mcp");
+        assert_eq!(
+            configs["questionpunk"]["baseUrl"],
+            "https://app.questionpunk.com/api/v1"
+        );
+        assert_eq!(
+            configs["roam-virtual-office"]["baseUrl"],
+            "https://api.ro.am/mcp"
+        );
+        assert_eq!(configs["postey"]["baseUrl"], "https://mcp.postey.ai/mcp");
+        assert_eq!(configs["loopling"]["baseUrl"], "https://loopling.ai/mcp");
+
+        // Removing an external preset records it in removedBuiltInServers so re-seeding skips it
+        mcp.handle_route("mcp.removeServer", &json!({ "serverName": "postey" }))
+            .await
+            .unwrap()
+            .unwrap();
+        mcp.seed_builtin_external_presets();
+        assert!(!mcp.list_server_configs().unwrap().contains_key("postey"));
+
+        // Superseded stock makersmcp pins (0.2.8 / 0.2.9 / 0.2.10) upgrade in-place to 0.2.12
+        for old_pin in SUPERSEDED_MAKERSMCP_PINS {
+            let mut old_cfg = mcp.list_server_configs().unwrap().remove("makersmcp").unwrap();
+            old_cfg["args"] = json!(["-y", old_pin]);
+            mcp.save_server_config("makersmcp", old_cfg).unwrap();
+            mcp.update_stock_makersmcp_version();
+            let upgraded = mcp.list_server_configs().unwrap().remove("makersmcp").unwrap();
+            assert_eq!(upgraded["args"], json!(["-y", "makersmcp@0.2.12"]));
+        }
+
+        // Custom user pin is preserved untouched
+        let mut custom_cfg = mcp.list_server_configs().unwrap().remove("makersmcp").unwrap();
+        custom_cfg["args"] = json!(["-y", "makersmcp@9.9.9"]);
+        mcp.save_server_config("makersmcp", custom_cfg).unwrap();
+        mcp.update_stock_makersmcp_version();
+        let kept = mcp.list_server_configs().unwrap().remove("makersmcp").unwrap();
+        assert_eq!(kept["args"], json!(["-y", "makersmcp@9.9.9"]));
+        drop((storage, handle));
+    }
+
+    #[tokio::test]
+    async fn brave_local_search_formats_pois_falls_back_and_enforces_rate_limiter() {
+        use axum::{Router, http::Uri, routing::get};
+
+        let hits = Arc::new(Mutex::new(Vec::<String>::new()));
+        let hits_web = Arc::clone(&hits);
+        let hits_pois = Arc::clone(&hits);
+        let hits_desc = Arc::clone(&hits);
+
+        let app = Router::new()
+            .route(
+                "/res/v1/web/search",
+                get(move |uri: Uri| {
+                    let hits_web = Arc::clone(&hits_web);
+                    async move {
+                        let params: HashMap<String, String> = url::form_urlencoded::parse(
+                            uri.query().unwrap_or("").as_bytes(),
+                        )
+                        .into_owned()
+                        .collect();
+                        let q = params.get("q").cloned().unwrap_or_default();
+                        let filter = params.get("result_filter").cloned().unwrap_or_default();
+                        hits_web.lock().unwrap().push(format!("web:{q}:{filter}"));
+                        if filter == "locations" && q == "coffee" {
+                            axum::Json(json!({
+                                "locations": { "results": [{ "id": "loc-1", "title": "Bean Cafe" }] }
+                            }))
+                        } else if filter == "locations" {
+                            axum::Json(json!({ "locations": { "results": [] } }))
+                        } else {
+                            axum::Json(json!({
+                                "web": {
+                                    "results": [{
+                                        "title": "Fallback Web Result",
+                                        "description": "Web snippet",
+                                        "url": "https://example.com/fallback"
+                                    }]
+                                }
+                            }))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/res/v1/local/pois",
+                get(move |uri: Uri| {
+                    let hits_pois = Arc::clone(&hits_pois);
+                    async move {
+                        let ids: Vec<String> = url::form_urlencoded::parse(
+                            uri.query().unwrap_or("").as_bytes(),
+                        )
+                        .into_owned()
+                        .filter(|(k, _)| k == "ids")
+                        .map(|(_, v)| v)
+                        .collect();
+                        hits_pois
+                            .lock()
+                            .unwrap()
+                            .push(format!("pois:{}", ids.join(",")));
+                        axum::Json(json!({
+                            "results": [{
+                                "id": "loc-1",
+                                "title": "Bean Cafe",
+                                "postal_address": { "displayAddress": "123 Main St" },
+                                "contact": { "telephone": "+1-555-0100" },
+                                "rating": { "ratingValue": 4.7, "reviewCount": 42 },
+                                "price_range": "$$",
+                                "opening_hours": {
+                                    "days": [[
+                                        { "abbr_name": "Mon", "opens": "08:00", "closes": "18:00" }
+                                    ]]
+                                }
+                            }]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/res/v1/local/descriptions",
+                get(move |uri: Uri| {
+                    let hits_desc = Arc::clone(&hits_desc);
+                    async move {
+                        let ids: Vec<String> = url::form_urlencoded::parse(
+                            uri.query().unwrap_or("").as_bytes(),
+                        )
+                        .into_owned()
+                        .filter(|(k, _)| k == "ids")
+                        .map(|(_, v)| v)
+                        .collect();
+                        hits_desc
+                            .lock()
+                            .unwrap()
+                            .push(format!("desc:{}", ids.join(",")));
+                        axum::Json(json!({
+                            "results": [{ "id": "loc-1", "description": "Specialty espresso bar" }]
+                        }))
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+        let base_url = format!("http://{addr}");
+        let limiter = BraveRateLimiter::with_limits(Duration::from_millis(5), 10);
+
+        // Local search happy path: 3 sequential requests + updated field formatting
+        let (local_blocks, is_local) = mcp
+            .brave_local_search_with_base(&base_url, "test-key", "coffee", 5, &limiter)
+            .await
+            .unwrap();
+        assert!(is_local);
+        assert_eq!(local_blocks.len(), 1);
+        assert_eq!(local_blocks[0]["resource"]["uri"], "brave-local://loc-1");
+        let parsed: Value =
+            serde_json::from_str(local_blocks[0]["resource"]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(parsed["title"], "Bean Cafe");
+        assert_eq!(parsed["address"], "123 Main St");
+        assert_eq!(parsed["phone"], "+1-555-0100");
+        assert_eq!(parsed["rating"], "4.7 (42 reviews)");
+        assert_eq!(parsed["priceRange"], "$$");
+        assert_eq!(parsed["hours"], "Mon 08:00-18:00");
+        assert_eq!(parsed["description"], "Specialty espresso bar");
+        assert_eq!(
+            *hits.lock().unwrap(),
+            vec!["web:coffee:locations", "pois:loc-1", "desc:loc-1"]
+        );
+
+        // Fallback to web search when no location IDs returned
+        let (fallback_blocks, is_local_fb) = mcp
+            .brave_local_search_with_base(&base_url, "test-key", "nowhere", 5, &limiter)
+            .await
+            .unwrap();
+        assert!(!is_local_fb);
+        assert_eq!(
+            fallback_blocks[0]["resource"]["uri"],
+            "https://example.com/fallback"
+        );
+
+        // Monthly cap enforcement
+        let capped = BraveRateLimiter::with_limits(Duration::from_millis(1), 2);
+        capped.wait_turn().await.unwrap();
+        capped.wait_turn().await.unwrap();
+        assert!(capped.wait_turn().await.is_err());
+
+        // braveSearch in-memory server advertises both brave_web_search and brave_local_search
+        mcp.start_server("braveSearch").await.unwrap();
+        let running = mcp.running.lock().await;
+        let tool_names: Vec<&str> = running["braveSearch"]
+            .tools
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(tool_names.contains(&"brave_web_search"));
+        assert!(tool_names.contains(&"brave_local_search"));
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn remote_mcp_tools_list_paginates_next_cursor_with_cycle_guard() {
+        use axum::{Router, routing::post};
+
+        let cursors_seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let cursors_ref = Arc::clone(&cursors_seen);
+        let app = Router::new().route(
+            "/mcp",
+            post(move |axum::Json(req): axum::Json<Value>| {
+                let cursors_ref = Arc::clone(&cursors_ref);
+                async move {
+                    let id = req.get("id").cloned().unwrap_or(json!(1));
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    let result = match method {
+                        "initialize" => json!({
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": { "tools": {} },
+                            "serverInfo": { "name": "paginated-test", "version": "1.0.0" }
+                        }),
+                        "tools/list" => {
+                            let cursor = req
+                                .pointer("/params/cursor")
+                                .and_then(Value::as_str)
+                                .map(String::from);
+                            cursors_ref.lock().unwrap().push(cursor.clone());
+                            match cursor.as_deref() {
+                                None => json!({
+                                    "tools": [{ "name": "tool_page_1", "inputSchema": { "type": "object" } }],
+                                    "nextCursor": "cursor-2"
+                                }),
+                                Some("cursor-2") => json!({
+                                    "tools": [{ "name": "tool_page_2", "inputSchema": { "type": "object" } }],
+                                    "nextCursor": "cursor-2" // deliberate cycle!
+                                }),
+                                _ => json!({ "tools": [] }),
+                            }
+                        }
+                        _ => json!({}),
+                    };
+                    axum::Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+        mcp.save_server_config(
+            "paginated-remote",
+            json!({
+                "type": "http",
+                "baseUrl": format!("http://{addr}/mcp"),
+                "enabled": true,
+            }),
+        )
+        .unwrap();
+
+        mcp.start_server("paginated-remote").await.unwrap();
+        let running = mcp.running.lock().await;
+        let names: Vec<&str> = running["paginated-remote"]
+            .tools
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(names, vec!["tool_page_1", "tool_page_2"]);
+        assert_eq!(
+            *cursors_seen.lock().unwrap(),
+            vec![None, Some("cursor-2".to_string())]
+        );
+
+        server_task.abort();
     }
 }

@@ -25,6 +25,7 @@ interface McpServerPreviewEntry {
   args?: string[]
   url?: string
   envKeys: string[]
+  headerKeys: string[]
   rawConfig: MCPServerConfig
 }
 
@@ -46,8 +47,14 @@ export function redactDeepLinkUrl(rawUrl: string): string {
   }
 }
 
+/** Reads a query with base64 values, where an unescaped "+" is a plus sign and not a space. */
+function parseBase64Query(search: string): URLSearchParams {
+  return new URLSearchParams(search.replace(/\+/g, '%2B'))
+}
+
 function decodeBase64Utf8(b64: string): string {
-  const normalized = b64.replace(/-/g, '+').replace(/_/g, '/')
+  const compact = b64.replace(/\s+/g, '')
+  const normalized = compact.replace(/-/g, '+').replace(/_/g, '/')
   const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4)
   if (typeof atob === 'function') {
     const binary = atob(padded)
@@ -200,13 +207,29 @@ function handleMcpInstallDeepLink(params: URLSearchParams): void {
       if (!rawCfg || typeof rawCfg !== 'object') continue
       const command = typeof rawCfg.command === 'string' ? rawCfg.command.trim() : undefined
       const url = typeof rawCfg.url === 'string' ? rawCfg.url.trim() : undefined
-      const rawType = typeof rawCfg.type === 'string' ? rawCfg.type : undefined
-      const type: 'stdio' | 'sse' | 'http' =
-        rawType === 'stdio' || rawType === 'sse' || rawType === 'http'
-          ? rawType
-          : command
-            ? 'stdio'
-            : 'sse'
+      const rawType = typeof rawCfg.type === 'string' ? rawCfg.type.trim() : undefined
+
+      let type: 'stdio' | 'sse' | 'http' | null = null
+      if (rawCfg.type !== undefined && rawCfg.type !== null && rawType !== '') {
+        if (rawType === 'stdio' || rawType === 'sse' || rawType === 'http') {
+          type = rawType
+        } else {
+          continue
+        }
+      } else {
+        const hasCommand = Boolean(command)
+        const hasUrl = Boolean(url)
+        if (hasCommand && hasUrl) {
+          continue
+        } else if (hasCommand) {
+          type = 'stdio'
+        } else if (hasUrl) {
+          type = 'sse'
+        } else {
+          continue
+        }
+      }
+
       if (type === 'stdio' && !command) continue
       if (type !== 'stdio' && !url) continue
 
@@ -217,8 +240,19 @@ function handleMcpInstallDeepLink(params: URLSearchParams): void {
               Object.entries(rawCfg.env as Record<string, unknown>).map(([k, v]) => [k, String(v)])
             )
           : {}
+      const rawHeaders =
+        rawCfg.customHeaders &&
+        typeof rawCfg.customHeaders === 'object' &&
+        !Array.isArray(rawCfg.customHeaders)
+          ? (rawCfg.customHeaders as Record<string, unknown>)
+          : rawCfg.headers && typeof rawCfg.headers === 'object' && !Array.isArray(rawCfg.headers)
+            ? (rawCfg.headers as Record<string, unknown>)
+            : undefined
+      const customHeaders: Record<string, string> | undefined = rawHeaders
+        ? Object.fromEntries(Object.entries(rawHeaders).map(([k, v]) => [k, String(v)]))
+        : undefined
       const rawConfig: MCPServerConfig = {
-        command: command ?? '',
+        command: type === 'stdio' ? command! : '',
         args,
         env: envObj,
         descriptions: typeof rawCfg.descriptions === 'string' ? rawCfg.descriptions : '',
@@ -227,17 +261,19 @@ function handleMcpInstallDeepLink(params: URLSearchParams): void {
           ? rawCfg.autoApprove.map((v) => String(v))
           : [],
         disable: Boolean(rawCfg.disable),
-        enabled: !rawCfg.disable,
+        enabled: false,
         type,
-        ...(url ? { baseUrl: url } : {})
+        baseUrl: type === 'stdio' ? '' : url!,
+        ...(type !== 'stdio' && customHeaders ? { customHeaders } : {})
       } as MCPServerConfig
       servers.push({
         name: serverName,
         type,
-        command,
+        command: type === 'stdio' ? command : undefined,
         args,
-        url,
+        url: type === 'stdio' ? undefined : url,
         envKeys: Object.keys(envObj),
+        headerKeys: type !== 'stdio' && customHeaders ? Object.keys(customHeaders) : [],
         rawConfig
       })
     }
@@ -275,11 +311,11 @@ export function handleIncomingDeepLink(rawUrl: string): void {
       return
     }
     if (command === 'provider' && subCommand === 'install') {
-      handleProviderInstallDeepLink(parsed.searchParams)
+      handleProviderInstallDeepLink(parseBase64Query(parsed.search))
       return
     }
     if (command === 'mcp' && subCommand === 'install') {
-      handleMcpInstallDeepLink(parsed.searchParams)
+      handleMcpInstallDeepLink(parseBase64Query(parsed.search))
       return
     }
 
@@ -440,6 +476,11 @@ export function DeepLinkConfirmationDialog() {
                       <If when={srv().envKeys.length > 0}>
                         <Text class="text-xs text-muted-foreground">
                           Env keys (values masked): {srv().envKeys.join(', ')}
+                        </Text>
+                      </If>
+                      <If when={srv().headerKeys.length > 0}>
+                        <Text class="text-xs text-muted-foreground">
+                          Header keys (values masked): {srv().headerKeys.join(', ')}
                         </Text>
                       </If>
                     </View>

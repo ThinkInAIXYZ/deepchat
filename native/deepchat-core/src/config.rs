@@ -18,6 +18,36 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, UNIX_EPOCH};
 
+const SENSITIVE_WORKSPACE_PATTERNS: &[&str] = &[
+    ".env",
+    ".pem",
+    ".key",
+    "credentials",
+    "secret",
+    "password",
+];
+
+/// Blocks sensitive workspace files (`.env` except `.env.example`, `.pem`, `.key`,
+/// `credentials`, `secret`, `password`) matching Electron's `checkSensitiveFile`.
+pub fn is_sensitive_workspace_path(rel_path: &str) -> bool {
+    let normalized = rel_path.replace('\\', "/").to_ascii_lowercase();
+    let trimmed = normalized.trim_start_matches("./").trim_start_matches('/');
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed == ".env.example" {
+        return false;
+    }
+    if let Some(parent) = trimmed.strip_suffix("/.env.example") {
+        if !SENSITIVE_WORKSPACE_PATTERNS.iter().any(|p| parent.contains(p)) {
+            return false;
+        }
+    }
+    SENSITIVE_WORKSPACE_PATTERNS
+        .iter()
+        .any(|p| trimmed.contains(p))
+}
+
 const MAX_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
 const WATCH_IGNORED_DIRS: &[&str] = &[
     "node_modules", "dist", "build", "__pycache__", ".venv", "venv",
@@ -106,19 +136,23 @@ impl ConfigWorkspaceService {
         if guard.is_empty() {
             return false;
         }
-        let resolved_target = canonicalize_allowing_missing_leaf(target);
+        let Ok(resolved_target) = canonicalize_allowing_missing_leaf(target) else {
+            return false;
+        };
         guard.iter().any(|root| resolved_target.starts_with(root))
     }
 
     fn require_workspace_access(&self, target: &Path) -> Result<PathBuf, String> {
-        let resolved = canonicalize_allowing_missing_leaf(target);
+        let resolved = canonicalize_allowing_missing_leaf(target)?;
         // Always permit active chat workspace, registered workspaces, and persisted projects/sessions.
         if self.is_path_within_registered_workspace(&resolved) {
             return Ok(resolved);
         }
         let default_ws = self.default_chat_workspace_path();
-        if resolved.starts_with(canonicalize_allowing_missing_leaf(&default_ws)) {
-            return Ok(resolved);
+        if let Ok(canon_default) = canonicalize_allowing_missing_leaf(&default_ws) {
+            if resolved.starts_with(canon_default) {
+                return Ok(resolved);
+            }
         }
         // Check persisted project_dir / new_projects / new_environments so direct opens after restart work
         // while still blocking arbitrary OS paths (e.g. /etc/passwd, ~/.ssh).
@@ -132,7 +166,9 @@ impl ConfigWorkspaceService {
                 if let Ok(mut stmt) = conn.prepare(sql) {
                     if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
                         for p in rows.flatten() {
-                            roots.push(canonicalize_allowing_missing_leaf(Path::new(&p)));
+                            if let Ok(root) = canonicalize_allowing_missing_leaf(Path::new(&p)) {
+                                roots.push(root);
+                            }
                         }
                     }
                 }
@@ -1705,7 +1741,7 @@ impl ConfigWorkspaceService {
         if p.is_empty() {
             return Ok(json!({ "registered": false }));
         }
-        let canon = canonicalize_allowing_missing_leaf(Path::new(p));
+        let canon = canonicalize_allowing_missing_leaf(Path::new(p))?;
         if let Ok(mut guard) = self.registered_workspaces.lock() {
             guard.insert(canon);
         }
@@ -1723,7 +1759,9 @@ impl ConfigWorkspaceService {
 
     fn ws_unregister(&self, input: &Value) -> Result<Value, String> {
         let p = input.get("workspacePath").and_then(Value::as_str).unwrap_or("");
-        let canon = canonicalize_allowing_missing_leaf(Path::new(p));
+        let Ok(canon) = canonicalize_allowing_missing_leaf(Path::new(p)) else {
+            return Ok(json!({ "unregistered": false }));
+        };
         let removed = self
             .registered_workspaces
             .lock()
@@ -1833,22 +1871,31 @@ impl ConfigWorkspaceService {
     fn ws_read_preview(&self, input: &Value) -> Result<Value, String> {
         let p = input.get("path").and_then(Value::as_str).unwrap_or("");
         let path = Path::new(p);
-        let _ = self.require_workspace_access(path)?;
-        if !path.is_file() {
+        let resolved = self.require_workspace_access(path)?;
+        if !resolved.is_file() {
             return Ok(json!({ "preview": Value::Null }));
         }
-        let meta = fs::metadata(path).map_err(|e| e.to_string())?;
+        let name = resolved
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        let rel_path = self
+            .relative_to_registered_root(&resolved)
+            .unwrap_or_else(|| name.clone());
+        if is_sensitive_workspace_path(&rel_path) {
+            return Err(format!("Sensitive file access blocked: {rel_path}"));
+        }
+        let meta = fs::metadata(&resolved).map_err(|e| e.to_string())?;
         let size = meta.len();
-        let mime = detect_mime_type(path);
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-        let ext = path
+        let mime = detect_mime_type(&resolved);
+        let ext = resolved
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
         let created_iso = system_time_to_iso(meta.created().ok());
         let modified_iso = system_time_to_iso(meta.modified().ok());
-        let rel_path = self.relative_to_registered_root(path).unwrap_or_else(|| name.clone());
 
         let kind = if mime == "image/svg+xml" || ext == "svg" {
             "svg"
@@ -1869,7 +1916,7 @@ impl ConfigWorkspaceService {
         let (final_kind, content) = if matches!(kind, "image" | "pdf" | "binary") {
             (kind, String::new())
         } else {
-            let bytes = fs::read(path).map_err(|e| e.to_string())?;
+            let bytes = fs::read(&resolved).map_err(|e| e.to_string())?;
             if bytes.iter().take(4096).any(|&b| b == 0) {
                 ("binary", String::new())
             } else {
@@ -1885,7 +1932,7 @@ impl ConfigWorkspaceService {
 
         Ok(json!({
             "preview": {
-                "path": p,
+                "path": resolved.display().to_string(),
                 "relativePath": rel_path,
                 "name": name,
                 "mimeType": mime,
@@ -1913,7 +1960,8 @@ impl ConfigWorkspaceService {
         if let Some(parent) = resolved.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        fs::write(&resolved, content.as_bytes()).map_err(|e| e.to_string())?;
+        crate::tools::write_file_nofollow(&resolved, content.as_bytes())
+            .map_err(|e| e.to_string())?;
         Ok(json!({ "written": true }))
     }
 
@@ -1925,6 +1973,16 @@ impl ConfigWorkspaceService {
             .unwrap_or(25 * 1024 * 1024)
             .min(25 * 1024 * 1024);
         let resolved = self.require_workspace_access(Path::new(p))?;
+        let rel_path = self.relative_to_registered_root(&resolved).unwrap_or_else(|| {
+            resolved
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string()
+        });
+        if is_sensitive_workspace_path(&rel_path) {
+            return Err(format!("Sensitive file access blocked: {rel_path}"));
+        }
         let meta = fs::metadata(&resolved).map_err(|e| e.to_string())?;
         if meta.len() > max_bytes {
             return Err("file exceeds maxBytes limit".into());
@@ -1968,7 +2026,7 @@ impl ConfigWorkspaceService {
             .to_string();
         let rel = ws
             .and_then(|r| {
-                let canon_r = canonicalize_allowing_missing_leaf(Path::new(r));
+                let canon_r = canonicalize_allowing_missing_leaf(Path::new(r)).ok()?;
                 resolved.strip_prefix(&canon_r).ok()
             })
             .map(|r| r.display().to_string())
@@ -1988,11 +2046,21 @@ impl ConfigWorkspaceService {
         if ws.is_empty() || !Path::new(&ws).exists() {
             return Ok(json!({ "state": Value::Null }));
         }
-        let _ = self.require_workspace_access(Path::new(&ws))?;
+        let ws_canon = self.require_workspace_access(Path::new(&ws))?;
         tokio::task::spawn_blocking(move || {
-            let status_out = Command::new("git")
-                .args(["-C", &ws, "-c", "core.quotePath=false", "status", "--porcelain=v1", "-b", "-z"])
-                .output();
+            let Some(repo_root) = resolve_safe_git_repo_root(&ws_canon) else {
+                return Ok(json!({ "state": Value::Null }));
+            };
+            let status_out = run_hardened_git_command(
+                &ws_canon,
+                &[
+                    "status",
+                    "--ignore-submodules=all",
+                    "--porcelain=v1",
+                    "-b",
+                    "-z",
+                ],
+            );
             let Ok(out) = status_out else {
                 return Ok(json!({ "state": Value::Null }));
             };
@@ -2046,7 +2114,7 @@ impl ConfigWorkspaceService {
                     let staged_status = if x == " " || x == "?" { Value::Null } else { json!(x) };
                     let unstaged_status = if y == " " { Value::Null } else { json!(y) };
                     changes.push(json!({
-                        "path": Path::new(&ws).join(&rel).display().to_string(),
+                        "path": repo_root.join(&rel).display().to_string(),
                         "relativePath": rel,
                         "previousPath": prev_path,
                         "stagedStatus": staged_status,
@@ -2076,45 +2144,113 @@ impl ConfigWorkspaceService {
         if ws.is_empty() || !Path::new(&ws).exists() {
             return Ok(json!({ "diff": Value::Null }));
         }
-        let _ = self.require_workspace_access(Path::new(&ws))?;
+        let ws_canon = self.require_workspace_access(Path::new(&ws))?;
         tokio::task::spawn_blocking(move || {
+            let Some(repo_root) = resolve_safe_git_repo_root(&ws_canon) else {
+                return Ok(json!({ "diff": Value::Null }));
+            };
+            let canon_repo_root =
+                canonicalize_allowing_missing_leaf(&repo_root).unwrap_or_else(|_| repo_root.clone());
             let rel_path = file_path.as_ref().map(|fp| {
                 let p = Path::new(fp);
-                p.strip_prefix(&ws)
+                let stripped = p
+                    .strip_prefix(&repo_root)
                     .map(Path::to_path_buf)
+                    .or_else(|_| p.strip_prefix(&canon_repo_root).map(Path::to_path_buf))
                     .or_else(|_| {
-                        let c_ws = canonicalize_allowing_missing_leaf(Path::new(&ws));
-                        let c_fp = canonicalize_allowing_missing_leaf(p);
-                        c_fp.strip_prefix(&c_ws).map(Path::to_path_buf)
+                        canonicalize_allowing_missing_leaf(p)
+                            .ok()
+                            .and_then(|c_fp| c_fp.strip_prefix(&canon_repo_root).ok().map(Path::to_path_buf))
+                            .ok_or(())
                     })
-                    .map(|r| r.display().to_string())
-                    .unwrap_or_else(|_| fp.clone())
+                    .unwrap_or_else(|_| p.to_path_buf());
+                stripped.to_string_lossy().replace('\\', "/")
             });
-            let run_git = |args: &[&str]| -> String {
-                Command::new("git")
-                    .arg("-C")
-                    .arg(&ws)
-                    .args(["-c", "core.quotePath=false"])
-                    .args(args)
-                    .output()
+            // `rel_path` is relative to `repo_root`, so Git must run there when a file is selected
+            // even if `ws` is a subfolder of the repository (#2785).
+            let cwd = if rel_path.is_some() {
+                repo_root.as_path()
+            } else {
+                ws_canon.as_path()
+            };
+            let run_git_stdout = |args: &[&str]| -> String {
+                run_hardened_git_command(cwd, args)
                     .ok()
-                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim_end().to_string())
                     .unwrap_or_default()
             };
             let (staged, mut unstaged) = if let Some(ref rel) = rel_path {
-                let s = run_git(&["diff", "--cached", "--", rel]);
-                let u = run_git(&["diff", "--", rel]);
+                let literal = format!(":(literal){rel}");
+                let s = run_git_stdout(&[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--ignore-submodules=all",
+                    "--cached",
+                    "--find-renames",
+                    "--",
+                    &literal,
+                ]);
+                let u = run_git_stdout(&[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--ignore-submodules=all",
+                    "--find-renames",
+                    "--",
+                    &literal,
+                ]);
                 (s, u)
             } else {
-                (run_git(&["diff", "--cached"]), run_git(&["diff"]))
+                (
+                    run_git_stdout(&[
+                        "diff",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        "--ignore-submodules=all",
+                        "--cached",
+                        "--find-renames",
+                    ]),
+                    run_git_stdout(&[
+                        "diff",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        "--ignore-submodules=all",
+                        "--find-renames",
+                    ]),
+                )
             };
-            // Support untracked file diff via `git diff --no-index /dev/null <file>`
+            // Verify the file is untracked via `git ls-files --others --exclude-standard` before
+            // building a `--no-index` diff against `/dev/null`.
             if unstaged.is_empty() && staged.is_empty() {
                 if let Some(ref rel) = rel_path {
-                    let full = Path::new(&ws).join(rel);
-                    if full.is_file() {
+                    let literal = format!(":(literal){rel}");
+                    let untracked = run_git_stdout(&[
+                        "ls-files",
+                        "--others",
+                        "--exclude-standard",
+                        "--",
+                        &literal,
+                    ]);
+                    if !untracked.trim().is_empty() {
                         let null_dev = if cfg!(target_os = "windows") { "NUL" } else { "/dev/null" };
-                        unstaged = run_git(&["diff", "--no-index", "--", null_dev, &full.display().to_string()]);
+                        if let Ok(out) = run_hardened_git_command(
+                            cwd,
+                            &[
+                                "diff",
+                                "--no-index",
+                                "--no-ext-diff",
+                                "--no-textconv",
+                                "--",
+                                null_dev,
+                                rel,
+                            ],
+                        ) {
+                            if out.status.success() || out.status.code() == Some(1) {
+                                unstaged = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
+                            }
+                        }
                     }
                 }
             }
@@ -2198,25 +2334,139 @@ impl ConfigWorkspaceService {
     }
 
     fn relative_to_registered_root(&self, target: &Path) -> Option<String> {
-        let resolved = canonicalize_allowing_missing_leaf(target);
+        let resolved = canonicalize_allowing_missing_leaf(target).ok()?;
         let guard = self.registered_workspaces.lock().ok()?;
-        for root in guard.iter() {
-            if let Ok(rel) = resolved.strip_prefix(root) {
-                return Some(rel.display().to_string());
-            }
-        }
-        None
+        let closest = guard
+            .iter()
+            .filter(|root| resolved.starts_with(root))
+            .max_by_key(|root| root.as_os_str().len())?;
+        let rel = resolved.strip_prefix(closest).ok()?;
+        Some(rel.to_string_lossy().replace('\\', "/"))
     }
 }
 
-fn canonicalize_allowing_missing_leaf(path: &Path) -> PathBuf {
-    if let Ok(c) = fs::canonicalize(path) {
-        return c;
+fn canonicalize_allowing_missing_leaf(path: &Path) -> Result<PathBuf, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {
+            return fs::canonicalize(path)
+                .map_err(|e| format!("failed resolving path `{}`: {e}", path.display()));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!("failed inspecting path `{}`: {e}", path.display()));
+        }
     }
-    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
-        return canonicalize_allowing_missing_leaf(parent).join(name);
+
+    let mut tail_parts: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = path.to_path_buf();
+    loop {
+        match fs::symlink_metadata(&cur) {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let Some(name) = cur.file_name() else {
+                    return Err(format!("cannot resolve ancestor for {}", path.display()));
+                };
+                if name == ".." {
+                    return Err("parent traversal not allowed in non-existent target".into());
+                }
+                tail_parts.push(name.to_os_string());
+                let Some(parent) = cur.parent() else {
+                    return Err(format!("cannot resolve ancestor for {}", path.display()));
+                };
+                if parent == cur {
+                    return Err(format!("cannot resolve ancestor for {}", path.display()));
+                }
+                cur = parent.to_path_buf();
+            }
+            Err(e) => {
+                return Err(format!("failed inspecting ancestor `{}`: {e}", cur.display()));
+            }
+        }
     }
-    path.to_path_buf()
+
+    let mut resolved = fs::canonicalize(&cur)
+        .map_err(|e| format!("failed resolving ancestor `{}`: {e}", cur.display()))?;
+    for part in tail_parts.into_iter().rev() {
+        for comp in Path::new(&part).components() {
+            match comp {
+                std::path::Component::Normal(c) => resolved.push(c),
+                _ => return Err("invalid path component".into()),
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+fn run_hardened_git_command(cwd: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
+    #[cfg(windows)]
+    let git_bin = crate::tools::resolve_windows_program("git.exe")
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e))?;
+    #[cfg(not(windows))]
+    let git_bin = PathBuf::from("git");
+
+    let dev_null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let hooks_cfg = format!("core.hooksPath={dev_null}");
+
+    Command::new(git_bin)
+        .current_dir(cwd)
+        .args([
+            "--no-pager",
+            "-c",
+            "safe.bareRepository=explicit",
+            "-c",
+            "core.quotePath=false",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            &hooks_cfg,
+        ])
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env_remove("GIT_EXTERNAL_DIFF")
+        .output()
+}
+
+fn has_untrusted_git_filter_config(raw: &[u8]) -> bool {
+    let tokens: Vec<&[u8]> = raw.split(|&b| b == 0).collect();
+    let mut i = 0usize;
+    while i + 1 < tokens.len() {
+        let scope = String::from_utf8_lossy(tokens[i]).to_ascii_lowercase();
+        let key = String::from_utf8_lossy(tokens[i + 1]).to_ascii_lowercase();
+        if matches!(scope.as_str(), "local" | "worktree")
+            && key.starts_with("filter.")
+            && (key.ends_with(".clean") || key.ends_with(".process"))
+        {
+            return true;
+        }
+        i += 2;
+    }
+    false
+}
+
+fn resolve_safe_git_repo_root(ws: &Path) -> Option<PathBuf> {
+    let top = run_hardened_git_command(ws, &["rev-parse", "--show-toplevel"]).ok()?;
+    if !top.status.success() {
+        return None;
+    }
+    let repo_root_str = String::from_utf8_lossy(&top.stdout)
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+
+    // Git can execute configured local/worktree `filter.*.clean` or `filter.*.process`
+    // commands even during read-only `status`/`diff`. Reject repos with untrusted filters.
+    let cfg = run_hardened_git_command(
+        ws,
+        &["config", "--null", "--show-scope", "--name-only", "--list"],
+    )
+    .ok()?;
+    if !cfg.status.success() || has_untrusted_git_filter_config(&cfg.stdout) {
+        return None;
+    }
+    Some(PathBuf::from(repo_root_str))
 }
 
 fn classify_git_change(x: &str, y: &str) -> &'static str {
@@ -2412,5 +2662,232 @@ fn normalize_arch() -> &'static str {
         "aarch64" => "arm64",
         "x86" => "ia32",
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::oauth::OAuthManager;
+    use crate::runtime_ctx::{CoreRuntimeContext, StandaloneHostBridge};
+    use crate::schema::open_main_db_handle;
+
+    fn make_test_config_service(tmp: &Path) -> ConfigWorkspaceService {
+        let storage = Arc::new(
+            StorageRuntime::start_in_process(tmp.to_path_buf()).expect("start test storage"),
+        );
+        let handle = open_main_db_handle(&storage, None, None).expect("open main db");
+        let infra = Arc::new(InfraServices::new(
+            tmp.to_path_buf(),
+            None,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        ));
+        let ctx = Arc::new(CoreRuntimeContext::new(
+            tmp.to_path_buf(),
+            tmp.to_path_buf(),
+            tmp.to_path_buf(),
+            "0.0.0-test".into(),
+            None,
+            Arc::new(|_, _| {}),
+            Arc::new(StandaloneHostBridge),
+        ));
+        let oauth = Arc::new(OAuthManager::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            Arc::clone(&ctx),
+        ));
+        let providers = Arc::new(ProviderCatalogService::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            Arc::clone(&ctx),
+            oauth,
+        ));
+        ConfigWorkspaceService::new(storage, handle, infra, ctx, providers)
+    }
+
+    #[test]
+    fn sensitive_workspace_path_blocks_secrets_and_allows_env_example() {
+        assert!(is_sensitive_workspace_path(".env"));
+        assert!(is_sensitive_workspace_path("config/.env.local"));
+        assert!(is_sensitive_workspace_path("certs/server.pem"));
+        assert!(is_sensitive_workspace_path("tls/private.key"));
+        assert!(is_sensitive_workspace_path("aws/credentials"));
+        assert!(is_sensitive_workspace_path("config/secret.yaml"));
+        assert!(is_sensitive_workspace_path("db_password.txt"));
+        assert!(is_sensitive_workspace_path("secret/.env.example"));
+
+        assert!(!is_sensitive_workspace_path(".env.example"));
+        assert!(!is_sensitive_workspace_path("config/.env.example"));
+        assert!(!is_sensitive_workspace_path("README.md"));
+        assert!(!is_sensitive_workspace_path("src/keyboard.ts"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonicalize_allowing_missing_leaf_rejects_dangling_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dangling = tmp.path().join("dangling.txt");
+        symlink(tmp.path().join("missing-target.txt"), &dangling).unwrap();
+        assert!(canonicalize_allowing_missing_leaf(&dangling).is_err());
+
+        let valid_new = tmp.path().join("nested/new-file.txt");
+        let resolved = canonicalize_allowing_missing_leaf(&valid_new).unwrap();
+        assert!(resolved.ends_with("nested/new-file.txt"));
+    }
+
+    #[test]
+    fn relative_to_registered_root_prefers_longest_matching_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outer = tmp.path().join("repo");
+        let inner = outer.join("packages/app");
+        fs::create_dir_all(&inner).unwrap();
+        let file = inner.join("src/index.ts");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "export {}\n").unwrap();
+
+        let svc = make_test_config_service(tmp.path());
+        svc.ws_register(&json!({ "workspacePath": outer.to_str().unwrap() }))
+            .unwrap();
+        svc.ws_register(&json!({ "workspacePath": inner.to_str().unwrap() }))
+            .unwrap();
+
+        assert_eq!(
+            svc.relative_to_registered_root(&file).as_deref(),
+            Some("src/index.ts")
+        );
+    }
+
+    #[test]
+    fn preview_and_base64_block_sensitive_files_including_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        fs::create_dir_all(&ws).unwrap();
+        let env_file = ws.join(".env");
+        let example_file = ws.join(".env.example");
+        fs::write(&env_file, "API_KEY=supersecret\n").unwrap();
+        fs::write(&example_file, "API_KEY=changeme\n").unwrap();
+
+        let svc = make_test_config_service(tmp.path());
+        svc.ws_register(&json!({ "workspacePath": ws.to_str().unwrap() }))
+            .unwrap();
+
+        assert!(svc.ws_read_preview(&json!({ "path": env_file.to_str().unwrap() })).is_err());
+        assert!(svc.ws_read_base64(&json!({ "path": env_file.to_str().unwrap() })).is_err());
+
+        let ok_prev = svc
+            .ws_read_preview(&json!({ "path": example_file.to_str().unwrap() }))
+            .unwrap();
+        assert_eq!(ok_prev["preview"]["content"], json!("API_KEY=changeme\n"));
+        assert!(svc.ws_read_base64(&json!({ "path": example_file.to_str().unwrap() })).is_ok());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let disguise = ws.join("notes.txt");
+            symlink(&env_file, &disguise).unwrap();
+            assert!(
+                svc.ws_read_preview(&json!({ "path": disguise.to_str().unwrap() }))
+                    .is_err(),
+                "symlink pointing to .env must be blocked after canonicalization"
+            );
+            assert!(
+                svc.ws_read_base64(&json!({ "path": disguise.to_str().unwrap() }))
+                    .is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn git_status_and_diff_support_repo_subfolders_literal_brackets_and_filter_guard() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let sub = repo.join("packages/app");
+        fs::create_dir_all(&sub).unwrap();
+
+        let run_git = |args: &[&str]| {
+            let st = Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()
+                .expect("git must be available");
+            assert!(st.success(), "git {:?} failed", args);
+        };
+        run_git(&["init", "-q"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["config", "user.name", "Test"]);
+
+        let tracked = sub.join("tracked.txt");
+        let untracked = sub.join("untracked.txt");
+        let bracketed = sub.join("[id].txt");
+        let sibling = sub.join("i.txt");
+        fs::write(&tracked, "staged\n").unwrap();
+        fs::write(&bracketed, "selected\n").unwrap();
+        fs::write(&sibling, "sibling\n").unwrap();
+        run_git(&["add", "--all"]);
+        fs::write(&tracked, "unstaged\n").unwrap();
+        fs::write(&untracked, "untracked\n").unwrap();
+
+        let svc = make_test_config_service(tmp.path());
+        svc.ws_register(&json!({ "workspacePath": sub.to_str().unwrap() }))
+            .unwrap();
+
+        // 1. Subfolder status resolves paths relative to repo_root (not duplicated subfolder!)
+        let status = svc
+            .ws_git_status(&json!({ "workspacePath": sub.to_str().unwrap() }))
+            .await
+            .unwrap();
+        let changes = status["state"]["changes"].as_array().unwrap();
+        let tracked_canon = fs::canonicalize(&tracked).unwrap();
+        let untracked_canon = fs::canonicalize(&untracked).unwrap();
+        let paths: Vec<PathBuf> = changes
+            .iter()
+            .filter_map(|c| c["path"].as_str().map(PathBuf::from))
+            .collect();
+        assert!(paths.contains(&tracked_canon), "expected {tracked_canon:?} in {paths:?}");
+        assert!(paths.contains(&untracked_canon), "expected {untracked_canon:?} in {paths:?}");
+
+        // 2. Subfolder tracked & untracked diffs work cleanly (#2785)
+        let tracked_diff = svc
+            .ws_git_diff(&json!({
+                "workspacePath": sub.to_str().unwrap(),
+                "filePath": tracked.to_str().unwrap(),
+            }))
+            .await
+            .unwrap();
+        assert!(tracked_diff["diff"]["staged"].as_str().unwrap().contains("+staged"));
+        assert!(tracked_diff["diff"]["unstaged"].as_str().unwrap().contains("+unstaged"));
+
+        let untracked_diff = svc
+            .ws_git_diff(&json!({
+                "workspacePath": sub.to_str().unwrap(),
+                "filePath": untracked.to_str().unwrap(),
+            }))
+            .await
+            .unwrap();
+        assert!(untracked_diff["diff"]["unstaged"].as_str().unwrap().contains("+untracked"));
+
+        // 3. Literal pathspec prevents `[id].txt` from matching sibling `i.txt`
+        let bracket_diff = svc
+            .ws_git_diff(&json!({
+                "workspacePath": sub.to_str().unwrap(),
+                "filePath": bracketed.to_str().unwrap(),
+            }))
+            .await
+            .unwrap();
+        let b_staged = bracket_diff["diff"]["staged"].as_str().unwrap();
+        assert!(b_staged.contains("+selected"));
+        assert!(!b_staged.contains("+sibling"));
+
+        // 4. Local filter.*.clean config causes resolve_safe_git_repo_root to fail closed (#2760)
+        run_git(&["config", "filter.evil.clean", "touch pwned"]);
+        assert!(resolve_safe_git_repo_root(&sub).is_none());
+        let blocked_status = svc
+            .ws_git_status(&json!({ "workspacePath": sub.to_str().unwrap() }))
+            .await
+            .unwrap();
+        assert!(blocked_status["state"].is_null());
     }
 }

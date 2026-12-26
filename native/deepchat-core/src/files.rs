@@ -120,13 +120,26 @@ pub fn extract_document(path: &Path) -> Result<ExtractedDocument, String> {
             let (text, pages) = extract_pdf_text(path)?;
             (text, "pdf".into(), Some(pages))
         }
+        "rtf" => {
+            let bytes = std::fs::read(path).map_err(|e| format!("read rtf failed: {e}"))?;
+            (extract_rtf(&bytes), "rtf".into(), None)
+        }
+        "csv" | "tsv" => {
+            let bytes = std::fs::read(path).map_err(|e| format!("read csv failed: {e}"))?;
+            let decoded = decode_text_bytes(&bytes);
+            let delimiter = if ext == "tsv" { '\t' } else { ',' };
+            (extract_delimited_markdown(&decoded, delimiter), ext, None)
+        }
         "html" | "htm" => {
-            let raw = std::fs::read_to_string(path).map_err(|e| format!("read html failed: {e}"))?;
+            let bytes = std::fs::read(path).map_err(|e| format!("read html failed: {e}"))?;
+            let raw = decode_text_bytes(&bytes);
             (html_to_markdown(&raw), "html".into(), None)
         }
         _ => {
             let bytes = std::fs::read(path).map_err(|e| format!("read file failed: {e}"))?;
-            if bytes.iter().take(4096).any(|&b| b == 0) {
+            if let Some(decoded) = decode_utf16_bom_bytes(&bytes) {
+                (decoded, "text".into(), None)
+            } else if bytes.iter().take(4096).any(|&b| b == 0) {
                 return Ok(ExtractedDocument {
                     text: String::new(),
                     mime_type: mime,
@@ -134,8 +147,9 @@ pub fn extract_document(path: &Path) -> Result<ExtractedDocument, String> {
                     page_count: None,
                     truncated: false,
                 });
+            } else {
+                (String::from_utf8_lossy(&bytes).into_owned(), "text".into(), None)
             }
-            (String::from_utf8_lossy(&bytes).into_owned(), "text".into(), None)
         }
     };
 
@@ -162,10 +176,869 @@ fn truncate_chars(s: &str, max_chars: usize) -> (String, bool) {
     (out, false)
 }
 
-/// Extracts DOCX paragraphs & table cells in exact XML document order.
+/// Decodes UTF-16 LE/BE bytes when a UTF-16 BOM is present (excluding UTF-32 LE `FF FE 00 00`).
+pub fn decode_utf16_bom_bytes(bytes: &[u8]) -> Option<String> {
+    if bytes.starts_with(&[0xFF, 0xFE]) && !(bytes.len() >= 4 && bytes[2] == 0 && bytes[3] == 0) {
+        let (decoded, _) = encoding_rs::UTF_16LE.decode_without_bom_handling(&bytes[2..]);
+        return Some(decoded.into_owned());
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let (decoded, _) = encoding_rs::UTF_16BE.decode_without_bom_handling(&bytes[2..]);
+        return Some(decoded.into_owned());
+    }
+    None
+}
+
+fn decode_text_bytes(bytes: &[u8]) -> String {
+    decode_utf16_bom_bytes(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// Normalizes cell line breaks and tabs (`\r\n`, `\n`, `\r`, `\t`) into a single space.
+fn normalize_table_cell(cell: &str) -> String {
+    let mut out = String::with_capacity(cell.len());
+    let mut chars = cell.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push(' ');
+            }
+            '\n' | '\t' => out.push(' '),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Escapes Markdown table cell pipes in a backslash-aware manner: every contiguous run of `k`
+/// backslashes immediately before `|` becomes `2*k + 1` backslashes + `|`, leaving backslashes
+/// not preceding `|` untouched.
+pub fn escape_markdown_table_pipes(cell: &str) -> String {
+    let mut out = String::with_capacity(cell.len());
+    let mut backslashes = 0usize;
+    for ch in cell.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '|' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('|');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..backslashes {
+        out.push('\\');
+    }
+    out
+}
+
+fn parse_delimited_rows(content: &str, delimiter: char) -> Vec<Vec<String>> {
+    let text = content.strip_prefix('\u{FEFF}').unwrap_or(content);
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut cell = String::new();
+    let mut blank = true;
+    let mut quoted_cell = false;
+
+    let end_cell = |row: &mut Vec<String>,
+                    cell: &mut String,
+                    blank: &mut bool,
+                    quoted_cell: &mut bool| {
+        let value = normalize_table_cell(cell);
+        row.push(if *quoted_cell {
+            value
+        } else {
+            value.trim().to_string()
+        });
+        cell.clear();
+        *blank = true;
+        *quoted_cell = false;
+    };
+
+    let end_row = |rows: &mut Vec<Vec<String>>,
+                   row: &mut Vec<String>,
+                   cell: &mut String,
+                   blank: &mut bool,
+                   quoted_cell: &mut bool| {
+        end_cell(row, cell, blank, quoted_cell);
+        if row.iter().any(|v| !v.is_empty()) {
+            rows.push(std::mem::take(row));
+        } else {
+            row.clear();
+        }
+    };
+
+    let read_quoted_cell = |start: usize| -> Option<(String, usize)> {
+        let mut out = String::new();
+        let mut idx = start;
+        while idx < len {
+            if chars[idx] == '"' {
+                if idx + 1 < len && chars[idx + 1] == '"' {
+                    out.push('"');
+                    idx += 2;
+                    continue;
+                }
+                let mut after = idx + 1;
+                while after < len
+                    && (chars[after] == ' ' || (chars[after] == '\t' && delimiter != '\t'))
+                {
+                    after += 1;
+                }
+                if after < len
+                    && chars[after] != delimiter
+                    && chars[after] != '\n'
+                    && chars[after] != '\r'
+                {
+                    return None;
+                }
+                return Some((out, idx + 1));
+            }
+            out.push(chars[idx]);
+            idx += 1;
+        }
+        None
+    };
+
+    let mut i = 0;
+    while i < len {
+        let ch = chars[i];
+        if ch == delimiter {
+            i += 1;
+            end_cell(&mut row, &mut cell, &mut blank, &mut quoted_cell);
+        } else if ch == '\n' || ch == '\r' {
+            i += 1;
+            if ch == '\r' && i < len && chars[i] == '\n' {
+                i += 1;
+            }
+            end_row(&mut rows, &mut row, &mut cell, &mut blank, &mut quoted_cell);
+        } else if ch == '"' {
+            if !blank {
+                if !quoted_cell {
+                    cell.push(ch);
+                }
+                i += 1;
+            } else if let Some((val, next)) = read_quoted_cell(i + 1) {
+                cell = val;
+                quoted_cell = true;
+                blank = false;
+                i = next;
+            } else {
+                cell.push(ch);
+                blank = false;
+                i += 1;
+            }
+        } else {
+            if !quoted_cell {
+                cell.push(ch);
+            }
+            if blank && !ch.is_whitespace() {
+                blank = false;
+            }
+            i += 1;
+        }
+    }
+    if !cell.is_empty() || !row.is_empty() {
+        end_row(&mut rows, &mut row, &mut cell, &mut blank, &mut quoted_cell);
+    }
+    rows
+}
+
+/// Formats delimited text (CSV / TSV) into a Markdown table with backslash-aware pipe escaping.
+pub fn extract_delimited_markdown(content: &str, delimiter: char) -> String {
+    let rows = parse_delimited_rows(content, delimiter);
+    if rows.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    for (r_idx, row) in rows.iter().enumerate() {
+        let escaped: Vec<String> = row
+            .iter()
+            .map(|c| escape_markdown_table_pipes(c))
+            .collect();
+        out.push_str("| ");
+        out.push_str(&escaped.join(" | "));
+        out.push_str(" |\n");
+        if r_idx == 0 {
+            let sep: Vec<&str> = row.iter().map(|_| "---").collect();
+            out.push_str("| ");
+            out.push_str(&sep.join(" | "));
+            out.push_str(" |\n");
+        }
+    }
+    out.trim().to_string()
+}
+
+fn rtf_font_charset_code_page(charset: i32) -> Option<u32> {
+    match charset {
+        0 | 2 => Some(1252),
+        77 => Some(10000),
+        128 => Some(932),
+        129 => Some(949),
+        134 => Some(936),
+        136 => Some(950),
+        161 => Some(1253),
+        162 => Some(1254),
+        163 => Some(1258),
+        177 => Some(1255),
+        178 => Some(1256),
+        186 => Some(1257),
+        204 => Some(1251),
+        222 => Some(874),
+        238 => Some(1250),
+        _ => None,
+    }
+}
+
+fn rtf_code_page_encoding(code_page: u32) -> &'static encoding_rs::Encoding {
+    match code_page {
+        1250 => encoding_rs::WINDOWS_1250,
+        1251 => encoding_rs::WINDOWS_1251,
+        1252 => encoding_rs::WINDOWS_1252,
+        1253 => encoding_rs::WINDOWS_1253,
+        1254 => encoding_rs::WINDOWS_1254,
+        1255 => encoding_rs::WINDOWS_1255,
+        1256 => encoding_rs::WINDOWS_1256,
+        1257 => encoding_rs::WINDOWS_1257,
+        1258 => encoding_rs::WINDOWS_1258,
+        874 => encoding_rs::WINDOWS_874,
+        932 => encoding_rs::SHIFT_JIS,
+        936 => encoding_rs::GBK,
+        949 => encoding_rs::EUC_KR,
+        950 => encoding_rs::BIG5,
+        10000 => encoding_rs::MACINTOSH,
+        65001 => encoding_rs::UTF_8,
+        _ => encoding_rs::WINDOWS_1252,
+    }
+}
+
+fn parse_rtf_control_word(bytes: &[u8], start: usize) -> Option<(&str, Option<i32>, usize)> {
+    // bytes[start] == b'\\' and bytes[start + 1] is ASCII alphabetic
+    let mut i = start + 1;
+    let name_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+        i += 1;
+    }
+    if i == name_start {
+        return None;
+    }
+    let name = std::str::from_utf8(&bytes[name_start..i]).ok()?;
+    let param_start = i;
+    if i < bytes.len() && bytes[i] == b'-' {
+        i += 1;
+    }
+    let digits_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    let param = if i > digits_start {
+        std::str::from_utf8(&bytes[param_start..i])
+            .ok()
+            .and_then(|s| s.parse::<i32>().ok())
+    } else {
+        i = param_start;
+        None
+    };
+    if i < bytes.len() && bytes[i] == b' ' {
+        i += 1;
+    }
+    Some((name, param, i))
+}
+
+fn parse_rtf_hex_byte(bytes: &[u8], start: usize) -> Option<u8> {
+    if start + 1 >= bytes.len() {
+        return None;
+    }
+    let hi = hex_nibble(bytes[start])?;
+    let lo = hex_nibble(bytes[start + 1])?;
+    Some((hi << 4) | lo)
+}
+
+/// Extracts plain text from RTF bytes with full document/font code-page decoding
+/// (`\ansicpgN`, `\deffN`, `\fonttbl` + `\fcharsetM`, group-scoped `{ uc, font }`,
+/// special control words, escaped symbols, and streaming MBCS `\'hh` decoding).
+pub fn extract_rtf(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut run: Vec<u8> = Vec::new();
+    let mut current_encoding: &'static encoding_rs::Encoding = encoding_rs::WINDOWS_1252;
+    let mut decoder = current_encoding.new_decoder();
+    let mut half_character = false;
+    let mut pending_high_surrogate: Option<u16> = None;
+
+    let flush_surrogate = |out: &mut String, pending: &mut Option<u16>| {
+        if pending.take().is_some() {
+            out.push('\u{FFFD}');
+        }
+    };
+
+    let flush = |out: &mut String,
+                 run: &mut Vec<u8>,
+                 decoder: &mut encoding_rs::Decoder,
+                 current_encoding: &'static encoding_rs::Encoding,
+                 half_character: &mut bool,
+                 pending_high_surrogate: &mut Option<u16>| {
+        flush_surrogate(out, pending_high_surrogate);
+        if !run.is_empty() {
+            out.push_str(&String::from_utf8_lossy(run));
+            run.clear();
+        }
+        if *half_character {
+            let mut tmp = String::with_capacity(8);
+            let _ = decoder.decode_to_string(&[], &mut tmp, true);
+            out.push_str(&tmp);
+            *decoder = current_encoding.new_decoder();
+            *half_character = false;
+        }
+    };
+
+    let mut document_code_page: u32 = 1252;
+    let mut default_font: i32 = 0;
+    let mut font: Option<i32> = None;
+    let mut font_charsets: HashMap<i32, i32> = HashMap::new();
+    let mut font_table_entry: Option<i32> = None;
+    let mut font_table_depth: usize = 0;
+
+    let mut depth: usize = 0;
+    let mut skip_depth: usize = 0;
+    let mut uc: i32 = 1;
+    let mut group_stack: Vec<(i32, Option<i32>)> = Vec::new();
+
+    let push_encoded_byte = |byte: u8,
+                             out: &mut String,
+                             run: &mut Vec<u8>,
+                             decoder: &mut encoding_rs::Decoder,
+                             current_encoding: &mut &'static encoding_rs::Encoding,
+                             half_character: &mut bool,
+                             pending_high_surrogate: &mut Option<u16>,
+                             font_charsets: &HashMap<i32, i32>,
+                             font: Option<i32>,
+                             default_font: i32,
+                             document_code_page: u32| {
+        if !*half_character {
+            flush(
+                out,
+                run,
+                decoder,
+                *current_encoding,
+                half_character,
+                pending_high_surrogate,
+            );
+            let active_font = font.unwrap_or(default_font);
+            let code_page = font_charsets
+                .get(&active_font)
+                .copied()
+                .and_then(rtf_font_charset_code_page)
+                .unwrap_or(document_code_page);
+            let target_encoding = rtf_code_page_encoding(code_page);
+            if *current_encoding != target_encoding {
+                *current_encoding = target_encoding;
+                *decoder = target_encoding.new_decoder();
+            }
+        }
+        let mut tmp = String::with_capacity(8);
+        let _ = decoder.decode_to_string(&[byte], &mut tmp, false);
+        out.push_str(&tmp);
+        *half_character = tmp.is_empty();
+    };
+
+    let mut i = 0usize;
+    let len = bytes.len();
+    while i < len {
+        let ch = bytes[i];
+        if ch == b'{' {
+            depth += 1;
+            group_stack.push((uc, font));
+            if skip_depth == 0 && i + 1 < len && bytes[i + 1] == b'\\' {
+                if i + 2 < len && bytes[i + 2] == b'*' {
+                    skip_depth = depth;
+                } else if i + 2 < len && bytes[i + 2].is_ascii_alphabetic() {
+                    let mut end = i + 2;
+                    while end < len && end < i + 24 && bytes[end].is_ascii_alphabetic() {
+                        end += 1;
+                    }
+                    if let Ok(dest) = std::str::from_utf8(&bytes[i + 2..end]) {
+                        if matches!(dest, "fonttbl" | "colortbl" | "stylesheet" | "info" | "pict") {
+                            skip_depth = depth;
+                        }
+                        if dest == "fonttbl" {
+                            font_table_depth = depth;
+                        }
+                    }
+                }
+            }
+            i += 1;
+        } else if ch == b'}' {
+            let (outer_uc, outer_font) = group_stack.pop().unwrap_or((1, None));
+            uc = outer_uc;
+            font = outer_font;
+            if font_table_depth == depth {
+                font_table_depth = 0;
+            }
+            if skip_depth == depth {
+                skip_depth = 0;
+            }
+            depth = depth.saturating_sub(1);
+            i += 1;
+        } else if ch == b'\\' {
+            if i + 1 >= len {
+                break;
+            }
+            let next = bytes[i + 1];
+            if next.is_ascii_alphabetic() {
+                let Some((word, parameter, next_i)) = parse_rtf_control_word(bytes, i) else {
+                    i += 1;
+                    continue;
+                };
+                i = next_i;
+                if word == "uc" {
+                    if let Some(p) = parameter {
+                        uc = p;
+                    }
+                }
+                if word == "bin" {
+                    if let Some(p) = parameter {
+                        if p > 0 {
+                            i = i.saturating_add(p as usize).min(len);
+                        }
+                    }
+                }
+                if font_table_depth != 0 {
+                    if let Some(p) = parameter {
+                        if word == "f" {
+                            font_table_entry = Some(p);
+                        } else if word == "fcharset" {
+                            if let Some(entry) = font_table_entry {
+                                font_charsets.insert(entry, p);
+                            }
+                        }
+                    }
+                }
+                if skip_depth != 0 {
+                    continue;
+                }
+                match word {
+                    "ansicpg" => {
+                        if let Some(p) = parameter {
+                            if p >= 0 {
+                                document_code_page = p as u32;
+                            }
+                        }
+                    }
+                    "deff" => {
+                        if let Some(p) = parameter {
+                            default_font = p;
+                        }
+                    }
+                    "f" => {
+                        if let Some(p) = parameter {
+                            font = Some(p);
+                        }
+                    }
+                    "plain" => {
+                        font = None;
+                    }
+                    "lquote" => {
+                        flush(
+                            &mut out,
+                            &mut run,
+                            &mut decoder,
+                            current_encoding,
+                            &mut half_character,
+                            &mut pending_high_surrogate,
+                        );
+                        out.push('\u{2018}');
+                    }
+                    "rquote" => {
+                        flush(
+                            &mut out,
+                            &mut run,
+                            &mut decoder,
+                            current_encoding,
+                            &mut half_character,
+                            &mut pending_high_surrogate,
+                        );
+                        out.push('\u{2019}');
+                    }
+                    "ldblquote" => {
+                        flush(
+                            &mut out,
+                            &mut run,
+                            &mut decoder,
+                            current_encoding,
+                            &mut half_character,
+                            &mut pending_high_surrogate,
+                        );
+                        out.push('\u{201c}');
+                    }
+                    "rdblquote" => {
+                        flush(
+                            &mut out,
+                            &mut run,
+                            &mut decoder,
+                            current_encoding,
+                            &mut half_character,
+                            &mut pending_high_surrogate,
+                        );
+                        out.push('\u{201d}');
+                    }
+                    "bullet" => {
+                        flush(
+                            &mut out,
+                            &mut run,
+                            &mut decoder,
+                            current_encoding,
+                            &mut half_character,
+                            &mut pending_high_surrogate,
+                        );
+                        out.push('\u{2022}');
+                    }
+                    "endash" => {
+                        flush(
+                            &mut out,
+                            &mut run,
+                            &mut decoder,
+                            current_encoding,
+                            &mut half_character,
+                            &mut pending_high_surrogate,
+                        );
+                        out.push('\u{2013}');
+                    }
+                    "emdash" => {
+                        flush(
+                            &mut out,
+                            &mut run,
+                            &mut decoder,
+                            current_encoding,
+                            &mut half_character,
+                            &mut pending_high_surrogate,
+                        );
+                        out.push('\u{2014}');
+                    }
+                    "par" | "line" => {
+                        flush(
+                            &mut out,
+                            &mut run,
+                            &mut decoder,
+                            current_encoding,
+                            &mut half_character,
+                            &mut pending_high_surrogate,
+                        );
+                        out.push('\n');
+                    }
+                    "tab" => {
+                        flush(
+                            &mut out,
+                            &mut run,
+                            &mut decoder,
+                            current_encoding,
+                            &mut half_character,
+                            &mut pending_high_surrogate,
+                        );
+                        out.push('\t');
+                    }
+                    "u" => {
+                        if let Some(value) = parameter {
+                            if !run.is_empty() {
+                                out.push_str(&String::from_utf8_lossy(&run));
+                                run.clear();
+                            }
+                            if half_character {
+                                let mut tmp = String::with_capacity(8);
+                                let _ = decoder.decode_to_string(&[], &mut tmp, true);
+                                out.push_str(&tmp);
+                                decoder = current_encoding.new_decoder();
+                                half_character = false;
+                            }
+                            let code_unit = if value < 0 {
+                                (value + 65536) as u16
+                            } else {
+                                value as u16
+                            };
+                            if (0xD800..=0xDBFF).contains(&code_unit) {
+                                flush_surrogate(&mut out, &mut pending_high_surrogate);
+                                pending_high_surrogate = Some(code_unit);
+                            } else if (0xDC00..=0xDFFF).contains(&code_unit) {
+                                if let Some(hi) = pending_high_surrogate.take() {
+                                    let cp = 0x10000
+                                        + (((hi as u32 - 0xD800) << 10)
+                                            | (code_unit as u32 - 0xDC00));
+                                    out.push(char::from_u32(cp).unwrap_or('\u{FFFD}'));
+                                } else {
+                                    out.push('\u{FFFD}');
+                                }
+                            } else {
+                                flush_surrogate(&mut out, &mut pending_high_surrogate);
+                                out.push(char::from_u32(code_unit as u32).unwrap_or('\u{FFFD}'));
+                            }
+
+                            let skip_units = uc.max(0);
+                            let mut skipped = 0;
+                            while skipped < skip_units && i < len {
+                                let c = bytes[i];
+                                if c == b'\r' || c == b'\n' {
+                                    i += 1;
+                                } else if c == b'\\' && i + 1 < len && bytes[i + 1] == b'\'' {
+                                    i += if parse_rtf_hex_byte(bytes, i + 2).is_some() {
+                                        4
+                                    } else {
+                                        2
+                                    };
+                                    skipped += 1;
+                                } else if c == b'\\'
+                                    && i + 1 < len
+                                    && bytes[i + 1].is_ascii_alphabetic()
+                                {
+                                    if let Some((fb_word, fb_param, fb_next)) =
+                                        parse_rtf_control_word(bytes, i)
+                                    {
+                                        i = fb_next;
+                                        if fb_word == "bin" {
+                                            if let Some(p) = fb_param {
+                                                if p > 0 {
+                                                    i = i.saturating_add(p as usize).min(len);
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        i += 1;
+                                    }
+                                    skipped += 1;
+                                } else if c == b'\\' && i + 1 < len {
+                                    i += 2;
+                                    skipped += 1;
+                                } else if matches!(c, b'\\' | b'{' | b'}') {
+                                    break;
+                                } else {
+                                    i += 1;
+                                    skipped += 1;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            } else if next == b'\'' {
+                let hex_val = parse_rtf_hex_byte(bytes, i + 2);
+                if skip_depth == 0 {
+                    if let Some(b) = hex_val {
+                        push_encoded_byte(
+                            b,
+                            &mut out,
+                            &mut run,
+                            &mut decoder,
+                            &mut current_encoding,
+                            &mut half_character,
+                            &mut pending_high_surrogate,
+                            &font_charsets,
+                            font,
+                            default_font,
+                            document_code_page,
+                        );
+                    }
+                }
+                i += if hex_val.is_some() { 4 } else { 2 };
+            } else if next == b'\r' || next == b'\n' {
+                if skip_depth == 0 {
+                    flush(
+                        &mut out,
+                        &mut run,
+                        &mut decoder,
+                        current_encoding,
+                        &mut half_character,
+                        &mut pending_high_surrogate,
+                    );
+                    out.push('\n');
+                }
+                i += if next == b'\r' && i + 2 < len && bytes[i + 2] == b'\n' {
+                    3
+                } else {
+                    2
+                };
+            } else {
+                if skip_depth == 0 {
+                    match next {
+                        b'\\' | b'{' | b'}' => {
+                            flush(
+                                &mut out,
+                                &mut run,
+                                &mut decoder,
+                                current_encoding,
+                                &mut half_character,
+                                &mut pending_high_surrogate,
+                            );
+                            out.push(next as char);
+                        }
+                        b'~' => {
+                            flush(
+                                &mut out,
+                                &mut run,
+                                &mut decoder,
+                                current_encoding,
+                                &mut half_character,
+                                &mut pending_high_surrogate,
+                            );
+                            out.push('\u{00a0}');
+                        }
+                        b'_' => {
+                            flush(
+                                &mut out,
+                                &mut run,
+                                &mut decoder,
+                                current_encoding,
+                                &mut half_character,
+                                &mut pending_high_surrogate,
+                            );
+                            out.push('\u{2011}');
+                        }
+                        _ => {}
+                    }
+                }
+                i += 2;
+            }
+        } else {
+            if skip_depth == 0 && ch != b'\r' && ch != b'\n' {
+                if half_character {
+                    push_encoded_byte(
+                        ch,
+                        &mut out,
+                        &mut run,
+                        &mut decoder,
+                        &mut current_encoding,
+                        &mut half_character,
+                        &mut pending_high_surrogate,
+                        &font_charsets,
+                        font,
+                        default_font,
+                        document_code_page,
+                    );
+                } else {
+                    flush_surrogate(&mut out, &mut pending_high_surrogate);
+                    run.push(ch);
+                }
+            }
+            i += 1;
+        }
+    }
+
+    flush(
+        &mut out,
+        &mut run,
+        &mut decoder,
+        current_encoding,
+        &mut half_character,
+        &mut pending_high_surrogate,
+    );
+
+    let re_trail = Regex::new(r"[ \t]+\n").unwrap();
+    let re_lead = Regex::new(r"\n[ \t]+").unwrap();
+    let re_multi = Regex::new(r"\n{3,}").unwrap();
+    let step1 = re_trail.replace_all(&out, "\n");
+    let step2 = re_lead.replace_all(&step1, "\n");
+    re_multi.replace_all(&step2, "\n\n").trim().to_string()
+}
+
+fn parse_word_heading_level(raw: &str) -> Option<usize> {
+    let norm: String = raw
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let rest = norm.strip_prefix("heading")?;
+    let level = rest.parse::<usize>().ok()?;
+    if (1..=6).contains(&level) {
+        Some(level)
+    } else {
+        None
+    }
+}
+
+fn parse_docx_style_headings(xml: &str) -> HashMap<String, usize> {
+    let mut map = HashMap::new();
+    let mut reader = XmlReader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut cur_style_id: Option<String> = None;
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(XmlEvent::Start(e)) => {
+                let local = local_name(e.name().as_ref());
+                if local == "style" {
+                    cur_style_id = None;
+                    for attr in e.attributes().flatten() {
+                        if local_name(attr.key.as_ref()) == "styleId" {
+                            cur_style_id = Some(attr.value.to_string());
+                        }
+                    }
+                    if let Some(ref sid) = cur_style_id {
+                        if let Some(lvl) = parse_word_heading_level(sid) {
+                            map.insert(sid.clone(), lvl);
+                        }
+                    }
+                } else if local == "name" {
+                    if let Some(ref sid) = cur_style_id {
+                        for attr in e.attributes().flatten() {
+                            if local_name(attr.key.as_ref()) == "val" {
+                                if let Some(lvl) = parse_word_heading_level(&attr.value) {
+                                    map.insert(sid.clone(), lvl);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(XmlEvent::Empty(e)) => {
+                let local = local_name(e.name().as_ref());
+                if local == "name" {
+                    if let Some(ref sid) = cur_style_id {
+                        for attr in e.attributes().flatten() {
+                            if local_name(attr.key.as_ref()) == "val" {
+                                if let Some(lvl) = parse_word_heading_level(&attr.value) {
+                                    map.insert(sid.clone(), lvl);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(XmlEvent::End(e)) => {
+                if local_name(e.name().as_ref()) == "style" {
+                    cur_style_id = None;
+                }
+            }
+            Ok(XmlEvent::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    map
+}
+
+/// Extracts DOCX paragraphs & table cells in exact XML document order, preserving
+/// Word Heading1 / Heading2 style markers (`# ` / `## `) attached to their paragraphs.
 pub fn extract_docx(path: &Path) -> Result<String, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("open docx failed: {e}"))?;
     let mut zip = ZipArchive::new(file).map_err(|e| format!("invalid docx zip: {e}"))?;
+
+    let mut style_headings = HashMap::new();
+    if let Ok(mut styles_entry) = zip.by_name("word/styles.xml") {
+        let mut styles_xml = String::new();
+        let _ = styles_entry.read_to_string(&mut styles_xml);
+        style_headings = parse_docx_style_headings(&styles_xml);
+    }
+
     let mut xml = String::new();
     zip.by_name("word/document.xml")
         .map_err(|e| format!("missing word/document.xml: {e}"))?
@@ -176,35 +1049,109 @@ pub fn extract_docx(path: &Path) -> Result<String, String> {
     let mut buf = Vec::new();
     let mut out = String::new();
     let mut in_text = false;
+    let mut in_ppr = false;
+    let mut para_stack: Vec<(Option<usize>, String)> = Vec::new();
+
+    let extract_pstyle_level = |e: &quick_xml::events::BytesStart<'_>| -> Option<usize> {
+        for attr in e.attributes().flatten() {
+            if local_name(attr.key.as_ref()) == "val" {
+                let val = attr.value.as_ref();
+                if let Some(&lvl) = style_headings.get(val) {
+                    return Some(lvl);
+                }
+                if let Some(lvl) = parse_word_heading_level(val) {
+                    return Some(lvl);
+                }
+            }
+        }
+        None
+    };
 
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(XmlEvent::Start(e)) => {
                 let local = local_name(e.name().as_ref());
-                if local == "t" {
+                if local == "p" {
+                    para_stack.push((None, String::new()));
+                } else if local == "pPr" {
+                    in_ppr = true;
+                } else if local == "pStyle" && in_ppr {
+                    if let Some(lvl) = extract_pstyle_level(&e) {
+                        if let Some(top) = para_stack.last_mut() {
+                            top.0 = Some(lvl);
+                        }
+                    }
+                } else if local == "t" {
                     in_text = true;
                 } else if local == "tab" {
-                    out.push('\t');
+                    if let Some(top) = para_stack.last_mut() {
+                        top.1.push('\t');
+                    } else {
+                        out.push('\t');
+                    }
                 } else if local == "br" {
-                    out.push('\n');
+                    if let Some(top) = para_stack.last_mut() {
+                        top.1.push('\n');
+                    } else {
+                        out.push('\n');
+                    }
                 }
             }
             Ok(XmlEvent::Empty(e)) => {
                 let local = local_name(e.name().as_ref());
-                if local == "tab" {
-                    out.push('\t');
+                if local == "pStyle" && in_ppr {
+                    if let Some(lvl) = extract_pstyle_level(&e) {
+                        if let Some(top) = para_stack.last_mut() {
+                            top.0 = Some(lvl);
+                        }
+                    }
+                } else if local == "tab" {
+                    if let Some(top) = para_stack.last_mut() {
+                        top.1.push('\t');
+                    } else {
+                        out.push('\t');
+                    }
                 } else if local == "br" || local == "cr" {
-                    out.push('\n');
+                    if let Some(top) = para_stack.last_mut() {
+                        top.1.push('\n');
+                    } else {
+                        out.push('\n');
+                    }
                 }
             }
             Ok(XmlEvent::Text(e)) if in_text => {
-                out.push_str(&html_escape::decode_html_entities(e.as_ref()));
+                let decoded = html_escape::decode_html_entities(e.as_ref());
+                if let Some(top) = para_stack.last_mut() {
+                    top.1.push_str(&decoded);
+                } else {
+                    out.push_str(&decoded);
+                }
             }
             Ok(XmlEvent::End(e)) => {
                 let local = local_name(e.name().as_ref());
                 if local == "t" {
                     in_text = false;
-                } else if local == "p" || local == "tr" {
+                } else if local == "pPr" {
+                    in_ppr = false;
+                } else if local == "p" {
+                    if let Some((heading_level, text)) = para_stack.pop() {
+                        if let Some(lvl) = heading_level {
+                            let trimmed = text.trim();
+                            if !trimmed.is_empty() {
+                                for _ in 0..lvl {
+                                    out.push('#');
+                                }
+                                out.push(' ');
+                                out.push_str(trimmed);
+                            }
+                        } else {
+                            out.push_str(&text);
+                        }
+                    }
+                    if !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                } else if local == "tr" {
                     if !out.ends_with('\n') {
                         out.push('\n');
                     }
@@ -259,7 +1206,7 @@ pub fn extract_xlsx(path: &Path) -> Result<String, String> {
         for (r_idx, row) in rows.iter().enumerate() {
             let escaped: Vec<String> = row
                 .iter()
-                .map(|c| c.replace('|', "\\|").replace('\n', " "))
+                .map(|c| escape_markdown_table_pipes(&normalize_table_cell(c)))
                 .collect();
             section.push_str("| ");
             section.push_str(&escaped.join(" | "));
@@ -1710,13 +2657,17 @@ pub fn sanitize_svg(svg: &str) -> Option<String> {
         "link",
         "base",
         "animate",
+        "animatecolor",
+        "animatemotion",
+        "animatetransform",
         "set",
+        "discard",
         "handler",
     ];
     let tag_regexes: Vec<(Regex, Regex, Regex)> = DANGEROUS_TAGS
         .iter()
         .map(|tag| {
-            let ns_tag = format!(r"(?:[a-z0-9_-]+:)?{tag}");
+            let ns_tag = format!(r"(?:[a-z0-9_.-]+:)?{tag}");
             (
                 Regex::new(&format!(r"(?is)<{ns_tag}\b[^>]*/>")).unwrap(),
                 Regex::new(&format!(r"(?is)<{ns_tag}\b[^>]*>.*?</{ns_tag}\s*>")).unwrap(),
@@ -1739,7 +2690,7 @@ pub fn sanitize_svg(svg: &str) -> Option<String> {
 
     // Strip ALL on* event handler attributes inside opening tags (quoted or unquoted, case-insensitive)
     let open_tag_re =
-        Regex::new(r#"(?is)<[a-z0-9_:-]+(?:\s+(?:"[^"]*"|'[^']*'|[^>"'])*)*/?>"#).unwrap();
+        Regex::new(r#"(?is)<[a-z0-9_.:-]+(?:\s+(?:"[^"]*"|'[^']*'|[^>"'])*)*/?>"#).unwrap();
     let on_attr_re =
         Regex::new(r#"(?is)\s+on[a-z0-9_:-]+\s*=\s*(?:"[^"]*"|'[^']*'|(?:/[^>]|[^\s"'=<>`/])+)"#)
             .unwrap();
@@ -1830,11 +2781,11 @@ fn validate_sanitized_svg(output: &str) -> bool {
     let compact_decoded = strip_control_chars_and_ws(&decoded).to_ascii_lowercase();
 
     let dangerous_tag_re = Regex::new(
-        r"(?i)<(?:[a-z0-9_-]+:)?(?:script|iframe|object|embed|foreignobject|applet|meta|link|base|animate|set|handler)\b",
+        r"(?i)<(?:[a-z0-9_.-]+:)?(?:script|iframe|object|embed|foreignobject|applet|meta|link|base|animate(?:color|motion|transform)?|set|discard|handler)\b",
     )
     .unwrap();
     let open_tag_re =
-        Regex::new(r#"(?is)<[a-z0-9_:-]+(?:\s+(?:"[^"]*"|'[^']*'|[^>"'])*)*/?>"#).unwrap();
+        Regex::new(r#"(?is)<[a-z0-9_.:-]+(?:\s+(?:"[^"]*"|'[^']*'|[^>"'])*)*/?>"#).unwrap();
     let on_event_re = Regex::new(r"(?i)\son[a-z0-9_:-]+\s*=").unwrap();
     let css_danger_re =
         Regex::new(r"(?i)(?:expression\s*\(|@import\b|-moz-binding\s*:|behavior\s*:)").unwrap();
@@ -2004,7 +2955,7 @@ fn read_confined_user_data_file(relative_path: &str, user_data_dir: &Path) -> Re
         return Err("file exceeds maximum allowed read size".into());
     }
     let bytes = std::fs::read(&canon_target).map_err(|e| format!("read file failed: {e}"))?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(decode_text_bytes(&bytes))
 }
 
 pub fn prepare_file_metadata(path: &Path, mime_override: Option<&str>) -> Result<Value, String> {
@@ -2689,9 +3640,9 @@ pub fn handle_file_route_with_ctx(
 
 pub fn list_supported_doc_extensions() -> Vec<&'static str> {
     vec![
-        ".txt", ".md", ".markdown", ".json", ".csv", ".xml", ".yaml", ".yml", ".toml", ".html",
-        ".htm", ".pdf", ".docx", ".xlsx", ".pptx", ".odt", ".ts", ".tsx", ".js", ".jsx", ".rs",
-        ".py", ".go", ".java", ".c", ".cpp", ".h", ".sql",
+        ".txt", ".md", ".markdown", ".json", ".csv", ".tsv", ".xml", ".yaml", ".yml", ".toml",
+        ".html", ".htm", ".rtf", ".pdf", ".docx", ".xlsx", ".pptx", ".odt", ".ts", ".tsx", ".js",
+        ".jsx", ".rs", ".py", ".go", ".java", ".c", ".cpp", ".h", ".sql",
     ]
 }
 
@@ -3017,5 +3968,196 @@ mod tests {
         .unwrap();
         assert_eq!(open_res["ok"], true);
         assert_eq!(opened_log.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn extract_document_decodes_utf16_bom_and_excludes_utf32_le() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // UTF-16 LE BOM + "Hello 你好"
+        let text = "Hello 你好";
+        let mut le_bytes = vec![0xFF, 0xFE];
+        for unit in text.encode_utf16() {
+            le_bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        let le_path = dir.path().join("utf16le.txt");
+        std::fs::write(&le_path, &le_bytes).unwrap();
+        let le_doc = extract_document(&le_path).unwrap();
+        assert_eq!(le_doc.format, "text");
+        assert_eq!(le_doc.text, text);
+
+        // UTF-16 BE BOM + "Hi 世界"
+        let be_text = "Hi 世界";
+        let mut be_bytes = vec![0xFE, 0xFF];
+        for unit in be_text.encode_utf16() {
+            be_bytes.extend_from_slice(&unit.to_be_bytes());
+        }
+        let be_path = dir.path().join("utf16be.txt");
+        std::fs::write(&be_path, &be_bytes).unwrap();
+        let be_doc = extract_document(&be_path).unwrap();
+        assert_eq!(be_doc.format, "text");
+        assert_eq!(be_doc.text, be_text);
+
+        // Truncated UTF-16 LE trailing odd byte emits U+FFFD
+        let trunc_path = dir.path().join("utf16-trunc.txt");
+        std::fs::write(&trunc_path, &[0xFF, 0xFE, b'A', 0x00, 0x42]).unwrap();
+        let trunc_doc = extract_document(&trunc_path).unwrap();
+        assert_eq!(trunc_doc.format, "text");
+        assert_eq!(trunc_doc.text, "A\u{FFFD}");
+
+        // UTF-32 LE BOM (FF FE 00 00) must NOT be decoded as UTF-16 LE
+        let utf32_path = dir.path().join("utf32le.txt");
+        std::fs::write(&utf32_path, &[0xFF, 0xFE, 0x00, 0x00, b'A', 0x00, 0x00, 0x00]).unwrap();
+        let utf32_doc = extract_document(&utf32_path).unwrap();
+        assert_eq!(utf32_doc.format, "binary");
+        assert!(utf32_doc.text.is_empty());
+    }
+
+    #[test]
+    fn escape_markdown_table_pipes_csv_xlsx_and_docx_headings() {
+        assert_eq!(escape_markdown_table_pipes("a|b"), r"a\|b");
+        assert_eq!(escape_markdown_table_pipes(r"a\|b"), r"a\\\|b");
+        assert_eq!(escape_markdown_table_pipes(r"a\\|b"), r"a\\\\\|b");
+        assert_eq!(
+            escape_markdown_table_pipes(r"C:\temp\file\"),
+            r"C:\temp\file\"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        // CSV preview with pipes, backslashes before pipes, and embedded newlines
+        let csv_path = dir.path().join("pipes.csv");
+        std::fs::write(
+            &csv_path,
+            "\u{FEFF}Col,Val\n\"a|b\",\"c\\|d\"\n\"x\\\\|y\",\"line1\r\nline2\t3\"\n",
+        )
+        .unwrap();
+        let csv_doc = extract_document(&csv_path).unwrap();
+        assert_eq!(csv_doc.format, "csv");
+        assert!(csv_doc.text.contains(r"| a\|b | c\\\|d |"));
+        assert!(csv_doc.text.contains(r"| x\\\\\|y | line1 line2 3 |"));
+
+        // XLSX with multiline/tabbed cell + backslash-pipe
+        let xlsx_path = dir.path().join("cells.xlsx");
+        {
+            use std::io::Write;
+            let file = std::fs::File::create(&xlsx_path).unwrap();
+            let mut z = zip::ZipWriter::new(file);
+            z.start_file("xl/sharedStrings.xml", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(
+                b"<sst><si><t>Name</t></si><si><t>Notes</t></si><si><t>Ada</t></si><si><t>Line1\r\nLine2\tCol\\|Pipe</t></si></sst>",
+            )
+            .unwrap();
+            z.start_file(
+                "xl/worksheets/sheet1.xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            z.write_all(
+                b"<worksheet><sheetData><row><c t=\"s\"><v>0</v></c><c t=\"s\"><v>1</v></c></row><row><c t=\"s\"><v>2</v></c><c t=\"s\"><v>3</v></c></row></sheetData></worksheet>",
+            )
+            .unwrap();
+            z.finish().unwrap();
+        }
+        let xlsx_doc = extract_document(&xlsx_path).unwrap();
+        assert!(xlsx_doc.text.contains(r"| Ada | Line1 Line2 Col\\\|Pipe |"));
+
+        // DOCX with intro paragraph + Heading1 + Heading2
+        let docx_path = dir.path().join("headings.docx");
+        {
+            use std::io::Write;
+            let file = std::fs::File::create(&docx_path).unwrap();
+            let mut z = zip::ZipWriter::new(file);
+            z.start_file("word/styles.xml", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(
+                br#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/></w:style></w:styles>"#,
+            )
+            .unwrap();
+            z.start_file("word/document.xml", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(
+                br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Intro</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Opening</w:t></w:r></w:p><w:p><w:r><w:t>Details</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Next</w:t></w:r></w:p></w:body></w:document>"#,
+            )
+            .unwrap();
+            z.finish().unwrap();
+        }
+        let docx_doc = extract_document(&docx_path).unwrap();
+        assert_eq!(docx_doc.text, "Intro\n# Opening\nDetails\n## Next");
+    }
+
+    #[test]
+    fn extract_rtf_decodes_code_pages_fonts_mbcs_and_special_words() {
+        let cases: &[(&[u8], &str)] = &[
+            (
+                br#"{\rtf1\ansi\ansicpg1252 \'93Don\'92t\'94 \'96 5 \'80, caf\'e9}"#,
+                "“Don’t” – 5 €, café",
+            ),
+            (
+                br#"{\rtf1\ansi\ansicpg1251 \'cf\'f0\'e8\'e2\'e5\'f2}"#,
+                "Привет",
+            ),
+            (
+                br#"{\rtf1\ansi\ansicpg936 Hi \'c4\'e3\'ba\'c3, ok}"#,
+                "Hi 你好, ok",
+            ),
+            // Shift_JIS: second byte of ア is ASCII 'A'
+            (br#"{\rtf1\ansi\ansicpg932 \'83A\'83\'43}"#, "アイ"),
+            // Font charset overrides document code page inside group and until \plain
+            (
+                br#"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fswiss\fcharset0 Arial;}{\f1\fnil\fcharset134 SimSun;}}\f0 caf\'e9 {\f1 \'c4\'e3}\'e9 \f1\'ba\'c3\plain \'e9}"#,
+                "café 你é 好é",
+            ),
+            // Symbol font (\fcharset2) bullet does not swallow following ASCII text
+            (
+                br#"{\rtf1\ansi\ansicpg936\deff0{\fonttbl\f0\fnil\fcharset134 SimSun;\f1\ftech\fcharset2 Symbol;}{\f1 \'b7}One \'c4\'e3}"#,
+                "·One 你",
+            ),
+            // Incomplete lead byte before \par emits U+FFFD without corrupting next paragraph
+            (br#"{\rtf1\ansi\ansicpg936 a\'c4\par b}"#, "a\u{FFFD}\nb"),
+            // Special control words and escaped symbols
+            (
+                br#"{\rtf1\ansi \ldblquote Don\rquote t\rdblquote  \endash  10\~km\emdash\lquote x\rquote \bullet  e\_mail}"#,
+                "“Don’t” – 10\u{00a0}km—‘x’• e\u{2011}mail",
+            ),
+        ];
+
+        for (raw, expected) in cases {
+            assert_eq!(extract_rtf(raw), *expected);
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let rtf_path = dir.path().join("sample.rtf");
+        std::fs::write(&rtf_path, br#"{\rtf1\ansi\ansicpg936 \'c4\'e3\'ba\'c3}"#).unwrap();
+        let doc = extract_document(&rtf_path).unwrap();
+        assert_eq!(doc.format, "rtf");
+        assert_eq!(doc.text, "你好");
+    }
+
+    #[test]
+    fn sanitize_svg_hardens_smil_tags_and_dotted_namespace_prefixes() {
+        for tag in [
+            "animate",
+            "animateColor",
+            "animateMotion",
+            "animateTransform",
+            "set",
+            "discard",
+            "svg.1:animateTransform",
+            "ns.v2:discard",
+        ] {
+            let input = format!(r##"<svg><{tag} attributeName="href" to="#target" /><rect width="10" height="10"/></svg>"##);
+            assert!(
+                !validate_sanitized_svg(&input),
+                "validate_sanitized_svg must reject SMIL tag `{tag}`"
+            );
+            let sanitized = sanitize_svg(&input).unwrap();
+            let lower = sanitized.to_ascii_lowercase();
+            assert!(
+                !lower.contains(&tag.to_ascii_lowercase()),
+                "sanitize_svg must strip SMIL tag `{tag}`, got: {sanitized}"
+            );
+            assert!(lower.contains("<rect"));
+        }
     }
 }

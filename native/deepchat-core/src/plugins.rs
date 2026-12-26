@@ -1622,6 +1622,11 @@ impl PluginSupervisor {
                     .unwrap_or(base_url)
                     .trim_end_matches('/')
                     .to_string();
+                let explicit_mcp_url = p
+                    .get("mcpUrl")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty());
                 let mcp_url = p
                     .get("mcpUrl")
                     .and_then(Value::as_str)
@@ -1630,6 +1635,7 @@ impl PluginSupervisor {
                     .map(String::from)
                     .unwrap_or_else(|| format!("{api_base}/mcp"));
                 let timeout_ms = p.get("timeout").and_then(Value::as_u64).unwrap_or(30000);
+                let timeout_secs = (timeout_ms / 1000).clamp(5, 60);
                 let api_key = p
                     .get("apiKey")
                     .and_then(Value::as_str)
@@ -1638,13 +1644,15 @@ impl PluginSupervisor {
                     .map(String::from)
                     .or_else(|| self.load_nowledge_api_key());
 
-                // Verify live `/api/health` connectivity
-                let health_url = format!("{api_base}/api/health");
-                let mut req = self
-                    .http_client((timeout_ms / 1000).clamp(5, 60))
-                    .get(&health_url);
+                // Verify live `/api/health` connectivity (keeping `/api/health` intact)
+                let health_url = if api_base.ends_with("/api") {
+                    format!("{api_base}/health")
+                } else {
+                    format!("{api_base}/api/health")
+                };
+                let mut req = self.http_client(timeout_secs).get(&health_url);
                 if let Some(ref key) = api_key {
-                    req = req.bearer_auth(key);
+                    req = req.bearer_auth(key).header("X-NMEM-API-KEY", key);
                 }
                 match req.send().await {
                     Ok(resp) if resp.status().is_success() => {}
@@ -1660,6 +1668,23 @@ impl PluginSupervisor {
                             "error": format!("Nowledge Mem health check failed: {e}"),
                         });
                     }
+                }
+
+                // Probe the Streamable HTTP MCP endpoint with cursor-paginated `tools/list`
+                // looking for `read_context_bundle` (early stop) or `read_working_memory`.
+                if let Err(err) = self
+                    .verify_nowledge_mcp_endpoint(
+                        &mcp_url,
+                        api_key.as_deref(),
+                        timeout_secs,
+                        !explicit_mcp_url,
+                    )
+                    .await
+                {
+                    return json!({
+                        "ok": false,
+                        "error": err,
+                    });
                 }
 
                 let enc_key = api_key
@@ -1764,6 +1789,174 @@ impl PluginSupervisor {
             }
             _ => json!({ "ok": false, "error": format!("Unknown Nowledge Mem action: {action_id}") }),
         }
+    }
+
+    async fn verify_nowledge_mcp_endpoint(
+        &self,
+        mcp_url: &str,
+        api_key: Option<&str>,
+        timeout_secs: u64,
+        allow_not_found: bool,
+    ) -> Result<(), String> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
+        let client = self.http_client(timeout_secs);
+
+        let build_post = |session_id: Option<&str>, body: &Value| {
+            let mut req = client
+                .post(mcp_url)
+                .header("Accept", "application/json, text/event-stream")
+                .header("Content-Type", "application/json");
+            if let Some(key) = api_key {
+                req = req.bearer_auth(key).header("X-NMEM-API-KEY", key);
+            }
+            if let Some(sid) = session_id {
+                req = req.header("Mcp-Session-Id", sid);
+            }
+            req.json(body)
+        };
+
+        let init_body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "DeepChat", "version": "1.2.1" }
+            }
+        });
+        let init_resp = tokio::time::timeout_at(deadline, build_post(None, &init_body).send())
+            .await
+            .map_err(|_| "Nowledge Mem MCP verification timed out".to_string())?
+            .map_err(|e| format!("Nowledge Mem MCP verification failed: {e}"))?;
+
+        let init_status = init_resp.status().as_u16();
+        if allow_not_found && matches!(init_status, 404 | 405) {
+            return Ok(());
+        }
+        if !init_resp.status().is_success() {
+            return Err(format!(
+                "Nowledge Mem MCP verification failed: HTTP {init_status}"
+            ));
+        }
+
+        let session_id = init_resp
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+            .map(String::from);
+        let _ = parse_nowledge_mcp_rpc_response(init_resp, 1).await?;
+
+        // Best-effort initialized notification
+        let notif_body = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+            "params": {}
+        });
+        let _ = tokio::time::timeout_at(
+            deadline,
+            build_post(session_id.as_deref(), &notif_body).send(),
+        )
+        .await;
+
+        // Paginate `tools/list` under one deadline, stopping early on `read_context_bundle`
+        let mut tool_names: HashSet<String> = HashSet::new();
+        let mut seen_cursors: HashSet<String> = HashSet::new();
+        let mut cursor: Option<String> = None;
+        let mut next_id: u64 = 2;
+
+        for _ in 0..1000 {
+            let rpc_id = next_id;
+            next_id += 1;
+            let params = match &cursor {
+                Some(c) => json!({ "cursor": c }),
+                None => json!({}),
+            };
+            let list_body = json!({
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "method": "tools/list",
+                "params": params,
+            });
+            let list_resp = tokio::time::timeout_at(
+                deadline,
+                build_post(session_id.as_deref(), &list_body).send(),
+            )
+            .await
+            .map_err(|_| "Nowledge Mem MCP tools/list timed out".to_string())?
+            .map_err(|e| format!("Nowledge Mem MCP tools/list failed: {e}"))?;
+            if !list_resp.status().is_success() {
+                return Err(format!(
+                    "Nowledge Mem MCP verification failed: tools/list HTTP {}",
+                    list_resp.status().as_u16()
+                ));
+            }
+            let page = parse_nowledge_mcp_rpc_response(list_resp, rpc_id).await?;
+            if let Some(tools) = page.get("tools").and_then(Value::as_array) {
+                for tool in tools {
+                    if let Some(name) = tool.get("name").and_then(Value::as_str) {
+                        tool_names.insert(name.to_string());
+                    }
+                }
+            }
+            if tool_names.contains("read_context_bundle") {
+                break;
+            }
+            let next_cursor = page
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            match next_cursor {
+                Some(nc) if seen_cursors.insert(nc.clone()) => cursor = Some(nc),
+                _ => break,
+            }
+        }
+
+        let context_tool = ["read_context_bundle", "read_working_memory"]
+            .into_iter()
+            .find(|candidate| tool_names.contains(*candidate))
+            .ok_or_else(|| {
+                "Nowledge Mem MCP verification failed: missing context tool".to_string()
+            })?;
+
+        let call_id = next_id;
+        let call_args = if context_tool == "read_context_bundle" {
+            json!({ "source_app": "deepchat" })
+        } else {
+            json!({})
+        };
+        let call_body = json!({
+            "jsonrpc": "2.0",
+            "id": call_id,
+            "method": "tools/call",
+            "params": {
+                "name": context_tool,
+                "arguments": call_args,
+            }
+        });
+        let call_resp = tokio::time::timeout_at(
+            deadline,
+            build_post(session_id.as_deref(), &call_body).send(),
+        )
+        .await
+        .map_err(|_| "Nowledge Mem MCP context verification timed out".to_string())?
+        .map_err(|e| format!("Nowledge Mem MCP context verification failed: {e}"))?;
+        if !call_resp.status().is_success() {
+            return Err(format!(
+                "Nowledge Mem MCP verification failed: tools/call HTTP {}",
+                call_resp.status().as_u16()
+            ));
+        }
+        let call_res = parse_nowledge_mcp_rpc_response(call_resp, call_id).await?;
+        if call_res
+            .get("isError")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Err("Nowledge Mem MCP verification failed: context tool returned error".into());
+        }
+        Ok(())
     }
 
     async fn handle_invoke_action(
@@ -3058,6 +3251,69 @@ fn expand_plugin_template(
     out
 }
 
+async fn parse_nowledge_mcp_rpc_response(
+    resp: reqwest::Response,
+    expected_id: u64,
+) -> Result<Value, String> {
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let body_text = resp
+        .text()
+        .await
+        .map_err(|e| format!("failed reading Nowledge MCP response: {e}"))?;
+
+    if content_type.contains("text/event-stream") {
+        let mut fallback: Option<Value> = None;
+        for line in body_text.lines() {
+            let trimmed = line.trim();
+            let Some(data) = trimmed.strip_prefix("data:") else {
+                continue;
+            };
+            let data = data.trim();
+            if data.is_empty() || data == "[DONE]" {
+                continue;
+            }
+            if let Ok(msg) = serde_json::from_str::<Value>(data) {
+                let id_matches = msg.get("id").and_then(Value::as_u64) == Some(expected_id);
+                if let Some(err) = msg.get("error") {
+                    if id_matches || fallback.is_none() {
+                        return Err(err
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Nowledge MCP RPC error")
+                            .to_string());
+                    }
+                }
+                if let Some(result) = msg.get("result") {
+                    if id_matches {
+                        return Ok(result.clone());
+                    }
+                    fallback = Some(result.clone());
+                }
+            }
+        }
+        return Ok(fallback.unwrap_or(Value::Null));
+    }
+
+    if body_text.trim().is_empty() {
+        return Ok(Value::Null);
+    }
+    let body: Value = serde_json::from_str(&body_text)
+        .map_err(|e| format!("invalid Nowledge MCP JSON: {e}"))?;
+    if let Some(err) = body.get("error") {
+        return Err(err
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Nowledge MCP RPC error")
+            .to_string());
+    }
+    Ok(body.get("result").cloned().unwrap_or(Value::Null))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3265,5 +3521,216 @@ mod tests {
             cfg_res["result"]["status"]["userPlugin"]["setup"]["demo-srv"],
             json!([])
         );
+    }
+
+    #[tokio::test]
+    async fn nowledge_save_paginates_mcp_tools_stops_early_and_guards_cycles() {
+        use axum::{Router, http::StatusCode, routing::{get, post}};
+
+        #[derive(Clone, Copy)]
+        enum Mode {
+            SecondPageContextBundle,
+            EarlyStopBefore503,
+            WorkingMemoryFallback,
+            CycleWithoutContextTool,
+        }
+
+        let mode = Arc::new(Mutex::new(Mode::SecondPageContextBundle));
+        let cursors = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let called_tools = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let mode_ref = Arc::clone(&mode);
+        let cursors_ref = Arc::clone(&cursors);
+        let called_ref = Arc::clone(&called_tools);
+
+        let app = Router::new()
+            .route("/api/health", get(|| async { axum::Json(json!({ "ok": true })) }))
+            .route(
+                "/mcp",
+                post(move |axum::Json(req): axum::Json<Value>| {
+                    let mode_ref = Arc::clone(&mode_ref);
+                    let cursors_ref = Arc::clone(&cursors_ref);
+                    let called_ref = Arc::clone(&called_ref);
+                    async move {
+                        let current_mode = *mode_ref.lock().unwrap();
+                        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                        if method.starts_with("notifications/") {
+                            return (StatusCode::ACCEPTED, axum::Json(json!({})));
+                        }
+                        let id = req.get("id").cloned().unwrap_or(json!(1));
+                        match method {
+                            "initialize" => (
+                                StatusCode::OK,
+                                axum::Json(json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "protocolVersion": "2025-03-26",
+                                        "capabilities": { "tools": {} },
+                                        "serverInfo": { "name": "nowledge-fixture", "version": "1.0" }
+                                    }
+                                })),
+                            ),
+                            "tools/list" => {
+                                let cursor = req
+                                    .pointer("/params/cursor")
+                                    .and_then(Value::as_str)
+                                    .map(String::from);
+                                cursors_ref.lock().unwrap().push(cursor.clone());
+                                match (current_mode, cursor.as_deref()) {
+                                    (Mode::SecondPageContextBundle, None) => (
+                                        StatusCode::OK,
+                                        axum::Json(json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": { "tools": [], "nextCursor": "page-2" }
+                                        })),
+                                    ),
+                                    (Mode::SecondPageContextBundle, Some("page-2")) => (
+                                        StatusCode::OK,
+                                        axum::Json(json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": {
+                                                "tools": [{ "name": "read_context_bundle", "inputSchema": { "type": "object" } }]
+                                            }
+                                        })),
+                                    ),
+                                    (Mode::EarlyStopBefore503, None) => (
+                                        StatusCode::OK,
+                                        axum::Json(json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": {
+                                                "tools": [{ "name": "read_context_bundle", "inputSchema": { "type": "object" } }],
+                                                "nextCursor": "page-2"
+                                            }
+                                        })),
+                                    ),
+                                    (Mode::EarlyStopBefore503, Some(_)) => (
+                                        StatusCode::SERVICE_UNAVAILABLE,
+                                        axum::Json(json!({ "error": "should not request page 2" })),
+                                    ),
+                                    (Mode::WorkingMemoryFallback, None) => (
+                                        StatusCode::OK,
+                                        axum::Json(json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": {
+                                                "tools": [{ "name": "read_working_memory", "inputSchema": { "type": "object" } }],
+                                                "nextCursor": "page-2"
+                                            }
+                                        })),
+                                    ),
+                                    (Mode::WorkingMemoryFallback, Some("page-2")) => (
+                                        StatusCode::OK,
+                                        axum::Json(json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": { "tools": [] }
+                                        })),
+                                    ),
+                                    (Mode::CycleWithoutContextTool, _) => (
+                                        StatusCode::OK,
+                                        axum::Json(json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": { "tools": [{ "name": "other_tool" }], "nextCursor": "loop" }
+                                        })),
+                                    ),
+                                    _ => (
+                                        StatusCode::OK,
+                                        axum::Json(json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [] } })),
+                                    ),
+                                }
+                            }
+                            "tools/call" => {
+                                let tname = req
+                                    .pointer("/params/name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                called_ref.lock().unwrap().push(tname);
+                                (
+                                    StatusCode::OK,
+                                    axum::Json(json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": { "content": [{ "type": "text", "text": "{}" }] }
+                                    })),
+                                )
+                            }
+                            _ => (StatusCode::OK, axum::Json(json!({ "jsonrpc": "2.0", "id": id, "result": {} }))),
+                        }
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, _mcp) = make_plugin_and_mcp(tmp.path());
+        let base_url = format!("http://{addr}");
+
+        // 1. Finds read_context_bundle on page 2
+        let r1 = sup
+            .handle_invoke_action(
+                NOWLEDGE_PLUGIN_ID,
+                "nowledge.save",
+                Some(&json!({ "baseUrl": base_url })),
+            )
+            .await;
+        assert_eq!(r1["ok"], true, "expected ok: {r1}");
+        assert_eq!(*cursors.lock().unwrap(), vec![None, Some("page-2".into())]);
+        assert_eq!(*called_tools.lock().unwrap(), vec!["read_context_bundle"]);
+
+        // 2. Stops early once read_context_bundle is found on page 1 (never hits 503 page 2)
+        cursors.lock().unwrap().clear();
+        called_tools.lock().unwrap().clear();
+        *mode.lock().unwrap() = Mode::EarlyStopBefore503;
+        let r2 = sup
+            .handle_invoke_action(
+                NOWLEDGE_PLUGIN_ID,
+                "nowledge.save",
+                Some(&json!({ "baseUrl": base_url })),
+            )
+            .await;
+        assert_eq!(r2["ok"], true, "expected early-stop ok: {r2}");
+        assert_eq!(*cursors.lock().unwrap(), vec![None]);
+        assert_eq!(*called_tools.lock().unwrap(), vec!["read_context_bundle"]);
+
+        // 3. Falls back to read_working_memory when read_context_bundle is absent
+        cursors.lock().unwrap().clear();
+        called_tools.lock().unwrap().clear();
+        *mode.lock().unwrap() = Mode::WorkingMemoryFallback;
+        let r3 = sup
+            .handle_invoke_action(
+                NOWLEDGE_PLUGIN_ID,
+                "nowledge.save",
+                Some(&json!({ "baseUrl": base_url })),
+            )
+            .await;
+        assert_eq!(r3["ok"], true, "expected working-memory fallback ok: {r3}");
+        assert_eq!(*called_tools.lock().unwrap(), vec!["read_working_memory"]);
+
+        // 4. Guards against repeating cursor cycles and fails cleanly if no context tool exists
+        cursors.lock().unwrap().clear();
+        called_tools.lock().unwrap().clear();
+        *mode.lock().unwrap() = Mode::CycleWithoutContextTool;
+        let r4 = sup
+            .handle_invoke_action(
+                NOWLEDGE_PLUGIN_ID,
+                "nowledge.save",
+                Some(&json!({ "baseUrl": base_url })),
+            )
+            .await;
+        assert_eq!(r4["ok"], false);
+        assert_eq!(*cursors.lock().unwrap(), vec![None, Some("loop".into())]);
+
+        server_task.abort();
     }
 }

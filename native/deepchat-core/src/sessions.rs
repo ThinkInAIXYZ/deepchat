@@ -6,6 +6,7 @@ use crate::schema::{get_app_setting, now_ms, set_app_setting, with_main_db};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use deepchat_infra::InfraServices;
 use deepchat_storage::StorageRuntime;
+use deepchat_storage::fts::escape_like_pattern;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -22,6 +23,10 @@ pub type ChatSteerTrigger =
     Arc<dyn Fn(String, Value, Option<String>) -> Result<Value, String> + Send + Sync>;
 
 const MAX_PENDING_INPUTS: usize = 10;
+
+const DEFAULT_MODEL_CONTEXT_LENGTH: i64 = 1_000_000;
+const DEFAULT_MODEL_MAX_TOKENS: i64 = 32_000;
+const AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP: i64 = 131_072;
 
 const ARTIFACT_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 const AUDIO_TRANSCRIPTION_MAX_INPUT_BYTES: usize = 25 * 1024 * 1024;
@@ -3165,7 +3170,7 @@ impl SessionService {
                 .optional()
                 .ok()
                 .flatten();
-            Ok(cl.filter(|&v| v > 0).unwrap_or(128_000))
+            Ok(cl.filter(|&v| v > 0).unwrap_or(DEFAULT_MODEL_CONTEXT_LENGTH))
         })?;
         let tokens: usize = msgs
             .iter()
@@ -3194,7 +3199,7 @@ impl SessionService {
         if query.is_empty() {
             return Ok(json!({ "hits": [] }));
         }
-        let pat = format!("%{query}%");
+        let pat = format!("%{}%", escape_like_pattern(query));
         let q_lower = query.to_ascii_lowercase();
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let mut hits: Vec<Value> = Vec::new();
@@ -3202,7 +3207,7 @@ impl SessionService {
             if let Ok(mut stmt) = conn.prepare(
                 "SELECT id, title, project_dir, updated_at
                  FROM new_sessions
-                 WHERE is_draft = 0 AND title LIKE ?1
+                 WHERE is_draft = 0 AND title LIKE ?1 ESCAPE '\\'
                  ORDER BY updated_at DESC LIMIT ?2",
             ) {
                 if let Ok(rows) = stmt.query_map(params![pat, limit as i64], |r| {
@@ -3228,7 +3233,7 @@ impl SessionService {
                         "SELECT m.id, m.session_id, s.title, m.role, m.content, m.updated_at
                          FROM deepchat_messages m
                          JOIN new_sessions s ON s.id = m.session_id
-                         WHERE s.is_draft = 0 AND m.content LIKE ?1
+                         WHERE s.is_draft = 0 AND m.content LIKE ?1 ESCAPE '\\'
                          ORDER BY m.updated_at DESC LIMIT ?2",
                     )
                     .map_err(|e| e.to_string())?;
@@ -5314,6 +5319,14 @@ fn parse_valid_session_metadata(source: Option<&str>, raw_json: Option<&str>) ->
     }
 }
 
+fn derive_session_max_tokens(context_length: i64) -> i64 {
+    let ctx = context_length.max(1);
+    (ctx / 2)
+        .min(DEFAULT_MODEL_MAX_TOKENS)
+        .min(AGENT_REQUEST_MAX_OUTPUT_TOKENS_CAP)
+        .max(1)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_generation_settings_json(
     system_prompt: Option<String>,
@@ -5335,11 +5348,19 @@ fn build_generation_settings_json(
     if let Some(tp) = top_p.filter(|v| (0.1..=1.0).contains(v)) {
         map.insert("topP".into(), json!(tp));
     }
+    let resolved_context_length = context_length
+        .filter(|&v| v > 0)
+        .unwrap_or(DEFAULT_MODEL_CONTEXT_LENGTH);
+    let persisted_max_tokens = max_tokens.filter(|&v| v > 0);
+    let resolved_max_tokens = persisted_max_tokens
+        .unwrap_or_else(|| derive_session_max_tokens(resolved_context_length));
+
+    map.insert("contextLength".into(), json!(resolved_context_length));
+    map.insert("maxTokens".into(), json!(resolved_max_tokens));
     map.insert(
-        "contextLength".into(),
-        json!(context_length.filter(|&v| v > 0).unwrap_or(128_000)),
+        "persistedMaxTokens".into(),
+        persisted_max_tokens.map(|v| json!(v)).unwrap_or(Value::Null),
     );
-    map.insert("maxTokens".into(), json!(max_tokens.unwrap_or(8_192)));
     map.insert("timeout".into(), json!(timeout_ms.unwrap_or(120_000)));
     if let Some(tb) = thinking_budget {
         map.insert("thinkingBudget".into(), json!(tb));
@@ -5437,17 +5458,24 @@ fn apply_generation_settings_patch(
             params![tp, session_id],
         );
     }
-    if let Some(cl) = patch.get("contextLength").and_then(Value::as_i64) {
+    if let Some(cl) = patch.get("contextLength").and_then(Value::as_i64).filter(|&v| v > 0) {
         let _ = conn.execute(
             "UPDATE deepchat_sessions SET context_length = ?1 WHERE id = ?2",
             params![cl, session_id],
         );
     }
-    if let Some(mt) = patch.get("maxTokens").and_then(Value::as_i64) {
-        let _ = conn.execute(
-            "UPDATE deepchat_sessions SET max_tokens = ?1 WHERE id = ?2",
-            params![mt, session_id],
-        );
+    if let Some(mt_val) = patch.get("maxTokens") {
+        if mt_val.is_null() {
+            let _ = conn.execute(
+                "UPDATE deepchat_sessions SET max_tokens = NULL WHERE id = ?1",
+                params![session_id],
+            );
+        } else if let Some(mt) = mt_val.as_i64().filter(|&v| v > 0) {
+            let _ = conn.execute(
+                "UPDATE deepchat_sessions SET max_tokens = ?1 WHERE id = ?2",
+                params![mt, session_id],
+            );
+        }
     }
     if let Some(to) = patch.get("timeout").and_then(Value::as_i64) {
         let _ = conn.execute(
@@ -6176,6 +6204,142 @@ mod tests {
         assert_eq!(by_date[compaction_day.as_str()]["messageCount"].as_i64(), Some(0));
         assert_eq!(by_date[compaction_day.as_str()]["level"].as_u64(), Some(0));
         assert_eq!(res["dashboard"]["summary"]["messageCount"].as_i64(), Some(4));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_history_escapes_sql_like_wildcards() {
+        let dir = std::env::temp_dir().join(format!(
+            "deepchat-like-escape-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let storage = Arc::new(
+            StorageRuntime::start_in_process(dir.clone()).expect("start storage runtime"),
+        );
+        let db_handle = open_main_db_handle(&storage, None, None).expect("open main db");
+        let svc = SessionService::new(Arc::clone(&storage), db_handle, Arc::new(|_, _| {}));
+
+        let s_lit = svc
+            .create_session("deepchat", "100% done_now \\path", None, "openai", "gpt-5", false)
+            .unwrap();
+        let s_other = svc
+            .create_session("deepchat", "1000 doneXnow /path", None, "openai", "gpt-5", false)
+            .unwrap();
+        let s_lit_id = s_lit["id"].as_str().unwrap();
+        let s_other_id = s_other["id"].as_str().unwrap();
+
+        svc.append_message(
+            s_lit_id,
+            "user",
+            &json!({ "text": "discount 50%_off open C:\\temp" }).to_string(),
+            "sent",
+            &json!({}),
+        )
+        .unwrap();
+        svc.append_message(
+            s_other_id,
+            "user",
+            &json!({ "text": "discount 500Xoff open C:/temp" }).to_string(),
+            "sent",
+            &json!({}),
+        )
+        .unwrap();
+
+        // `%`, `_`, and `\` must match literally in session titles, not as SQL LIKE wildcards
+        for q in ["100%", "done_now", "\\path"] {
+            let res = svc.handle_search_history(&json!({ "query": q })).unwrap();
+            let hits = res["hits"].as_array().unwrap();
+            assert_eq!(hits.len(), 1, "expected 1 literal title hit for query={q}");
+            assert_eq!(hits[0]["sessionId"].as_str(), Some(s_lit_id));
+        }
+
+        // `%`, `_`, and `\` in message bodies must match literally
+        for q in ["50%_off", "\\"] {
+            let res = svc.handle_search_history(&json!({ "query": q })).unwrap();
+            let hits = res["hits"].as_array().unwrap();
+            assert!(
+                hits.iter().all(|h| h["sessionId"].as_str() == Some(s_lit_id)),
+                "wildcard must not match s_other for query={q}: {hits:?}"
+            );
+            assert!(
+                hits.iter().any(|h| h["kind"].as_str() == Some("message")),
+                "expected message hit for query={q}: {hits:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn generation_settings_defaults_persisted_max_tokens_and_dynamic_rederivation() {
+        let dir = std::env::temp_dir().join(format!(
+            "deepchat-gen-limits-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let storage = Arc::new(
+            StorageRuntime::start_in_process(dir.clone()).expect("start storage runtime"),
+        );
+        let db_handle = open_main_db_handle(&storage, None, None).expect("open main db");
+        let svc = SessionService::new(Arc::clone(&storage), db_handle, Arc::new(|_, _| {}));
+
+        let sess = svc
+            .create_session("deepchat", "Limits Test", None, "openai", "gpt-5", false)
+            .unwrap();
+        let sid = sess["id"].as_str().unwrap();
+
+        // 1. Fresh session defaults: 1_000_000 context, 32_000 derived output, persistedMaxTokens = null
+        let initial = svc
+            .handle_route("sessions.getGenerationSettings", &json!({ "sessionId": sid }), 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(initial["settings"]["contextLength"], json!(1_000_000));
+        assert_eq!(initial["settings"]["maxTokens"], json!(32_000));
+        assert!(initial["settings"]["persistedMaxTokens"].is_null());
+
+        // 2. Updating contextLength alone dynamically re-derives maxTokens without persisting an override
+        let narrowed = svc
+            .handle_route(
+                "sessions.updateGenerationSettings",
+                &json!({ "sessionId": sid, "settings": { "contextLength": 16_000 } }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(narrowed["settings"]["contextLength"], json!(16_000));
+        assert_eq!(narrowed["settings"]["maxTokens"], json!(8_000));
+        assert!(narrowed["settings"]["persistedMaxTokens"].is_null());
+
+        // Expanding contextLength again re-derives up to 32_000 cap
+        let expanded = svc
+            .handle_route(
+                "sessions.updateGenerationSettings",
+                &json!({ "sessionId": sid, "settings": { "contextLength": 200_000 } }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(expanded["settings"]["contextLength"], json!(200_000));
+        assert_eq!(expanded["settings"]["maxTokens"], json!(32_000));
+        assert!(expanded["settings"]["persistedMaxTokens"].is_null());
+
+        // 3. Explicit maxTokens persists and is honored across context updates
+        let explicit = svc
+            .handle_route(
+                "sessions.updateGenerationSettings",
+                &json!({ "sessionId": sid, "settings": { "maxTokens": 65_536 } }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(explicit["settings"]["maxTokens"], json!(65_536));
+        assert_eq!(explicit["settings"]["persistedMaxTokens"], json!(65_536));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

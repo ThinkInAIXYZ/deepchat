@@ -8,6 +8,7 @@ use crate::schema::{
 use deepchat_storage::StorageRuntime;
 use deepchat_storage::fts::{build_fts5_match_query, escape_like_pattern};
 use deepchat_storage::vector_store::{SqliteVectorStore, VectorMetric};
+use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -4215,4 +4216,494 @@ fn extract_readable_message_text(role: &str, content_raw: &str) -> String {
             .to_string();
     }
     String::new()
+}
+
+// === Strict fail-closed model JSON container extraction (#2806) ===
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonContainerShape {
+    Array,
+    Object,
+    Either,
+}
+
+fn collect_json_keys(val: &Value, keys: &mut Vec<String>) {
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map {
+                keys.push(k.clone());
+                collect_json_keys(v, keys);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_json_keys(item, keys);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Keys at any depth of a JSON text, or `None` when it is not valid JSON.
+fn read_json_keys(text: &str) -> Option<Vec<String>> {
+    let val: Value = serde_json::from_str(text).ok()?;
+    let mut keys = Vec::new();
+    collect_json_keys(&val, &mut keys);
+    Some(keys)
+}
+
+/// Byte index right after the JSON container opened at `start`, or `text.len()` if unclosed.
+pub fn find_container_end(text: &str, start: usize) -> usize {
+    let Some(open) = text[start..].chars().next() else {
+        return text.len();
+    };
+    let close = if open == '{' { '}' } else { ']' };
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for (rel_idx, ch) in text[start..].char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+        } else if ch == '"' {
+            in_string = true;
+        } else if ch == open {
+            depth += 1;
+        } else if ch == close {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return start + rel_idx + ch.len_utf8();
+            }
+        }
+    }
+    text.len()
+}
+
+fn key_matches_any(key: &str, names: &[&str]) -> bool {
+    let trimmed = key.trim();
+    names.iter().any(|n| trimmed.eq_ignore_ascii_case(n))
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn is_open_quote(c: char) -> bool {
+    matches!(c, '"' | '\'' | '`' | '“' | '‘')
+}
+
+fn is_close_quote(c: char) -> bool {
+    matches!(c, '"' | '\'' | '`' | '”' | '’')
+}
+
+fn is_any_quote(c: char) -> bool {
+    is_open_quote(c) || is_close_quote(c)
+}
+
+/// Matches one of `names` written as a field in text that is not valid JSON (#2806).
+fn malformed_field_matches(text: &str, names: &[&str]) -> bool {
+    // Escapes could hide a key name (e.g., `\u0064ecision`).
+    let esc_re = Regex::new(r"(?i)\\[ux]\{?[0-9a-f]{2}").unwrap();
+    if esc_re.is_match(text) {
+        return true;
+    }
+    if names.is_empty() {
+        return false;
+    }
+    let alt = names
+        .iter()
+        .map(|n| regex::escape(n))
+        .collect::<Vec<_>>()
+        .join("|");
+    let name_re = Regex::new(&format!("(?i)(?:{alt})")).unwrap();
+
+    // Check if any line begins like JSON with a quoted key: `^[{[]\s*["'“‘]\w`
+    let json_like_line_starts: Vec<usize> = {
+        let mut starts = Vec::new();
+        let mut offset = 0usize;
+        for line in text.split('\n') {
+            let mut chars = line.chars().peekable();
+            if matches!(chars.next(), Some('{' | '[')) {
+                while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                    chars.next();
+                }
+                if matches!(chars.next(), Some('"' | '\'' | '“' | '‘'))
+                    && chars.next().is_some_and(is_word_char)
+                {
+                    starts.push(offset);
+                }
+            }
+            offset += line.len() + 1;
+        }
+        starts
+    };
+
+    for m in name_re.find_iter(text) {
+        let before = &text[..m.start()];
+        let after = &text[m.end()..];
+        let prev_ch = before.chars().next_back();
+        let next_ch = after.chars().next();
+
+        // 1. `before`: `(?:[<;]|[{,]\s*["'`“”‘’]?){name}(?!\w)`
+        if !next_ch.is_some_and(is_word_char) {
+            if matches!(prev_ch, Some('<' | ';')) {
+                return true;
+            }
+            let mut trimmed_before = before;
+            if let Some(last) = trimmed_before.chars().next_back() {
+                if is_any_quote(last) {
+                    trimmed_before = &trimmed_before[..trimmed_before.len() - last.len_utf8()];
+                }
+            }
+            trimmed_before = trimmed_before.trim_end();
+            if matches!(trimmed_before.chars().next_back(), Some('{' | ',')) {
+                return true;
+            }
+        }
+
+        // 2. `after`: `(?<!\w){name}(?:value | cutOff)`
+        if !prev_ch.is_some_and(is_word_char) {
+            // 2a. `\W*[:：=>→⇒]`
+            let mut non_word_iter = after.chars();
+            for ch in non_word_iter.by_ref() {
+                if matches!(ch, ':' | '：' | '=' | '>' | '→' | '⇒') {
+                    return true;
+                }
+                if is_word_char(ch) {
+                    break;
+                }
+            }
+
+            // 2b. `["'`”’]?\s*["'`“‘](?!s\b)\w`
+            let mut after_q = after;
+            if let Some(c) = after_q.chars().next() {
+                if is_close_quote(c) {
+                    after_q = &after_q[c.len_utf8()..];
+                }
+            }
+            let after_ws = after_q.trim_start();
+            if let Some(open_q) = after_ws.chars().next() {
+                if is_open_quote(open_q) {
+                    let rest = &after_ws[open_q.len_utf8()..];
+                    let mut rest_chars = rest.chars();
+                    if let Some(first) = rest_chars.next() {
+                        if is_word_char(first) {
+                            let is_possessive_s = (first == 's' || first == 'S')
+                                && !rest_chars.next().is_some_and(is_word_char);
+                            if !is_possessive_s {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2c. `["'`”’]?\s+\w+\s*(?:[},]|$)` (multiline `$` matches `\r`/`\n`/EOF)
+            let ws_len = after_q.len() - after_ws.len();
+            if ws_len > 0 {
+                let word_len: usize = after_ws
+                    .chars()
+                    .take_while(|&c| is_word_char(c))
+                    .map(char::len_utf8)
+                    .sum();
+                if word_len > 0 {
+                    let tail = &after_ws[word_len..];
+                    let tail_trimmed = tail.trim_start_matches(|c: char| c.is_whitespace() && c != '\n' && c != '\r');
+                    if tail_trimmed.is_empty()
+                        || matches!(tail_trimmed.chars().next(), Some('}' | ',' | '\n' | '\r'))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            // 2d. `cutOff`: `[\s"'`“”‘’]*$` at end of string
+            if after.chars().all(|c| c.is_whitespace() || is_any_quote(c)) {
+                return true;
+            }
+
+            // 3. `inside`: `^[{[]\s*["'“‘]\w[\s\S]*?(?<!\w){name}(?!\w)`
+            if !next_ch.is_some_and(is_word_char)
+                && json_like_line_starts.iter().any(|&pos| pos <= m.start())
+            {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+fn has_unclosed_container(text: &str) -> bool {
+    let mut position = 0usize;
+    while position < text.len() {
+        let Some(rel) = text[position..].find(['[', ']', '{', '}']) else {
+            return false;
+        };
+        let start = position + rel;
+        let open = text[start..].chars().next().unwrap();
+        if open == '{' || open == '[' {
+            let end = find_container_end(text, start);
+            let close = if open == '{' { '}' } else { ']' };
+            if end == text.len() && text.chars().next_back() != Some(close) {
+                return true;
+            }
+            position = end;
+        } else {
+            position = start + 1;
+        }
+    }
+    false
+}
+
+/// Ends a heading that introduces a code block (such as `My decision:`) so it is not treated
+/// as a cut-off field (#2806).
+pub fn end_heading(intro: &str) -> String {
+    if has_unclosed_container(intro) {
+        return intro.to_string();
+    }
+    let trimmed = intro.trim_end_matches(|c: char| {
+        c.is_whitespace() || matches!(c, ':' | '：' | '=' | '>' | '→' | '⇒' | '*' | '_')
+    });
+    format!("{trimmed}\n.")
+}
+
+/// Lists the top-level containers of a model reply that have a key in `names`.
+pub fn list_containers_with_key(text: &str, names: &[&str]) -> Vec<String> {
+    let mut matches = Vec::new();
+    let mut position = 0usize;
+    while position < text.len() {
+        let Some(rel) = text[position..].find(['[', ']', '{', '}']) else {
+            break;
+        };
+        let start = position + rel;
+        let ch = text[start..].chars().next().unwrap();
+        let is_opening = ch == '{' || ch == '[';
+        let end = if is_opening {
+            find_container_end(text, start)
+        } else {
+            start + 1
+        };
+        let container = &text[start..end];
+        match read_json_keys(container) {
+            None => {
+                let rest = &text[if is_opening { start } else { position }..];
+                if malformed_field_matches(rest, names) {
+                    matches.push(rest.to_string());
+                }
+                break;
+            }
+            Some(keys) => {
+                if keys.iter().any(|k| key_matches_any(k, names)) {
+                    matches.push(container.to_string());
+                }
+                position = end;
+            }
+        }
+    }
+    matches
+}
+
+/// Finds the first markdown code fence `` (`{3,})(?:json)?\s*([\s\S]*?)\1 `` (case-insensitive `json`).
+/// Returns `(fence_start, fence_end, body_slice)`.
+fn find_first_code_fence(raw: &str) -> Option<(usize, usize, &str)> {
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] != b'`' {
+            i += 1;
+            continue;
+        }
+        let fence_start = i;
+        while i < bytes.len() && bytes[i] == b'`' {
+            i += 1;
+        }
+        let ticks = i - fence_start;
+        if ticks < 3 {
+            continue;
+        }
+        let mut cursor = i;
+        if raw[cursor..].len() >= 4 && raw[cursor..cursor + 4].eq_ignore_ascii_case("json") {
+            cursor += 4;
+        }
+        while cursor < bytes.len() {
+            let ch = raw[cursor..].chars().next().unwrap();
+            if ch.is_whitespace() {
+                cursor += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let body_start = cursor;
+        let closing = "`".repeat(ticks);
+        if let Some(rel_close) = raw[body_start..].find(&closing) {
+            let close_pos = body_start + rel_close;
+            return Some((fence_start, close_pos + ticks, &raw[body_start..close_pos]));
+        }
+    }
+    None
+}
+
+/// Strictly extracts a JSON container from a model reply, failing closed when ambiguous (#2806).
+pub fn extract_json_container(
+    raw: &str,
+    shape: JsonContainerShape,
+    key_names: &[&str],
+    exclusive: bool,
+) -> Option<String> {
+    if raw.is_empty() {
+        return None;
+    }
+    let fence = find_first_code_fence(raw);
+    let body = fence.map(|(_, _, b)| b).unwrap_or(raw);
+    let parts: Vec<String> = if let Some((f_start, f_end, b)) = fence {
+        vec![
+            end_heading(&raw[..f_start]),
+            b.to_string(),
+            raw[f_end..].to_string(),
+        ]
+    } else {
+        vec![raw.to_string()]
+    };
+    let matches: Vec<String> = parts
+        .iter()
+        .flat_map(|part| list_containers_with_key(part, key_names))
+        .collect();
+    if exclusive && matches.len() > 1 {
+        return None;
+    }
+
+    let slice = |open: char, close: char| -> Option<&str> {
+        let start = body.find(open)?;
+        let end = body.rfind(close)?;
+        if end > start {
+            Some(&body[start..end + close.len_utf8()])
+        } else {
+            None
+        }
+    };
+    let array = if shape == JsonContainerShape::Object {
+        None
+    } else {
+        slice('[', ']')
+    };
+    let widest = if shape == JsonContainerShape::Array {
+        array
+    } else {
+        array.or_else(|| slice('{', '}'))
+    }?;
+
+    let keys = read_json_keys(widest);
+    let is_answer = match shape {
+        JsonContainerShape::Either => keys
+            .as_ref()
+            .is_some_and(|ks| ks.iter().any(|k| key_matches_any(k, key_names))),
+        JsonContainerShape::Array | JsonContainerShape::Object => keys.is_some(),
+    };
+    if is_answer || matches.len() != 1 {
+        return Some(widest.to_string());
+    }
+    let is_shape = match shape {
+        JsonContainerShape::Either => true,
+        JsonContainerShape::Array => matches[0].starts_with('['),
+        JsonContainerShape::Object => matches[0].starts_with('{'),
+    };
+    Some(if is_shape {
+        matches[0].clone()
+    } else {
+        widest.to_string()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_json_container_parses_clean_and_bracketed_replies() {
+        let array = r#"[{"content":"uses redis","evidenceIds":["m1"]}]"#;
+        for note in ["[m1]", "[1]", r#"{"contentType":"text"}"#, "content and a literal ]"] {
+            let reply = format!("{array}\nNote: {note} is the source.");
+            let extracted = extract_json_container(
+                &reply,
+                JsonContainerShape::Either,
+                &["content", "memories"],
+                true,
+            )
+            .expect("should extract sole valid container");
+            assert_eq!(extracted, array, "failed for note={note}");
+        }
+
+        // Heading ending with `:` before a code fence is neutralized via end_heading
+        let fenced = "My decision:\n```json\n{\"decision\":\"auto_allow\",\"riskLevel\":\"low\"}\n```";
+        let extracted = extract_json_container(
+            fenced,
+            JsonContainerShape::Object,
+            &["decision", "action"],
+            true,
+        )
+        .expect("heading before fence should not trigger exclusive rejection");
+        assert_eq!(extracted, r#"{"decision":"auto_allow","riskLevel":"low"}"#);
+    }
+
+    #[test]
+    fn extract_json_container_fails_closed_when_exclusive_and_ambiguous_or_malformed() {
+        // Two separate valid containers with key -> exclusive returns None
+        let dual = r#"{"memories":[{"content":"one"}]}
+[{"content":"two"}]"#;
+        assert_eq!(
+            extract_json_container(dual, JsonContainerShape::Either, &["content", "memories"], true),
+            None
+        );
+
+        // Two containers across code fence and trailing text -> exclusive returns None
+        let fenced_plus_second = "```json\n{\"decision\":\"auto_allow\"}\n```\nOr {\"decision\":\"ask_user\"}";
+        assert_eq!(
+            extract_json_container(fenced_plus_second, JsonContainerShape::Object, &["decision"], true),
+            None
+        );
+
+        // Second cut-off malformed container outside fence -> exclusive returns None
+        let repeated_cutoff = r#"[{"content":"uses redis"}]
+Note: [1]
+{reason: same content:"#;
+        assert_eq!(
+            extract_json_container(
+                repeated_cutoff,
+                JsonContainerShape::Either,
+                &["content", "memories"],
+                true
+            ),
+            None
+        );
+
+        // JSON strings containing braces/brackets do not confuse find_container_end
+        let with_braces_in_str = r#"{"decision":"auto_allow","note":"escaped \"} and ]"} [1]"#;
+        let extracted = extract_json_container(
+            with_braces_in_str,
+            JsonContainerShape::Object,
+            &["decision"],
+            true,
+        )
+        .expect("braces inside JSON strings must be ignored");
+        assert_eq!(
+            extracted,
+            r#"{"decision":"auto_allow","note":"escaped \"} and ]"}"#
+        );
+
+        // Non-exclusive still extracts even with two containers
+        let non_excl = extract_json_container(
+            dual,
+            JsonContainerShape::Either,
+            &["content", "memories"],
+            false,
+        );
+        assert!(non_excl.is_some());
+    }
 }

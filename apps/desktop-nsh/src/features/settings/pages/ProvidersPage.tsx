@@ -2,6 +2,11 @@ import { effect, Scroll, signal, Text, View } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
 import { ModelType } from '@shared/model'
 import {
+  DEFAULT_MODEL_CONTEXT_LENGTH,
+  DEFAULT_MODEL_MAX_TOKENS,
+  resolveModelTokenLimits
+} from '@shared/modelConfigDefaults'
+import {
   PROVIDER_IMPORT_CUSTOM_API_TYPES,
   type ProviderImportApplyResult,
   type ProviderImportCustomApiType,
@@ -102,6 +107,25 @@ function toCustomImportApiType(value: string): ProviderImportCustomApiType {
   return 'openai-completions'
 }
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
+const KEYLESS_LOCAL_PROVIDERS = new Set(['openllm', 'rapid-mlx', 'dory2-metal', 'ollama'])
+
+export function isKeylessLocalProvider(
+  providerId?: string | null,
+  baseUrl?: string | null
+): boolean {
+  const id = providerId?.trim().toLowerCase() ?? ''
+  if (!KEYLESS_LOCAL_PROVIDERS.has(id)) return false
+  const trimmedUrl = baseUrl?.trim() ?? ''
+  if (!trimmedUrl) return false
+  try {
+    const url = new URL(trimmedUrl)
+    return url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname.toLowerCase())
+  } catch {
+    return false
+  }
+}
+
 function maskKeyForSummary(rawKey: string | undefined): string {
   const trimmed = rawKey?.trim() ?? ''
   if (!trimmed) return ''
@@ -148,8 +172,8 @@ export function ProvidersPage() {
   const newModelId = signal('')
   const newModelName = signal('')
   const newModelType = signal<ModelType>(ModelType.Chat)
-  const newModelContextLength = signal('128000')
-  const newModelMaxTokens = signal('8192')
+  const newModelContextLength = signal(String(DEFAULT_MODEL_CONTEXT_LENGTH))
+  const newModelMaxTokens = signal(String(DEFAULT_MODEL_MAX_TOKENS))
   const newModelVision = signal(false)
   const newModelFunctionCall = signal(true)
   const newModelReasoning = signal(false)
@@ -173,6 +197,8 @@ export function ProvidersPage() {
 
   const activeProvider = (): ProviderSummaryItem | null =>
     llmProviders().find((p) => p.id === selectedId()) ?? llmProviders()[0] ?? null
+
+  const isActiveKeylessLocal = () => isKeylessLocalProvider(activeProvider()?.id, baseUrlDraft())
 
   const filteredProviders = () => {
     const q = providerSearch().trim().toLowerCase()
@@ -696,8 +722,8 @@ export function ProvidersPage() {
     newModelId.set('')
     newModelName.set('')
     newModelType.set(ModelType.Chat)
-    newModelContextLength.set('128000')
-    newModelMaxTokens.set('8192')
+    newModelContextLength.set(String(DEFAULT_MODEL_CONTEXT_LENGTH))
+    newModelMaxTokens.set(String(DEFAULT_MODEL_MAX_TOKENS))
     newModelVision.set(false)
     newModelFunctionCall.set(true)
     newModelReasoning.set(false)
@@ -708,12 +734,13 @@ export function ProvidersPage() {
   const openEditModelDialog = async (model: ProviderModelRow) => {
     const provider = activeProvider()
     if (!provider) return
+    const initialLimits = resolveModelTokenLimits(model.contextLength, model.maxTokens)
     editingModelOriginalId.set(model.id)
     newModelId.set(model.id)
     newModelName.set(model.name)
     newModelType.set(model.type ?? ModelType.Chat)
-    newModelContextLength.set(String(model.contextLength ?? 128000))
-    newModelMaxTokens.set(String(model.maxTokens ?? 8192))
+    newModelContextLength.set(String(initialLimits.contextLength))
+    newModelMaxTokens.set(String(initialLimits.maxTokens))
     newModelVision.set(Boolean(model.vision))
     newModelFunctionCall.set(model.functionCall !== false)
     newModelReasoning.set(Boolean(model.reasoning))
@@ -724,12 +751,9 @@ export function ProvidersPage() {
       try {
         const cfg = await createModelClient().getModelConfig(model.id, provider.id)
         if (cfg && editingModelOriginalId() === model.id) {
-          if (typeof cfg.contextLength === 'number') {
-            newModelContextLength.set(String(cfg.contextLength))
-          }
-          if (typeof cfg.maxTokens === 'number') {
-            newModelMaxTokens.set(String(cfg.maxTokens))
-          }
+          const cfgLimits = resolveModelTokenLimits(cfg.contextLength, cfg.maxTokens)
+          newModelContextLength.set(String(cfgLimits.contextLength))
+          newModelMaxTokens.set(String(cfgLimits.maxTokens))
           if (cfg.type) newModelType.set(cfg.type)
           newModelVision.set(Boolean(cfg.vision))
           newModelFunctionCall.set(Boolean(cfg.functionCall))
@@ -1182,6 +1206,12 @@ export function ProvidersPage() {
                     </Text>
                     <View class="flex-row items-center gap-2">
                       <Badge label={provider().apiType} variant="outline" />
+                      <If when={isActiveKeylessLocal()}>
+                        <Badge
+                          label={tr('settings.provider.center.status.local')}
+                          variant="secondary"
+                        />
+                      </If>
                       <StatusPill
                         status={provider().enable ? 'connected' : 'idle'}
                         label={
@@ -1209,7 +1239,11 @@ export function ProvidersPage() {
                     variant="outline"
                     size="sm"
                     icon="zap"
-                    label={tr('settings.provider.verifyKey')}
+                    label={
+                      isActiveKeylessLocal()
+                        ? tr('settings.provider.connectionEditor.test')
+                        : tr('settings.provider.verifyKey')
+                    }
                     loading={testing()}
                     onPress={() => void handleTestConnection()}
                   />
@@ -1562,7 +1596,7 @@ export function ProvidersPage() {
               testID="custom-model-context-input"
               label={tr('settings.model.modelConfig.contextLength.label')}
               value={newModelContextLength()}
-              placeholder="128000"
+              placeholder={String(DEFAULT_MODEL_CONTEXT_LENGTH)}
               class="flex-1"
               onChange={(v) => newModelContextLength.set(v)}
             />
@@ -1570,7 +1604,7 @@ export function ProvidersPage() {
               testID="custom-model-max-tokens-input"
               label={tr('settings.model.modelConfig.maxTokens.label')}
               value={newModelMaxTokens()}
-              placeholder="8192"
+              placeholder={String(DEFAULT_MODEL_MAX_TOKENS)}
               class="flex-1"
               onChange={(v) => newModelMaxTokens.set(v)}
             />

@@ -7,8 +7,10 @@ use crate::schema::{
 use crate::sessions::SessionService;
 use deepchat_storage::StorageRuntime;
 use rand::RngCore;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -27,6 +29,7 @@ const LARK_ACCOUNTS_BASE_URL: &str = "https://accounts.larksuite.com";
 const LARK_OPEN_BASE_URL: &str = "https://open.larksuite.com";
 const WEIXIN_ILINK_BASE_URL: &str = "https://ilinkai.weixin.qq.com";
 const WEIXIN_ILINK_LOGIN_TTL_MS: i64 = 5 * 60 * 1000;
+const FEISHU_OUTBOUND_TEXT_LIMIT: usize = 8_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1640,6 +1643,7 @@ impl RemoteControlService {
             .json()
             .await
             .map_err(|e| format!("Invalid Weixin iLink QR response: {e}"))?;
+        check_weixin_ilink_response(&body, "Weixin iLink QR request failed.")?;
         let qrcode = body.get("qrcode").and_then(Value::as_str).unwrap_or("").trim().to_string();
         let login_url = body
             .get("qrcode_img_content")
@@ -1719,6 +1723,17 @@ impl RemoteControlService {
             let url = format!("{}/ilink/bot/get_qrcode_status?{qs}", login.base_url.trim_end_matches('/'));
             if let Ok(resp) = client.get(&url).send().await {
                 if let Ok(v) = resp.json::<Value>().await {
+                    if let Err(err) =
+                        check_weixin_ilink_response(&v, "Weixin iLink QR status check failed.")
+                    {
+                        self.set_channel_runtime("weixin-ilink", |st| {
+                            st.last_error = Some(err.clone());
+                        });
+                        if let Ok(mut g) = self.weixin_login_sessions.lock() {
+                            g.remove(session_key);
+                        }
+                        return Err(err);
+                    }
                     match v.get("status").and_then(Value::as_str).unwrap_or("wait") {
                         "confirmed" => {
                             let account_id = v
@@ -1986,20 +2001,871 @@ async fn telegram_send_message(
     thread_id: Option<i64>,
     text: &str,
 ) -> Result<(), String> {
+    let html_text = render_telegram_html(text);
     let mut body = json!({
         "chat_id": chat_id,
-        "text": text,
+        "text": html_text,
+        "parse_mode": "HTML",
     });
     if let Some(tid) = thread_id.filter(|&t| t > 0) {
         body["message_thread_id"] = json!(tid);
     }
-    client
+    let resp = client
         .post(format!("{api_base}/sendMessage"))
         .json(&body)
         .send()
         .await
         .map_err(|e| e.to_string())?;
+    if resp.status() == reqwest::StatusCode::BAD_REQUEST {
+        // Fallback to plain text if Telegram rejects HTML entities/formatting.
+        let mut plain_body = json!({
+            "chat_id": chat_id,
+            "text": text,
+        });
+        if let Some(tid) = thread_id.filter(|&t| t > 0) {
+            plain_body["message_thread_id"] = json!(tid);
+        }
+        client
+            .post(format!("{api_base}/sendMessage"))
+            .json(&plain_body)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     Ok(())
+}
+
+/// Validates Weixin iLink API JSON responses and fails on non-zero `ret` / `errcode` (#2760).
+pub fn check_weixin_ilink_response(body: &Value, fallback: &str) -> Result<(), String> {
+    let ret = body.get("ret").and_then(Value::as_i64);
+    let errcode = body.get("errcode").and_then(Value::as_i64);
+    let failed = ret.is_some_and(|r| r != 0) || errcode.is_some_and(|e| e != 0);
+    if !failed {
+        return Ok(());
+    }
+    let msg = body
+        .get("errmsg")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            body.get("message")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or(fallback);
+    let code = errcode.or(ret).unwrap_or(-1);
+    Err(format!("{msg} (code {code})"))
+}
+
+/// Computes the 10-char uppercase hex SHA-256 reply code binding a remote permission reply
+/// to the exact displayed action (#2760).
+pub fn permission_reply_code(
+    message_id: &str,
+    tool_call_id: &str,
+    tool_name: &str,
+    tool_args: &str,
+    permission: &Value,
+) -> String {
+    let payload = json!([message_id, tool_call_id, tool_name, tool_args, permission]).to_string();
+    let digest = Sha256::digest(payload.as_bytes());
+    let mut code = String::with_capacity(10);
+    for b in &digest[..5] {
+        code.push_str(&format!("{b:02X}"));
+    }
+    code
+}
+
+/// Parses a remote text permission reply requiring `ALLOW <CODE>` or `DENY <CODE>` (#2760).
+/// Returns `Some(true)` for ALLOW, `Some(false)` for DENY, or `None` if invalid/mismatched.
+pub fn parse_permission_reply(text: &str, expected_code: &str) -> Option<bool> {
+    if expected_code.len() != 10 || !expected_code.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let trimmed = text.trim();
+    let mut parts = trimmed.split_whitespace();
+    let verb = parts.next()?;
+    let code = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if code.len() != 10 || !code.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    if !code.eq_ignore_ascii_case(expected_code) {
+        return None;
+    }
+    if verb.eq_ignore_ascii_case("allow") {
+        Some(true)
+    } else if verb.eq_ignore_ascii_case("deny") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+// === Telegram Markdown -> HTML renderer (#2771, #2775) ===
+
+const TG_CB_PREFIX: &str = "\u{2063}CB\u{2063}";
+const TG_CI_PREFIX: &str = "\u{2063}CI\u{2063}";
+const TG_LU_PREFIX: &str = "\u{2063}LU\u{2063}";
+const TG_PH_SUFFIX: &str = "\u{2063}";
+
+#[derive(Debug, Clone)]
+struct CodeFence {
+    indent: String,
+    marker: String,
+    info: String,
+}
+
+fn escape_telegram_html(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn sanitize_telegram_language(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-' | '.'))
+        .collect()
+}
+
+fn render_telegram_code_block(lang: &str, body: &str) -> String {
+    let escaped = escape_telegram_html(body.trim_end_matches('\n'));
+    let language = sanitize_telegram_language(lang);
+    if !language.is_empty() {
+        format!("<pre><code class=\"language-{language}\">{escaped}</code></pre>")
+    } else {
+        format!("<pre>{escaped}</pre>")
+    }
+}
+
+fn render_telegram_inline_code(body: &str) -> String {
+    format!("<code>{}</code>", escape_telegram_html(body))
+}
+
+fn parse_code_fence(line: &str) -> Option<CodeFence> {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    let indent = &line[..i];
+    if i >= bytes.len() {
+        return None;
+    }
+    let fence_ch = bytes[i];
+    if fence_ch != b'`' && fence_ch != b'~' {
+        return None;
+    }
+    let marker_start = i;
+    while i < bytes.len() && bytes[i] == fence_ch {
+        i += 1;
+    }
+    let marker_len = i - marker_start;
+    if marker_len < 3 {
+        return None;
+    }
+    let marker = &line[marker_start..i];
+    let info = &line[i..];
+    if fence_ch == b'`' && info.contains('`') {
+        return None;
+    }
+    Some(CodeFence {
+        indent: indent.to_string(),
+        marker: marker.to_string(),
+        info: info.to_string(),
+    })
+}
+
+/// Width of leading whitespace in columns, with a tab stop every four columns (#2775).
+fn get_indent_width(indent: &str) -> usize {
+    let mut width = 0usize;
+    for ch in indent.chars() {
+        if ch == '\t' {
+            width += 4 - (width % 4);
+        } else {
+            width += 1;
+        }
+    }
+    width
+}
+
+/// Indented four or more columns past the opening fence, a fence is code, not the end of the block.
+fn is_closing_fence(line: &str, open: &CodeFence) -> bool {
+    let Some(fence) = parse_code_fence(line) else {
+        return false;
+    };
+    fence.marker.starts_with(&open.marker)
+        && fence.info.trim().is_empty()
+        && (get_indent_width(&fence.indent) as isize - get_indent_width(&open.indent) as isize) < 4
+}
+
+fn remove_fence_indent(line: &str, fence_width: usize) -> String {
+    let indent_len = line
+        .bytes()
+        .take_while(|b| matches!(b, b' ' | b'\t'))
+        .count();
+    let indent = &line[..indent_len];
+    if fence_width % 4 != 0 && indent.contains('\t') {
+        let remaining = get_indent_width(indent).saturating_sub(fence_width);
+        let mut out = String::with_capacity(remaining + line.len() - indent_len);
+        for _ in 0..remaining {
+            out.push(' ');
+        }
+        out.push_str(&line[indent_len..]);
+        return out;
+    }
+    let mut end = 0usize;
+    let mut width = 0usize;
+    for b in indent.bytes() {
+        if width >= fence_width {
+            break;
+        }
+        width += if b == b'\t' { 4 - (width % 4) } else { 1 };
+        end += 1;
+    }
+    line[end..].to_string()
+}
+
+fn parse_markdown_table_row(line: &str) -> Option<Vec<String>> {
+    let trimmed = line.trim();
+    if !trimmed.contains('|') {
+        return None;
+    }
+    let inner = if trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.len() >= 2 {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    let cells: Vec<String> = inner.split('|').map(|c| c.trim().to_string()).collect();
+    if cells.len() >= 2 { Some(cells) } else { None }
+}
+
+fn is_markdown_table_separator(cells: &[String]) -> bool {
+    cells.len() >= 2
+        && cells.iter().all(|cell| {
+            let norm: String = cell.chars().filter(|c| !c.is_whitespace()).collect();
+            let stripped = norm
+                .strip_prefix(':')
+                .unwrap_or(&norm);
+            let stripped = stripped.strip_suffix(':').unwrap_or(stripped);
+            stripped.len() >= 3 && stripped.bytes().all(|b| b == b'-')
+        })
+}
+
+fn format_markdown_table_as_text(rows: &[Vec<String>]) -> String {
+    let col_count = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut widths = vec![2usize; col_count];
+    for row in rows {
+        for (idx, cell) in row.iter().enumerate() {
+            widths[idx] = widths[idx].max(cell.chars().count());
+        }
+    }
+    let format_row = |row: &[String]| -> String {
+        let mut parts = Vec::with_capacity(col_count);
+        for (idx, &w) in widths.iter().enumerate() {
+            let cell = row.get(idx).map(String::as_str).unwrap_or("");
+            let pad = w.saturating_sub(cell.chars().count());
+            let mut s = String::with_capacity(cell.len() + pad);
+            s.push_str(cell);
+            for _ in 0..pad {
+                s.push(' ');
+            }
+            parts.push(s);
+        }
+        parts.join(" | ").trim_end().to_string()
+    };
+    let sep = widths
+        .iter()
+        .map(|&w| "-".repeat(w))
+        .collect::<Vec<_>>()
+        .join("-|-");
+    let mut out = Vec::new();
+    if let Some(first) = rows.first() {
+        out.push(format_row(first));
+    }
+    out.push(sep);
+    for row in rows.iter().skip(1) {
+        out.push(format_row(row));
+    }
+    out.into_iter()
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn convert_markdown_tables_to_code_blocks(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut output: Vec<String> = Vec::with_capacity(lines.len());
+    let mut index = 0usize;
+    let mut open_fence: Option<CodeFence> = None;
+
+    while index < lines.len() {
+        let line = lines[index];
+        if let Some(ref open) = open_fence {
+            if is_closing_fence(line, open) {
+                open_fence = None;
+            }
+            output.push(line.to_string());
+            index += 1;
+            continue;
+        }
+        if let Some(fence) = parse_code_fence(line) {
+            open_fence = Some(fence);
+            output.push(line.to_string());
+            index += 1;
+            continue;
+        }
+        let header = parse_markdown_table_row(line);
+        let separator = lines.get(index + 1).and_then(|l| parse_markdown_table_row(l));
+        if let (Some(h), Some(s)) = (header, separator) {
+            if is_markdown_table_separator(&s) {
+                let mut rows = vec![h];
+                index += 2;
+                while index < lines.len() {
+                    if let Some(row) = parse_markdown_table_row(lines[index]) {
+                        if is_markdown_table_separator(&row) {
+                            break;
+                        }
+                        rows.push(row);
+                        index += 1;
+                    } else {
+                        break;
+                    }
+                }
+                output.push("```".to_string());
+                output.push(format_markdown_table_as_text(&rows));
+                output.push("```".to_string());
+                continue;
+            }
+        }
+        output.push(line.to_string());
+        index += 1;
+    }
+    output.join("\n")
+}
+
+fn extract_fenced_code_blocks(text: &str, store: &mut Vec<(String, String)>) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut output: Vec<String> = Vec::with_capacity(lines.len());
+    let mut index = 0usize;
+
+    while index < lines.len() {
+        let line = lines[index];
+        index += 1;
+        let Some(open) = parse_code_fence(line) else {
+            output.push(line.to_string());
+            continue;
+        };
+        let fence_width = get_indent_width(&open.indent);
+        let mut body: Vec<String> = Vec::new();
+        while index < lines.len() && !is_closing_fence(lines[index], &open) {
+            body.push(remove_fence_indent(lines[index], fence_width));
+            index += 1;
+        }
+        if index < lines.len() {
+            index += 1; // consume closing fence
+        }
+        let block_index = store.len();
+        store.push((open.info.trim().to_string(), body.join("\n")));
+        output.push(format!("{TG_CB_PREFIX}{block_index}{TG_PH_SUFFIX}"));
+    }
+
+    // Empty blocks and nothing else would be an empty message, which Telegram rejects.
+    let has_text = output
+        .iter()
+        .any(|line| !line.trim().is_empty() && !line.starts_with(TG_CB_PREFIX));
+    if !has_text && store.iter().all(|(_, body)| body.trim().is_empty()) {
+        store.clear();
+        return text.to_string();
+    }
+    output.join("\n")
+}
+
+fn extract_inline_code(text: &str, store: &mut Vec<String>) -> String {
+    let re = Regex::new("`([^`\\n]+)`").expect("valid inline code regex");
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0usize;
+    for cap in re.captures_iter(text) {
+        let m = cap.get(0).unwrap();
+        out.push_str(&text[last..m.start()]);
+        let idx = store.len();
+        store.push(cap[1].to_string());
+        out.push_str(&format!("{TG_CI_PREFIX}{idx}{TG_PH_SUFFIX}"));
+        last = m.end();
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+/// Replaces `[label](url)` with `<a href="LU_PLACEHOLDER">label</a>`, supporting one level of
+/// balanced parentheses inside `url` so emphasis rules never mangle URL underscores/asterisks (#2771).
+fn extract_markdown_links(escaped: &str, link_urls: &mut Vec<String>) -> String {
+    let bytes = escaped.as_bytes();
+    let mut out = String::with_capacity(escaped.len());
+    let mut i = 0usize;
+    let mut last = 0usize;
+
+    while i < bytes.len() {
+        if bytes[i] != b'[' {
+            i += 1;
+            continue;
+        }
+        // Find closing `]` without newline or nested `]`
+        let label_start = i + 1;
+        let mut j = label_start;
+        while j < bytes.len() && bytes[j] != b']' && bytes[j] != b'\n' {
+            j += 1;
+        }
+        if j <= label_start || j + 1 >= bytes.len() || bytes[j] != b']' || bytes[j + 1] != b'(' {
+            i += 1;
+            continue;
+        }
+        let url_start = j + 2;
+        let mut k = url_start;
+        let mut paren_depth = 0usize;
+        let mut valid_url = false;
+        while k < bytes.len() {
+            let b = bytes[k];
+            if b.is_ascii_whitespace() {
+                break;
+            }
+            if b == b'(' {
+                if paren_depth >= 1 {
+                    break;
+                }
+                paren_depth += 1;
+                k += 1;
+            } else if b == b')' {
+                if paren_depth == 0 {
+                    valid_url = k > url_start;
+                    break;
+                }
+                paren_depth -= 1;
+                k += 1;
+            } else {
+                k += 1;
+            }
+        }
+        if !valid_url {
+            i += 1;
+            continue;
+        }
+        let label = &escaped[label_start..j];
+        let url = &escaped[url_start..k];
+        let idx = link_urls.len();
+        link_urls.push(url.replace('"', "&quot;"));
+        out.push_str(&escaped[last..i]);
+        out.push_str(&format!(
+            "<a href=\"{TG_LU_PREFIX}{idx}{TG_PH_SUFFIX}\">{label}</a>"
+        ));
+        i = k + 1;
+        last = i;
+    }
+    out.push_str(&escaped[last..]);
+    out
+}
+
+fn replace_delimited_italic(text: &str, marker: char) -> String {
+    let is_before_boundary = |c: Option<char>| -> bool {
+        match c {
+            None => true,
+            Some(ch) => {
+                ch.is_whitespace() || matches!(ch, '(' | '[' | '{' | '"' | '\'' | '>')
+            }
+        }
+    };
+    let is_after_boundary = |c: Option<char>| -> bool {
+        match c {
+            None => true,
+            Some(ch) => {
+                ch.is_whitespace()
+                    || matches!(
+                        ch,
+                        ')' | '.' | ',' | ';' | ':' | '!' | '?' | ']' | '}' | '"' | '\'' | '<'
+                    )
+            }
+        }
+    };
+
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0usize;
+    let m_len = marker.len_utf8();
+
+    while pos < text.len() {
+        let Some(rel) = text[pos..].find(marker) else {
+            out.push_str(&text[pos..]);
+            break;
+        };
+        let open_pos = pos + rel;
+        let prev_ch = text[..open_pos].chars().next_back();
+        let after_open = &text[open_pos + m_len..];
+        let first_inner = after_open.chars().next();
+
+        if !is_before_boundary(prev_ch)
+            || first_inner.is_none_or(|c| c.is_whitespace() || c == marker || c == '\n')
+        {
+            out.push_str(&text[pos..open_pos + m_len]);
+            pos = open_pos + m_len;
+            continue;
+        }
+
+        // Scan forward for the earliest valid closing marker on the same line
+        let mut search = open_pos + m_len;
+        let mut matched_close: Option<usize> = None;
+        while search < text.len() {
+            let Some(ch) = text[search..].chars().next() else {
+                break;
+            };
+            if ch == '\n' {
+                break;
+            }
+            if ch == marker {
+                let inner = &text[open_pos + m_len..search];
+                let last_inner = inner.chars().next_back();
+                let next_ch = text[search + m_len..].chars().next();
+                if !inner.is_empty()
+                    && !last_inner.is_some_and(|c| c.is_whitespace() || c == marker)
+                    && is_after_boundary(next_ch)
+                {
+                    matched_close = Some(search);
+                    break;
+                }
+                break;
+            }
+            search += ch.len_utf8();
+        }
+
+        if let Some(close_pos) = matched_close {
+            out.push_str(&text[pos..open_pos]);
+            out.push_str("<i>");
+            out.push_str(&text[open_pos + m_len..close_pos]);
+            out.push_str("</i>");
+            pos = close_pos + m_len;
+        } else {
+            out.push_str(&text[pos..open_pos + m_len]);
+            pos = open_pos + m_len;
+        }
+    }
+    out
+}
+
+fn render_telegram_line(line: &str) -> (String, bool) {
+    let mut working = line.to_string();
+    let mut is_blockquote = false;
+
+    let bq_re = Regex::new(r"^(\s*)>\s?(.*)$").unwrap();
+    if let Some(cap) = bq_re.captures(&working) {
+        is_blockquote = true;
+        working = cap[2].to_string();
+    }
+
+    let hr_re = Regex::new(r"^\s*(?:---+|\*\*\*+|___+)\s*$").unwrap();
+    if hr_re.is_match(&working) {
+        return (escape_telegram_html("———"), is_blockquote);
+    }
+
+    let heading_re = Regex::new(r"^(\s*)#{1,6}\s+(.+?)\s*#*\s*$").unwrap();
+    if let Some(cap) = heading_re.captures(&working) {
+        working = format!("{}**{}**", &cap[1], &cap[2]);
+    }
+
+    let list_re = Regex::new(r"^(\s*)[-*+]\s+").unwrap();
+    working = list_re.replace(&working, "$1• ").into_owned();
+
+    let escaped = escape_telegram_html(&working);
+
+    // Keep URLs out of the line while the emphasis rules below run over it (#2771).
+    let mut link_urls: Vec<String> = Vec::new();
+    let mut formatted = extract_markdown_links(&escaped, &mut link_urls);
+
+    let bold_star = Regex::new(r"\*\*([^\s*][^*\n]*?[^\s*]|[^\s*])\*\*").unwrap();
+    formatted = bold_star.replace_all(&formatted, "<b>$1</b>").into_owned();
+    let bold_under = Regex::new(r"__([^\s_][^_\n]*?[^\s_]|[^\s_])__").unwrap();
+    formatted = bold_under.replace_all(&formatted, "<b>$1</b>").into_owned();
+
+    formatted = replace_delimited_italic(&formatted, '*');
+    formatted = replace_delimited_italic(&formatted, '_');
+
+    let strike_re = Regex::new(r"~~([^~\n]+)~~").unwrap();
+    formatted = strike_re.replace_all(&formatted, "<s>$1</s>").into_owned();
+
+    // Restore protected link hrefs.
+    for (idx, url) in link_urls.iter().enumerate() {
+        let placeholder = format!("<a href=\"{TG_LU_PREFIX}{idx}{TG_PH_SUFFIX}\">");
+        let replacement = format!("<a href=\"{url}\">");
+        formatted = formatted.replace(&placeholder, &replacement);
+    }
+
+    (formatted, is_blockquote)
+}
+
+/// Renders Markdown to Telegram-safe HTML with protected link URLs (#2771) and a linear
+/// line-by-line fenced code block parser supporting indented/long/streaming fences (#2775).
+pub fn render_telegram_html(md: &str) -> String {
+    let normalized = md.replace("\r\n", "\n").replace('\r', "\n");
+    let with_tables = convert_markdown_tables_to_code_blocks(&normalized);
+
+    let mut code_blocks: Vec<(String, String)> = Vec::new();
+    let mut code_inlines: Vec<String> = Vec::new();
+
+    let without_fenced = extract_fenced_code_blocks(&with_tables, &mut code_blocks);
+    let without_inline = extract_inline_code(&without_fenced, &mut code_inlines);
+
+    let mut out: Vec<String> = Vec::new();
+    let mut open_blockquote = false;
+
+    for raw_line in without_inline.split('\n') {
+        let (content, is_bq) = render_telegram_line(raw_line);
+        if is_bq && !open_blockquote {
+            out.push("<blockquote>".to_string());
+            open_blockquote = true;
+        } else if !is_bq && open_blockquote {
+            out.push("</blockquote>".to_string());
+            open_blockquote = false;
+        }
+        out.push(content);
+    }
+    if open_blockquote {
+        out.push("</blockquote>".to_string());
+    }
+
+    let joined = Regex::new(r"\n{3,}")
+        .unwrap()
+        .replace_all(&out.join("\n"), "\n\n")
+        .into_owned();
+
+    let mut restored = joined;
+    for (idx, (lang, body)) in code_blocks.iter().enumerate() {
+        let ph = format!("{TG_CB_PREFIX}{idx}{TG_PH_SUFFIX}");
+        restored = restored.replace(&ph, &render_telegram_code_block(lang, body));
+    }
+    for (idx, body) in code_inlines.iter().enumerate() {
+        let ph = format!("{TG_CI_PREFIX}{idx}{TG_PH_SUFFIX}");
+        restored = restored.replace(&ph, &render_telegram_inline_code(body));
+    }
+    restored
+}
+
+// === Feishu invalid image key stripping preserving code blocks & inline code (#2776) ===
+
+fn is_feishu_closing_fence(line: &str, open_len: usize) -> bool {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && i < 3 && bytes[i] == b' ' {
+        i += 1;
+    }
+    let tick_start = i;
+    while i < bytes.len() && bytes[i] == b'`' {
+        i += 1;
+    }
+    if i - tick_start < open_len {
+        return false;
+    }
+    bytes[i..].iter().all(|b| matches!(b, b' ' | b'\t'))
+}
+
+fn match_feishu_opening_fence(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i] == b'`' {
+        i += 1;
+    }
+    if i < 3 {
+        return None;
+    }
+    if line[i..].contains('`') {
+        return None;
+    }
+    Some(i)
+}
+
+fn split_by_backtick_runs(line: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut seg_start = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            parts.push(&line[seg_start..i]);
+            let run_start = i;
+            while i < bytes.len() && bytes[i] == b'`' {
+                i += 1;
+            }
+            parts.push(&line[run_start..i]);
+            seg_start = i;
+        } else {
+            i += 1;
+        }
+    }
+    parts.push(&line[seg_start..]);
+    parts
+}
+
+fn mask_feishu_code(text: &str) -> String {
+    if text.contains('\r') {
+        return text.to_string();
+    }
+    let unclear_inline_re = Regex::new(r"[<\\]|\]\(|\]\:|://|www\.").unwrap();
+    let simple_link_re = Regex::new(r"\]\([^()\s<\\]*\)").unwrap();
+    let html_block_re = Regex::new(r"^[\s>*+\-\d.)]*<").unwrap();
+
+    let mut closing_fence_len: Option<usize> = None;
+    let mut is_block_clear = true;
+    let mut is_inline_clear = true;
+
+    let mut masked_lines: Vec<String> = Vec::new();
+    for line in text.split('\n') {
+        if !is_block_clear {
+            masked_lines.push(line.to_string());
+            continue;
+        }
+        if let Some(open_len) = closing_fence_len {
+            if is_feishu_closing_fence(line, open_len) {
+                closing_fence_len = None;
+            }
+            // Byte-length matched ASCII `]` guarantees 1:1 byte-offset alignment with `text`.
+            masked_lines.push("]".repeat(line.len()));
+            continue;
+        }
+        if let Some(open_len) = match_feishu_opening_fence(line) {
+            closing_fence_len = Some(open_len);
+            is_inline_clear = true;
+            masked_lines.push("]".repeat(line.len()));
+            continue;
+        }
+
+        is_block_clear =
+            !(line.contains("```") || line.contains("~~~") || html_block_re.is_match(line));
+        if !is_block_clear {
+            masked_lines.push(line.to_string());
+            continue;
+        }
+        if line.bytes().all(|b| matches!(b, b' ' | b'\t')) {
+            is_inline_clear = true;
+            masked_lines.push(line.to_string());
+            continue;
+        }
+
+        let raw_parts = split_by_backtick_runs(line);
+        let mut parts: Vec<String> = raw_parts.into_iter().map(String::from).collect();
+        let mut idx = 0usize;
+        while is_inline_clear {
+            let cleaned = simple_link_re.replace_all(&parts[idx], "");
+            is_inline_clear = !unclear_inline_re.is_match(&cleaned);
+            if !is_inline_clear || idx == parts.len() - 1 {
+                break;
+            }
+            let opener = parts[idx + 1].clone();
+            let mut end_idx = None;
+            let mut scan = idx + 2;
+            while scan < parts.len() {
+                if parts[scan] == opener {
+                    end_idx = Some(scan);
+                    break;
+                }
+                scan += 1;
+            }
+            let Some(end) = end_idx else {
+                is_inline_clear = false;
+                break;
+            };
+            if parts[idx + 2..end].iter().any(|p| p.contains('|')) {
+                is_inline_clear = false;
+                break;
+            }
+            for item in &mut parts[idx + 2..end] {
+                *item = "x".repeat(item.len());
+            }
+            idx = end + 1;
+        }
+        masked_lines.push(parts.concat());
+    }
+    masked_lines.join("\n")
+}
+
+fn remove_invalid_feishu_images(text: &str, masked: &str) -> Option<String> {
+    let mut result = String::with_capacity(text.len());
+    let mut kept = 0usize;
+    let mut end = 0usize;
+    let mut target_end: Option<usize> = None;
+
+    loop {
+        let Some(rel_start) = masked[end..].find("![") else {
+            result.push_str(&text[kept..]);
+            return Some(result);
+        };
+        let start = end + rel_start;
+        let Some(rel_close) = masked[start + 2..].find(']') else {
+            result.push_str(&text[kept..]);
+            return Some(result);
+        };
+        let close = start + 2 + rel_close;
+        end = close + 1;
+        if !masked[end..].starts_with('(') {
+            continue;
+        }
+        if text[start..close] != masked[start..close] {
+            return None;
+        }
+
+        let target = end + 1;
+        let resolved_target_end = match target_end {
+            Some(te) if te >= target => te,
+            _ => {
+                let te = masked[target..]
+                    .char_indices()
+                    .find(|&(_, ch)| ch == ')' || ch.is_whitespace())
+                    .map(|(off, _)| target + off)
+                    .unwrap_or(masked.len());
+                target_end = Some(te);
+                te
+            }
+        };
+        if resolved_target_end == target || !masked[resolved_target_end..].starts_with(')') {
+            continue;
+        }
+
+        end = resolved_target_end + 1;
+        if masked[target..].starts_with("img_") {
+            continue;
+        }
+        result.push_str(&text[kept..start]);
+        kept = end;
+    }
+}
+
+/// Strips non-`img_` Markdown image links outside code while preserving image syntax inside
+/// fenced code blocks and inline code spans (#2776).
+pub fn strip_invalid_feishu_image_keys(text: &str) -> String {
+    if !text.contains("![") {
+        return text.to_string();
+    }
+    let result = remove_invalid_feishu_images(text, &mask_feishu_code(text));
+    let keeps_code = match result {
+        Some(ref r) => {
+            r.trim().chars().count() <= FEISHU_OUTBOUND_TEXT_LIMIT
+                && (r == text
+                    || remove_invalid_feishu_images(r, &mask_feishu_code(r)).as_deref()
+                        == Some(r.as_str()))
+        }
+        None => false,
+    };
+    if keeps_code {
+        result.unwrap()
+    } else {
+        remove_invalid_feishu_images(text, text).unwrap_or_else(|| text.to_string())
+    }
 }
 
 fn normalize_runtime_state(raw: &str) -> String {
@@ -2146,5 +3012,133 @@ fn normalize_channel_settings(
             "defaultAgentId": default_agent_id,
             "defaultWorkdir": default_workdir,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn telegram_html_preserves_link_urls_with_underscores_and_balanced_parens() {
+        let md = "See [API_docs](https://en.wikipedia.org/wiki/Foo_(bar)_baz) and *italic*.";
+        let html = render_telegram_html(md);
+        assert!(
+            html.contains(
+                r#"<a href="https://en.wikipedia.org/wiki/Foo_(bar)_baz">API_docs</a>"#
+            ),
+            "link URL must remain intact without emphasis mangling: {html}"
+        );
+        assert!(html.contains("<i>italic</i>"));
+
+        // Ampersands in URLs are escaped once, not twice
+        let amp = render_telegram_html("[q](https://example.com/?a=1&b=2)");
+        assert!(amp.contains(r#"<a href="https://example.com/?a=1&amp;b=2">q</a>"#));
+    }
+
+    #[test]
+    fn telegram_html_handles_indented_long_tilde_and_streaming_fences() {
+        // Long 4-backtick fence containing a 3-backtick fence inside
+        let nested = "````md\n```js\nconsole.log(1)\n```\n````";
+        let html = render_telegram_html(nested);
+        assert_eq!(
+            html,
+            "<pre><code class=\"language-md\">```js\nconsole.log(1)\n```</code></pre>"
+        );
+
+        // Indented fence with tab-stop de-indentation & inner fence indented >= 4 cols
+        let indented = "  ```ts\n  const a = 1\n      ```\n  const b = 2\n  ```";
+        let html_ind = render_telegram_html(indented);
+        assert!(html_ind.contains("const a = 1\n    ```\nconst b = 2"), "got: {html_ind}");
+
+        // Tilde fence
+        let tilde = "~~~rust\nfn main() {}\n~~~";
+        assert_eq!(
+            render_telegram_html(tilde),
+            "<pre><code class=\"language-rust\">fn main() {}</code></pre>"
+        );
+
+        // Unclosed streaming fence still renders code block to end
+        let streaming = "```py\nprint(1)";
+        assert_eq!(
+            render_telegram_html(streaming),
+            "<pre><code class=\"language-py\">print(1)</code></pre>"
+        );
+
+        // Empty-only fenced block restores original text so Telegram never rejects empty msg
+        let empty_only = "```\n\n```";
+        assert_eq!(render_telegram_html(empty_only), empty_only);
+    }
+
+    #[test]
+    fn feishu_strip_invalid_image_keys_preserves_code_and_valid_img_keys() {
+        let img = "![alt](https://example.org/x.png)";
+        // Valid Feishu img_ key is kept
+        assert_eq!(
+            strip_invalid_feishu_image_keys("![ok](img_v2_abc)"),
+            "![ok](img_v2_abc)"
+        );
+        // External image outside code is stripped
+        assert_eq!(
+            strip_invalid_feishu_image_keys(&format!("before {img} after")),
+            "before  after"
+        );
+        // Image inside fenced code block is preserved
+        let fenced = format!("```md\n{img}\n```");
+        assert_eq!(strip_invalid_feishu_image_keys(&fenced), fenced);
+        // Image inside inline code span is preserved
+        let inline = format!("Use `{img}` in markdown");
+        assert_eq!(strip_invalid_feishu_image_keys(&inline), inline);
+        // Text exceeding FEISHU_OUTBOUND_TEXT_LIMIT strips even inside code
+        let huge = format!("```md\n{}\n{img}\n```", "a".repeat(FEISHU_OUTBOUND_TEXT_LIMIT));
+        assert!(!strip_invalid_feishu_image_keys(&huge).contains("!["));
+    }
+
+    #[test]
+    fn permission_reply_code_and_parser_bind_exact_10_hex_code() {
+        let code = permission_reply_code(
+            "msg-1",
+            "tc-1",
+            "exec",
+            r#"{"command":"ls"}"#,
+            &json!({ "permissionType": "command" }),
+        );
+        assert_eq!(code.len(), 10);
+        assert!(code.chars().all(|c| matches!(c, '0'..='9' | 'A'..='F')));
+
+        assert_eq!(parse_permission_reply(&format!("ALLOW {code}"), &code), Some(true));
+        assert_eq!(parse_permission_reply(&format!("deny {}", code.to_lowercase()), &code), Some(false));
+        assert_eq!(parse_permission_reply("ALLOW", &code), None);
+        assert_eq!(parse_permission_reply("DENY", &code), None);
+        assert_eq!(parse_permission_reply("ALLOW 0000000000", &code), None);
+        assert_eq!(parse_permission_reply(&format!("ALLOW {code} extra"), &code), None);
+
+        // Changing args changes the code
+        let other_code = permission_reply_code(
+            "msg-1",
+            "tc-1",
+            "exec",
+            r#"{"command":"rm -rf /"}"#,
+            &json!({ "permissionType": "command" }),
+        );
+        assert_ne!(code, other_code);
+    }
+
+    #[test]
+    fn weixin_ilink_response_checker_rejects_nonzero_ret_or_errcode() {
+        assert!(check_weixin_ilink_response(&json!({ "ret": 0, "errcode": 0 }), "fail").is_ok());
+        assert!(check_weixin_ilink_response(&json!({ "status": "wait" }), "fail").is_ok());
+
+        let err1 = check_weixin_ilink_response(
+            &json!({ "errcode": -14, "errmsg": "session expired" }),
+            "fallback",
+        )
+        .unwrap_err();
+        assert!(err1.contains("session expired"));
+        assert!(err1.contains("-14"));
+
+        let err2 = check_weixin_ilink_response(&json!({ "ret": 500 }), "fallback").unwrap_err();
+        assert!(err2.contains("fallback"));
+        assert!(err2.contains("500"));
     }
 }

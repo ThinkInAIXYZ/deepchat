@@ -2891,14 +2891,24 @@ fn hash_skill_source(path: &Path) -> Option<String> {
 }
 
 fn parse_skill_frontmatter(content: &str) -> ParsedFrontmatter {
+    let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
     let mut name = None;
     let mut desc = String::new();
     let mut cat = None;
     let mut platforms = Vec::new();
     let mut allowed_tools = Vec::new();
 
-    for line in content.lines().take(40) {
+    let mut lines = content.lines().peekable();
+    let delimited = lines.peek().is_some_and(|first| first.trim() == "---");
+    if delimited {
+        lines.next();
+    }
+
+    for line in lines.take(40) {
         let trimmed = line.trim();
+        if delimited && trimmed == "---" {
+            break;
+        }
         if let Some(n) = trimmed.strip_prefix("name:") {
             let val = n.trim().trim_matches('"').trim_matches('\'');
             if !val.is_empty() {
@@ -3348,5 +3358,28 @@ mod tests {
             std::fs::read_to_string(svc.skills_root().join("my-skill/references/ref.md")).unwrap(),
             "ref-v2"
         );
+    }
+
+    #[test]
+    fn parse_skill_frontmatter_and_external_scan_handle_utf8_bom_and_crlf() {
+        let bom_crlf = "\u{FEFF}---\r\nname: bom-skill\r\ndescription: Frontmatter with BOM and CRLF\r\ncategory: docs\r\n---\r\n\r\ndescription: Body line should not overwrite\r\n";
+        let fm = parse_skill_frontmatter(bom_crlf);
+        assert_eq!(fm.name.as_deref(), Some("bom-skill"));
+        assert_eq!(fm.description, "Frontmatter with BOM and CRLF");
+        assert_eq!(fm.category.as_deref(), Some("docs"));
+
+        // Verify external scan extracts description from BOM + CRLF SKILL.md
+        let tmp = tempfile::tempdir().unwrap();
+        let ext_root = tmp.path().join("ext-bom");
+        let sk_dir = ext_root.join("bom-skill");
+        std::fs::create_dir_all(&sk_dir).unwrap();
+        std::fs::write(sk_dir.join("SKILL.md"), bom_crlf).unwrap();
+
+        let tool = EXTERNAL_TOOLS.iter().find(|t| t.id == "claude-code").unwrap();
+        let scan = SkillService::scan_external_tool_in_dir(tool, &ext_root);
+        let skills = scan["skills"].as_array().unwrap();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0]["name"], "bom-skill");
+        assert_eq!(skills[0]["description"], "Frontmatter with BOM and CRLF");
     }
 }

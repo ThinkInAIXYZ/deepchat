@@ -1,5 +1,8 @@
 use crate::oauth::sign_aws_sigv4;
-use crate::providers::{EffectiveGenerationParams, ProviderCatalogService, ProviderRecord};
+use crate::providers::{
+    EffectiveGenerationParams, ProviderCatalogService, ProviderRecord,
+    normalize_new_api_openai_base_url,
+};
 use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::{decrypt_secret, get_app_setting, with_main_db};
 use deepchat_storage::StorageRuntime;
@@ -390,7 +393,8 @@ impl NativeLlmEngine {
     where
         F: FnMut(LlmStreamChunk),
     {
-        let base = provider.base_url.trim_end_matches('/');
+        let normalized_base = resolve_openai_request_base_url(provider)?;
+        let base = normalized_base.trim_end_matches('/');
         let url = if provider.api_type == "azure-openai" {
             let api_ver = provider
                 .extra
@@ -637,7 +641,8 @@ impl NativeLlmEngine {
     where
         F: FnMut(LlmStreamChunk),
     {
-        let base = provider.base_url.trim_end_matches('/');
+        let normalized_base = resolve_openai_request_base_url(provider)?;
+        let base = normalized_base.trim_end_matches('/');
         let url = if base.ends_with("/responses") {
             base.to_string()
         } else {
@@ -972,11 +977,12 @@ impl NativeLlmEngine {
             wire_msgs.push(json!({ "role": wire_role, "content": content_blocks }));
         }
 
-        let thinking_budget = params.thinking_budget.filter(|&b| b >= 1024);
-        let max_tokens = if let Some(b) = thinking_budget {
-            params.max_tokens.max((b as u64) + 2048)
-        } else {
-            params.max_tokens
+        let resolved_thinking = resolve_anthropic_thinking(model_id, params);
+        let max_tokens = match resolved_thinking.thinking {
+            Some(AnthropicThinkingMode::Enabled { budget_tokens }) => {
+                params.max_tokens.max(budget_tokens + 2048)
+            }
+            _ => params.max_tokens,
         };
 
         let mut body = json!({
@@ -988,10 +994,27 @@ impl NativeLlmEngine {
         if !system_prompt.is_empty() {
             body["system"] = json!(system_prompt);
         }
-        if let Some(budget) = thinking_budget {
-            // Anthropic forbids setting `temperature` (other than omitted/1.0) or `top_p` with thinking enabled!
-            body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget });
-        } else {
+        let thinking_active = matches!(
+            resolved_thinking.thinking,
+            Some(AnthropicThinkingMode::Adaptive | AnthropicThinkingMode::Enabled { .. })
+        );
+        match &resolved_thinking.thinking {
+            Some(AnthropicThinkingMode::Adaptive) => {
+                body["thinking"] = json!({ "type": "adaptive" });
+            }
+            Some(AnthropicThinkingMode::Enabled { budget_tokens }) => {
+                // Anthropic forbids setting `temperature` (other than omitted/1.0) or `top_p` with thinking enabled!
+                body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget_tokens });
+            }
+            Some(AnthropicThinkingMode::Disabled) => {
+                body["thinking"] = json!({ "type": "disabled" });
+            }
+            None => {}
+        }
+        if let Some(effort) = &resolved_thinking.effort {
+            body["output_config"] = json!({ "effort": effort });
+        }
+        if !thinking_active {
             if let Some(temp) = params.temperature {
                 body["temperature"] = json!(temp);
             }
@@ -1783,7 +1806,8 @@ impl NativeLlmEngine {
                     .resolve_outbound_bearer(&provider)
                     .await
                     .unwrap_or_else(|_| self.providers.resolve_provider_secret(&provider));
-                let base = provider.base_url.trim_end_matches('/');
+                let normalized_base = resolve_openai_request_base_url(&provider).unwrap_or_default();
+                let base = normalized_base.trim_end_matches('/');
                 if !base.is_empty() && (!secret.is_empty() || provider.api_type == "ollama") {
                     let url = if provider.api_type == "ollama" {
                         format!("{base}/api/embed")
@@ -1841,6 +1865,105 @@ impl NativeLlmEngine {
             .iter()
             .map(|t| local_hash_embedding(t, dimensions.max(64)))
             .collect()
+    }
+}
+
+fn resolve_openai_request_base_url(provider: &ProviderRecord) -> Result<String, String> {
+    if provider.api_type == "new-api" || provider.id == "new-api" {
+        return normalize_new_api_openai_base_url(
+            &provider.id,
+            provider.custom,
+            Some(&provider.base_url),
+        );
+    }
+    let trimmed = provider.base_url.trim();
+    if trimmed.is_empty() && provider.id == "tokenflux" {
+        return Ok("https://tokenflux.ai/v1".to_string());
+    }
+    Ok(trimmed.trim_end_matches('/').to_string())
+}
+
+fn unqualified_model_id(model_id: &str) -> String {
+    let trimmed = model_id.trim().to_ascii_lowercase();
+    let without_models = trimmed.strip_prefix("models/").unwrap_or(&trimmed);
+    without_models
+        .rsplit_once('/')
+        .map(|(_, tail)| tail)
+        .unwrap_or(without_models)
+        .to_string()
+}
+
+/// Gateway `-free` / `:free` SKUs share the MiniMax-M3 prefix but are distinct models.
+/// Keep official M3 family IDs such as MiniMax-M3, M3 Preview, and M3.1 Flash.
+pub fn is_minimax_m3_adaptive_thinking_model_id(model_id: &str) -> bool {
+    let id = unqualified_model_id(model_id);
+    if id.ends_with("-free") || id.ends_with(":free") {
+        return false;
+    }
+    id == "minimax-m3" || id.starts_with("minimax-m3.") || id.starts_with("minimax-m3-")
+}
+
+/// M4 and M4-Highspeed require adaptive thinking even when reasoning metadata is absent.
+pub fn is_minimax_m4_adaptive_thinking_model_id(model_id: &str) -> bool {
+    let id = unqualified_model_id(model_id);
+    id == "minimax-m4" || id == "minimax-m4-highspeed"
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnthropicThinkingMode {
+    Adaptive,
+    Disabled,
+    Enabled { budget_tokens: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ResolvedAnthropicThinking {
+    pub thinking: Option<AnthropicThinkingMode>,
+    pub effort: Option<String>,
+}
+
+pub fn resolve_anthropic_thinking(
+    model_id: &str,
+    params: &EffectiveGenerationParams,
+) -> ResolvedAnthropicThinking {
+    let effort = params
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let budget = params.thinking_budget;
+
+    if is_minimax_m4_adaptive_thinking_model_id(model_id) {
+        return ResolvedAnthropicThinking {
+            thinking: Some(AnthropicThinkingMode::Adaptive),
+            effort: effort.filter(|&e| e != "none").map(String::from),
+        };
+    }
+
+    let adaptive_by_default = is_minimax_m3_adaptive_thinking_model_id(model_id);
+    if effort == Some("none") || budget == Some(0) {
+        return ResolvedAnthropicThinking {
+            thinking: Some(AnthropicThinkingMode::Disabled),
+            effort: None,
+        };
+    }
+    if adaptive_by_default {
+        return ResolvedAnthropicThinking {
+            thinking: Some(AnthropicThinkingMode::Adaptive),
+            effort: effort.map(String::from),
+        };
+    }
+    if let Some(b) = budget.filter(|&b| b >= 1024) {
+        return ResolvedAnthropicThinking {
+            thinking: Some(AnthropicThinkingMode::Enabled {
+                budget_tokens: b as u64,
+            }),
+            effort: effort.map(String::from),
+        };
+    }
+    ResolvedAnthropicThinking {
+        thinking: None,
+        effort: effort.map(String::from),
     }
 }
 
@@ -2692,5 +2815,143 @@ fn process_ollama_ndjson_line<F: FnMut(LlmStreamChunk)>(
         usage.completion_tokens = val.get("eval_count").and_then(Value::as_u64).unwrap_or(0);
         usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
         on_chunk(LlmStreamChunk::Usage(usage.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_params() -> EffectiveGenerationParams {
+        EffectiveGenerationParams {
+            temperature: Some(0.6),
+            top_p: None,
+            max_tokens: 4096,
+            context_length: 128_000,
+            thinking_budget: None,
+            reasoning_effort: None,
+            verbosity: None,
+        }
+    }
+
+    #[test]
+    fn minimax_m3_adaptive_thinking_matches_family_and_excludes_free_and_non_family() {
+        for id in [
+            "MiniMax-M3",
+            "minimax-m3",
+            "MiniMaxAI/MiniMax-M3",
+            "vendor/minimax-m3-preview",
+            "minimax-m3.1-flash",
+            "MiniMax-M3.1-Flash",
+            "minimax/minimax-m3.1-flash",
+        ] {
+            assert!(
+                is_minimax_m3_adaptive_thinking_model_id(id),
+                "expected {id} to match MiniMax M3 adaptive thinking"
+            );
+            assert_eq!(
+                resolve_anthropic_thinking(id, &base_params()),
+                ResolvedAnthropicThinking {
+                    thinking: Some(AnthropicThinkingMode::Adaptive),
+                    effort: None,
+                }
+            );
+        }
+
+        for id in [
+            "minimax-m3-free",
+            "MiniMax-M3-Free",
+            "opencode/minimax-m3-free",
+            "minimax-m3.1-flash-free",
+            "minimax-m3.1-flash:free",
+            "minimax/minimax-m3.1-flash:free",
+            "minimax-m3-preview:free",
+            "minimax-m3:thinking",
+            "minimax-m30",
+        ] {
+            assert!(
+                !is_minimax_m3_adaptive_thinking_model_id(id),
+                "expected {id} NOT to match MiniMax M3 adaptive thinking"
+            );
+            assert_eq!(
+                resolve_anthropic_thinking(id, &base_params()),
+                ResolvedAnthropicThinking {
+                    thinking: None,
+                    effort: None,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn minimax_m4_and_m4_highspeed_stay_adaptive() {
+        for id in ["minimax-m4", "MiniMax-M4", "minimax/MiniMax-M4", "MiniMax-M4-Highspeed", "minimax/minimax-m4-highspeed"] {
+            assert!(is_minimax_m4_adaptive_thinking_model_id(id));
+
+            let mut off_params = base_params();
+            off_params.reasoning_effort = Some("none".into());
+            off_params.thinking_budget = Some(0);
+            assert_eq!(
+                resolve_anthropic_thinking(id, &off_params),
+                ResolvedAnthropicThinking {
+                    thinking: Some(AnthropicThinkingMode::Adaptive),
+                    effort: None,
+                }
+            );
+
+            let mut low_params = base_params();
+            low_params.reasoning_effort = Some("low".into());
+            assert_eq!(
+                resolve_anthropic_thinking(id, &low_params),
+                ResolvedAnthropicThinking {
+                    thinking: Some(AnthropicThinkingMode::Adaptive),
+                    effort: Some("low".into()),
+                }
+            );
+        }
+
+        assert!(!is_minimax_m4_adaptive_thinking_model_id("minimax-m4-free"));
+    }
+
+    #[test]
+    fn new_api_request_base_url_routing() {
+        let builtin = ProviderRecord {
+            id: "new-api".into(),
+            name: "New API".into(),
+            api_type: "new-api".into(),
+            api_key: String::new(),
+            base_url: String::new(),
+            enable: true,
+            custom: false,
+            capability_provider_id: None,
+            custom_headers: HashMap::new(),
+            extra: json!({}),
+        };
+        assert_eq!(
+            resolve_openai_request_base_url(&builtin).unwrap(),
+            "https://www.newapi.ai/v1"
+        );
+
+        let custom_empty = ProviderRecord {
+            id: "custom-new-api".into(),
+            custom: true,
+            base_url: "/v1".into(),
+            ..builtin.clone()
+        };
+        assert_eq!(
+            resolve_openai_request_base_url(&custom_empty).unwrap_err(),
+            "New API gateway URL is required"
+        );
+
+        let custom_valid = ProviderRecord {
+            id: "custom-new-api".into(),
+            custom: true,
+            base_url: "https://relay.example.com/api/v1beta1/".into(),
+            ..builtin
+        };
+        assert_eq!(
+            resolve_openai_request_base_url(&custom_valid).unwrap(),
+            "https://relay.example.com/api/v1"
+        );
     }
 }

@@ -3,17 +3,680 @@ use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::{
     decrypt_secret, encrypt_secret, get_app_setting, now_ms, with_main_db,
 };
+use chrono::DateTime;
 use deepchat_storage::StorageRuntime;
+use regex::Regex;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::sync::{Arc, RwLock};
+use std::path::Path;
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::Duration;
+use url::Url;
 
 const MASKED_API_KEY: &str = "********";
 const PROVIDER_DB_REMOTE_URL: &str =
     "https://raw.githubusercontent.com/ThinkInAIXYZ/PublicProviderConf/refs/heads/dev/dist/all.json";
+const MAX_PROVIDER_DB_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
+const PROVIDER_DB_SCHEMA_VERSION: u64 = 2;
+const MAX_PROVIDER_REDIRECTS: usize = 20;
+
+pub const DEFAULT_MODEL_CONTEXT_LENGTH: u64 = 1_000_000;
+pub const DEFAULT_MODEL_MAX_TOKENS: u64 = 32_000;
+pub const DERIVED_MODEL_MAX_TOKENS_CAP: u64 = 32_000;
+
+const GUTSVERSE_MODEL_ALLOWLIST: &[&str] = &[
+    "deepseek-v4-flash",
+    "deepseek-v4-pro",
+    "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-1214",
+    "glm-5.3",
+    "glm-5.3-flash",
+    "glm-5.4",
+    "kimi-k3",
+    "kimi-k3.1-pro",
+    "minimax-m3.1-flash",
+];
+
+const API_KEY_REQUIRED_PRESET_IDS: &[&str] = &[
+    "fluence",
+    "beatapi",
+    "gutsverse",
+    "ainestra",
+    "xindu",
+    "scenepond",
+];
+
+const NO_EMBEDDING_PRESET_IDS: &[&str] = &[
+    "dory2-metal",
+    "openllm",
+    "fluence",
+    "beatapi",
+    "gutsverse",
+    "ainestra",
+    "xindu",
+    "scenepond",
+];
+
+const CROSS_ORIGIN_SENSITIVE_HEADERS: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "api-key",
+    "x-api-key",
+    "x-goog-api-key",
+    "cookie",
+    "host",
+];
+
+#[derive(Debug, Clone, Copy)]
+struct BuiltinProviderWebsites {
+    official: &'static str,
+    api_key: &'static str,
+    docs: &'static str,
+    models: &'static str,
+    default_base_url: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BuiltinProviderPreset {
+    id: &'static str,
+    name: &'static str,
+    api_type: &'static str,
+    base_url: &'static str,
+    websites: Option<BuiltinProviderWebsites>,
+}
+
+const ATLASCLOUD_WEBSITES: BuiltinProviderWebsites = BuiltinProviderWebsites {
+    official: "https://atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=deepchat",
+    api_key: "https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=deepchat",
+    docs: "https://docs.atlascloud.ai/",
+    models: "https://console.atlascloud.ai/models?utm_source=github&utm_medium=link&utm_campaign=deepchat",
+    default_base_url: "https://api.atlascloud.ai/v1",
+};
+
+const TOKENFLUX_DEFAULT_BASE_URL: &str = "https://tokenflux.ai/v1";
+
+const BUILTIN_PROVIDER_PRESETS: &[BuiltinProviderPreset] = &[
+    BuiltinProviderPreset { id: "openai", name: "OpenAI", api_type: "openai", base_url: "https://api.openai.com/v1", websites: None },
+    BuiltinProviderPreset { id: "openai-responses", name: "OpenAI Responses", api_type: "openai-responses", base_url: "https://api.openai.com/v1", websites: None },
+    BuiltinProviderPreset { id: "chatgpt", name: "ChatGPT", api_type: "chatgpt", base_url: "https://api.openai.com/v1", websites: None },
+    BuiltinProviderPreset { id: "anthropic", name: "Anthropic", api_type: "anthropic", base_url: "https://api.anthropic.com", websites: None },
+    BuiltinProviderPreset { id: "gemini", name: "Google Gemini", api_type: "gemini", base_url: "https://generativelanguage.googleapis.com", websites: None },
+    BuiltinProviderPreset { id: "deepseek", name: "DeepSeek", api_type: "deepseek", base_url: "https://api.deepseek.com/v1", websites: None },
+    BuiltinProviderPreset { id: "silicon", name: "SiliconFlow", api_type: "openai-compatible", base_url: "https://api.siliconflow.cn/v1", websites: None },
+    BuiltinProviderPreset { id: "openrouter", name: "OpenRouter", api_type: "openai-compatible", base_url: "https://openrouter.ai/api/v1", websites: None },
+    BuiltinProviderPreset { id: "ollama", name: "Ollama", api_type: "ollama", base_url: "http://localhost:11434", websites: None },
+    BuiltinProviderPreset { id: "grok", name: "xAI Grok", api_type: "openai-compatible", base_url: "https://api.x.ai/v1", websites: None },
+    BuiltinProviderPreset { id: "aws-bedrock", name: "AWS Bedrock", api_type: "aws-bedrock", base_url: "https://bedrock-runtime.us-east-1.amazonaws.com", websites: None },
+    BuiltinProviderPreset { id: "azure-openai", name: "Azure OpenAI", api_type: "azure-openai", base_url: "", websites: None },
+    BuiltinProviderPreset { id: "vertex", name: "Google Vertex AI", api_type: "vertex", base_url: "", websites: None },
+    BuiltinProviderPreset { id: "github-copilot", name: "GitHub Copilot", api_type: "openai-compatible", base_url: "https://api.githubcopilot.com", websites: None },
+    BuiltinProviderPreset { id: "new-api", name: "New API", api_type: "new-api", base_url: "", websites: None },
+    BuiltinProviderPreset { id: "moonshot", name: "Moonshot", api_type: "openai-compatible", base_url: "https://api.moonshot.cn/v1", websites: None },
+    BuiltinProviderPreset { id: "zhipu", name: "Zhipu AI", api_type: "openai-compatible", base_url: "https://open.bigmodel.cn/api/paas/v4", websites: None },
+    BuiltinProviderPreset { id: "dashscope", name: "Alibaba DashScope", api_type: "openai-compatible", base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1", websites: None },
+    BuiltinProviderPreset { id: "doubao", name: "Volcengine Doubao", api_type: "openai-compatible", base_url: "https://ark.cn-beijing.volces.com/api/v3", websites: None },
+    BuiltinProviderPreset { id: "minimax", name: "MiniMax", api_type: "openai-compatible", base_url: "https://api.minimax.chat/v1", websites: None },
+    BuiltinProviderPreset { id: "mistral", name: "Mistral", api_type: "openai-compatible", base_url: "https://api.mistral.ai/v1", websites: None },
+    BuiltinProviderPreset { id: "groq", name: "Groq", api_type: "openai-compatible", base_url: "https://api.groq.com/openai/v1", websites: None },
+    BuiltinProviderPreset { id: "together", name: "Together AI", api_type: "openai-compatible", base_url: "https://api.together.xyz/v1", websites: None },
+    BuiltinProviderPreset { id: "perplexity", name: "Perplexity", api_type: "openai-compatible", base_url: "https://api.perplexity.ai", websites: None },
+    BuiltinProviderPreset { id: "fireworks", name: "Fireworks AI", api_type: "openai-compatible", base_url: "https://api.fireworks.ai/inference/v1", websites: None },
+    BuiltinProviderPreset { id: "poe", name: "Poe", api_type: "openai-compatible", base_url: "https://api.poe.com/v1", websites: None },
+    BuiltinProviderPreset { id: "302ai", name: "302.AI", api_type: "openai-compatible", base_url: "https://api.302.ai/v1", websites: None },
+    BuiltinProviderPreset { id: "aihubmix", name: "AIHubMix", api_type: "openai-compatible", base_url: "https://aihubmix.com/v1", websites: None },
+    BuiltinProviderPreset { id: "modelscope", name: "ModelScope", api_type: "openai-compatible", base_url: "https://api-inference.modelscope.cn/v1", websites: None },
+    BuiltinProviderPreset { id: "lmstudio", name: "LM Studio", api_type: "openai-compatible", base_url: "http://localhost:1234/v1", websites: None },
+    BuiltinProviderPreset { id: "stepfun", name: "StepFun", api_type: "openai-compatible", base_url: "https://api.stepfun.com/v1", websites: None },
+    BuiltinProviderPreset {
+        id: "atlascloud",
+        name: "Atlas Cloud",
+        api_type: "openai-completions",
+        base_url: "https://api.atlascloud.ai/v1",
+        websites: Some(ATLASCLOUD_WEBSITES),
+    },
+    BuiltinProviderPreset {
+        id: "tokenflux",
+        name: "TokenFlux",
+        api_type: "openai-completions",
+        base_url: TOKENFLUX_DEFAULT_BASE_URL,
+        websites: Some(BuiltinProviderWebsites {
+            official: "https://tokenflux.ai/",
+            api_key: "https://tokenflux.ai/dashboard/api-keys",
+            docs: "https://docs.tokenflux.ai/",
+            models: "https://docs.tokenflux.ai/api-reference",
+            default_base_url: TOKENFLUX_DEFAULT_BASE_URL,
+        }),
+    },
+    BuiltinProviderPreset {
+        id: "dory2-metal",
+        name: "dory2-metal",
+        api_type: "openai-completions",
+        base_url: "http://127.0.0.1:8427/v1",
+        websites: Some(BuiltinProviderWebsites {
+            official: "https://github.com/maralski/dory2-metal",
+            api_key: "https://github.com/maralski/dory2-metal/blob/main/docs/api.md#security",
+            docs: "https://github.com/maralski/dory2-metal#start",
+            models: "https://github.com/maralski/dory2-metal/blob/main/docs/api.md#models-and-loops",
+            default_base_url: "http://127.0.0.1:8427/v1",
+        }),
+    },
+    BuiltinProviderPreset {
+        id: "fluence",
+        name: "Fluence",
+        api_type: "openai-completions",
+        base_url: "https://api.fluence.cloud/v1",
+        websites: Some(BuiltinProviderWebsites {
+            official: "https://inference.fluence.cloud",
+            api_key: "https://inference.fluence.cloud/app/keys",
+            docs: "https://inference.fluence.cloud/docs",
+            models: "https://inference.fluence.cloud/docs#models",
+            default_base_url: "https://api.fluence.cloud/v1",
+        }),
+    },
+    BuiltinProviderPreset {
+        id: "beatapi",
+        name: "BeatAPI",
+        api_type: "openai-completions",
+        base_url: "https://api.beatapi.io/v1",
+        websites: Some(BuiltinProviderWebsites {
+            official: "https://beatapi.io",
+            api_key: "https://beatapi.io/dashboard/apikeys",
+            docs: "https://docs.beatapi.io",
+            models: "https://beatapi.io/model",
+            default_base_url: "https://api.beatapi.io/v1",
+        }),
+    },
+    BuiltinProviderPreset {
+        id: "gutsverse",
+        name: "Guts Verse",
+        api_type: "openai-completions",
+        base_url: "https://api.gutsverse.com/v1",
+        websites: Some(BuiltinProviderWebsites {
+            official: "https://gutsverse.com",
+            api_key: "https://gutsverse.com/console",
+            docs: "https://gutsverse.com/docs",
+            models: "https://gutsverse.com/models",
+            default_base_url: "https://api.gutsverse.com/v1",
+        }),
+    },
+    BuiltinProviderPreset {
+        id: "ainestra",
+        name: "Ainestra Cloud",
+        api_type: "openai-completions",
+        base_url: "https://api.ainestracloud.com/v1",
+        websites: Some(BuiltinProviderWebsites {
+            official: "https://ainestracloud.com",
+            api_key: "https://api.ainestracloud.com/home",
+            docs: "https://docs.ainestracloud.com",
+            models: "https://ainestracloud.com/models/",
+            default_base_url: "https://api.ainestracloud.com/v1",
+        }),
+    },
+    BuiltinProviderPreset {
+        id: "xindu",
+        name: "Xindu",
+        api_type: "openai-completions",
+        base_url: "https://xindu.xyz/v1",
+        websites: Some(BuiltinProviderWebsites {
+            official: "https://xindu.xyz",
+            api_key: "https://xindu.xyz/console/token",
+            docs: "https://xindu.xyz",
+            models: "https://xindu.xyz/pricing",
+            default_base_url: "https://xindu.xyz/v1",
+        }),
+    },
+    BuiltinProviderPreset {
+        id: "scenepond",
+        name: "Scenepond",
+        api_type: "openai-completions",
+        base_url: "https://open.scenepond.ai/v1",
+        websites: Some(BuiltinProviderWebsites {
+            official: "https://open.scenepond.ai",
+            api_key: "https://open.scenepond.ai/keys",
+            docs: "https://open.scenepond.ai/docs",
+            models: "https://open.scenepond.ai/models",
+            default_base_url: "https://open.scenepond.ai/v1",
+        }),
+    },
+    BuiltinProviderPreset { id: "acp", name: "ACP", api_type: "acp", base_url: "", websites: None },
+];
+
+fn websites_to_json(w: BuiltinProviderWebsites) -> Value {
+    json!({
+        "official": w.official,
+        "apiKey": w.api_key,
+        "docs": w.docs,
+        "models": w.models,
+        "defaultBaseUrl": w.default_base_url,
+    })
+}
+
+/// Only provider and catalog values are capped. Explicit user settings can exceed this limit.
+pub fn resolve_derived_model_max_tokens(value: Option<u64>) -> Option<u64> {
+    value.filter(|&v| v >= 1).map(|v| v.min(DERIVED_MODEL_MAX_TOKENS_CAP))
+}
+
+/// Resolves `(context_length, max_tokens)` using DeepChat defaults:
+/// - Missing context defaults to `DEFAULT_MODEL_CONTEXT_LENGTH` (`1_000_000`).
+/// - Missing output is derived as `max(1, min(DEFAULT_MODEL_MAX_TOKENS, context / 2))`.
+/// - Explicit output (`>= 1`) is preserved without capping.
+pub fn resolve_model_token_limits(context: Option<u64>, output: Option<u64>) -> (u64, u64) {
+    let context_length = context
+        .filter(|&v| v >= 1)
+        .unwrap_or(DEFAULT_MODEL_CONTEXT_LENGTH);
+    let max_tokens = match output.filter(|&v| v >= 1) {
+        Some(explicit) => explicit,
+        None => (context_length / 2).min(DEFAULT_MODEL_MAX_TOKENS).max(1),
+    };
+    (context_length, max_tokens)
+}
+
+/// Normalizes a New API gateway base URL to a `/v1` OpenAI-compatible base URL.
+pub fn normalize_new_api_openai_base_url(
+    provider_id: &str,
+    custom: bool,
+    base_url: Option<&str>,
+) -> Result<String, String> {
+    static VERSION_ONLY_PATH_RE: OnceLock<Regex> = OnceLock::new();
+    static TRAILING_VERSION_RE: OnceLock<Regex> = OnceLock::new();
+
+    let version_only = VERSION_ONLY_PATH_RE
+        .get_or_init(|| Regex::new(r"(?i)^/(?:v1|v1beta\d*)?/*$").unwrap());
+    let trailing_version = TRAILING_VERSION_RE
+        .get_or_init(|| Regex::new(r"(?i)/(?:v1|v1beta\d*)$").unwrap());
+
+    let trimmed = base_url.unwrap_or("").trim();
+    if trimmed.is_empty() || version_only.is_match(trimmed) {
+        if provider_id == "new-api" && !custom {
+            return Ok("https://www.newapi.ai/v1".to_string());
+        }
+        return Err("New API gateway URL is required".to_string());
+    }
+
+    let mut parsed =
+        Url::parse(trimmed).map_err(|_| "Invalid New API gateway URL".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err("Invalid New API gateway URL".to_string());
+    }
+
+    let trimmed_path = parsed.path().trim_end_matches('/');
+    let prefix = trailing_version.replace(trimmed_path, "");
+    parsed.set_path(&format!("{prefix}/v1"));
+    Ok(parsed.to_string())
+}
+
+pub fn is_loopback_http_url(raw: &str) -> bool {
+    let Ok(url) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    if url.scheme() != "http" {
+        return false;
+    }
+    matches!(
+        url.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
+        Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
+    )
+}
+
+pub fn is_keyless_local_provider(provider_id: &str, base_url: &str) -> bool {
+    matches!(
+        provider_id.trim().to_ascii_lowercase().as_str(),
+        "openllm" | "rapid-mlx" | "dory2-metal" | "ollama"
+    ) && is_loopback_http_url(base_url)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointFilterOutcome {
+    pub include: bool,
+    pub model_type: Option<&'static str>,
+}
+
+pub fn resolve_openai_catalog_endpoint_outcome(
+    raw_endpoints: Option<&Value>,
+    is_responses_transport: bool,
+    supports_openai_embeddings: bool,
+) -> EndpointFilterOutcome {
+    let Some(arr) = raw_endpoints.and_then(Value::as_array) else {
+        return EndpointFilterOutcome {
+            include: true,
+            model_type: None,
+        };
+    };
+
+    let endpoints: Vec<String> = arr
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    if endpoints.is_empty() {
+        return EndpointFilterOutcome {
+            include: false,
+            model_type: None,
+        };
+    }
+
+    let has_explicit_chat = !is_responses_transport
+        && endpoints.iter().any(|e| {
+            matches!(
+                e.as_str(),
+                "chat" | "chat-completions" | "chat_completions" | "chat/completions"
+            )
+        });
+    let has_explicit_responses = is_responses_transport
+        && endpoints.iter().any(|e| {
+            matches!(
+                e.as_str(),
+                "openai-response" | "openai-responses" | "responses"
+            )
+        });
+
+    if has_explicit_chat || has_explicit_responses {
+        return EndpointFilterOutcome {
+            include: true,
+            model_type: None,
+        };
+    }
+
+    let has_ambiguous_media = endpoints.iter().any(|e| {
+        matches!(
+            e.as_str(),
+            "image-generation"
+                | "image_generation"
+                | "image"
+                | "openai-image"
+                | "dall-e-3"
+                | "video-generation"
+                | "video_generation"
+                | "video"
+                | "openai-video"
+                | "sora-video"
+                | "kling-video"
+                | "jimeng-video"
+        )
+    });
+    if endpoints.iter().any(|e| e == "openai") && !has_ambiguous_media {
+        return EndpointFilterOutcome {
+            include: true,
+            model_type: None,
+        };
+    }
+
+    if supports_openai_embeddings
+        && endpoints.iter().any(|e| {
+            matches!(
+                e.as_str(),
+                "embeddings" | "embedding" | "openai-embedding" | "openai-embeddings"
+            )
+        })
+    {
+        return EndpointFilterOutcome {
+            include: true,
+            model_type: Some("embedding"),
+        };
+    }
+
+    EndpointFilterOutcome {
+        include: false,
+        model_type: None,
+    }
+}
+
+fn is_html_content_type(content_type: &str) -> bool {
+    static HTML_CT_RE: OnceLock<Regex> = OnceLock::new();
+    let re = HTML_CT_RE
+        .get_or_init(|| Regex::new(r"(?i)\b(?:text/html|application/xhtml\+xml)\b").unwrap());
+    re.is_match(content_type)
+}
+
+fn is_html_payload(text: &str, content_type: &str) -> bool {
+    static HTML_DOC_RE: OnceLock<Regex> = OnceLock::new();
+    if is_html_content_type(content_type) {
+        return true;
+    }
+    let re = HTML_DOC_RE
+        .get_or_init(|| Regex::new(r"(?i)^\s*(?:<!doctype\s+html\b|<html[\s>])").unwrap());
+    re.is_match(text)
+}
+
+pub fn format_provider_http_error_text(
+    error_text: &str,
+    content_type: &str,
+    status: u16,
+    status_reason: Option<&str>,
+) -> String {
+    static TITLE_RE: OnceLock<Regex> = OnceLock::new();
+    static TAG_RE: OnceLock<Regex> = OnceLock::new();
+    static WS_RE: OnceLock<Regex> = OnceLock::new();
+
+    if is_html_payload(error_text, content_type) {
+        let title_re = TITLE_RE.get_or_init(|| Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap());
+        let tag_re = TAG_RE.get_or_init(|| Regex::new(r"<[^>]+>").unwrap());
+        let ws_re = WS_RE.get_or_init(|| Regex::new(r"\s+").unwrap());
+
+        if let Some(caps) = title_re.captures(error_text) {
+            if let Some(m) = caps.get(1) {
+                let stripped = tag_re.replace_all(m.as_str(), " ");
+                let collapsed = ws_re.replace_all(&stripped, " ");
+                let raw_title = collapsed.trim();
+                if !raw_title.is_empty() {
+                    let status_prefix = Regex::new(&format!(r"^{status}\s*[:\-–|]?\s*")).ok();
+                    let cleaned = status_prefix
+                        .as_ref()
+                        .map(|re| re.replace(raw_title, "").trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| raw_title.to_string());
+                    let truncated: String = cleaned.chars().take(120).collect();
+                    return format!("HTTP {status}: {truncated}");
+                }
+            }
+        }
+        if let Some(reason) = status_reason.map(str::trim).filter(|s| !s.is_empty()) {
+            return format!("HTTP {status}: {reason}");
+        }
+        return format!("Request failed with status {status}");
+    }
+
+    let trimmed = error_text.trim();
+    if trimmed.is_empty() {
+        format!("Request failed with status {status}")
+    } else {
+        trimmed.chars().take(400).collect()
+    }
+}
+
+pub fn extract_gateway_error_from_payload(payload: &Value) -> Option<String> {
+    let obj = payload.as_object()?;
+    if let Some(err_val) = obj.get("error") {
+        if !err_val.is_null() && err_val != &Value::Bool(false) {
+            if let Some(s) = err_val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                return Some(s.to_string());
+            }
+            if let Some(err_obj) = err_val.as_object() {
+                let msg = err_obj
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        err_obj
+                            .get("code")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    })
+                    .unwrap_or("Provider returned an error response");
+                return Some(msg.to_string());
+            }
+            return Some("Provider returned an error response".to_string());
+        }
+    }
+
+    if obj.get("success") == Some(&Value::Bool(false)) {
+        let msg = obj
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Provider returned an unsuccessful response");
+        return Some(msg.to_string());
+    }
+
+    None
+}
+
+pub fn parse_provider_json_response(
+    status: u16,
+    status_reason: Option<&str>,
+    content_type: &str,
+    body_text: &str,
+) -> Result<Value, String> {
+    if !(200..300).contains(&status) {
+        return Err(format_provider_http_error_text(
+            body_text,
+            content_type,
+            status,
+            status_reason,
+        ));
+    }
+
+    let payload: Value = if is_html_content_type(content_type) {
+        let trimmed = body_text.trim();
+        let parsed = if trimmed.starts_with('{') || trimmed.starts_with('[') {
+            serde_json::from_str::<Value>(trimmed)
+                .ok()
+                .filter(|v| v.is_object() || v.is_array())
+        } else {
+            None
+        };
+        parsed.ok_or_else(|| {
+            "Expected JSON response from provider endpoint, but received HTML (check the API base URL)"
+                .to_string()
+        })?
+    } else {
+        match serde_json::from_str::<Value>(body_text) {
+            Ok(v) => v,
+            Err(_) => {
+                if is_html_payload(body_text, content_type) {
+                    return Err(
+                        "Expected JSON response from provider endpoint, but received HTML (check the API base URL)"
+                            .to_string(),
+                    );
+                }
+                return Err(
+                    "Invalid JSON response from provider endpoint (check the API base URL)"
+                        .to_string(),
+                );
+            }
+        }
+    };
+
+    if let Some(gateway_err) = extract_gateway_error_from_payload(&payload) {
+        return Err(gateway_err);
+    }
+
+    Ok(payload)
+}
+
+pub fn extract_model_record_array(payload: &Value) -> Result<Vec<Value>, String> {
+    if let Some(arr) = payload.as_array() {
+        return Ok(arr.iter().filter(|v| v.is_object()).cloned().collect());
+    }
+    if let Some(obj) = payload.as_object() {
+        for key in ["data", "body", "models"] {
+            if let Some(arr) = obj.get(key).and_then(Value::as_array) {
+                return Ok(arr.iter().filter(|v| v.is_object()).cloned().collect());
+            }
+        }
+    }
+    Err("Invalid model list JSON response: expected a models array".to_string())
+}
+
+fn parse_iso_timestamp_ms(value: Option<&Value>) -> Option<i64> {
+    let raw = value?.as_str()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|dt| dt.timestamp_millis())
+}
+
+fn should_prefer_bundled_catalog(
+    bundled: Option<&Value>,
+    cached: Option<&Value>,
+    cache_meta_last_updated: Option<i64>,
+) -> bool {
+    let bundle_version = bundled.and_then(|v| parse_iso_timestamp_ms(v.get("updated_at")));
+    let cache_version = cached.and_then(|v| parse_iso_timestamp_ms(v.get("updated_at")));
+    let bundled_fetched_at = bundled
+        .and_then(|v| v.get("fetched_at").and_then(Value::as_i64))
+        .or(bundle_version)
+        .unwrap_or(0);
+
+    match (bundle_version, cache_version) {
+        (Some(bv), Some(cv)) if bv != cv => bv > cv,
+        _ => bundled_fetched_at > cache_meta_last_updated.or(cache_version).unwrap_or(0),
+    }
+}
+
+fn should_reject_older_catalog_update(
+    current_updated_at: Option<&str>,
+    incoming_updated_at: Option<&str>,
+) -> bool {
+    let current = current_updated_at
+        .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
+        .map(|dt| dt.timestamp_millis());
+    let incoming = incoming_updated_at
+        .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
+        .map(|dt| dt.timestamp_millis());
+    matches!((current, incoming), (Some(c), Some(i)) if i < c)
+}
+
+fn positive_u64(val: Option<&Value>) -> Option<u64> {
+    let v = val?;
+    if let Some(n) = v.as_u64() {
+        return (n >= 1).then_some(n);
+    }
+    if let Some(f) = v.as_f64() {
+        if f.is_finite() && f >= 1.0 {
+            return Some(f.round() as u64);
+        }
+    }
+    None
+}
+
+fn extract_catalog_providers(raw: &Value) -> Option<(HashMap<String, Value>, Option<String>)> {
+    let obj = raw.get("providers").and_then(Value::as_object)?;
+    if obj.is_empty() {
+        return None;
+    }
+    let mut map = HashMap::with_capacity(obj.len());
+    for (k, v) in obj {
+        map.insert(k.clone(), v.clone());
+    }
+    let updated_at = raw
+        .get("updated_at")
+        .and_then(Value::as_str)
+        .filter(|s| DateTime::parse_from_rfc3339(s.trim()).is_ok())
+        .map(String::from);
+    Some((map, updated_at))
+}
+
+fn read_json_file(path: &Path) -> Option<Value> {
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<Value>(&raw).ok()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +705,8 @@ pub struct ModelCapabilities {
     pub enable_search: bool,
     pub context_length: u64,
     pub max_tokens: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub derived_max_tokens: bool,
     pub model_type: String,
 }
 
@@ -52,8 +717,9 @@ impl Default for ModelCapabilities {
             function_call: true,
             reasoning: false,
             enable_search: false,
-            context_length: 128_000,
-            max_tokens: 8_192,
+            context_length: DEFAULT_MODEL_CONTEXT_LENGTH,
+            max_tokens: DEFAULT_MODEL_MAX_TOKENS,
+            derived_max_tokens: true,
             model_type: "chat".into(),
         }
     }
@@ -73,6 +739,8 @@ pub struct EffectiveGenerationParams {
 
 struct ProviderDbCache {
     loaded_at: i64,
+    updated_at: Option<String>,
+    using_cached_file: bool,
     providers: HashMap<String, Value>,
 }
 
@@ -102,36 +770,61 @@ impl ProviderCatalogService {
         svc
     }
 
+    fn provider_db_dir(&self) -> std::path::PathBuf {
+        self.ctx.user_data_dir.join("provider-db")
+    }
+
+    fn read_provider_db_meta(&self) -> Option<Value> {
+        read_json_file(&self.provider_db_dir().join("meta.json"))
+    }
+
+    fn write_provider_db_meta(&self, meta: &Value) {
+        let dir = self.provider_db_dir();
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::write(dir.join("meta.json"), meta.to_string());
+    }
+
     fn load_provider_db(&self) -> Arc<ProviderDbCache> {
         if let Ok(guard) = self.provider_db.read() {
             if let Some(cache) = guard.as_ref() {
                 return Arc::clone(cache);
             }
         }
-        let mut providers_map = HashMap::new();
-        let user_cache = self
-            .ctx
-            .user_data_dir
-            .join("provider-db")
-            .join("providers.json");
-        let source_path = if user_cache.exists() {
-            Some(user_cache)
+        let user_cache = self.provider_db_dir().join("providers.json");
+        let bundled_path = self.ctx.resolve_resource("model-db/providers.json");
+        let bundled_val = bundled_path.as_deref().and_then(read_json_file);
+        let cached_val = read_json_file(&user_cache);
+        let meta = self.read_provider_db_meta();
+        let meta_last_updated = meta
+            .as_ref()
+            .and_then(|m| m.get("lastUpdated").and_then(Value::as_i64));
+
+        let prefer_bundle =
+            should_prefer_bundled_catalog(bundled_val.as_ref(), cached_val.as_ref(), meta_last_updated);
+        let order: [(Option<&Value>, bool); 2] = if prefer_bundle {
+            [(bundled_val.as_ref(), false), (cached_val.as_ref(), true)]
         } else {
-            self.ctx.resolve_resource("model-db/providers.json")
+            [(cached_val.as_ref(), true), (bundled_val.as_ref(), false)]
         };
-        if let Some(path) = source_path {
-            if let Ok(raw) = fs::read_to_string(&path) {
-                if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
-                    if let Some(obj) = parsed.get("providers").and_then(Value::as_object) {
-                        for (k, v) in obj {
-                            providers_map.insert(k.clone(), v.clone());
-                        }
-                    }
+
+        let mut providers_map = HashMap::new();
+        let mut updated_at = None;
+        let mut using_cached_file = false;
+        for (candidate, is_cached) in order {
+            if let Some(val) = candidate {
+                if let Some((map, ts)) = extract_catalog_providers(val) {
+                    providers_map = map;
+                    updated_at = ts;
+                    using_cached_file = is_cached;
+                    break;
                 }
             }
         }
+
         let cache = Arc::new(ProviderDbCache {
             loaded_at: now_ms(),
+            updated_at,
+            using_cached_file,
             providers: providers_map,
         });
         if let Ok(mut guard) = self.provider_db.write() {
@@ -141,60 +834,164 @@ impl ProviderCatalogService {
     }
 
     pub async fn refresh_provider_db(&self) -> Result<Value, String> {
-        let client = self.ctx.http_client(30);
-        let cache_dir = self.ctx.user_data_dir.join("provider-db");
+        self.refresh_provider_db_from_url(PROVIDER_DB_REMOTE_URL)
+            .await
+    }
+
+    pub async fn refresh_provider_db_from_url(&self, url: &str) -> Result<Value, String> {
+        let current_db = self.load_provider_db();
+        let prev_meta = self.read_provider_db_meta();
+        let prev_last_updated = prev_meta
+            .as_ref()
+            .and_then(|m| m.get("lastUpdated").and_then(Value::as_i64));
+        let cache_dir = self.provider_db_dir();
         let _ = fs::create_dir_all(&cache_dir);
         let cache_file = cache_dir.join("providers.json");
-        match client.get(PROVIDER_DB_REMOTE_URL).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                let text = resp.text().await.map_err(|e| e.to_string())?;
-                if text.len() > 15 * 1024 * 1024 {
+
+        let client = self.ctx.http_client(30);
+        let mut req = client.get(url);
+        if current_db.using_cached_file {
+            let schema_ok = prev_meta
+                .as_ref()
+                .and_then(|m| m.get("schemaVersion").and_then(Value::as_u64))
+                == Some(PROVIDER_DB_SCHEMA_VERSION);
+            if schema_ok {
+                if let Some(etag) = prev_meta
+                    .as_ref()
+                    .and_then(|m| m.get("etag").and_then(Value::as_str))
+                    .filter(|s| !s.is_empty())
+                {
+                    req = req.header("If-None-Match", etag);
+                }
+            }
+        }
+
+        match req.send().await {
+            Ok(resp) if resp.status() == reqwest::StatusCode::NOT_MODIFIED => {
+                let now = now_ms();
+                if let Some(mut m) = prev_meta.clone() {
+                    if let Some(obj) = m.as_object_mut() {
+                        obj.insert("sourceUrl".into(), json!(url));
+                        obj.insert("lastAttemptedAt".into(), json!(now));
+                    }
+                    self.write_provider_db_meta(&m);
+                }
+                Ok(json!({
+                    "status": "not-modified",
+                    "lastUpdated": prev_last_updated.unwrap_or(current_db.loaded_at),
+                    "providersCount": current_db.providers.len(),
+                }))
+            }
+            Ok(mut resp) if resp.status().is_success() => {
+                if resp
+                    .content_length()
+                    .is_some_and(|len| len as usize > MAX_PROVIDER_DB_PAYLOAD_BYTES)
+                {
                     return Ok(json!({
                         "status": "error",
-                        "lastUpdated": Value::Null,
-                        "providersCount": self.load_provider_db().providers.len(),
+                        "lastUpdated": prev_last_updated.map(|v| json!(v)).unwrap_or(Value::Null),
+                        "providersCount": current_db.providers.len(),
                         "message": "Provider DB payload exceeds limit",
                     }));
                 }
-                let parsed: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-                let count = parsed
-                    .get("providers")
-                    .and_then(Value::as_object)
-                    .map(|m| m.len())
-                    .unwrap_or(0);
-                let _ = fs::write(&cache_file, &text);
-                if let Ok(mut guard) = self.provider_db.write() {
-                    *guard = None;
+                let etag = resp
+                    .headers()
+                    .get("etag")
+                    .and_then(|v| v.to_str().ok())
+                    .map(String::from);
+                let mut bytes: Vec<u8> = Vec::new();
+                while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+                    if bytes.len().saturating_add(chunk.len()) > MAX_PROVIDER_DB_PAYLOAD_BYTES {
+                        return Ok(json!({
+                            "status": "error",
+                            "lastUpdated": prev_last_updated.map(|v| json!(v)).unwrap_or(Value::Null),
+                            "providersCount": current_db.providers.len(),
+                            "message": "Provider DB payload exceeds limit",
+                        }));
+                    }
+                    bytes.extend_from_slice(&chunk);
                 }
-                let _ = self.load_provider_db();
+                let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+                let parsed: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+                let Some((providers_map, incoming_updated_at)) = extract_catalog_providers(&parsed)
+                else {
+                    return Ok(json!({
+                        "status": "error",
+                        "lastUpdated": prev_last_updated.unwrap_or(current_db.loaded_at),
+                        "providersCount": current_db.providers.len(),
+                        "message": "Provider DB payload failed validation",
+                    }));
+                };
+
+                let now = now_ms();
+                if should_reject_older_catalog_update(
+                    current_db.updated_at.as_deref(),
+                    incoming_updated_at.as_deref(),
+                ) {
+                    if let Some(mut m) = prev_meta.clone() {
+                        if let Some(obj) = m.as_object_mut() {
+                            obj.insert("sourceUrl".into(), json!(url));
+                            obj.insert("lastAttemptedAt".into(), json!(now));
+                        }
+                        self.write_provider_db_meta(&m);
+                    }
+                    return Ok(json!({
+                        "status": "not-modified",
+                        "lastUpdated": prev_last_updated.unwrap_or(current_db.loaded_at),
+                        "providersCount": current_db.providers.len(),
+                    }));
+                }
+
+                let count = providers_map.len();
+                let tmp_file = cache_dir.join("providers.json.tmp");
+                let _ = fs::write(&tmp_file, &text);
+                if fs::rename(&tmp_file, &cache_file).is_err() {
+                    let _ = fs::write(&cache_file, &text);
+                    let _ = fs::remove_file(&tmp_file);
+                }
+                let mut meta = json!({
+                    "schemaVersion": PROVIDER_DB_SCHEMA_VERSION,
+                    "sourceUrl": url,
+                    "lastUpdated": now,
+                    "ttlHours": 4,
+                    "lastAttemptedAt": now,
+                });
+                if let Some(tag) = etag {
+                    meta["etag"] = json!(tag);
+                }
+                self.write_provider_db_meta(&meta);
+
+                let next_cache = Arc::new(ProviderDbCache {
+                    loaded_at: now,
+                    updated_at: incoming_updated_at,
+                    using_cached_file: true,
+                    providers: providers_map,
+                });
+                if let Ok(mut guard) = self.provider_db.write() {
+                    *guard = Some(next_cache);
+                }
                 self.ctx.emit(
                     "providers.catalog.changed",
                     json!({ "reason": "provider-db-updated", "providersCount": count }),
                 );
                 Ok(json!({
                     "status": "updated",
-                    "lastUpdated": now_ms(),
+                    "lastUpdated": now,
                     "providersCount": count,
                 }))
             }
-            Ok(resp) => {
-                let db = self.load_provider_db();
-                Ok(json!({
-                    "status": "error",
-                    "lastUpdated": db.loaded_at,
-                    "providersCount": db.providers.len(),
-                    "message": format!("HTTP {}", resp.status().as_u16()),
-                }))
-            }
-            Err(e) => {
-                let db = self.load_provider_db();
-                Ok(json!({
-                    "status": "error",
-                    "lastUpdated": db.loaded_at,
-                    "providersCount": db.providers.len(),
-                    "message": e.to_string(),
-                }))
-            }
+            Ok(resp) => Ok(json!({
+                "status": "error",
+                "lastUpdated": prev_last_updated.unwrap_or(current_db.loaded_at),
+                "providersCount": current_db.providers.len(),
+                "message": format!("HTTP {}", resp.status().as_u16()),
+            })),
+            Err(e) => Ok(json!({
+                "status": "error",
+                "lastUpdated": prev_last_updated.unwrap_or(current_db.loaded_at),
+                "providersCount": current_db.providers.len(),
+                "message": e.to_string(),
+            })),
         }
     }
 
@@ -241,14 +1038,11 @@ impl ProviderCatalogService {
                     .and_then(Value::as_bool)
                     .or_else(|| m.get("reasoning").and_then(Value::as_bool))
                     .unwrap_or(false);
-                let context_length = m
-                    .pointer("/limit/context")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(128_000);
-                let max_tokens = m
-                    .pointer("/limit/output")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(8_192);
+                let raw_context = m.pointer("/limit/context").and_then(Value::as_u64);
+                let raw_output =
+                    resolve_derived_model_max_tokens(m.pointer("/limit/output").and_then(Value::as_u64));
+                let (context_length, max_tokens) =
+                    resolve_model_token_limits(raw_context, raw_output);
                 let model_type = normalize_model_type(
                     m.get("type").and_then(Value::as_str).unwrap_or("chat"),
                 );
@@ -274,7 +1068,12 @@ impl ProviderCatalogService {
                     let valid: Vec<Value> = opts
                         .iter()
                         .filter_map(Value::as_str)
-                        .filter(|s| matches!(*s, "minimal" | "low" | "medium" | "high" | "xhigh"))
+                        .filter(|s| {
+                            matches!(
+                                *s,
+                                "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+                            )
+                        })
                         .map(|s| json!(s))
                         .collect();
                     if !valid.is_empty() {
@@ -325,54 +1124,73 @@ impl ProviderCatalogService {
     }
 
     fn ensure_default_providers(&self) {
-        let defaults: &[(&str, &str, &str, &str)] = &[
-            ("openai", "OpenAI", "openai", "https://api.openai.com/v1"),
-            ("openai-responses", "OpenAI Responses", "openai-responses", "https://api.openai.com/v1"),
-            ("chatgpt", "ChatGPT", "chatgpt", "https://api.openai.com/v1"),
-            ("anthropic", "Anthropic", "anthropic", "https://api.anthropic.com"),
-            ("gemini", "Google Gemini", "gemini", "https://generativelanguage.googleapis.com"),
-            ("deepseek", "DeepSeek", "deepseek", "https://api.deepseek.com/v1"),
-            ("silicon", "SiliconFlow", "openai-compatible", "https://api.siliconflow.cn/v1"),
-            ("openrouter", "OpenRouter", "openai-compatible", "https://openrouter.ai/api/v1"),
-            ("ollama", "Ollama", "ollama", "http://localhost:11434"),
-            ("grok", "xAI Grok", "openai-compatible", "https://api.x.ai/v1"),
-            ("aws-bedrock", "AWS Bedrock", "aws-bedrock", "https://bedrock-runtime.us-east-1.amazonaws.com"),
-            ("azure-openai", "Azure OpenAI", "azure-openai", ""),
-            ("vertex", "Google Vertex AI", "vertex", ""),
-            ("github-copilot", "GitHub Copilot", "openai-compatible", "https://api.githubcopilot.com"),
-            ("new-api", "New API", "new-api", ""),
-            ("moonshot", "Moonshot", "openai-compatible", "https://api.moonshot.cn/v1"),
-            ("zhipu", "Zhipu AI", "openai-compatible", "https://open.bigmodel.cn/api/paas/v4"),
-            ("dashscope", "Alibaba DashScope", "openai-compatible", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
-            ("doubao", "Volcengine Doubao", "openai-compatible", "https://ark.cn-beijing.volces.com/api/v3"),
-            ("minimax", "MiniMax", "openai-compatible", "https://api.minimax.chat/v1"),
-            ("mistral", "Mistral", "openai-compatible", "https://api.mistral.ai/v1"),
-            ("groq", "Groq", "openai-compatible", "https://api.groq.com/openai/v1"),
-            ("together", "Together AI", "openai-compatible", "https://api.together.xyz/v1"),
-            ("perplexity", "Perplexity", "openai-compatible", "https://api.perplexity.ai"),
-            ("fireworks", "Fireworks AI", "openai-compatible", "https://api.fireworks.ai/inference/v1"),
-            ("poe", "Poe", "openai-compatible", "https://api.poe.com/v1"),
-            ("302ai", "302.AI", "openai-compatible", "https://api.302.ai/v1"),
-            ("aihubmix", "AIHubMix", "openai-compatible", "https://aihubmix.com/v1"),
-            ("modelscope", "ModelScope", "openai-compatible", "https://api-inference.modelscope.cn/v1"),
-            ("lmstudio", "LM Studio", "openai-compatible", "http://localhost:1234/v1"),
-            ("stepfun", "StepFun", "openai-compatible", "https://api.stepfun.com/v1"),
-            ("acp", "ACP", "acp", ""),
-        ];
         let now = now_ms();
         let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let count: i64 = conn
-                .query_row("SELECT count(*) FROM providers", [], |r| r.get(0))
-                .unwrap_or(0);
-            if count == 0 {
-                for (idx, (id, name, api_type, base_url)) in defaults.iter().enumerate() {
-                    let _ = conn.execute(
+            let max_order: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(MAX(sort_order), -1) FROM providers",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(-1);
+            let mut next_order = max_order + 1;
+            for preset in BUILTIN_PROVIDER_PRESETS {
+                let provider_json = match preset.websites {
+                    Some(w) => json!({ "websites": websites_to_json(w) }).to_string(),
+                    None => "{}".to_string(),
+                };
+                let inserted = conn
+                    .execute(
                         "INSERT OR IGNORE INTO providers (id, name, api_type, api_key, base_url, enabled, custom, sort_order, provider_json, created_at, updated_at)
-                         VALUES (?1, ?2, ?3, '', ?4, 0, 0, ?5, '{}', ?6, ?6)",
-                        params![id, name, api_type, base_url, idx as i64, now],
+                         VALUES (?1, ?2, ?3, '', ?4, 0, 0, ?5, ?6, ?7, ?7)",
+                        params![
+                            preset.id,
+                            preset.name,
+                            preset.api_type,
+                            preset.base_url,
+                            next_order,
+                            provider_json,
+                            now,
+                        ],
+                    )
+                    .unwrap_or(0);
+                if inserted > 0 {
+                    next_order += 1;
+                }
+            }
+
+            // Refresh Atlas Cloud UTM website links for existing built-in rows.
+            if let Ok(Some(raw_json)) = conn
+                .query_row(
+                    "SELECT provider_json FROM providers WHERE id = 'atlascloud' AND custom = 0",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+            {
+                let mut val: Value =
+                    serde_json::from_str(&raw_json).unwrap_or_else(|_| json!({}));
+                let needs_update = val
+                    .pointer("/websites/official")
+                    .and_then(Value::as_str)
+                    != Some(ATLASCLOUD_WEBSITES.official);
+                if needs_update {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("websites".into(), websites_to_json(ATLASCLOUD_WEBSITES));
+                    }
+                    let _ = conn.execute(
+                        "UPDATE providers SET provider_json = ?1, updated_at = ?2 WHERE id = 'atlascloud' AND custom = 0",
+                        params![val.to_string(), now],
                     );
                 }
             }
+
+            // Ensure TokenFlux has its default baseUrl when previously stored empty.
+            let _ = conn.execute(
+                "UPDATE providers SET base_url = ?1, updated_at = ?2 WHERE id = 'tokenflux' AND custom = 0 AND TRIM(base_url) = ''",
+                params![TOKENFLUX_DEFAULT_BASE_URL, now],
+            );
+
             Ok(())
         });
     }
@@ -388,6 +1206,12 @@ impl ProviderCatalogService {
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>())
                 .unwrap_or_default();
+            let raw_context = raw.pointer("/limit/context").and_then(Value::as_u64);
+            let raw_output = resolve_derived_model_max_tokens(
+                raw.pointer("/limit/output").and_then(Value::as_u64),
+            );
+            let derived_max_tokens = raw_output.is_none();
+            let (context_length, max_tokens) = resolve_model_token_limits(raw_context, raw_output);
             return ModelCapabilities {
                 vision: modalities.iter().any(|x| *x == "image"),
                 function_call: raw.get("tool_call").and_then(Value::as_bool).unwrap_or(true),
@@ -400,14 +1224,9 @@ impl ProviderCatalogService {
                     .pointer("/search/supported")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
-                context_length: raw
-                    .pointer("/limit/context")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(128_000),
-                max_tokens: raw
-                    .pointer("/limit/output")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(8_192),
+                context_length,
+                max_tokens,
+                derived_max_tokens,
                 model_type: normalize_model_type(
                     raw.get("type").and_then(Value::as_str).unwrap_or("chat"),
                 )
@@ -470,10 +1289,16 @@ impl ProviderCatalogService {
             caps.function_call = false;
         }
         if effective_model.contains("gemini") {
-            caps.context_length = 1_000_000;
+            let (ctx, max_tok) = resolve_model_token_limits(Some(1_000_000), None);
+            caps.context_length = ctx;
+            caps.max_tokens = max_tok;
+            caps.derived_max_tokens = true;
             caps.enable_search = true;
         } else if effective_model.contains("claude") {
-            caps.context_length = 200_000;
+            let (ctx, max_tok) = resolve_model_token_limits(Some(200_000), None);
+            caps.context_length = ctx;
+            caps.max_tokens = max_tok;
+            caps.derived_max_tokens = true;
         }
         caps
     }
@@ -598,19 +1423,36 @@ impl ProviderCatalogService {
         let temperature_unsupported =
             lower.starts_with("o1") || lower.starts_with("o3") || lower.starts_with("o4");
         let saved_temp = saved.get("temperature").and_then(Value::as_f64);
+        let saved_context = saved
+            .get("contextLength")
+            .and_then(Value::as_u64)
+            .filter(|&v| v >= 1);
+        let saved_derived = saved
+            .get("derivedMaxTokens")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let saved_max_tokens = if saved_derived {
+            None
+        } else {
+            saved
+                .get("maxTokens")
+                .and_then(Value::as_u64)
+                .filter(|&v| v >= 1)
+        };
+        let fallback_output = if caps.derived_max_tokens {
+            None
+        } else {
+            Some(caps.max_tokens)
+        };
+        let (context_length, max_tokens) = resolve_model_token_limits(
+            saved_context.or(Some(caps.context_length)),
+            saved_max_tokens.or(fallback_output),
+        );
         EffectiveGenerationParams {
             temperature: if temperature_unsupported { None } else { saved_temp },
             top_p: saved.get("topP").and_then(Value::as_f64),
-            max_tokens: saved
-                .get("maxTokens")
-                .and_then(Value::as_u64)
-                .filter(|&v| v > 0)
-                .unwrap_or(caps.max_tokens),
-            context_length: saved
-                .get("contextLength")
-                .and_then(Value::as_u64)
-                .filter(|&v| v > 0)
-                .unwrap_or(caps.context_length),
+            max_tokens,
+            context_length,
             thinking_budget: saved.get("thinkingBudget").and_then(Value::as_i64),
             reasoning_effort: saved
                 .get("reasoningEffort")
@@ -767,8 +1609,19 @@ impl ProviderCatalogService {
                     m.entry("functionCall").or_insert_with(|| json!(caps.function_call));
                     m.entry("reasoning").or_insert_with(|| json!(caps.reasoning));
                     m.entry("enableSearch").or_insert_with(|| json!(caps.enable_search));
-                    m.entry("contextLength").or_insert_with(|| json!(caps.context_length));
-                    m.entry("maxTokens").or_insert_with(|| json!(caps.max_tokens));
+                    let explicit_ctx = positive_u64(m.get("contextLength"));
+                    let explicit_out = positive_u64(m.get("maxTokens"));
+                    let fallback_out = if caps.derived_max_tokens {
+                        None
+                    } else {
+                        Some(caps.max_tokens)
+                    };
+                    let (ctx_len, max_tok) = resolve_model_token_limits(
+                        explicit_ctx.or(Some(caps.context_length)),
+                        explicit_out.or(fallback_out),
+                    );
+                    m.insert("contextLength".into(), json!(ctx_len));
+                    m.insert("maxTokens".into(), json!(max_tok));
                     let mt = m
                         .get("type")
                         .and_then(Value::as_str)
@@ -969,6 +1822,10 @@ impl ProviderCatalogService {
             let (pm, cm) = self.list_models_for_provider(&p.id)?;
             let mut models = Vec::with_capacity(pm.len() + cm.len());
             for m in pm.into_iter().chain(cm.into_iter()) {
+                let (ctx_len, max_tok) = resolve_model_token_limits(
+                    m.get("contextLength").and_then(Value::as_u64),
+                    m.get("maxTokens").and_then(Value::as_u64),
+                );
                 models.push(json!({
                     "id": m.get("id").and_then(Value::as_str).unwrap_or(""),
                     "name": m.get("name").and_then(Value::as_str).unwrap_or(""),
@@ -980,8 +1837,8 @@ impl ProviderCatalogService {
                     "reasoning": m.get("reasoning").and_then(Value::as_bool).unwrap_or(false),
                     "enableSearch": m.get("enableSearch").and_then(Value::as_bool).unwrap_or(false),
                     "type": normalize_model_type(m.get("type").and_then(Value::as_str).unwrap_or("chat")),
-                    "contextLength": m.get("contextLength").and_then(Value::as_u64).unwrap_or(128000),
-                    "maxTokens": m.get("maxTokens").and_then(Value::as_u64).unwrap_or(8192),
+                    "contextLength": ctx_len,
+                    "maxTokens": max_tok,
                 }));
             }
             obj["models"] = json!(models);
@@ -998,39 +1855,230 @@ impl ProviderCatalogService {
         }
     }
 
-    fn build_provider_request(
-        &self,
+    fn http_client_no_redirect(&self, timeout_secs: u64) -> reqwest::Client {
+        let cfg = self.ctx.proxy_settings();
+        let mut builder = reqwest::Client::builder()
+            .timeout(Duration::from_secs(timeout_secs))
+            .redirect(reqwest::redirect::Policy::none());
+        match cfg.mode.as_str() {
+            "none" => {
+                builder = builder.no_proxy();
+            }
+            "custom" => {
+                let trimmed = cfg.custom_proxy_url.trim();
+                if !trimmed.is_empty() {
+                    if let Ok(proxy) = reqwest::Proxy::all(trimmed) {
+                        builder = builder.proxy(proxy);
+                    }
+                }
+            }
+            _ => {}
+        }
+        builder.build().unwrap_or_default()
+    }
+
+    fn resolve_provider_effective_base_url(&self, p: &ProviderRecord) -> Result<String, String> {
+        if p.api_type == "new-api" || p.id == "new-api" {
+            return normalize_new_api_openai_base_url(&p.id, p.custom, Some(&p.base_url));
+        }
+        let trimmed = p.base_url.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+        if p.id == "tokenflux" {
+            return Ok(TOKENFLUX_DEFAULT_BASE_URL.to_string());
+        }
+        if let Some(default_url) = BUILTIN_PROVIDER_PRESETS
+            .iter()
+            .find(|preset| preset.id == p.id && !preset.base_url.is_empty())
+            .map(|preset| preset.base_url)
+        {
+            return Ok(default_url.to_string());
+        }
+        Ok(String::new())
+    }
+
+    fn build_models_url(&self, p: &ProviderRecord, base: &str, secret: &str) -> Result<String, String> {
+        let base_trimmed = base.trim_end_matches('/');
+        match p.api_type.as_str() {
+            "ollama" => Ok(format!("{base_trimmed}/api/tags")),
+            "anthropic" => {
+                if base_trimmed.ends_with("/v1") {
+                    Ok(format!("{base_trimmed}/models"))
+                } else {
+                    Ok(format!("{base_trimmed}/v1/models"))
+                }
+            }
+            "gemini" => Ok(format!(
+                "{}/models?key={secret}",
+                Self::normalized_gemini_base(base_trimmed)
+            )),
+            "azure-openai" => Ok(format!(
+                "{base_trimmed}/openai/models?api-version={}",
+                self.resolve_azure_api_version()
+            )),
+            _ => {
+                let mut parsed = Url::parse(base.trim())
+                    .map_err(|_| "Invalid provider API base URL".to_string())?;
+                let mut path = parsed.path().trim_end_matches('/').to_string();
+                if path.to_ascii_lowercase().ends_with("/chat/completions") {
+                    let keep = path.len() - "/chat/completions".len();
+                    path.truncate(keep);
+                } else if p.api_type == "openai-responses"
+                    && path.to_ascii_lowercase().ends_with("/responses")
+                {
+                    let keep = path.len() - "/responses".len();
+                    path.truncate(keep);
+                }
+                parsed.set_path(&format!("{path}/models"));
+                Ok(parsed.to_string())
+            }
+        }
+    }
+
+    fn build_initial_provider_headers(
         p: &ProviderRecord,
         secret: &str,
-        url: &str,
-    ) -> reqwest::RequestBuilder {
-        let client = self.ctx.http_client(20);
-        let mut req = client.get(url);
-        for (hk, hv) in &p.custom_headers {
-            req = req.header(hk.as_str(), hv.as_str());
-        }
+        initial_url: &Url,
+    ) -> Vec<(String, String)> {
+        let mut headers: Vec<(String, String)> = Vec::new();
+        let set_header = |list: &mut Vec<(String, String)>, name: &str, value: String| {
+            let lower = name.to_ascii_lowercase();
+            list.retain(|(k, _)| k.to_ascii_lowercase() != lower);
+            list.push((name.to_string(), value));
+        };
+
         if !secret.is_empty() {
             match p.api_type.as_str() {
                 "anthropic" => {
-                    req = req
-                        .header("x-api-key", secret)
-                        .header("anthropic-version", "2023-06-01");
+                    set_header(&mut headers, "x-api-key", secret.to_string());
+                    set_header(&mut headers, "anthropic-version", "2023-06-01".to_string());
                 }
                 "azure-openai" => {
-                    req = req.header("api-key", secret);
+                    set_header(&mut headers, "api-key", secret.to_string());
                 }
                 "gemini" => {}
                 _ => {
-                    req = req.bearer_auth(secret);
+                    set_header(&mut headers, "authorization", format!("Bearer {secret}"));
                     if p.id == "github-copilot" {
-                        req = req
-                            .header("Copilot-Integration-Id", "vscode-chat")
-                            .header("Editor-Version", "vscode/1.96.0");
+                        set_header(
+                            &mut headers,
+                            "Copilot-Integration-Id",
+                            "vscode-chat".to_string(),
+                        );
+                        set_header(
+                            &mut headers,
+                            "Editor-Version",
+                            "vscode/1.96.0".to_string(),
+                        );
                     }
                 }
             }
         }
-        req
+
+        let provider_origin = Url::parse(p.base_url.trim())
+            .ok()
+            .map(|u| u.origin())
+            .or_else(|| Some(initial_url.origin()));
+        let same_provider_origin = provider_origin.as_ref() == Some(&initial_url.origin());
+        if same_provider_origin {
+            for (hk, hv) in &p.custom_headers {
+                let k = hk.trim();
+                if !k.is_empty() {
+                    set_header(&mut headers, k, hv.clone());
+                }
+            }
+        }
+        headers
+    }
+
+    async fn send_provider_get_with_safe_redirects(
+        &self,
+        p: &ProviderRecord,
+        secret: &str,
+        url: &str,
+        timeout_secs: u64,
+    ) -> Result<reqwest::Response, String> {
+        let mut current_url =
+            Url::parse(url).map_err(|_| "Invalid provider request URL".to_string())?;
+        let mut headers = Self::build_initial_provider_headers(p, secret, &current_url);
+        let custom_header_names: HashSet<String> = p
+            .custom_headers
+            .keys()
+            .map(|k| k.trim().to_ascii_lowercase())
+            .filter(|k| !k.is_empty())
+            .collect();
+        let client = self.http_client_no_redirect(timeout_secs);
+        let mut crossed_origin = false;
+
+        for redirect_count in 0..=MAX_PROVIDER_REDIRECTS {
+            let mut req = client.get(current_url.as_str());
+            for (hk, hv) in &headers {
+                req = req.header(hk.as_str(), hv.as_str());
+            }
+            let resp = req.send().await.map_err(|e| e.to_string())?;
+            let status = resp.status().as_u16();
+            if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+                return Ok(resp);
+            }
+            if redirect_count >= MAX_PROVIDER_REDIRECTS {
+                return Err("Provider request redirect limit exceeded".to_string());
+            }
+            let Some(location) = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return Ok(resp);
+            };
+            let next_url = current_url
+                .join(location)
+                .map_err(|e| format!("Invalid redirect URL: {e}"))?;
+            if next_url.origin() != current_url.origin() {
+                crossed_origin = true;
+            }
+            if crossed_origin {
+                // Once an external origin is visited, strip credentials & custom headers permanently
+                // (never re-inject even if a later hop bounces back to the original origin).
+                headers.retain(|(name, _)| {
+                    let lower = name.to_ascii_lowercase();
+                    !CROSS_ORIGIN_SENSITIVE_HEADERS.contains(&lower.as_str())
+                        && !custom_header_names.contains(&lower)
+                });
+            }
+            current_url = next_url;
+        }
+        Err("Provider request redirect limit exceeded".to_string())
+    }
+
+    async fn fetch_provider_json_checked(
+        &self,
+        p: &ProviderRecord,
+        secret: &str,
+        url: &str,
+        timeout_secs: u64,
+    ) -> Result<Value, String> {
+        let resp = self
+            .send_provider_get_with_safe_redirects(p, secret, url, timeout_secs)
+            .await?;
+        let status = resp.status();
+        let status_code = status.as_u16();
+        let status_reason = status.canonical_reason().map(String::from);
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let body_text = resp.text().await.map_err(|e| e.to_string())?;
+        parse_provider_json_response(
+            status_code,
+            status_reason.as_deref(),
+            &content_type,
+            &body_text,
+        )
     }
 
     fn resolve_azure_api_version(&self) -> String {
@@ -1043,13 +2091,40 @@ impl ProviderCatalogService {
         .unwrap_or_else(|_| "2024-10-21".to_string())
     }
 
+    pub async fn get_key_status_for_provider(&self, p: &ProviderRecord) -> Result<Option<Value>, String> {
+        if p.id == "gutsverse" {
+            let secret = self.resolve_outbound_bearer(p).await?;
+            if secret.trim().is_empty() {
+                return Err("API key is required".to_string());
+            }
+            let base = self.resolve_provider_effective_base_url(p)?;
+            if base.is_empty() {
+                return Err("Provider baseUrl is empty".to_string());
+            }
+            let url = format!("{}/key", base.trim_end_matches('/'));
+            let payload = self
+                .fetch_provider_json_checked(p, &secret, &url, 20)
+                .await?;
+            let mut status = Map::new();
+            if let Some(obj) = payload.as_object() {
+                if let Some(rem) = obj.get("remainNum").and_then(Value::as_f64) {
+                    status.insert("remainNum".into(), json!(rem));
+                }
+                if let Some(lr) = obj.get("limit_remaining").and_then(Value::as_str) {
+                    status.insert("limit_remaining".into(), json!(lr));
+                }
+                if let Some(usage) = obj.get("usage").and_then(Value::as_str) {
+                    status.insert("usage".into(), json!(usage));
+                }
+            }
+            return Ok(Some(Value::Object(status)));
+        }
+        Ok(None)
+    }
+
     pub async fn test_connection_for_provider(&self, p: &ProviderRecord) -> Result<Value, String> {
         if p.api_type == "acp" {
             return Ok(json!({ "isOk": true, "errorMsg": Value::Null }));
-        }
-        let base = p.base_url.trim_end_matches('/');
-        if base.is_empty() && p.api_type != "aws-bedrock" {
-            return Ok(json!({ "isOk": false, "errorMsg": "Provider baseUrl is empty" }));
         }
         if p.api_type == "aws-bedrock" {
             let cred = p.extra.get("credential").unwrap_or(&p.extra);
@@ -1078,36 +2153,64 @@ impl ProviderCatalogService {
                 Err(e) => Ok(json!({ "isOk": false, "errorMsg": e.to_string() })),
             };
         }
+
+        let base = match self.resolve_provider_effective_base_url(p) {
+            Ok(b) if !b.is_empty() => b,
+            Ok(_) => return Ok(json!({ "isOk": false, "errorMsg": "Provider baseUrl is empty" })),
+            Err(e) => return Ok(json!({ "isOk": false, "errorMsg": e })),
+        };
         let secret = match self.resolve_outbound_bearer(p).await {
             Ok(s) => s,
             Err(e) => return Ok(json!({ "isOk": false, "errorMsg": e })),
         };
-        let probe_url = match p.api_type.as_str() {
-            "ollama" => format!("{base}/api/tags"),
-            "anthropic" => {
-                if base.ends_with("/v1") {
-                    format!("{base}/models")
-                } else {
-                    format!("{base}/v1/models")
+
+        if p.id == "gutsverse" {
+            return match self.get_key_status_for_provider(p).await {
+                Ok(Some(st)) => {
+                    if let Some(rem) = st.get("remainNum").and_then(Value::as_f64) {
+                        if rem <= 0.0 {
+                            let lim = st
+                                .get("limit_remaining")
+                                .and_then(Value::as_str)
+                                .unwrap_or("0");
+                            return Ok(json!({
+                                "isOk": false,
+                                "errorMsg": format!("API key quota exhausted. Remaining: {lim}"),
+                            }));
+                        }
+                    }
+                    Ok(json!({ "isOk": true, "errorMsg": Value::Null }))
                 }
-            }
-            "gemini" => format!("{}/models?key={secret}", Self::normalized_gemini_base(base)),
-            "azure-openai" => format!(
-                "{base}/openai/models?api-version={}",
-                self.resolve_azure_api_version()
-            ),
-            _ => format!("{base}/models"),
+                Ok(None) => Ok(json!({ "isOk": true, "errorMsg": Value::Null })),
+                Err(e) => Ok(json!({ "isOk": false, "errorMsg": e })),
+            };
+        }
+
+        if API_KEY_REQUIRED_PRESET_IDS.contains(&p.id.as_str())
+            && secret.trim().is_empty()
+            && !is_keyless_local_provider(&p.id, &base)
+        {
+            return Ok(json!({ "isOk": false, "errorMsg": "API key is required" }));
+        }
+
+        let probe_url = match self.build_models_url(p, &base, &secret) {
+            Ok(u) => u,
+            Err(e) => return Ok(json!({ "isOk": false, "errorMsg": e })),
         };
-        let req = self.build_provider_request(p, &secret, &probe_url);
-        match req.send().await {
-            Ok(resp) if resp.status().is_success() => {
+
+        match self
+            .fetch_provider_json_checked(p, &secret, &probe_url, 20)
+            .await
+        {
+            Ok(payload) => {
+                if !matches!(p.api_type.as_str(), "ollama" | "gemini") {
+                    if let Err(e) = extract_model_record_array(&payload) {
+                        return Ok(json!({ "isOk": false, "errorMsg": e }));
+                    }
+                }
                 Ok(json!({ "isOk": true, "errorMsg": Value::Null }))
             }
-            Ok(resp) => Ok(json!({
-                "isOk": false,
-                "errorMsg": format!("HTTP {}", resp.status().as_u16()),
-            })),
-            Err(e) => Ok(json!({ "isOk": false, "errorMsg": e.to_string() })),
+            Err(e) => Ok(json!({ "isOk": false, "errorMsg": e })),
         }
     }
 
@@ -1118,68 +2221,27 @@ impl ProviderCatalogService {
         self.test_connection_for_provider(&p).await
     }
 
-    pub async fn refresh_remote_models(&self, provider_id: &str) -> Result<Vec<Value>, String> {
-        let Some(p) = self.get_provider(provider_id)? else {
-            return Err(format!("Provider not found: {provider_id}"));
-        };
-        let base = p.base_url.trim_end_matches('/');
-        if base.is_empty() {
-            return Ok(Vec::new());
-        }
-        let secret = self.resolve_outbound_bearer(&p).await?;
-        let url = match p.api_type.as_str() {
-            "ollama" => format!("{base}/api/tags"),
-            "anthropic" => {
-                if base.ends_with("/v1") {
-                    format!("{base}/models")
-                } else {
-                    format!("{base}/v1/models")
-                }
-            }
-            "gemini" => format!("{}/models?key={secret}", Self::normalized_gemini_base(base)),
-            "azure-openai" => format!(
-                "{base}/openai/models?api-version={}",
-                self.resolve_azure_api_version()
-            ),
-            _ => format!("{base}/models"),
-        };
-        let resp = self
-            .build_provider_request(&p, &secret, &url)
-            .send()
-            .await
-            .map_err(|e| format!("fetch models failed: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("fetch models HTTP {}", resp.status().as_u16()));
-        }
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("invalid models json: {e}"))?;
-        let mut ids: Vec<String> = Vec::new();
-        if let Some(arr) = body.get("data").and_then(Value::as_array) {
+    pub fn discover_models_from_payload(
+        &self,
+        p: &ProviderRecord,
+        payload: &Value,
+    ) -> Result<Vec<Value>, String> {
+        let provider_id = p.id.as_str();
+        if matches!(p.api_type.as_str(), "ollama" | "gemini") {
+            let arr = payload
+                .get("models")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "Invalid model list JSON response: expected a models array".to_string())?;
+            let mut seen = HashSet::new();
+            let mut out = Vec::new();
             for item in arr {
-                if let Some(id) = item.get("id").and_then(Value::as_str) {
-                    ids.push(id.to_string());
+                let raw_name = item.get("name").and_then(Value::as_str).unwrap_or("").trim();
+                let model_id = raw_name.trim_start_matches("models/").trim();
+                if model_id.is_empty() || !seen.insert(model_id.to_string()) {
+                    continue;
                 }
-            }
-        } else if let Some(arr) = body.get("models").and_then(Value::as_array) {
-            for item in arr {
-                if let Some(name) = item.get("name").and_then(Value::as_str) {
-                    ids.push(name.trim_start_matches("models/").to_string());
-                }
-            }
-        }
-        let now = now_ms();
-        with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-            tx.execute(
-                "DELETE FROM provider_models WHERE provider_id = ?1 AND source = 'provider'",
-                params![provider_id],
-            )
-            .map_err(|e| e.to_string())?;
-            for (idx, model_id) in ids.iter().enumerate() {
                 let caps = self.resolve_model_capabilities(provider_id, model_id);
-                let model_json = json!({
+                let mut m = json!({
                     "id": model_id,
                     "name": model_id,
                     "group": "default",
@@ -1189,13 +2251,202 @@ impl ProviderCatalogService {
                     "reasoning": caps.reasoning,
                     "enableSearch": caps.enable_search,
                     "contextLength": caps.context_length,
-                    "maxTokens": caps.max_tokens,
                     "type": caps.model_type,
                 });
+                if !caps.derived_max_tokens {
+                    m["maxTokens"] = json!(caps.max_tokens);
+                }
+                out.push(m);
+            }
+            return Ok(out);
+        }
+
+        let records = extract_model_record_array(payload)?;
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut out: Vec<Value> = Vec::new();
+
+        if matches!(provider_id, "dory2-metal" | "openllm") {
+            for item in records {
+                let model_id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let capabilities: Vec<&str> = item
+                    .get("capabilities")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                if model_id.is_empty()
+                    || !capabilities.iter().any(|c| *c == "chat")
+                    || !seen.insert(model_id.to_string())
+                {
+                    continue;
+                }
+                let display_name = item
+                    .get("display_name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(model_id);
+                let context_length = positive_u64(item.get("context_window"))
+                    .or_else(|| positive_u64(item.get("max_input_tokens")));
+                let max_tokens = positive_u64(item.get("max_output_tokens"));
+                let mut entry = json!({
+                    "id": model_id,
+                    "name": display_name,
+                    "group": "default",
+                    "providerId": provider_id,
+                    "vision": capabilities.iter().any(|c| *c == "vision"),
+                    "functionCall": capabilities.iter().any(|c| *c == "tools"),
+                    "reasoning": capabilities.iter().any(|c| *c == "reasoning"),
+                    "enableSearch": false,
+                    "type": "chat",
+                });
+                if let Some(ctx) = context_length {
+                    entry["contextLength"] = json!(ctx);
+                }
+                if let Some(mt) = max_tokens {
+                    entry["maxTokens"] = json!(mt);
+                }
+                if let Some(owned) = item
+                    .get("owned_by")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    entry["ownedBy"] = json!(owned);
+                }
+                out.push(entry);
+            }
+            return Ok(out);
+        }
+
+        static FLUENCE_EXCLUDE_RE: OnceLock<Regex> = OnceLock::new();
+        let fluence_exclude =
+            FLUENCE_EXCLUDE_RE.get_or_init(|| Regex::new(r"(?i)image|video|embed").unwrap());
+        let is_responses_transport = p.api_type == "openai-responses";
+        let supports_openai_embeddings = !NO_EMBEDDING_PRESET_IDS.contains(&provider_id);
+
+        for item in records {
+            let model_id = item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if model_id.is_empty() || seen.contains(model_id) {
+                continue;
+            }
+
+            let endpoint_outcome = resolve_openai_catalog_endpoint_outcome(
+                item.get("supported_endpoint_types"),
+                is_responses_transport,
+                supports_openai_embeddings,
+            );
+            if !endpoint_outcome.include {
+                continue;
+            }
+
+            if provider_id == "fluence" {
+                let has_chat_protocol = item
+                    .get("protocols")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .any(|proto| proto == "chat/completions")
+                    });
+                if !has_chat_protocol || fluence_exclude.is_match(model_id) {
+                    continue;
+                }
+            }
+
+            if provider_id == "gutsverse" && !GUTSVERSE_MODEL_ALLOWLIST.contains(&model_id) {
+                continue;
+            }
+
+            seen.insert(model_id.to_string());
+            let caps = self.resolve_model_capabilities(provider_id, model_id);
+            let model_type = endpoint_outcome
+                .model_type
+                .unwrap_or(caps.model_type.as_str());
+            let mut entry = json!({
+                "id": model_id,
+                "name": model_id,
+                "group": "default",
+                "providerId": provider_id,
+                "vision": caps.vision,
+                "functionCall": caps.function_call,
+                "reasoning": caps.reasoning,
+                "enableSearch": caps.enable_search,
+                "contextLength": caps.context_length,
+                "type": model_type,
+            });
+            if !caps.derived_max_tokens {
+                entry["maxTokens"] = json!(caps.max_tokens);
+            }
+            if let Some(owned) = item
+                .get("owned_by")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                entry["ownedBy"] = json!(owned);
+            }
+            out.push(entry);
+        }
+
+        Ok(out)
+    }
+
+    pub async fn refresh_remote_models(&self, provider_id: &str) -> Result<Vec<Value>, String> {
+        let Some(p) = self.get_provider(provider_id)? else {
+            return Err(format!("Provider not found: {provider_id}"));
+        };
+        let base = self.resolve_provider_effective_base_url(&p)?;
+        if base.is_empty() {
+            return Ok(Vec::new());
+        }
+        let secret = self.resolve_outbound_bearer(&p).await?;
+        let url = self.build_models_url(&p, &base, &secret)?;
+        let body = self
+            .fetch_provider_json_checked(&p, &secret, &url, 20)
+            .await
+            .map_err(|e| format!("fetch models failed: {e}"))?;
+        let discovered = self.discover_models_from_payload(&p, &body)?;
+        let now = now_ms();
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            tx.execute(
+                "DELETE FROM provider_models WHERE provider_id = ?1 AND source = 'provider'",
+                params![provider_id],
+            )
+            .map_err(|e| e.to_string())?;
+            for (idx, model_json) in discovered.iter().enumerate() {
+                let model_id = model_json
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let name = model_json
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(model_id);
+                let group = model_json
+                    .get("group")
+                    .and_then(Value::as_str)
+                    .unwrap_or("default");
                 tx.execute(
                     "INSERT INTO provider_models (provider_id, model_id, source, name, group_name, sort_order, model_json, created_at, updated_at)
-                     VALUES (?1, ?2, 'provider', ?2, 'default', ?3, ?4, ?5, ?5)",
-                    params![provider_id, model_id, idx as i64, model_json.to_string(), now],
+                     VALUES (?1, ?2, 'provider', ?3, ?4, ?5, ?6, ?7, ?7)",
+                    params![
+                        provider_id,
+                        model_id,
+                        name,
+                        group,
+                        idx as i64,
+                        model_json.to_string(),
+                        now
+                    ],
                 )
                 .map_err(|e| e.to_string())?;
             }
@@ -1265,6 +2516,162 @@ impl ProviderCatalogService {
             "lastErrorCode": last_error_code,
             "models": models,
         }))
+    }
+
+    fn read_provider_model_facts(&self, pid: &str, mid: &str) -> Result<Option<(Value, bool)>, String> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let row: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT source, model_json FROM provider_models
+                     WHERE provider_id = ?1 AND model_id = ?2
+                     ORDER BY CASE WHEN source = 'custom' THEN 0 ELSE 1 END, updated_at DESC
+                     LIMIT 1",
+                    params![pid, mid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some((source, raw)) = row else {
+                return Ok(None);
+            };
+            let parsed = serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({}));
+            Ok(Some((parsed, source == "custom")))
+        })
+    }
+
+    fn resolve_model_config(
+        &self,
+        pid: &str,
+        mid: &str,
+        route_override: Option<&Value>,
+        is_public: bool,
+    ) -> Result<Value, String> {
+        let caps = self.resolve_model_capabilities(pid, mid);
+        let provider_facts = self.read_provider_model_facts(pid, mid)?;
+        let user_cfg = self.read_model_config_raw(pid, mid)?;
+
+        let mut base = Map::new();
+        base.insert("temperature".into(), json!(0.6));
+        base.insert("vision".into(), json!(caps.vision));
+        base.insert("functionCall".into(), json!(caps.function_call));
+        base.insert("reasoning".into(), json!(caps.reasoning));
+        base.insert("enableSearch".into(), json!(caps.enable_search));
+        base.insert("type".into(), json!(caps.model_type));
+
+        let mut base_context = Some(caps.context_length);
+        let mut base_output = if caps.derived_max_tokens {
+            None
+        } else {
+            Some(caps.max_tokens)
+        };
+
+        let user_derived_max_tokens = user_cfg
+            .as_ref()
+            .and_then(|u| u.get("derivedMaxTokens").and_then(Value::as_bool))
+            == Some(true);
+
+        if let Some((facts, is_custom)) = &provider_facts {
+            if let Some(ctx) = positive_u64(facts.get("contextLength")) {
+                base_context = Some(ctx);
+            }
+            if !(user_derived_max_tokens && *is_custom) {
+                if let Some(mt) = resolve_derived_model_max_tokens(positive_u64(facts.get("maxTokens")))
+                {
+                    base_output = Some(mt);
+                }
+            }
+            if let Some(v) = facts.get("vision").and_then(Value::as_bool) {
+                base.insert("vision".into(), json!(v));
+            }
+            if let Some(v) = facts.get("functionCall").and_then(Value::as_bool) {
+                base.insert("functionCall".into(), json!(v));
+            }
+            if let Some(v) = facts.get("reasoning").and_then(Value::as_bool) {
+                base.insert("reasoning".into(), json!(v));
+            }
+            if let Some(v) = facts.get("enableSearch").and_then(Value::as_bool) {
+                base.insert("enableSearch".into(), json!(v));
+            }
+            if let Some(t) = facts.get("type").and_then(Value::as_str) {
+                base.insert("type".into(), json!(normalize_model_type(t)));
+            }
+            if let Some(et) = facts.get("endpointType").and_then(Value::as_str) {
+                base.insert("endpointType".into(), json!(et));
+            }
+            if let Some(ob) = facts.get("ownedBy").and_then(Value::as_str) {
+                base.insert("ownedBy".into(), json!(ob));
+            }
+        }
+
+        if let Some(ro) = route_override.and_then(Value::as_object) {
+            if let Some(t) = ro.get("type").and_then(Value::as_str) {
+                base.insert("type".into(), json!(normalize_model_type(t)));
+            }
+            if let Some(et) = ro.get("endpointType").and_then(Value::as_str) {
+                base.insert("endpointType".into(), json!(et));
+            }
+            if let Some(ae) = ro.get("apiEndpoint").and_then(Value::as_str) {
+                base.insert("apiEndpoint".into(), json!(ae));
+            }
+            if let Some(ob) = ro.get("ownedBy").and_then(Value::as_str) {
+                base.insert("ownedBy".into(), json!(ob));
+            }
+        }
+
+        let mut merged = base;
+        let mut user_context = None;
+        let mut user_output = None;
+        if let Some(uobj) = user_cfg.as_ref().and_then(Value::as_object) {
+            user_context = positive_u64(uobj.get("contextLength"));
+            user_output = positive_u64(uobj.get("maxTokens"));
+            for (k, v) in uobj {
+                if !v.is_null() {
+                    merged.insert(k.clone(), v.clone());
+                }
+            }
+        }
+
+        // Route overrides take precedence for routing attributes when explicitly supplied.
+        if let Some(ro) = route_override.and_then(Value::as_object) {
+            for key in ["apiEndpoint", "endpointType", "ownedBy", "type"] {
+                if let Some(val) = ro.get(key).filter(|v| !v.is_null()) {
+                    if key == "type" {
+                        if let Some(t) = val.as_str() {
+                            merged.insert(key.into(), json!(normalize_model_type(t)));
+                        }
+                    } else {
+                        merged.insert(key.into(), val.clone());
+                    }
+                }
+            }
+        }
+
+        let effective_context = user_context.or(base_context);
+        let output_max_tokens = if user_derived_max_tokens {
+            base_output
+        } else {
+            user_output.or(base_output)
+        };
+        let derived_max_tokens = output_max_tokens.is_none();
+        let (final_context_length, final_max_tokens) =
+            resolve_model_token_limits(effective_context, output_max_tokens);
+
+        merged.insert("contextLength".into(), json!(final_context_length));
+        merged.insert("maxTokens".into(), json!(final_max_tokens));
+        merged.insert("isUserDefined".into(), json!(user_cfg.is_some()));
+        if derived_max_tokens {
+            merged.insert("derivedMaxTokens".into(), json!(true));
+        } else {
+            merged.remove("derivedMaxTokens");
+        }
+
+        if is_public {
+            merged.remove("conversationId");
+            merged.remove("ownedBy");
+            merged.remove("derivedMaxTokens");
+        }
+
+        Ok(Value::Object(merged))
     }
 
     fn read_model_config_raw(&self, pid: &str, mid: &str) -> Result<Option<Value>, String> {
@@ -1544,7 +2951,16 @@ impl ProviderCatalogService {
                     Ok(json!({ "config": cfg }))
                 })())
             }
-            "providers.getKeyStatus" => Some(Ok(json!({ "status": Value::Null }))),
+            "providers.getKeyStatus" => {
+                let pid = input.get("providerId").and_then(Value::as_str).unwrap_or("");
+                Some(async move {
+                    let Some(p) = self.get_provider(pid)? else {
+                        return Ok(json!({ "status": Value::Null }));
+                    };
+                    let status = self.get_key_status_for_provider(&p).await?;
+                    Ok(json!({ "status": status.unwrap_or(Value::Null) }))
+                }.await)
+            }
             "providers.getEmbeddingDimensions" => {
                 let pid = input.get("providerId").and_then(Value::as_str).unwrap_or("");
                 let mid = input.get("modelId").and_then(Value::as_str).unwrap_or("");
@@ -1907,31 +3323,12 @@ impl ProviderCatalogService {
             "models.getConfig" | "models.getPublicConfig" => {
                 let pid = input.get("providerId").and_then(Value::as_str).unwrap_or("");
                 let mid = input.get("modelId").and_then(Value::as_str).unwrap_or("");
-                let caps = self.resolve_model_capabilities(pid, mid);
-                Some((|| {
-                    let mut config = self
-                        .read_model_config_raw(pid, mid)?
-                        .unwrap_or_else(|| {
-                            json!({
-                                "maxTokens": caps.max_tokens.max(1),
-                                "contextLength": caps.context_length.max(1),
-                                "temperature": 0.6,
-                                "vision": caps.vision,
-                                "functionCall": caps.function_call,
-                                "reasoning": caps.reasoning,
-                                "enableSearch": caps.enable_search,
-                                "type": caps.model_type,
-                                "isUserDefined": false,
-                            })
-                        });
-                    if route == "models.getPublicConfig" {
-                        if let Some(m) = config.as_object_mut() {
-                            m.remove("conversationId");
-                            m.remove("ownedBy");
-                        }
-                    }
-                    Ok(json!({ "config": config }))
-                })())
+                let route_override = input.get("routeOverride");
+                let is_public = route == "models.getPublicConfig";
+                Some(
+                    self.resolve_model_config(pid, mid, route_override, is_public)
+                        .map(|config| json!({ "config": config })),
+                )
             }
             "models.setConfig" | "models.setPublicConfig" => {
                 let pid = input.get("providerId").and_then(Value::as_str).unwrap_or("");
@@ -1939,10 +3336,14 @@ impl ProviderCatalogService {
                 let mut cfg = input.get("config").cloned().unwrap_or_else(|| json!({}));
                 if let Some(m) = cfg.as_object_mut() {
                     m.insert("isUserDefined".into(), json!(true));
+                    if m.get("derivedMaxTokens").and_then(Value::as_bool) != Some(true) {
+                        m.remove("derivedMaxTokens");
+                    }
                 }
                 let ck = format!("{pid}::{mid}");
                 let envelope = json!({ "id": mid, "providerId": pid, "config": cfg, "source": "user" });
                 let now = now_ms();
+                let is_public = route == "models.setPublicConfig";
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     conn.execute(
                         "INSERT INTO model_configs (cache_key, provider_id, model_id, source, config_json, created_at, updated_at)
@@ -1955,7 +3356,15 @@ impl ProviderCatalogService {
                         "models.config.changed",
                         json!({ "providerId": pid, "modelId": mid, "config": cfg }),
                     );
-                    Ok(json!({ "config": cfg }))
+                    let mut out_cfg = cfg;
+                    if is_public {
+                        if let Some(m) = out_cfg.as_object_mut() {
+                            m.remove("conversationId");
+                            m.remove("ownedBy");
+                            m.remove("derivedMaxTokens");
+                        }
+                    }
+                    Ok(json!({ "config": out_cfg }))
                 }))
             }
             "models.resetConfig" => {
@@ -2083,5 +3492,613 @@ fn normalize_model_type(raw: &str) -> &'static str {
         "tts" | "speech" => "tts",
         "judgment" => "judgment",
         _ => "chat",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime_ctx::StandaloneHostBridge;
+    use crate::schema::open_main_db_handle;
+    use axum::Router;
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+    use axum::routing::get;
+    use std::sync::Mutex;
+
+    fn make_test_provider_service(dir: &Path) -> Arc<ProviderCatalogService> {
+        let storage = Arc::new(StorageRuntime::start(dir.to_path_buf()).unwrap());
+        let handle = open_main_db_handle(&storage, None, Some(&[9u8; 32])).unwrap();
+        let ctx = Arc::new(CoreRuntimeContext::new(
+            dir.to_path_buf(),
+            dir.to_path_buf(),
+            dir.join("resources"),
+            "1.2.1-test".into(),
+            Some([9u8; 32]),
+            Arc::new(|_, _| {}),
+            Arc::new(StandaloneHostBridge),
+        ));
+        let oauth = Arc::new(OAuthManager::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            Arc::clone(&ctx),
+        ));
+        Arc::new(ProviderCatalogService::new(storage, handle, ctx, oauth))
+    }
+
+    #[test]
+    fn builtin_presets_include_seven_new_providers_atlas_utm_and_tokenflux() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_test_provider_service(tmp.path());
+        let providers = svc.list_providers_raw().unwrap();
+
+        let expected = [
+            ("dory2-metal", "dory2-metal", "http://127.0.0.1:8427/v1"),
+            ("fluence", "Fluence", "https://api.fluence.cloud/v1"),
+            ("beatapi", "BeatAPI", "https://api.beatapi.io/v1"),
+            ("gutsverse", "Guts Verse", "https://api.gutsverse.com/v1"),
+            ("ainestra", "Ainestra Cloud", "https://api.ainestracloud.com/v1"),
+            ("xindu", "Xindu", "https://xindu.xyz/v1"),
+            ("scenepond", "Scenepond", "https://open.scenepond.ai/v1"),
+        ];
+
+        for (id, name, base_url) in expected {
+            let p = providers
+                .iter()
+                .find(|p| p.id == id)
+                .unwrap_or_else(|| panic!("missing built-in provider {id}"));
+            assert_eq!(p.name, name);
+            assert_eq!(p.api_type, "openai-completions");
+            assert_eq!(p.base_url, base_url);
+            assert_eq!(p.api_key, "");
+            assert!(!p.enable);
+            assert!(!p.custom);
+            assert_eq!(
+                p.extra.pointer("/websites/defaultBaseUrl").and_then(Value::as_str),
+                Some(base_url)
+            );
+        }
+
+        let atlas = providers.iter().find(|p| p.id == "atlascloud").unwrap();
+        for field in ["official", "apiKey", "models"] {
+            let url = atlas
+                .extra
+                .pointer(&format!("/websites/{field}"))
+                .and_then(Value::as_str)
+                .unwrap();
+            assert!(
+                url.contains("utm_source=github&utm_medium=link&utm_campaign=deepchat"),
+                "atlascloud websites.{field} missing UTM params: {url}"
+            );
+        }
+
+        let tokenflux = providers.iter().find(|p| p.id == "tokenflux").unwrap();
+        assert_eq!(tokenflux.base_url, "https://tokenflux.ai/v1");
+    }
+
+    #[test]
+    fn new_api_base_url_normalization() {
+        assert_eq!(
+            normalize_new_api_openai_base_url("new-api", false, Some("")).unwrap(),
+            "https://www.newapi.ai/v1"
+        );
+        assert_eq!(
+            normalize_new_api_openai_base_url("new-api", false, Some("   ")).unwrap(),
+            "https://www.newapi.ai/v1"
+        );
+        assert_eq!(
+            normalize_new_api_openai_base_url("new-api", false, Some("/v1")).unwrap(),
+            "https://www.newapi.ai/v1"
+        );
+        assert_eq!(
+            normalize_new_api_openai_base_url("new-api", false, Some("/v1beta1/")).unwrap(),
+            "https://www.newapi.ai/v1"
+        );
+        assert_eq!(
+            normalize_new_api_openai_base_url("custom-new-api", true, Some(""))
+                .unwrap_err(),
+            "New API gateway URL is required"
+        );
+        assert_eq!(
+            normalize_new_api_openai_base_url("custom-new-api", true, Some("/v1"))
+                .unwrap_err(),
+            "New API gateway URL is required"
+        );
+        assert_eq!(
+            normalize_new_api_openai_base_url("new-api", true, Some("/v1beta"))
+                .unwrap_err(),
+            "New API gateway URL is required"
+        );
+        assert_eq!(
+            normalize_new_api_openai_base_url(
+                "custom-new-api",
+                true,
+                Some("https://gw.example.com/proxy/v1beta2/")
+            )
+            .unwrap(),
+            "https://gw.example.com/proxy/v1"
+        );
+        assert_eq!(
+            normalize_new_api_openai_base_url(
+                "new-api",
+                false,
+                Some("http://127.0.0.1:3000/v1/")
+            )
+            .unwrap(),
+            "http://127.0.0.1:3000/v1"
+        );
+        for bad in [
+            "ftp://gw.example.com/v1",
+            "https://user:pass@gw.example.com/v1",
+            "https://gw.example.com/v1?x=1",
+            "https://gw.example.com/v1#frag",
+            "not-a-url",
+        ] {
+            assert_eq!(
+                normalize_new_api_openai_base_url("new-api", false, Some(bad)).unwrap_err(),
+                "Invalid New API gateway URL",
+                "expected invalid for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn model_token_limits_and_derived_max_tokens_config() {
+        assert_eq!(resolve_model_token_limits(None, None), (1_000_000, 32_000));
+        assert_eq!(resolve_model_token_limits(Some(8_192), None), (8_192, 4_096));
+        assert_eq!(resolve_model_token_limits(Some(128_000), None), (128_000, 32_000));
+        assert_eq!(resolve_model_token_limits(Some(1), None), (1, 1));
+        assert_eq!(resolve_model_token_limits(None, Some(64_000)), (1_000_000, 64_000));
+        assert_eq!(resolve_derived_model_max_tokens(Some(64_000)), Some(32_000));
+        assert_eq!(resolve_derived_model_max_tokens(Some(0)), None);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_test_provider_service(tmp.path());
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let res = rt
+            .block_on(svc.handle_route(
+                "models.getConfig",
+                &json!({
+                    "providerId": "openai",
+                    "modelId": "unknown-custom-model",
+                    "routeOverride": { "endpointType": "openai-response", "ownedBy": "openai" }
+                }),
+            ))
+            .unwrap()
+            .unwrap();
+        assert_eq!(res["config"]["contextLength"], 1_000_000);
+        assert_eq!(res["config"]["maxTokens"], 32_000);
+        assert_eq!(res["config"]["derivedMaxTokens"], true);
+        assert_eq!(res["config"]["endpointType"], "openai-response");
+        assert_eq!(res["config"]["ownedBy"], "openai");
+
+        let pub_res = rt
+            .block_on(svc.handle_route(
+                "models.getPublicConfig",
+                &json!({ "providerId": "openai", "modelId": "unknown-custom-model" }),
+            ))
+            .unwrap()
+            .unwrap();
+        assert!(pub_res["config"].get("derivedMaxTokens").is_none());
+        assert!(pub_res["config"].get("ownedBy").is_none());
+
+        // Explicit user output clears derivedMaxTokens.
+        let _ = rt
+            .block_on(svc.handle_route(
+                "models.setConfig",
+                &json!({
+                    "providerId": "openai",
+                    "modelId": "unknown-custom-model",
+                    "config": {
+                        "contextLength": 64_000,
+                        "maxTokens": 48_000,
+                        "vision": false,
+                        "functionCall": true,
+                        "reasoning": false,
+                        "type": "chat"
+                    }
+                }),
+            ))
+            .unwrap()
+            .unwrap();
+        let explicit_res = rt
+            .block_on(svc.handle_route(
+                "models.getConfig",
+                &json!({ "providerId": "openai", "modelId": "unknown-custom-model" }),
+            ))
+            .unwrap()
+            .unwrap();
+        assert_eq!(explicit_res["config"]["contextLength"], 64_000);
+        assert_eq!(explicit_res["config"]["maxTokens"], 48_000);
+        assert!(explicit_res["config"].get("derivedMaxTokens").is_none());
+    }
+
+    #[test]
+    fn supported_endpoint_types_and_provider_discovery_filters() {
+        assert_eq!(
+            resolve_openai_catalog_endpoint_outcome(None, false, true),
+            EndpointFilterOutcome { include: true, model_type: None }
+        );
+        assert_eq!(
+            resolve_openai_catalog_endpoint_outcome(Some(&json!([])), false, true),
+            EndpointFilterOutcome { include: false, model_type: None }
+        );
+        assert_eq!(
+            resolve_openai_catalog_endpoint_outcome(Some(&json!(["chat/completions"])), false, true),
+            EndpointFilterOutcome { include: true, model_type: None }
+        );
+        assert_eq!(
+            resolve_openai_catalog_endpoint_outcome(Some(&json!(["openai-response"])), true, true),
+            EndpointFilterOutcome { include: true, model_type: None }
+        );
+        assert_eq!(
+            resolve_openai_catalog_endpoint_outcome(Some(&json!(["openai-response"])), false, true),
+            EndpointFilterOutcome { include: false, model_type: None }
+        );
+        assert_eq!(
+            resolve_openai_catalog_endpoint_outcome(Some(&json!(["openai"])), false, false),
+            EndpointFilterOutcome { include: true, model_type: None }
+        );
+        assert_eq!(
+            resolve_openai_catalog_endpoint_outcome(
+                Some(&json!(["openai", "image-generation"])),
+                false,
+                true
+            ),
+            EndpointFilterOutcome { include: false, model_type: None }
+        );
+        assert_eq!(
+            resolve_openai_catalog_endpoint_outcome(Some(&json!(["embeddings"])), false, true),
+            EndpointFilterOutcome { include: true, model_type: Some("embedding") }
+        );
+        assert_eq!(
+            resolve_openai_catalog_endpoint_outcome(Some(&json!(["embeddings"])), false, false),
+            EndpointFilterOutcome { include: false, model_type: None }
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_test_provider_service(tmp.path());
+
+        // dory2-metal discovery
+        let dory2 = svc.get_provider("dory2-metal").unwrap().unwrap();
+        let dory2_models = svc
+            .discover_models_from_payload(
+                &dory2,
+                &json!({
+                    "data": [
+                        {
+                            "id": "dory2-4b",
+                            "display_name": "Dory2 4B",
+                            "capabilities": ["chat", "tools", "reasoning"],
+                            "context_window": 32768,
+                            "max_output_tokens": 4096,
+                            "owned_by": "nemotron"
+                        },
+                        {
+                            "id": "embed-only",
+                            "capabilities": ["embeddings"],
+                            "context_window": 8192
+                        }
+                    ]
+                }),
+            )
+            .unwrap();
+        assert_eq!(dory2_models.len(), 1);
+        assert_eq!(dory2_models[0]["id"], "dory2-4b");
+        assert_eq!(dory2_models[0]["name"], "Dory2 4B");
+        assert_eq!(dory2_models[0]["contextLength"], 32768);
+        assert_eq!(dory2_models[0]["maxTokens"], 4096);
+        assert_eq!(dory2_models[0]["functionCall"], true);
+        assert_eq!(dory2_models[0]["reasoning"], true);
+        assert_eq!(dory2_models[0]["vision"], false);
+        assert_eq!(dory2_models[0]["ownedBy"], "nemotron");
+
+        // fluence discovery
+        let fluence = svc.get_provider("fluence").unwrap().unwrap();
+        let fluence_models = svc
+            .discover_models_from_payload(
+                &fluence,
+                &json!({
+                    "data": [
+                        { "id": "llama-3.3-70b", "protocols": ["chat/completions"] },
+                        { "id": "llama-3.3-70b", "protocols": ["chat/completions"] },
+                        { "id": "flux-image-gen", "protocols": ["chat/completions"] },
+                        { "id": "whisper-audio", "protocols": ["audio/transcriptions"] }
+                    ]
+                }),
+            )
+            .unwrap();
+        assert_eq!(fluence_models.len(), 1);
+        assert_eq!(fluence_models[0]["id"], "llama-3.3-70b");
+
+        // gutsverse allowlist discovery
+        let gutsverse = svc.get_provider("gutsverse").unwrap().unwrap();
+        let gutsverse_models = svc
+            .discover_models_from_payload(
+                &gutsverse,
+                &json!({
+                    "data": [
+                        { "id": "deepseek-v4-pro" },
+                        { "id": "glm-5.4" },
+                        { "id": "unlisted-model" }
+                    ]
+                }),
+            )
+            .unwrap();
+        assert_eq!(gutsverse_models.len(), 2);
+        assert_eq!(gutsverse_models[0]["id"], "deepseek-v4-pro");
+        assert_eq!(gutsverse_models[1]["id"], "glm-5.4");
+    }
+
+    #[test]
+    fn html_error_and_gateway_envelope_hardening() {
+        let html_err = format_provider_http_error_text(
+            "<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body>oops</body></html>",
+            "text/html; charset=utf-8",
+            502,
+            Some("Bad Gateway"),
+        );
+        assert_eq!(html_err, "HTTP 502: Bad Gateway");
+
+        assert!(parse_provider_json_response(
+            200,
+            Some("OK"),
+            "text/html",
+            "<!doctype html><html><body>Login</body></html>"
+        )
+        .is_err());
+
+        // Mislabeled valid JSON served with text/html is still accepted.
+        let mislabeled = parse_provider_json_response(
+            200,
+            Some("OK"),
+            "text/html",
+            r#"{"data":[{"id":"gpt-5"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(extract_model_record_array(&mislabeled).unwrap().len(), 1);
+
+        // HTTP 200 gateway error envelopes are rejected.
+        assert_eq!(
+            parse_provider_json_response(
+                200,
+                Some("OK"),
+                "application/json",
+                r#"{"error":{"message":"invalid key"}}"#
+            )
+            .unwrap_err(),
+            "invalid key"
+        );
+        assert_eq!(
+            parse_provider_json_response(
+                200,
+                Some("OK"),
+                "application/json",
+                r#"{"success":false,"message":"quota exceeded"}"#
+            )
+            .unwrap_err(),
+            "quota exceeded"
+        );
+    }
+
+    #[test]
+    fn catalog_freshness_prefers_newer_and_blocks_downgrade() {
+        let older = json!({ "updated_at": "2026-12-10T00:00:00Z", "fetched_at": 100 });
+        let newer = json!({ "updated_at": "2026-12-20T00:00:00Z", "fetched_at": 200 });
+        assert!(should_prefer_bundled_catalog(Some(&newer), Some(&older), Some(500)));
+        assert!(!should_prefer_bundled_catalog(Some(&older), Some(&newer), Some(50)));
+        assert!(should_reject_older_catalog_update(
+            Some("2026-12-20T00:00:00Z"),
+            Some("2026-12-10T00:00:00Z")
+        ));
+        assert!(!should_reject_older_catalog_update(
+            Some("2026-12-10T00:00:00Z"),
+            Some("2026-12-20T00:00:00Z")
+        ));
+    }
+
+    #[tokio::test]
+    async fn cross_origin_bounce_back_redirect_strips_credentials_permanently() {
+        let captured: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+
+        let listener_a = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_a = listener_a.local_addr().unwrap();
+        let listener_b = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_b = listener_b.local_addr().unwrap();
+
+        let cap_a = Arc::clone(&captured);
+        let url_b_bounce = format!("http://{addr_b}/bounce");
+        let app_a = Router::new()
+            .route(
+                "/v1/models",
+                get(move |headers: HeaderMap| {
+                    let cap = Arc::clone(&cap_a);
+                    let loc = url_b_bounce.clone();
+                    async move {
+                        let map: HashMap<String, String> = headers
+                            .iter()
+                            .filter_map(|(k, v)| {
+                                v.to_str().ok().map(|s| (k.as_str().to_lowercase(), s.to_string()))
+                            })
+                            .collect();
+                        cap.lock().unwrap().push(("hop1".into(), map));
+                        let mut resp_headers = HeaderMap::new();
+                        resp_headers.insert(
+                            axum::http::header::LOCATION,
+                            HeaderValue::from_str(&loc).unwrap(),
+                        );
+                        (StatusCode::FOUND, resp_headers, "")
+                    }
+                }),
+            )
+            .route(
+                "/v1/final",
+                get({
+                    let cap_final = Arc::clone(&captured);
+                    move |headers: HeaderMap| {
+                        let cap = Arc::clone(&cap_final);
+                        async move {
+                            let map: HashMap<String, String> = headers
+                                .iter()
+                                .filter_map(|(k, v)| {
+                                    v.to_str()
+                                        .ok()
+                                        .map(|s| (k.as_str().to_lowercase(), s.to_string()))
+                                })
+                                .collect();
+                            cap.lock().unwrap().push(("hop3_bounce_back".into(), map));
+                            (StatusCode::OK, r#"{"data":[{"id":"m1"}]}"#)
+                        }
+                    }
+                }),
+            );
+
+        let cap_b = Arc::clone(&captured);
+        let url_a_final = format!("http://{addr_a}/v1/final");
+        let app_b = Router::new().route(
+            "/bounce",
+            get(move |headers: HeaderMap| {
+                let cap = Arc::clone(&cap_b);
+                let loc = url_a_final.clone();
+                async move {
+                    let map: HashMap<String, String> = headers
+                        .iter()
+                        .filter_map(|(k, v)| {
+                            v.to_str().ok().map(|s| (k.as_str().to_lowercase(), s.to_string()))
+                        })
+                        .collect();
+                    cap.lock().unwrap().push(("hop2_cross_origin".into(), map));
+                    let mut resp_headers = HeaderMap::new();
+                    resp_headers.insert(
+                        axum::http::header::LOCATION,
+                        HeaderValue::from_str(&loc).unwrap(),
+                    );
+                    (StatusCode::FOUND, resp_headers, "")
+                }
+            }),
+        );
+
+        let srv_a = tokio::spawn(async move { axum::serve(listener_a, app_a).await.unwrap() });
+        let srv_b = tokio::spawn(async move { axum::serve(listener_b, app_b).await.unwrap() });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_test_provider_service(tmp.path());
+        let mut custom_headers = HashMap::new();
+        custom_headers.insert("X-Tenant-Secret".into(), "secret-tenant".into());
+        custom_headers.insert("x-api-key".into(), "extra-api-key".into());
+        let provider = ProviderRecord {
+            id: "xindu".into(),
+            name: "Xindu".into(),
+            api_type: "openai-completions".into(),
+            api_key: "sk-live-secret".into(),
+            base_url: format!("http://{addr_a}/v1"),
+            enable: true,
+            custom: false,
+            capability_provider_id: None,
+            custom_headers,
+            extra: json!({}),
+        };
+
+        let check = svc.test_connection_for_provider(&provider).await.unwrap();
+        assert_eq!(check["isOk"], true);
+
+        let hops = captured.lock().unwrap().clone();
+        assert_eq!(hops.len(), 3);
+        assert_eq!(
+            hops[0].1.get("authorization").map(String::as_str),
+            Some("Bearer sk-live-secret")
+        );
+        assert_eq!(
+            hops[0].1.get("x-tenant-secret").map(String::as_str),
+            Some("secret-tenant")
+        );
+        // Cross-origin hop AND bounce-back hop must NOT carry credentials or custom headers!
+        for hop in &hops[1..] {
+            assert!(!hop.1.contains_key("authorization"));
+            assert!(!hop.1.contains_key("x-api-key"));
+            assert!(!hop.1.contains_key("x-tenant-secret"));
+        }
+
+        srv_a.abort();
+        srv_b.abort();
+    }
+
+    #[tokio::test]
+    async fn gutsverse_key_check_and_dory2_keyless_loopback() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route(
+                "/v1/key",
+                get(|headers: HeaderMap| async move {
+                    if headers.get("authorization").and_then(|v| v.to_str().ok())
+                        == Some("Bearer gv-good-key")
+                    {
+                        (StatusCode::OK, r#"{"remainNum":10,"limit_remaining":"$10.00"}"#)
+                    } else {
+                        (StatusCode::UNAUTHORIZED, r#"{"error":{"message":"invalid api key"}}"#)
+                    }
+                }),
+            )
+            .route(
+                "/v1/models",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        r#"{"data":[{"id":"dory2-4b","capabilities":["chat"]}]}"#,
+                    )
+                }),
+            );
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_test_provider_service(tmp.path());
+
+        let gv_missing = ProviderRecord {
+            id: "gutsverse".into(),
+            name: "Guts Verse".into(),
+            api_type: "openai-completions".into(),
+            api_key: String::new(),
+            base_url: format!("http://{addr}/v1"),
+            enable: false,
+            custom: false,
+            capability_provider_id: None,
+            custom_headers: HashMap::new(),
+            extra: json!({}),
+        };
+        let res_missing = svc.test_connection_for_provider(&gv_missing).await.unwrap();
+        assert_eq!(res_missing["isOk"], false);
+
+        let gv_ok = ProviderRecord {
+            api_key: "gv-good-key".into(),
+            ..gv_missing.clone()
+        };
+        let res_ok = svc.test_connection_for_provider(&gv_ok).await.unwrap();
+        assert_eq!(res_ok["isOk"], true);
+        let key_status = svc.get_key_status_for_provider(&gv_ok).await.unwrap().unwrap();
+        assert_eq!(key_status["limit_remaining"], "$10.00");
+
+        let dory2 = ProviderRecord {
+            id: "dory2-metal".into(),
+            name: "dory2-metal".into(),
+            api_type: "openai-completions".into(),
+            api_key: String::new(),
+            base_url: format!("http://{addr}/v1"),
+            enable: false,
+            custom: false,
+            capability_provider_id: None,
+            custom_headers: HashMap::new(),
+            extra: json!({}),
+        };
+        assert!(is_keyless_local_provider(&dory2.id, &dory2.base_url));
+        assert!(!is_keyless_local_provider(
+            "dory2-metal",
+            "http://mac-studio.local:8427/v1"
+        ));
+        let dory2_res = svc.test_connection_for_provider(&dory2).await.unwrap();
+        assert_eq!(dory2_res["isOk"], true);
+
+        srv.abort();
     }
 }

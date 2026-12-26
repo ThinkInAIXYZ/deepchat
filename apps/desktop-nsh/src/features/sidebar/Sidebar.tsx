@@ -258,6 +258,15 @@ export function Sidebar() {
           <BaseButton
             testID="sidebar-new-chat-btn"
             accessibilityLabel={tr('common.newChat')}
+            tooltip={
+              <BaseTooltip
+                placement="right"
+                delay={200}
+                class="rounded-md bg-popover border border-border px-2 py-1"
+              >
+                <Text class="text-xs text-popover-foreground">{tr('common.newChat')}</Text>
+              </BaseTooltip>
+            }
             onPress={() => handleStartNewThread()}
             class="h-8 w-8 rounded-lg border border-sidebar-border bg-card items-center justify-center hover:bg-accent"
           >
@@ -266,6 +275,17 @@ export function Sidebar() {
           <BaseButton
             testID="sidebar-search-btn"
             accessibilityLabel={tr('chat.sidebar.searchCommand')}
+            tooltip={
+              <BaseTooltip
+                placement="right"
+                delay={200}
+                class="rounded-md bg-popover border border-border px-2 py-1"
+              >
+                <Text class="text-xs text-popover-foreground">
+                  {tr('chat.sidebar.searchCommand')}
+                </Text>
+              </BaseTooltip>
+            }
             onPress={() => commandPaletteOpen.set(true)}
             class="h-8 w-8 rounded-lg items-center justify-center hover:bg-sidebar-accent"
           >
@@ -276,6 +296,15 @@ export function Sidebar() {
             <BaseButton
               testID="sidebar-plugins-btn"
               accessibilityLabel={tr('routes.plugins')}
+              tooltip={
+                <BaseTooltip
+                  placement="right"
+                  delay={200}
+                  class="rounded-md bg-popover border border-border px-2 py-1"
+                >
+                  <Text class="text-xs text-popover-foreground">{tr('routes.plugins')}</Text>
+                </BaseTooltip>
+              }
               selected={pluginsHubOpen()}
               onPress={() => pluginsHubOpen.set(true)}
               class={
@@ -289,6 +318,17 @@ export function Sidebar() {
             <BaseButton
               testID="sidebar-theme-btn"
               accessibilityLabel={tr('chat.sidebar.themeToggle')}
+              tooltip={
+                <BaseTooltip
+                  placement="right"
+                  delay={200}
+                  class="rounded-md bg-popover border border-border px-2 py-1"
+                >
+                  <Text class="text-xs text-popover-foreground">
+                    {`${tr('chat.sidebar.themeToggle')} · ${themeModeLabel()}`}
+                  </Text>
+                </BaseTooltip>
+              }
               onPress={cycleThemePreference}
               class="h-8 w-8 rounded-lg items-center justify-center hover:bg-sidebar-accent"
             >
@@ -297,6 +337,17 @@ export function Sidebar() {
             <BaseButton
               testID="toggle-sidebar-btn"
               accessibilityLabel={tr('chat.sidebar.expandSidebar')}
+              tooltip={
+                <BaseTooltip
+                  placement="right"
+                  delay={200}
+                  class="rounded-md bg-popover border border-border px-2 py-1"
+                >
+                  <Text class="text-xs text-popover-foreground">
+                    {tr('chat.sidebar.expandSidebar')}
+                  </Text>
+                </BaseTooltip>
+              }
               onPress={toggleSidebar}
               class="h-8 w-8 rounded-lg items-center justify-center hover:bg-sidebar-accent"
             >
@@ -305,6 +356,15 @@ export function Sidebar() {
             <BaseButton
               testID="sidebar-settings-btn"
               accessibilityLabel={tr('routes.settings')}
+              tooltip={
+                <BaseTooltip
+                  placement="right"
+                  delay={200}
+                  class="rounded-md bg-popover border border-border px-2 py-1"
+                >
+                  <Text class="text-xs text-popover-foreground">{tr('routes.settings')}</Text>
+                </BaseTooltip>
+              }
               onPress={() => openSettingsSection('overview')}
               class="h-8 w-8 rounded-lg items-center justify-center hover:bg-sidebar-accent"
             >

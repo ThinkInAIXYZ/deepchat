@@ -464,6 +464,20 @@ impl ToolsAndToolchainsService {
             return Err("invalid executable path".into());
         }
         let started = std::time::Instant::now();
+        // Prepend resolved DeepChat-managed/bundled/custom toolchain bin dirs to PATH so agent
+        // shell commands automatically find `node`, `npm`, `npx`, `uv`, `uvx`, and `cloudflared`.
+        let effective_path = self.augmented_path_env(
+            extra_env
+                .get("PATH")
+                .or_else(|| extra_env.get("Path"))
+                .map(String::as_str),
+        );
+        #[cfg(windows)]
+        let resolved_program_buf = resolve_windows_program_with_path(program, Some(&effective_path))
+            .map_err(|e| format!("failed resolving `{program}`: {e}"))?;
+        #[cfg(windows)]
+        let mut cmd = Command::new(&resolved_program_buf);
+        #[cfg(not(windows))]
         let mut cmd = Command::new(program);
         cmd.args(args)
             .stdin(Stdio::null())
@@ -487,14 +501,6 @@ impl ToolsAndToolchainsService {
                 cmd.env(key, val);
             }
         }
-        // Prepend resolved DeepChat-managed/bundled/custom toolchain bin dirs to PATH so agent
-        // shell commands automatically find `node`, `npm`, `npx`, `uv`, `uvx`, and `cloudflared`.
-        let effective_path = self.augmented_path_env(
-            extra_env
-                .get("PATH")
-                .or_else(|| extra_env.get("Path"))
-                .map(String::as_str),
-        );
         if !effective_path.is_empty() {
             cmd.env("PATH", &effective_path);
             #[cfg(windows)]
@@ -2827,7 +2833,7 @@ impl ToolsAndToolchainsService {
                     std::fs::create_dir_all(parent)
                         .map_err(|e| format!("failed creating parent directory: {e}"))?;
                 }
-                std::fs::write(&safe_path, content)
+                write_file_nofollow(&safe_path, content.as_bytes())
                     .map_err(|e| format!("write_file failed: {e}"))?;
                 Ok(json!({
                     "path": safe_path.display().to_string(),
@@ -2866,7 +2872,7 @@ impl ToolsAndToolchainsService {
                 } else {
                     existing.replacen(old_text, new_text, 1)
                 };
-                std::fs::write(&safe_path, &updated)
+                write_file_nofollow(&safe_path, updated.as_bytes())
                     .map_err(|e| format!("edit_text write failed: {e}"))?;
                 Ok(json!({
                     "path": safe_path.display().to_string(),
@@ -3039,10 +3045,16 @@ impl ToolsAndToolchainsService {
                         || cmd.contains('<'))
                 {
                     #[cfg(windows)]
-                    let (prog, sh_args) = ("cmd.exe", vec!["/C".to_string(), cmd.to_string()]);
+                    let (prog, sh_args) = (
+                        resolve_windows_program("cmd.exe")?.to_string_lossy().into_owned(),
+                        vec!["/C".to_string(), cmd.to_string()],
+                    );
                     #[cfg(not(windows))]
-                    let (prog, sh_args) = ("/bin/sh", vec!["-c".to_string(), cmd.to_string()]);
-                    self.exec_direct(prog, &sh_args, cwd.as_deref(), &extra_env, timeout)
+                    let (prog, sh_args) = (
+                        "/bin/sh".to_string(),
+                        vec!["-c".to_string(), cmd.to_string()],
+                    );
+                    self.exec_direct(&prog, &sh_args, cwd.as_deref(), &extra_env, timeout)
                         .await?
                 } else {
                     let rewritten = self.rewrite_command(cmd);
@@ -3434,30 +3446,252 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
     ]
 }
 
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd"
+))]
+const O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const O_NOFOLLOW: i32 = 0x10000;
+#[cfg(all(target_os = "linux", not(any(target_arch = "aarch64", target_arch = "arm"))))]
+const O_NOFOLLOW: i32 = 0x20000;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "linux"
+    ))
+))]
+const O_NOFOLLOW: i32 = 0x0100;
+
+/// Writes `bytes` to `path` without following symlinks (`O_NOFOLLOW` on Unix + `lstat` guard).
+pub(crate) fn write_file_nofollow(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "refusing to write through symbolic link",
+            ));
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(O_NOFOLLOW);
+    }
+    let mut file = opts.open(path)?;
+    file.write_all(bytes)?;
+    file.flush()
+}
+
+pub(crate) fn is_fully_qualified_windows_path(value: &str) -> bool {
+    let slash_norm = value.replace('/', "\\");
+    let lower = slash_norm.to_ascii_lowercase();
+    let plain = if lower.starts_with("\\\\?\\unc\\") {
+        format!("\\\\{}", &slash_norm[8..])
+    } else if lower.starts_with("\\\\?\\")
+        && slash_norm.len() >= 7
+        && slash_norm.as_bytes()[4].is_ascii_alphabetic()
+        && slash_norm.as_bytes()[5] == b':'
+        && slash_norm.as_bytes()[6] == b'\\'
+    {
+        slash_norm[4..].to_string()
+    } else {
+        slash_norm
+    };
+    let bytes = plain.as_bytes();
+    // Drive-qualified: `C:\...`
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes[2] == b'\\'
+    {
+        return true;
+    }
+    // UNC path: `\\server\share` (excluding device namespaces `\\?\` and `\\.\`)
+    if let Some(rest) = plain.strip_prefix("\\\\") {
+        if rest.starts_with("?\\") || rest.starts_with(".\\") {
+            return false;
+        }
+        let mut parts = rest.split('\\');
+        let server = parts.next().unwrap_or("");
+        let share = parts.next().unwrap_or("");
+        return !server.is_empty() && !share.is_empty();
+    }
+    false
+}
+
+fn join_windows_path(base: &str, segments: &[&str]) -> PathBuf {
+    let mut out = base.trim_end_matches(['\\', '/']).to_string();
+    for seg in segments {
+        if !seg.is_empty() {
+            out.push('\\');
+            out.push_str(seg.trim_start_matches(['\\', '/']));
+        }
+    }
+    PathBuf::from(out)
+}
+
+/// Resolves a Windows executable without falling back to CWD-before-PATH search.
+pub fn resolve_windows_program(name: &str) -> Result<PathBuf, String> {
+    resolve_windows_program_with_path(name, None)
+}
+
+pub(crate) fn resolve_windows_program_with_path(
+    name: &str,
+    path_override: Option<&str>,
+) -> Result<PathBuf, String> {
+    let system_root = std::env::var("SystemRoot")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("windir").ok().filter(|s| !s.trim().is_empty()));
+    let env_path = path_override.map(String::from).or_else(|| {
+        std::env::var("Path")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .or_else(|| std::env::var("PATH").ok())
+    });
+    resolve_windows_program_with(
+        name,
+        system_root.as_deref(),
+        env_path.as_deref(),
+        |candidate| match std::fs::metadata(candidate) {
+            Ok(meta) => Ok(meta.is_file()),
+            Err(err) => Err(err.kind()),
+        },
+    )
+}
+
+pub(crate) fn resolve_windows_program_with<F>(
+    name: &str,
+    system_root: Option<&str>,
+    path_env: Option<&str>,
+    mut is_file: F,
+) -> Result<PathBuf, String>
+where
+    F: FnMut(&Path) -> Result<bool, std::io::ErrorKind>,
+{
+    if is_fully_qualified_windows_path(name) {
+        return Ok(PathBuf::from(name));
+    }
+    let root = system_root
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("C:\\Windows");
+    let root_bytes = root.as_bytes();
+    if !(root_bytes.len() >= 3
+        && root_bytes[0].is_ascii_alphabetic()
+        && root_bytes[1] == b':'
+        && matches!(root_bytes[2], b'\\' | b'/'))
+    {
+        return Err("Invalid Windows system directory".into());
+    }
+    if name.eq_ignore_ascii_case("cmd.exe") {
+        return Ok(join_windows_path(root, &["System32", "cmd.exe"]));
+    }
+    if name.eq_ignore_ascii_case("powershell.exe") {
+        return Ok(join_windows_path(
+            root,
+            &["System32", "WindowsPowerShell", "v1.0", "powershell.exe"],
+        ));
+    }
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    {
+        return Err("Expected an executable name or absolute path".into());
+    }
+    let file = if name.to_ascii_lowercase().ends_with(".exe") {
+        name.to_string()
+    } else {
+        format!("{name}.exe")
+    };
+    for entry in path_env.unwrap_or("").split(';') {
+        let trimmed = entry.trim();
+        let directory = trimmed
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(trimmed);
+        if !is_fully_qualified_windows_path(directory) {
+            continue;
+        }
+        let candidate = join_windows_path(directory, &[&file]);
+        match is_file(&candidate) {
+            Ok(true) => return Ok(candidate),
+            Ok(false) => continue,
+            Err(
+                std::io::ErrorKind::NotFound
+                | std::io::ErrorKind::PermissionDenied
+                | std::io::ErrorKind::NotADirectory,
+            ) => continue,
+            Err(other) => {
+                return Err(format!(
+                    "Failed checking Windows PATH candidate `{}`: {other:?}",
+                    candidate.display()
+                ));
+            }
+        }
+    }
+    Err(format!("Executable not found on the Windows PATH: {name}"))
+}
+
 fn normalize_for_boundary(path: &Path, allow_create: bool) -> Result<PathBuf, String> {
-    if path.exists() {
-        return std::fs::canonicalize(path)
-            .map_err(|e| format!("failed resolving path `{}`: {e}", path.display()));
+    // Use `symlink_metadata` (`lstat`), NOT `Path::exists()`, so dangling symlinks stop the
+    // walk and fail `canonicalize()` instead of resolving via their parent directory!
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {
+            return std::fs::canonicalize(path)
+                .map_err(|e| format!("failed resolving path `{}`: {e}", path.display()));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !allow_create {
+                return Err(format!("path does not exist: {}", path.display()));
+            }
+        }
+        Err(e) => {
+            return Err(format!("failed inspecting path `{}`: {e}", path.display()));
+        }
     }
-    if !allow_create {
-        return Err(format!("path does not exist: {}", path.display()));
-    }
-    // Walk up until we find an existing ancestor, canonicalize it, and safely re-append normalized tail.
+
+    // Walk up until we find an ancestor that exists per `lstat`, canonicalize it, and safely
+    // re-append only verified absent normal tail components.
     let mut tail_parts: Vec<std::ffi::OsString> = Vec::new();
     let mut cur = path.to_path_buf();
-    while !cur.exists() {
-        let Some(name) = cur.file_name() else {
-            return Err(format!("cannot resolve ancestor for {}", path.display()));
-        };
-        if name == ".." {
-            return Err("parent traversal not allowed in non-existent target".into());
+    loop {
+        match std::fs::symlink_metadata(&cur) {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let Some(name) = cur.file_name() else {
+                    return Err(format!("cannot resolve ancestor for {}", path.display()));
+                };
+                if name == ".." {
+                    return Err("parent traversal not allowed in non-existent target".into());
+                }
+                tail_parts.push(name.to_os_string());
+                let Some(parent) = cur.parent() else {
+                    return Err(format!("cannot resolve ancestor for {}", path.display()));
+                };
+                if parent == cur {
+                    return Err(format!("cannot resolve ancestor for {}", path.display()));
+                }
+                cur = parent.to_path_buf();
+            }
+            Err(e) => {
+                return Err(format!("failed inspecting ancestor `{}`: {e}", cur.display()));
+            }
         }
-        tail_parts.push(name.to_os_string());
-        let Some(parent) = cur.parent() else {
-            break;
-        };
-        cur = parent.to_path_buf();
     }
+
     let mut resolved = std::fs::canonicalize(&cur)
         .map_err(|e| format!("failed resolving ancestor `{}`: {e}", cur.display()))?;
     for part in tail_parts.into_iter().rev() {
@@ -5006,5 +5240,111 @@ mod tests {
         assert_eq!(err.reason, "checksum_mismatch");
         assert!(!bad_partial.exists(), "Corrupt .partial must be deleted");
         assert!(!bad_dest.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dangling_symlink_and_nofollow_block_workspace_escape() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("workspace");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let svc = make_test_tools(tmp.path());
+
+        // 1. Dangling symlink pointing outside workspace MUST be rejected by normalize_for_boundary & write_file
+        let outside_new = outside.join("escaped.txt");
+        let dangling_link = ws.join("dangling.txt");
+        symlink(&outside_new, &dangling_link).unwrap();
+
+        assert!(normalize_for_boundary(&dangling_link, true).is_err());
+        let write_res = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws.to_str().unwrap()),
+                "write_file",
+                &json!({ "path": "dangling.txt", "content": "pwned" }),
+            )
+            .await;
+        assert!(write_res.is_err(), "dangling symlink write must be rejected");
+        assert!(!outside_new.exists(), "must never create file outside workspace");
+
+        // 2. Dangling directory symlink ancestor MUST also fail closed
+        let dangling_dir = ws.join("dangling-dir");
+        symlink(outside.join("nonexistent-dir"), &dangling_dir).unwrap();
+        assert!(normalize_for_boundary(&dangling_dir.join("child.txt"), true).is_err());
+
+        // 3. write_file_nofollow refuses writing directly through an existing symlink
+        let real_inside = ws.join("real.txt");
+        std::fs::write(&real_inside, "original").unwrap();
+        let sym_inside = ws.join("alias.txt");
+        symlink(&real_inside, &sym_inside).unwrap();
+        assert!(write_file_nofollow(&sym_inside, b"overwritten").is_err());
+        assert_eq!(std::fs::read_to_string(&real_inside).unwrap(), "original");
+
+        // 4. Legitimate new file inside workspace still succeeds
+        let ok_res = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws.to_str().unwrap()),
+                "write_file",
+                &json!({ "path": "subdir/ok.txt", "content": "hello" }),
+            )
+            .await
+            .expect("legitimate write should succeed");
+        assert_eq!(ok_res["written"], json!(true));
+        assert_eq!(std::fs::read_to_string(ws.join("subdir/ok.txt")).unwrap(), "hello");
+    }
+
+    #[test]
+    fn resolve_windows_program_guards_system_shells_and_path_entries() {
+        let cmd = resolve_windows_program_with("cmd.exe", Some("D:\\Windows"), None, |_| Ok(false))
+            .unwrap();
+        assert_eq!(cmd, PathBuf::from("D:\\Windows\\System32\\cmd.exe"));
+
+        let ps = resolve_windows_program_with(
+            "powershell.exe",
+            Some("C:\\Windows"),
+            None,
+            |_| Ok(false),
+        )
+        .unwrap();
+        assert_eq!(
+            ps,
+            PathBuf::from("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
+        );
+
+        // Fully-qualified drive and UNC paths pass through unchanged
+        assert_eq!(
+            resolve_windows_program_with("C:\\Tools\\git.exe", None, None, |_| Ok(false)).unwrap(),
+            PathBuf::from("C:\\Tools\\git.exe")
+        );
+        assert_eq!(
+            resolve_windows_program_with("\\\\server\\share\\tool.exe", None, None, |_| Ok(false))
+                .unwrap(),
+            PathBuf::from("\\\\server\\share\\tool.exe")
+        );
+
+        // Drive-relative and CWD entries in PATH are skipped; only fully-qualified PATH entries are checked
+        let mut probed: Vec<String> = Vec::new();
+        let resolved = resolve_windows_program_with(
+            "git",
+            Some("C:\\Windows"),
+            Some(".;relative\\bin;\\drive-relative;\"C:\\Program Files\\Git\\cmd\";\\\\files\\bin"),
+            |p| {
+                let s = p.to_string_lossy().into_owned();
+                probed.push(s.clone());
+                Ok(s == "C:\\Program Files\\Git\\cmd\\git.exe")
+            },
+        )
+        .unwrap();
+        assert_eq!(resolved, PathBuf::from("C:\\Program Files\\Git\\cmd\\git.exe"));
+        assert_eq!(probed, vec!["C:\\Program Files\\Git\\cmd\\git.exe"]);
+
+        // Invalid SystemRoot and bare path-traversal names are rejected
+        assert!(resolve_windows_program_with("cmd.exe", Some("relative"), None, |_| Ok(false)).is_err());
+        assert!(resolve_windows_program_with("..\\evil.exe", Some("C:\\Windows"), None, |_| Ok(true)).is_err());
     }
 }

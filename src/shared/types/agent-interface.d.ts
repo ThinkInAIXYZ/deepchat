@@ -89,6 +89,7 @@ export interface SessionGenerationSettings {
   verbosity?: Verbosity
   imageGeneration?: ImageGenerationOptions
   videoGeneration?: VideoGenerationOptions
+  persistedMaxTokens?: number | null
 }
 
 export interface AgentTapeInfo {
@@ -434,6 +435,8 @@ export interface MessageMetadata {
     revision?: number
     turnId?: string
     imported?: boolean
+    /** Persisted native scheduler provenance; never set for normal user input. */
+    nonOperator?: boolean
     source?: DimTimelinePosition
   }
   acp?: { remoteSessionId: string; turnId?: string; historyDigest?: string }

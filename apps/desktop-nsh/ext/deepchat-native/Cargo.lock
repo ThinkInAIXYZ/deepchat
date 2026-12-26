@@ -858,6 +858,7 @@ dependencies = [
  "croner",
  "deepchat-infra",
  "deepchat-storage",
+ "encoding_rs",
  "futures-util",
  "hmac 0.12.1",
  "html-escape",

@@ -28,6 +28,7 @@ export interface InputProps {
   inputRef?: (ref: InputRef) => void
   onChange?: (value: string) => void
   onSubmit?: (text: string) => void
+  onCompositionChange?: (event: { composing: boolean; text: string }) => void
   onKeyDown?: (event: KeyEvent) => void
   onFocus?: () => void
   onBlur?: () => void
@@ -35,6 +36,7 @@ export interface InputProps {
 
 export function Input(props: InputProps) {
   const revealed = signal(false)
+  let isComposing = false
 
   return (
     <View class={`gap-1 ${props.class ?? ''}`} style={props.style}>
@@ -61,10 +63,20 @@ export function Input(props: InputProps) {
           testID={props.testID}
           class="flex-1 min-w-0 text-sm text-foreground"
           onChange={(e) => props.onChange?.(e.value)}
-          onSubmit={(e) => props.onSubmit?.(e.text)}
+          onCompositionChange={(e) => {
+            isComposing = Boolean(e.composing)
+            props.onCompositionChange?.(e)
+          }}
+          onSubmit={(e) => {
+            if (isComposing) return
+            props.onSubmit?.(e.text)
+          }}
           onKeyDown={(e) => props.onKeyDown?.(e)}
           onFocus={() => props.onFocus?.()}
-          onBlur={() => props.onBlur?.()}
+          onBlur={() => {
+            isComposing = false
+            props.onBlur?.()
+          }}
         />
         <If when={Boolean(props.masked)}>
           <BaseButton

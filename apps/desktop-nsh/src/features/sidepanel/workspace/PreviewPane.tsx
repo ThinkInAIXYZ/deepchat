@@ -1,7 +1,7 @@
 import { cleanup, effect, Image, signal, Text, View, WebView } from 'nsh'
 import { TextView } from 'nsh/base'
 import type { WorkspaceFilePreview } from '@shared/types/workspace'
-import { coreStatus, createWorkspaceClient, SandboxServer } from '../../../api'
+import { coreStatus, createDeviceClient, createWorkspaceClient, SandboxServer } from '../../../api'
 import { Badge, Button, EmptyState, Skeleton, tr } from '../../../ui'
 
 export interface PreviewPaneProps {
@@ -107,6 +107,33 @@ function utf8ToBase64(text: string): string {
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
   }
   return btoa(binary)
+}
+
+function base64ToUtf8(base64: string): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(base64, 'base64').toString('utf-8')
+  }
+  const binary = atob(base64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  return new TextDecoder().decode(bytes)
+}
+
+function ensureSvgNamespaces(markup: string): string {
+  return markup.trim().replace(/^<svg\b(?:[^"'>]|"[^"]*"|'[^']*')*>/i, (root) => {
+    // Quoted values can contain both ">" and text resembling a namespace declaration.
+    const attributes = root.replace(/"[^"]*"|'[^']*'/g, '')
+    let namespaces = ''
+    if (!/\sxmlns\s*=/.test(attributes)) {
+      namespaces += ' xmlns="http://www.w3.org/2000/svg"'
+    }
+    if (/\sxlink:/.test(markup) && !/\sxmlns:xlink\s*=/.test(attributes)) {
+      namespaces += ' xmlns:xlink="http://www.w3.org/1999/xlink"'
+    }
+    return root.slice(0, 4) + namespaces + root.slice(4)
+  })
 }
 
 function openFileExternally(filePath: string): void {
@@ -401,23 +428,35 @@ function SvgSandboxPreview(props: { filePath: string; preview: WorkspaceFilePrev
 
       void (async () => {
         try {
-          let base64 = ''
+          let rawSvg = ''
           if (coreStatus().state === 'ready') {
             const result = await createWorkspaceClient().readFileBase64(
               filePath,
               MAX_INLINE_SVG_BYTES
             )
             if (disposed || seq !== loadSeq) return
-            base64 = result.base64
+            rawSvg = result.base64 ? base64ToUtf8(result.base64) : (preview?.content ?? '')
           } else if (preview?.content) {
-            base64 = utf8ToBase64(preview.content)
+            rawSvg = preview.content
           }
 
-          if (!base64) {
+          if (!rawSvg.trim()) {
             errorMessage.set(tr('chat.workspace.files.contextMenu.openFailed'))
             return
           }
 
+          let svgMarkup = rawSvg
+          if (coreStatus().state === 'ready') {
+            const sanitized = await createDeviceClient().sanitizeSvgContent(rawSvg)
+            if (disposed || seq !== loadSeq) return
+            if (!sanitized) {
+              errorMessage.set(tr('chat.workspace.files.contextMenu.openFailed'))
+              return
+            }
+            svgMarkup = sanitized
+          }
+
+          const base64 = utf8ToBase64(ensureSvgNamespaces(svgMarkup))
           const html = buildSvgSandboxHtml(base64, preview?.name ?? filePath)
           const fallbackOrigin = SandboxServer.origin()
           const raw = SandboxServer.registerView(viewId, 'html', html, SVG_SANDBOX_CSP)

@@ -9,6 +9,7 @@ use crate::schema::now_ms;
 use crate::sessions::{CoreEventSink, SessionService};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::Path;
@@ -46,7 +47,7 @@ pub struct ToolInteractionDecision {
 
 struct PendingInteractionEntry {
     session_id: String,
-    tool_name: String,
+    remember_key: String,
     permission_request_id: String,
     tx: oneshot::Sender<ToolInteractionDecision>,
 }
@@ -695,10 +696,12 @@ impl ChatService {
                             let policy = tool_policy_checker
                                 .as_ref()
                                 .and_then(|checker| checker(&tc.name));
+                            let remember_key =
+                                tool_approval_remember_key(&tc.name, &tc.arguments);
                             let already_remembered = remembered_tools
                                 .lock()
                                 .ok()
-                                .and_then(|g| g.get(&sid).map(|s| s.contains(&tc.name)))
+                                .and_then(|g| g.get(&sid).map(|s| s.contains(&remember_key)))
                                 .unwrap_or(false);
                             let block_id = format!("{msg_id_clone}-tc-{step}-{tc_idx}");
                             let tc_started_ts = now_ms();
@@ -765,7 +768,9 @@ impl ChatService {
                                 .await;
                                 if decision.approved && decision.remember_for_session {
                                     if let Ok(mut g) = remembered_tools.lock() {
-                                        g.entry(sid.clone()).or_default().insert(tc.name.clone());
+                                        g.entry(sid.clone())
+                                            .or_default()
+                                            .insert(remember_key.clone());
                                     }
                                 }
                                 decision.approved
@@ -1231,7 +1236,7 @@ impl ChatService {
                         if let Ok(mut g) = self.remembered_tools_by_session.lock() {
                             g.entry(entry.session_id)
                                 .or_default()
-                                .insert(entry.tool_name);
+                                .insert(entry.remember_key);
                         }
                     }
                     let _ = entry.tx.send(ToolInteractionDecision {
@@ -1875,7 +1880,7 @@ async fn request_tool_approval(
             tc.id.clone(),
             PendingInteractionEntry {
                 session_id: session_id.to_string(),
-                tool_name: tc.name.clone(),
+                remember_key: tool_approval_remember_key(&tc.name, &tc.arguments),
                 permission_request_id: perm_req_id.clone(),
                 tx,
             },
@@ -2334,4 +2339,70 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> (String, bool) {
         end -= 1;
     }
     (s[..end].to_string(), true)
+}
+
+/// Computes a session approval key for a tool call.
+/// For shell execution tools (`exec` / `exec_command`), binds session approval strictly to the
+/// SHA-256 hash of the exact command (never bare `"exec"`), preventing one remembered command
+/// from auto-approving unrelated shell commands (#2760).
+pub(crate) fn tool_approval_remember_key(tool_name: &str, tool_args: &str) -> String {
+    if matches!(tool_name, "exec" | "exec_command") {
+        let canonical = extract_exec_approval_signature(tool_args);
+        let digest = sha256_hex(canonical.trim());
+        return format!("exec:{digest}");
+    }
+    tool_name.to_string()
+}
+
+fn extract_exec_approval_signature(tool_args: &str) -> String {
+    if let Ok(val) = serde_json::from_str::<Value>(tool_args) {
+        if let Some(cmd) = val.get("command").and_then(Value::as_str) {
+            let args: Vec<&str> = val
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            if args.is_empty() {
+                return cmd.trim().to_string();
+            }
+            return format!("{}\0{}", cmd.trim(), args.join("\0"));
+        }
+    }
+    tool_args.trim().to_string()
+}
+
+fn sha256_hex(input: &str) -> String {
+    let digest = Sha256::digest(input.as_bytes());
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exec_remember_key_hashes_exact_command_and_never_uses_bare_exec() {
+        let k1 = tool_approval_remember_key("exec", r#"{"command":"ls -la"}"#);
+        let k1_trimmed = tool_approval_remember_key("exec", r#"{"command":"  ls -la  "}"#);
+        let k2 = tool_approval_remember_key("exec", r#"{"command":"rm -rf /tmp/foo"}"#);
+        let k3 = tool_approval_remember_key("exec", r#"{"command":"rm","args":["a.txt"]}"#);
+        let k4 = tool_approval_remember_key("exec", r#"{"command":"rm","args":["-rf","/"]}"#);
+
+        assert!(k1.starts_with("exec:"));
+        assert_ne!(k1, "exec");
+        assert_eq!(k1.len(), "exec:".len() + 64);
+        assert_eq!(k1, k1_trimmed);
+        assert_ne!(k1, k2);
+        assert_ne!(k3, k4);
+
+        // Non-exec tools remain scoped cleanly by tool name
+        assert_eq!(
+            tool_approval_remember_key("write_file", r#"{"path":"a.txt"}"#),
+            "write_file"
+        );
+    }
 }

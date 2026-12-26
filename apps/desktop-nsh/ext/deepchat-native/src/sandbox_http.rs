@@ -35,6 +35,34 @@ pub struct SandboxHttpServer {
 
 const DEFAULT_CSP: &str = "default-src 'self' 'unsafe-inline' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
+const SENSITIVE_WORKSPACE_PATTERNS: &[&str] = &[
+    ".env",
+    ".pem",
+    ".key",
+    "credentials",
+    "secret",
+    "password",
+];
+
+fn is_sensitive_workspace_path(rel_path: &str) -> bool {
+    let normalized = rel_path.replace('\\', "/").to_ascii_lowercase();
+    let trimmed = normalized.trim_start_matches("./").trim_start_matches('/');
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed == ".env.example" {
+        return false;
+    }
+    if let Some(parent) = trimmed.strip_suffix("/.env.example") {
+        if !SENSITIVE_WORKSPACE_PATTERNS.iter().any(|p| parent.contains(p)) {
+            return false;
+        }
+    }
+    SENSITIVE_WORKSPACE_PATTERNS
+        .iter()
+        .any(|p| trimmed.contains(p))
+}
+
 impl SandboxHttpServer {
     pub fn start() -> Result<Self, String> {
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -392,6 +420,15 @@ fn handle_connection(
             )
         }
         SandboxContent::Directory(root) => {
+            if is_sensitive_workspace_path(&rel_path) {
+                return write_http_response(
+                    &mut stream,
+                    "403 Forbidden",
+                    "text/plain; charset=utf-8",
+                    &entry.csp,
+                    b"Sensitive file access blocked",
+                );
+            }
             let joined = root.join(Path::new(&rel_path));
             let canon = match fs::canonicalize(&joined) {
                 Ok(p) => p,
@@ -412,6 +449,19 @@ fn handle_connection(
                     "text/plain; charset=utf-8",
                     &entry.csp,
                     b"Path escape rejected",
+                );
+            }
+            let canon_rel = canon
+                .strip_prefix(&root)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| rel_path.clone());
+            if is_sensitive_workspace_path(&canon_rel) {
+                return write_http_response(
+                    &mut stream,
+                    "403 Forbidden",
+                    "text/plain; charset=utf-8",
+                    &entry.csp,
+                    b"Sensitive file access blocked",
                 );
             }
             let data = match fs::read(&canon) {
@@ -511,5 +561,54 @@ mod tests {
 
         let bad_token = format!("{}/view/pdf-1/wrong/document.pdf", server.origin());
         assert!(http_get(&bad_token).starts_with("HTTP/1.1 403 Forbidden"));
+    }
+
+    #[test]
+    fn directory_sandbox_blocks_sensitive_files_and_allows_env_example() {
+        let dir = std::env::temp_dir().join(format!(
+            "deepchat-sandbox-sec-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(dir.join("tls")).unwrap();
+        fs::write(dir.join("index.html"), "<h1>Safe</h1>").unwrap();
+        fs::write(dir.join(".env"), "TOKEN=secret").unwrap();
+        fs::write(dir.join(".env.example"), "TOKEN=example").unwrap();
+        fs::write(dir.join("tls/server.pem"), "PRIVATE").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join(".env"), dir.join("public.txt")).unwrap();
+
+        let server = SandboxHttpServer::start().unwrap();
+        let reg = server
+            .register_view(
+                "dir-1".into(),
+                "dir",
+                dir.to_string_lossy().into_owned(),
+                None,
+            )
+            .unwrap();
+        let token = reg["token"].as_str().unwrap();
+
+        let ok_html = http_get(&format!("{}/view/dir-1/{token}/index.html", server.origin()));
+        assert!(ok_html.starts_with("HTTP/1.1 200 OK"));
+
+        let ok_example = http_get(&format!("{}/view/dir-1/{token}/.env.example", server.origin()));
+        assert!(ok_example.starts_with("HTTP/1.1 200 OK"));
+
+        let blocked_env = http_get(&format!("{}/view/dir-1/{token}/.env", server.origin()));
+        assert!(blocked_env.starts_with("HTTP/1.1 403 Forbidden"));
+
+        let blocked_pem = http_get(&format!("{}/view/dir-1/{token}/tls/server.pem", server.origin()));
+        assert!(blocked_pem.starts_with("HTTP/1.1 403 Forbidden"));
+
+        #[cfg(unix)]
+        {
+            let blocked_sym = http_get(&format!("{}/view/dir-1/{token}/public.txt", server.origin()));
+            assert!(blocked_sym.starts_with("HTTP/1.1 403 Forbidden"));
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
