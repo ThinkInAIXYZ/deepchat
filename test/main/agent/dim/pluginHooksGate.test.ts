@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
 import type { JsonValue } from '@shared/contracts/json'
 import type { UserPluginHook } from '@shared/types/userPlugin'
@@ -38,10 +39,39 @@ function harness() {
   const hooks = new UserPluginHooks(() => ({}))
   const runs: Array<{ params: Record<string, any> }> = []
   const observes: Array<Record<string, any>> = []
+  let previous: Record<string, any> | undefined
+  let historyGate: ReturnType<typeof deferred> | undefined
+  let verifyFailure = false
+  const historyStarted = deferred()
   const client = {
     call: vi.fn(async (method: string, params: Record<string, any>) => {
-      if (method === 'session.deepchat_storage.query')
+      if (method === 'session.deepchat_storage.query') {
+        if (JSON.stringify(params).includes('"deepchat/plugin-hook"') && previous) {
+          if (historyGate) {
+            historyStarted.resolve()
+            await historyGate.promise
+          }
+          return {
+            through: '100',
+            result: {
+              events: [
+                {
+                  event: {
+                    id: 'previous',
+                    sequence: '90',
+                    type: 'deepchat',
+                    name: 'plugin-hook',
+                    create_at: 1,
+                    data: previous
+                  },
+                  position: { branch_id: 'main', sequence: '90' }
+                }
+              ]
+            }
+          }
+        }
         return { through: '100', result: { events: [] } }
+      }
       if (method === 'session.deepchat_hooks.observe') {
         observes.push(params)
         return { observed: true }
@@ -82,8 +112,42 @@ function harness() {
     ref: { sessionId: 'native', branchId: 'main' },
     assertCurrent: () => {}
   }
-  const register = (pluginId: string, digest: string, declared: UserPluginHook[]) => {
-    hooks.register({ pluginId, digest, root: '/', data: '/', hooks: declared })
+  const register = (
+    pluginId: string,
+    digest: string,
+    declared: UserPluginHook[],
+    verify?: (signal: AbortSignal) => Promise<void>
+  ) => {
+    hooks.register({
+      pluginId,
+      digest,
+      root: '/',
+      data: '/',
+      hooks: declared,
+      ...(verify ? { verify } : {})
+    })
+  }
+  const setPrevious = (input: string, query = 'question', digest = 'a-v1') => {
+    previous = {
+      invocationId: 'previous-invocation',
+      pluginId: 'A',
+      digest,
+      hookId: 'prompt',
+      boundaryId: `input:${input}:${createHash('sha256').update(query).digest('hex')}`,
+      messageId: input,
+      launchId: 'previous',
+      event: 'UserPromptSubmit',
+      matcher: '',
+      status: 'completed',
+      at: 1,
+      content: 'old context'
+    }
+  }
+  const setHistoryGate = () => {
+    historyGate = deferred()
+  }
+  const setVerifyFailure = () => {
+    verifyFailure = true
   }
   const request = (
     input: string | undefined,
@@ -134,7 +198,23 @@ function harness() {
         native.contribute(binding, request, signal, resolved, allowed)
     })
   }
-  return { data, sqlite, hooks, runs, observes, scope, register, request, makeContext }
+  return {
+    data,
+    sqlite,
+    hooks,
+    runs,
+    observes,
+    scope,
+    register,
+    request,
+    makeContext,
+    setPrevious,
+    setHistoryGate,
+    historyStarted,
+    releaseHistory: () => historyGate?.resolve(),
+    setVerifyFailure,
+    verifyFailure: () => verifyFailure
+  }
 }
 
 it('runs a fresh prompt hook only for the plugin set captured before preparation waits', async () => {
@@ -224,6 +304,96 @@ it('does not run a prompt hook whose digest changed while preparation waited', a
     waiting.resolve()
     await prepared
     expect(fixture.runs).toHaveLength(0)
+  } finally {
+    fixture.sqlite.close()
+  }
+})
+
+it('reuses a completed result only after revalidating the current source', async () => {
+  const fixture = harness()
+  try {
+    fixture.register('A', 'a-v1', [promptHook()])
+    fixture.setPrevious('q1')
+    const context = fixture.makeContext()
+    const result = await context.prepare(fixture.request('q1', false), new AbortController().signal)
+    expect(fixture.runs).toHaveLength(0)
+    expect(result.messages).toHaveLength(1)
+    expect(result.messages[0].content).toContain('old context')
+    expect(result.receipts).toHaveLength(1)
+  } finally {
+    fixture.sqlite.close()
+  }
+})
+
+it('drops a completed result when the source is disabled during the history read', async () => {
+  const fixture = harness()
+  try {
+    fixture.register('A', 'a-v1', [promptHook()])
+    fixture.setPrevious('q1')
+    fixture.setHistoryGate()
+    const context = fixture.makeContext()
+    const prepared = context.prepare(fixture.request('q1', false), new AbortController().signal)
+    await fixture.historyStarted.promise
+    fixture.hooks.unregister('A')
+    fixture.releaseHistory()
+    const result = await prepared
+    expect(fixture.runs).toHaveLength(0)
+    expect(result.messages).toHaveLength(0)
+    expect(result.receipts ?? []).toHaveLength(0)
+  } finally {
+    fixture.sqlite.close()
+  }
+})
+
+it('drops a completed result when the source version changes during the history read', async () => {
+  const fixture = harness()
+  try {
+    fixture.register('A', 'a-v1', [promptHook()])
+    fixture.setPrevious('q1')
+    fixture.setHistoryGate()
+    const context = fixture.makeContext()
+    const prepared = context.prepare(fixture.request('q1', false), new AbortController().signal)
+    await fixture.historyStarted.promise
+    fixture.register('A', 'a-v2', [promptHook()])
+    fixture.releaseHistory()
+    const result = await prepared
+    expect(fixture.runs).toHaveLength(0)
+    expect(result.messages).toHaveLength(0)
+    expect(result.receipts ?? []).toHaveLength(0)
+  } finally {
+    fixture.sqlite.close()
+  }
+})
+
+it('propagates a real authorization failure during a completed-history reuse', async () => {
+  const fixture = harness()
+  try {
+    fixture.register('A', 'a-v1', [promptHook()], async () => {
+      if (fixture.verifyFailure()) throw new Error('snapshot authorization failed')
+    })
+    fixture.setPrevious('q1')
+    fixture.setHistoryGate()
+    const context = fixture.makeContext()
+    const prepared = context.prepare(fixture.request('q1', false), new AbortController().signal)
+    await fixture.historyStarted.promise
+    fixture.setVerifyFailure()
+    fixture.releaseHistory()
+    await expect(prepared).rejects.toThrow('snapshot authorization failed')
+    expect(fixture.runs).toHaveLength(0)
+  } finally {
+    fixture.sqlite.close()
+  }
+})
+
+it('does not fabricate a completed result when no matching history exists', async () => {
+  const fixture = harness()
+  try {
+    fixture.register('A', 'a-v1', [promptHook()])
+    const context = fixture.makeContext()
+    const result = await context.prepare(fixture.request('q1', false), new AbortController().signal)
+    expect(fixture.runs).toHaveLength(0)
+    expect(result.messages).toHaveLength(0)
+    expect(result.receipts ?? []).toHaveLength(0)
   } finally {
     fixture.sqlite.close()
   }

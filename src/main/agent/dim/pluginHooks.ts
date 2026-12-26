@@ -61,6 +61,7 @@ export class DimPluginHooks {
     )
     scope.assertCurrent()
     const reply: DimProductContextReply = { messages: [], receipts: [] }
+    let currentSources: Promise<UserPluginHookSource[]> | undefined
     const caller = signal
     const deadline = AbortSignal.timeout(55_000)
     signal = AbortSignal.any([signal, deadline])
@@ -131,7 +132,25 @@ export class DimPluginHooks {
               .digest('hex')}`
             matcher = ''
             if (!request.promptFreshInStep) {
-              if (previous?.invocation.boundaryId === boundary) append(previous.invocation)
+              if (previous?.invocation.boundaryId === boundary) {
+                // The initial admission list predates the history read. Re-verify before
+                // reusing a completed result so a disable, version change or authorization
+                // failure during that wait cannot leak the old context or receipt.
+                currentSources ??= this.options.hooks.nativeSources(signal)
+                const current = await currentSources
+                if (
+                  current.some(
+                    (candidate) =>
+                      candidate.pluginId === source.pluginId &&
+                      candidate.digest === source.digest &&
+                      candidate.hooks.some(
+                        (candidateHook) =>
+                          candidateHook.id === hook.id && candidateHook.event === hook.event
+                      )
+                  )
+                )
+                  append(previous.invocation)
+              }
               continue
             }
             if (!allowedPromptHooks.has(`${source.pluginId}\0${source.digest}\0${hook.id}`))
