@@ -933,6 +933,21 @@ struct ImportSnapshot {
     source: Value,
     #[serde(default)]
     messages: Vec<ImportSnapshotMessage>,
+    #[serde(default)]
+    pending_inputs: Vec<ImportPendingInput>,
+    #[serde(default)]
+    excluded_context_message_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportPendingInput {
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    consumed_at: Option<u64>,
+    #[serde(default)]
+    message_ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -949,6 +964,7 @@ struct ImportProvenance {
     fork: bool,
     product_session_id: String,
     messages: Vec<ImportSnapshotMessage>,
+    unconsumed_message_ids: HashSet<String>,
 }
 
 #[derive(Clone)]
@@ -1043,10 +1059,24 @@ fn import_provenance_from_parts(
     }
     let fork = seal.source_kind.as_deref() == Some("native-fork")
         || snapshot.source.get("kind").and_then(Value::as_str) == Some("native-fork");
+    let mut unconsumed = snapshot
+        .excluded_context_message_ids
+        .into_iter()
+        .collect::<HashSet<_>>();
+    let mut consumed = HashSet::new();
+    for input in snapshot.pending_inputs {
+        if input.consumed_at.is_some() || input.state == "consumed" {
+            consumed.extend(input.message_ids);
+        } else {
+            unconsumed.extend(input.message_ids);
+        }
+    }
+    unconsumed.retain(|id| !consumed.contains(id));
     Ok(ImportProvenance {
         fork,
         product_session_id: snapshot.product_session_id,
         messages: snapshot.messages,
+        unconsumed_message_ids: unconsumed,
     })
 }
 
@@ -1394,6 +1424,9 @@ async fn sealed_source(
         ));
     }
     if provenance.fork {
+        return Ok(SourceLookup::Excluded);
+    }
+    if provenance.unconsumed_message_ids.contains(raw_id) {
         return Ok(SourceLookup::Excluded);
     }
     let row = provenance
@@ -2309,6 +2342,7 @@ mod tests {
         Arc::new(ImportProvenance {
             fork: false,
             product_session_id: "desktop".into(),
+            unconsumed_message_ids: HashSet::new(),
             messages: vec![ImportSnapshotMessage {
                 id: format!("{message}-id"),
                 role: "user".into(),
@@ -2624,6 +2658,84 @@ mod tests {
         let shared: Arc<dyn TimelineStore> = store;
         let accepted = imported_selected(&current, "turn-1", &owned, &shared).await;
         assert_eq!(accepted.query, "edited old question");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn removed_unconsumed_legacy_draft_is_not_a_question() {
+        let store = Arc::new(MemoryTimelineStore::default());
+        let source = source_timeline(&store, "draft-source").await;
+        let current = source_timeline(&store, "draft-current").await;
+        let source_payload = json!({
+            "formatVersion":1,
+            "productSessionId":"desktop",
+            "source":{"kind":"legacy"},
+            "messages":[
+                snapshot_row("Q", 1, "real question", json!({})),
+                snapshot_row("D", 2, "removed draft", json!({}))
+            ],
+            "pendingInputs":[{
+                "id":"draft",
+                "state":"retry_required",
+                "consumedAt":null,
+                "messageIds":["D"]
+            }],
+            "excludedContextMessageIds":["D"]
+        });
+        append(
+            &source,
+            "d-chunk",
+            chunk("draft-source-seal", 0, &source_payload),
+        );
+        append(
+            &source,
+            "d-seal",
+            seal_with("draft-source-seal", 1, Some("legacy")),
+        );
+        let origin = json!({
+            "dim": {
+                "sessionId":"draft-source",
+                "branchId":"main",
+                "eventId":"d-seal",
+                "sequence":"2"
+            }
+        });
+        let current_payload = json!({
+            "formatVersion":1,
+            "productSessionId":"desktop",
+            "source":{"kind":"native-transition"},
+            "messages":[
+                snapshot_row("Q", 1, "real question", origin.clone()),
+                snapshot_row("D", 2, "removed draft", origin)
+            ]
+        });
+        append(&current, "c-turn", turn("turn-1"));
+        append(
+            &current,
+            "c-chunk",
+            chunk("draft-current-seal", 0, &current_payload),
+        );
+        append(
+            &current,
+            "c-seal",
+            seal_with("draft-current-seal", 1, Some("native-transition")),
+        );
+        append(
+            &current,
+            "c-q",
+            imported("history:draft-current-seal:0", Vec::new()),
+        );
+        append(
+            &current,
+            "c-d",
+            imported("history:draft-current-seal:1", Vec::new()),
+        );
+        let owned = [
+            owned_scope("draft-source", 1),
+            owned_scope("draft-current", 2),
+        ];
+        let shared: Arc<dyn TimelineStore> = store;
+        let accepted = imported_selected(&current, "turn-1", &owned, &shared).await;
+        assert_eq!(accepted.query, "real question");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
