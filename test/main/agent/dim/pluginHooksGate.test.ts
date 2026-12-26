@@ -464,6 +464,31 @@ it('drops an earlier reused result when its plugin is disabled while another his
   }
 })
 
+it('drops a reused result when replaced during its own history read', async () => {
+  const fixture = harness()
+  try {
+    fixture.register('A', 'a-v1', [promptHook()])
+    fixture.register('C', 'c-v1', [promptHook()])
+    fixture.setPrevious('A', 'q1')
+    fixture.setPrevious('C', 'q1')
+    fixture.setHistoryGate('A')
+    const context = fixture.makeContext()
+    const prepared = context.prepare(fixture.request('q1', false), new AbortController().signal)
+    await fixture.historyStarted.promise
+    fixture.hooks.unregister('A')
+    fixture.register('A', 'a-v1', [promptHook()])
+    fixture.releaseHistory()
+    const result = await prepared
+    expect(fixture.runs).toHaveLength(0)
+    expect(result.messages).toHaveLength(1)
+    expect(result.messages[0].content).toContain('old context:C')
+    expect(result.messages[0].content).not.toContain('old context:A')
+    expect(JSON.stringify(result.receipts)).not.toContain('"pluginId":"A"')
+  } finally {
+    fixture.sqlite.close()
+  }
+})
+
 it('does not reuse an old registration after same-digest re-registration', async () => {
   const fixture = harness()
   try {

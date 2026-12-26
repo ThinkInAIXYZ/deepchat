@@ -22,6 +22,7 @@ export interface UserPluginHookLease {
 
 export class UserPluginHooks {
   private readonly owners = new Map<string, HookOwner>()
+  private readonly admitted = new WeakMap<UserPluginHookSource, HookOwner>()
   private activeRuns = new Map<string, number>()
   private updating = false
   private native?: {
@@ -81,7 +82,9 @@ export class UserPluginHooks {
   /** A lease is tied to the registration instance, not just its digest. */
   lease(source: Pick<UserPluginHookSource, 'pluginId' | 'digest'>, hook: UserPluginHook) {
     const owner = this.owners.get(source.pluginId)
-    if (!owner || owner.digest !== source.digest) return undefined
+    const admitted = this.admitted.get(source as UserPluginHookSource)
+    if (!owner || owner.digest !== source.digest || (admitted && admitted !== owner))
+      return undefined
     if (!owner.hooks.some((item) => item.id === hook.id && item.event === hook.event))
       return undefined
     const isCurrent = () =>
@@ -135,14 +138,16 @@ export class UserPluginHooks {
       active.throwIfAborted()
       if (this.owners.get(owner.pluginId) !== owner)
         throw new Error('Plugin hook configuration changed during admission')
-      sources.push({
+      const source: UserPluginHookSource = {
         pluginId: owner.pluginId,
         digest: owner.digest,
         root: owner.root,
         data: owner.data,
         environment: this.environment(),
         hooks: owner.hooks.map((hook) => ({ ...hook }))
-      })
+      }
+      this.admitted.set(source, owner)
+      sources.push(source)
     }
     signal.throwIfAborted()
     return sources
