@@ -1572,6 +1572,91 @@ describe('ChatStatusBar model and session panels', () => {
     vi.useRealTimers()
   })
 
+  it.each([
+    ['request-before-paste', 'resolve'],
+    ['request-before-paste', 'reject'],
+    ['request-after-paste', 'resolve'],
+    ['request-after-paste', 'reject']
+  ] as const)(
+    'keeps a focused same-value output when an earlier save %s (%s)',
+    async (order, outcome) => {
+      vi.useFakeTimers()
+      const saveResponse = createDeferred<TestGenerationSettings>()
+      const settings = (): TestGenerationSettings => ({
+        systemPrompt: 'Default prompt',
+        temperature: 0.8,
+        contextLength: 1_000_000,
+        maxTokens: 32_000,
+        thinkingBudget: 512,
+        reasoningEffort: 'medium',
+        reasoningVisibility: 'omitted',
+        verbosity: 'medium',
+        persistedMaxTokens: null
+      })
+      const { wrapper, agentSessionPresenter } = await setup({
+        hasActiveSession: true,
+        activeProviderId: 'openai',
+        activeModelId: 'gpt-4',
+        useRealInput: true,
+        modelConfig: { contextLength: 1_000_000, maxTokens: 32_000 },
+        sessionSettings: {
+          contextLength: 1_000_000,
+          maxTokens: 32_000,
+          persistedMaxTokens: null
+        }
+      })
+      await (wrapper.vm as any).selectModel('openai', 'gpt-4')
+      await flushPromises()
+      agentSessionPresenter.updateSessionGenerationSettings.mockImplementationOnce(
+        () => saveResponse.promise
+      )
+
+      await commitNumericInput(wrapper, 'temperature', '0.8')
+      if (order === 'request-before-paste') {
+        vi.advanceTimersByTime(300)
+        await flushPromises()
+        expect(agentSessionPresenter.updateSessionGenerationSettings).toHaveBeenCalledWith(
+          's1',
+          expect.objectContaining({ temperature: 0.8 })
+        )
+      }
+
+      const outputInput = await pasteNumericInput(wrapper, 'maxTokens', '32000')
+      expect(outputInput.attributes('data-slot')).toBe('input')
+      if (order === 'request-after-paste') {
+        vi.advanceTimersByTime(300)
+        await flushPromises()
+        expect(agentSessionPresenter.updateSessionGenerationSettings).toHaveBeenCalledWith(
+          's1',
+          expect.objectContaining({ temperature: 0.8 })
+        )
+      }
+
+      if (outcome === 'resolve') {
+        saveResponse.resolve(settings())
+      } else {
+        saveResponse.reject(new Error('temperature save failed'))
+      }
+      await flushPromises()
+      await (wrapper.vm as any).$nextTick()
+      await flushPromises()
+      expect((outputInput.element as HTMLInputElement).value).toBe('32000')
+
+      await outputInput.trigger('blur')
+      await commitNumericInput(wrapper, 'contextLength', '48000')
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+
+      expect(agentSessionPresenter.updateSessionGenerationSettings).toHaveBeenLastCalledWith('s1', {
+        maxTokens: 32_000,
+        contextLength: 48_000
+      })
+      expect((wrapper.vm as any).localSettings.maxTokens).toBe(32_000)
+      vi.runOnlyPendingTimers()
+      vi.useRealTimers()
+    }
+  )
+
   it('blocks a small window on an explicit output that equals the auto value', async () => {
     vi.useFakeTimers()
     const { wrapper, agentSessionPresenter } = await setup({
@@ -2147,6 +2232,104 @@ describe('ChatStatusBar model and session panels', () => {
     expect(agentSessionPresenter.getSessionGenerationSettings.mock.calls.length).toBe(sessionReads)
     vi.runOnlyPendingTimers()
     vi.useRealTimers()
+  })
+
+  it('preserves an explicit default effort reset for nonexclusive models', async () => {
+    const { wrapper, modelClient, draftStore } = await setup({
+      agentId: 'deepchat',
+      hasActiveSession: false,
+      useRealInput: true,
+      modelConfig: {
+        contextLength: 1_000_000,
+        maxTokens: 32_000,
+        reasoningEffort: 'medium',
+        thinkingBudget: 512
+      },
+      reasoningPortrait: {
+        supported: true,
+        mode: 'effort',
+        effortOptions: ['low', 'medium', 'high'],
+        budget: { min: 0, max: 8192, default: 512 },
+        verbosity: 'medium',
+        verbosityOptions: ['low', 'medium', 'high']
+      }
+    })
+    await (wrapper.vm as any).selectModel('openai', 'gpt-4')
+    await flushPromises()
+
+    ;(wrapper.vm as any).onReasoningEffortSelect('high')
+    ;(wrapper.vm as any).onReasoningEffortSelect('__default')
+    expect((wrapper.vm as any).localSettings.reasoningEffort).toBeUndefined()
+    expect((wrapper.vm as any).effectiveReasoningEffortValue).toBe('__default')
+    expect(draftStore.toGenerationSettings()).toHaveProperty('reasoningEffort', undefined)
+
+    modelClient.getModelConfig.mockResolvedValue({
+      temperature: 0.7,
+      contextLength: 1_000_000,
+      maxTokens: 16_000,
+      thinkingBudget: 512,
+      reasoningEffort: 'medium',
+      reasoningVisibility: undefined,
+      verbosity: 'medium'
+    })
+    const configListener = modelClient.onModelConfigChanged.mock.calls.at(-1)![0] as (
+      payload: any
+    ) => void
+    configListener({ changeType: 'updated', providerId: 'openai', modelId: 'gpt-4', version: 3 })
+    ;(wrapper.vm as any).handleSessionPanelOpenChange(true)
+    await flushPromises()
+
+    expect((wrapper.vm as any).localSettings.reasoningEffort).toBeUndefined()
+    expect((wrapper.vm as any).effectiveReasoningEffortValue).toBe('__default')
+    await commitNumericInput(wrapper, 'temperature', '0.35')
+    expect((wrapper.vm as any).localSettings.reasoningEffort).toBeUndefined()
+    expect(draftStore.toGenerationSettings()).toMatchObject({ temperature: 0.35 })
+    expect(draftStore.toGenerationSettings()).toHaveProperty('reasoningEffort', undefined)
+  })
+
+  it('preserves an explicitly disabled thinking budget for nonexclusive models', async () => {
+    const { wrapper, modelClient, draftStore } = await setup({
+      agentId: 'deepchat',
+      hasActiveSession: false,
+      useRealInput: true,
+      modelConfig: {
+        contextLength: 1_000_000,
+        maxTokens: 32_000,
+        reasoningEffort: 'medium',
+        thinkingBudget: 512
+      }
+    })
+    await (wrapper.vm as any).selectModel('openai', 'gpt-4')
+    await flushPromises()
+    expect((wrapper.vm as any).isThinkingBudgetEnabled).toBe(true)
+
+    await findThinkingBudgetToggle(wrapper).trigger('click')
+    expect((wrapper.vm as any).isThinkingBudgetEnabled).toBe(false)
+    expect((wrapper.vm as any).localSettings.thinkingBudget).toBeUndefined()
+    expect(draftStore.toGenerationSettings()).toHaveProperty('thinkingBudget', undefined)
+
+    modelClient.getModelConfig.mockResolvedValue({
+      temperature: 0.7,
+      contextLength: 1_000_000,
+      maxTokens: 16_000,
+      thinkingBudget: 512,
+      reasoningEffort: 'medium',
+      reasoningVisibility: undefined,
+      verbosity: 'medium'
+    })
+    const configListener = modelClient.onModelConfigChanged.mock.calls.at(-1)![0] as (
+      payload: any
+    ) => void
+    configListener({ changeType: 'updated', providerId: 'openai', modelId: 'gpt-4', version: 4 })
+    ;(wrapper.vm as any).handleSessionPanelOpenChange(true)
+    await flushPromises()
+
+    expect((wrapper.vm as any).isThinkingBudgetEnabled).toBe(false)
+    expect((wrapper.vm as any).localSettings.thinkingBudget).toBeUndefined()
+    await commitNumericInput(wrapper, 'temperature', '0.35')
+    expect((wrapper.vm as any).localSettings.thinkingBudget).toBeUndefined()
+    expect(draftStore.toGenerationSettings()).toMatchObject({ temperature: 0.35 })
+    expect(draftStore.toGenerationSettings()).toHaveProperty('thinkingBudget', undefined)
   })
 
   it('does not refresh stale limits over an active numeric input', async () => {

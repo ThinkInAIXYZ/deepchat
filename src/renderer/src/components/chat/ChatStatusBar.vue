@@ -1437,6 +1437,7 @@ let pendingGenerationPatch: Partial<SessionGenerationSettings> = {}
 let generationPersistRequestToken = 0
 let activeGenerationPersistRequests = 0
 let isChatStatusBarUnmounted = false
+let skipNextDraftReasoningClears = false
 let generationLocalRevision = 0
 let orchestrationCapabilityRequestToken = 0
 let orchestrationPolicyRequestToken = 0
@@ -1451,6 +1452,7 @@ const {
   resetNumericInputState,
   hasNumericInputError,
   hasNumericInputChanged,
+  hasNumericInputEdits,
   activeNumericInput,
   numericInputErrors,
   startNumericInputEdit,
@@ -2414,7 +2416,9 @@ const flushGenerationPatch = async () => {
     }
     localSettings.value = { ...updated }
     persistedMaxTokens.value = updated.persistedMaxTokens ?? null
-    resetNumericInputState()
+    if (!hasNumericInputEdits()) {
+      resetNumericInputState()
+    }
   } catch (error) {
     console.warn('[ChatStatusBar] Failed to update generation settings:', error)
   } finally {
@@ -2532,6 +2536,8 @@ const deriveMaxTokensForContext = (
 
 const runSyncGenerationSettings = async () => {
   const token = ++generationSyncToken
+  const skipDraftReasoningClears = skipNextDraftReasoningClears
+  skipNextDraftReasoningClears = false
   clearPendingGenerationPersist()
   invalidateGenerationPersistResponses()
   resetNumericInputState()
@@ -2645,14 +2651,20 @@ const runSyncGenerationSettings = async () => {
         }
       }
     } else {
-      if (hasDraftThinkingBudget && draftOverrides.thinkingBudget !== undefined) {
+      if (
+        hasDraftThinkingBudget &&
+        (draftOverrides.thinkingBudget !== undefined || !skipDraftReasoningClears)
+      ) {
         defaults.thinkingBudget = draftOverrides.thinkingBudget
       }
-      if (hasDraftReasoningEffort && draftOverrides.reasoningEffort !== undefined) {
-        defaults.reasoningEffort = normalizeReasoningEffort(
-          draftPortrait,
-          draftOverrides.reasoningEffort
-        )
+      if (
+        hasDraftReasoningEffort &&
+        (draftOverrides.reasoningEffort !== undefined || !skipDraftReasoningClears)
+      ) {
+        defaults.reasoningEffort =
+          draftOverrides.reasoningEffort === undefined
+            ? undefined
+            : normalizeReasoningEffort(draftPortrait, draftOverrides.reasoningEffort)
       }
     }
   }
@@ -2980,6 +2992,7 @@ async function changeModelSelection(
 
   try {
     clearPendingGenerationPersist()
+    skipNextDraftReasoningClears = true
     draftStore.updateGenerationSettings(clearedDraftModelOverrides)
     draftModelSelection.value = { providerId, modelId }
     draftStore.providerId = providerId
@@ -2987,6 +3000,7 @@ async function changeModelSelection(
     await configClient.setSetting('preferredModel', { providerId, modelId })
     return { applied: true, selectionChanged: true, previousSelection }
   } catch (error) {
+    skipNextDraftReasoningClears = false
     draftModelSelection.value = previousDraftSelection
     draftStore.providerId = previousDraftProviderId
     draftStore.modelId = previousDraftModelId

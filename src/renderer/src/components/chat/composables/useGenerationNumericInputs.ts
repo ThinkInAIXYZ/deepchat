@@ -114,9 +114,7 @@ export function useGenerationNumericInputs(options: {
       activeNumericInput.value = field
     }
     const nextValue = typeof value === 'string' ? value : String(value)
-    if (numericInputDrafts.value[field] !== nextValue) {
-      onDraftChange()
-    }
+    onDraftChange()
     numericInputDirty.value[field] = true
     numericInputDrafts.value[field] = nextValue
     clearNumericInputError(field)
@@ -124,6 +122,10 @@ export function useGenerationNumericInputs(options: {
 
   const hasNumericInputChanged = (field: GenerationNumericField): boolean =>
     numericInputDirty.value[field]
+
+  const hasNumericInputEdits = (): boolean =>
+    Object.values(numericInputDirty.value).some(Boolean) ||
+    Object.values(numericInputErrors.value).some(Boolean)
 
   const stopNumericInputEdit = (field: GenerationNumericField): void => {
     if (activeNumericInput.value === field) {
@@ -182,6 +184,7 @@ export function useGenerationNumericInputs(options: {
     resetNumericInputState,
     hasNumericInputError,
     hasNumericInputChanged,
+    hasNumericInputEdits,
     startNumericInputEdit,
     setNumericInputDraft,
     stopNumericInputEdit,
