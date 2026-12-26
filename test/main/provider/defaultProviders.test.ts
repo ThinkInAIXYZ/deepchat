@@ -434,4 +434,24 @@ describe('DEFAULT_PROVIDERS', () => {
       })
     )
   })
+
+  it('includes DropRouter as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'droprouter',
+        name: 'DropRouter',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://droprouter.com/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://droprouter.com',
+          apiKey: 'https://droprouter.com/#api-keys',
+          docs: 'https://droprouter.com/docs',
+          models: 'https://droprouter.com/models',
+          defaultBaseUrl: 'https://droprouter.com/v1'
+        })
+      })
+    )
+  })
 })
