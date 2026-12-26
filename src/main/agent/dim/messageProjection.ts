@@ -360,6 +360,10 @@ export function projectDimEvent(
     const metadata = JSON.parse(record.metadata) as MessageMetadata
     if (typeof submission === 'string' && submission.startsWith(desktopPrefix))
       metadata.dim!.submissionId = submission.slice(desktopPrefix.length)
+    if (isNativeSchedulerSubmission(submission) || isNativeSchedulerBlocks(input.data.blocks)) {
+      metadata.dim!.nonOperator = true
+      if (isNativeSchedulerSubmission(submission)) metadata.dim!.submissionId = submission
+    }
     if (input.data.mode === 'steer')
       metadata.inputReceipt = { mode: 'steer', readAt: null, delivery: 'applied' }
     record.metadata = JSON.stringify(metadata)

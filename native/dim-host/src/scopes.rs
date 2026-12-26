@@ -7,8 +7,7 @@ use dim_agent_runtime::{
     TimelineReadScope, TimelineReadSegment, TimelineStore,
 };
 use dim_agent_types::{
-    ContentBlock, ContextCompactionResult, EventKind, InputBlock, InputMessageData, Message,
-    MessageContent, MessagePart, Role,
+    ContentBlock, ContextCompactionResult, EventKind, InputBlock, InputMessageData,
 };
 use dim_app_server::{
     methods::ManagementMethods,
@@ -538,7 +537,12 @@ async fn operator_inputs(
         }
         scanned += count;
         if scanned > 8192 {
-            // A pathological tail of raw consumed inputs: stop instead of failing the frame.
+            if next.is_some() {
+                return Err(RpcError::service(
+                    "scan_truncated",
+                    "Consumed input scan exceeded its fixed budget",
+                ));
+            }
             break;
         }
         let Some(next) = next else {
@@ -663,7 +667,7 @@ async fn imported_operator_prompt(
     }))
     .map_err(|_| RpcError::invalid("Invalid imported input query"))?;
     let mut scanned = 0usize;
-    let mut provenance: Option<Option<Arc<ImportProvenance>>> = None;
+    let mut provenance: Option<Arc<ImportProvenance>> = None;
     let mut best: Option<ImportedPick> = None;
     let owned: HashMap<(String, String), u64> = owned_scopes
         .iter()
@@ -707,8 +711,10 @@ async fn imported_operator_prompt(
             if provenance.is_none() {
                 provenance = Some(imported_provenance(timeline, migration_id, chunks).await?);
             }
-            let imported = provenance.as_ref().and_then(|value| value.as_ref());
-            if imported.is_some_and(|value| value.fork) {
+            let imported = provenance
+                .as_ref()
+                .expect("imported provenance was resolved");
+            if imported.fork {
                 return Ok(None);
             }
             let index = if let Some(index) = source
@@ -718,13 +724,17 @@ async fn imported_operator_prompt(
                 Some(index)
             } else {
                 source.strip_prefix(&restore_prefix).and_then(|hash| {
-                    imported.and_then(|snapshot| {
-                        snapshot
-                            .messages
-                            .iter()
-                            .position(|message| message_hash(&message.id) == hash)
-                    })
+                    imported
+                        .messages
+                        .iter()
+                        .position(|message| message_hash(&message.id) == hash)
                 })
+            };
+            let Some(index) = index else {
+                return Err(RpcError::service(
+                    "storage_failed",
+                    "Imported history source cannot be resolved",
+                ));
             };
             let operator = extension
                 .data()
@@ -734,34 +744,29 @@ async fn imported_operator_prompt(
             if !operator {
                 continue;
             }
-            let messages: Vec<Message> = serde_json::from_value(
-                extension
-                    .data()
-                    .get("messages")
-                    .cloned()
-                    .unwrap_or_default(),
-            )
-            .map_err(|_| RpcError::invalid("Invalid imported message source"))?;
-            let event_text = imported_message_text(&messages);
-            let raw = index.and_then(|index| imported.and_then(|value| value.messages.get(index)));
-            let Some(raw) = raw else {
-                if !messages.iter().any(|message| message.role == Role::User) {
-                    continue;
-                }
-                let index = index.unwrap_or(usize::MAX);
-                consider(&mut best, ImportedPick::untraced(0, index, event_text));
-                continue;
-            };
-            let index = index.unwrap_or(usize::MAX);
+            let raw = imported.messages.get(index).ok_or_else(|| {
+                RpcError::service("storage_failed", "Imported history source row is missing")
+            })?;
             if raw.role != "user" {
                 continue;
             }
-            let current = snapshot_text(raw).unwrap_or(event_text);
-            if imported_scheduler_metadata(&raw.metadata) {
+            let current = snapshot_text(raw).ok_or_else(|| {
+                RpcError::service(
+                    "storage_failed",
+                    "Imported history source content is invalid",
+                )
+            })?;
+            let metadata: Value = serde_json::from_str(&raw.metadata).map_err(|_| {
+                RpcError::service(
+                    "storage_failed",
+                    "Imported history source metadata is invalid",
+                )
+            })?;
+            if imported_scheduler_metadata(&metadata) {
                 continue;
             }
             let is_fork = raw.id.starts_with("dim-fork:");
-            let Some(origin) = source_origin(&raw.metadata) else {
+            let Some(origin) = source_origin(&metadata)? else {
                 if !is_fork {
                     consider(&mut best, ImportedPick::untraced(0, index, current));
                 }
@@ -782,19 +787,7 @@ async fn imported_operator_prompt(
             };
             match lookup {
                 SourceLookup::Excluded => {}
-                SourceLookup::Missing => {
-                    if !is_fork {
-                        consider(
-                            &mut best,
-                            ImportedPick::untraced(generation, index, current),
-                        );
-                    }
-                }
-                SourceLookup::Sealed { native_fork } => {
-                    if !native_fork && !is_fork {
-                        consider(&mut best, ImportedPick::untraced(0, index, current));
-                    }
-                }
+                SourceLookup::Missing | SourceLookup::Sealed { .. } => {}
                 SourceLookup::Operator(input) => {
                     let original = operator_prompt(&input.content);
                     consider(
@@ -814,6 +807,12 @@ async fn imported_operator_prompt(
             }
         }
         if scanned > 4096 {
+            if next.is_some() {
+                return Err(RpcError::service(
+                    "scan_truncated",
+                    "Imported input scan exceeded its fixed budget",
+                ));
+            }
             break;
         }
         let Some(next) = next else {
@@ -969,23 +968,13 @@ enum SourceLookup {
     /// The source timeline is physically unavailable, so consumption cannot be verified.
     Missing,
     /// The reported event is a migration seal, not a native consumption.
-    Sealed { native_fork: bool },
+    Sealed,
     /// A real consumed operator input.
     Operator(SourceInput),
 }
 
 fn message_hash(id: &str) -> String {
     format!("{:x}", Sha256::digest(id.as_bytes()))
-}
-
-fn imported_message_text(messages: &[Message]) -> String {
-    messages
-        .iter()
-        .filter(|message| message.role == Role::User)
-        .map(|message| message_text(&message.content))
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 fn snapshot_text(message: &ImportSnapshotMessage) -> Option<String> {
@@ -1002,12 +991,23 @@ fn snapshot_text(message: &ImportSnapshotMessage) -> Option<String> {
     }
 }
 
-fn source_origin(metadata: &str) -> Option<SourceOrigin> {
-    let metadata = serde_json::from_str::<Value>(metadata).ok()?;
-    let dim = metadata.pointer("/dim")?;
-    let source = dim.get("source").unwrap_or(dim);
-    let session_id = source.get("sessionId")?.as_str()?.to_owned();
-    let branch_id = source.get("branchId")?.as_str()?.to_owned();
+fn source_origin(metadata: &Value) -> Result<Option<SourceOrigin>, RpcError> {
+    let Some(dim) = metadata.pointer("/dim") else {
+        return Ok(None);
+    };
+    let nested = dim.get("source");
+    let source = nested.unwrap_or(dim);
+    let session_id = source.get("sessionId").and_then(Value::as_str);
+    let branch_id = source.get("branchId").and_then(Value::as_str);
+    let (Some(session_id), Some(branch_id)) = (session_id, branch_id) else {
+        if nested.is_some() {
+            return Err(RpcError::service(
+                "storage_failed",
+                "Imported history source identity is incomplete",
+            ));
+        }
+        return Ok(None);
+    };
     let event_id = source
         .get("eventId")
         .and_then(Value::as_str)
@@ -1015,12 +1015,12 @@ fn source_origin(metadata: &str) -> Option<SourceOrigin> {
     let sequence = source
         .get("sequence")
         .and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok()));
-    Some(SourceOrigin {
-        session_id,
-        branch_id,
+    Ok(Some(SourceOrigin {
+        session_id: session_id.to_owned(),
+        branch_id: branch_id.to_owned(),
         event_id,
         sequence,
-    })
+    }))
 }
 
 async fn source_lookup(
@@ -1031,10 +1031,10 @@ async fn source_lookup(
         session_id: origin.session_id.clone(),
         branch_id: origin.branch_id.clone(),
     };
-    let head = match store.head(&key).await {
-        Ok(head) => head,
-        Err(_) => return Ok(SourceLookup::Missing),
-    };
+    let head = store
+        .head(&key)
+        .await
+        .map_err(|_| RpcError::service("storage_failed", "Unable to read imported source head"))?;
     if head == 0 {
         return Ok(SourceLookup::Missing);
     }
@@ -1065,7 +1065,7 @@ async fn source_lookup(
         "select": {"kind":"events"}
     }))
     .map_err(|_| RpcError::invalid("Invalid source event query"))?;
-    let result = match store
+    let result = store
         .query(
             &scope,
             &query,
@@ -1075,10 +1075,7 @@ async fn source_lookup(
             }),
         )
         .await
-    {
-        Ok(result) => result,
-        Err(_) => return Ok(SourceLookup::Excluded),
-    };
+        .map_err(|_| RpcError::service("storage_failed", "Unable to read imported source event"))?;
     let QueryOutput::Events { events } = result.result else {
         return Ok(SourceLookup::Excluded);
     };
@@ -1090,10 +1087,7 @@ async fn source_lookup(
         EventKind::InputConsumed(data) => (None, data.input_id.clone()),
         EventKind::InputMessage(_) => (Some(event.event.clone()), event.event.id.clone()),
         EventKind::Extension(extension) if extension.name() == "history-sealed" => {
-            return Ok(SourceLookup::Sealed {
-                native_fork: extension.data().get("sourceKind").and_then(Value::as_str)
-                    == Some("native-fork"),
-            });
+            return Ok(SourceLookup::Sealed);
         }
         _ => return Ok(SourceLookup::Excluded),
     };
@@ -1108,7 +1102,7 @@ async fn source_lookup(
             "select": {"kind":"events"}
         }))
         .map_err(|_| RpcError::invalid("Invalid source input query"))?;
-        let result = match store
+        let result = store
             .query(
                 &scope,
                 &query,
@@ -1118,10 +1112,9 @@ async fn source_lookup(
                 }),
             )
             .await
-        {
-            Ok(result) => result,
-            Err(_) => return Ok(SourceLookup::Excluded),
-        };
+            .map_err(|_| {
+                RpcError::service("storage_failed", "Unable to read imported source input")
+            })?;
         let QueryOutput::Events { events } = result.result else {
             return Ok(SourceLookup::Excluded);
         };
@@ -1147,7 +1140,7 @@ async fn source_lookup(
         "select": {"kind":"events"}
     }))
     .map_err(|_| RpcError::invalid("Invalid source deletion query"))?;
-    let deleted = match store
+    let deleted = store
         .query(
             &scope,
             &deleted_query,
@@ -1157,10 +1150,9 @@ async fn source_lookup(
             }),
         )
         .await
-    {
-        Ok(result) => result,
-        Err(_) => return Ok(SourceLookup::Excluded),
-    };
+        .map_err(|_| {
+            RpcError::service("storage_failed", "Unable to read imported source deletion")
+        })?;
     let QueryOutput::Events { events } = deleted.result else {
         return Ok(SourceLookup::Excluded);
     };
@@ -1175,7 +1167,7 @@ async fn source_lookup(
         "select": {"kind":"events"}
     }))
     .map_err(|_| RpcError::invalid("Invalid source consumption query"))?;
-    let consumed = match store
+    let consumed = store
         .query(
             &scope,
             &consumed_query,
@@ -1185,10 +1177,12 @@ async fn source_lookup(
             }),
         )
         .await
-    {
-        Ok(result) => result,
-        Err(_) => return Ok(SourceLookup::Excluded),
-    };
+        .map_err(|_| {
+            RpcError::service(
+                "storage_failed",
+                "Unable to read imported source consumption",
+            )
+        })?;
     let QueryOutput::Events { events } = consumed.result else {
         return Ok(SourceLookup::Excluded);
     };
@@ -1358,7 +1352,7 @@ async fn imported_provenance(
     timeline: &Timeline,
     migration_id: &str,
     chunks: u64,
-) -> Result<Option<Arc<ImportProvenance>>, RpcError> {
+) -> Result<Arc<ImportProvenance>, RpcError> {
     let cache = IMPORT_PROVENANCE.get_or_init(|| {
         Mutex::new(ImportProvenanceCache::new(
             IMPORT_PROVENANCE_MAX_ENTRIES,
@@ -1373,26 +1367,22 @@ async fn imported_provenance_with_cache(
     migration_id: &str,
     chunks: u64,
     cache: &Mutex<ImportProvenanceCache>,
-) -> Result<Option<Arc<ImportProvenance>>, RpcError> {
+) -> Result<Arc<ImportProvenance>, RpcError> {
     if let Some(cached) = cache
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .get(migration_id)
     {
-        return Ok(Some(cached));
+        return Ok(cached);
     }
-    let events = match super::facts::events(
+    let events = super::facts::events(
         timeline,
         super::facts::and(vec![
             super::facts::extension("history-chunk"),
             super::facts::equal("data.migrationId", json!(migration_id)),
         ]),
     )
-    .await
-    {
-        Ok(events) => events,
-        Err(_) => return Ok(None),
-    };
+    .await?;
     let mut found = BTreeMap::new();
     for event in events {
         let EventKind::Extension(extension) = &event.kind else {
@@ -1407,12 +1397,14 @@ async fn imported_provenance_with_cache(
         found.insert(index, payload.to_owned());
     }
     if found.len() != chunks as usize || found.keys().copied().ne(0..chunks) {
-        return Ok(None);
+        return Err(RpcError::service(
+            "storage_failed",
+            "Imported history chunks are incomplete",
+        ));
     }
     let payload = found.values().map(String::as_str).collect::<String>();
-    let Ok(snapshot) = serde_json::from_str::<ImportSnapshot>(&payload) else {
-        return Ok(None);
-    };
+    let snapshot = serde_json::from_str::<ImportSnapshot>(&payload)
+        .map_err(|_| RpcError::service("storage_failed", "Imported history snapshot is invalid"))?;
     let fork = snapshot.source.get("kind").and_then(Value::as_str) == Some("native-fork");
     let provenance = Arc::new(ImportProvenance {
         fork,
@@ -1422,39 +1414,20 @@ async fn imported_provenance_with_cache(
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .insert(migration_id.to_owned(), provenance.clone());
-    Ok(Some(provenance))
+    Ok(provenance)
 }
 
-fn imported_scheduler_metadata(metadata: &str) -> bool {
-    let Ok(value) = serde_json::from_str::<Value>(metadata) else {
-        return false;
-    };
-    value.pointer("/dim/nonOperator").and_then(Value::as_bool) == Some(true)
-        || value
+fn imported_scheduler_metadata(metadata: &Value) -> bool {
+    metadata
+        .pointer("/dim/nonOperator")
+        .and_then(Value::as_bool)
+        == Some(true)
+        || metadata
             .pointer("/dim/submissionId")
             .and_then(Value::as_str)
             .is_some_and(|submission| {
                 submission.starts_with("wakeup:") || submission.starts_with("scheduler:")
             })
-}
-
-fn message_text(content: &MessageContent) -> String {
-    match content {
-        MessageContent::Text(text) => text.clone(),
-        MessageContent::Parts(parts) => parts
-            .iter()
-            .enumerate()
-            .filter_map(|(index, part)| match part {
-                MessagePart::Text { text, .. }
-                    if !dim_agent_types::markup::runtime_context(index, text) =>
-                {
-                    Some(text.as_str())
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-    }
 }
 
 /// The media frame is an input frame, not a retrieval query: it keeps the turn's consumed
@@ -1578,8 +1551,8 @@ mod tests {
     };
     use dim_agent_types::{
         EventDraft, ExtensionEvent, ImageSource, ImageSourceType, InputAppliedData,
-        InputConsumedData, InputDeletedData, InputMessageData, InputMode, ModelCallData,
-        ModelRequest, TurnStartData, UserInput,
+        InputConsumedData, InputDeletedData, InputMessageData, InputMode, Message, MessageContent,
+        MessagePart, ModelCallData, ModelRequest, Role, TurnStartData, UserInput,
     };
 
     fn text(value: &str) -> ContentBlock {
@@ -1938,8 +1911,7 @@ mod tests {
 
         let first = imported_provenance_with_cache(&main, "cache-one", 1, &cache)
             .await
-            .expect("first provenance")
-            .expect("first snapshot");
+            .expect("first provenance");
         assert!(!first.fork);
         assert_eq!(
             first.messages[0].content,
@@ -1949,8 +1921,7 @@ mod tests {
 
         let second = imported_provenance_with_cache(&other, "cache-two", 1, &cache)
             .await
-            .expect("second provenance")
-            .expect("second snapshot");
+            .expect("second provenance");
         assert!(second.fork);
         assert_eq!(
             second.messages[0].content,
@@ -1962,8 +1933,7 @@ mod tests {
         // other timeline's cached snapshot.
         let rebuilt = imported_provenance_with_cache(&main, "cache-one", 1, &cache)
             .await
-            .expect("rebuilt provenance")
-            .expect("rebuilt snapshot");
+            .expect("rebuilt provenance");
         assert!(!rebuilt.fork);
         assert_eq!(
             rebuilt.messages[0].content,
@@ -2005,8 +1975,7 @@ mod tests {
 
         let first = imported_provenance_with_cache(&timeline, "cache-large", 1, &cache)
             .await
-            .expect("oversized provenance")
-            .expect("oversized snapshot");
+            .expect("oversized provenance");
         assert_eq!(
             first.messages[0].content,
             json!({"text":"large question"}).to_string()
@@ -2016,9 +1985,177 @@ mod tests {
 
         let again = imported_provenance_with_cache(&timeline, "cache-large", 1, &cache)
             .await
-            .expect("rebuilt oversized provenance")
-            .expect("rebuilt oversized snapshot");
+            .expect("rebuilt oversized provenance");
         assert_eq!(again.messages[0].content, first.messages[0].content);
+    }
+
+    fn raw_chunk(migration: &str, index: u64, payload: &str) -> EventKind {
+        EventKind::Extension(
+            ExtensionEvent::new(
+                "deepchat",
+                "history-chunk",
+                json!({"migrationId":migration,"index":index,"payload":payload}),
+            )
+            .expect("raw chunk")
+            .with_context_flags(true, false),
+        )
+    }
+
+    async fn imported_fails(
+        timeline: &Timeline,
+        turn: &str,
+        owned: &[OwnedScope],
+        store: &Arc<dyn TimelineStore>,
+    ) -> bool {
+        settle(timeline).await;
+        accepted_content(
+            timeline,
+            turn,
+            timeline.committed(),
+            false,
+            owned,
+            Some(store),
+        )
+        .await
+        .is_err()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn imported_snapshot_failures_do_not_become_a_query() {
+        let store = Arc::new(MemoryTimelineStore::default());
+        let missing = source_timeline(&store, "missing-current").await;
+        append(&missing, "e1", turn("turn-1"));
+        append(&missing, "e2", seal_with("missing-snapshot", 1, None));
+        append(
+            &missing,
+            "e3",
+            imported(
+                "history:missing-snapshot:0",
+                vec![Message::text(Role::User, "copied question")],
+            ),
+        );
+        let empty: Arc<dyn TimelineStore> = store.clone();
+        assert!(imported_fails(&missing, "turn-1", &[], &empty).await);
+
+        let corrupt = source_timeline(&store, "corrupt-current").await;
+        append(&corrupt, "e1", turn("turn-1"));
+        append(&corrupt, "e2", seal_with("corrupt-snapshot", 1, None));
+        append(&corrupt, "e3", raw_chunk("corrupt-snapshot", 0, "{"));
+        append(
+            &corrupt,
+            "e4",
+            imported(
+                "history:corrupt-snapshot:0",
+                vec![Message::text(Role::User, "copied question")],
+            ),
+        );
+        assert!(imported_fails(&corrupt, "turn-1", &[], &empty).await);
+
+        let incomplete = source_timeline(&store, "incomplete-current").await;
+        append(&incomplete, "e1", turn("turn-1"));
+        append(&incomplete, "e2", seal_with("incomplete-snapshot", 2, None));
+        append(
+            &incomplete,
+            "e3",
+            chunk("incomplete-snapshot", 0, &import_payload("first", false)),
+        );
+        append(
+            &incomplete,
+            "e4",
+            imported(
+                "history:incomplete-snapshot:0",
+                vec![Message::text(Role::User, "copied question")],
+            ),
+        );
+        assert!(imported_fails(&incomplete, "turn-1", &[], &empty).await);
+
+        let out_of_range = source_timeline(&store, "range-current").await;
+        append(&out_of_range, "e1", turn("turn-1"));
+        append(&out_of_range, "e2", seal_with("range-snapshot", 1, None));
+        append(
+            &out_of_range,
+            "e3",
+            chunk("range-snapshot", 0, &import_payload("only", false)),
+        );
+        append(
+            &out_of_range,
+            "e4",
+            imported(
+                "history:range-snapshot:2",
+                vec![Message::text(Role::User, "copied question")],
+            ),
+        );
+        assert!(imported_fails(&out_of_range, "turn-1", &[], &empty).await);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn imported_source_head_failures_do_not_become_a_query() {
+        let store = Arc::new(MemoryTimelineStore::default());
+        let current = source_timeline(&store, "head-current").await;
+        let payload = json!({
+            "formatVersion":1,
+            "source":{"kind":"native-transition"},
+            "messages":[snapshot_row("question", 1, "question", source_ref("absent-source", "event", "3"))]
+        });
+        append(&current, "e1", turn("turn-1"));
+        append(&current, "e2", seal_with("head-snapshot", 1, None));
+        append(&current, "e3", chunk("head-snapshot", 0, &payload));
+        append(
+            &current,
+            "e4",
+            imported(
+                "history:head-snapshot:0",
+                vec![Message::text(Role::User, "question")],
+            ),
+        );
+        let shared: Arc<dyn TimelineStore> = store;
+        assert!(
+            imported_fails(
+                &current,
+                "turn-1",
+                &[owned_scope("absent-source", 1)],
+                &shared
+            )
+            .await
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn imported_scan_truncation_is_explicit() {
+        let timeline = replay("import-scan-limit").await;
+        append(&timeline, "e1", turn("turn-1"));
+        append(&timeline, "e2", seal_with("import-scan", 1, None));
+        append(
+            &timeline,
+            "e3",
+            chunk("import-scan", 0, &import_payload("question", false)),
+        );
+        for index in 0..4161u64 {
+            append(
+                &timeline,
+                &format!("i{index}"),
+                imported("history:import-scan:0", Vec::new()),
+            );
+        }
+        let store = Arc::new(MemoryTimelineStore::default());
+        let shared: Arc<dyn TimelineStore> = store;
+        assert!(imported_fails(&timeline, "turn-1", &[], &shared).await);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn consumed_scan_truncation_is_explicit() {
+        let timeline = replay("consumed-scan-limit").await;
+        append(&timeline, "e1", turn("turn-1"));
+        for index in 0..8321u64 {
+            append(
+                &timeline,
+                &format!("c{index}"),
+                consumed(&format!("input-{index}")),
+            );
+        }
+        let store = Arc::new(MemoryTimelineStore::default());
+        let shared: Arc<dyn TimelineStore> = store;
+        assert!(imported_fails(&timeline, "turn-1", &[], &shared).await);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2555,8 +2692,8 @@ mod tests {
             "formatVersion":1,
             "source":{"kind":"native-transition"},
             "messages":[
-                {"id":"question","role":"user","metadata":"{}"},
-                {"id":"wake","role":"user","metadata":"{\"dim\":{\"nonOperator\":true}}"}
+                snapshot_row("question", 1, "kept question", json!({})),
+                snapshot_row("wake", 2, "scheduled wake", json!({"dim":{"nonOperator":true}}))
             ]
         });
         append(&timeline, "e1", turn("turn-1"));
@@ -2585,21 +2722,27 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_migrated_generation_falls_back_to_its_latest_imported_user_message() {
         let timeline = replay("migrated").await;
+        let payload = json!({
+            "formatVersion":1,
+            "source":{"kind":"native-transition"},
+            "messages":[
+                snapshot_answer("old-answer", 1, "old answer"),
+                snapshot_row("imported-question", 2, "imported question", json!({}))
+            ]
+        });
         append(&timeline, "e1", turn("turn-1"));
         append(
             &timeline,
             "e2",
-            seal_with("m", 1, Some("native-transition")),
+            seal_with("migrated", 1, Some("native-transition")),
         );
+        append(&timeline, "e3", chunk("migrated", 0, &payload));
         append(
             &timeline,
-            "e3",
+            "e4",
             imported_operator(
-                "history:m:0",
-                vec![
-                    Message::text(Role::Assistant, "old answer"),
-                    Message::text(Role::User, "imported question"),
-                ],
+                "history:migrated:1",
+                vec![Message::text(Role::User, "imported question")],
                 Some(true),
             ),
         );
@@ -2612,22 +2755,32 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn imported_summary_fork_and_image_only_are_not_mistaken_for_a_question() {
         let summary = replay("summary").await;
+        let summary_payload = json!({
+            "formatVersion":1,
+            "source":{"kind":"native-transition"},
+            "messages":[snapshot_row("older-question", 1, "older question", json!({}))]
+        });
         append(&summary, "e1", turn("turn-1"));
-        append(&summary, "e2", seal_with("m", 1, Some("native-transition")));
         append(
             &summary,
-            "e3",
+            "e2",
+            seal_with("summary-m", 1, Some("native-transition")),
+        );
+        append(&summary, "e3", chunk("summary-m", 0, &summary_payload));
+        append(
+            &summary,
+            "e4",
             imported_operator(
-                "history:m:0",
+                "history:summary-m:0",
                 vec![Message::text(Role::User, "older question")],
                 Some(true),
             ),
         );
         append(
             &summary,
-            "e4",
+            "e5",
             imported(
-                "history:m:summary",
+                "history:summary-m:summary",
                 vec![Message::text(Role::User, "Prior conversation summary")],
             ),
         );
@@ -2636,12 +2789,12 @@ mod tests {
 
         let fork = replay("fork").await;
         append(&fork, "e1", turn("turn-1"));
-        append(&fork, "e2", seal_with("m", 1, Some("native-fork")));
+        append(&fork, "e2", seal_with("fork-m", 1, Some("native-fork")));
         append(
             &fork,
             "e3",
             imported(
-                "history:m:0",
+                "history:fork-m:0",
                 vec![Message::text(Role::User, "copied question")],
             ),
         );
@@ -2649,22 +2802,35 @@ mod tests {
         assert_eq!(selected(&fork, "turn-1").await.query, "");
 
         let image = replay("image").await;
+        let image_payload = json!({
+            "formatVersion":1,
+            "source":{"kind":"native-transition"},
+            "messages":[
+                snapshot_row("older-text", 1, "older text", json!({})),
+                snapshot_row("image-only", 2, "", json!({}))
+            ]
+        });
         append(&image, "e1", turn("turn-1"));
-        append(&image, "e2", seal_with("m", 1, Some("native-transition")));
         append(
             &image,
-            "e3",
+            "e2",
+            seal_with("image-m", 1, Some("native-transition")),
+        );
+        append(&image, "e3", chunk("image-m", 0, &image_payload));
+        append(
+            &image,
+            "e4",
             imported_operator(
-                "history:m:0",
+                "history:image-m:0",
                 vec![Message::text(Role::User, "older text")],
                 Some(true),
             ),
         );
         append(
             &image,
-            "e4",
+            "e5",
             imported_operator(
-                "history:m:1",
+                "history:image-m:1",
                 vec![
                     Message::text(Role::User, ""),
                     Message {

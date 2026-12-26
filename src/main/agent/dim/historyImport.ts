@@ -122,6 +122,7 @@ export function projectDimHistory(
       metadata: JSON.stringify({
         ...metadata,
         dim: {
+          ...metadata.dim,
           sessionId: binding.dimSessionId,
           branchId: binding.branchId,
           eventId: seal.id,
