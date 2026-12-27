@@ -1,150 +1,201 @@
-use dim_agent_capabilities::host::{ContextCounter, ContextModel};
-use dim_agent_types::ModelRequest;
-use serde::{Deserialize, Serialize};
-use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    path::PathBuf,
-    sync::{Arc, RwLock},
+use dim_agent_capabilities::{
+    context_model::adopted_config,
+    context_preparation::{ContextOpError, ContextPreparation},
+    host::{ContextCounter, ContextModel, ContextModelHost, HostError},
+    methods::{Interruption, MethodDecl, RpcError, SessionMethods, params, reply},
+    prompt_state::PromptSnapshot,
+    timeline_tree::TreeCommands,
 };
+use dim_agent_runtime::{AgentBuilder, Feature};
+use dim_agent_types::ModelRequest;
+use dim_app_server::{protocol::SessionOrigin, storage::SessionStore};
+use rutis::Ctx;
+use rutis::host::{BoxFuture, CtxHost, DynPlugin, Effect, Key, TypeKey};
+use serde_json::json;
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::OnceCell;
+use tokio_util::sync::CancellationToken;
 
-/// A trigger set to the product default leaves the native threshold in charge.
-pub(crate) const DEFAULT_TRIGGER_PERCENT: f64 = 80.0;
-
-/// Keeps the trigger percent for recently configured Sessions. Native Session ids are unique, so
-/// an evicted entry can only fall back to the native threshold; it can never reach another
-/// conversation.
+const DEFAULT_TRIGGER_PERCENT: f64 = 80.0;
 const CAPACITY: usize = 256;
 
+/// Authorization is part of the existing context reply. Associate it only with the exact
+/// preparation, including its validation pass, never with the next step or another branch.
 #[derive(Default)]
-struct Entries {
-    values: HashMap<String, f64>,
-    order: VecDeque<String>,
-    seen: HashSet<String>,
+pub(crate) struct PreparedTriggers(Mutex<VecDeque<(String, String, Option<f64>)>>);
+
+fn custom(value: Option<f64>) -> Option<f64> {
+    value.filter(|v| (5.0..=95.0).contains(v) && *v != DEFAULT_TRIGGER_PERCENT)
 }
 
-#[derive(Serialize, Deserialize)]
-struct Persisted {
-    version: u32,
-    entries: Vec<(String, f64)>,
-}
+impl PreparedTriggers {
+    pub(crate) fn record(&self, session: &str, request: &str, percent: Option<f64>) {
+        let mut entries = self.0.lock().unwrap();
+        if entries.len() == CAPACITY {
+            entries.pop_front();
+        }
+        entries.push_back((session.to_owned(), request.to_owned(), custom(percent)));
+    }
 
-/// Per-Session trigger percentages supplied by the product. The value is a percentage of the
-/// effective input budget (context window minus output allowance); the native threshold still
-/// wins when it is earlier. The store is process-owned and keyed by the native Session id, so a
-/// desktop Session's branches and delegated child Sessions follow the value last written for
-/// that owner. It is persisted outside Timeline request metadata so a host restart does not
-/// resurrect an old branch's superseded value.
-pub(crate) struct AutoCompactionTriggers {
-    entries: RwLock<Entries>,
-    path: Option<PathBuf>,
-}
-
-impl AutoCompactionTriggers {
-    pub(crate) fn load() -> Self {
-        let path = persistence_path();
-        let entries = path
+    pub(crate) async fn resolve(
+        &self,
+        session: &str,
+        root: &OnceCell<String>,
+        sessions: &SessionStore,
+        request: &ModelRequest,
+        cancel: CancellationToken,
+    ) -> Result<Option<f64>, HostError> {
+        if !crate::CONTEXT_ENABLED.get().copied().unwrap_or(false) {
+            return Ok(None);
+        }
+        if let Some(id) = request
+            .metadata
             .as_ref()
-            .and_then(|path| std::fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice::<Persisted>(&bytes).ok())
-            .filter(|persisted| persisted.version == 1)
-            .map(entries_from_persisted)
-            .unwrap_or_default();
-        Self {
-            entries: RwLock::new(entries),
-            path,
-        }
-    }
-
-    /// Stores a custom trigger, or removes the override when the product default is selected.
-    /// Returns whether ContextUsage must rebuild its branch limits: the value changed, or this
-    /// host process has not yet seen this Session (a restart may have left persisted stale limits).
-    pub(crate) fn set(&self, session: &str, percent: f64) -> bool {
-        let mut entries = self.entries.write().unwrap();
-        let next = (percent != DEFAULT_TRIGGER_PERCENT).then_some(percent);
-        let previous = entries.values.get(session).copied();
-        let first = entries.seen.insert(session.to_owned());
-        if next.is_none() {
-            entries.values.remove(session);
-            entries.order.retain(|entry| entry != session);
-        } else {
-            entries.values.insert(session.to_owned(), percent);
-            entries.order.retain(|entry| entry != session);
-            entries.order.push_back(session.to_owned());
-            while entries.order.len() > CAPACITY {
-                if let Some(oldest) = entries.order.pop_front() {
-                    entries.values.remove(&oldest);
-                }
-            }
-        }
-        if entries.seen.len() > CAPACITY * 4 {
-            entries.seen.clear();
-        }
-        let changed = previous != next;
-        if changed {
-            persist(self.path.as_deref(), &entries);
-        }
-        first || changed
-    }
-
-    /// The override for one Session, if this host still remembers it.
-    pub(crate) fn get(&self, session: &str) -> Option<f64> {
-        self.entries.read().unwrap().values.get(session).copied()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.entries.read().unwrap().values.len()
-    }
-}
-
-fn entries_from_persisted(persisted: Persisted) -> Entries {
-    let mut entries = Entries::default();
-    for (session, percent) in persisted.entries {
-        if session.is_empty()
-            || !percent.is_finite()
-            || !(5.0..=95.0).contains(&percent)
-            || percent == DEFAULT_TRIGGER_PERCENT
-            || entries.values.contains_key(&session)
+            .filter(|m| m.turn_id.is_some() && m.session_id.as_deref() == Some(session))
+            .and_then(|m| m.extensions.get("requestId"))
+            .and_then(|v| v.as_str())
+            && let Some((_, _, percent)) = self
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|(owner, key, _)| owner == session && key == id)
         {
-            continue;
+            return Ok(*percent);
         }
-        entries.values.insert(session.clone(), percent);
-        entries.order.push_back(session);
-        if entries.values.len() == CAPACITY {
-            break;
-        }
-    }
-    entries
-}
 
-fn persistence_path() -> Option<PathBuf> {
-    let home = crate::PAYLOAD_ROOT.get()?.parent()?;
-    Some(home.join("deepchat-auto-compaction.json"))
-}
-
-fn persist(path: Option<&std::path::Path>, entries: &Entries) {
-    let Some(path) = path else {
-        return;
-    };
-    let persisted = Persisted {
-        version: 1,
-        entries: entries
-            .order
-            .iter()
-            .filter_map(|session| {
-                entries
-                    .values
-                    .get(session)
-                    .map(|percent| (session.clone(), *percent))
+        // Usage controls, restored sessions and evicted preparations have no live reply.
+        // Only the immutable delegation ancestry is memoized. Ownership and settings can change.
+        let owner = root
+            .get_or_try_init(|| async {
+                let mut current = session.to_owned();
+                for _ in 0..32 {
+                    let (origin, parent) = sessions
+                        .creation_record(&current)
+                        .await
+                        .map_err(|_| HostError::failed("Native compaction owner unavailable"))?;
+                    match (origin, parent) {
+                        (SessionOrigin::Internal, Some(id)) => current = id,
+                        _ => return Ok(current),
+                    }
+                }
+                Err(HostError::failed(
+                    "Native delegation exceeds its ancestry bound",
+                ))
             })
-            .collect(),
-    };
-    let Ok(bytes) = serde_json::to_vec(&persisted) else {
-        return;
-    };
-    let temporary = path.with_extension("json.tmp");
-    if std::fs::write(&temporary, bytes).is_ok() {
-        let _ = std::fs::rename(temporary, path);
+            .await?;
+        let value =
+            crate::gateway::request(json!({"kind":"compaction","sessionId":owner}), cancel, 8192)
+                .await?;
+        Ok(custom(value.as_f64()))
+    }
+}
+
+/// A more specific method namespace leaves the native manual command and strategy untouched.
+pub(crate) fn install(builder: &mut AgentBuilder) {
+    if crate::CONTEXT_ENABLED.get().copied().unwrap_or(false) {
+        builder.require_feature(Feature::new("DeepChatContextUsage").session(
+            "DeepChatContextUsage",
+            |names| {
+                Ok(Box::new(Usage {
+                    tree: names.key()?,
+                    methods: names.key()?,
+                    model: names.key()?,
+                }))
+            },
+        ));
+    }
+}
+
+struct Usage {
+    tree: Key<TreeCommands>,
+    methods: Key<SessionMethods>,
+    model: Key<ContextModelHost>,
+}
+
+impl DynPlugin for Usage {
+    fn name(&self) -> &str {
+        "DeepChatContextUsage"
+    }
+    fn injects(&self) -> Vec<TypeKey> {
+        vec![self.tree.erase(), self.methods.erase(), self.model.erase()]
+    }
+    fn apply<'a>(&'a self, ctx: &'a Ctx) -> BoxFuture<'a, rutis::Result<Effect>> {
+        Box::pin(async move {
+            let tree = ctx.require_at(&self.tree)?;
+            let model = ctx.require_at(&self.model)?;
+            let method = "session.context.usage";
+            ctx.require_at(&self.methods)?.register(
+                ctx,
+                method,
+                vec![MethodDecl::new(method, false, Interruption::Report)],
+                Arc::new(move |call, cancel, _| {
+                    let tree = tree.clone();
+                    let model = model.clone();
+                    Box::pin(async move {
+                        #[derive(serde::Deserialize)]
+                        #[serde(rename_all = "camelCase")]
+                        struct Params {
+                            branch_id: String,
+                        }
+                        let p: Params = params(call.params)?;
+                        let branch = tree.get(&p.branch_id)?;
+                        let mut usage = branch
+                            .service::<ContextPreparation>()?
+                            .usage(cancel.clone())
+                            .await
+                            .map_err(usage_error)?;
+                        // The private usage counter snapshots limits on configuration changes.
+                        // Resolve the current control model without publishing a fake configuration.
+                        if let Some(resolver) = &model.0
+                            && let Some(settings) =
+                                branch.get::<PromptSnapshot>().and_then(|s| s.configuration)
+                        {
+                            let mut request =
+                                ModelRequest::new(settings.provider_id, settings.model_id, vec![]);
+                            request.config = adopted_config(
+                                settings.capability_snapshot.as_ref(),
+                                settings.config.as_ref(),
+                            );
+                            request.capability_snapshot = settings.capability_snapshot;
+                            request.metadata = settings.metadata;
+                            let current = resolver
+                                .resolve(Arc::new(request), cancel)
+                                .await
+                                .map_err(|err| usage_error(ContextOpError::Model(err)))?;
+                            // The branch can adopt a different model while usage is being read.
+                            // Never combine one window's estimate with another window's trigger.
+                            if current.context_window() != usage.context_window
+                                || current.output_tokens() != usage.output_tokens
+                            {
+                                return Err(usage_error(ContextOpError::Model(HostError::failed(
+                                    "Context limits changed while reading usage",
+                                ))));
+                            }
+                            usage.threshold_tokens = current.threshold_tokens();
+                        }
+                        reply(usage)
+                    })
+                }),
+            )?;
+            Ok(Effect::Done)
+        })
+    }
+}
+
+fn usage_error(error: ContextOpError) -> RpcError {
+    match error {
+        ContextOpError::NotConfigured => {
+            RpcError::app(-32000, "context_not_configured", error.to_string())
+        }
+        ContextOpError::Model(error) => {
+            RpcError::app(-32000, "context_model_failed", error.to_string())
+        }
+        ContextOpError::Read(error) => error.into(),
     }
 }
 
@@ -219,13 +270,6 @@ mod tests {
         })
     }
 
-    fn store() -> AutoCompactionTriggers {
-        AutoCompactionTriggers {
-            entries: RwLock::new(Entries::default()),
-            path: None,
-        }
-    }
-
     #[test]
     fn default_and_absent_leave_the_native_threshold() {
         let base = facts(1_000_000.0, 8_000.0, 892_800.0);
@@ -254,38 +298,5 @@ mod tests {
         assert_eq!(apply(base, Some(95.0)).threshold_tokens(), 892_800.0);
         let base = facts(70_000.0, 4_000.0, 52_800.0);
         assert_eq!(apply(base, Some(95.0)).threshold_tokens(), 52_800.0);
-    }
-
-    #[test]
-    fn trigger_store_clears_defaults_and_evicts_oldest_sessions() {
-        let store = store();
-        store.set("a", 50.0);
-        store.set("b", 25.0);
-        assert_eq!(store.get("a"), Some(50.0));
-        store.set("a", DEFAULT_TRIGGER_PERCENT);
-        assert_eq!(store.get("a"), None);
-        assert_eq!(store.len(), 1);
-        for index in 0..CAPACITY {
-            store.set(&format!("session-{index}"), 50.0);
-        }
-        assert_eq!(store.len(), CAPACITY);
-        assert_eq!(store.get("b"), None);
-    }
-
-    #[test]
-    fn persisted_entries_reject_defaults_and_invalid_values() {
-        let entries = entries_from_persisted(Persisted {
-            version: 1,
-            entries: vec![
-                ("custom".into(), 50.0),
-                ("default".into(), 80.0),
-                ("low".into(), 4.0),
-                ("high".into(), 96.0),
-                ("empty".into(), f64::NAN),
-                ("custom".into(), 25.0),
-            ],
-        });
-        assert_eq!(entries.values.get("custom"), Some(&50.0));
-        assert_eq!(entries.values.len(), 1);
     }
 }

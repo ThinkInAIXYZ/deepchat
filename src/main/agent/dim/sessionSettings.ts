@@ -29,7 +29,6 @@ interface SettingsOptions {
   models: DimModelCatalog
   controls: DimSessionControls
   identity(sessionId: string): Promise<SessionIdentity>
-  autoCompactionPercent(sessionId: string): Promise<number>
   configurationChanged(sessionId: string): Promise<void>
 }
 interface NativePermission {
@@ -94,13 +93,9 @@ export class DimSessionSettings {
     currentScope()
     const row = this.require(sessionId)
     const generation = (await this.options.state.getGenerationSettings(sessionId))!
-    const autoCompactionPercent = await this.options.autoCompactionPercent(sessionId)
-    await this.setAutoCompaction(
-      { sessionId: binding.dimSessionId, branchId: binding.branchId },
-      autoCompactionPercent
-    )
     currentScope()
     const identity = await this.options.identity(sessionId)
+    currentScope()
     const ref = { sessionId: binding.dimSessionId, branchId: binding.branchId }
     const target = await this.options.models.admit(row.provider_id, row.model_id, {
       timeout: generation.timeout,
@@ -150,17 +145,6 @@ export class DimSessionSettings {
       mediaOptions
     })
     await this.adoptPermission(binding)
-  }
-
-  async setAutoCompaction(
-    ref: { sessionId: string; branchId: string },
-    autoCompactionPercent: number,
-    refreshUsage = true
-  ): Promise<void> {
-    await this.options.controls.call('native_compaction', ref, {
-      autoCompactionTriggerPercent: autoCompactionPercent,
-      ...(refreshUsage ? {} : { refreshUsage: false })
-    })
   }
 
   refreshToolPreferences(sessionId: string): Promise<void> {

@@ -581,6 +581,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
       }
     }
     const nativeScopes: DimAuthorizedScope[] = []
+    let triggerPercent = 80
     const scopedContext = new DimProductContext({
       database: grants.data,
       content: { latest: (...args) => new DimContent(host).latest(...args) },
@@ -589,7 +590,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
         nativeScopes.push(scope)
         return scope
       },
-      authorize: () => {},
+      authorize: () => ({ autoCompactionTriggerPercent: triggerPercent }),
       prepare: (_binding, request, signal) => prepareContext(request, signal)
     })
     const desktopTools = new DimProductTools({
@@ -621,6 +622,10 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
       ]
     })
     const gateway = new DimProductGateway({
+      compaction: (id) =>
+        grants.data.dimSessionBindingsTable.getByNative(id)?.sessionId === 'facade-product'
+          ? triggerPercent
+          : null,
       toolReview: async (request) => {
         toolReviews.push(request)
         return toolReviewDecision
@@ -785,7 +790,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
             description: '',
             cwd: grants.data.newSessionsTable.get(id)?.project_dir ?? profile
           }),
-          autoCompactionPercent: async () => 80,
           configurationChanged: async () => {}
         })
         await nativeSettings.initSession('product-ui', {
@@ -2189,7 +2193,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
             description: '',
             cwd: grants.data.newSessionsTable.get(id)?.project_dir ?? profile
           }),
-          autoCompactionPercent: async () => 80,
           prepareInput: new DimInputPreparation({
             capabilities: () => ({ vision: false, audio: true }),
             audio: (_id, part, prompt, signal) =>
@@ -2533,6 +2536,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
           sessionId: leaderBinding.dimSessionId,
           branchId: leaderBinding.branchId
         })
+        triggerPercent = 50
         nextTools = [
           {
             id: 'native-delegation',
@@ -2624,6 +2628,10 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
           },
           { timeout: 15_000, interval: 100 }
         )
+        const memberUsage = () => new DimSessionControls(host).call('context', child.ref)
+        expect(await memberUsage()).toMatchObject({ thresholdTokens: 63_488 })
+        triggerPercent = 80
+        expect(await memberUsage()).toMatchObject({ thresholdTokens: 110_976 })
         await (await host.start()).call('deepchat.host.delete', { sessionId: child.ref.sessionId })
         await facade.runtime.waitIdle(facadeId)
         grants.data.newSessionsTable.updateDisabledAgentTools(facadeId, ['exec'])

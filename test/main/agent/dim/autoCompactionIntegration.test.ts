@@ -7,6 +7,11 @@ import { expect, it, vi } from 'vitest'
 import { DimRuntimeSupervisor } from '@/agent/dim/runtimeSupervisor'
 import { DimModelBridge } from '@/agent/dim/modelBridge'
 import { DimSessionControls } from '@/agent/dim/sessionControls'
+import { DimProductGateway } from '@/agent/dim/productGateway'
+import { DimProductContext } from '@/agent/dim/productContext'
+import { DimContent } from '@/agent/dim/content'
+import { DimScopes } from '@/agent/dim/scopes'
+import { dimDatabase } from './fixtures/database'
 
 vi.unmock('fs')
 vi.unmock('node:fs')
@@ -108,6 +113,31 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const profile = await mkdtemp(path.join(os.tmpdir(), 'dc-compaction-'))
     let supervisor!: DimRuntimeSupervisor
+    let percent = 80
+    const database = dimDatabase()
+    const scopes = new DimScopes({
+      database: database.data,
+      host: { start: () => supervisor.start() }
+    })
+    const product = new DimProductContext({
+      database: database.data,
+      content: { latest: (...args) => new DimContent(supervisor).latest(...args) },
+      resolve: scopes.context,
+      authorize: () => ({ autoCompactionTriggerPercent: percent }),
+      prepare: async () => ({ messages: [] })
+    })
+    const readTrigger = vi.fn((id: string, signal: AbortSignal) =>
+      scopes.bound(id, signal) ? percent : null
+    )
+    const gateway = new DimProductGateway({
+      resolve: async () => ({
+        version: 'fixture',
+        tools: [],
+        execute: async () => ({ content: '' })
+      }),
+      context: product.prepare,
+      compaction: readTrigger
+    })
     try {
       supervisor = new DimRuntimeSupervisor({
         runtimeRoot: process.env.DEEPCHAT_DIM_TEST_RUNTIME_ROOT ?? path.resolve('runtime/dim'),
@@ -116,7 +146,9 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
           'runtime/node',
           ...(process.platform === 'win32' ? ['node.exe'] : ['bin', 'node'])
         ),
-        nativePlugins: true
+        nativePlugins: true,
+        contextBridge: true,
+        gateway
       })
       const client = await supervisor.start()
       const bridge = new DimModelBridge(supervisor)
@@ -148,11 +180,10 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         tools: []
       })
       const ref = { sessionId: launched.sessionId, branchId: 'main' }
+      database.data.newSessionsTable.create('desktop', 'agent', 'Compaction', profile)
+      database.data.dimSessionBindingsTable.bind('desktop', ref.sessionId)
       const controls = new DimSessionControls(supervisor)
-      const configure = async (percent: number, contextWindow = 70_000) => {
-        await controls.call('native_compaction', ref, {
-          autoCompactionTriggerPercent: percent
-        })
+      const configure = async (contextWindow = 70_000) => {
         await controls.call('native_configure', ref, {
           config: { maxTokens: 4_000, temperature: 0 },
           replace: true,
@@ -168,16 +199,17 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         ).length
 
       // 80 leaves the native 70k/4k threshold untouched.
-      await configure(80)
+      await configure()
       expect(await context()).toMatchObject({
         contextWindow: 70_000,
         outputTokens: 4_000,
         thresholdTokens: 52_800
       })
 
-      // 50% of the 66k effective input budget makes plain text compact earlier. The
-      // persisted context limits catch up with the next prepared request.
-      await configure(50)
+      // 50% of the 66k effective input budget makes plain text compact earlier.
+      percent = 50
+      expect((await context()).thresholdTokens).toBe(33_000)
+      readTrigger.mockClear()
       for (let turn = 1; turn <= 6; turn += 1) {
         await client.call('deepchat.host.input', {
           ...ref,
@@ -188,11 +220,9 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         })
         await client.call('deepchat.host.idle', ref)
       }
+      // Live steps already carry authorized settings in their product context reply.
+      expect(readTrigger).not.toHaveBeenCalled()
       const events = await readEvents(client, ref)
-      expect(
-        events.filter((event) => event.type === 'context' && event.name === 'compaction-start')
-          .length
-      ).toBeGreaterThan(0)
       expect(
         events.filter((event) => event.type === 'turn' && event.name === 'end').at(-1)?.data?.status
       ).toBe('completed')
@@ -211,6 +241,14 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       expect(starts.length).toBeGreaterThan(0)
       for (const start of starts) {
         expect(start.data?.trigger).toBe('threshold')
+        expect(
+          events.find(
+            (event) =>
+              event.type === 'context' &&
+              event.name === 'compaction' &&
+              event.data?.request_id === start.data?.request_id
+          )?.data?.status
+        ).toBe('completed')
         const estimate = budgetByRequest.get(start.data?.request_id)
         expect(estimate).toBeGreaterThan(33_000)
         expect(estimate).toBeLessThan(52_800)
@@ -218,7 +256,8 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
 
       // Returning to 80 removes the limit on the next prepared request. This prompt is above
       // 33,000 but below 52,800, so it distinguishes the two thresholds and must not compact.
-      await configure(80)
+      percent = 80
+      expect((await context()).thresholdTokens).toBe(52_800)
       const baseline = await compactions()
       const beforeResetBudgets = (await readEvents(client, ref)).filter(
         (event) => event.type === 'context' && event.name === 'budget'
@@ -263,16 +302,14 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
           }
         }
       })
-      await controls.call('native_compaction', ref, {
-        autoCompactionTriggerPercent: 50
-      })
+      percent = 50
       await client.call('session.model.update', {
         sessionId: launched.sessionId,
         branchId: 'main',
         providerId: large.providerId,
         modelId: large.modelId
       })
-      await configure(50, 500_000)
+      await configure(500_000)
       await client.call('deepchat.host.input', {
         ...ref,
         mode: 'queue',
@@ -282,7 +319,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       })
       await client.call('deepchat.host.idle', ref)
       expect((await context()).thresholdTokens).toBe(248_000)
-      await configure(80, 500_000)
+      percent = 80
       await client.call('deepchat.host.input', {
         ...ref,
         mode: 'queue',
@@ -294,6 +331,8 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       expect((await context()).thresholdTokens).toBe(446_400)
     } finally {
       await supervisor?.stop().catch(() => {})
+      await gateway.stop()
+      database.sqlite.close()
       server.closeAllConnections?.()
       server.close()
       await rm(profile, { recursive: true, force: true })

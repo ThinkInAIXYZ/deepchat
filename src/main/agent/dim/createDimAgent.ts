@@ -34,9 +34,6 @@ interface DimAgentOptions {
   models: DimModelCatalog
   legacy: DimLegacySource
   identity: ConstructorParameters<typeof DimSessionSettings>[0]['identity']
-  autoCompactionPercent: ConstructorParameters<
-    typeof DimSessionSettings
-  >[0]['autoCompactionPercent']
   prepareInput: DimBackendOptions['prepareInput']
   output: DeepChatOutputPort
   hooks?: HookObserver
@@ -89,7 +86,6 @@ export function createDimAgent(options: DimAgentOptions) {
     profiles,
     controls,
     identity: options.identity,
-    autoCompactionPercent: options.autoCompactionPercent,
     configurationChanged: async () => {}
   })
   const migration = new DimLegacyMigration({
@@ -272,11 +268,6 @@ export function createDimAgent(options: DimAgentOptions) {
     mcp,
     prepareNative,
     prepareHistory,
-    setAutoCompaction: (
-      ref: { sessionId: string; branchId: string },
-      autoCompactionPercent: number,
-      refreshUsage = true
-    ) => settings.setAutoCompaction(ref, autoCompactionPercent, refreshUsage),
     rename: async (sessionId: string, title: string) => {
       await prepareHistory(sessionId)
       await titles.rename(sessionId, title)

@@ -760,7 +760,6 @@ describe('SessionLifecycle', () => {
         models: catalog,
         controls: { call: controlsCall } as never,
         identity: async () => ({ name: 'Fixture', description: '', cwd: '/repo' }),
-        autoCompactionPercent: async () => 80,
         configurationChanged: async () => {}
       })
 

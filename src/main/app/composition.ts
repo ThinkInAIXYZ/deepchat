@@ -1101,7 +1101,16 @@ export async function createMainProcessControl(dependencies: {
         }))
         .filter((source) => source.hooks.length > 0)
     },
-    context: (request, signal) => dimContext.prepare(request, signal),
+    context: (request, signal) => {
+      if (appLifecycleState === 'stopping' || appLifecycleState === 'stopped')
+        throw new Error('Desktop session is unavailable')
+      return dimContext.prepare(request, signal)
+    },
+    compaction: (root, signal) => {
+      // Launch can precede binding. A bound but unavailable owner must still fail authorization.
+      const scope = dimScopes.bound(root, signal)
+      return scope ? authorizeDimScope(scope.binding).autoCompactionTriggerPercent : null
+    },
     mediaInput: async (request, signal) => {
       const scope = await dimScopes.owner(request.sessionId, signal)
       authorizeDimScope(scope.binding)
@@ -2388,11 +2397,21 @@ export async function createMainProcessControl(dependencies: {
   })
   const authorizeDimScope = (binding: { sessionId: string }) => {
     const session = appSessionService.get(binding.sessionId)
-    if (!session || databaseMaintenanceState !== 'running')
+    if (
+      !session ||
+      databaseMaintenanceState !== 'running' ||
+      appLifecycleState === 'stopping' ||
+      appLifecycleState === 'stopped'
+    )
       throw new Error('Desktop session is unavailable')
     const descriptor = agentRepository.getAgent(session.agentId)
     if (!descriptor || !descriptor.enabled || descriptor.agentType !== 'deepchat')
       throw new Error('Desktop agent is unavailable')
+    return {
+      autoCompactionTriggerPercent: resolveAutoCompactionTriggerPercent(
+        descriptor.config?.autoCompactionTriggerThreshold
+      )
+    }
   }
   const dimMcpConfiguration = async (sessionId: string) => {
     const session = appSessionService.get(sessionId)
@@ -2419,7 +2438,9 @@ export async function createMainProcessControl(dependencies: {
   dimTools = new DimProductTools({
     owner: dimScopes.owner,
     database: sessionData.database,
-    authorize: authorizeDimScope,
+    authorize: (binding) => {
+      authorizeDimScope(binding)
+    },
     catalog: createDimDesktopTools({
       desktop: new AgentToolManager({
         providerSettings,
@@ -2470,29 +2491,10 @@ export async function createMainProcessControl(dependencies: {
       })
     : undefined
   if (dimPluginHooks) pluginService.contextHooks?.useNative(dimPluginHooks)
-  const resolveDimScope = async (
-    request: Parameters<DimScopes['context']>[0],
-    signal: AbortSignal
-  ) => {
-    const scope = await dimScopes.context(request, signal)
-    if (scope.ref.sessionId !== scope.binding.dimSessionId && dimAgent) {
-      const session = appSessionService.get(scope.binding.sessionId)
-      if (!session) throw new Error('Desktop session is unavailable')
-      const config = await agentSettings.resolveDeepChatAgentConfig(session.agentId)
-      void dimAgent
-        .setAutoCompaction(
-          scope.ref,
-          resolveAutoCompactionTriggerPercent(config.autoCompactionTriggerThreshold),
-          false
-        )
-        .catch(() => {})
-    }
-    return scope
-  }
   dimContext = new DimProductContext({
     database: sessionData.database,
     content: new DimContent(dimHost),
-    resolve: resolveDimScope,
+    resolve: dimScopes.context,
     authorize: authorizeDimScope,
     ownedPaths: async (sessionId, signal) => {
       signal.throwIfAborted()
@@ -2570,12 +2572,6 @@ export async function createMainProcessControl(dependencies: {
             : undefined
         ).mode
       }
-    },
-    autoCompactionPercent: async (id) => {
-      const session = appSessionService.get(id)
-      if (!session) throw new Error('Desktop session is unavailable')
-      const config = await agentSettings.resolveDeepChatAgentConfig(session.agentId)
-      return resolveAutoCompactionTriggerPercent(config.autoCompactionTriggerThreshold)
     },
     prepareInput: new DimInputPreparation({
       attachments: attachmentRouter,

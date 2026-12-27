@@ -161,6 +161,19 @@ it('requires the current native step before reading product context and fences a
     })
     await expect(late.prepare(request, signal)).rejects.toThrow('Desktop agent is unavailable')
 
+    let percent = 50
+    const changed = new DimProductContext({
+      database: database.data,
+      content: { latest },
+      authorize: () => ({ autoCompactionTriggerPercent: percent }),
+      prepare,
+      memory: async () => {
+        percent = 80
+        return { messages: [] }
+      }
+    })
+    expect((await changed.prepare(request, signal)).autoCompactionTriggerPercent).toBe(80)
+
     prepare.mockImplementation(async () => {
       database.data.dimSessionBindingsTable.replace(binding, {
         ...binding,

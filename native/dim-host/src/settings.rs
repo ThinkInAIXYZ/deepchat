@@ -7,75 +7,21 @@ use dim_agent_capabilities::{
     timeline_tree::TreeCommands,
 };
 use dim_agent_runtime::{AgentBuilder, ConfigureOutcome, ConfigureUpdate, Names, SessionConfig};
-use dim_agent_types::{
-    AnthropicThinkingType, ModelConfig, ModelId, ModelSelection, RequestMetadata,
-};
+use dim_agent_types::{AnthropicThinkingType, ModelConfig, ModelId, ModelSelection};
 use rutis::Ctx;
 use rutis::host::{BoxFuture, CtxHost, DynPlugin, Effect, Key, TypeKey};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-pub fn install(
-    builder: &mut AgentBuilder,
-    auto_compaction: Arc<crate::compaction::AutoCompactionTriggers>,
-) {
+pub fn install(builder: &mut AgentBuilder) {
     builder.require_feature(
         dim_agent_runtime::Feature::new("DeepChatNativeSettings")
-            .session("DeepChatNativeSettings", move |names| {
-                Ok(Box::new(Settings::new(names, auto_compaction.clone())?))
+            .session("DeepChatNativeSettings", |names| {
+                Ok(Box::new(Settings::new(names)?))
             }),
     );
 }
-
-/// Forces ContextUsage to rebuild each branch's limits from the host store. The native usage
-/// configuration is only derived from branch configuration, so a Session-level trigger change
-/// otherwise leaves every branch's stored limits stale. `session_id` is the branch's real
-/// identity; toggling it does not carry the trigger or alter the provider request prefix.
-fn refresh_usage_default() -> bool {
-    true
-}
-
-async fn refresh_usage_branches(tree: &TreeCommands, session_id: &str) {
-    for info in tree.list() {
-        let Ok(branch) = tree.get(&info.id) else {
-            continue;
-        };
-        let Some(current) = branch
-            .get::<PromptSnapshot>()
-            .and_then(|state| state.configuration)
-        else {
-            continue;
-        };
-        let mut metadata = current.metadata.clone().unwrap_or_default();
-        metadata.session_id = None;
-        let model = |metadata: Option<RequestMetadata>| ModelSelection {
-            provider_id: current.provider_id.clone(),
-            model_id: current.model_id.clone(),
-            capability_snapshot: current.capability_snapshot.clone(),
-            config: current.config.clone(),
-            metadata,
-        };
-        if branch
-            .configure(ConfigureUpdate {
-                model: Some(model(Some(metadata.clone()))),
-                ..Default::default()
-            })
-            .await
-            .is_err()
-        {
-            continue;
-        }
-        metadata.session_id = Some(session_id.to_owned());
-        let _ = branch
-            .configure(ConfigureUpdate {
-                model: Some(model(Some(metadata))),
-                ..Default::default()
-            })
-            .await;
-    }
-}
-
 struct Settings {
     tree: Key<TreeCommands>,
     methods: Key<SessionMethods>,
@@ -83,13 +29,9 @@ struct Settings {
     creation: Key<SessionConfig>,
     files: Key<FileStorage>,
     media: Key<MediaFiles>,
-    auto_compaction: Arc<crate::compaction::AutoCompactionTriggers>,
 }
 impl Settings {
-    fn new(
-        names: &Names<'_>,
-        auto_compaction: Arc<crate::compaction::AutoCompactionTriggers>,
-    ) -> rutis::Result<Self> {
+    fn new(names: &Names<'_>) -> rutis::Result<Self> {
         Ok(Self {
             tree: names.key()?,
             methods: names.key()?,
@@ -97,7 +39,6 @@ impl Settings {
             creation: names.key()?,
             files: names.key()?,
             media: names.key()?,
-            auto_compaction,
         })
     }
 }
@@ -123,7 +64,6 @@ impl DynPlugin for Settings {
             let creation = ctx.require_at(&self.creation)?;
             let files = ctx.require_at(&self.files)?;
             let media = ctx.require_at(&self.media)?;
-            let auto_compaction = self.auto_compaction.clone();
             methods.register(
                 ctx,
                 "session.deepchat_native",
@@ -143,11 +83,6 @@ impl DynPlugin for Settings {
                         true,
                         Interruption::Report,
                     ),
-                    MethodDecl::new(
-                        "session.deepchat_native.compaction",
-                        true,
-                        Interruption::Report,
-                    ),
                 ],
                 Arc::new(move |call, cancel, _| {
                     let tree = tree.clone();
@@ -155,47 +90,17 @@ impl DynPlugin for Settings {
                     let creation = creation.clone();
                     let files = files.clone();
                     let media = media.clone();
-                    let auto_compaction = auto_compaction.clone();
                     Box::pin(async move {
                         let MethodCall {
                             method,
                             params: value,
                             ..
                         } = call;
-                        if method.ends_with(".compaction") {
-                            #[derive(Deserialize)]
-                            #[serde(rename_all = "camelCase", deny_unknown_fields)]
-                            struct CompactionParams {
-                                session_id: String,
-                                branch_id: String,
-                                auto_compaction_trigger_percent: f64,
-                                #[serde(default = "refresh_usage_default")]
-                                refresh_usage: bool,
-                            }
-                            let p: CompactionParams =
-                                crate::payload::decode(value, &files, &cancel).await?;
-                            if p.session_id.is_empty()
-                                || p.branch_id.is_empty()
-                                || !p.auto_compaction_trigger_percent.is_finite()
-                                || !(5.0..=95.0).contains(&p.auto_compaction_trigger_percent)
-                            {
-                                return Err(RpcError::invalid(
-                                    "Invalid auto compaction trigger percent",
-                                ));
-                            }
-                            let refresh = auto_compaction.set(
-                                &p.session_id,
-                                p.auto_compaction_trigger_percent,
-                            );
-                            if refresh && p.refresh_usage {
-                                refresh_usage_branches(&tree, &p.session_id).await;
-                            }
-                            return reply(json!({"applied": true}));
-                        }
                         #[derive(Deserialize)]
                         #[serde(rename_all = "camelCase", deny_unknown_fields)]
                         struct Params {
-                            session_id: String,
+                            #[serde(rename = "sessionId")]
+                            _session_id: String,
                             branch_id: String,
                             #[serde(default)]
                             config: Option<ModelConfig>,
@@ -286,12 +191,6 @@ impl DynPlugin for Settings {
                         };
                         let config = merge(base, patch)?;
                         let mut metadata = current.metadata;
-                        // This is the branch's real native Session identity, not a threshold
-                        // carrier: ContextUsage rebuilds its control request from this
-                        // configuration and needs the Session key to read the host store.
-                        metadata
-                            .get_or_insert_with(Default::default)
-                            .session_id = Some(p.session_id.clone());
                         if let Some(mode) = p.tool_mode {
                             if !["agent", "code", "minimal"].contains(&mode.as_str()) {
                                 return Err(RpcError::invalid("Invalid native tool mode"));
@@ -311,7 +210,7 @@ impl DynPlugin for Settings {
                                 .insert(
                                     "deepchatMedia".into(),
                                     media
-                                        .store_options(&p.session_id, options, &cancel)
+                                        .store_options(&p._session_id, options, &cancel)
                                         .await?,
                                 );
                         }

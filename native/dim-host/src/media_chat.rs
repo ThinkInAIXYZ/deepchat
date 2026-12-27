@@ -40,7 +40,7 @@ struct Ready {
     tasks: Arc<ModalityTasks>,
     files: Arc<FileStorage>,
     artifacts: Arc<MediaFiles>,
-    auto_compaction: Arc<crate::compaction::AutoCompactionTriggers>,
+    sessions: Arc<dim_app_server::storage::SessionStore>,
     image_limits: RwLock<HashMap<(String, String), usize>>,
     /// Where each session last put its product context, so an unchanged block keeps its place.
     /// Most recently used last; the first entry is the one evicted when the table is full.
@@ -50,7 +50,7 @@ struct Ready {
 }
 pub fn install(
     builder: &mut AgentBuilder,
-    auto_compaction: Arc<crate::compaction::AutoCompactionTriggers>,
+    auto_compaction: Arc<crate::compaction::PreparedTriggers>,
 ) {
     let shared = Shared::default();
     builder.process_value(Arc::new(ModelHost(Arc::new(Driver(shared.clone())))));
@@ -63,18 +63,15 @@ pub fn install(
         })))
     });
     let context = shared.clone();
-    builder.replace_session_host(move |_| {
-        Arc::new(ContextModelHost(Some(Arc::new(MediaContext(
-            context.clone(),
-        )))))
+    builder.replace_session_host(move |identity| {
+        Arc::new(ContextModelHost(Some(Arc::new(MediaContext {
+            shared: context.clone(),
+            triggers: auto_compaction.clone(),
+            session: identity.session_id.clone(),
+            root: tokio::sync::OnceCell::new(),
+        }))))
     });
-    builder.plugin(move |names| {
-        Ok(Box::new(Startup::new(
-            names,
-            shared.clone(),
-            auto_compaction.clone(),
-        )?))
-    });
+    builder.plugin(move |names| Ok(Box::new(Startup::new(names, shared.clone())?)));
 }
 struct Startup {
     shared: Shared,
@@ -84,14 +81,9 @@ struct Startup {
     tasks: Key<ModalityTasks>,
     files: Key<FileStorage>,
     artifacts: Key<MediaFiles>,
-    auto_compaction: Arc<crate::compaction::AutoCompactionTriggers>,
 }
 impl Startup {
-    fn new(
-        names: &Names<'_>,
-        shared: Shared,
-        auto_compaction: Arc<crate::compaction::AutoCompactionTriggers>,
-    ) -> rutis::Result<Self> {
+    fn new(names: &Names<'_>, shared: Shared) -> rutis::Result<Self> {
         Ok(Self {
             shared,
             model: names.key()?,
@@ -100,7 +92,6 @@ impl Startup {
             tasks: Key::named("modalityTasks"),
             files: names.key()?,
             artifacts: names.key()?,
-            auto_compaction,
         })
     }
 }
@@ -116,6 +107,7 @@ impl DynPlugin for Startup {
             self.tasks.erase(),
             self.files.erase(),
             self.artifacts.erase(),
+            TypeKey::of::<dim_app_server::storage::SessionStore>(),
         ]
     }
     fn apply<'a>(&'a self, ctx: &'a Ctx) -> BoxFuture<'a, rutis::Result<Effect>> {
@@ -127,7 +119,7 @@ impl DynPlugin for Startup {
                 tasks: ctx.require_at(&self.tasks)?,
                 files: ctx.require_at(&self.files)?,
                 artifacts: ctx.require_at(&self.artifacts)?,
-                auto_compaction: self.auto_compaction.clone(),
+                sessions: ctx.require::<dim_app_server::storage::SessionStore>()?,
                 image_limits: RwLock::new(HashMap::new()),
                 context_anchors: RwLock::new(Vec::new()),
                 stop: ctx.cancellation_token(),
@@ -1118,7 +1110,12 @@ pub(crate) fn stamp(
     Arc::new(next)
 }
 
-struct MediaContext(Shared);
+struct MediaContext {
+    shared: Shared,
+    triggers: Arc<crate::compaction::PreparedTriggers>,
+    session: String,
+    root: tokio::sync::OnceCell<String>,
+}
 impl ResolveContextModel for MediaContext {
     fn resolve(
         &self,
@@ -1129,12 +1126,17 @@ impl ResolveContextModel for MediaContext {
             let base = ProductContextModel
                 .resolve(request.clone(), cancel.clone())
                 .await?;
-            let state = ready(&self.0)?;
-            let trigger = request
-                .metadata
-                .as_ref()
-                .and_then(|metadata| metadata.session_id.as_deref())
-                .and_then(|session| state.auto_compaction.get(session));
+            let state = ready(&self.shared)?;
+            let trigger = self
+                .triggers
+                .resolve(
+                    &self.session,
+                    &self.root,
+                    &state.sessions,
+                    &request,
+                    cancel.clone(),
+                )
+                .await?;
             let model_id = ModelId {
                 provider_id: request.provider_id.clone(),
                 model_id: request.model_id.clone(),
