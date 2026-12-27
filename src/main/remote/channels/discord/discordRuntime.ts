@@ -8,7 +8,6 @@ import {
 } from '../../delivery/segments'
 import {
   DISCORD_REMOTE_COMMANDS,
-  FEISHU_CONVERSATION_POLL_TIMEOUT_MS,
   TELEGRAM_STREAM_POLL_INTERVAL_MS,
   buildDiscordEndpointKey,
   type DiscordInboundMessage,
@@ -395,7 +394,6 @@ export class DiscordRuntime {
     execution: RemoteConversationExecution,
     runId: number
   ): Promise<void> {
-    const startedAt = Date.now()
     const endpointKey = buildDiscordEndpointKey(target.chatType, target.channelId)
 
     while (this.isCurrentRun(runId)) {
@@ -458,22 +456,6 @@ export class DiscordRuntime {
           await this.deps.client.sendMessage(target.channelId, finalText)
         }
         await this.sendGeneratedImages(target, snapshot)
-        return
-      }
-
-      if (Date.now() - startedAt >= FEISHU_CONVERSATION_POLL_TIMEOUT_MS) {
-        const timeoutText = 'The current conversation timed out before finishing. Please try again.'
-        if (deliveryState) {
-          deliveryState = await this.syncDeliverySegments(
-            target,
-            endpointKey,
-            deliveryState,
-            appendTerminalDeliverySegment(deliverySegments, sourceMessageId, timeoutText)
-          )
-          this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
-        } else {
-          await this.deps.client.sendMessage(target.channelId, timeoutText)
-        }
         return
       }
 

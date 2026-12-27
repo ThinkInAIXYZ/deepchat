@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { FeishuRuntime } from '@/remote/channels/feishu/feishuRuntime'
 import {
   FEISHU_OUTBOUND_TEXT_LIMIT,
+  FEISHU_STREAMING_CARD_MAX_MS,
   TELEGRAM_STREAM_POLL_INTERVAL_MS,
   type FeishuInboundMessage
 } from '@/remote/types'
@@ -126,6 +127,23 @@ const createHarness = async (options?: {
     },
     getStreamHandlers: () => [...streamHandlers]
   }
+}
+
+const longRun = (durationMs: number) => {
+  const startedAt = Date.now()
+  return vi.fn(async () => {
+    const completed = Date.now() - startedAt >= durationMs
+    return {
+      messageId: 'msg-1',
+      text: '',
+      traceText: '',
+      deliverySegments: [],
+      statusText: 'Running: thinking...',
+      finalText: completed ? 'Final answer' : '',
+      completed,
+      pendingInteraction: null
+    }
+  })
 }
 
 describe('FeishuRuntime', () => {
@@ -879,5 +897,71 @@ describe('FeishuRuntime', () => {
     })
 
     await harness.runtime.stop()
+  })
+
+  it.each([true, false])(
+    'delivers the answer of a six minute run (streaming cards: %s)',
+    async (enableStreamingCards) => {
+      vi.useFakeTimers()
+
+      try {
+        const harness = await createHarness({ enableStreamingCards })
+        harness.router.handleMessage.mockResolvedValue({
+          replies: [],
+          conversation: {
+            sessionId: 'session-1',
+            eventId: 'msg-1',
+            getSnapshot: longRun(6 * 60_000)
+          }
+        })
+
+        await harness.onMessage({ parsed: createParsedMessage({ messageId: 'om_long' }) })
+        await vi.advanceTimersByTimeAsync(7 * 60_000)
+
+        const sent = enableStreamingCards
+          ? harness.client.updateStreamingCardContent.mock.calls.map(([params]) => params.content)
+          : harness.client.sendMarkdown.mock.calls.map(([, text]) => text)
+        expect(sent.at(-1)).toContain('Final answer')
+        expect(sent.join()).not.toContain('timed out')
+        await harness.runtime.stop()
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it('sends the answer as a new message once the streaming card has expired', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const harness = await createHarness({ enableStreamingCards: true })
+      harness.router.handleMessage.mockResolvedValue({
+        replies: [],
+        conversation: {
+          sessionId: 'session-1',
+          eventId: 'msg-1',
+          getSnapshot: longRun(20 * 60_000)
+        }
+      })
+
+      await harness.onMessage({ parsed: createParsedMessage({ messageId: 'om_long_card' }) })
+      await vi.advanceTimersByTimeAsync(FEISHU_STREAMING_CARD_MAX_MS + 1_000)
+
+      const updates = harness.client.updateStreamingCardContent.mock.calls
+      const updateCount = updates.length
+      expect(updates.at(-1)?.[0].content).toContain('The answer will follow in a new message.')
+      expect(harness.client.closeStreamingCard).toHaveBeenCalledTimes(1)
+      expect(harness.client.sendMarkdown).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(12 * 60_000)
+
+      expect(updates).toHaveLength(updateCount)
+      expect(harness.client.closeStreamingCard).toHaveBeenCalledTimes(1)
+      expect(harness.client.sendMarkdown).toHaveBeenCalledTimes(1)
+      expect(harness.client.sendMarkdown.mock.calls[0][1]).toBe('Final answer')
+      await harness.runtime.stop()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

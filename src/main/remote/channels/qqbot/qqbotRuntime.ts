@@ -1,6 +1,6 @@
 import { getSnapshotDeliverySegments } from '../../delivery/segments'
 import {
-  FEISHU_CONVERSATION_POLL_TIMEOUT_MS,
+  QQBOT_CONVERSATION_POLL_TIMEOUT_MS,
   TELEGRAM_STREAM_POLL_INTERVAL_MS,
   buildQQBotEndpointKey,
   type RemoteDeliverySegment,
@@ -313,7 +313,7 @@ export class QQBotRuntime {
 
       const sourceMessageId = this.getConversationSourceMessageId(message, execution, snapshot)
       const deliverySegments = getSnapshotDeliverySegments(snapshot, sourceMessageId)
-      const timedOut = Date.now() - startedAt >= FEISHU_CONVERSATION_POLL_TIMEOUT_MS
+      const timedOut = Date.now() - startedAt >= QQBOT_CONVERSATION_POLL_TIMEOUT_MS
       this.syncToolBuffer(endpointKey, sourceMessageId, deliverySegments, {
         flushTrailingBatch: snapshot.completed || timedOut
       })

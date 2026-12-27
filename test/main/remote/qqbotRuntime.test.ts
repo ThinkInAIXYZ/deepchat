@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { QQBotRuntime } from '@/remote/channels/qqbot/qqbotRuntime'
 import {
-  FEISHU_CONVERSATION_POLL_TIMEOUT_MS,
+  QQBOT_CONVERSATION_POLL_TIMEOUT_MS,
   TELEGRAM_STREAM_POLL_INTERVAL_MS,
   type QQBotInboundMessage,
   type QQBotTransportTarget,
@@ -365,7 +365,7 @@ describe('QQBotRuntime', () => {
     expect(client.sendC2CMessage).not.toHaveBeenCalled()
 
     await vi.advanceTimersByTimeAsync(
-      FEISHU_CONVERSATION_POLL_TIMEOUT_MS + TELEGRAM_STREAM_POLL_INTERVAL_MS * 2
+      QQBOT_CONVERSATION_POLL_TIMEOUT_MS + TELEGRAM_STREAM_POLL_INTERVAL_MS * 2
     )
     await deliveryPromise
 
@@ -528,5 +528,40 @@ describe('QQBotRuntime', () => {
 
     expect(onFatalError).toHaveBeenCalledTimes(2)
     expect(onFatalError).toHaveBeenLastCalledWith('fatal qqbot error again')
+  })
+
+  it('delivers the answer of a run that takes longer than five minutes', async () => {
+    vi.useFakeTimers()
+
+    const { runtime, client } = createRuntime()
+    activateRuntime(runtime)
+    client.sendC2CMessage.mockResolvedValue({ id: 'long-run-msg-1' })
+
+    const startedAt = Date.now()
+    const { execution } = createExecution([{ completed: false }])
+    execution.getSnapshot = vi.fn(async () => {
+      const completed = Date.now() - startedAt >= 6 * 60_000
+      return {
+        messageId: 'assistant-msg-1',
+        text: '',
+        traceText: '',
+        deliverySegments: [],
+        statusText: '',
+        finalText: completed ? 'Final answer' : '',
+        completed,
+        pendingInteraction: null
+      }
+    }) as any
+
+    const message = createInboundMessage(C2C_TARGET, 2)
+    const sendContext = (runtime as any).createSendContext(C2C_TARGET, message.messageSeq)
+    const deliveryPromise = (runtime as any).deliverConversation(message, sendContext, execution, 1)
+    await vi.advanceTimersByTimeAsync(7 * 60_000)
+    await deliveryPromise
+
+    expect(client.sendC2CMessage).toHaveBeenCalledTimes(1)
+    expect(client.sendC2CMessage).toHaveBeenCalledWith(
+      createExpectedPayload(C2C_TARGET, 2, 'Final answer')
+    )
   })
 })
