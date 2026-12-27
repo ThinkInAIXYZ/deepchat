@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import type { CronJob, CronJobRun } from '@shared/cronJobs'
-import type { SessionRuntimeEventPort, SessionRuntimeUpdate } from '@/session/runtimeEvents'
+import type {
+  SessionRuntimeEventPort,
+  SessionRuntimeUpdate,
+  SessionWaitingInteraction
+} from '@/session/runtimeEvents'
 import { isSessionBusyError } from '@/session/turn'
 import type { CronJobDeliveryRouter } from './deliveryRouter'
 import { CronJobsRepository } from './repository'
@@ -40,6 +44,7 @@ interface ActiveSessionRun {
   expectedSubmissionId: string | null
   trackedMessageId: string | null
   trackedRequestId: string | null
+  announcedToolCallId: string | null
   timeout: ReturnType<typeof setTimeout> | null
 }
 
@@ -252,6 +257,7 @@ export class CronJobRunExecutor {
           expectedSubmissionId: meta?.submissionId ?? null,
           trackedMessageId: result.outputMessageId ?? null,
           trackedRequestId: null,
+          announcedToolCallId: null,
           timeout: ownedTimeout
         })
       }
@@ -543,6 +549,7 @@ export class CronJobRunExecutor {
         activeSession.started = true
       }
       this.captureRunOutput(activeSession.runId, update)
+      this.announceWaiting(activeSession, update.waitingInteraction)
       return
     }
 
@@ -613,6 +620,22 @@ export class CronJobRunExecutor {
       outputMessageId: update.messageId ?? null,
       outputPreview
     })
+  }
+
+  // Blocks arrive many times while the agent waits, so each interaction is announced once.
+  private announceWaiting(
+    activeSession: ActiveSessionRun,
+    waiting: SessionWaitingInteraction | null | undefined
+  ): void {
+    if (!waiting || activeSession.announcedToolCallId === waiting.toolCallId) {
+      return
+    }
+    const run = this.repository.getRun(activeSession.runId)
+    if (!run || run.status !== 'running') {
+      return
+    }
+    activeSession.announcedToolCallId = waiting.toolCallId
+    void this.deliverRun(activeSession.job, run, waiting)
   }
 
   private completeRun(runId: string, job: CronJob, sessionId: string): void {
@@ -757,9 +780,13 @@ export class CronJobRunExecutor {
     })
   }
 
-  private async deliverRun(job: CronJob, run: CronJobRun): Promise<void> {
+  private async deliverRun(
+    job: CronJob,
+    run: CronJobRun,
+    waiting?: SessionWaitingInteraction
+  ): Promise<void> {
     try {
-      await this.deliveryRouter.deliver({ job, run })
+      await this.deliveryRouter.deliver({ job, run, ...(waiting ? { waiting } : {}) })
     } catch (error) {
       console.error('[CronJobs] Failed to deliver run result:', error)
     }

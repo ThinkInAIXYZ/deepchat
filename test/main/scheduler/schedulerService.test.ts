@@ -291,6 +291,79 @@ describe('CronJobRunExecutor', () => {
     }
   })
 
+  it('announces once that a run waits for the user', async () => {
+    const run = { id: 'run-1', jobId: 'job-1', status: 'running', outputPreview: null }
+    const job = {
+      id: 'job-1',
+      name: 'Morning report',
+      sessionMode: 'new_session',
+      runtime: { maxDurationMs: 3_600_000, maxTurns: 20, concurrencyPolicy: 'skip' }
+    }
+    const repository = {
+      claimRun: vi.fn(() => run),
+      getJob: vi.fn(() => job),
+      getRun: vi.fn(() => run),
+      countActiveRunsByJob: vi.fn(() => 0),
+      updateRunSession: vi.fn(),
+      updateRunOutput: vi.fn()
+    }
+    const sessionStarter = {
+      createSessionForRun: vi.fn(async () => ({ sessionId: 'session-1' })),
+      startSessionRun: vi.fn(async () => ({ outputMessageId: 'message-1' }))
+    }
+    const deliveryRouter = { deliver: vi.fn(async () => []) }
+    const sessionEvents = new SessionRuntimeEvents()
+    const executor = new CronJobRunExecutor(
+      repository as never,
+      sessionStarter as never,
+      deliveryRouter as never,
+      sessionEvents
+    )
+    const publish = (toolCallId: string | null) =>
+      sessionEvents.publish({
+        sessionId: 'session-1',
+        kind: 'blocks',
+        messageId: 'message-1',
+        waitingInteraction: toolCallId
+          ? {
+              type: 'question',
+              messageId: 'message-1',
+              toolCallId,
+              actionBlock: {
+                type: 'action',
+                status: 'pending',
+                timestamp: 0,
+                content: 'Which branch should I use?'
+              }
+            }
+          : null,
+        updatedAt: 0
+      })
+
+    try {
+      await executor.execute({ runId: run.id, job: job as never })
+      publish(null)
+      expect(deliveryRouter.deliver).not.toHaveBeenCalled()
+
+      publish('call-1')
+      publish('call-1')
+      expect(deliveryRouter.deliver).toHaveBeenCalledTimes(1)
+      expect(deliveryRouter.deliver).toHaveBeenCalledWith(
+        expect.objectContaining({
+          job,
+          run,
+          waiting: expect.objectContaining({ type: 'question', toolCallId: 'call-1' })
+        })
+      )
+
+      publish(null)
+      publish('call-2')
+      expect(deliveryRouter.deliver).toHaveBeenCalledTimes(2)
+    } finally {
+      executor.dispose()
+    }
+  })
+
   it('does not overwrite terminal runs when session start fails late', async () => {
     const now = Date.parse('2026-07-04T00:00:00.000Z')
     const job: CronJob = {
