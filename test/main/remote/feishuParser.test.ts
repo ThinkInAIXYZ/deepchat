@@ -2,6 +2,33 @@ import { describe, expect, it } from 'vitest'
 import { FeishuParser } from '@/remote/channels/feishu/feishuParser'
 
 describe('FeishuParser', () => {
+  it('replaces mention placeholders inside the text with names', () => {
+    const names = ['Bot', 'Li Lei', ...Array(7).fill('Someone'), 'A$&B', '']
+    const parse = (text: string) =>
+      new FeishuParser().parseEvent({
+        event_id: 'evt-1',
+        sender: { sender_id: { open_id: 'ou_user' }, sender_type: 'user' },
+        message: {
+          message_id: 'om_1',
+          create_time: '1',
+          chat_id: 'oc_group',
+          chat_type: 'group',
+          message_type: 'text',
+          content: JSON.stringify({ text }),
+          mentions: names.map((name, index) => ({ key: `@_user_${index + 1}`, name }))
+        }
+      })
+
+    expect(parse('@_user_1 write to @_user_2, @_user_10 and @_user_2')?.text).toBe(
+      'write to @Li Lei, @A$&B and @Li Lei'
+    )
+    expect(parse('@_user_1 ask @_user_11 or @_user_99')?.text).toBe('ask @_user_11 or @_user_99')
+    expect(parse('@_user_1 /new notes for @_user_2')?.command).toEqual({
+      name: 'new',
+      args: 'notes for @Li Lei'
+    })
+  })
+
   it('strips leading bot mentions and falls back to root_id for topics', () => {
     const parser = new FeishuParser()
 
