@@ -243,6 +243,121 @@ describe('DeeplinkService', () => {
     expect(sent[0].systemPrompt.length).toBeLessThanOrEqual(1000)
   })
 
+  describe('start link event-handler filter', () => {
+    const prepareChatWindow = async () => {
+      const deeplinkService = await createDeeplinkService()
+      const chatWindow = {
+        id: 1,
+        isDestroyed: () => false,
+        isMinimized: () => false,
+        show: vi.fn(),
+        focus: vi.fn(),
+        webContents: {
+          isLoadingMainFrame: () => false,
+          once: vi.fn()
+        }
+      }
+
+      presenterMock.windowPresenter.getAllWindows.mockReturnValue([chatWindow as any])
+      browserWindowFromIdMock.mockReturnValue(chatWindow)
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      return deeplinkService
+    }
+
+    const link = (params: Record<string, string>) =>
+      `deepchat://start?${new URLSearchParams(params).toString()}`
+
+    const sentStarts = () =>
+      presenterMock.windowPresenter.sendToWindow.mock.calls.map((call) => call[2])
+
+    it.each([
+      "Set one = 'x' in the config",
+      "Check only = 'a' here",
+      'Run it once = "now"',
+      "Set online = 'true'",
+      "The phone = 'x' is off",
+      "button = '1'",
+      'option = true',
+      'json = {}'
+    ])('keeps ordinary text in the message: %s', async (msg) => {
+      const deeplinkService = await prepareChatWindow()
+
+      await deeplinkService.handleDeepLink(link({ msg }))
+
+      expect(sentStarts()).toEqual([expect.objectContaining({ msg })])
+    })
+
+    it.each([
+      'onclick="alert(1)"',
+      "<img src=x onerror = 'alert(1)'>",
+      '<svg/onload="alert(1)">',
+      'ONCLICK="alert(1)"',
+      'data-onclick="alert(1)"'
+    ])('still rejects a quoted inline event handler in the message: %s', async (msg) => {
+      const deeplinkService = await prepareChatWindow()
+
+      await deeplinkService.handleDeepLink(link({ msg }))
+
+      expect(sentStarts()).toEqual([])
+    })
+
+    it('keeps ordinary text inside an antArtifact block', async () => {
+      const deeplinkService = await prepareChatWindow()
+      const msg = "<antArtifact type=\"text/markdown\">Set one = 'x' and only = 'y'</antArtifact>"
+
+      await deeplinkService.handleDeepLink(link({ msg }))
+
+      expect(sentStarts()).toEqual([expect.objectContaining({ msg })])
+    })
+
+    it.each(['<div onclick=alert(1)>x</div>', '<img src=x onerror = foo>'])(
+      'still rejects an inline event handler inside an antArtifact block: %s',
+      async (artifact) => {
+        const deeplinkService = await prepareChatWindow()
+        const msg = `<antArtifact type="text/html">${artifact}</antArtifact>`
+
+        await deeplinkService.handleDeepLink(link({ msg }))
+
+        expect(sentStarts()).toEqual([])
+      }
+    )
+
+    it('keeps ordinary words in the system prompt, model and mentions', async () => {
+      const deeplinkService = await prepareChatWindow()
+
+      await deeplinkService.handleDeepLink(
+        link({
+          msg: 'hi',
+          system: 'Set one = x and only = y',
+          model: 'phone = x',
+          mentions: 'one = x.md,online = y.md'
+        })
+      )
+
+      expect(sentStarts()).toEqual([
+        expect.objectContaining({
+          msg: 'hi',
+          modelId: 'phone = x',
+          systemPrompt: 'Set one = x and only = y',
+          mentions: ['one = x.md', 'online = y.md']
+        })
+      ])
+    })
+
+    it('still strips inline event handlers from the system prompt', async () => {
+      const deeplinkService = await prepareChatWindow()
+
+      await deeplinkService.handleDeepLink(
+        link({ msg: 'hi', system: 'Be nice onclick=alert(1) onmouseover = x <img onload=x>' })
+      )
+
+      const sent = sentStarts()
+      expect(sent).toHaveLength(1)
+      expect(sent[0].systemPrompt).not.toMatch(/\bon(?:click|mouseover|load)\s*=/i)
+      expect(sent[0].systemPrompt).toContain('alert(1)')
+    })
+  })
+
   it('opens MCP imports in global settings with the server configuration', async () => {
     const deeplinkService = await createDeeplinkService()
     const payload = {
