@@ -1,0 +1,393 @@
+import { createServer } from 'node:http'
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { expect, it, vi } from 'vitest'
+import { DimRuntimeSupervisor } from '@/agent/dim/runtimeSupervisor'
+import { DimModelBridge } from '@/agent/dim/modelBridge'
+import { DimProductGateway } from '@/agent/dim/productGateway'
+import { DimSessionControls } from '@/agent/dim/sessionControls'
+import { projectDimEvent, dimProjectionInputKey } from '@/agent/dim/messageProjection'
+import type { DimSessionBinding } from '@/session/data/tables/dimSessionBindings'
+import type { ChatMessageRecord, MessageMetadata } from '@shared/types/agent-interface'
+import type { DimEvent } from '@/agent/dim/sessionConnection'
+
+vi.unmock('fs')
+vi.unmock('node:fs')
+
+type Json = Record<string, unknown>
+const data = (value: Json) => `data: ${JSON.stringify(value)}\n\n`
+
+function chunk(delta: Json, finish: string | null, usage?: Json): string {
+  return data({
+    id: 'fixture',
+    object: 'chat.completion.chunk',
+    created: 0,
+    model: 'fixture',
+    choices: [{ index: 0, delta, finish_reason: finish }],
+    ...(usage ? { usage } : {})
+  })
+}
+
+const usage = (prompt: number, completion: number) => ({
+  prompt_tokens: prompt,
+  completion_tokens: completion,
+  total_tokens: prompt + completion
+})
+
+function markerOf(body: Json & { messages?: Array<{ role?: string; content?: unknown }> }) {
+  const messages = body.messages ?? []
+  const lastUser = [...messages].reverse().find((message) => message.role === 'user')
+  const text =
+    typeof lastUser?.content === 'string'
+      ? lastUser.content
+      : JSON.stringify(lastUser?.content ?? '')
+  return text.match(/[A-Z_]{4,}/)?.[0] ?? ''
+}
+
+async function readHistory(
+  client: { call<T>(method: string, params: unknown): Promise<T> },
+  ref: { sessionId: string; branchId: string }
+): Promise<DimEvent[]> {
+  const events: DimEvent[] = []
+  let after = '0'
+  for (let page = 0; page < 40; page += 1) {
+    const result = await client.call<{ through: string | number; events: DimEvent[] }>(
+      'deepchat.storage.history',
+      { ...ref, after, limit: 200 }
+    )
+    events.push(...result.events)
+    const last = result.events.at(-1)
+    if (!last || BigInt(String(last.sequence)) >= BigInt(String(result.through))) break
+    after = String(last.sequence)
+  }
+  return events
+}
+
+function project(events: DimEvent[], dimSessionId: string) {
+  let binding: DimSessionBinding = {
+    sessionId: 'probe',
+    dimSessionId,
+    branchId: 'main',
+    generation: 1,
+    cursor: '0',
+    nextOrderSeq: 1,
+    activeTurnId: null,
+    assistantMessageId: null,
+    status: 'idle'
+  }
+  const messages = new Map<string, ChatMessageRecord>()
+  const inputs = new Map<string, DimEvent>()
+  for (const event of events) {
+    const projected = projectDimEvent(
+      binding,
+      event,
+      (id) => messages.get(id) ?? null,
+      (id) => inputs.get(id) ?? null
+    )
+    binding = projected.binding
+    for (const input of projected.inputEvents ?? []) inputs.set(dimProjectionInputKey(input), input)
+    for (const input of projected.consumedInputs ?? []) inputs.delete(input)
+    for (const retraction of projected.retractions ?? []) messages.delete(retraction)
+    for (const message of projected.messages) messages.set(message.id, message)
+  }
+  return { binding, messages: [...messages.values()] }
+}
+
+function assistantView(message: ChatMessageRecord) {
+  const metadata = JSON.parse(message.metadata) as MessageMetadata
+  const blocks = JSON.parse(message.content) as Array<{
+    type?: string
+    content?: string
+    status?: string
+    tool_call?: { id?: string; name?: string }
+  }>
+  return {
+    status: message.status,
+    runOutcome: metadata.runOutcome,
+    blocks: blocks.map((block) => ({
+      type: block.type,
+      content: typeof block.content === 'string' ? block.content : '',
+      status: block.status,
+      tool: block.tool_call?.name ?? null
+    }))
+  }
+}
+
+it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
+  'retries a stream cut only before any committed output on the real native host',
+  async () => {
+    const attempts = new Map<string, number>()
+    const toolExecutions: string[] = []
+    const server = createServer(async (request, response) => {
+      let raw = ''
+      for await (const part of request) raw += part
+      const body = (raw ? JSON.parse(raw) : {}) as Json & {
+        messages?: Array<{ role?: string; content?: unknown }>
+        tools?: Array<{ function?: { name?: string } }>
+      }
+      const tools = (body.tools ?? []).map((tool) => tool.function?.name ?? '')
+      const titleLike = JSON.stringify(body.messages ?? []).includes('Write a short title')
+      if (!tools.length || titleLike) {
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        response.end(
+          chunk({ role: 'assistant', content: 'title' }, 'stop', usage(10, 1)) + 'data: [DONE]\n\n'
+        )
+        return
+      }
+      const marker = markerOf(body)
+      const attempt = (attempts.get(marker) ?? 0) + 1
+      attempts.set(marker, attempt)
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+
+      if (marker === 'RETRY_THINK') {
+        if (attempt === 1) {
+          response.write(chunk({ role: 'assistant', reasoning_content: 'half-thought' }, null))
+          response.end()
+          return
+        }
+        response.write(chunk({ role: 'assistant', reasoning_content: 'final-thought' }, null))
+        response.write(chunk({ role: 'assistant', content: 'answer after retry' }, null))
+        response.end(chunk({}, 'stop', usage(150, 7)) + 'data: [DONE]\n\n')
+        return
+      }
+
+      if (marker === 'CUT_TEXT') {
+        response.write(chunk({ role: 'assistant', content: 'half answer' }, null))
+        response.end()
+        return
+      }
+
+      if (marker === 'TOOL_THEN_CUT') {
+        if (attempt === 1) {
+          response.end(
+            chunk(
+              {
+                role: 'assistant',
+                reasoning_content: 'tool thought',
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call-retry',
+                    type: 'function',
+                    function: { name: 'probe_count', arguments: '{}' }
+                  }
+                ]
+              },
+              'tool_calls',
+              usage(100, 5)
+            ) + 'data: [DONE]\n\n'
+          )
+          return
+        }
+        if (attempt === 2) {
+          response.write(chunk({ role: 'assistant', reasoning_content: 'cut after tool' }, null))
+          response.end()
+          return
+        }
+        response.write(chunk({ role: 'assistant', reasoning_content: 'retried after tool' }, null))
+        response.write(chunk({ role: 'assistant', content: 'tool answer' }, null))
+        response.end(chunk({}, 'stop', usage(200, 6)) + 'data: [DONE]\n\n')
+        return
+      }
+
+      if (marker === 'COMMITTED_THOUGHT_BLANK') {
+        response.write(chunk({ role: 'assistant', reasoning_content: 'closed thought' }, null))
+        response.write(chunk({ role: 'assistant', content: ' ' }, null))
+        response.end()
+        return
+      }
+
+      if (marker === 'DOUBLE_CUT') {
+        response.write(
+          chunk({ role: 'assistant', reasoning_content: `attempt-${attempt}-thought` }, null)
+        )
+        response.end()
+        return
+      }
+
+      if (marker === 'CANCEL_WAIT') {
+        response.write(chunk({ role: 'assistant', reasoning_content: 'about to retry' }, null))
+        response.end()
+        return
+      }
+
+      response.end(chunk({ role: 'assistant', content: 'unexpected' }, 'stop') + 'data: [DONE]\n\n')
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const profile = await mkdtemp(path.join(os.tmpdir(), 'dc-stream-retry-'))
+    const gateway = new DimProductGateway({
+      resolve: async () => ({
+        version: 'stream-retry/v1',
+        tools: [
+          {
+            name: 'probe_count',
+            description: 'Synthetic counter with no side effects.',
+            inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+            source: 'extension',
+            risk: 'session'
+          }
+        ],
+        execute: async (call) => {
+          toolExecutions.push(String(call.callId))
+          return { content: `count-${toolExecutions.length}` }
+        }
+      })
+    })
+    const host = new DimRuntimeSupervisor({
+      runtimeRoot: path.resolve(process.env.DEEPCHAT_DIM_TEST_RUNTIME_ROOT ?? 'runtime/dim'),
+      profileRoot: profile,
+      nodeExecutable: path.resolve(
+        'runtime/node',
+        ...(process.platform === 'win32' ? ['node.exe'] : ['bin', 'node'])
+      ),
+      nativePlugins: true,
+      gateway
+    })
+    try {
+      const client = await host.start()
+      const model = await new DimModelBridge(host).configure({
+        key: 'stream-retry',
+        displayName: 'Stream retry probe',
+        connection: {
+          driverKind: 'openai-compatible',
+          auth: { type: 'anonymous' },
+          baseUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`
+        },
+        model: {
+          modelId: 'stream-retry',
+          displayName: 'Stream retry probe',
+          status: 'active',
+          capabilities: {
+            modalities: ['text'],
+            toolCalling: true,
+            streaming: true,
+            structuredOutput: false,
+            vision: false,
+            audio: false,
+            reasoning: true,
+            contextWindow: 1000000,
+            maxOutputTokens: 32000
+          }
+        }
+      })
+      const launched = await client.call<{ sessionId: string }>('deepchat.host.launch', {
+        model: { ...model },
+        cwd: profile,
+        tools: []
+      })
+      const ref = { sessionId: launched.sessionId, branchId: 'main' }
+      const controls = new DimSessionControls(host)
+      await controls.call('native_configure', ref, {
+        config: { maxTokens: 32000, temperature: 0 },
+        replace: true,
+        limits: { contextWindow: 1000000, maxOutputTokens: 32000 },
+        productPermissionMode: 'default',
+        toolMode: 'minimal'
+      })
+      await client.call('session.deepchat_tools.refresh', ref)
+
+      let previousCount = 0
+      const send = async (marker: string) => {
+        await client.call('deepchat.host.input', {
+          ...ref,
+          mode: 'queue',
+          submissionId: randomUUID(),
+          rawBlocks: [],
+          content: [{ type: 'text', text: `RUN ${marker}` }]
+        })
+        await client.call('deepchat.host.idle', ref)
+        const events = await readHistory(client, ref)
+        const added = events.slice(previousCount)
+        previousCount = events.length
+        const steps = added.filter((event) => event.name === 'model-start')
+        expect(steps).toHaveLength(marker === 'TOOL_THEN_CUT' ? 2 : 1)
+        const projected = project(events, launched.sessionId)
+        const assistants = projected.messages.filter((message) => message.role === 'assistant')
+        return assistantView(assistants.at(-1)!)
+      }
+
+      const retry = await send('RETRY_THINK')
+      expect(attempts.get('RETRY_THINK')).toBe(2)
+      expect(retry.status).toBe('sent')
+      expect(retry.blocks.filter((block) => block.type === 'reasoning_content')).toEqual([
+        expect.objectContaining({ content: 'final-thought', status: 'success' })
+      ])
+      expect(retry.blocks.filter((block) => block.type === 'content')).toEqual([
+        expect.objectContaining({ content: 'answer after retry', status: 'success' })
+      ])
+
+      const textCut = await send('CUT_TEXT')
+      expect(attempts.get('CUT_TEXT')).toBe(1)
+      expect(textCut.status).toBe('error')
+      expect(textCut.runOutcome).toBe('error')
+      expect(textCut.blocks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ type: 'content', content: 'half answer', status: 'error' }),
+          expect.objectContaining({ type: 'error', status: 'error' })
+        ])
+      )
+
+      const toolCut = await send('TOOL_THEN_CUT')
+      expect(attempts.get('TOOL_THEN_CUT')).toBe(3)
+      expect(toolExecutions).toEqual(['call-retry'])
+      expect(toolCut.status).toBe('sent')
+      expect(toolCut.blocks.filter((block) => block.type === 'reasoning_content')).toEqual([
+        expect.objectContaining({ content: 'tool thought', status: 'success' }),
+        expect.objectContaining({ content: 'retried after tool', status: 'success' })
+      ])
+      expect(toolCut.blocks.filter((block) => block.type === 'content')).toEqual([
+        expect.objectContaining({ content: 'tool answer', status: 'success' })
+      ])
+      expect(toolCut.blocks.filter((block) => block.type === 'tool_call')).toEqual([
+        expect.objectContaining({ tool: 'probe_count', status: 'success' })
+      ])
+
+      const doubleCut = await send('DOUBLE_CUT')
+      expect(attempts.get('DOUBLE_CUT')).toBe(2)
+      expect(doubleCut.status).toBe('error')
+      expect(doubleCut.runOutcome).toBe('error')
+      expect(doubleCut.blocks.filter((block) => block.type === 'reasoning_content')).toEqual([])
+      expect(doubleCut.blocks.filter((block) => block.type === 'content')).toEqual([])
+
+      const committedThought = await send('COMMITTED_THOUGHT_BLANK')
+      expect(attempts.get('COMMITTED_THOUGHT_BLANK')).toBe(1)
+      expect(committedThought.status).toBe('error')
+      expect(committedThought.blocks.filter((block) => block.type === 'reasoning_content')).toEqual(
+        [expect.objectContaining({ content: 'closed thought', status: 'success' })]
+      )
+      expect(committedThought.blocks.filter((block) => block.type === 'content')).toEqual([
+        expect.objectContaining({ content: ' ', status: 'error' })
+      ])
+
+      // Stop only after the host reports backoff, while it still owns this request.
+      const observer = await host.openConnection()
+      await observer.call('session.attach', { sessionId: ref.sessionId })
+      let waiting: Json | undefined
+      observer.on('notification', ({ method, params }) => {
+        if (method === 'session.model.progress' && params.retry) waiting = params
+      })
+      const pending = send('CANCEL_WAIT')
+      await expect
+        .poll(() => waiting, { timeout: 10_000 })
+        .toMatchObject({
+          retry: { attempt: 2, kind: 'malformed_response' },
+          thinking: '',
+          text: ''
+        })
+      await client.call('deepchat.host.stop', ref)
+      const cancelled = await pending
+      observer.close()
+      expect(attempts.get('CANCEL_WAIT')).toBe(1)
+      expect(cancelled.runOutcome).toBe('aborted')
+      expect(cancelled.blocks).toEqual([])
+    } finally {
+      await host.stop().catch(() => {})
+      await gateway.stop().catch(() => {})
+      server.close()
+      await rm(profile, { recursive: true, force: true })
+    }
+  },
+  180_000
+)
