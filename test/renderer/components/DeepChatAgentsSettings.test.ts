@@ -207,7 +207,7 @@ async function mountAgentForm(
       stubs: {
         DcButton: ButtonStub,
         Badge: passthrough('Badge'),
-        Input: InputStub,
+        Input: false,
         Textarea: TextareaStub,
         Switch: SwitchStub,
         Dialog: DialogStub,
@@ -709,6 +709,56 @@ describe('DeepChatAgentsSettings', () => {
       autoCompactionRetainRecentPairs: 4
     })
   })
+
+  it.each(['create', 'update'])(
+    'blocks invalid threshold edits before %s and accepts corrections',
+    async (action) => {
+      const agent = {
+        id: 'deepchat',
+        type: 'deepchat',
+        name: 'DeepChat',
+        enabled: true,
+        protected: true,
+        avatar: null,
+        config: { autoCompactionTriggerThreshold: 82.5 }
+      }
+      const { wrapper, configService } = await mountSettings({ agents: [agent] })
+      if (action === 'create') {
+        await wrapper.get('[data-testid="deepchat-agent-add-button"]').trigger('click')
+        await flushPromises()
+        await wrapper.get('[data-testid="deepchat-agent-name-input"]').setValue('New agent')
+      }
+      const selector = '[data-testid="auto-compaction-trigger-threshold-input"]'
+      const field = wrapper.get<HTMLInputElement>(selector)
+      const save = wrapper.get('[data-testid="deepchat-agent-save-button"]')
+      for (const input of ['96', '4.99', '']) {
+        await field.setValue(input)
+        expect(field.element.validity.valid).toBe(false)
+        expect(field.attributes('aria-invalid')).toBe('true')
+        expect(save.attributes('disabled')).toBeDefined()
+        await save.trigger('click')
+        await flushPromises()
+        expect(field.element.value).toBe(input)
+        expect(configService.createDeepChatAgent).not.toHaveBeenCalled()
+        expect(configService.updateDeepChatAgent).not.toHaveBeenCalled()
+      }
+      for (const input of ['5', '95', '79.75']) {
+        await field.setValue(input)
+        expect(field.element.validity.valid).toBe(true)
+        expect(save.attributes('disabled')).toBeUndefined()
+      }
+      await save.trigger('click')
+      await flushPromises()
+      const payload =
+        action === 'create'
+          ? configService.createDeepChatAgent.mock.calls[0][0]
+          : configService.updateDeepChatAgent.mock.calls[0][1]
+      expect(payload.config.autoCompactionTriggerThreshold).toBe(79.75)
+      wrapper.unmount()
+      const reopened = await mountSettings({ agents: [{ ...agent, ...payload }] })
+      expect(reopened.wrapper.get<HTMLInputElement>(selector).element.value).toBe('79.75')
+    }
+  )
 
   it('shows the effective legacy threshold and saves a boundary repair without rewriting hidden data', async () => {
     const existingAgent = {
