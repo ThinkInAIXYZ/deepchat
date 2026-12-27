@@ -451,7 +451,10 @@ export class FeishuClient {
       }
     })
 
-    const stream = response?.data?.file || response?.file || response?.data
+    const stream =
+      typeof response?.getReadableStream === 'function'
+        ? response.getReadableStream()
+        : response?.data?.file || response?.file || response?.data
     const chunks: Buffer[] = []
     if (stream && typeof stream.on === 'function') {
       await new Promise<void>((resolve, reject) => {
