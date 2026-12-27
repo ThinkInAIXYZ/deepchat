@@ -260,6 +260,7 @@
     "overrides": {
       "@electron/get>undici": "7.30.1",
       "@electron/rebuild>node-gyp": "13.2.0",
+      "@tailwindcss/typography>postcss-selector-parser@6.0.10": "6.1.6",
       "@xmldom/xmldom": "0.8.15",
       "css-what@>=3 <8.1.0": "8.1.0",
       "dompurify": "3.5.2",
@@ -273,7 +274,6 @@
       "minimatch@>=7 <11": "11.0.21",
       "parse5@7": "8.1.1",
       "plist@3": "5.0.1",
-      "postcss-selector-parser": "6.1.5",
       "postcss>nanoid": "3.3.18",
       "protobufjs@7": "7.6.6",
       "qs": "6.16.1",
