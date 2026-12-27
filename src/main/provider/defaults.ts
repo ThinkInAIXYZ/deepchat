@@ -11,6 +11,7 @@ export const AINESTRA_BASE_URL = 'https://api.ainestracloud.com/v1'
 export const BEATAPI_BASE_URL = 'https://api.beatapi.io/v1'
 export const GUTSVERSE_BASE_URL = 'https://api.gutsverse.com/v1'
 export const SCENEPOND_BASE_URL = 'https://open.scenepond.ai/v1'
+export const DROPROUTER_BASE_URL = 'https://droprouter.com/v1'
 export const XIUAI_BASE_URL = 'https://router-api.xiu.ai/v1'
 export const FLUENCE_BASE_URL = 'https://api.fluence.cloud/v1'
 export const ASSETFEED_BASE_URL = 'https://api.assetfeed.com/api/v1/models'
@@ -1028,6 +1029,19 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://open.scenepond.ai/keys',
       docs: 'https://open.scenepond.ai/docs',
       models: 'https://open.scenepond.ai/models'
+    }
+  },
+  {
+    id: 'droprouter',
+    name: 'DropRouter',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: DROPROUTER_BASE_URL,
+    websites: {
+      official: 'https://droprouter.com',
+      apiKey: 'https://droprouter.com/#api-keys',
+      docs: 'https://droprouter.com/docs',
+      models: 'https://droprouter.com/models'
     }
   },
   {
