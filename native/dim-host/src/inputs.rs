@@ -2,6 +2,7 @@ use dim_agent_capabilities::{
     agent_loop::AgentLoop,
     input_queue::{InputQueue, Withdrawal},
     methods::{Interruption, MethodDecl, RpcError, SessionMethods, params, reply},
+    model_provider::ModelProvider,
     timeline_tree::TreeCommands,
 };
 use dim_agent_runtime::{
@@ -30,6 +31,24 @@ pub fn install(builder: &mut AgentBuilder) {
             })
             .session("DeepChatInputs", |names| Ok(Box::new(Inputs::new(names)?))),
     );
+}
+
+// A stop orders pending inputs by input/applied, not input/message. During
+// a cut retry, let InputQueue commit its decision before acknowledging a
+// steer. Delivery of that decision can still lag behind the receipt.
+pub(crate) async fn order_steer_receipt(
+    branch: &dim_agent_runtime::Branch,
+    event: &dim_agent_types::AgentEvent,
+) -> Result<(), RpcError> {
+    if matches!(&event.kind, EventKind::InputMessage(input) if input.effective_mode() == InputMode::Steer)
+        && branch.service::<ModelProvider>()?.recovering_cut()
+    {
+        branch
+            .service::<AgentLoop>()?
+            .wait_dispatched(event.sequence)
+            .await?;
+    }
+    Ok(())
 }
 
 pub(crate) struct DeepChatInputMetadata {
@@ -401,6 +420,7 @@ impl DynPlugin for Inputs {
                     let metadata = branch.service::<DeepChatInputMetadata>()?;
                     let _lane = metadata.lane.lock().await;
                     if let Some(event) = branch.lookup(&submission).await? {
+                        order_steer_receipt(&branch, &event).await?;
                         return reply(json!({"inputId": event.id, "sequence": event.sequence}));
                     }
                     ensure_active(&metadata).await?;
@@ -436,6 +456,7 @@ impl DynPlugin for Inputs {
                     if let Some(reuse) = value.reuse_user_message {
                         crate::facts::append(&metadata.timeline, "context-restored", json!({"messageId":reuse.message_id}))?;
                     }
+                    order_steer_receipt(&branch, &event).await?;
                     reply(json!({"inputId": event.id, "sequence": event.sequence}))
                 })
             }))?;

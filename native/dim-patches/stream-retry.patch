@@ -36,10 +36,10 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 diff --git a/crates/dim-agent-capabilities/src/model_provider.rs b/crates/dim-agent-capabilities/src/model_provider.rs
-index d7737a1..376179f 100644
+index d7737a1..12e2e48 100644
 --- a/crates/dim-agent-capabilities/src/model_provider.rs
 +++ b/crates/dim-agent-capabilities/src/model_provider.rs
-@@ -77,6 +77,7 @@ pub struct ModelProvider {
+@@ -77,10 +77,22 @@ pub struct ModelProvider {
      host: Arc<ModelHost>,
      resolver: Option<Arc<ProviderConnectionResolver>>,
      timeline: Arc<Timeline>,
@@ -47,15 +47,30 @@ index d7737a1..376179f 100644
      identity: Arc<TimelineIdentity>,
      progress: Arc<StateCell<ModelProgress>>,
  }
-@@ -465,6 +466,7 @@ impl ModelProvider {
++impl dim_agent_runtime::PublicService for ModelProvider {}
+ impl ModelProvider {
++    /// Whether steer receipts must be ordered with a recovering request.
++    pub fn recovering_cut(&self) -> bool {
++        self.state
++            .lock()
++            .unwrap()
++            .current
++            .as_ref()
++            .is_some_and(|current| current.gate.recovering_cut())
++    }
++
+     /// Writes the request's terminal; an output that did not complete closes
+     /// its started calls in the same batch, before the terminal.
+     fn complete(
+@@ -465,6 +477,7 @@ impl ModelProvider {
          );
          let mut output = Output::new(
              self.timeline.clone(),
-+            Some(self.dispatcher.clone()),
++            Some(self.dispatcher.watch()),
              gate.clone(),
              self.progress.clone(),
              call.clone(),
-@@ -529,6 +531,12 @@ impl ModelProvider {
+@@ -529,6 +542,12 @@ impl ModelProvider {
                  Err(HostError::Cancelled(_)) if generation.is_cancelled() => {
                      Err(HostError::Cancelled(CAPABILITY_RELOADING.into()))
                  }
@@ -68,7 +83,7 @@ index d7737a1..376179f 100644
                  _ if gate.replaced() => Err(HostError::Cancelled(REPLACED_BY_STEER.into())),
                  Err(HostError::Cancelled(reason)) => Err(HostError::Cancelled(
                      state.stop_reason.clone().unwrap_or(reason),
-@@ -637,6 +645,7 @@ impl DynPlugin for ModelProviderPlugin {
+@@ -637,6 +656,7 @@ impl DynPlugin for ModelProviderPlugin {
                  host,
                  resolver,
                  timeline,
@@ -76,7 +91,7 @@ index d7737a1..376179f 100644
                  identity,
                  progress: Arc::new(StateCell::new(ModelProgress::default())),
              });
-@@ -666,6 +675,7 @@ impl DynPlugin for ModelProviderPlugin {
+@@ -666,6 +686,7 @@ impl DynPlugin for ModelProviderPlugin {
                          "stop/interrupt",
                          "step/model-start",
                          "input/applied",
@@ -84,7 +99,7 @@ index d7737a1..376179f 100644
                          "turn/start",
                          "turn/end",
                      ]
-@@ -693,16 +703,28 @@ impl DynPlugin for ModelProviderPlugin {
+@@ -693,16 +714,28 @@ impl DynPlugin for ModelProviderPlugin {
                              }
                              if matches!(
                                  event.kind,
@@ -121,10 +136,10 @@ index d7737a1..376179f 100644
                                  return Ok(());
                              }
 diff --git a/crates/dim-agent-capabilities/src/model_provider/recovery.rs b/crates/dim-agent-capabilities/src/model_provider/recovery.rs
-index 146fc4d..89e76b0 100644
+index 146fc4d..c2fad2e 100644
 --- a/crates/dim-agent-capabilities/src/model_provider/recovery.rs
 +++ b/crates/dim-agent-capabilities/src/model_provider/recovery.rs
-@@ -31,6 +31,16 @@ pub trait RetryObserver {
+@@ -31,6 +31,20 @@ pub trait RetryObserver {
      /// failure `retry.kind` with `retry.reason`; `None` clears the retry when
      /// the attempt starts or the wait is cancelled.
      fn waiting(&mut self, _retry: Option<RetryWaiting<'_>>) {}
@@ -134,6 +149,10 @@ index 146fc4d..89e76b0 100644
 +    fn resume_retry(&mut self, _attempt: CancellationToken) -> HostFuture<'_, ()> {
 +        Box::pin(async { Ok(()) })
 +    }
++    /// A pending correction can end a subsequent backoff early.
++    fn wait_for_steer(&self, _cancel: CancellationToken) -> HostFuture<'_, ()> {
++        Box::pin(std::future::pending())
++    }
 +    /// A steer may have interrupted the retry before its first output.
 +    fn finish_retry(&mut self, _cancel: CancellationToken) -> HostFuture<'_, ()> {
 +        Box::pin(async { Ok(()) })
@@ -141,7 +160,7 @@ index 146fc4d..89e76b0 100644
  }
 
  /// One retry about to sleep, as the progress display shows it.
-@@ -89,8 +99,15 @@ pub async fn invoke<S: Send + RetryObserver, T>(
+@@ -89,8 +103,15 @@ pub async fn invoke<S: Send + RetryObserver, T>(
      } else {
          loop {
              check_cancel(cancel)?;
@@ -158,7 +177,7 @@ index 146fc4d..89e76b0 100644
              let mut replay_safe = true;
              let result = match host
                  .0
-@@ -101,6 +118,9 @@ pub async fn invoke<S: Send + RetryObserver, T>(
+@@ -101,6 +122,9 @@ pub async fn invoke<S: Send + RetryObserver, T>(
                  Err(error) => Err(error),
              };
              attempt.cancel();
@@ -168,7 +187,7 @@ index 146fc4d..89e76b0 100644
              let Err(error @ HostError::Failed { model, .. }) = &result else {
                  break result;
              };
-@@ -137,7 +157,12 @@ pub async fn invoke<S: Send + RetryObserver, T>(
+@@ -137,7 +161,12 @@ pub async fn invoke<S: Send + RetryObserver, T>(
                      }
                      break result;
                  }
@@ -182,15 +201,40 @@ index 146fc4d..89e76b0 100644
              };
              if !delay.is_zero() {
                  let (kind, reason) = failure.unwrap_or((ModelFailureKind::Unknown, None));
+@@ -150,16 +179,20 @@ pub async fn invoke<S: Send + RetryObserver, T>(
+                     reason: reason.as_deref(),
+                 }));
+                 let waiting = tokio::time::Instant::now();
+-                tokio::select! {
++                let result = tokio::select! {
+                     biased;
+                     _ = cancel.cancelled() => {
+                         state.waiting(None);
+                         return Err(HostError::Cancelled("Model request cancelled".into()));
+                     }
+-                    _ = tokio::time::sleep(delay) => {}
+-                }
++                    result = state.wait_for_steer(cancel.clone()) => result,
++                    _ = tokio::time::sleep(delay) => Ok(()),
++                };
+                 recovery_state.waited += waiting.elapsed();
+                 state.waiting(None);
++                if let Err(error) = result {
++                    break Err(error);
++                }
+             }
+             if let FailureAction::RecoverCredentials(_) = action {
+                 check_cancel(cancel)?;
 diff --git a/crates/dim-agent-capabilities/src/output.rs b/crates/dim-agent-capabilities/src/output.rs
-index fc9a9f0..451f693 100644
+index fc9a9f0..a6a96f9 100644
 --- a/crates/dim-agent-capabilities/src/output.rs
 +++ b/crates/dim-agent-capabilities/src/output.rs
-@@ -1,15 +1,12 @@
+@@ -1,18 +1,16 @@
  use crate::{host::*, steer::REPLACED_BY_STEER};
  use dim_agent_runtime::{
 -    ModelProgress, RetryProgress, StateCell, Timeline, ToolProgress, core::unix_millis,
-+    Dispatcher, ModelProgress, RetryProgress, StateCell, Timeline, ToolProgress, core::unix_millis,
++    ModelProgress, RetryProgress, StateCell, Timeline, ToolProgress, core::DispatchState,
++    core::unix_millis,
  };
  use dim_agent_types::*;
  use futures_util::StreamExt;
@@ -204,8 +248,12 @@ index fc9a9f0..451f693 100644
 +    sync::{Arc, Mutex},
      time::Duration,
  };
- use tokio::time::Instant;
-@@ -31,32 +28,75 @@ enum Handoff {
+-use tokio::time::Instant;
++use tokio::{sync::watch, time::Instant};
+ use tokio_util::sync::CancellationToken;
+
+ /// Text of a block is committed at the block end, or earlier once this much
+@@ -31,32 +29,93 @@ enum Handoff {
      Tool(String),
  }
 
@@ -224,6 +272,7 @@ index fc9a9f0..451f693 100644
 +    Received(HashSet<String>),
 +    // Only a retry after visible output can enter these states. Interrupt
 +    // its child token without turning the whole request into a replacement.
++    Backoff(HashSet<String>),
 +    Connecting(CancellationToken),
 +    Interrupted,
 +    Replaced,
@@ -242,7 +291,7 @@ index fc9a9f0..451f693 100644
 +    pub fn replace(&self, input_id: &str) -> bool {
 +        let mut state = self.0.lock().unwrap();
 +        match &mut *state {
-+            GateState::Received(pending) => {
++            GateState::Received(pending) | GateState::Backoff(pending) => {
 +                pending.insert(input_id.to_owned());
 +            }
 +            GateState::Connecting(attempt) => {
@@ -258,7 +307,9 @@ index fc9a9f0..451f693 100644
 +        false
 +    }
 +    pub fn withdraw(&self, input_id: &str) {
-+        if let GateState::Received(pending) = &mut *self.0.lock().unwrap() {
++        if let GateState::Received(pending) | GateState::Backoff(pending) =
++            &mut *self.0.lock().unwrap()
++        {
 +            pending.remove(input_id);
 +        }
      }
@@ -279,40 +330,57 @@ index fc9a9f0..451f693 100644
 -        self.0.load(Ordering::Acquire) == REPLACED
 +        matches!(*self.0.lock().unwrap(), GateState::Replaced)
 +    }
-+    fn received(&self) -> bool {
-+        matches!(*self.0.lock().unwrap(), GateState::Received(_))
++    fn begin_backoff(&self) -> bool {
++        let mut state = self.0.lock().unwrap();
++        if let GateState::Received(pending) = &mut *state {
++            *state = GateState::Backoff(std::mem::take(pending));
++            return true;
++        }
++        false
++    }
++    pub fn recovering_cut(&self) -> bool {
++        matches!(
++            *self.0.lock().unwrap(),
++            GateState::Backoff(_) | GateState::Connecting(_) | GateState::Interrupted
++        )
 +    }
 +    fn connect(&self, attempt: CancellationToken) -> bool {
 +        let mut state = self.0.lock().unwrap();
-+        if matches!(&*state, GateState::Received(pending) if pending.is_empty()) {
++        if matches!(&*state, GateState::Backoff(pending) if pending.is_empty()) {
 +            *state = GateState::Connecting(attempt);
 +            return true;
 +        }
 +        false
 +    }
 +
++    fn has_steer(&self) -> bool {
++        matches!(&*self.0.lock().unwrap(), GateState::Backoff(pending) if !pending.is_empty())
++    }
++
 +    fn interrupted(&self) -> bool {
 +        let mut state = self.0.lock().unwrap();
 +        // A pre-output error (for example 503) may itself back off.
 +        if matches!(*state, GateState::Connecting(_)) {
-+            *state = GateState::Received(HashSet::new());
++            *state = GateState::Backoff(HashSet::new());
 +        }
 +        matches!(*state, GateState::Interrupted)
      }
  }
 
-@@ -95,7 +135,10 @@ pub(crate) fn closure(
+@@ -95,7 +154,12 @@ pub(crate) fn closure(
  /// What one request committed to the Timeline, and its progress: received
  /// output not committed yet.
  pub(crate) struct Output {
 +    /// Original failure until a retry actually starts producing output.
 +    cut: Option<HostError>,
++    /// Only a further backoff after a failed cut retry is interruptible by a steer.
++    waiting_again: bool,
      timeline: Arc<Timeline>,
-+    dispatcher: Option<Arc<Dispatcher>>,
++    dispatcher: Option<watch::Receiver<DispatchState>>,
      gate: Arc<OutputGate>,
      progress: Arc<StateCell<ModelProgress>>,
      scope: ModelCallData,
-@@ -112,6 +155,8 @@ pub(crate) struct Output {
+@@ -112,6 +176,8 @@ pub(crate) struct Output {
      /// Unix milliseconds at which the current thinking block started.
      thinking_started_at: Option<u64>,
      text_since: Option<Instant>,
@@ -321,24 +389,25 @@ index fc9a9f0..451f693 100644
      pub started: Vec<StartedCall>,
      committed_text: String,
      committed_thinking: String,
-@@ -122,6 +167,7 @@ pub(crate) struct Output {
+@@ -122,6 +188,7 @@ pub(crate) struct Output {
  impl Output {
      pub fn new(
          timeline: Arc<Timeline>,
-+        dispatcher: Option<Arc<Dispatcher>>,
++        dispatcher: Option<watch::Receiver<DispatchState>>,
          gate: Arc<OutputGate>,
          progress: Arc<StateCell<ModelProgress>>,
          scope: ModelCallData,
-@@ -133,6 +179,8 @@ impl Output {
+@@ -133,6 +200,9 @@ impl Output {
          });
          Self {
              timeline,
 +            dispatcher,
 +            cut: None,
++            waiting_again: false,
              gate,
              progress,
              scope,
-@@ -143,6 +191,7 @@ impl Output {
+@@ -143,6 +213,7 @@ impl Output {
              thinking_part_committed: false,
              thinking_started_at: None,
              text_since: None,
@@ -346,7 +415,7 @@ index fc9a9f0..451f693 100644
              started: Vec::new(),
              committed_text: String::new(),
              committed_thinking: String::new(),
-@@ -242,6 +291,69 @@ impl Output {
+@@ -242,6 +313,73 @@ impl Output {
              }
          });
      }
@@ -358,24 +427,28 @@ index fc9a9f0..451f693 100644
 +    /// can append a new input, whose handler in turn appends input/applied.
 +    /// Never chase an endlessly growing tail or replay against a stale view.
 +    async fn sync_inputs(&self, cancel: &CancellationToken) -> Result<(), HostError> {
-+        let Some(dispatcher) = &self.dispatcher else {
++        let Some(mut dispatched) = self.dispatcher.clone() else {
 +            return Ok(());
 +        };
 +        // Three deliveries cover withdraw -> message -> applied. Allow
 +        // one further pass for concurrent inputs, then keep the failure.
-+        let mut dispatched = dispatcher.watch();
 +        let mut published = self.timeline.watch();
 +        for _ in 0..4 {
 +            let target = self.timeline.committed();
 +            loop {
 +                crate::context_policy::check_cancel(cancel)?;
-+                if let Some(error) = dispatcher.failure().or_else(|| self.timeline.failure()) {
++                if let Some(error) = dispatched
++                    .borrow()
++                    .failure
++                    .clone()
++                    .or_else(|| self.timeline.failure())
++                {
 +                    return Err(HostError::failed(error.to_string()));
 +                }
 +                if published.borrow().1 {
 +                    return Err(HostError::failed("Timeline closed"));
 +                }
-+                if dispatcher.sequence() >= target {
++                if dispatched.borrow().sequence >= target {
 +                    break;
 +                }
 +                tokio::select! {
@@ -384,7 +457,7 @@ index fc9a9f0..451f693 100644
 +                    changed = published.changed() => changed.map_err(|_| HostError::failed("Timeline closed"))?,
 +                }
 +            }
-+            if dispatcher.sequence() >= self.timeline.committed() {
++            if dispatched.borrow().sequence >= self.timeline.committed() {
 +                return Ok(());
 +            }
 +        }
@@ -416,7 +489,7 @@ index fc9a9f0..451f693 100644
      /// Visible output arrived; a request replaced by a steer stops here.
      fn receive(&self) -> Result<(), HostError> {
          if self.gate.receive() {
-@@ -267,6 +379,7 @@ impl Output {
+@@ -267,6 +405,7 @@ impl Output {
              None => self.timeline.append(draft),
          }
          .map_err(|error| HostError::failed(error.to_string()))?;
@@ -424,12 +497,13 @@ index fc9a9f0..451f693 100644
          let (turn_id, request_id) = match &event.kind {
              EventKind::Text(d) | EventKind::Thinking(d) => (&d.turn_id, &d.request_id),
              EventKind::ToolUseStart(d) => (&d.turn_id, &d.request_id),
-@@ -536,6 +649,36 @@ impl crate::model_provider::RetryObserver for Output {
+@@ -536,6 +675,64 @@ impl crate::model_provider::RetryObserver for Output {
              });
          });
      }
 +    fn retrying(&mut self, error: &HostError) {
-+        if self.cut.is_none() && self.gate.received() {
++        self.waiting_again = self.cut.is_some();
++        if self.cut.is_none() && self.gate.begin_backoff() {
 +            self.cut = Some(error.clone());
 +        }
 +        self.forget_attempt();
@@ -447,21 +521,48 @@ index fc9a9f0..451f693 100644
 +    }
 +    fn finish_retry(&mut self, cancel: CancellationToken) -> HostFuture<'_, ()> {
 +        Box::pin(async move {
-+            if let Some(cut) = &self.cut
-+                && self.gate.interrupted()
-+            {
-+                // A stop queued behind the steer still owns the turn. Wait
-+                // on the request token, not the interrupted attempt's token.
++            if let Some(cut) = &self.cut {
++                // Invocation and stream errors can beat delivery of a committed
++                // steer or stop. Keep Connecting until their callbacks finish.
 +                self.sync_inputs(&cancel).await?;
-+                return Err(cut.clone());
++                if self.gate.interrupted() {
++                    return Err(cut.clone());
++                }
 +            }
 +            Ok(())
++        })
++    }
++    fn wait_for_steer(&self, cancel: CancellationToken) -> HostFuture<'_, ()> {
++        Box::pin(async move {
++            let (true, Some(cut), Some(mut dispatched)) =
++                (self.waiting_again, &self.cut, self.dispatcher.clone())
++            else {
++                return std::future::pending().await;
++            };
++            let mut published = self.timeline.watch();
++            loop {
++                // Subscribe before checking the gate. A queued withdrawal or
++                // explicit stop must also be delivered before ending the wait.
++                if self.gate.has_steer() || dispatched.borrow().failure.is_some() {
++                    self.sync_inputs(&cancel).await?;
++                    if self.gate.has_steer() {
++                        return Err(cut.clone());
++                    }
++                }
++                if published.borrow().1 || self.timeline.failure().is_some() {
++                    return Err(HostError::failed("Timeline unavailable"));
++                }
++                tokio::select! {
++                    changed = dispatched.changed() => changed.map_err(|_| HostError::failed("Dispatcher closed"))?,
++                    changed = published.changed() => changed.map_err(|_| HostError::failed("Timeline closed"))?,
++                }
++            }
 +        })
 +    }
  }
 
  pub(crate) async fn consume_output(
-@@ -546,12 +689,29 @@ pub(crate) async fn consume_output(
+@@ -546,12 +743,29 @@ pub(crate) async fn consume_output(
  ) -> Result<FinishReason, HostError> {
      let mut stream = stream.fuse();
      let result = parse_output(&mut stream, output, cancel.clone(), replay_safe).await;
@@ -496,7 +597,7 @@ index fc9a9f0..451f693 100644
  }
 
  async fn parse_output(
-@@ -599,19 +759,24 @@ async fn parse_output(
+@@ -599,19 +813,24 @@ async fn parse_output(
          };
          if !matches!(chunk, ModelChunk::MessageStart { .. }) {
              *replay_safe = false;
@@ -532,7 +633,7 @@ index fc9a9f0..451f693 100644
              continue;
          }
          if finish.is_some() {
-@@ -774,3 +939,341 @@ async fn parse_output(
+@@ -774,3 +993,371 @@ async fn parse_output(
          "Provider stream ended without message_stop",
      ))
  }
@@ -664,12 +765,42 @@ index fc9a9f0..451f693 100644
 +        ));
 +    }
 +
++    #[tokio::test]
++    async fn a_retry_error_waits_for_a_committed_stop_before_ending_the_request() {
++        use crate::model_provider::RetryObserver;
++        let (mut output, gate, _) = output("main").await;
++        let (dispatch, delivered) = watch::channel(DispatchState::default());
++        output.dispatcher = Some(delivered);
++        assert!(gate.receive());
++        output.retrying(&cut());
++        let cancel = CancellationToken::new();
++        output.resume_retry(cancel.child_token()).await.unwrap();
++
++        let stop = output
++            .timeline
++            .append(
++                EventKind::StopInterrupt(StopInterruptData {
++                    reason: "stop".into(),
++                    scope: InterruptScope::Turn,
++                })
++                .into(),
++            )
++            .unwrap();
++        // The connection failed, but the stop's callback hasn't run yet.
++        let mut finish = output.finish_retry(cancel.clone());
++        assert!(futures_util::poll!(&mut finish).is_pending());
++        cancel.cancel();
++        dispatch.send_modify(|state| state.sequence = stop.sequence);
++        assert!(matches!(finish.await, Err(HostError::Cancelled(_))));
++    }
++
 +    #[test]
 +    fn only_live_steers_prevent_a_retry_after_output() {
 +        let gate = OutputGate::default();
 +        assert!(gate.receive());
 +        assert!(!gate.replace("first"));
 +        assert!(!gate.replace("second"));
++        assert!(gate.begin_backoff());
 +        gate.withdraw("first");
 +        assert!(!gate.connect(CancellationToken::new()));
 +        assert!(!gate.replaced());

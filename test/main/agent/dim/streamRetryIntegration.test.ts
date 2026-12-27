@@ -145,6 +145,11 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       const marker = markerOf(body)
       const attempt = (attempts.get(marker) ?? 0) + 1
       attempts.set(marker, attempt)
+      if (marker === 'STEER_BACKOFF' && attempt === 2) {
+        response.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '32' })
+        response.end(JSON.stringify({ error: { message: 'unavailable', type: 'server_error' } }))
+        return
+      }
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
 
       if (marker === 'RETRY_THINK') {
@@ -170,7 +175,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         response.write(chunk({ role: 'assistant', reasoning_content: 'discard this' }, null))
         return
       }
-      if (marker === 'STEER_RETRY') {
+      if (marker === 'STEER_RETRY' || marker === 'STEER_BACKOFF') {
         if (attempt === 1) {
           response.end(chunk({ role: 'assistant', reasoning_content: 'cut' }, null))
         } else {
@@ -501,13 +506,21 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       const connecting = send('STEER_RETRY', 2, 1)
       await steer(() => !!retryHeaders)
       expect((await connecting).runOutcome).toBe('completed')
-      observer.close()
       expect(attempts.get('STEER_RETRY')).toBe(2)
       expect(attempts.get('CORRECTION')).toBe(2)
       const ends = (await readHistory(client, ref)).filter(
         (event) => event.type === 'turn' && event.name === 'end'
       )
       expect(ends.slice(-2).map((event) => event.data.status)).toEqual(['failed', 'completed'])
+
+      // A 503 before the retry's first chunk can request a longer wait than the
+      // desktop idle deadline. The correction must wake that wait itself.
+      const backingOff = send('STEER_BACKOFF', 2, 1)
+      await steer(() => (waiting?.retry as Json | undefined)?.attempt === 3)
+      expect((await backingOff).runOutcome).toBe('completed')
+      observer.close()
+      expect(attempts.get('STEER_BACKOFF')).toBe(2)
+      expect(attempts.get('CORRECTION')).toBe(3)
     } finally {
       retryHeaders?.end()
       steeringStream?.end()
