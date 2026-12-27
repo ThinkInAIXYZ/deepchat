@@ -5,6 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { DimRuntimeSupervisor } from '@/agent/dim/runtimeSupervisor'
+import type { DimPluginClient } from '@/agent/dim/pluginClient'
+import type { DimSessionRef } from '@/agent/dim/sessionConnection'
 import { DimModelBridge } from '@/agent/dim/modelBridge'
 import { DimSessionControls } from '@/agent/dim/sessionControls'
 import { DimProductGateway } from '@/agent/dim/productGateway'
@@ -18,7 +20,6 @@ vi.unmock('node:fs')
 
 type Json = Record<string, unknown>
 type ProviderMessage = { role?: string; content?: string | Json[] }
-type DimClient = { call<T>(method: string, params?: Json): Promise<T> }
 type ContextReply = {
   contextWindow: number
   outputTokens: number
@@ -33,7 +34,10 @@ type HistoryEvent = {
   data?: Json
 }
 
-async function readEvents(client: DimClient, ref: Json): Promise<HistoryEvent[]> {
+async function readEvents(
+  client: Pick<DimPluginClient, 'call'>,
+  ref: DimSessionRef
+): Promise<HistoryEvent[]> {
   const events: HistoryEvent[] = []
   let after = '0'
   for (let page = 0; page < 50; page += 1) {
