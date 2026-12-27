@@ -8,7 +8,7 @@ import {
   type FeishuInteractiveCardPayload,
   type FeishuTransportTarget
 } from '../../types'
-import { chunkMarkdownText } from '../markdownChunks'
+import { chunkMarkdownText, chunkPlainText } from '../markdownChunks'
 
 export type FeishuRawMessageEvent = Parameters<
   NonNullable<EventHandles['im.message.receive_v1']>
@@ -148,10 +148,12 @@ const assertFeishuApiSuccess = (response: FeishuApiResponse | null | undefined, 
   }
 }
 
+const EMPTY_FEISHU_TEXT = '(No text output)'
+
 export const chunkFeishuText = (
   text: string,
   limit: number = FEISHU_OUTBOUND_TEXT_LIMIT
-): string[] => chunkMarkdownText(text.trim() || '(No text output)', limit)
+): string[] => chunkMarkdownText(text.trim() || EMPTY_FEISHU_TEXT, limit)
 
 export class FeishuClient {
   private readonly sdk: Lark.Client
@@ -243,7 +245,10 @@ export class FeishuClient {
   async sendText(target: FeishuTransportTarget, text: string): Promise<string | null> {
     let messageId: string | null = null
 
-    for (const chunk of chunkFeishuText(text)) {
+    for (const chunk of chunkPlainText(
+      text.trim() || EMPTY_FEISHU_TEXT,
+      FEISHU_OUTBOUND_TEXT_LIMIT
+    )) {
       if (target.replyToMessageId) {
         const response = (await this.sdk.im.message.reply({
           path: {

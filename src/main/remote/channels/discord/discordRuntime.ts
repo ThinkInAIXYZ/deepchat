@@ -2,6 +2,7 @@ import {
   getSnapshotDeliverySegments,
   getFinalDeliveryText,
   appendTerminalDeliverySegment,
+  holdBackPartialFence,
   isDeliveryStateCompatible,
   prepareDeliveryStateForSource,
   createDeliveryState
@@ -462,7 +463,7 @@ export class DiscordRuntime {
           target,
           endpointKey,
           deliveryState,
-          deliverySegments
+          holdBackPartialFence(deliverySegments, deliveryState)
         )
       }
 

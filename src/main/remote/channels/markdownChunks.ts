@@ -85,13 +85,35 @@ const splitOnce = (text: string, limit: number, splitAtSpaces: boolean): [string
   const blankLines = tail.match(/^(?:[ \t]*\n)+/)?.[0]
   if (blankLines) {
     const [line] = tail.slice(blankLines.length).split('\n', 1)
-    // While a reply is streamed, the closing fence can arrive one backtick at a time.
-    const isPartialClosing = fence.marker.startsWith(tail.trim())
-    if (isPartialClosing || isClosingFence(line, fence)) {
+    if (isClosingFence(line, fence)) {
       return [chunk, trimMessageStart(tail.slice(blankLines.length + line.length))]
     }
   }
   return [chunk, text.slice(fence.start, fence.bodyStart) + tail.replace(/^\n/, '')]
+}
+
+// While a reply is streamed, its closing fence can arrive one backtick at a time. Leaves out such
+// an unfinished last line, because it can still turn out to be the fence or a line of code.
+export const withoutPartialClosingFence = (text: string): string => {
+  const trimmed = text.trimEnd()
+  const lineStart = trimmed.lastIndexOf('\n') + 1
+  const line = trimmed.slice(lineStart).trim()
+  if (!/^`+$/.test(line)) return text
+  const open = findOpenFence(trimmed.slice(0, lineStart))
+  return open && line.length < open.marker.length ? trimmed.slice(0, lineStart).trimEnd() : text
+}
+
+// For messages that are not rendered as Markdown: cuts at line breaks and adds nothing.
+export const chunkPlainText = (text: string, limit: number): string[] => {
+  const chunks: string[] = []
+  let remaining = text.trim()
+  while (remaining.length > limit) {
+    const end = findSplitIndex(remaining, limit, false)
+    chunks.push(remaining.slice(0, end).trim())
+    remaining = remaining.slice(end).trim()
+  }
+  if (remaining) chunks.push(remaining)
+  return chunks
 }
 
 // Splits a reply into messages. A code block that does not fit is closed at the end of a message

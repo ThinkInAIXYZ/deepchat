@@ -2,6 +2,7 @@ import type { RemoteBindingStore, RemoteDeliveryState } from '../binding/store'
 import type { RemoteConversationSnapshot } from '../conversation/runner'
 import { REMOTE_NO_RESPONSE_TEXT } from '../conversation/blockRenderer'
 import type { RemoteDeliverySegment } from '../types'
+import { withoutPartialClosingFence } from '../channels/markdownChunks'
 
 export function createDeliveryState(sourceMessageId: string) {
   return { sourceMessageId, segments: [] }
@@ -94,6 +95,20 @@ export function appendTerminalDeliverySegment(
       sourceMessageId
     }
   ]
+}
+
+// Only the last segment of a running reply can still grow. Text that was already sent in full,
+// for example before a question to the user, is not shortened again.
+export function holdBackPartialFence(
+  segments: RemoteDeliverySegment[],
+  state: RemoteDeliveryState
+): RemoteDeliverySegment[] {
+  const last = segments.at(-1)
+  if (!last || state.segments[segments.length - 1]?.lastText === last.text.trim()) {
+    return segments
+  }
+
+  return [...segments.slice(0, -1), { ...last, text: withoutPartialClosingFence(last.text) }]
 }
 
 export function isDeliveryStateCompatible(

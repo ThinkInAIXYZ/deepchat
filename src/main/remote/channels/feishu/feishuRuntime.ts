@@ -2,6 +2,7 @@ import {
   getSnapshotDeliverySegments,
   getFinalDeliveryText,
   appendTerminalDeliverySegment,
+  holdBackPartialFence,
   isDeliveryStateCompatible,
   prepareDeliveryStateForSource,
   createDeliveryState
@@ -517,7 +518,7 @@ export class FeishuRuntime {
           target,
           endpointKey,
           deliveryState,
-          deliverySegments
+          holdBackPartialFence(deliverySegments, deliveryState)
         )
       }
 

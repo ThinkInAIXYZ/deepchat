@@ -2,6 +2,7 @@ import {
   getSnapshotDeliverySegments,
   getFinalDeliveryText,
   appendTerminalDeliverySegment,
+  holdBackPartialFence,
   isDeliveryStateCompatible,
   prepareDeliveryStateForSource,
   createDeliveryState
@@ -429,7 +430,7 @@ export class TelegramPoller {
           target,
           endpointKey,
           deliveryState,
-          deliverySegments
+          holdBackPartialFence(deliverySegments, deliveryState)
         )
       }
 

@@ -557,6 +557,61 @@ describe('FeishuRuntime', () => {
     }
   })
 
+  it('sends literal backticks at the end of a code block once the reply is finished', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const harness = await createHarness()
+      const text = `\`\`\`\`\n${'a'.repeat(7_985)}\n  \n \n \n\`\`\``
+      const createSnapshot = (completed: boolean) => ({
+        messageId: 'msg-1',
+        text,
+        traceText: '',
+        deliverySegments: [
+          { key: 'msg-1:0:answer', kind: 'answer', text, sourceMessageId: 'msg-1' }
+        ],
+        statusText: 'Running: writing...',
+        finalText: completed ? text : '',
+        completed,
+        pendingInteraction: null
+      })
+      const getSnapshot = vi
+        .fn()
+        .mockResolvedValueOnce(createSnapshot(false))
+        .mockResolvedValueOnce(createSnapshot(false))
+        .mockResolvedValue(createSnapshot(true))
+      harness.router.handleMessage.mockResolvedValue({
+        replies: [],
+        conversation: { sessionId: 'session-1', eventId: 'msg-1', getSnapshot }
+      })
+
+      await harness.onMessage({
+        parsed: createParsedMessage({
+          messageId: 'om_literal_backticks'
+        })
+      })
+
+      await vi.advanceTimersByTimeAsync(TELEGRAM_STREAM_POLL_INTERVAL_MS)
+      await vi.waitFor(() => {
+        expect(getSnapshot).toHaveBeenCalledTimes(2)
+      })
+      expect(harness.client.sendMarkdown).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(TELEGRAM_STREAM_POLL_INTERVAL_MS)
+      await vi.waitFor(() => {
+        expect(harness.client.sendMarkdown).toHaveBeenCalledTimes(2)
+      })
+      expect(harness.client.sendMarkdown).toHaveBeenLastCalledWith(
+        expect.anything(),
+        '````\n \n \n```'
+      )
+
+      await harness.runtime.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('preserves null messageId holes so later updates do not target the wrong chunk', async () => {
     vi.useFakeTimers()
 
