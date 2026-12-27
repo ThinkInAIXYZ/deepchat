@@ -1182,9 +1182,11 @@ pub(crate) struct VisionContext {
     base: Arc<dyn ContextModel>,
     algorithm: Option<String>,
     max_images: Option<usize>,
+    prune_limit: Option<usize>,
 }
 
 impl VisionContext {
+    #[cfg(test)]
     pub(crate) fn new(base: Arc<dyn ContextModel>) -> Self {
         Self::with_image_limit(base, None)
     }
@@ -1202,7 +1204,14 @@ impl VisionContext {
             base,
             algorithm,
             max_images,
+            prune_limit: max_images,
         }
+    }
+
+    // The driver can prune even when the active turn prevents pressure-based compaction.
+    pub(crate) fn with_prune_limit(mut self, limit: Option<usize>) -> Self {
+        self.prune_limit = limit;
+        self
     }
 
     fn base_counter(&self) -> &dyn ContextCounter {
@@ -1237,6 +1246,16 @@ impl ContextModel for VisionContext {
     }
     fn threshold_tokens(&self) -> f64 {
         self.base.threshold_tokens()
+    }
+    fn content_tokens(&self, request: &ModelRequest) -> f64 {
+        self.base.count_tokens(request)
+    }
+    fn projected_input(&self, request: &ModelRequest) -> Option<ModelRequest> {
+        let html = crate::html_history::prepare(request);
+        let prepared = prepare(html.as_ref().unwrap_or(request)).or(html);
+        self.prune_limit
+            .and_then(|limit| prune_excess_images(prepared.as_ref().unwrap_or(request), limit))
+            .or(prepared)
     }
     fn count_tokens(&self, request: &ModelRequest) -> f64 {
         match prepare(request) {

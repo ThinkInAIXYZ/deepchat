@@ -20,10 +20,15 @@ On alpha.23 a bare HTTP 413 and an explicit context rejection can produce identi
 stored failures. Only a structured match during classification enables the new main
 request recovery. Image limit handling runs first. Recovery keeps the current image,
 shares the existing retry limits and does not learn a smaller window for later calls.
+The media driver counts each dispatch, including direct image pruning, against the
+same eight attempts and five minutes of backoff. It reports the last request sent so
+recovery can compare it with a projected candidate before committing a summary.
+Image pressure affects compaction policy only. Error details use ordinary content sizes.
 The desktop follows `d7f852c31b` by deferring errors during recovery to the turn result.
-When a future pin includes equivalent behavior, remove the patch, preparation step,
-runtime fingerprint entry and notice, then regenerate the native lock. Recheck ordinary
-413 responses, image limits and event replay against that pin before removing the guards.
+When a future pin includes equivalent behavior, retire the media driver hooks,
+patch, preparation step, runtime fingerprint entry and notice, then regenerate the
+native lock. Recheck ordinary 413 responses, image limits and event replay against
+that pin before removing the guards.
 
 The builder assembly additionally exposes `replace_session_host`: an explicit
 per-Session host factory using dim's own SessionIdentity. The context plugin
