@@ -169,6 +169,7 @@ const setup = async (options: SetupOptions = {}) => {
     resources: [],
     visibleResources: [],
     serverLoadingStates: {},
+    serverAuthStatuses: {} as Record<string, any>,
     addServer: vi.fn().mockResolvedValue({ status: 'added' }),
     updateServer: vi.fn().mockResolvedValue(true),
     removeServer: vi.fn().mockResolvedValue(true),
@@ -522,5 +523,32 @@ describe('McpServers', () => {
 
     expect(wrapper.get('#mcp-auth-callback-error').text()).toBe('common.error.requestFailed')
     expect(notifyRenderer).not.toHaveBeenCalled()
+  })
+
+  it('syncs auth status changes into the open callback dialog', async () => {
+    const { wrapper, mcpStore } = await setup({ withServers: true })
+
+    await wrapper.find('[data-testid="authenticate-server"]').trigger('click')
+    await flushPromises()
+
+    mcpStore.serverAuthStatuses['running-server'] = {
+      serverName: 'running-server',
+      state: 'error',
+      authenticated: false,
+      error: 'invalid_grant'
+    }
+    await flushPromises()
+    expect(wrapper.get('#mcp-auth-callback-error').text()).toBe('invalid_grant')
+
+    mcpStore.serverAuthStatuses['running-server'] = {
+      serverName: 'running-server',
+      state: 'authenticated',
+      authenticated: true
+    }
+    await flushPromises()
+    expect(wrapper.find('#mcp-auth-callback-error').exists()).toBe(false)
+    expect(
+      (wrapper.vm as unknown as { isAuthCallbackDialogOpen: boolean }).isAuthCallbackDialogOpen
+    ).toBe(false)
   })
 })

@@ -282,6 +282,25 @@ const refreshSelectedServerAuthStatus = async () => {
 
 useEventListener(window, 'focus', refreshSelectedServerAuthStatus)
 
+watch(
+  () =>
+    selectedServerForAuth.value
+      ? mcpStore.serverAuthStatuses[selectedServerForAuth.value]
+      : undefined,
+  (status) => {
+    if (!isAuthCallbackDialogOpen.value || !status) {
+      return
+    }
+    if (status.authenticated) {
+      closeAuthCallbackDialog()
+      return
+    }
+    if (status.state === 'error' && status.error) {
+      authCallbackError.value = status.error
+    }
+  }
+)
+
 const handleEditServer = async (
   serverName: string,
   serverConfig: Partial<MCPServerConfig>,
@@ -418,7 +437,7 @@ const handleAuthenticateServer = async (serverName: string) => {
 
   selectedServerForAuth.value = serverName
   authCallbackUrl.value = ''
-  authCallbackError.value = null
+  authCallbackError.value = status.state === 'error' ? status.error || null : null
   isAuthCallbackDialogOpen.value = true
 }
 
