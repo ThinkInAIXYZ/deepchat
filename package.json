@@ -210,7 +210,7 @@
     "cross-env": "^10.1.0",
     "dayjs": "^1.11.23",
     "electron": "43.8.3",
-    "electron-builder": "26.15.3",
+    "electron-builder": "26.15.6",
     "electron-vite": "5.0.0",
     "ghostty-web": "0.4.0",
     "jsdom": "^26.1.0",
