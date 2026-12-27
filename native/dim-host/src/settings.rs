@@ -58,7 +58,7 @@ async fn refresh_usage_branches(tree: &TreeCommands, session_id: &str) {
         };
         if branch
             .configure(ConfigureUpdate {
-                model: Some(model(None)),
+                model: Some(model(Some(metadata.clone()))),
                 ..Default::default()
             })
             .await
