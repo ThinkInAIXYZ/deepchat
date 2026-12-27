@@ -93,7 +93,9 @@ export class DimSessionSettings {
     currentScope()
     const row = this.require(sessionId)
     const generation = (await this.options.state.getGenerationSettings(sessionId))!
+    currentScope()
     const identity = await this.options.identity(sessionId)
+    currentScope()
     const ref = { sessionId: binding.dimSessionId, branchId: binding.branchId }
     const target = await this.options.models.admit(row.provider_id, row.model_id, {
       timeout: generation.timeout,

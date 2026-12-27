@@ -647,6 +647,10 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
       <img src="./src/renderer/src/assets/llm-icons/voight.svg" width="50" height="50" alt="Voight Icon"><br/>
       <a href="https://voight.xyz">Voight</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/sidehop.svg" width="50" height="50" alt="Sidehop Icon"><br/>
+      <a href="https://sidehop.com">Sidehop</a>
+    </td>
   </tr>
 
 </table>

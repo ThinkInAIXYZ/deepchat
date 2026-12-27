@@ -30,6 +30,13 @@ const parseMessageContent = (content: string): Record<string, unknown> => {
 const stripLeadingMentions = (text: string): string =>
   text.replace(FEISHU_LEADING_AT_TAG_REGEX, '').replace(FEISHU_LEADING_AT_TEXT_REGEX, '').trim()
 
+// Feishu puts a placeholder such as "@_user_2" in the text and the name in the mentions list
+const nameMentions = (text: string, mentions: FeishuInboundMessage['mentions']): string =>
+  text.replace(/@_user_\d+/g, (key) => {
+    const name = mentions.find((mention) => mention.key === key)?.name?.trim()
+    return name ? `@${name}` : key
+  })
+
 const parseCommand = (text: string): TelegramCommandPayload | null => {
   const match = FEISHU_COMMAND_REGEX.exec(text)
   if (!match) {
@@ -89,7 +96,7 @@ export class FeishuParser {
       mentions.some((mention) => mention.id?.open_id && mention.id.open_id === botOpenId)
     )
 
-    const normalizedText = post ? rawText : stripLeadingMentions(rawText)
+    const normalizedText = post ? rawText : nameMentions(stripLeadingMentions(rawText), mentions)
     if (!normalizedText && attachments.length === 0) {
       return null
     }

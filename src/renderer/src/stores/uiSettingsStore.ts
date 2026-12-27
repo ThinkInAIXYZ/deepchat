@@ -1,15 +1,15 @@
 import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
 import { defineStore } from 'pinia'
 import type { SettingsChange, SettingsSnapshotValues } from '@shared/contracts/routes'
+import {
+  AUTO_COMPACTION_TRIGGER_THRESHOLD_DEFAULT,
+  resolveAutoCompactionTriggerPercent
+} from '@shared/autoCompaction'
 import { buildFontStack, DEFAULT_CODE_FONT_STACK, DEFAULT_TEXT_FONT_STACK } from '@/lib/fontStack'
 import { createSettingsClient } from '../../api/SettingsClient'
 
 const FONT_SIZE_CLASSES = ['text-sm', 'text-base', 'text-lg', 'text-xl', 'text-2xl']
 const DEFAULT_FONT_SIZE_LEVEL = 1
-export const AUTO_COMPACTION_TRIGGER_THRESHOLD_MIN = 5
-export const AUTO_COMPACTION_TRIGGER_THRESHOLD_MAX = 95
-export const AUTO_COMPACTION_TRIGGER_THRESHOLD_STEP = 5
-export const AUTO_COMPACTION_TRIGGER_THRESHOLD_DEFAULT = 80
 export const AUTO_COMPACTION_RETAIN_RECENT_PAIRS_MIN = 1
 export const AUTO_COMPACTION_RETAIN_RECENT_PAIRS_MAX = 10
 export const AUTO_COMPACTION_RETAIN_RECENT_PAIRS_DEFAULT = 2
@@ -72,7 +72,9 @@ export const useUiSettingsStore = defineStore('uiSettings', () => {
     }
 
     if (typeof values.autoCompactionTriggerThreshold === 'number') {
-      autoCompactionTriggerThreshold.value = values.autoCompactionTriggerThreshold
+      autoCompactionTriggerThreshold.value = resolveAutoCompactionTriggerPercent(
+        values.autoCompactionTriggerThreshold
+      )
     }
 
     if (typeof values.autoCompactionRetainRecentPairs === 'number') {
@@ -228,13 +230,7 @@ export const useUiSettingsStore = defineStore('uiSettings', () => {
   }
 
   const setAutoCompactionTriggerThreshold = async (threshold: number) => {
-    const rounded =
-      Math.round(threshold / AUTO_COMPACTION_TRIGGER_THRESHOLD_STEP) *
-      AUTO_COMPACTION_TRIGGER_THRESHOLD_STEP
-    const nextValue = Math.min(
-      AUTO_COMPACTION_TRIGGER_THRESHOLD_MAX,
-      Math.max(AUTO_COMPACTION_TRIGGER_THRESHOLD_MIN, rounded)
-    )
+    const nextValue = resolveAutoCompactionTriggerPercent(threshold)
     autoCompactionTriggerThreshold.value = nextValue
 
     await updateSettings([

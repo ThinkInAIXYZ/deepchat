@@ -273,7 +273,7 @@
     "outputLimitsCommandHint": "Pratonton latar depan untuk exec dan skrip kemahiran.",
     "compactionTitle": "pemampatan automatik",
     "compactionEnabled": "Dayakan pemampatan automatik",
-    "compactionDescription": "Tetapan ini hanya mempengaruhi sesi DeepChat yang baru dibuat berikutnya.",
+    "compactionDescription": "80 ialah lalai sistem. Nilai lain mencetus pada peratusan belanjawan input berkesan itu (tetingkap konteks tolak rizab output). Sistem masih boleh memampat lebih awal. Perubahan digunakan pada perbualan terbuka sebelum mesej seterusnya.",
     "compactionThreshold": "ambang pencetus",
     "compactionRetainPairs": "Simpan mesej terbaharu",
     "deleteConfirm": "Adakah anda pasti mahu memadamkan Agent \"{name}\"? Sesi sejarahnya secara automatik kembali kepada DeepChat terbina dalam.",

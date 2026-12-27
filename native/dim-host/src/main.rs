@@ -8,6 +8,7 @@ mod archive_selection;
 mod archive_timeline;
 mod archive_transfer;
 mod child_mcp;
+mod compaction;
 mod context;
 mod decisions;
 mod desktop_events;
@@ -42,6 +43,7 @@ mod skill_catalog;
 mod storage;
 mod title_preferences;
 mod video_compat;
+mod vision_pins;
 static CONTEXT_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 static GATEWAY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 static GATEWAY_TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -65,8 +67,10 @@ fn install(builder: &mut dim_agent_runtime::AgentBuilder) {
         },
     );
     media_files::install(builder);
-    media_chat::install(builder);
-    context::install(builder);
+    let triggers = std::sync::Arc::new(compaction::PreparedTriggers::default());
+    media_chat::install(builder, triggers.clone());
+    context::install(builder, triggers);
+    compaction::install(builder);
     media_inputs::install(builder);
     media_tasks::install(builder);
     settings::install(builder);

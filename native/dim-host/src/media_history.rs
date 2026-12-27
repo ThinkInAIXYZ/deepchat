@@ -1186,7 +1186,6 @@ pub(crate) struct VisionContext {
 }
 
 impl VisionContext {
-    #[cfg(test)]
     pub(crate) fn new(base: Arc<dyn ContextModel>) -> Self {
         Self::with_image_limit(base, None)
     }

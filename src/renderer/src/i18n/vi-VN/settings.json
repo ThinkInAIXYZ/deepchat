@@ -273,7 +273,7 @@
     "outputLimitsCommandHint": "Bản xem trước ở tiền cảnh cho exec và các tập lệnh kỹ năng.",
     "compactionTitle": "Tự động nén",
     "compactionEnabled": "Bật tự động nén",
-    "compactionDescription": "Các giá trị mặc định này chỉ ảnh hưởng đến các phiên DeepChat trong tương lai.",
+    "compactionDescription": "80 là mặc định của hệ thống. Các giá trị khác kích hoạt ở tỷ lệ đó của ngân sách đầu vào hiệu dụng (cửa sổ ngữ cảnh trừ phần dự trữ đầu ra). Hệ thống vẫn có thể nén sớm hơn. Thay đổi áp dụng cho các cuộc trò chuyện đang mở trước tin nhắn tiếp theo.",
     "compactionThreshold": "Ngưỡng kích hoạt",
     "compactionRetainPairs": "Giữ lại các cặp gần đây",
     "deleteConfirm": "Xóa tác nhân \"{name}\"? Lịch sử của nó sẽ quay trở lại tác nhân DeepChat tích hợp sẵn.",

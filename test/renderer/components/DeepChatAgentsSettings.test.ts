@@ -207,7 +207,7 @@ async function mountAgentForm(
       stubs: {
         DcButton: ButtonStub,
         Badge: passthrough('Badge'),
-        Input: InputStub,
+        Input: false,
         Textarea: TextareaStub,
         Switch: SwitchStub,
         Dialog: DialogStub,
@@ -604,6 +604,15 @@ describe('DeepChatAgentsSettings', () => {
     expect(wrapper.text().indexOf('settings.deepchatAgents.visionModel')).toBeLessThan(
       wrapper.text().indexOf('settings.deepchatAgents.imageGenerationModel')
     )
+    expect(wrapper.find('[data-testid="auto-compaction-retain-recent-pairs-input"]').exists()).toBe(
+      false
+    )
+    expect(
+      (
+        wrapper.get('[data-testid="auto-compaction-trigger-threshold-input"]')
+          .element as HTMLInputElement
+      ).value
+    ).toBe('72')
 
     const modelSelects = wrapper.findAllComponents({ name: 'ModelSelect' })
     expect(modelSelects).toHaveLength(5)
@@ -670,38 +679,124 @@ describe('DeepChatAgentsSettings', () => {
     await wrapper.get('[data-testid="deepchat-agent-add-button"]').trigger('click')
     await flushPromises()
 
-    const compactionSwitch = wrapper
-      .findAll('button')
-      .find(
-        (button) => button.attributes('aria-label') === 'settings.deepchatAgents.compactionEnabled'
-      )
-    expect(compactionSwitch?.attributes('data-model-value')).toBe('false')
-    await compactionSwitch!.trigger('click')
-    await flushPromises()
-
     expect(
-      (
-        wrapper.get('[data-testid="auto-compaction-trigger-threshold-input"]')
-          .element as HTMLInputElement
-      ).value
-    ).toBe('65')
-    expect(
-      (
-        wrapper.get('[data-testid="auto-compaction-retain-recent-pairs-input"]')
-          .element as HTMLInputElement
-      ).value
-    ).toBe('4')
+      wrapper
+        .findAll('button')
+        .some(
+          (button) =>
+            button.attributes('aria-label') === 'settings.deepchatAgents.compactionEnabled'
+        )
+    ).toBe(false)
+    expect(wrapper.find('[data-testid="auto-compaction-retain-recent-pairs-input"]').exists()).toBe(
+      false
+    )
+    expect(wrapper.text()).toContain('settings.deepchatAgents.compactionDescription')
+    const threshold = wrapper.get<HTMLInputElement>(
+      '[data-testid="auto-compaction-trigger-threshold-input"]'
+    )
+    expect(threshold.element.value).toBe('65')
 
     await wrapper.get('[data-testid="deepchat-agent-name-input"]').setValue('Snapshot Agent')
-    await wrapper.get('[data-testid="auto-compaction-trigger-threshold-input"]').setValue('90')
+    await threshold.setValue('79.75')
+    expect(threshold.element.validity.valid).toBe(true)
     await wrapper.get('[data-testid="deepchat-agent-save-button"]').trigger('click')
     await flushPromises()
 
     expect(configService.createDeepChatAgent).toHaveBeenCalledOnce()
     expect(configService.createDeepChatAgent.mock.calls[0][0].config).toMatchObject({
-      autoCompactionEnabled: true,
-      autoCompactionTriggerThreshold: 90,
+      autoCompactionEnabled: false,
+      autoCompactionTriggerThreshold: 79.75,
       autoCompactionRetainRecentPairs: 4
+    })
+  })
+
+  it.each(['create', 'update'])(
+    'blocks invalid threshold edits before %s and accepts corrections',
+    async (action) => {
+      const agent = {
+        id: 'deepchat',
+        type: 'deepchat',
+        name: 'DeepChat',
+        enabled: true,
+        protected: true,
+        avatar: null,
+        config: { autoCompactionTriggerThreshold: 82.5 }
+      }
+      const { wrapper, configService } = await mountSettings({ agents: [agent] })
+      if (action === 'create') {
+        await wrapper.get('[data-testid="deepchat-agent-add-button"]').trigger('click')
+        await flushPromises()
+        await wrapper.get('[data-testid="deepchat-agent-name-input"]').setValue('New agent')
+      }
+      const selector = '[data-testid="auto-compaction-trigger-threshold-input"]'
+      const field = wrapper.get<HTMLInputElement>(selector)
+      const save = wrapper.get('[data-testid="deepchat-agent-save-button"]')
+      for (const input of ['96', '4.99', '']) {
+        await field.setValue(input)
+        expect(field.element.validity.valid).toBe(false)
+        expect(field.attributes('aria-invalid')).toBe('true')
+        expect(save.attributes('disabled')).toBeDefined()
+        await save.trigger('click')
+        await flushPromises()
+        expect(field.element.value).toBe(input)
+        expect(configService.createDeepChatAgent).not.toHaveBeenCalled()
+        expect(configService.updateDeepChatAgent).not.toHaveBeenCalled()
+      }
+      for (const input of ['5', '95', '79.75']) {
+        await field.setValue(input)
+        expect(field.element.validity.valid).toBe(true)
+        expect(save.attributes('disabled')).toBeUndefined()
+      }
+      await save.trigger('click')
+      await flushPromises()
+      const payload =
+        action === 'create'
+          ? configService.createDeepChatAgent.mock.calls[0][0]
+          : configService.updateDeepChatAgent.mock.calls[0][1]
+      expect(payload.config.autoCompactionTriggerThreshold).toBe(79.75)
+      wrapper.unmount()
+      const reopened = await mountSettings({ agents: [{ ...agent, ...payload }] })
+      expect(reopened.wrapper.get<HTMLInputElement>(selector).element.value).toBe('79.75')
+    }
+  )
+
+  it('shows the effective legacy threshold and saves a boundary repair without rewriting hidden data', async () => {
+    const existingAgent = {
+      id: 'deepchat',
+      type: 'deepchat',
+      name: 'DeepChat',
+      enabled: true,
+      protected: true,
+      description: 'Legacy writer',
+      avatar: null,
+      config: {
+        systemPrompt: 'keep me',
+        autoCompactionEnabled: false,
+        autoCompactionTriggerThreshold: 4,
+        autoCompactionRetainRecentPairs: 4
+      }
+    }
+    const { wrapper, configService } = await mountSettings({ agents: [existingAgent] })
+    const threshold = () =>
+      (
+        wrapper.get('[data-testid="auto-compaction-trigger-threshold-input"]')
+          .element as HTMLInputElement
+      ).value
+
+    expect(threshold()).toBe('80')
+
+    await wrapper.get('[data-testid="deepchat-agent-description-input"]').setValue('Still legacy')
+    await wrapper.get('[data-testid="deepchat-agent-save-button"]').trigger('click')
+    await flushPromises()
+    expect(configService.updateDeepChatAgent).toHaveBeenCalledTimes(1)
+    expect(configService.updateDeepChatAgent.mock.calls[0][1]).not.toHaveProperty('config')
+
+    await wrapper.get('[data-testid="auto-compaction-trigger-threshold-input"]').setValue('5')
+    await wrapper.get('[data-testid="deepchat-agent-save-button"]').trigger('click')
+    await flushPromises()
+    expect(configService.updateDeepChatAgent).toHaveBeenCalledTimes(2)
+    expect(configService.updateDeepChatAgent.mock.calls[1][1].config).toEqual({
+      autoCompactionTriggerThreshold: 5
     })
   })
 
