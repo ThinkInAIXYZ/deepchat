@@ -14,6 +14,7 @@ import {
   TELEGRAM_TYPING_DELAY_MS,
   type RemoteDeliverySegment,
   type RemotePendingInteraction,
+  type TelegramInboundEvent,
   type TelegramInboundMessage,
   type TelegramInlineKeyboardMarkup,
   type TelegramOutboundAction,
@@ -27,6 +28,7 @@ import {
   type RemoteCommandRouteResult
 } from '../../conversation/commandRouter'
 import type { RemoteConversationExecution } from '../../conversation/runner'
+import { EndpointOperationQueue } from '../endpointOperationQueue'
 import { chunkTelegramText } from './telegramOutbound'
 import { convertMarkdownToTelegramHtml } from './telegramMarkdown'
 import { buildTelegramPendingInteractionPrompt } from './telegramInteractionPrompt'
@@ -74,6 +76,9 @@ export class TelegramPoller {
   private activePollController: AbortController | null = null
   private runId = 0
   private readonly backgroundTasks = new Set<Promise<void>>()
+  private readonly endpointOperations = new EndpointOperationQueue((runId) =>
+    this.isCurrentRun(runId)
+  )
   private statusSnapshot: TelegramPollerStatusSnapshot = {
     state: 'stopped',
     lastError: null,
@@ -108,6 +113,7 @@ export class TelegramPoller {
       await loop
     }
     this.backgroundTasks.clear()
+    this.endpointOperations.clear()
     this.setStatus({
       state: 'stopped'
     })
@@ -173,19 +179,42 @@ export class TelegramPoller {
         this.deps.bindingStore.setPollOffset(update.update_id + 1)
 
         try {
-          await this.handleRawUpdate(update, runId)
+          await this.acceptUpdate(update, runId)
         } catch (error) {
-          if (!this.isCurrentRun(runId)) {
-            return
-          }
-
-          console.warn('[TelegramPoller] Failed to handle update:', {
-            updateId: update.update_id,
-            error
-          })
+          this.reportUpdateError(update.update_id, runId, error)
         }
       }
     }
+  }
+
+  // An answer can take minutes, so it must not keep the loop from reading /stop or other chats.
+  private async acceptUpdate(update: TelegramRawUpdate, runId: number): Promise<void> {
+    const parsed = this.deps.parser.parseUpdate(update)
+    if (!parsed) {
+      return
+    }
+
+    if (parsed.kind === 'message' && parsed.command?.name === 'stop') {
+      await this.handleUpdate(parsed, runId)
+      return
+    }
+
+    const endpointKey = this.deps.bindingStore.getEndpointKey(parsed)
+    this.endpointOperations.enqueue(endpointKey, runId, async () => {
+      try {
+        await this.handleUpdate(parsed, runId)
+      } catch (error) {
+        this.reportUpdateError(update.update_id, runId, error)
+      }
+    })
+  }
+
+  private reportUpdateError(updateId: number, runId: number, error: unknown): void {
+    if (!this.isCurrentRun(runId)) {
+      return
+    }
+
+    console.warn('[TelegramPoller] Failed to handle update:', { updateId, error })
   }
 
   private createPollSignal(): AbortSignal {
@@ -205,12 +234,7 @@ export class TelegramPoller {
     })
   }
 
-  private async handleRawUpdate(update: TelegramRawUpdate, runId: number): Promise<void> {
-    const parsed = this.deps.parser.parseUpdate(update)
-    if (!parsed) {
-      return
-    }
-
+  private async handleUpdate(parsed: TelegramInboundEvent, runId: number): Promise<void> {
     const target: TelegramTransportTarget = {
       chatId: parsed.chatId,
       messageThreadId: parsed.messageThreadId

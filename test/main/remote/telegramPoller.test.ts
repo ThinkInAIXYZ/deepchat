@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { TelegramApiRequestError } from '@/remote/channels/telegram/telegramClient'
 import type { RemoteCommandRouteContinuation } from '@/remote/conversation/commandRouter'
 import { TelegramPoller } from '@/remote/channels/telegram/telegramPoller'
+import { TelegramParser } from '@/remote/channels/telegram/telegramParser'
 import { TELEGRAM_STREAM_POLL_INTERVAL_MS } from '@/remote/types'
 
 const createClient = () => {
@@ -122,6 +123,85 @@ describe('TelegramPoller', () => {
 
     await poller.stop()
     vi.useRealTimers()
+  })
+
+  it('handles /stop and other chats while an answer is being generated', async () => {
+    vi.useFakeTimers()
+
+    const client = createClient()
+    const message = (updateId: number, chatId: number, text: string) => ({
+      update_id: updateId,
+      message: {
+        message_id: updateId,
+        date: 0,
+        text,
+        chat: { id: chatId, type: 'private' },
+        from: { id: chatId }
+      }
+    })
+    client.getUpdates
+      .mockResolvedValueOnce([message(1, 100, 'write a long report')])
+      .mockResolvedValueOnce([
+        message(2, 100, 'and a summary'),
+        message(3, 200, 'hello'),
+        message(4, 100, '/stop')
+      ])
+      .mockImplementation(createBlockingUpdates())
+
+    let generating = true
+    const handled: string[] = []
+    const router = {
+      handleMessage: vi.fn(async (event: any) => {
+        handled.push(event.text)
+        if (event.command?.name === 'stop') {
+          generating = false
+          return { replies: ['Stopped the active generation.'] }
+        }
+        if (event.text !== 'write a long report') {
+          return { replies: [`Reply to ${event.text}`] }
+        }
+        return {
+          replies: [],
+          conversation: {
+            sessionId: 'session-1',
+            eventId: 'message-1',
+            getSnapshot: async () => ({
+              messageId: 'message-1',
+              text: '',
+              deliverySegments: [],
+              finalText: 'Cancelled.',
+              completed: !generating,
+              pendingInteraction: null
+            })
+          }
+        }
+      })
+    }
+    const bindingStore = {
+      ...createBindingStore(),
+      getEndpointKey: vi.fn(({ chatId }: { chatId: number }) => `telegram:${chatId}:0`)
+    }
+    const poller = new TelegramPoller({
+      client: client as any,
+      parser: new TelegramParser(),
+      router: router as any,
+      bindingStore: bindingStore as any
+    })
+
+    try {
+      await poller.start()
+      await vi.advanceTimersByTimeAsync(TELEGRAM_STREAM_POLL_INTERVAL_MS * 3)
+
+      // The second message of the busy chat waits for its turn; /stop and the other chat do not.
+      expect(handled.slice(0, 3).sort()).toEqual(['/stop', 'hello', 'write a long report'])
+      expect(handled[3]).toBe('and a summary')
+      expect(client.sendMessage.mock.calls.map(([target]) => target.chatId)).toContain(200)
+    } finally {
+      generating = false
+      await vi.advanceTimersByTimeAsync(TELEGRAM_STREAM_POLL_INTERVAL_MS)
+      await poller.stop()
+      vi.useRealTimers()
+    }
   })
 
   it('streams answer text beside a persistent trace log', async () => {
@@ -525,6 +605,7 @@ describe('TelegramPoller', () => {
       bindingStore: {
         getPollOffset: vi.fn().mockReturnValue(0),
         setPollOffset: vi.fn(),
+        getEndpointKey: vi.fn().mockReturnValue('telegram:100:0'),
         getTelegramConfig: vi.fn().mockReturnValue({
           streamMode: 'draft'
         })
