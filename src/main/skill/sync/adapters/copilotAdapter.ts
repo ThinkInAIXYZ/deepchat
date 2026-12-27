@@ -117,7 +117,7 @@ export class CopilotAdapter implements IFormatAdapter {
 
   private extractName(context: ParseContext): string {
     const filename = baseNameFromPath(context.filePath)
-    return filename.replace(/\.prompt\.md$/, '').replace(/\.md$/, '')
+    return filename.replace(/(?:\.prompt)?\.md$/, '')
   }
 
   private mapCopilotTools(tools: unknown): string[] | undefined {
