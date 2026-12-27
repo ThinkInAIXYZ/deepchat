@@ -295,6 +295,26 @@ describe('DEFAULT_PROVIDERS', () => {
     )
   })
 
+  it('includes Sidehop as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'sidehop',
+        name: 'Sidehop',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://api.sidehop.com/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://sidehop.com',
+          apiKey: 'https://sidehop.com/dashboard/keys/',
+          docs: 'https://sidehop.com/docs/',
+          models: 'https://sidehop.com/models/',
+          defaultBaseUrl: 'https://api.sidehop.com/v1'
+        })
+      })
+    )
+  })
+
   it('includes bf16.ai as a disabled built-in OpenAI-compatible provider', () => {
     expect(DEFAULT_PROVIDERS).toContainEqual(
       expect.objectContaining({
@@ -450,6 +470,26 @@ describe('DEFAULT_PROVIDERS', () => {
           docs: 'https://droprouter.com/docs',
           models: 'https://droprouter.com/models',
           defaultBaseUrl: 'https://droprouter.com/v1'
+        })
+      })
+    )
+  })
+
+  it('includes Voight as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'voight',
+        name: 'Voight',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://gateway.voight.xyz/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://voight.xyz',
+          apiKey: 'https://dashboard.voight.xyz/keys',
+          docs: 'https://docs.voight.xyz/gateway/quickstart',
+          models: 'https://voight.xyz/models',
+          defaultBaseUrl: 'https://gateway.voight.xyz/v1'
         })
       })
     )

@@ -2817,7 +2817,7 @@
     "outputLimitsCommandHint": "Forgrundsvisning for exec- og skill-scripts.",
     "compactionTitle": "Automatisk komprimering",
     "compactionEnabled": "Aktivér automatisk komprimering",
-    "compactionDescription": "Disse standarder påvirker kun fremtidige DeepChat-sessioner.",
+    "compactionDescription": "80 er systemstandarden. Andre værdier udløser ved den andel af det effektive inputbudget (kontekstvindue minus outputreserve). Systemet kan stadig komprimere tidligere. Ændringer gælder åbne samtaler før deres næste besked.",
     "compactionThreshold": "Udløsningstærskel",
     "compactionRetainPairs": "Behold seneste par",
     "deleteConfirm": "Slet agenten \"{name}\"? Dens historik falder tilbage til den indbyggede DeepChat-agent.",

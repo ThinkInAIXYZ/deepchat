@@ -273,7 +273,7 @@
     "outputLimitsCommandHint": "Vorschau für exec- und Skill-Skripte im Vordergrund.",
     "compactionTitle": "Automatische Komprimierung",
     "compactionEnabled": "Automatische Komprimierung aktivieren",
-    "compactionDescription": "Diese Einstellungen wirken sich nur auf später neu erstellte DeepChat-Sitzungen aus.",
+    "compactionDescription": "80 steht für den Systemstandard. Andere Werte lösen bei diesem Anteil des effektiven Eingabebudgets aus (Kontextfenster minus Ausgabereserve). Das System kann früher komprimieren. Änderungen gelten für geöffnete Unterhaltungen vor der nächsten Nachricht.",
     "compactionThreshold": "Auslöseschwelle",
     "compactionRetainPairs": "Neueste Nachrichtenpaare behalten",
     "deleteConfirm": "Agent „{name}“ wirklich löschen? Seine historischen Sitzungen fallen automatisch auf den integrierten DeepChat zurück.",

@@ -273,7 +273,7 @@
     "outputLimitsCommandHint": "Podgląd działania na pierwszym planie dla exec i skryptów umiejętności.",
     "compactionTitle": "Automatyczne zagęszczanie",
     "compactionEnabled": "Włącz automatyczne zagęszczanie",
-    "compactionDescription": "Te wartości domyślne mają wpływ tylko na przyszłe sesje DeepChat.",
+    "compactionDescription": "80 oznacza ustawienie systemowe. Inne wartości uruchamiają przy tym odsetku efektywnego budżetu wejścia (okno kontekstu minus rezerwa wyjścia). System nadal może zagęścić wcześniej. Zmiany dotyczą otwartych rozmów przed następną wiadomością.",
     "compactionThreshold": "Próg wyzwalania",
     "compactionRetainPairs": "Zachowaj najnowsze pary",
     "deleteConfirm": "Usunąć agenta „{name}”? Jego historia sięga wstecz do wbudowanego agenta DeepChat.",

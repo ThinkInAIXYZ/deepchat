@@ -11,10 +11,14 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
-pub(crate) fn install(builder: &mut AgentBuilder) {
-    builder.replace_session_host(|identity| {
+pub(crate) fn install(
+    builder: &mut AgentBuilder,
+    triggers: Arc<crate::compaction::PreparedTriggers>,
+) {
+    builder.replace_session_host(move |identity| {
         Arc::new(PrepareContextHost(Arc::new(DesktopContext {
             session_id: identity.session_id.clone(),
+            triggers: triggers.clone(),
         })))
     });
     if super::CONTEXT_ENABLED.get().copied().unwrap_or(false) {
@@ -49,6 +53,7 @@ impl DynPlugin for ContextGuide {
     }
 }
 struct DesktopContext {
+    triggers: Arc<crate::compaction::PreparedTriggers>,
     session_id: String,
 }
 
@@ -93,6 +98,7 @@ fn request_tools(tools: &[ToolDefinition], code: bool) -> Vec<ToolDefinition> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ContextReply {
+    auto_compaction_trigger_percent: Option<f64>,
     messages: Vec<Message>,
     #[serde(default)]
     receipts: Vec<Value>,
@@ -202,6 +208,11 @@ impl PrepareContext for DesktopContext {
             } else {
                 extensions.remove("deepchatBranchId");
             }
+            self.triggers.record(
+                &self.session_id,
+                &source.request_id,
+                reply.auto_compaction_trigger_percent,
+            );
             Ok(Arc::new(prepared))
         })
     }

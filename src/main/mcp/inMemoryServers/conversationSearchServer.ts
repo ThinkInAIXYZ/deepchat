@@ -65,6 +65,12 @@ interface SearchResult {
   total: number
 }
 
+const toLikePattern = (query: string): string => `%${escapeLikePattern(query)}%`
+
+// Messages are stored as JSON, which escapes quotes, backslashes and line breaks in their text.
+const toContentLikePattern = (query: string): string =>
+  toLikePattern(JSON.stringify(query).slice(1, -1))
+
 export class ConversationSearchServer {
   private server: Server
 
@@ -99,7 +105,8 @@ export class ConversationSearchServer {
     offset: number = 0
   ): Promise<SearchResult> {
     try {
-      const searchQuery = `%${escapeLikePattern(query)}%`
+      const titlePattern = toLikePattern(query)
+      const contentPattern = toContentLikePattern(query)
 
       const conversationSql = `
         SELECT
@@ -137,7 +144,7 @@ export class ConversationSearchServer {
       const db = this.sqlitePresenter.getDatabase()
       const rows = db
         .prepare(conversationSql)
-        .all(searchQuery, searchQuery, searchQuery, searchQuery, limit, offset)
+        .all(titlePattern, contentPattern, titlePattern, contentPattern, limit, offset)
 
       const conversations = rows.map((row: any) => {
         const matchedText = row.matchedContent
@@ -177,7 +184,7 @@ export class ConversationSearchServer {
     offset: number = 0
   ): Promise<SearchResult> {
     try {
-      const searchQuery = `%${escapeLikePattern(query)}%`
+      const searchQuery = toContentLikePattern(query)
       const normalizedRole = role?.trim()
       if (normalizedRole && normalizedRole !== 'user' && normalizedRole !== 'assistant') {
         return {

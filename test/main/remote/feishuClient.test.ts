@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const clientConfigs: unknown[] = []
@@ -64,6 +65,8 @@ vi.mock('@larksuiteoapi/node-sdk', () => ({
 }))
 
 import { FeishuClient } from '@/remote/channels/feishu/feishuClient'
+import { FeishuParser } from '@/remote/channels/feishu/feishuParser'
+import { FeishuRuntime } from '@/remote/channels/feishu/feishuRuntime'
 
 describe('FeishuClient', () => {
   beforeEach(() => {
@@ -74,6 +77,69 @@ describe('FeishuClient', () => {
     register.mockClear()
     messageResourceGet.mockReset()
     imageCreate.mockReset()
+  })
+
+  it('loads the image of a rich text message from the SDK stream', async () => {
+    messageResourceGet.mockResolvedValue({
+      getReadableStream: () => Readable.from([Buffer.from('im'), Buffer.from('age')]),
+      writeFile: vi.fn(),
+      headers: { 'content-type': 'image/png' }
+    })
+    const client = new FeishuClient({
+      brand: 'feishu',
+      appId: 'cli_feishu',
+      appSecret: 'secret',
+      verificationToken: 'verify',
+      encryptKey: 'encrypt'
+    })
+    let onMessage: Parameters<FeishuClient['startMessageStream']>[0]['onMessage'] | undefined
+    vi.spyOn(client, 'probeBot').mockResolvedValue({ openId: 'ou_bot', name: 'Bot' })
+    vi.spyOn(client, 'startMessageStream').mockImplementation(async (params) => {
+      onMessage = params.onMessage
+    })
+    const handleMessage = vi.fn().mockResolvedValue({ replies: [] })
+    const runtime = new FeishuRuntime({
+      client,
+      parser: new FeishuParser(),
+      router: { handleMessage },
+      bindingStore: {}
+    } as never)
+
+    await runtime.start()
+    await onMessage?.({
+      event_id: 'evt-post',
+      sender: { sender_id: { open_id: 'ou_user' }, sender_type: 'user' },
+      message: {
+        message_id: 'om_post',
+        create_time: '1',
+        chat_id: 'oc_1',
+        chat_type: 'p2p',
+        message_type: 'post',
+        content: JSON.stringify({
+          title: '',
+          content: [[{ tag: 'text', text: 'please explain' }], [{ tag: 'img', image_key: 'img_1' }]]
+        })
+      }
+    })
+    await vi.waitFor(() => expect(handleMessage).toHaveBeenCalled())
+    await runtime.stop()
+
+    expect(messageResourceGet).toHaveBeenCalledWith({
+      path: { message_id: 'om_post', file_key: 'img_1' },
+      params: { type: 'image' }
+    })
+    expect(handleMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: 'please explain',
+        allAttachmentsFailed: false,
+        attachments: [
+          expect.objectContaining({
+            data: Buffer.from('image').toString('base64'),
+            mediaType: 'image/png'
+          })
+        ]
+      })
+    )
   })
 
   it('creates and updates a CardKit streaming card', async () => {
@@ -198,5 +264,35 @@ describe('FeishuClient', () => {
         'card_1'
       )
     ).rejects.toThrow('Feishu CardKit send card entity did not return message_id.')
+  })
+
+  it('downloads message resource via getReadableStream()', async () => {
+    const client = new FeishuClient({
+      brand: 'feishu',
+      appId: 'cli_feishu',
+      appSecret: 'secret',
+      verificationToken: 'verify',
+      encryptKey: 'encrypt'
+    })
+    const part1 = Buffer.from('feishu-image-')
+    const part2 = Buffer.from('binary-payload')
+    messageResourceGet.mockResolvedValue({
+      writeFile: vi.fn(),
+      getReadableStream: () => Readable.from([part1, part2]),
+      headers: {
+        'content-type': 'image/png'
+      }
+    })
+
+    const result = await client.downloadMessageResource({
+      messageId: 'om_1',
+      fileKey: 'img_v3_1',
+      type: 'image'
+    })
+
+    expect(result).toEqual({
+      data: Buffer.concat([part1, part2]).toString('base64'),
+      mediaType: 'image/png'
+    })
   })
 })

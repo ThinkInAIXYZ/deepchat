@@ -76,6 +76,33 @@ describeIfNativeSqlite('conversation search LIKE wildcards', () => {
     expect(found.total).toBe(1)
   })
 
+  it.each([
+    ['a quote', 'the "red" button', 'Press the "red" button now'],
+    ['a path', 'C:\\Users\\me', 'Open C:\\Users\\me\\notes'],
+    ['a line break', 'first\nsecond', 'first\nsecond\nthird']
+  ])('finds text with %s in message content', async (_what, query, text) => {
+    insertSession('session', 'Notes', 1)
+    insertMessage('message', 'session', JSON.stringify({ text }), 1)
+
+    const messages = await callSearch('search_messages', { query })
+    const conversations = await callSearch('search_conversations', { query })
+
+    expect(messages.messages?.map((row) => row.id)).toEqual(['message'])
+    expect(messages.total).toBe(1)
+    expect(conversations.conversations?.map((row) => row.id)).toEqual(['session'])
+  })
+
+  it('does not take an escaped line break for a backslash and an "n"', async () => {
+    insertSession('session', 'Notes', 1)
+    insertMessage('literal', 'session', JSON.stringify({ text: 'split on \\n' }), 1)
+    insertMessage('line-break', 'session', JSON.stringify({ text: 'first\nsecond' }), 2)
+
+    const found = await callSearch('search_messages', { query: '\\n' })
+
+    expect(found.messages?.map((row) => row.id)).toEqual(['literal'])
+    expect(found.total).toBe(1)
+  })
+
   it('does not let wildcard matches crowd out an older literal message', async () => {
     insertSession('session', 'Notes', 1)
     insertMessage('literal', 'session', JSON.stringify({ text: '50%' }), 1)

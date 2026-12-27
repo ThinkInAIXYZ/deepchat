@@ -15,8 +15,10 @@ import {
   RUAPI_BASE_URL,
   SCENEPOND_BASE_URL,
   DROPROUTER_BASE_URL,
+  VOIGHT_BASE_URL,
   SCROKROAD_BASE_URL,
   XINDU_BASE_URL,
+  SIDEHOP_BASE_URL,
   XIUAI_BASE_URL
 } from './defaults'
 
@@ -919,6 +921,21 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
     })
   ],
   [
+    'sidehop',
+    // GET /v1/models is public; validate credentials with a minimal chat completion.
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: SIDEHOP_BASE_URL,
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      checkModelId: 'gpt-oss-20b',
+      checkPrompt: 'Hello',
+      checkTemperature: 0.2,
+      checkMaxTokens: 16
+    })
+  ],
+  [
     'kunavo',
     createDefinition({
       ...OPENAI_BASE,
@@ -1010,6 +1027,21 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       credentialStrategy: 'api-key',
       embeddingStrategy: 'none',
       checkModelId: 'deepseek-v4.1-flash',
+      checkPrompt: 'Hello',
+      checkTemperature: 0.2,
+      checkMaxTokens: 16
+    })
+  ],
+  [
+    'voight',
+    // GET /v1/models is public; validate credentials with a minimal chat completion.
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: VOIGHT_BASE_URL,
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none',
+      checkModelId: 'z-ai/glm-5.3-flash',
       checkPrompt: 'Hello',
       checkTemperature: 0.2,
       checkMaxTokens: 16

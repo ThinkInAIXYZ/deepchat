@@ -33,7 +33,7 @@ export const SettingsSnapshotValuesSchema = z.object({
   codeFontFamily: z.string(),
   autoScrollEnabled: z.boolean(),
   autoCompactionEnabled: z.boolean(),
-  autoCompactionTriggerThreshold: z.number().int(),
+  autoCompactionTriggerThreshold: z.number().finite(),
   autoCompactionRetainRecentPairs: z.number().int(),
   contentProtectionEnabled: z.boolean(),
   privacyModeEnabled: z.boolean(),
@@ -69,7 +69,7 @@ export const SettingsChangeSchema = z.discriminatedUnion('key', [
   }),
   z.object({
     key: z.literal('autoCompactionTriggerThreshold'),
-    value: z.number().int().min(5).max(95)
+    value: z.number().finite().min(5).max(95)
   }),
   z.object({
     key: z.literal('autoCompactionRetainRecentPairs'),

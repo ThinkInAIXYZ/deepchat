@@ -74,6 +74,9 @@ const createKnowledgeConfig = (id: string, description = id) => ({
   enabled: true
 })
 
+const LOOPLING_BETA_8_DESCRIPTION =
+  'loopling MCP: make AI video clips, or order a finished short film. Sign in with your loopling account in the browser (OAuth); no API key needed. A clip is quoted first and charged to your prepaid clip balance; clip_make is the only tool that spends. Films are paid for on a page in your own browser. Docs: https://github.com/loopling-ai/loopling-plugins/tree/main/mcp'
+
 describe('McpSettings', () => {
   beforeEach(() => {
     mockStores.clear()
@@ -495,6 +498,76 @@ describe('McpSettings', () => {
     settings.onUpgrade('1.2.1-beta.4')
 
     expect((await settings.getMcpServers()).makersmcp).toBeUndefined()
+  })
+
+  it('gives a stock loopling entry of beta.8 the current description and changes nothing else', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const settings = new McpSettings()
+    const store = (settings as any).mcpStore
+    const preset = (await settings.getMcpServers()).loopling
+    const saved = {
+      ...preset,
+      descriptions: LOOPLING_BETA_8_DESCRIPTION,
+      customHeaders: { 'X-Team': 'studio' },
+      enabled: true
+    }
+    store.set('mcpServers', { loopling: saved })
+
+    const refreshed = { ...saved, descriptions: preset.descriptions }
+    expect(refreshed).not.toEqual(saved)
+    expect((await settings.getMcpServers()).loopling).toEqual(refreshed)
+    expect(store.get('mcpServers').loopling).toEqual(refreshed)
+  })
+
+  it('returns the refreshed loopling description when saving it fails and saves it on the next read', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const settings = new McpSettings()
+    const store = (settings as any).mcpStore
+    const current = await settings.getMcpServers()
+    const saved = {
+      ...current,
+      loopling: { ...current.loopling, descriptions: LOOPLING_BETA_8_DESCRIPTION }
+    }
+    store.set('mcpServers', saved)
+    vi.spyOn(store, 'set').mockImplementationOnce(() => {
+      throw new Error('SQLITE_BUSY')
+    })
+
+    expect(await settings.getMcpServers()).toEqual(current)
+    expect(store.get('mcpServers')).toEqual(saved)
+    expect(await settings.getMcpServers()).toEqual(current)
+    expect(store.get('mcpServers')).toEqual(current)
+  })
+
+  it('still reports a failed save when more than the loopling description changed', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const settings = new McpSettings()
+    const store = (settings as any).mcpStore
+    const { loopling } = await settings.getMcpServers()
+    store.set('mcpServers', {
+      loopling: { ...loopling, descriptions: LOOPLING_BETA_8_DESCRIPTION }
+    })
+    vi.spyOn(store, 'set').mockImplementationOnce(() => {
+      throw new Error('SQLITE_BUSY')
+    })
+
+    await expect(settings.getMcpServers()).rejects.toThrow('SQLITE_BUSY')
+  })
+
+  it.each([
+    ['an edited description', { descriptions: `${LOOPLING_BETA_8_DESCRIPTION} Ask me first.` }],
+    [
+      'another endpoint',
+      { descriptions: LOOPLING_BETA_8_DESCRIPTION, baseUrl: 'https://mcp.example.com/mcp' }
+    ]
+  ])('keeps the saved text of a loopling entry with %s', async (_, custom) => {
+    const { McpSettings } = await loadHelper('darwin')
+    const settings = new McpSettings()
+    const store = (settings as any).mcpStore
+    const preset = (await settings.getMcpServers()).loopling
+    store.set('mcpServers', { loopling: { ...preset, ...custom } })
+
+    expect((await settings.getMcpServers()).loopling).toMatchObject(custom)
   })
 
   it('migrates legacy builtin knowledge configs out of MCP env', async () => {

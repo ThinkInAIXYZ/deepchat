@@ -469,6 +469,43 @@ describe('file adapters', () => {
     ])
   })
 
+  it('keeps indentation and repeated spaces of OpenDocument text', async () => {
+    const archive = Buffer.from(
+      zipSync({
+        'content.xml': strToU8(`<?xml version="1.0" encoding="UTF-8"?>
+          <office:document-content
+            xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+            xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+            <office:body>
+              <office:text>
+                <text:p>
+                  def total(rows):</text:p>
+                <text:p><text:s text:c="4"/>for row in rows:</text:p>
+                <text:p><text:span><text:s text:c="8"/></text:span>add(row)</text:p>
+                <text:p><text:line-break/><text:tab/>done()</text:p>
+                <text:p>Desk <text:s text:c="3"/>40<text:s/><text:span> EUR</text:span><text:s text:c="2"/></text:p>
+                <text:p>a<text:s text:c="0"/>b<text:s text:c="x"/>c</text:p>
+                <text:p>a<text:s text:c="999999999999"/>b</text:p>
+              </office:text>
+            </office:body>
+          </office:document-content>`)
+      })
+    )
+    const filePath = await createTempFile('code.odt', archive)
+
+    const content = await new OpenDocumentFileAdapter(filePath, 1024 * 1024).getContent()
+
+    expect(content?.split('\n')).toEqual([
+      'def total(rows):',
+      '    for row in rows:',
+      '        add(row)',
+      '\tdone()',
+      'Desk    40  EUR',
+      'ab c',
+      `a${' '.repeat(1000)}b`
+    ])
+  })
+
   it('flattens transparent PNG pixels onto white when converting to JPEG', async () => {
     const pngBuffer = await sharp({
       create: {

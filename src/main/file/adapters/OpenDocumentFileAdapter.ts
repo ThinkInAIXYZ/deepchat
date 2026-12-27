@@ -8,12 +8,21 @@ import { getMarkdownCodeFence } from './markdownFence'
 type XmlNode = {
   '#name': string
   _?: string
+  $?: Record<string, string>
   $$?: XmlNode[]
 }
 
 const PARAGRAPHS = new Set(['text:p', 'text:h'])
 // Comments and image descriptions sit inside a paragraph but are not part of its sentence
 const ANCHORED_BLOCKS = new Set(['office:annotation', 'svg:title', 'svg:desc'])
+// The count comes from the file, so a broken one must not create a huge string
+const MAX_SPACE_RUN = 1000
+
+// XML collapses repeated spaces, so OpenDocument stores a run of them as <text:s text:c="4"/>
+const spaceRun = (node: XmlNode): string => {
+  const count = node.$?.['text:c'] ?? '1'
+  return ' '.repeat(/^\d+$/.test(count) ? Math.min(Number(count), MAX_SPACE_RUN) : 1)
+}
 
 export class OpenDocumentFileAdapter extends BaseFileAdapter {
   private fileContent: string | undefined
@@ -69,21 +78,25 @@ export class OpenDocumentFileAdapter extends BaseFileAdapter {
     } else if (PARAGRAPHS.has(node['#name'])) {
       // Reserve the line first so that blocks anchored in the paragraph come after it
       const index = lines.push('') - 1
-      lines[index] = this.paragraphText(node, lines).trim()
+      lines[index] = this.paragraphText(node, lines)
+        .trimEnd()
+        .replace(/^\s*\n/, '')
     } else {
       node.$$?.forEach((child) => this.collectLines(child, lines))
     }
     return lines
   }
 
-  private paragraphText(node: XmlNode, lines: string[]): string {
-    let text = ''
+  // `text` is what the paragraph holds so far. Only layout whitespace of the XML is dropped at its
+  // start: spaces and tabs written as elements are indentation.
+  private paragraphText(node: XmlNode, lines: string[], text = ''): string {
     for (const child of node.$$ ?? []) {
       const name = child['#name']
       if (name === '__text__') {
-        text += child._?.replace(/\s+/g, ' ') ?? ''
+        const value = child._?.replace(/\s+/g, ' ') ?? ''
+        text += text ? value : value.trimStart()
       } else if (name === 'text:s') {
-        text += ' '
+        text += spaceRun(child)
       } else if (name === 'text:tab') {
         text += '\t'
       } else if (name === 'text:line-break') {
@@ -91,7 +104,7 @@ export class OpenDocumentFileAdapter extends BaseFileAdapter {
       } else if (PARAGRAPHS.has(name) || ANCHORED_BLOCKS.has(name)) {
         this.collectLines(child, lines)
       } else {
-        text += this.paragraphText(child, lines)
+        text = this.paragraphText(child, lines, text)
       }
     }
     return text

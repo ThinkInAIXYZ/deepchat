@@ -250,7 +250,7 @@ describe('AgentSettings DeepChat mutations', () => {
       config: {
         disabledAgentTools: [...DEFAULT_DISABLED_AGENT_TOOLS],
         autoCompactionEnabled: false,
-        autoCompactionTriggerThreshold: 65,
+        autoCompactionTriggerThreshold: 63,
         autoCompactionRetainRecentPairs: 4
       }
     })
@@ -260,11 +260,28 @@ describe('AgentSettings DeepChat mutations', () => {
         systemPrompt: 'Concise.',
         disabledAgentTools: [],
         autoCompactionEnabled: true,
-        autoCompactionTriggerThreshold: 75,
+        autoCompactionTriggerThreshold: 73,
         autoCompactionRetainRecentPairs: 7
       }
     })
     expect(notifyAgentCatalogChanged).toHaveBeenCalledTimes(2)
+  })
+
+  it('defaults an invalid imported global threshold when creating an Agent', async () => {
+    const createDeepChatAgent = vi.fn((input: CreateDeepChatAgentInput) => input)
+    const settings = Object.assign(Object.create(AgentSettings.prototype), {
+      settings: {
+        get: vi.fn((key: string) => (key === 'autoCompactionTriggerThreshold' ? 4 : undefined))
+      },
+      repository: { createDeepChatAgent },
+      notifyAgentCatalogChanged: vi.fn()
+    }) as AgentSettings
+
+    await settings.createDeepChatAgent({ name: 'Imported default' })
+    expect(createDeepChatAgent).toHaveBeenCalledWith({
+      name: 'Imported default',
+      config: expect.objectContaining({ autoCompactionTriggerThreshold: 80 })
+    })
   })
 
   const createCleanupDebtStore = (initial: string[] = []) => {

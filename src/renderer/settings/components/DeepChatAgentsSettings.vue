@@ -114,7 +114,7 @@
             <DcSubmitButton
               data-testid="deepchat-agent-save-button"
               :status="saveStatus"
-              :disabled="!isDirty || !form.name.trim()"
+              :disabled="!isDirty || !form.name.trim() || invalidCompactionThreshold"
               :aria-busy="saving"
               @click="saveAgent"
             >
@@ -781,18 +781,11 @@
         </section>
 
         <section class="space-y-4 rounded-2xl border border-border p-5">
-          <div class="flex items-center justify-between gap-3">
-            <div class="text-sm font-semibold">
-              {{ t('settings.deepchatAgents.compactionTitle') }}
-            </div>
-            <Switch
-              :model-value="form.autoCompactionEnabled"
-              :aria-label="t('settings.deepchatAgents.compactionEnabled')"
-              @update:model-value="form.autoCompactionEnabled = $event"
-            />
+          <div class="text-sm font-semibold">
+            {{ t('settings.deepchatAgents.compactionTitle') }}
           </div>
 
-          <div v-if="form.autoCompactionEnabled" class="grid gap-4 md:grid-cols-2">
+          <div class="grid gap-4 md:grid-cols-2">
             <label class="space-y-2">
               <div class="text-sm font-medium">
                 {{ `${t('settings.deepchatAgents.compactionThreshold')} (%)` }}
@@ -801,21 +794,32 @@
                 v-model="form.autoCompactionTriggerThreshold"
                 data-testid="auto-compaction-trigger-threshold-input"
                 type="number"
-                min="5"
-                max="95"
+                :min="thresholdMin"
+                :max="thresholdMax"
+                step="any"
+                required
+                :aria-invalid="invalidCompactionThreshold"
+                aria-describedby="auto-compaction-trigger-threshold-range auto-compaction-trigger-threshold-hint"
               />
-            </label>
-            <label class="space-y-2">
-              <div class="text-sm font-medium">
-                {{ t('settings.deepchatAgents.compactionRetainPairs') }}
-              </div>
-              <Input
-                v-model="form.autoCompactionRetainRecentPairs"
-                data-testid="auto-compaction-retain-recent-pairs-input"
-                type="number"
-                min="1"
-                max="10"
-              />
+              <span
+                id="auto-compaction-trigger-threshold-range"
+                class="block text-xs"
+                :class="invalidCompactionThreshold ? 'text-destructive' : 'text-muted-foreground'"
+                aria-live="polite"
+              >
+                {{
+                  t('settings.model.modelConfig.thinkingBudget.range', {
+                    min: thresholdMin,
+                    max: thresholdMax
+                  })
+                }}
+              </span>
+              <span
+                id="auto-compaction-trigger-threshold-hint"
+                class="block text-[11px] text-muted-foreground"
+              >
+                {{ t('settings.deepchatAgents.compactionDescription') }}
+              </span>
             </label>
           </div>
         </section>
@@ -907,6 +911,11 @@
 </template>
 
 <script setup lang="ts">
+import {
+  AUTO_COMPACTION_TRIGGER_THRESHOLD_MIN as thresholdMin,
+  AUTO_COMPACTION_TRIGGER_THRESHOLD_MAX as thresholdMax,
+  resolveAutoCompactionTriggerPercent
+} from '@shared/autoCompaction'
 import { dimDisabledTools } from '@shared/lib/nativeToolPreferences'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -1054,9 +1063,6 @@ type FormState = {
 const LUCIDE_ICONS = ['bot', 'sparkles', 'brain', 'code', 'book-open', 'pen-tool', 'rocket']
 const DRAFT_AGENT_ID = '__draft_deepchat_agent__'
 const CURRENT_SUBAGENT_TARGET = '__current_agent__'
-const AUTO_COMPACTION_TRIGGER_THRESHOLD_DEFAULT = 80
-const AUTO_COMPACTION_TRIGGER_THRESHOLD_MIN = 5
-const AUTO_COMPACTION_TRIGGER_THRESHOLD_MAX = 95
 const AUTO_COMPACTION_RETAIN_RECENT_PAIRS_DEFAULT = 2
 const AUTO_COMPACTION_RETAIN_RECENT_PAIRS_MIN = 1
 const AUTO_COMPACTION_RETAIN_RECENT_PAIRS_MAX = 10
@@ -1178,7 +1184,9 @@ const form = reactive<FormState>({
   subagents: normalizeDeepChatSubagentSlots(createDefaultDeepChatSubagentSlots()),
   disabledAgentTools: dimDisabledTools([...DEFAULT_DISABLED_AGENT_TOOLS]),
   autoCompactionEnabled: uiSettingsStore.autoCompactionEnabled,
-  autoCompactionTriggerThreshold: String(uiSettingsStore.autoCompactionTriggerThreshold),
+  autoCompactionTriggerThreshold: String(
+    resolveAutoCompactionTriggerPercent(uiSettingsStore.autoCompactionTriggerThreshold)
+  ),
   autoCompactionRetainRecentPairs: String(uiSettingsStore.autoCompactionRetainRecentPairs),
   readFileAutoTruncateChars: String(DEFAULT_AGENT_OUTPUT_LIMITS.readFileAutoTruncateChars),
   toolOutputInlineChars: String(DEFAULT_AGENT_OUTPUT_LIMITS.toolOutputInlineChars),
@@ -1468,7 +1476,9 @@ const emptyForm = (): FormState => ({
   subagents: normalizeDeepChatSubagentSlots(createDefaultDeepChatSubagentSlots()),
   disabledAgentTools: dimDisabledTools([...DEFAULT_DISABLED_AGENT_TOOLS]),
   autoCompactionEnabled: uiSettingsStore.autoCompactionEnabled,
-  autoCompactionTriggerThreshold: String(uiSettingsStore.autoCompactionTriggerThreshold),
+  autoCompactionTriggerThreshold: String(
+    resolveAutoCompactionTriggerPercent(uiSettingsStore.autoCompactionTriggerThreshold)
+  ),
   autoCompactionRetainRecentPairs: String(uiSettingsStore.autoCompactionRetainRecentPairs),
   readFileAutoTruncateChars: String(DEFAULT_AGENT_OUTPUT_LIMITS.readFileAutoTruncateChars),
   toolOutputInlineChars: String(DEFAULT_AGENT_OUTPUT_LIMITS.toolOutputInlineChars),
@@ -1511,12 +1521,10 @@ const normalizeNumericInput = (
   const normalized = options.integer ? Math.round(parsed) : parsed
   return Math.min(options.max, Math.max(options.min, normalized))
 }
-const normalizeAutoCompactionTriggerThreshold = (value: EditableNumberValue | null | undefined) =>
-  normalizeNumericInput(value, {
-    fallback: AUTO_COMPACTION_TRIGGER_THRESHOLD_DEFAULT,
-    min: AUTO_COMPACTION_TRIGGER_THRESHOLD_MIN,
-    max: AUTO_COMPACTION_TRIGGER_THRESHOLD_MAX
-  })
+const invalidCompactionThreshold = computed(() => {
+  const value = Number(form.autoCompactionTriggerThreshold)
+  return !Number.isFinite(value) || value < thresholdMin || value > thresholdMax
+})
 const normalizeAutoCompactionRetainRecentPairs = (value: EditableNumberValue | null | undefined) =>
   normalizeNumericInput(value, {
     fallback: AUTO_COMPACTION_RETAIN_RECENT_PAIRS_DEFAULT,
@@ -1547,9 +1555,7 @@ const buildEditableConfig = (state: FormState): DeepChatAgentConfig => {
     subagents: normalizeDeepChatSubagentSlots(state.subagents),
     disabledAgentTools: [...state.disabledAgentTools].sort(),
     autoCompactionEnabled: state.autoCompactionEnabled,
-    autoCompactionTriggerThreshold: normalizeAutoCompactionTriggerThreshold(
-      state.autoCompactionTriggerThreshold
-    ),
+    autoCompactionTriggerThreshold: Number(state.autoCompactionTriggerThreshold),
     autoCompactionRetainRecentPairs: normalizeAutoCompactionRetainRecentPairs(
       state.autoCompactionRetainRecentPairs
     ),
@@ -1688,7 +1694,7 @@ const fromAgent = (agent?: Agent | null): FormState => {
     ]),
     autoCompactionEnabled: config.autoCompactionEnabled ?? true,
     autoCompactionTriggerThreshold: numText(
-      config.autoCompactionTriggerThreshold ?? AUTO_COMPACTION_TRIGGER_THRESHOLD_DEFAULT
+      resolveAutoCompactionTriggerPercent(config.autoCompactionTriggerThreshold)
     ),
     autoCompactionRetainRecentPairs: numText(
       config.autoCompactionRetainRecentPairs ?? AUTO_COMPACTION_RETAIN_RECENT_PAIRS_DEFAULT
@@ -1963,7 +1969,8 @@ const resetEditor = () => {
   activateAgent(agentId)
 }
 const saveAgent = () => {
-  if (saving.value || !isDirty.value || !form.name.trim()) return
+  if (saving.value || !isDirty.value || !form.name.trim() || invalidCompactionThreshold.value)
+    return
 
   saveError.value = null
   void runSave(async () => {
