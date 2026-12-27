@@ -1,6 +1,7 @@
 import type { CronJob, CronJobDeliveryTarget, CronJobRun } from '@shared/cronJobs'
 import type { RemoteBindingSummary, RemoteChannel } from '@shared/types/remote'
 import { parseDiscordEndpointKey, parseWeixinIlinkEndpointKey } from '../types'
+import { chunkTelegramText } from '../channels/telegram/telegramOutbound'
 import type { ChannelManager } from '../runtime/manager'
 
 const DEFAULT_CHANNEL_ID = 'default'
@@ -40,10 +41,10 @@ export class RemoteDelivery {
       throw new Error(`Remote channel is not running: ${channel}`)
     }
 
-    await adapter.sendMessage(
-      this.getChatId(channel, input.target.channelId, binding),
-      this.buildText(input, channel)
-    )
+    const chatId = this.getChatId(channel, input.target.channelId, binding)
+    for (const text of this.splitText(this.buildText(input), channel)) {
+      await adapter.sendMessage(chatId, text)
+    }
 
     return { remoteMessageId: null }
   }
@@ -92,7 +93,7 @@ export class RemoteDelivery {
     return endpoint.userId
   }
 
-  private buildText(input: RemoteDeliveryInput, channel: RemoteChannel): string {
+  private buildText(input: RemoteDeliveryInput): string {
     const body = (input.run.error || input.run.outputPreview || '').trim()
     const lines = [`Scheduled task "${input.job.name}" ${input.run.status}.`]
 
@@ -111,9 +112,13 @@ export class RemoteDelivery {
       }
     }
 
-    const text = lines.join('\n')
+    return lines.join('\n')
+  }
+
+  // The answer comes after the tool log, so cutting a long result would drop the answer.
+  private splitText(text: string, channel: RemoteChannel): string[] {
     const limit = this.getMessageLimit(channel)
-    return limit === null ? text : text.slice(0, limit)
+    return limit === null ? [text] : chunkTelegramText(text, limit)
   }
 
   private getMessageLimit(channel: RemoteChannel): number | null {
