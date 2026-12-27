@@ -62,4 +62,78 @@ describe('TelegramClient', () => {
       }
     })
   })
+
+  describe('rate limits', () => {
+    const target = { chatId: 100, messageThreadId: 0 }
+    const ok = () => ({ ok: true, json: async () => ({ ok: true, result: { message_id: 42 } }) })
+    const rateLimited = (retryAfter: number) => ({
+      ok: false,
+      json: async () => ({
+        ok: false,
+        error_code: 429,
+        description: 'Too Many Requests',
+        parameters: { retry_after: retryAfter }
+      })
+    })
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it.each([
+      ['sendMessage', (client: TelegramClient) => client.sendMessage(target, 'Answer')],
+      [
+        'editMessageText',
+        (client: TelegramClient) =>
+          client.editMessageText({ target, messageId: 42, text: 'Longer answer' })
+      ]
+    ])('waits as long as Telegram asks before it repeats %s', async (_method, send) => {
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(rateLimited(5) as never)
+        .mockResolvedValueOnce(ok() as never)
+
+      const sent = send(new TelegramClient('token'))
+      await vi.advanceTimersByTimeAsync(4_999)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      await sent
+      expect(fetch).toHaveBeenCalledTimes(2)
+    })
+
+    it('gives up after three repeats', async () => {
+      vi.mocked(fetch).mockResolvedValue(rateLimited(1) as never)
+
+      const sent = expect(
+        new TelegramClient('token').sendMessage(target, 'Answer')
+      ).rejects.toMatchObject({ code: 429 })
+      await vi.advanceTimersByTimeAsync(3_000)
+      await sent
+      expect(fetch).toHaveBeenCalledTimes(4)
+    })
+
+    it('does not repeat a message after it is closed', async () => {
+      vi.mocked(fetch).mockResolvedValue(rateLimited(30) as never)
+      const client = new TelegramClient('token')
+
+      const sent = expect(client.sendMessage(target, 'Answer')).rejects.toMatchObject({ code: 429 })
+      await vi.advanceTimersByTimeAsync(1_000)
+      client.close()
+      await sent
+      expect(vi.getTimerCount()).toBe(0)
+      expect(fetch).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not wait for more than a minute', async () => {
+      vi.mocked(fetch).mockResolvedValue(rateLimited(600) as never)
+
+      await expect(new TelegramClient('token').sendMessage(target, 'Answer')).rejects.toMatchObject(
+        { code: 429, retryAfter: 600 }
+      )
+      expect(fetch).toHaveBeenCalledTimes(1)
+    })
+  })
 })

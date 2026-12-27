@@ -91,6 +91,7 @@ export class TelegramAdapter extends ChannelAdapter {
 
   protected async performDisconnect(): Promise<void> {
     const poller = this.poller
+    this.client?.close()
     this.poller = null
     this.client = null
 

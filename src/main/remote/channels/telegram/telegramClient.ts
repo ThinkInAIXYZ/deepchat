@@ -93,6 +93,8 @@ const buildReplyMarkup = (
   replyMarkup === null ? { inline_keyboard: [] } : replyMarkup
 
 const TELEGRAM_FILE_REQUEST_TIMEOUT_MS = 35_000
+const MAX_RATE_LIMIT_RETRIES = 3
+const MAX_RETRY_AFTER_SEC = 60
 
 const fetchWithTimeout = async (
   url: string,
@@ -122,13 +124,53 @@ export class TelegramApiRequestError extends Error {
   }
 }
 
+/** Ends early when the client is closed. False then, because nobody waits for the message anymore. */
+const waitToRetry = async (ms: number, closed: AbortSignal): Promise<boolean> => {
+  if (!closed.aborted) {
+    await new Promise<void>((resolve) => {
+      const finish = (): void => {
+        clearTimeout(timer)
+        closed.removeEventListener('abort', finish)
+        resolve()
+      }
+      const timer = setTimeout(finish, ms)
+      closed.addEventListener('abort', finish)
+    })
+  }
+  return !closed.aborted
+}
+
+// Telegram says how long to wait. Giving up instead would drop the rest of an answer.
+const retryWhenRateLimited = async <T>(send: () => Promise<T>, closed: AbortSignal): Promise<T> => {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await send()
+    } catch (error) {
+      const retryAfter =
+        error instanceof TelegramApiRequestError && error.code === 429 ? error.retryAfter : null
+      if (!retryAfter || retryAfter > MAX_RETRY_AFTER_SEC || attempt > MAX_RATE_LIMIT_RETRIES) {
+        throw error
+      }
+      if (!(await waitToRetry(retryAfter * 1000, closed))) {
+        throw error
+      }
+    }
+  }
+}
+
 export class TelegramClient {
   private readonly baseUrl: string
   private readonly fileBaseUrl: string
+  private readonly closed = new AbortController()
 
   constructor(botToken: string) {
     this.baseUrl = `https://api.telegram.org/bot${botToken}`
     this.fileBaseUrl = `https://api.telegram.org/file/bot${botToken}`
+  }
+
+  /** Messages that wait for a rate limit fail at once. */
+  close(): void {
+    this.closed.abort()
   }
 
   async getMe(): Promise<TelegramBotUser> {
@@ -162,13 +204,17 @@ export class TelegramClient {
     replyMarkup?: TelegramInlineKeyboardMarkup,
     options?: { parseMode?: TelegramParseMode }
   ): Promise<number> {
-    const message = await this.request<TelegramSentMessage>('sendMessage', {
-      chat_id: target.chatId,
-      message_thread_id: target.messageThreadId || undefined,
-      text,
-      parse_mode: options?.parseMode,
-      reply_markup: buildReplyMarkup(replyMarkup)
-    })
+    const message = await retryWhenRateLimited(
+      () =>
+        this.request<TelegramSentMessage>('sendMessage', {
+          chat_id: target.chatId,
+          message_thread_id: target.messageThreadId || undefined,
+          text,
+          parse_mode: options?.parseMode,
+          reply_markup: buildReplyMarkup(replyMarkup)
+        }),
+      this.closed.signal
+    )
     return message.message_id
   }
 
@@ -276,13 +322,17 @@ export class TelegramClient {
     replyMarkup?: TelegramInlineKeyboardMarkup | null
     parseMode?: TelegramParseMode
   }): Promise<void> {
-    await this.request('editMessageText', {
-      chat_id: params.target.chatId,
-      message_id: params.messageId,
-      text: params.text,
-      parse_mode: params.parseMode,
-      reply_markup: buildReplyMarkup(params.replyMarkup)
-    })
+    await retryWhenRateLimited(
+      () =>
+        this.request('editMessageText', {
+          chat_id: params.target.chatId,
+          message_id: params.messageId,
+          text: params.text,
+          parse_mode: params.parseMode,
+          reply_markup: buildReplyMarkup(params.replyMarkup)
+        }),
+      this.closed.signal
+    )
   }
 
   async editMessageReplyMarkup(params: {
