@@ -371,7 +371,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
               user: { content: [{ type: 'text', text }] }
             },
             representation: { text, files: [], links: [], search: false, think: false },
-            maxProviderRounds
+            ...(maxProviderRounds !== undefined ? { maxProviderRounds } : {})
           }
         )
         return { inputId, submissionId }
@@ -557,10 +557,13 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       // Stop immediately after the receipt, without waiting for input/applied.
       retryTurn = undefined
       const stopping = send('STOP_SECOND', 1, 1)
-      await expect.poll(() => retryTurn, { timeout: 10_000 }).toBeDefined()
+      const getRetryTurn = () => retryTurn
+      await expect.poll(getRetryTurn, { timeout: 10_000 }).toBeDefined()
       await submit('steer', 'CORRECTION')
+      const turnId = getRetryTurn()
+      if (turnId === undefined) throw new Error('Missing retry turn ID')
       expect(
-        await client.call('session.deepchat_inputs.stop_turn', { ...ref, turnId: retryTurn })
+        await client.call('session.deepchat_inputs.stop_turn', { ...ref, turnId })
       ).toMatchObject({ stopped: true })
       steeringStream!.end()
       expect(await stopping).toMatchObject({ runOutcome: 'aborted', blocks: [] })
