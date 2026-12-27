@@ -105,7 +105,8 @@ export class McpService implements McpServicePort {
 
   async nativeSessionConfiguration(
     selectedServerIds: readonly string[] | null | undefined,
-    stdio: (serverName: string, config: MCPServerConfig) => Promise<DimMcpServer | null>
+    stdio: (serverName: string, config: MCPServerConfig) => Promise<DimMcpServer | null>,
+    options?: { includeRemote?: boolean }
   ) {
     const [enabled, servers] = await Promise.all([
       this.mcpSettings.getMcpEnabled(),
@@ -117,7 +118,8 @@ export class McpService implements McpServicePort {
       servers,
       pluginOwns: (name) => this.pluginRuntimeSupervisor.ownsServer(name),
       authorization: (name, config) => this.mcpOAuthManager.nativeAuthorization(name, config),
-      stdio
+      stdio,
+      includeRemote: options?.includeRemote
     })
     const [currentEnabled, current] = await Promise.all([
       this.mcpSettings.getMcpEnabled(),

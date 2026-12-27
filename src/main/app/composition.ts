@@ -2394,7 +2394,7 @@ export async function createMainProcessControl(dependencies: {
     if (!descriptor || !descriptor.enabled || descriptor.agentType !== 'deepchat')
       throw new Error('Desktop agent is unavailable')
   }
-  const dimMcpConfiguration = async (sessionId: string) => {
+  const dimMcpConfiguration = async (sessionId: string, options?: { includeRemote?: boolean }) => {
     const session = appSessionService.get(sessionId)
     if (!session) throw new Error('Desktop session is unavailable')
     const config = await agentSettings.resolveDeepChatAgentConfig(session.agentId)
@@ -2412,7 +2412,8 @@ export async function createMainProcessControl(dependencies: {
           rewrite: (command, args) => ToolchainService.getInstance().rewriteCommand(command, args),
           npmRegistry,
           uvRegistry
-        })
+        }),
+      options
     )
   }
   const dimScopes = new DimScopes({ database: sessionData.database, host: dimHost })
@@ -2438,7 +2439,7 @@ export async function createMainProcessControl(dependencies: {
       selection: async (id) => {
         const session = appSessionService.get(id)
         if (!session) throw new Error('Desktop session is unavailable')
-        const { bridgeServerNames } = await dimMcpConfiguration(id)
+        const { bridgeServerNames } = await dimMcpConfiguration(id, { includeRemote: false })
         // Computer Use is enabled by its plugin. Its on-demand MCP process stays disabled
         // in ordinary MCP settings so only the runtime supervisor can launch it.
         const computerUsePluginId =

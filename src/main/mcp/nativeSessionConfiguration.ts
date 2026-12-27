@@ -9,6 +9,7 @@ interface ConfigurationOptions {
   pluginOwns(serverName: string): boolean
   authorization(serverName: string, config: MCPServerConfig): Promise<string | undefined>
   stdio(serverName: string, config: MCPServerConfig): Promise<DimMcpServer | null>
+  includeRemote?: boolean
 }
 
 export async function nativeMcpSessionConfiguration(options: ConfigurationOptions): Promise<{
@@ -33,6 +34,7 @@ export async function nativeMcpSessionConfiguration(options: ConfigurationOption
       else bridgeServerNames.push(name)
       continue
     }
+    if (options.includeRemote === false) continue
     const endpoint = new URL(config.baseUrl ?? '')
     if (
       !['https:', 'http:'].includes(endpoint.protocol) ||
