@@ -968,7 +968,7 @@ index f42b6ef9e..57ba0dac2 100644
      fn compact(
          &self,
 diff --git a/crates/dim-agent-capabilities/src/model_provider/recovery.rs b/crates/dim-agent-capabilities/src/model_provider/recovery.rs
-index 146fc4d24..63863fec4 100644
+index 146fc4d24..c66841993 100644
 --- a/crates/dim-agent-capabilities/src/model_provider/recovery.rs
 +++ b/crates/dim-agent-capabilities/src/model_provider/recovery.rs
 @@ -28,4 +28,5 @@ const SPENT_FAILURE_CHAIN: &str = "the failure chain's retry budget is spent";
@@ -1001,15 +1001,7 @@ index 146fc4d24..63863fec4 100644
 +            state.rejected(actual);
              let forbidden = policy
                  .as_ref()
-@@ -161,4 +168,7 @@ pub async fn invoke<S: Send + RetryObserver, T>(
-                 recovery_state.waited += waiting.elapsed();
-                 state.waiting(None);
-+                if recovery_state.waited >= WAIT_BUDGET {
-+                    break result;
-+                }
-             }
-             if let FailureAction::RecoverCredentials(_) = action {
-@@ -197,5 +207,5 @@ pub async fn invoke<S: Send + RetryObserver, T>(
+@@ -197,5 +204,5 @@ pub async fn invoke<S: Send + RetryObserver, T>(
              let facts = model
                  .get_or_insert_with(|| Box::new(ModelFailureFacts::unknown(Some(message.clone()))));
 -            facts.attempts = recovery_state.attempts.max(1);

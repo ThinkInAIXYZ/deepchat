@@ -25,8 +25,12 @@ same eight attempts and five minutes of backoff. It reports the last request sen
 recovery can compare it with a projected candidate before committing a summary.
 The comparison restores pinned image inputs from their original events and applies
 the same image limits as dispatch. Stored excerpts stay unchanged. Image pressure
-affects compaction policy only. Error details use ordinary content estimates for
-the rejected request.
+affects compaction policy only. If the retry budget is spent or output is already
+committed before recovery, the turn reports the provider rejection without an
+estimate. If compaction fails or is skipped, the turn reports the compaction
+reason and the original rejection stays in the event log. If the retried request
+is too long, the turn reports that rejection. These last two cases include
+ordinary content estimates for the rejected request when available.
 The desktop follows `d7f852c31b` by deferring errors during recovery to the turn result.
 When a future pin includes equivalent behavior, retire the media driver and candidate
 projection hooks, patch, preparation step, runtime fingerprint entry and notice.

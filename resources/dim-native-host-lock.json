@@ -118,7 +118,7 @@
     },
     {
       "path": "crates/dim-agent-capabilities/src/model_provider/recovery.rs",
-      "sha256": "007b6825caa12a36b50f8e65460517b3fd1eb2235b0216184ed5a589c6cecf10"
+      "sha256": "29bb1378bc25d8f97570567aafbc0710ec0225c8109fa4ec8c75bc51555c7284"
     },
     {
       "path": "crates/dim-agent-capabilities/src/output.rs",
