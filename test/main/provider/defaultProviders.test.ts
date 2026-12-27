@@ -494,4 +494,24 @@ describe('DEFAULT_PROVIDERS', () => {
       })
     )
   })
+
+  it('includes HaryAI as a disabled built-in OpenAI-compatible provider', () => {
+    expect(DEFAULT_PROVIDERS).toContainEqual(
+      expect.objectContaining({
+        id: 'haryai',
+        name: 'HaryAI',
+        apiType: 'openai-completions',
+        apiKey: '',
+        baseUrl: 'https://api.haryai.com/v1',
+        enable: false,
+        websites: expect.objectContaining({
+          official: 'https://haryai.com/en',
+          apiKey: 'https://haryai.com/en/dashboard',
+          docs: 'https://haryai.com/en/docs/api',
+          models: 'https://haryai.com/en/pricing',
+          defaultBaseUrl: 'https://api.haryai.com/v1'
+        })
+      })
+    )
+  })
 })

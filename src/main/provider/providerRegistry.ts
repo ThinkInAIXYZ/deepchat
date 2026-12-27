@@ -16,6 +16,7 @@ import {
   SCENEPOND_BASE_URL,
   DROPROUTER_BASE_URL,
   VOIGHT_BASE_URL,
+  HARYAI_BASE_URL,
   SCROKROAD_BASE_URL,
   XINDU_BASE_URL,
   SIDEHOP_BASE_URL,
@@ -34,6 +35,7 @@ export type AiSdkModelSourceStrategy =
   | 'openai'
   | 'amuxai'
   | 'apimodels'
+  | 'haryai'
   | 'runcrate'
   | 'topxai'
   | 'cloudgpu'
@@ -1045,6 +1047,17 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       checkPrompt: 'Hello',
       checkTemperature: 0.2,
       checkMaxTokens: 16
+    })
+  ],
+  [
+    'haryai',
+    // GET /v1/models needs a valid key (401 otherwise), so the default model-list check validates it.
+    createDefinition({
+      ...OPENAI_BASE,
+      modelSource: 'haryai',
+      defaultBaseUrl: HARYAI_BASE_URL,
+      credentialStrategy: 'api-key',
+      embeddingStrategy: 'none'
     })
   ],
   [

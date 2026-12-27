@@ -95,6 +95,7 @@ import xinduIcon from '@/assets/llm-icons/xindu.svg?url'
 import scenepondIcon from '@/assets/llm-icons/scenepond.svg?url'
 import droprouterIcon from '@/assets/llm-icons/droprouter.svg?url'
 import voightIcon from '@/assets/llm-icons/voight.svg?url'
+import haryaiIcon from '@/assets/llm-icons/haryai.svg?url'
 import atlaraIcon from '@/assets/llm-icons/atlara.svg?url'
 import genmagicIcon from '@/assets/llm-icons/genmagic.svg?url'
 import lazuIcon from '@/assets/llm-icons/lazu.svg?url'
@@ -342,6 +343,7 @@ export const modelIcons = {
   scenepond: scenepondIcon,
   droprouter: droprouterIcon,
   voight: voightIcon,
+  haryai: haryaiIcon,
   default: defaultIcon
 } as const
 
@@ -386,7 +388,8 @@ export const resolveModelIconKey = (source: string | undefined): ModelIconKey | 
     key === 'ainestra' ||
     key === 'scenepond' ||
     key === 'droprouter' ||
-    key === 'voight'
+    key === 'voight' ||
+    key === 'haryai'
       ? normalizedSource === key || normalizedSource.startsWith(`${key}/`)
       : normalizedSource.includes(key)
   )
@@ -454,7 +457,8 @@ const monoIconUrls = new Set<string>([
   ainestraIcon,
   scenepondIcon,
   droprouterIcon,
-  voightIcon
+  voightIcon,
+  haryaiIcon
 ])
 
 export const isMonoModelIconUrl = (iconUrl: string): boolean => monoIconUrls.has(iconUrl)
