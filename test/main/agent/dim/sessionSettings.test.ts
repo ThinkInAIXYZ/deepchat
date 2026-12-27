@@ -19,7 +19,8 @@ function createFixture(
   providerId: string,
   apiType: 'anthropic' | 'gemini',
   modelId: string,
-  modelConfigOverrides: Partial<ModelConfig> = {}
+  modelConfigOverrides: Partial<ModelConfig> = {},
+  autoCompactionPercent = 80
 ) {
   const database = dimDatabase()
   databases.push(database)
@@ -100,6 +101,7 @@ function createFixture(
     models: catalog,
     controls: { call: controlsCall } as never,
     identity: async () => ({ name: 'Fixture', description: '', cwd: 'C:\\fixture' }),
+    autoCompactionPercent: async () => autoCompactionPercent,
     configurationChanged: async () => {}
   })
   return {
@@ -124,6 +126,13 @@ function createFixture(
         .find(([operation]) => operation === 'native_configure')
       expect(call).toBeDefined()
       return (call![2] as { config: Record<string, unknown> }).config
+    },
+    latestConfigureParams: () => {
+      const call = [...controlsCall.mock.calls]
+        .reverse()
+        .find(([operation]) => operation === 'native_configure')
+      expect(call).toBeDefined()
+      return call![2] as Record<string, unknown>
     }
   }
 }
@@ -282,6 +291,7 @@ function createUnsetDefaultEffortFixture(options: {
     models: catalog,
     controls: { call: controlsCall } as never,
     identity: async () => ({ name: 'Fixture', description: '', cwd: 'C:\\fixture' }),
+    autoCompactionPercent: async () => 80,
     configurationChanged: async () => {}
   })
 
@@ -536,4 +546,18 @@ it('keeps an explicit model output when an expanded window is configured', async
     maxOutputTokens: 4096
   })
   expect(fixture.latestConfigureConfig().maxTokens).toBe(4096)
+})
+
+it('passes the resolved auto compaction trigger to native configuration', async () => {
+  const fixture = createFixture('anthropic', 'anthropic', 'claude-fable-5', {}, 50)
+  await fixture.sessionSettings.initSession('compaction', {
+    providerId: fixture.providerId,
+    modelId: 'claude-fable-5'
+  })
+  const binding = fixture.database.data.dimSessionBindingsTable.bind(
+    'compaction',
+    'native-compaction'
+  )
+  await fixture.sessionSettings.prepare(binding)
+  expect(fixture.latestConfigureParams()).toMatchObject({ autoCompactionTriggerPercent: 50 })
 })

@@ -30,6 +30,23 @@ export const normalizeAutoCompactionRetainRecentPairs = (value: unknown): number
   )
 }
 
+/**
+ * Reads the stored Agent threshold as the runtime trigger. Missing, malformed or out-of-range
+ * legacy values fall back to the native default; a legal non-default percentage is preserved so
+ * the settings form and the native host interpret the same stored value.
+ */
+export const resolveAutoCompactionTriggerPercent = (value: unknown): number => {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value < AUTO_COMPACTION_TRIGGER_THRESHOLD_MIN ||
+    value > AUTO_COMPACTION_TRIGGER_THRESHOLD_MAX
+  ) {
+    return AUTO_COMPACTION_TRIGGER_THRESHOLD_DEFAULT
+  }
+  return value
+}
+
 type AutoCompactionSettingKey = Extract<
   SettingsKey,
   'autoCompactionEnabled' | 'autoCompactionTriggerThreshold' | 'autoCompactionRetainRecentPairs'

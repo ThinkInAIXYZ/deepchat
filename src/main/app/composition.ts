@@ -262,7 +262,7 @@ import { createPluginRoutes } from '../plugin/routes'
 import { PluginRuntimeSupervisor } from '../plugin/runtimeSupervisor'
 import { AgentRepository } from '../agent/repository'
 import { AgentDatabase } from '@/agent/data/database'
-import { DeepChatDefaults } from '@/agent/agentDefaults'
+import { DeepChatDefaults, resolveAutoCompactionTriggerPercent } from '@/agent/agentDefaults'
 import { CommandShellService } from '@/agent/shared/process/commandShellService'
 import { createDimShellSettings } from '@/agent/dim/execShell'
 import { AgentTraceSettings } from '../agent/traceSettings'
@@ -978,7 +978,11 @@ export async function createMainProcessControl(dependencies: {
         publishDeepchatEvent('sessions.updated', {
           sessionIds: [],
           reason: 'list-refreshed'
-        })
+        }),
+      refreshAgentSessions: async (agentId) => {
+        if (!dimAgent) return
+        await dimAgent.refreshAgentSessions(agentId)
+      }
     },
     (agentId) => memoryService.cleanupDeletedAgentResources(agentId),
     async (agentId) => {
@@ -2551,6 +2555,12 @@ export async function createMainProcessControl(dependencies: {
             : undefined
         ).mode
       }
+    },
+    autoCompactionPercent: async (id) => {
+      const session = appSessionService.get(id)
+      if (!session) throw new Error('Desktop session is unavailable')
+      const config = await agentSettings.resolveDeepChatAgentConfig(session.agentId)
+      return resolveAutoCompactionTriggerPercent(config.autoCompactionTriggerThreshold)
     },
     prepareInput: new DimInputPreparation({
       attachments: attachmentRouter,

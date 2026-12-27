@@ -34,6 +34,9 @@ interface DimAgentOptions {
   models: DimModelCatalog
   legacy: DimLegacySource
   identity: ConstructorParameters<typeof DimSessionSettings>[0]['identity']
+  autoCompactionPercent: ConstructorParameters<
+    typeof DimSessionSettings
+  >[0]['autoCompactionPercent']
   prepareInput: DimBackendOptions['prepareInput']
   output: DeepChatOutputPort
   hooks?: HookObserver
@@ -86,6 +89,7 @@ export function createDimAgent(options: DimAgentOptions) {
     profiles,
     controls,
     identity: options.identity,
+    autoCompactionPercent: options.autoCompactionPercent,
     configurationChanged: async () => {}
   })
   const migration = new DimLegacyMigration({
@@ -259,6 +263,16 @@ export function createDimAgent(options: DimAgentOptions) {
       compactSession: context.compactSession
     }
   })
+  const refreshAgentSessions = async (agentId: string) => {
+    const sessions = runtime
+      .activeSessionIds()
+      .filter((sessionId) => database.newSessionsTable.get(sessionId)?.agent_id === agentId)
+    const results = await Promise.allSettled(
+      sessions.map((sessionId) => settings.refresh(sessionId))
+    )
+    const failed = results.find((result) => result.status === 'rejected')
+    if (failed) throw failed.reason
+  }
   return {
     backend,
     runtime,
@@ -268,6 +282,7 @@ export function createDimAgent(options: DimAgentOptions) {
     mcp,
     prepareNative,
     prepareHistory,
+    refreshAgentSessions,
     rename: async (sessionId: string, title: string) => {
       await prepareHistory(sessionId)
       await titles.rename(sessionId, title)

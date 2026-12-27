@@ -785,6 +785,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
             description: '',
             cwd: grants.data.newSessionsTable.get(id)?.project_dir ?? profile
           }),
+          autoCompactionPercent: async () => 80,
           configurationChanged: async () => {}
         })
         await nativeSettings.initSession('product-ui', {
@@ -2188,6 +2189,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([false, true])(
             description: '',
             cwd: grants.data.newSessionsTable.get(id)?.project_dir ?? profile
           }),
+          autoCompactionPercent: async () => 80,
           prepareInput: new DimInputPreparation({
             capabilities: () => ({ vision: false, audio: true }),
             audio: (_id, part, prompt, signal) =>

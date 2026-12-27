@@ -350,6 +350,24 @@ describe('AgentSettings DeepChat mutations', () => {
       settings.updateDeepChatAgent('writer', { config: { memoryEnabled: true } })
     ).resolves.toEqual({ id: 'writer' })
   })
+
+  it('refreshes open sessions only when the auto compaction trigger changes', async () => {
+    const refreshAgentSessions = vi.fn(async () => {})
+    const settings = Object.assign(Object.create(AgentSettings.prototype), {
+      repository: { updateDeepChatAgent: vi.fn(() => ({ id: 'writer' })) },
+      events: { refreshAgentSessions },
+      notifyMemoryConfigChanged: vi.fn(),
+      notifyAgentCatalogChanged: vi.fn()
+    }) as AgentSettings
+
+    await settings.updateDeepChatAgent('writer', {
+      config: { autoCompactionTriggerThreshold: 50 }
+    })
+    await settings.updateDeepChatAgent('writer', { config: { memoryEnabled: true } })
+
+    expect(refreshAgentSessions).toHaveBeenCalledOnce()
+    expect(refreshAgentSessions).toHaveBeenCalledWith('writer')
+  })
 })
 
 describe('AgentSettings ACP notifications', () => {

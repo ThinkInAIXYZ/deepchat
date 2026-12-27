@@ -29,6 +29,7 @@ interface SettingsOptions {
   models: DimModelCatalog
   controls: DimSessionControls
   identity(sessionId: string): Promise<SessionIdentity>
+  autoCompactionPercent(sessionId: string): Promise<number>
   configurationChanged(sessionId: string): Promise<void>
 }
 interface NativePermission {
@@ -93,6 +94,8 @@ export class DimSessionSettings {
     currentScope()
     const row = this.require(sessionId)
     const generation = (await this.options.state.getGenerationSettings(sessionId))!
+    const autoCompactionPercent = await this.options.autoCompactionPercent(sessionId)
+    currentScope()
     const identity = await this.options.identity(sessionId)
     const ref = { sessionId: binding.dimSessionId, branchId: binding.branchId }
     const target = await this.options.models.admit(row.provider_id, row.model_id, {
@@ -140,7 +143,8 @@ export class DimSessionSettings {
       limits: { contextWindow: generation.contextLength, maxOutputTokens: generation.maxTokens },
       productPermissionMode: row.permission_mode,
       toolMode: identity.toolMode ?? 'agent',
-      mediaOptions
+      mediaOptions,
+      autoCompactionTriggerPercent: autoCompactionPercent
     })
     await this.adoptPermission(binding)
   }
@@ -241,7 +245,7 @@ export class DimSessionSettings {
       await this.refresh(sessionId)
     })
   }
-  private async refresh(sessionId: string): Promise<void> {
+  async refresh(sessionId: string): Promise<void> {
     const binding = this.options.database.dimSessionBindingsTable.get(sessionId)
     if (binding) await this.adopt(binding)
   }
