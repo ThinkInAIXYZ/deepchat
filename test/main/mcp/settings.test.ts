@@ -371,6 +371,23 @@ describe('McpSettings', () => {
     expect(servers.hypepaper.customHeaders).toBeUndefined()
   })
 
+  it('adds the disabled MCPEmails preset with browser sign-in for existing users', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers.mcpemails).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://mcpemails.com/api/mcp',
+      enabled: false
+    })
+    expect(servers.mcpemails.customHeaders).toBeUndefined()
+  })
+
   it('adds the disabled Claude-Mem preset with pinned npx stdio arguments', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()

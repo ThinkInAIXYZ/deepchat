@@ -624,6 +624,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://api.hypepaper.app/api/v1/mcp/oauth'
+    },
+    mcpemails: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'MCPEmails: search, read, organize, draft, schedule and send email from your own mailboxes, several at once: Outlook and Microsoft 365, Gmail, iCloud, Yahoo, Fastmail, Zoho, QQ Mail, 163 and any other IMAP mailbox. Sign in with your MCPEmails account in the browser (OAuth); no API key needed. Sign-in asks for full access by default, including sending and deleting mail; choose the mailboxes and narrow the permissions on the consent screen. You can also require approval before email is sent. Docs: https://mcpemails.com/docs',
+      icons: '📧',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://mcpemails.com/api/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
