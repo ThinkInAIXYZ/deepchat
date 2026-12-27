@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "L'environnement actuel ne prend pas en charge la reconnaissance vocale",
       "workspaceUnavailableTooltip": "Le répertoire n’existe pas ou est inaccessible : %{path}"
     },
+    "interaction": {
+      "interrupted": "Interrompu",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "L'application s'est fermée avant votre réponse.",
+        "permission_interrupted": "L'application s'est fermée avant la confirmation de l'autorisation.",
+        "turn_interrupted": "La réponse a été interrompue avant son achèvement."
+      }
+    },
     "memory": {
       "actions": {
         "edit": "Modifier",
@@ -529,6 +537,12 @@
         },
         "title": "Collaboration proactive"
       }
+    },
+    "outputTruncated": {
+      "continue": "Continuer",
+      "generic": "La réponse a été tronquée avant son achèvement.",
+      "maxTokens": "Limite de sortie atteinte.",
+      "maxTurnRequests": "Limite de requêtes par tour atteinte."
     },
     "pendingInput": {
       "attachmentsOnly": "%{count} pièces jointes",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} sous-agents",
         "unnamedTask": "Tâche sans nom"
       },
-      "title": "Appel d'outil"
+      "title": "Appel d'outil",
+      "unconfirmed": "Non confirmé"
     },
     "topbar": {
       "backToParent": "Retour à la session parente",

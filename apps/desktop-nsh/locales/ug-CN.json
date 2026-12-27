@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "ھازىرقى مۇھىت يەرلىك سىزغۇچنى قوللىمايدۇ",
       "workspaceUnavailableTooltip": "كۆچۈرۈلگەن جاي مەۋجۇت ئەمەس ياكى كىرىش مۇمكىن ئەمەس: %{path}"
     },
+    "interaction": {
+      "interrupted": "ئۈزۈلۈپ قالدى",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "جاۋابىڭىزنى كۈتۈۋاتقاندا ئەپ يېپىلدى.",
+        "permission_interrupted": "ئىجازەت جەزملەشمەي تۇرۇپ ئەپ يېپىلدى.",
+        "turn_interrupted": "جاۋاب تاماملانماي تۇرۇپ ئۈزۈلۈپ قالدى."
+      }
+    },
     "memory": {
       "actions": {
         "edit": "تەھرىرلەش",
@@ -529,6 +537,12 @@
         },
         "title": "ئاكتىپ ھەمكارلىق"
       }
+    },
+    "outputTruncated": {
+      "continue": "داۋاملاشتۇرۇش",
+      "generic": "جاۋاب تاماملانماي تۇرۇپ قىسقارتىلدى.",
+      "maxTokens": "چىقىرىش ئۇزۇنلۇقى چېكىگە يەتتى.",
+      "maxTurnRequests": "بىر نۆۋەتلىك ئىلتىماس چېكىگە يەتتى."
     },
     "pendingInput": {
       "attachmentsOnly": "%{count} قوشۇمچە ھۆججەت",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} تارماق ياردەمچى",
         "unnamedTask": "نامسىز ۋەزىپىلەر"
       },
-      "title": "قورال چاقىرىش"
+      "title": "قورال چاقىرىش",
+      "unconfirmed": "نەتىجىسى جەزملەشمىدى"
     },
     "topbar": {
       "backToParent": "يىغىنغا قايتىش",

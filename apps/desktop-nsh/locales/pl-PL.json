@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "Nagrywanie lokalne nie jest tutaj dostępne",
       "workspaceUnavailableTooltip": "Katalog nie istnieje lub nie można uzyskać do niego dostępu: %{path}"
     },
+    "interaction": {
+      "interrupted": "Przerwano",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "Aplikacja została zamknięta przed udzieleniem odpowiedzi.",
+        "permission_interrupted": "Aplikacja została zamknięta przed rozstrzygnięciem uprawnienia.",
+        "turn_interrupted": "Odpowiedź została przerwana przed zakończeniem."
+      }
+    },
     "memory": {
       "actions": {
         "edit": "Edytuj",
@@ -529,6 +537,12 @@
         },
         "title": "Proaktywna współpraca"
       }
+    },
+    "outputTruncated": {
+      "continue": "Kontynuuj",
+      "generic": "Odpowiedź została obcięta przed zakończeniem.",
+      "maxTokens": "Osiągnięto limit długości odpowiedzi.",
+      "maxTurnRequests": "Osiągnięto limit żądań w jednej turze."
     },
     "pendingInput": {
       "attachmentsOnly": "Załączniki %{count}",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} subagent",
         "unnamedTask": "Nienazwane zadanie"
       },
-      "title": "Wezwanie narzędzia"
+      "title": "Wezwanie narzędzia",
+      "unconfirmed": "Niepotwierdzono"
     },
     "topbar": {
       "backToParent": "Powrót do Rodzica",

@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "הסביבה הנוכחית לא תומכת בזיהוי דיבור",
       "workspaceUnavailableTooltip": "התיקייה אינה קיימת או לא ניתנת לגישה: %{path}"
     },
+    "interaction": {
+      "interrupted": "נקטע",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "האפליקציה נסגרה לפני תשובתך.",
+        "permission_interrupted": "האפליקציה נסגרה לפני שהרשאה אושרה.",
+        "turn_interrupted": "התגובה נקטעה לפני שהושלמה."
+      }
+    },
     "memory": {
       "actions": {
         "edit": "ערוך",
@@ -529,6 +537,12 @@
         },
         "title": "שיתוף פעולה יזום"
       }
+    },
+    "outputTruncated": {
+      "continue": "המשך",
+      "generic": "התגובה נחתכה לפני שהושלמה.",
+      "maxTokens": "הושגה מגבלת אורך הפלט.",
+      "maxTurnRequests": "הושגה מגבלת הבקשות לתור."
     },
     "pendingInput": {
       "attachmentsOnly": "%{count} קבצים מצורפים",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} סוכני משנה",
         "unnamedTask": "משימה ללא שם"
       },
-      "title": "קריאה לכלי"
+      "title": "קריאה לכלי",
+      "unconfirmed": "לא אושר"
     },
     "topbar": {
       "backToParent": "חזרה לשיחת האב",

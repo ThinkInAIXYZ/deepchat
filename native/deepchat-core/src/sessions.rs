@@ -859,39 +859,49 @@ impl SessionService {
     ) -> Result<(), String> {
         let now = now_ms();
         let norm_status = normalize_message_status(status);
-        with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            if let Some(meta) = metadata {
-                let meta_str = if let Some(s) = meta.as_str() {
-                    s.to_string()
+        let notify_sid: Option<String> =
+            with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                if let Some(meta) = metadata {
+                    let meta_str = if let Some(s) = meta.as_str() {
+                        s.to_string()
+                    } else {
+                        meta.to_string()
+                    };
+                    conn.execute(
+                        "UPDATE deepchat_messages SET content = ?1, status = ?2, metadata = ?3, updated_at = ?4 WHERE id = ?5",
+                        params![content_json, norm_status, meta_str, now, message_id],
+                    )
+                    .map_err(|e| e.to_string())?;
                 } else {
-                    meta.to_string()
-                };
-                conn.execute(
-                    "UPDATE deepchat_messages SET content = ?1, status = ?2, metadata = ?3, updated_at = ?4 WHERE id = ?5",
-                    params![content_json, norm_status, meta_str, now, message_id],
-                )
-                .map_err(|e| e.to_string())?;
-            } else {
-                conn.execute(
-                    "UPDATE deepchat_messages SET content = ?1, status = ?2, updated_at = ?3 WHERE id = ?4",
-                    params![content_json, norm_status, now, message_id],
-                )
-                .map_err(|e| e.to_string())?;
-            }
-            let role: Option<String> = conn
-                .query_row(
-                    "SELECT role FROM deepchat_messages WHERE id = ?1",
-                    params![message_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .ok()
-                .flatten();
-            if role.as_deref() == Some("assistant") {
-                sync_assistant_blocks(conn, message_id, content_json, now);
-            }
-            Ok(())
-        })
+                    conn.execute(
+                        "UPDATE deepchat_messages SET content = ?1, status = ?2, updated_at = ?3 WHERE id = ?4",
+                        params![content_json, norm_status, now, message_id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+                let role_and_sid: Option<(String, String)> = conn
+                    .query_row(
+                        "SELECT role, session_id FROM deepchat_messages WHERE id = ?1",
+                        params![message_id],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten();
+                if let Some((ref role, ref sid)) = role_and_sid {
+                    if role == "assistant" {
+                        sync_assistant_blocks(conn, message_id, content_json, now);
+                        if norm_status != "pending" {
+                            return Ok(Some(sid.clone()));
+                        }
+                    }
+                }
+                Ok(None)
+            })?;
+        if let Some(sid) = notify_sid {
+            self.notify_tape_head_if_subscribed(&sid);
+        }
+        Ok(())
     }
 
     pub fn record_message_trace(
@@ -3718,6 +3728,7 @@ impl SessionService {
                 .flatten()
                 .collect();
 
+            let assistant_projections = load_session_assistant_projections(conn, sid);
             let mut filtered: Vec<Value> = all_rows
                 .into_iter()
                 .filter(|(eid, ..)| match (mode, cursor_eid) {
@@ -3726,7 +3737,7 @@ impl SessionService {
                     _ => true,
                 })
                 .map(|(eid, kind, name, st, sid_val, sseq, payload, meta, created_at)| {
-                    build_tape_fact_record(
+                    let mut rec = build_tape_fact_record(
                         eid,
                         &kind,
                         name,
@@ -3736,7 +3747,15 @@ impl SessionService {
                         &payload,
                         &meta,
                         created_at,
-                    )
+                    );
+                    if is_assistant_message_tape_record(&rec) {
+                        if let Some(mid) = rec.get("messageId").and_then(Value::as_str) {
+                            if let Some(proj) = assistant_projections.get(mid) {
+                                apply_assistant_projection_to_fact_record(&mut rec, proj);
+                            }
+                        }
+                    }
+                    rec
                 })
                 .filter(|rec| {
                     let rec_kind = rec.get("kind").and_then(Value::as_str).unwrap_or("");
@@ -3975,7 +3994,7 @@ impl SessionService {
                     "tapeIncarnationId": incarnation,
                 }));
             };
-            let detail = build_tape_record_detail(
+            let mut detail = build_tape_record_detail(
                 eid,
                 &kind,
                 name,
@@ -3987,6 +4006,19 @@ impl SessionService {
                 &meta,
                 created_at,
             );
+            if let Some(rec) = detail.get("record") {
+                if is_assistant_message_tape_record(rec) {
+                    if let Some(mid) = rec
+                        .get("messageId")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                    {
+                        if let Some(proj) = load_single_assistant_projection(conn, &mid) {
+                            apply_assistant_projection_to_record_detail(&mut detail, &proj);
+                        }
+                    }
+                }
+            }
             Ok(json!({
                 "status": "ok",
                 "tapeIncarnationId": incarnation,
@@ -4010,6 +4042,7 @@ impl SessionService {
                     "snapshotMaxEntryId": max_id,
                 }));
             }
+            let assistant_projections = load_session_assistant_projections(conn, sid);
             let mut stmt = conn
                 .prepare(
                     "SELECT entry_id, kind, name, source_type, source_id, source_seq, provenance_key, payload_json, meta_json, created_at
@@ -4018,7 +4051,7 @@ impl SessionService {
                 .map_err(|e| e.to_string())?;
             let mut facts: Vec<Value> = stmt
                 .query_map(params![sid], |r| {
-                    Ok(build_tape_record_detail(
+                    let mut detail = build_tape_record_detail(
                         r.get(0)?,
                         &r.get::<_, String>(1)?,
                         r.get(2)?,
@@ -4029,7 +4062,21 @@ impl SessionService {
                         &r.get::<_, String>(7)?,
                         &r.get::<_, String>(8)?,
                         r.get(9)?,
-                    ))
+                    );
+                    if let Some(rec) = detail.get("record") {
+                        if is_assistant_message_tape_record(rec) {
+                            if let Some(mid) = rec
+                                .get("messageId")
+                                .and_then(Value::as_str)
+                                .map(String::from)
+                            {
+                                if let Some(proj) = assistant_projections.get(&mid) {
+                                    apply_assistant_projection_to_record_detail(&mut detail, proj);
+                                }
+                            }
+                        }
+                    }
+                    Ok(detail)
                 })
                 .map_err(|e| e.to_string())?
                 .flatten()
@@ -5475,7 +5522,8 @@ impl SessionService {
             "tool_call"
         };
         let norm_status = match status {
-            "dispatched" | "success" | "error" | "denied" | "cancelled" | "interrupted" => status,
+            "dispatched" | "success" | "error" | "denied" | "cancelled" | "interrupted"
+            | "unconfirmed" => status,
             _ => {
                 if norm_kind == "tool_call" {
                     "dispatched"
@@ -5484,10 +5532,7 @@ impl SessionService {
                 }
             }
         };
-        let is_error = matches!(
-            norm_status,
-            "error" | "denied" | "cancelled" | "interrupted"
-        );
+        let is_error = matches!(norm_status, "error" | "denied" | "interrupted");
         let prov_key = format!("tool:{session_id}:{run_id}:{tool_call_id}:{norm_kind}");
         let entry_name = format!("{norm_kind}.{tool_name}");
         let now = now_ms();
@@ -6150,14 +6195,12 @@ impl SessionService {
                                         );
                                         ex_map.insert("interrupted".into(), json!(true));
                                         ex_map.insert("recoverable".into(), json!(true));
+                                        ex_map.insert("retryable".into(), json!(true));
                                         ex_map.insert(
                                             "interruptedReason".into(),
                                             json!("app_restarted_while_waiting_for_answer"),
                                         );
-                                        ex_map.insert(
-                                            "interruptedMessage".into(),
-                                            json!("The app closed while waiting for your answer. You can retry this turn."),
-                                        );
+                                        ex_map.remove("interruptedMessage");
                                     }
                                 }
                                 push_tc(tc_id, "ask_user".into(), run_id);
@@ -6202,14 +6245,12 @@ impl SessionService {
                                         );
                                         ex_map.insert("interrupted".into(), json!(true));
                                         ex_map.insert("recoverable".into(), json!(true));
+                                        ex_map.insert("retryable".into(), json!(true));
                                         ex_map.insert(
                                             "interruptedReason".into(),
-                                            json!("app_restarted_while_waiting_for_approval"),
+                                            json!("permission_interrupted"),
                                         );
-                                        ex_map.insert(
-                                            "interruptedMessage".into(),
-                                            json!("The app closed while waiting for tool approval. You can retry this turn."),
-                                        );
+                                        ex_map.remove("interruptedMessage");
                                     }
                                 }
                                 push_tc(tc_id, tc_name, run_id);
@@ -6441,40 +6482,40 @@ impl SessionService {
                         );
                     }
 
-                    // Ensure one idempotent recovery error block is present so the UI displays a Retry affordance.
+                    // T21: Do NOT append a duplicate English `type: "error"` text block when an
+                    // interrupted `question_request` / `tool_call_permission` action block already
+                    // exists on this message (the UI renders one clean localized interrupted card +
+                    // Retry button). Only append a fallback recovery error block when no question or
+                    // permission block is present.
+                    let _ = (had_interrupted_ask_user, had_interrupted_permission);
+                    let has_interrupted_interaction_block = blocks.iter().any(|b| {
+                        let btype = b.get("type").and_then(Value::as_str).unwrap_or("");
+                        let action_type = b.get("action_type").and_then(Value::as_str).unwrap_or("");
+                        let is_interaction = (btype == "action"
+                            && matches!(action_type, "question_request" | "tool_call_permission"))
+                            || btype == "question";
+                        is_interaction
+                            && b.pointer("/extra/interrupted").and_then(Value::as_bool)
+                                == Some(true)
+                    });
                     let already_has_interrupted_err = blocks.iter().any(|b| {
                         b.get("type").and_then(Value::as_str) == Some("error")
                             && b.pointer("/extra/interrupted").and_then(Value::as_bool)
                                 == Some(true)
                     });
-                    if !already_has_interrupted_err {
-                        let (reason_code, msg_text) = if had_interrupted_ask_user {
-                            (
-                                "ask_user_interrupted",
-                                "The app closed while waiting for your answer. You can retry this turn.",
-                            )
-                        } else if had_interrupted_permission {
-                            (
-                                "permission_interrupted",
-                                "The app closed while waiting for tool approval. You can retry this turn.",
-                            )
-                        } else {
-                            (
-                                "turn_interrupted",
-                                "The app closed before this response finished. You can retry this turn.",
-                            )
-                        };
+                    if !already_has_interrupted_err && !has_interrupted_interaction_block {
                         blocks.push(json!({
                             "id": format!("{msg_id}-interrupted"),
                             "type": "error",
-                            "content": msg_text,
+                            "content": "The app closed before this response finished. You can retry this turn.",
                             "status": "error",
                             "timestamp": now,
                             "extra": {
                                 "interrupted": true,
                                 "recoverable": true,
                                 "retryable": true,
-                                "reason": reason_code,
+                                "reason": "turn_interrupted",
+                                "interruptedReason": "turn_interrupted",
                                 "interruptedToolCallIds": interrupted_tc_ids,
                             },
                         }));
@@ -8353,7 +8394,7 @@ fn build_tape_fact_record(
         if let Some(is_err) = payload.get("isError").and_then(Value::as_bool) {
             facts.insert("isError".into(), json!(is_err));
         } else if let Some(status) = payload.get("status").and_then(Value::as_str) {
-            if matches!(status, "error" | "denied" | "cancelled" | "interrupted") {
+            if matches!(status, "error" | "denied" | "interrupted") {
                 facts.insert("isError".into(), json!(true));
             }
         }
@@ -8439,6 +8480,211 @@ fn build_tape_record_detail(
         detail["data"] = d;
     }
     detail
+}
+
+/// D02: Authoritative terminal projection for `message.assistant` tape facts, derived from
+/// `deepchat_messages` so list, detail, support-trace export, and live subscriptions stay 100%
+/// consistent without mutating append-only tape rows or creating duplicate terminal entries.
+#[derive(Debug, Clone)]
+struct AssistantMessageProjection {
+    status: String,
+    is_error: bool,
+    error_summary: Option<String>,
+}
+
+fn is_assistant_message_tape_record(rec: &Value) -> bool {
+    if rec.get("kind").and_then(Value::as_str) != Some("message") {
+        return false;
+    }
+    rec.get("name").and_then(Value::as_str) == Some("message.assistant")
+}
+
+fn extract_concise_assistant_error_summary(blocks: &[Value], meta: &Value) -> String {
+    if let Some(err_text) = blocks
+        .iter()
+        .rev()
+        .find(|b| b.get("type").and_then(Value::as_str) == Some("error"))
+        .and_then(|b| b.get("content").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let first_line = err_text
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or(err_text);
+        return redact_tape_text(first_line, 200);
+    }
+    if blocks.iter().any(|b| {
+        let btype = b.get("type").and_then(Value::as_str).unwrap_or("");
+        let atype = b.get("action_type").and_then(Value::as_str).unwrap_or("");
+        ((btype == "action" && atype == "question_request") || btype == "question")
+            && b.pointer("/extra/interrupted").and_then(Value::as_bool) == Some(true)
+    }) {
+        return "Interrupted while waiting for user answer".to_string();
+    }
+    if blocks.iter().any(|b| {
+        b.get("type").and_then(Value::as_str) == Some("action")
+            && b.get("action_type").and_then(Value::as_str) == Some("tool_call_permission")
+            && b.pointer("/extra/interrupted").and_then(Value::as_bool) == Some(true)
+    }) {
+        return "Interrupted while waiting for tool approval".to_string();
+    }
+    if meta.get("interrupted").and_then(Value::as_bool) == Some(true)
+        || meta.get("runOutcome").and_then(Value::as_str) == Some("interrupted")
+    {
+        return "Turn interrupted before completion".to_string();
+    }
+    if let Some(m_err) = meta
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let first_line = m_err
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or(m_err);
+        return redact_tape_text(first_line, 200);
+    }
+    "Assistant message failed".to_string()
+}
+
+fn derive_assistant_message_projection(
+    db_status: &str,
+    content_json: &str,
+    metadata_json: &str,
+) -> AssistantMessageProjection {
+    let norm = normalize_message_status(db_status);
+    let meta: Value = serde_json::from_str(metadata_json).unwrap_or_else(|_| json!({}));
+    let blocks: Vec<Value> = serde_json::from_str::<Value>(content_json)
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+
+    let run_outcome = meta.get("runOutcome").and_then(Value::as_str);
+    let stop_reason = meta.get("stopReason").and_then(Value::as_str);
+    let has_cancelled_acp_block = blocks.iter().any(|b| {
+        b.get("type").and_then(Value::as_str) == Some("error")
+            && (b.pointer("/extra/acpStatus").and_then(Value::as_str) == Some("cancelled")
+                || b.pointer("/extra/stopReason").and_then(Value::as_str) == Some("cancelled"))
+    });
+    let is_cancelled = matches!(run_outcome, Some("cancelled" | "canceled"))
+        || matches!(stop_reason, Some("cancelled" | "canceled"))
+        || has_cancelled_acp_block;
+
+    if is_cancelled && norm != "pending" {
+        return AssistantMessageProjection {
+            status: "cancelled".to_string(),
+            is_error: false,
+            error_summary: Some("Cancelled".to_string()),
+        };
+    }
+
+    match norm {
+        "error" => AssistantMessageProjection {
+            status: "error".to_string(),
+            is_error: true,
+            error_summary: Some(extract_concise_assistant_error_summary(&blocks, &meta)),
+        },
+        "sent" => AssistantMessageProjection {
+            status: "sent".to_string(),
+            is_error: false,
+            error_summary: None,
+        },
+        _ => AssistantMessageProjection {
+            status: "pending".to_string(),
+            is_error: false,
+            error_summary: None,
+        },
+    }
+}
+
+fn load_session_assistant_projections(
+    conn: &Connection,
+    session_id: &str,
+) -> HashMap<String, AssistantMessageProjection> {
+    let mut map = HashMap::new();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT id, status, content, COALESCE(metadata, '{}')
+         FROM deepchat_messages
+         WHERE session_id = ?1 AND role = 'assistant'",
+    ) else {
+        return map;
+    };
+    let Ok(rows) = stmt.query_map(params![session_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    }) else {
+        return map;
+    };
+    for (mid, status, content, meta) in rows.flatten() {
+        map.insert(
+            mid,
+            derive_assistant_message_projection(&status, &content, &meta),
+        );
+    }
+    map
+}
+
+fn load_single_assistant_projection(
+    conn: &Connection,
+    message_id: &str,
+) -> Option<AssistantMessageProjection> {
+    conn.query_row(
+        "SELECT status, content, COALESCE(metadata, '{}')
+         FROM deepchat_messages
+         WHERE id = ?1 AND role = 'assistant'",
+        params![message_id],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        },
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .map(|(status, content, meta)| derive_assistant_message_projection(&status, &content, &meta))
+}
+
+fn apply_assistant_projection_to_fact_record(rec: &mut Value, proj: &AssistantMessageProjection) {
+    let Some(rec_obj) = rec.as_object_mut() else {
+        return;
+    };
+    let facts = rec_obj
+        .entry("facts".to_string())
+        .or_insert_with(|| json!({}));
+    if let Some(fmap) = facts.as_object_mut() {
+        fmap.insert("status".into(), json!(proj.status));
+        fmap.insert("isError".into(), json!(proj.is_error));
+        if let Some(ref summary) = proj.error_summary {
+            fmap.insert("contentPreview".into(), json!(summary));
+        }
+    }
+}
+
+fn apply_assistant_projection_to_record_detail(
+    detail: &mut Value,
+    proj: &AssistantMessageProjection,
+) {
+    if let Some(rec) = detail.get_mut("record") {
+        apply_assistant_projection_to_fact_record(rec, proj);
+    }
+    if let Some(data_map) = detail.get_mut("data").and_then(Value::as_object_mut) {
+        data_map.insert("status".into(), json!(proj.status));
+        data_map.insert("isError".into(), json!(proj.is_error));
+        if let Some(ref summary) = proj.error_summary {
+            data_map.insert("errorSummary".into(), json!(summary));
+        }
+    }
 }
 
 fn map_pending_input_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
@@ -8924,6 +9170,9 @@ fn normalize_block_status(status: &str) -> &'static str {
         "error" => "error",
         "granted" => "granted",
         "denied" => "denied",
+        "cancelled" | "canceled" => "cancelled",
+        "unconfirmed" => "unconfirmed",
+        "warning" => "warning",
         _ => "success",
     }
 }
@@ -9871,6 +10120,375 @@ mod tests {
             svc.execute_agent_delegation_tool(&sid1, &json!({ "prompt": "Blocked" }))
                 .is_err()
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn d02_tape_inspector_projects_terminal_assistant_status_consistently() {
+        let dir = std::env::temp_dir().join(format!("deepchat-d02-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Arc::new(StorageRuntime::start_in_process(dir.clone()).unwrap());
+        let handle = crate::schema::open_main_db_handle(&storage, None, None).unwrap();
+        let head_events = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let head_events_cb = Arc::clone(&head_events);
+        let events: CoreEventSink = Arc::new(move |name, payload| {
+            if name == "sessions.tapeInspector.head.changed" {
+                head_events_cb.lock().unwrap().push(payload);
+            }
+        });
+        let svc = SessionService::new(Arc::clone(&storage), handle.clone(), events);
+
+        let sess = svc
+            .create_session("acp", "D02 Trace", None, "acp", "dim", false)
+            .unwrap();
+        let sid = sess["id"].as_str().unwrap().to_string();
+
+        // Subscribe live head notifications
+        let sub = svc
+            .handle_route(
+                "sessions.subscribeTapeInspectorHead",
+                &json!({ "sessionId": sid, "subscriptionId": "sub-d02" }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sub["subscribed"], true);
+
+        // 1. Normal sent assistant message
+        let m_sent = svc
+            .append_message(&sid, "assistant", "[]", "pending", &json!({}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        svc.update_message_content(
+            &m_sent,
+            &json!([{ "id": "c1", "type": "content", "content": "Hello", "status": "success" }]).to_string(),
+            "sent",
+            Some(&json!({ "runOutcome": "completed" })),
+        )
+        .unwrap();
+
+        // 2. Empty end_turn assistant error
+        let m_empty = svc
+            .append_message(&sid, "assistant", "[]", "pending", &json!({}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        svc.update_message_content(
+            &m_empty,
+            &json!([{
+                "id": "e1",
+                "type": "error",
+                "content": "ACP agent finished the turn without producing any output.",
+                "status": "error",
+                "extra": { "acpStatus": "empty_output", "emptyOutput": true }
+            }])
+            .to_string(),
+            "error",
+            Some(&json!({ "runOutcome": "error" })),
+        )
+        .unwrap();
+
+        // 3. Refusal assistant error (with raw multiline stderr + secret in diagnosticDetail that MUST NOT leak into list)
+        let m_refusal = svc
+            .append_message(&sid, "assistant", "[]", "pending", &json!({}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        svc.update_message_content(
+            &m_refusal,
+            &json!([{
+                "id": "e2",
+                "type": "error",
+                "content": "ACP agent refused the prompt: 请求参数 max_tokens 无效",
+                "status": "error",
+                "extra": {
+                    "acpStatus": "refused",
+                    "diagnosticDetail": "117360 | text: responseBody\nRAW_STDERR_LINE\nBearer sk-topsecret123456"
+                }
+            }])
+            .to_string(),
+            "error",
+            Some(&json!({ "runOutcome": "error" })),
+        )
+        .unwrap();
+
+        // 4. Cancelled assistant message (NOT an error)
+        let m_cancel = svc
+            .append_message(&sid, "assistant", "[]", "pending", &json!({}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        svc.update_message_content(
+            &m_cancel,
+            &json!([{ "id": "c2", "type": "content", "content": "Partial", "status": "success" }]).to_string(),
+            "sent",
+            Some(&json!({ "runOutcome": "cancelled" })),
+        )
+        .unwrap();
+
+        // 5. Pending message reconciled on restart -> becomes error
+        let m_restart = svc
+            .append_message(&sid, "assistant", "[]", "pending", &json!({}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(svc.reconcile_interrupted_pending_messages(Some(&sid)).unwrap(), 1);
+        // Second restart reconciliation is a no-op (zero duplicates)
+        assert_eq!(svc.reconcile_interrupted_pending_messages(Some(&sid)).unwrap(), 0);
+
+        // 6. One tool error (must NOT be duplicated)
+        svc.record_tool_tape_entry(
+            &sid,
+            "tool_result",
+            "run-1",
+            &m_sent,
+            "tc-err-1",
+            "exec",
+            "error",
+            Some(12),
+            Some("exec timed out"),
+            None,
+        )
+        .unwrap();
+
+        // Live head notifications fired on terminal updates
+        assert!(
+            head_events.lock().unwrap().len() >= 5,
+            "expected live tape head notifications on terminal assistant updates"
+        );
+
+        // Verify errorsOnly list finds the 3 failed assistant messages + 1 tool error (excludes sent & cancelled!)
+        let err_page = svc
+            .handle_route(
+                "sessions.listTapeInspectorPage",
+                &json!({ "sessionId": sid, "mode": "tail", "filters": { "errorsOnly": true } }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let err_recs = err_page["records"].as_array().unwrap();
+        let err_msg_ids: Vec<&str> = err_recs
+            .iter()
+            .filter(|r| r["name"] == "message.assistant")
+            .filter_map(|r| r["messageId"].as_str())
+            .collect();
+        assert_eq!(err_msg_ids.len(), 3, "expected empty, refusal, restart in errorsOnly: {err_recs:?}");
+        assert!(err_msg_ids.contains(&m_empty.as_str()));
+        assert!(err_msg_ids.contains(&m_refusal.as_str()));
+        assert!(err_msg_ids.contains(&m_restart.as_str()));
+        assert!(!err_msg_ids.contains(&m_sent.as_str()));
+        assert!(!err_msg_ids.contains(&m_cancel.as_str()));
+        let tool_err_count = err_recs.iter().filter(|r| r["kind"] == "tool_result").count();
+        assert_eq!(tool_err_count, 1, "tool error must not be duplicated");
+
+        // Verify raw stderr never leaks into list preview
+        let refusal_rec = err_recs
+            .iter()
+            .find(|r| r["messageId"] == m_refusal)
+            .unwrap();
+        let preview = refusal_rec.pointer("/facts/contentPreview").and_then(Value::as_str).unwrap_or("");
+        assert!(preview.contains("请求参数 max_tokens 无效"));
+        assert!(!preview.contains("RAW_STDERR_LINE"));
+        assert!(!preview.contains("sk-topsecret123456"));
+
+        // Verify factStatus="error" + name="message.assistant"
+        let fact_err_page = svc
+            .handle_route(
+                "sessions.listTapeInspectorPage",
+                &json!({
+                    "sessionId": sid,
+                    "mode": "tail",
+                    "filters": { "name": "message.assistant", "factStatus": "error" }
+                }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(fact_err_page["records"].as_array().unwrap().len(), 3);
+
+        // Verify getTapeInspectorRecordDetail matches projected status & isError
+        let inc = err_page["tapeIncarnationId"].as_str().unwrap();
+        let refusal_eid = refusal_rec["entryId"].as_i64().unwrap();
+        let detail_res = svc
+            .handle_route(
+                "sessions.getTapeInspectorRecordDetail",
+                &json!({
+                    "sessionId": sid,
+                    "expectedTapeIncarnationId": inc,
+                    "entryId": refusal_eid
+                }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail_res.pointer("/detail/record/facts/status"), Some(&json!("error")));
+        assert_eq!(detail_res.pointer("/detail/record/facts/isError"), Some(&json!(true)));
+        assert_eq!(detail_res.pointer("/detail/data/status"), Some(&json!("error")));
+
+        // Verify exportTapeInspectorSupportTrace has consistent statuses & zero duplicates
+        let export = svc
+            .handle_route(
+                "sessions.exportTapeInspectorSupportTrace",
+                &json!({ "sessionId": sid, "expectedTapeIncarnationId": inc }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let exported_facts = export.pointer("/trace/facts").unwrap().as_array().unwrap();
+        let exported_assistants: Vec<&Value> = exported_facts
+            .iter()
+            .filter(|f| f.pointer("/record/name").and_then(Value::as_str) == Some("message.assistant"))
+            .collect();
+        assert_eq!(exported_assistants.len(), 5, "zero duplicate message.assistant entries");
+        let exp_sent = exported_assistants
+            .iter()
+            .find(|f| f.pointer("/record/messageId").and_then(Value::as_str) == Some(m_sent.as_str()))
+            .unwrap();
+        assert_eq!(exp_sent.pointer("/record/facts/status"), Some(&json!("sent")));
+        assert_eq!(exp_sent.pointer("/record/facts/isError"), Some(&json!(false)));
+        let exp_cancel = exported_assistants
+            .iter()
+            .find(|f| f.pointer("/record/messageId").and_then(Value::as_str) == Some(m_cancel.as_str()))
+            .unwrap();
+        assert_eq!(exp_cancel.pointer("/record/facts/status"), Some(&json!("cancelled")));
+        assert_eq!(exp_cancel.pointer("/record/facts/isError"), Some(&json!(false)));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t21_reconcile_interrupted_ask_user_and_permission_avoids_duplicate_english_error_block() {
+        let dir = std::env::temp_dir().join(format!("deepchat-t21-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Arc::new(StorageRuntime::start_in_process(dir.clone()).unwrap());
+        let handle = crate::schema::open_main_db_handle(&storage, None, None).unwrap();
+        let events: CoreEventSink = Arc::new(|_, _| {});
+        let svc = SessionService::new(Arc::clone(&storage), handle, events);
+
+        let sess = svc
+            .create_session("deepchat", "T21", None, "openai", "gpt-4o", false)
+            .unwrap();
+        let sid = sess["id"].as_str().unwrap().to_string();
+
+        // 1. Pending ask_user question_request message
+        let ask_blocks = json!([{
+            "id": "q-1",
+            "type": "action",
+            "action_type": "question_request",
+            "status": "pending",
+            "content": "Pick Plum or Lime",
+            "tool_call": { "id": "tc-ask-1", "name": "ask_user", "params": "{}" },
+            "extra": {
+                "needsUserAction": true,
+                "interactionStatus": "pending",
+                "questionResolution": "asked",
+                "toolCallId": "tc-ask-1",
+                "runId": "run-ask-1"
+            }
+        }]);
+        let m_ask = svc
+            .append_message(&sid, "assistant", &ask_blocks.to_string(), "pending", &json!({ "requestId": "run-ask-1" }))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 2. Pending tool_call_permission message
+        let perm_blocks = json!([{
+            "id": "p-1",
+            "type": "action",
+            "action_type": "tool_call_permission",
+            "status": "pending",
+            "content": "Allow write_file?",
+            "tool_call": { "id": "tc-perm-1", "name": "write_file", "params": "{}" },
+            "extra": {
+                "needsUserAction": true,
+                "interactionStatus": "pending",
+                "toolCallId": "tc-perm-1",
+                "runId": "run-perm-1"
+            }
+        }]);
+        let m_perm = svc
+            .append_message(&sid, "assistant", &perm_blocks.to_string(), "pending", &json!({ "requestId": "run-perm-1" }))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 3. Pending plain message WITHOUT question/permission block -> gets fallback error block
+        let plain_blocks = json!([{
+            "id": "c-1",
+            "type": "content",
+            "status": "loading",
+            "content": "Working..."
+        }]);
+        let m_plain = svc
+            .append_message(&sid, "assistant", &plain_blocks.to_string(), "pending", &json!({ "requestId": "run-plain-1" }))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // First restart reconciliation
+        assert_eq!(svc.reconcile_interrupted_pending_messages(Some(&sid)).unwrap(), 3);
+        // Second restart reconciliation -> strict idempotency
+        assert_eq!(svc.reconcile_interrupted_pending_messages(Some(&sid)).unwrap(), 0);
+
+        // Verify ask_user block: clean interrupted fields, ZERO duplicate English error block!
+        let ask_msg = svc.get_message(&m_ask).unwrap().unwrap();
+        assert_eq!(ask_msg["status"], "error");
+        let ask_blks: Vec<Value> = serde_json::from_str(ask_msg["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            ask_blks.iter().filter(|b| b["type"] == "error").count(),
+            0,
+            "interrupted ask_user must NOT append duplicate English error block: {ask_blks:?}"
+        );
+        let q = ask_blks.iter().find(|b| b["action_type"] == "question_request").unwrap();
+        assert_eq!(q.pointer("/extra/interrupted"), Some(&json!(true)));
+        assert_eq!(q.pointer("/extra/recoverable"), Some(&json!(true)));
+        assert_eq!(q.pointer("/extra/needsUserAction"), Some(&json!(false)));
+        assert_eq!(q.pointer("/extra/questionResolution"), Some(&json!("interrupted")));
+        assert_eq!(q.pointer("/extra/interactionStatus"), Some(&json!("interrupted")));
+        assert_eq!(
+            q.pointer("/extra/interruptedReason"),
+            Some(&json!("app_restarted_while_waiting_for_answer"))
+        );
+
+        // Verify tool_call_permission block: clean interrupted fields, ZERO duplicate English error block!
+        let perm_msg = svc.get_message(&m_perm).unwrap().unwrap();
+        assert_eq!(perm_msg["status"], "error");
+        let perm_blks: Vec<Value> = serde_json::from_str(perm_msg["content"].as_str().unwrap()).unwrap();
+        assert_eq!(perm_blks.iter().filter(|b| b["type"] == "error").count(), 0);
+        let p = perm_blks.iter().find(|b| b["action_type"] == "tool_call_permission").unwrap();
+        assert_eq!(p.pointer("/extra/interrupted"), Some(&json!(true)));
+        assert_eq!(p.pointer("/extra/recoverable"), Some(&json!(true)));
+        assert_eq!(p.pointer("/extra/needsUserAction"), Some(&json!(false)));
+        assert_eq!(p.pointer("/extra/permissionResolution"), Some(&json!("interrupted")));
+        assert_eq!(p.pointer("/extra/interactionStatus"), Some(&json!("interrupted")));
+        assert_eq!(
+            p.pointer("/extra/interruptedReason"),
+            Some(&json!("permission_interrupted"))
+        );
+
+        // Verify plain crashed message DOES receive 1 fallback error block with interruptedReason="turn_interrupted"
+        let plain_msg = svc.get_message(&m_plain).unwrap().unwrap();
+        assert_eq!(plain_msg["status"], "error");
+        let plain_blks: Vec<Value> = serde_json::from_str(plain_msg["content"].as_str().unwrap()).unwrap();
+        let errs: Vec<&Value> = plain_blks.iter().filter(|b| b["type"] == "error").collect();
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].pointer("/extra/interruptedReason"), Some(&json!("turn_interrupted")));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

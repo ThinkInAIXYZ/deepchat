@@ -295,7 +295,8 @@
         "waiting_permission": "ཆོག་མཆན་ཐོབ་པར་སྒུག་པ།",
         "waiting_question": "ཁ་སྣོན་ནང་འཇུག་ལ་སྒུག་ཡོད།"
       }
-    }
+    },
+    "unconfirmed": "གཏན་འཁེལ་མ་བྱུང་།"
   },
   "mode": {
     "current": "ད་ལྟའི་རྣམ་པ། {mode}",
@@ -786,5 +787,19 @@
       "command": "བཀའ་བརྡ།",
       "mention": "ལུང་འདྲེན།"
     }
+  },
+  "interaction": {
+    "interrupted": "བར་ཆད་བྱུང་།",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "ཁྱེད་ཀྱིས་ལན་མ་བཏབ་གོང་མཉེན་ཆས་ཁ་བརྒྱབ་སོང་།",
+      "permission_interrupted": "དབང་ཆ་གཏན་འཁེལ་མ་བྱུང་གོང་མཉེན་ཆས་ཁ་བརྒྱབ་སོང་།",
+      "turn_interrupted": "ལན་འདེབས་མ་ཚར་གོང་བར་ཆད་བྱུང་།"
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "ཕྱིར་འདོན་རིང་ཚད་ཀྱི་ཚད་བཀག་ལ་སླེབས་སོང་།",
+    "maxTurnRequests": "ཐེངས་གཅིག་གི་རེ་འདུན་ཚད་བཀག་ལ་སླེབས་སོང་།",
+    "generic": "ལན་འདེབས་མ་ཚར་གོང་བཅད་ཟིན།",
+    "continue": "མུ་མཐུད།"
   }
 }

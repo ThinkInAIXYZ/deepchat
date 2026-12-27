@@ -237,6 +237,8 @@ pub struct AcpPromptOutcome {
     pub status: AcpPromptStatus,
     pub error: Option<String>,
     pub stderr_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic_detail: Option<String>,
     pub remote_session_id: String,
     pub resumed: bool,
     pub resume_notice: Option<String>,
@@ -3185,6 +3187,7 @@ impl AcpService {
                 status: AcpPromptStatus::Cancelled,
                 error: Some("ACP prompt was cancelled".into()),
                 stderr_summary: None,
+                diagnostic_detail: None,
                 remote_session_id: String::new(),
                 resumed: false,
                 resume_notice: None,
@@ -3212,6 +3215,7 @@ impl AcpService {
                     status: AcpPromptStatus::Cancelled,
                     error: Some("ACP prompt was cancelled".into()),
                     stderr_summary: None,
+                    diagnostic_detail: None,
                     remote_session_id: String::new(),
                     resumed: false,
                     resume_notice: None,
@@ -3259,6 +3263,7 @@ impl AcpService {
                     status: AcpPromptStatus::Cancelled,
                     error: Some("ACP prompt was cancelled".into()),
                     stderr_summary: None,
+                    diagnostic_detail: None,
                     remote_session_id: remote_sid,
                     resumed,
                     resume_notice,
@@ -6856,9 +6861,181 @@ fn extract_auth_methods_from_error(err: &AcpRpcError) -> Vec<Value> {
     Vec::new()
 }
 
-/// A23: Splits noisy multi-line JS/TS/Python stack traces from upstream ACP error messages
-/// so the user sees a concise, readable headline while full redacted diagnostics remain in
-/// metadata/trace.
+const MAX_ACP_ERROR_HEADLINE_CHARS: usize = 240;
+
+fn truncate_utf8_chars(s: &str, max_chars: usize) -> (String, bool) {
+    if max_chars == 0 {
+        return (String::new(), !s.is_empty());
+    }
+    let char_count = s.chars().count();
+    if char_count <= max_chars {
+        return (s.to_string(), false);
+    }
+    let prefix: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+    (format!("{}…", prefix.trim_end()), true)
+}
+
+fn normalize_acp_error_dedup_key(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_ws = true;
+    for ch in s.trim().chars() {
+        if ch.is_whitespace() {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            prev_ws = false;
+        }
+    }
+    out.trim_end_matches(|c: char| matches!(c, ' ' | ':' | '.' | ';' | '…'))
+        .to_string()
+}
+
+fn push_dedup_acp_segment(parts: &mut Vec<String>, candidate: &str) {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let norm_new = normalize_acp_error_dedup_key(trimmed);
+    if norm_new.is_empty() {
+        return;
+    }
+    for existing in parts.iter_mut() {
+        let norm_ex = normalize_acp_error_dedup_key(existing);
+        if norm_ex == norm_new || norm_ex.contains(&norm_new) {
+            return;
+        }
+        if norm_new.contains(&norm_ex) {
+            *existing = trimmed.to_string();
+            return;
+        }
+    }
+    parts.push(trimmed.to_string());
+}
+
+fn is_acp_error_code_or_stack_noise(raw_line: &str, trimmed: &str) -> bool {
+    static CODE_FRAME_RE: OnceLock<Regex> = OnceLock::new();
+    static CARET_FRAME_RE: OnceLock<Regex> = OnceLock::new();
+    static FILE_LOC_HEADER_RE: OnceLock<Regex> = OnceLock::new();
+    static RUNTIME_VER_RE: OnceLock<Regex> = OnceLock::new();
+    static LINE_COL_RE: OnceLock<Regex> = OnceLock::new();
+
+    let code_frame = CODE_FRAME_RE.get_or_init(|| Regex::new(r"^\s*(?:>\s*)?\d+\s*\|").unwrap());
+    let caret_frame =
+        CARET_FRAME_RE.get_or_init(|| Regex::new(r"^\s*\|?\s*[\^~|=\-]{1,}\s*$").unwrap());
+    let file_loc_header = FILE_LOC_HEADER_RE.get_or_init(|| {
+        Regex::new(r"^(?:file://[^\s]+|/[^\s]+|[A-Za-z]:\\[^\s]+):\d+(?::\d+)?$").unwrap()
+    });
+    let runtime_ver =
+        RUNTIME_VER_RE.get_or_init(|| Regex::new(r"^(?:Node\.js|Bun|Deno)\s+v?\d+\.\d+").unwrap());
+    let line_col = LINE_COL_RE.get_or_init(|| Regex::new(r":\d+:\d+\)?$").unwrap());
+
+    if code_frame.is_match(raw_line) || caret_frame.is_match(raw_line) {
+        return true;
+    }
+    if file_loc_header.is_match(trimmed) || runtime_ver.is_match(trimmed) {
+        return true;
+    }
+    if matches!(trimmed, "{" | "}" | "[" | "]" | "}," | "]," | "(" | ")" | "),") {
+        return true;
+    }
+    if trimmed == "Traceback (most recent call last):"
+        || (trimmed.starts_with("File \"") && trimmed.contains(", line "))
+    {
+        return true;
+    }
+    if trimmed.starts_with("at ") {
+        let indented = raw_line.starts_with(' ') || raw_line.starts_with('\t');
+        if indented
+            || trimmed.contains("file://")
+            || trimmed.contains("node:")
+            || trimmed.contains("(/")
+            || trimmed.contains("(\\")
+            || trimmed.contains(".mjs:")
+            || trimmed.contains(".cjs:")
+            || trimmed.contains(".js:")
+            || trimmed.contains(".ts:")
+            || trimmed.contains(".tsx:")
+            || trimmed.contains("<anonymous>")
+            || trimmed.starts_with("at async ")
+            || trimmed.starts_with("at Object.")
+            || trimmed.starts_with("at Module.")
+            || trimmed.starts_with("at Function.")
+            || trimmed.starts_with("at new ")
+            || trimmed.starts_with("at process")
+            || line_col.is_match(trimmed)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_acp_js_error_property_line(trimmed: &str) -> bool {
+    static JS_PROP_RE: OnceLock<Regex> = OnceLock::new();
+    let js_prop = JS_PROP_RE.get_or_init(|| {
+        Regex::new(
+            r"^(?:url|requestBodyValues|statusCode|responseHeaders|responseBody|isRetryable|data|cause|code|errno|syscall|path|expose|headers|\[Symbol\([^\)]+\)\])\s*:",
+        )
+        .unwrap()
+    });
+    js_prop.is_match(trimmed)
+}
+
+fn is_actionable_acp_error_line(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    let has_error_class = trimmed.contains("AI_APICallError")
+        || trimmed.contains("APICallError")
+        || trimmed.contains("APIError")
+        || trimmed.contains("InvalidRequestError")
+        || trimmed.contains("RateLimitError")
+        || trimmed.contains("AuthenticationError")
+        || trimmed.contains("PermissionDeniedError")
+        || trimmed.contains("BadRequestError")
+        || trimmed.contains("InternalServerError")
+        || trimmed.contains("Error:")
+        || trimmed.contains("Exception:")
+        || lower.starts_with("error:")
+        || lower.starts_with("failed:")
+        || lower.starts_with("message:")
+        || lower.starts_with("reason:");
+    if has_error_class {
+        return true;
+    }
+    trimmed.contains("请求参数")
+        || trimmed.contains("无效")
+        || trimmed.contains("超限")
+        || trimmed.contains("未授权")
+        || trimmed.contains("配额")
+        || trimmed.contains("限流")
+        || trimmed.contains("余额")
+        || lower.contains("max_tokens")
+        || lower.contains("invalid_request")
+        || lower.contains("rate limit")
+        || lower.contains("unauthorized")
+        || lower.contains("forbidden")
+        || lower.contains("insufficient")
+        || lower.contains("timed out")
+        || lower.contains("refused")
+}
+
+fn extract_json_message_from_line(trimmed: &str) -> Option<String> {
+    static JSON_MSG_RE: OnceLock<Regex> = OnceLock::new();
+    let re = JSON_MSG_RE
+        .get_or_init(|| Regex::new(r#"["']message["']\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)""#).unwrap());
+    re.captures(trimmed)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// A23 & A24: Splits noisy multi-line JS/TS/Python stack traces and numbered source-code frames
+/// from upstream ACP error messages so the user sees a concise, deduplicated headline (<= 240
+/// UTF-8 characters) while full redacted diagnostics remain in metadata/trace.
 pub fn format_concise_acp_error(raw: &str) -> (String, Option<String>) {
     let cleaned = sanitize_acp_diagnostic(raw, MAX_STDERR_RING_BYTES)
         .unwrap_or_else(|| raw.trim().to_string());
@@ -6866,57 +7043,142 @@ pub fn format_concise_acp_error(raw: &str) -> (String, Option<String>) {
         return (String::new(), None);
     }
 
-    let mut headline_parts: Vec<String> = Vec::new();
-    let mut stripped_stack = false;
+    let mut priority_lines: Vec<String> = Vec::new();
+    let mut other_lines: Vec<String> = Vec::new();
+    let mut property_lines: Vec<String> = Vec::new();
+    let mut stripped = false;
+
     for line in cleaned.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let is_stack_line = trimmed.starts_with("at ")
-            && (trimmed.contains("file://")
-                || trimmed.contains("node:")
-                || trimmed.contains("(/")
-                || trimmed.contains("(\\")
-                || trimmed.contains(".mjs:")
-                || trimmed.contains(".js:")
-                || trimmed.contains(".ts:")
-                || trimmed.starts_with("at async ")
-                || trimmed.starts_with("at Object.")
-                || trimmed.starts_with("at Module.")
-                || trimmed.starts_with("at Function.")
-                || trimmed.starts_with("at new ")
-                || trimmed.starts_with("at process"));
-        let is_py_stack = trimmed == "Traceback (most recent call last):"
-            || (trimmed.starts_with("File \"") && trimmed.contains(", line "));
-        if is_stack_line || is_py_stack {
-            stripped_stack = true;
+        if is_acp_error_code_or_stack_noise(line, trimmed) {
+            stripped = true;
             continue;
         }
-        if !headline_parts.iter().any(|existing| existing == trimmed) {
-            headline_parts.push(trimmed.to_string());
+        if is_acp_js_error_property_line(trimmed) {
+            stripped = true;
+            property_lines.push(trimmed.to_string());
+            continue;
+        }
+        if is_actionable_acp_error_line(trimmed) {
+            push_dedup_acp_segment(&mut priority_lines, trimmed);
+        } else {
+            push_dedup_acp_segment(&mut other_lines, trimmed);
         }
     }
 
-    if headline_parts.is_empty() {
-        let first = cleaned.lines().next().unwrap_or(&cleaned).trim();
-        let concise = truncate_utf8_prefix(first, 320).trim().to_string();
-        return (concise, if stripped_stack { Some(cleaned) } else { None });
-    }
-
-    let joined = headline_parts.join(" | ");
-    let concise = if joined.len() > 360 {
-        stripped_stack = true;
-        format!("{}…", truncate_utf8_prefix(&joined, 356).trim_end())
+    let selected: Vec<String> = if !priority_lines.is_empty() {
+        if !other_lines.is_empty() {
+            stripped = true;
+        }
+        priority_lines
+    } else if let Some(msg) = property_lines
+        .iter()
+        .find_map(|line| extract_json_message_from_line(line))
+    {
+        vec![msg]
+    } else if !other_lines.is_empty() {
+        other_lines
     } else {
-        joined
+        let first = cleaned
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or(&cleaned);
+        let (concise, was_trunc) = truncate_utf8_chars(first, MAX_ACP_ERROR_HEADLINE_CHARS);
+        let detail = if stripped || was_trunc || cleaned != concise {
+            Some(cleaned)
+        } else {
+            None
+        };
+        return (concise, detail);
     };
-    let detail = if stripped_stack || cleaned != concise {
+
+    let joined = selected.join(" | ");
+    let (concise, was_trunc) = truncate_utf8_chars(&joined, MAX_ACP_ERROR_HEADLINE_CHARS);
+    let detail = if stripped || was_trunc || cleaned != concise {
         Some(cleaned)
     } else {
         None
     };
     (concise, detail)
+}
+
+/// A24: Single-pass headline & diagnostic detail composer that keeps base error and sanitized
+/// stderr strictly separated until final presentation, deduplicating overlapping segments and
+/// enforcing one UTF-8-safe character limit (<= 240 chars).
+pub fn compose_acp_error_summary(
+    base: Option<&str>,
+    stderr: Option<&str>,
+    fallback: &str,
+) -> (String, Option<String>) {
+    let base_raw = base.map(str::trim).filter(|s| !s.is_empty());
+    let stderr_raw = stderr.map(str::trim).filter(|s| !s.is_empty());
+
+    let (base_concise, base_detail) = base_raw
+        .map(format_concise_acp_error)
+        .unwrap_or_else(|| (String::new(), None));
+    let (stderr_concise, stderr_detail) = stderr_raw
+        .map(format_concise_acp_error)
+        .unwrap_or_else(|| (String::new(), None));
+
+    let mut headline = if base_concise.is_empty() {
+        fallback.trim().to_string()
+    } else {
+        base_concise.clone()
+    };
+
+    if !stderr_concise.is_empty() {
+        let norm_h = normalize_acp_error_dedup_key(&headline);
+        let norm_s = normalize_acp_error_dedup_key(&stderr_concise);
+        if norm_h.is_empty() || norm_s.contains(&norm_h) {
+            headline = stderr_concise.clone();
+        } else if !norm_h.contains(&norm_s) {
+            let mut extra_parts: Vec<String> = Vec::new();
+            for seg in stderr_concise.split(" | ") {
+                let norm_seg = normalize_acp_error_dedup_key(seg);
+                if !norm_seg.is_empty() && !norm_h.contains(&norm_seg) {
+                    push_dedup_acp_segment(&mut extra_parts, seg);
+                }
+            }
+            if !extra_parts.is_empty() {
+                headline = format!("{headline}: {}", extra_parts.join(" | "));
+            }
+        }
+    }
+
+    let pre_trunc = headline.clone();
+    let (final_headline, was_trunc) = truncate_utf8_chars(&headline, MAX_ACP_ERROR_HEADLINE_CHARS);
+
+    let sanitized_stderr = stderr_raw
+        .and_then(|s| sanitize_acp_diagnostic(s, MAX_STDERR_RING_BYTES))
+        .filter(|s| !s.is_empty());
+
+    let mut detail_parts: Vec<String> = Vec::new();
+    if let Some(bd) = base_detail.filter(|s| !s.is_empty()) {
+        detail_parts.push(bd);
+    }
+    if let Some(ss) = sanitized_stderr {
+        let include_stderr = stderr_detail.is_some()
+            || ss != final_headline
+            || normalize_acp_error_dedup_key(&ss) != normalize_acp_error_dedup_key(&final_headline);
+        if include_stderr && !detail_parts.iter().any(|p| p.contains(&ss)) {
+            detail_parts.push(ss);
+        }
+    }
+    if detail_parts.is_empty() && was_trunc {
+        detail_parts.push(pre_trunc);
+    }
+
+    let detail = if detail_parts.is_empty() {
+        None
+    } else {
+        Some(detail_parts.join("\n\n"))
+    };
+
+    (final_headline, detail)
 }
 
 fn compute_sha256_hex(input: &str) -> String {
@@ -6984,10 +7246,7 @@ fn sanitize_acp_diagnostic(raw: &str, max_bytes: usize) -> Option<String> {
 }
 
 fn format_error_with_stderr(base: &str, stderr_summary: Option<&str>) -> String {
-    match stderr_summary {
-        Some(s) if !s.is_empty() && !base.contains(s) => format!("{base}: {s}"),
-        _ => base.to_string(),
-    }
+    compose_acp_error_summary(Some(base), stderr_summary, base).0
 }
 
 fn parse_negotiated_capabilities(init_val: &Value) -> AcpNegotiatedCapabilities {
@@ -7753,11 +8012,6 @@ fn classify_prompt_outcome(
     resumed: bool,
     resume_notice: Option<String>,
 ) -> AcpPromptOutcome {
-    let concise_stderr = stderr_summary
-        .as_deref()
-        .map(|s| format_concise_acp_error(s).0)
-        .filter(|s| !s.is_empty());
-
     match rpc_res {
         Ok(res) => {
             if accumulated.is_empty() {
@@ -7785,8 +8039,9 @@ fn classify_prompt_outcome(
                 .or_else(|| res.get("message"))
                 .or_else(|| res.get("reason"))
                 .and_then(Value::as_str)
-                .map(|s| format_concise_acp_error(s).0)
-                .filter(|s| !s.is_empty());
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
 
             match raw_stop {
                 "end_turn" => AcpPromptOutcome {
@@ -7795,6 +8050,7 @@ fn classify_prompt_outcome(
                     status: AcpPromptStatus::Completed,
                     error: None,
                     stderr_summary,
+                    diagnostic_detail: None,
                     remote_session_id,
                     resumed,
                     resume_notice,
@@ -7807,6 +8063,7 @@ fn classify_prompt_outcome(
                             status: AcpPromptStatus::Completed,
                             error: None,
                             stderr_summary,
+                            diagnostic_detail: None,
                             remote_session_id,
                             resumed,
                             resume_notice,
@@ -7815,13 +8072,18 @@ fn classify_prompt_outcome(
                         let base = res_detail.unwrap_or_else(|| {
                             format!("ACP prompt stopped with `{raw_stop}` and produced no text")
                         });
-                        let err = format_error_with_stderr(&base, concise_stderr.as_deref());
+                        let (err, detail) = compose_acp_error_summary(
+                            Some(&base),
+                            stderr_summary.as_deref(),
+                            &base,
+                        );
                         AcpPromptOutcome {
                             text: accumulated,
                             stop_reason: raw_stop.into(),
                             status: AcpPromptStatus::Error,
                             error: Some(err),
                             stderr_summary,
+                            diagnostic_detail: detail,
                             remote_session_id,
                             resumed,
                             resume_notice,
@@ -7830,13 +8092,15 @@ fn classify_prompt_outcome(
                 }
                 "refusal" | "refused" => {
                     let base = res_detail.unwrap_or_else(|| "ACP agent refused the prompt".into());
-                    let err = format_error_with_stderr(&base, concise_stderr.as_deref());
+                    let (err, detail) =
+                        compose_acp_error_summary(Some(&base), stderr_summary.as_deref(), &base);
                     AcpPromptOutcome {
                         text: accumulated,
                         stop_reason: "refusal".into(),
                         status: AcpPromptStatus::Refused,
                         error: Some(err),
                         stderr_summary,
+                        diagnostic_detail: detail,
                         remote_session_id,
                         resumed,
                         resume_notice,
@@ -7844,13 +8108,15 @@ fn classify_prompt_outcome(
                 }
                 "cancelled" | "canceled" => {
                     let base = res_detail.unwrap_or_else(|| "ACP prompt was cancelled".into());
-                    let err = format_error_with_stderr(&base, concise_stderr.as_deref());
+                    let (err, detail) =
+                        compose_acp_error_summary(Some(&base), stderr_summary.as_deref(), &base);
                     AcpPromptOutcome {
                         text: accumulated,
                         stop_reason: "cancelled".into(),
                         status: AcpPromptStatus::Cancelled,
                         error: Some(err),
                         stderr_summary,
+                        diagnostic_detail: detail,
                         remote_session_id,
                         resumed,
                         resume_notice,
@@ -7860,13 +8126,15 @@ fn classify_prompt_outcome(
                     let base = res_detail.unwrap_or_else(|| {
                         format!("ACP prompt terminated with stopReason `{other}`")
                     });
-                    let err = format_error_with_stderr(&base, concise_stderr.as_deref());
+                    let (err, detail) =
+                        compose_acp_error_summary(Some(&base), stderr_summary.as_deref(), &base);
                     AcpPromptOutcome {
                         text: accumulated,
                         stop_reason: other.into(),
                         status: AcpPromptStatus::Error,
                         error: Some(err),
                         stderr_summary,
+                        diagnostic_detail: detail,
                         remote_session_id,
                         resumed,
                         resume_notice,
@@ -7875,65 +8143,72 @@ fn classify_prompt_outcome(
             }
         }
         Err(AcpRpcError::Cancelled) => {
-            let err =
-                format_error_with_stderr("ACP prompt was cancelled", concise_stderr.as_deref());
+            let base = "ACP prompt was cancelled";
+            let (err, detail) =
+                compose_acp_error_summary(Some(base), stderr_summary.as_deref(), base);
             AcpPromptOutcome {
                 text: accumulated,
                 stop_reason: "cancelled".into(),
                 status: AcpPromptStatus::Cancelled,
                 error: Some(err),
                 stderr_summary,
+                diagnostic_detail: detail,
                 remote_session_id,
                 resumed,
                 resume_notice,
             }
         }
         Err(AcpRpcError::Timeout(id)) => {
-            let err = format_error_with_stderr(
-                &format!("ACP JSON-RPC request {id} timed out"),
-                concise_stderr.as_deref(),
-            );
+            let base = format!("ACP JSON-RPC request {id} timed out");
+            let (err, detail) =
+                compose_acp_error_summary(Some(&base), stderr_summary.as_deref(), &base);
             AcpPromptOutcome {
                 text: accumulated,
                 stop_reason: "timeout".into(),
                 status: AcpPromptStatus::Error,
                 error: Some(err),
                 stderr_summary,
+                diagnostic_detail: detail,
                 remote_session_id,
                 resumed,
                 resume_notice,
             }
         }
         Err(AcpRpcError::Eof) => {
-            let err = format_error_with_stderr(
-                "ACP agent closed stdout unexpectedly",
-                concise_stderr.as_deref(),
-            );
+            let base = "ACP agent closed stdout unexpectedly";
+            let (err, detail) =
+                compose_acp_error_summary(Some(base), stderr_summary.as_deref(), base);
             AcpPromptOutcome {
                 text: accumulated,
                 stop_reason: "eof".into(),
                 status: AcpPromptStatus::Error,
                 error: Some(err),
                 stderr_summary,
+                diagnostic_detail: detail,
                 remote_session_id,
                 resumed,
                 resume_notice,
             }
         }
         Err(rpc_err) => {
-            let (concise_msg, _) = format_concise_acp_error(&rpc_err.message());
-            let base = if concise_msg.is_empty() {
+            let raw_msg = rpc_err.message();
+            let base = if raw_msg.trim().is_empty() {
                 "ACP JSON-RPC error".to_string()
             } else {
-                concise_msg
+                raw_msg
             };
-            let err = format_error_with_stderr(&base, concise_stderr.as_deref());
+            let (err, detail) = compose_acp_error_summary(
+                Some(&base),
+                stderr_summary.as_deref(),
+                "ACP JSON-RPC error",
+            );
             AcpPromptOutcome {
                 text: accumulated,
                 stop_reason: "error".into(),
                 status: AcpPromptStatus::Error,
                 error: Some(err),
                 stderr_summary,
+                diagnostic_detail: detail,
                 remote_session_id,
                 resumed,
                 resume_notice,
@@ -11621,5 +11896,76 @@ rl.on('line', (line) => {
         assert!(!headline.contains("at Object.doStream"), "stack frame leaked into headline: {headline}");
         let detail_str = detail.expect("diagnostic detail preserved");
         assert!(detail_str.contains("at Object.doStream"));
+    }
+
+    #[test]
+    fn a24_single_pass_acp_error_strips_code_excerpts_dedups_and_truncates_utf8() {
+        // 1. Real dim-style numbered code excerpt + caret + stack + JS props + secret + Chinese reason
+        let stderr = concat!(
+            "file:///Users/dev/dim/dist/index.mjs:117360\n",
+            "117359 |   const err = new APICallError({\n",
+            "117360 |       text: responseBody,\n",
+            "              ^\n",
+            "AI_APICallError: 请求参数 max_tokens 无效\n",
+            "    at Object.doStream (file:///Users/dev/dim/dist/index.mjs:117360:15)\n",
+            "    at async runTurn (file:///Users/dev/dim/dist/agent.mjs:88:12)\n",
+            "{\n",
+            "  url: 'https://api.example.com/v1/chat/completions',\n",
+            "  statusCode: 400,\n",
+            "  responseBody: '{\"error\":{\"message\":\"请求参数 max_tokens 无效\"}}',\n",
+            "  authorization: 'Bearer sk-supersecret123456789',\n",
+            "  isRetryable: false\n",
+            "}\n",
+            "Node.js v22.14.0"
+        );
+        let outcome = classify_prompt_outcome(
+            Ok(json!({ "stopReason": "refusal" })),
+            String::new(),
+            None,
+            None,
+            sanitize_acp_diagnostic(stderr, MAX_STDERR_RING_BYTES),
+            "rem-a24".into(),
+            false,
+            None,
+        );
+        assert_eq!(outcome.status, AcpPromptStatus::Refused);
+        let headline = outcome.error.as_deref().expect("composed headline");
+        assert_eq!(
+            headline.matches("请求参数 max_tokens 无效").count(),
+            1,
+            "reason must appear exactly once: {headline}"
+        );
+        assert!(!headline.contains("117360"), "code line number leaked: {headline}");
+        assert!(!headline.contains("responseBody"), "code excerpt leaked: {headline}");
+        assert!(!headline.contains("at Object.doStream"), "stack leaked: {headline}");
+        assert!(headline.chars().count() <= MAX_ACP_ERROR_HEADLINE_CHARS);
+        let detail = outcome
+            .diagnostic_detail
+            .as_deref()
+            .expect("sanitized diagnostic detail preserved");
+        assert!(detail.contains("117360"));
+        assert!(!detail.contains("sk-supersecret123456789"));
+        assert!(detail.contains("[REDACTED]"));
+
+        // 2. Short no-stack error -> clean headline, no redundant detail
+        let (short_h, short_d) = format_concise_acp_error("Invalid API key");
+        assert_eq!(short_h, "Invalid API key");
+        assert!(short_d.is_none());
+
+        // 3. Long Chinese UTF-8 string -> safely truncated to <= 240 chars without splitting runes
+        let long_cn = format!("请求参数 max_tokens 无效：{}", "参数说明".repeat(90));
+        let (cn_h, cn_d) = format_concise_acp_error(&long_cn);
+        assert!(cn_h.chars().count() <= MAX_ACP_ERROR_HEADLINE_CHARS);
+        assert!(cn_h.ends_with('…'));
+        assert!(cn_h.contains("请求参数 max_tokens 无效"));
+        assert!(cn_d.is_some());
+
+        // 4. Re-composing overlapping base + stderr is idempotent and never duplicates
+        let (dedup_h, _) = compose_acp_error_summary(
+            Some("ACP agent refused the prompt: AI_APICallError: 请求参数 max_tokens 无效"),
+            Some("AI_APICallError: 请求参数 max_tokens 无效\n请求参数 max_tokens 无效"),
+            "ACP agent refused the prompt",
+        );
+        assert_eq!(dedup_h.matches("请求参数 max_tokens 无效").count(), 1);
     }
 }

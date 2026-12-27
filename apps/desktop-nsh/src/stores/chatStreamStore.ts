@@ -17,6 +17,7 @@ import {
 } from '../api'
 import {
   extractToolInteractionFields,
+  isInteractionInterrupted,
   isStaleDimInteractionError,
   type ToolInteractionBlockExtra
 } from '../features/cli/ToolInteractionBlocks'
@@ -98,7 +99,15 @@ export interface ChatMessageBlock {
   id: string
   type: MessageBlockType
   content: string
-  status?: 'streaming' | 'pending' | 'success' | 'error' | 'rejected'
+  status?:
+    | 'streaming'
+    | 'pending'
+    | 'success'
+    | 'error'
+    | 'rejected'
+    | 'unconfirmed'
+    | 'interrupted'
+  unconfirmed?: boolean
   timestamp?: number
   toolId?: string
   toolName?: string
@@ -121,8 +130,12 @@ export interface ChatMessageBlock {
     panelId?: string
   }
   mcpResult?: PersistedMcpToolResult
-  actionType?: 'tool_call_permission' | 'question_request' | 'rate_limit'
+  actionType?: 'tool_call_permission' | 'question_request' | 'rate_limit' | 'output_truncated'
   interaction?: ToolInteractionBlockExtra
+  truncationInfo?: {
+    stopReason?: string
+    canContinue?: boolean
+  }
   retryInfo?: {
     attempt?: number
     maxAttempts?: number
@@ -140,6 +153,8 @@ export interface ChatMessageItem {
   sessionId: string
   role: 'user' | 'assistant'
   status?: 'pending' | 'sent' | 'error'
+  truncated?: boolean
+  stopReason?: string
   orderSeq?: number
   createdAt: number
   updatedAt?: number
@@ -631,7 +646,9 @@ export function shouldRenderAssistantErrorFallback(msg: ChatMessageItem): boolea
   if (msg.role !== 'assistant') return false
   if (msg.isStreaming) return false
   if (msg.status !== 'error') return false
-  return !msg.blocks.some((b) => b.type === 'error' || b.type === 'guard_stop')
+  return !msg.blocks.some(
+    (b) => b.type === 'error' || b.type === 'guard_stop' || isInteractionInterrupted(b)
+  )
 }
 
 export const activeMessages = computed<ChatMessageItem[]>(() => {
@@ -818,11 +835,9 @@ export const activeInterruptedQuestion = computed<InterruptedQuestionInteraction
       blk.type === 'question' || (blk.type === 'action' && blk.actionType === 'question_request')
     if (!isQuestion) continue
     if (blk.interaction?.answerText) continue
-    const isInterrupted =
-      blk.interaction?.interrupted === true ||
-      blk.interaction?.recoverable === true ||
-      (blk.status === 'error' && blk.interaction?.needsUserAction === false)
+    const isInterrupted = isInteractionInterrupted(blk) || blk.interaction?.recoverable === true
     if (!isInterrupted) continue
+    if (blk.interaction?.recoverable === false) continue
     const toolCallId = blk.questionId ?? blk.toolId ?? blk.id
     if (!toolCallId) continue
     const key = buildPendingInteractionKey({
@@ -843,7 +858,7 @@ export const activeInterruptedQuestion = computed<InterruptedQuestionInteraction
         actionType: 'question_request',
         needsUserAction: false,
         interrupted: true,
-        recoverable: blk.interaction?.recoverable !== false
+        recoverable: true
       }
     }
   }
@@ -1203,8 +1218,25 @@ function extractRetryInfo(
   return { attempt, maxAttempts, retryAtMs, kind, reason }
 }
 
+function extractTruncationInfo(
+  extra?: Record<string, unknown>,
+  actionType?: string
+): ChatMessageBlock['truncationInfo'] | undefined {
+  if (actionType !== 'output_truncated' && extra?.truncated !== true) return undefined
+  const stopReason =
+    typeof extra?.stopReason === 'string' && extra.stopReason.trim()
+      ? extra.stopReason.trim()
+      : typeof extra?.stop_reason === 'string' && extra.stop_reason.trim()
+        ? extra.stop_reason.trim()
+        : undefined
+  const canContinue = extra?.canContinue !== false
+  return { stopReason, canContinue }
+}
+
 function normalizeBlockStatus(raw: unknown): ChatMessageBlock['status'] {
   if (raw === 'error') return 'error'
+  if (raw === 'unconfirmed') return 'unconfirmed'
+  if (raw === 'interrupted') return 'interrupted'
   if (raw === 'rejected' || raw === 'denied') return 'rejected'
   if (raw === 'loading' || raw === 'streaming') return 'streaming'
   if (raw === 'pending') return 'pending'
@@ -1386,7 +1418,10 @@ export function mapPersistedMessageRecord(
                 : `data:${imageData.mimeType || 'image/png'};base64,${imageData.data}`
               : undefined
 
-        let blockStatus = normalizeBlockStatus(b.status)
+        const isUnconfirmedTool =
+          resolvedType === 'tool_call' &&
+          (b.status === 'unconfirmed' || extra?.unconfirmed === true)
+        let blockStatus = isUnconfirmedTool ? 'unconfirmed' : normalizeBlockStatus(b.status)
         let blockInteraction =
           resolvedType === 'approval' || resolvedType === 'question' || rawType === 'action'
             ? extractToolInteractionFields(b)
@@ -1422,6 +1457,7 @@ export function mapPersistedMessageRecord(
               ? extra.questionText
               : contentStr,
           status: blockStatus,
+          ...(isUnconfirmedTool ? { unconfirmed: true } : {}),
           timestamp: typeof b.timestamp === 'number' ? b.timestamp : raw.createdAt,
           durationMs,
           toolId: typeof toolCall?.id === 'string' ? toolCall.id : undefined,
@@ -1446,6 +1482,7 @@ export function mapPersistedMessageRecord(
           mcpResult: extractMcpToolResult(toolCall),
           actionType,
           interaction: blockInteraction,
+          truncationInfo: extractTruncationInfo(extra, actionType),
           retryInfo: actionType === 'rate_limit' ? extractRetryInfo(extra) : undefined,
           subagentProgress:
             resolvedType === 'tool_call' &&
@@ -1520,11 +1557,21 @@ export function mapPersistedMessageRecord(
         }
       : undefined
 
+  const truncated = meta.truncated === true ? true : undefined
+  const stopReason =
+    typeof meta.stopReason === 'string' && meta.stopReason.trim()
+      ? meta.stopReason.trim()
+      : typeof meta.stop_reason === 'string' && meta.stop_reason.trim()
+        ? meta.stop_reason.trim()
+        : undefined
+
   return {
     id: raw.id,
     sessionId,
     role,
     status: msgStatus,
+    ...(truncated ? { truncated } : {}),
+    ...(stopReason ? { stopReason } : {}),
     orderSeq: typeof raw.orderSeq === 'number' ? raw.orderSeq : undefined,
     createdAt: raw.createdAt ?? Date.now(),
     updatedAt: raw.updatedAt ?? raw.createdAt ?? Date.now(),
@@ -2931,6 +2978,9 @@ export function subscribeChatStreamEvents(): () => void {
               resolvedType === 'approval' || resolvedType === 'question' || rawType === 'action'
                 ? extractToolInteractionFields(rawRec)
                 : undefined
+            const isUnconfirmedTool =
+              resolvedType === 'tool_call' &&
+              ((b.status as string | undefined) === 'unconfirmed' || extra?.unconfirmed === true)
             return {
               id: blockId,
               type: resolvedType,
@@ -2940,7 +2990,10 @@ export function subscribeChatStreamEvents(): () => void {
                   : typeof b.content === 'string'
                     ? b.content
                     : '',
-              status: normalizeBlockStatus(b.status ?? 'streaming'),
+              status: isUnconfirmedTool
+                ? 'unconfirmed'
+                : normalizeBlockStatus(b.status ?? 'streaming'),
+              ...(isUnconfirmedTool ? { unconfirmed: true } : {}),
               timestamp: blockTimestamp,
               durationMs,
               toolId: b.tool_call?.id,
@@ -2956,6 +3009,7 @@ export function subscribeChatStreamEvents(): () => void {
               mcpResult: extractMcpToolResult(toolCall),
               actionType,
               interaction,
+              truncationInfo: extractTruncationInfo(extra, actionType),
               retryInfo: actionType === 'rate_limit' ? extractRetryInfo(extra) : undefined,
               subagentProgress:
                 resolvedType === 'tool_call' &&

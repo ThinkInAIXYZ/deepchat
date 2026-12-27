@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "Lingkungan saat ini tidak mendukung perekaman lokal",
       "workspaceUnavailableTooltip": "Direktori tidak ada atau tidak dapat diakses: %{path}"
     },
+    "interaction": {
+      "interrupted": "Terputus",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "Aplikasi ditutup sebelum Anda menjawab.",
+        "permission_interrupted": "Aplikasi ditutup sebelum izin diselesaikan.",
+        "turn_interrupted": "Respons terputus sebelum selesai."
+      }
+    },
     "memory": {
       "actions": {
         "edit": "Edit",
@@ -529,6 +537,12 @@
         },
         "title": "Kolaborasi proaktif"
       }
+    },
+    "outputTruncated": {
+      "continue": "Lanjutkan",
+      "generic": "Respons terpotong sebelum selesai.",
+      "maxTokens": "Batas panjang output tercapai.",
+      "maxTurnRequests": "Batas permintaan per giliran tercapai."
     },
     "pendingInput": {
       "attachmentsOnly": "%{count} lampiran",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} subagent",
         "unnamedTask": "Tugas tanpa nama"
       },
-      "title": "Panggilan alat"
+      "title": "Panggilan alat",
+      "unconfirmed": "Belum dikonfirmasi"
     },
     "topbar": {
       "backToParent": "Kembali ke sesi orang tua",

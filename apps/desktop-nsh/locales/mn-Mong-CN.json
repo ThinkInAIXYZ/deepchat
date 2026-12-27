@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "ᠣᠳᠣ ᠶᠢᠨ ᠪᠠᠶᠢᠳᠠᠯ ᠳᠤ ᠣᠷᠣᠨ ᠨᠤᠲᠤᠭ ᠤᠨ ᠲᠡᠮᠳᠡᠭᠯᠡᠬᠦ ᠶᠢ ᠳᠡᠮᠵᠢᠬᠦ ᠦᠭᠡᠶ",
       "workspaceUnavailableTooltip": "ᠭᠠᠷᠴᠠᠭ ᠪᠠᠢᠢᠬᠤ ᠦᠭᠡᠢ ᠪᠤᠶᠤ ᠡᠷᠢᠵᠦ ᠣᠯᠬᠤ ᠦᠭᠡᠢ᠄ %{path}"
     },
+    "interaction": {
+      "interrupted": "ᠲᠠᠰᠤᠷᠠᠭᠰᠠᠨ",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "ᠬᠠᠷᠢᠭᠤ ᠬᠦᠯᠢᠶᠡᠵᠦ ᠪᠠᠶᠢᠬᠤ ᠦᠶ᠎ᠡ ᠳ᠋ᠦ ᠫᠷᠣᠭᠷᠠᠮ ᠬᠠᠭᠠᠭᠳᠠᠭᠰᠠᠨ᠃",
+        "permission_interrupted": "ᠡᠷᠬᠡ ᠪᠠᠲᠤᠯᠠᠬᠤ ᠦᠶ᠎ᠡ ᠳ᠋ᠦ ᠫᠷᠣᠭᠷᠠᠮ ᠬᠠᠭᠠᠭᠳᠠᠭᠰᠠᠨ᠃",
+        "turn_interrupted": "ᠬᠠᠷᠢᠭᠤ ᠳᠠᠭᠤᠰᠬᠤ ᠠᠴᠠ ᠡᠮᠦᠨ᠎ᠡ ᠲᠠᠰᠤᠷᠠᠭᠰᠠᠨ᠃"
+      }
+    },
     "memory": {
       "actions": {
         "edit": "ᠨᠠᠶᠢᠷᠠᠭᠤᠯᠬᠤ",
@@ -529,6 +537,12 @@
         },
         "title": "ᠠᠴᠠ ᠪᠠᠨ ᠬᠠᠮᠵᠢᠯᠴᠠᠬᠤ"
       }
+    },
+    "outputTruncated": {
+      "continue": "ᠦᠷᠭᠡᠯᠵᠢᠯᠡᠭᠦᠯᠬᠦ",
+      "generic": "ᠬᠠᠷᠢᠭᠤ ᠳᠠᠭᠤᠰᠬᠤ ᠠᠴᠠ ᠡᠮᠦᠨ᠎ᠡ ᠲᠠᠰᠤᠯᠠᠭᠳᠠᠭᠰᠠᠨ᠃",
+      "maxTokens": "ᠭᠠᠷᠭᠠᠯᠲᠠ ᠶᠢᠨ ᠤᠷᠲᠤ ᠶᠢᠨ ᠬᠢᠵᠠᠭᠠᠷ ᠲᠤ ᠬᠦᠷᠦᠭᠰᠡᠨ᠃",
+      "maxTurnRequests": "ᠨᠢᠭᠡ ᠡᠡᠯᠵᠢᠨ ᠦ ᠬᠦᠰᠡᠯᠲᠡ ᠶᠢᠨ ᠬᠢᠵᠠᠭᠠᠷ ᠲᠤ ᠬᠦᠷᠦᠭᠰᠡᠨ᠃"
     },
     "pendingInput": {
       "attachmentsOnly": "%{count} ᠳᠠᠭᠠᠯᠳᠤᠭᠤᠯᠤᠯ",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} ᠳᠡᠳ ᠣᠶᠤᠨᠲᠤ ᠲᠤᠰᠠᠯᠠᠭᠴᠢ",
         "unnamedTask": "ᠤᠨ ᠰᠡᠳᠦᠪ ᠦᠭᠡᠢ ᠡᠭᠦᠷᠭᠡ"
       },
-      "title": "ᠪᠠᠭᠠᠵᠢ ᠳᠠᠭᠤᠳᠠᠬᠤ"
+      "title": "ᠪᠠᠭᠠᠵᠢ ᠳᠠᠭᠤᠳᠠᠬᠤ",
+      "unconfirmed": "ᠦᠷ᠎ᠡ ᠳ᠋ᠦᠩ ᠪᠠᠲᠤᠯᠠᠭᠳᠠᠭᠰᠠᠨ ᠦᠭᠡᠢ"
     },
     "topbar": {
       "backToParent": "ᠭᠡᠷ ᠦᠨ ᠠᠬᠠᠮᠠᠳ ᠤᠨ ᠬᠢ ᠳᠡᠭᠡᠨ ᠪᠤᠴᠠᠬᠤ",

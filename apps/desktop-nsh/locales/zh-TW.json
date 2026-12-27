@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "目前環境不支援本地錄音",
       "workspaceUnavailableTooltip": "目錄不存在或無法存取：%{path}"
     },
+    "interaction": {
+      "interrupted": "已中斷",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "等待回答時應用程式已關閉。",
+        "permission_interrupted": "等待權限確認時應用程式已關閉。",
+        "turn_interrupted": "回覆在完成前已中斷。"
+      }
+    },
     "memory": {
       "actions": {
         "edit": "修改",
@@ -529,6 +537,12 @@
         },
         "title": "主動協作"
       }
+    },
+    "outputTruncated": {
+      "continue": "繼續",
+      "generic": "回覆在完成前已被截斷。",
+      "maxTokens": "已達到輸出長度上限。",
+      "maxTurnRequests": "已達到單輪請求上限。"
     },
     "pendingInput": {
       "attachmentsOnly": "%{count} 個附件",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} 個 subagent",
         "unnamedTask": "未命名任務"
       },
-      "title": "工具呼叫"
+      "title": "工具呼叫",
+      "unconfirmed": "結果未確認"
     },
     "topbar": {
       "backToParent": "返回父會話",

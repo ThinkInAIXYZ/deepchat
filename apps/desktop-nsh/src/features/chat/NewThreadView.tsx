@@ -182,6 +182,8 @@ export function NewThreadView() {
               <DropdownMenu
                 placement="bottom"
                 align="start"
+                popupTestID="new-thread-agent-menu"
+                itemTestIDPrefix="new-thread-agent-option"
                 items={agentMenuItems()}
                 trigger={
                   <View

@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "Persekitaran semasa tidak menyokong rakaman tempatan",
       "workspaceUnavailableTooltip": "Direktori tidak wujud atau tidak boleh diakses: %{path}"
     },
+    "interaction": {
+      "interrupted": "Terganggu",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "Aplikasi ditutup sebelum jawapan anda.",
+        "permission_interrupted": "Aplikasi ditutup sebelum kebenaran diselesaikan.",
+        "turn_interrupted": "Respons terganggu sebelum selesai."
+      }
+    },
     "memory": {
       "actions": {
         "edit": "Edit",
@@ -529,6 +537,12 @@
         },
         "title": "Kerjasama proaktif"
       }
+    },
+    "outputTruncated": {
+      "continue": "Teruskan",
+      "generic": "Respons dipotong sebelum selesai.",
+      "maxTokens": "Had panjang output dicapai.",
+      "maxTurnRequests": "Had permintaan giliran dicapai."
     },
     "pendingInput": {
       "attachmentsOnly": "Lampiran %{count}",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} subagent",
         "unnamedTask": "Tugas tanpa nama"
       },
-      "title": "Panggilan alat"
+      "title": "Panggilan alat",
+      "unconfirmed": "Tidak disahkan"
     },
     "topbar": {
       "backToParent": "Kembali ke sesi ibu bapa",

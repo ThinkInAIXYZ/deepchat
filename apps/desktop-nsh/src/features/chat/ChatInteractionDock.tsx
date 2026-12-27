@@ -232,21 +232,21 @@ export function ChatInteractionDock(props: ChatInteractionDockProps = {}) {
                 class={
                   nativeMaterialEnabled()
                     ? 'w-full rounded-2xl overflow-hidden'
-                    : 'w-full rounded-xl border border-destructive/50 bg-card overflow-hidden'
+                    : 'w-full rounded-xl border border-warning/60 bg-card overflow-hidden'
                 }
                 style={
                   nativeMaterialEnabled()
                     ? nativeGlassPillStyle({
                         radius: 18,
                         elevated: true,
-                        borderColor: token('destructive')
+                        borderColor: token('warning')
                       })
                     : { borderCurve: 'continuous' as const }
                 }
               >
                 <View class="flex-row items-center justify-between gap-2 px-3 py-2 border-b border-border/60">
                   <View class="flex-1 flex-row items-center gap-2 min-w-0">
-                    <Icon name="circle-alert" size={15} color={token('destructive')} />
+                    <Icon name="circle-alert" size={15} color={token('warning')} />
                     <Text class="text-xs font-semibold text-card-foreground flex-1 truncate">
                       {interrupted().interaction.questionHeader ||
                         tr('components.messageBlockQuestionRequest.title')}
@@ -270,11 +270,13 @@ export function ChatInteractionDock(props: ChatInteractionDockProps = {}) {
                   messageId={interrupted().messageId}
                   toolCallId={interrupted().toolCallId}
                   content={interrupted().content}
-                  status="error"
+                  status="interrupted"
                   needsUserAction={false}
                   interrupted
                   recoverable={interrupted().interaction.recoverable !== false}
                   interruptedReason={interrupted().interaction.interruptedReason}
+                  questionResolution={interrupted().interaction.questionResolution}
+                  interactionStatus={interrupted().interaction.interactionStatus}
                   questionHeader={interrupted().interaction.questionHeader}
                   questionText={interrupted().interaction.questionText}
                   questionOptions={interrupted().interaction.questionOptionsList}

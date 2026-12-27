@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "Yerel kayıt burada mevcut değil",
       "workspaceUnavailableTooltip": "Dizin mevcut değil veya erişilemiyor: %{path}"
     },
+    "interaction": {
+      "interrupted": "Kesildi",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "Yanıtınızdan önce uygulama kapandı.",
+        "permission_interrupted": "İzin onaylanmadan önce uygulama kapandı.",
+        "turn_interrupted": "Yanıt tamamlanmadan önce kesildi."
+      }
+    },
     "memory": {
       "actions": {
         "edit": "Düzenle",
@@ -529,6 +537,12 @@
         },
         "title": "Proaktif iş birliği"
       }
+    },
+    "outputTruncated": {
+      "continue": "Devam et",
+      "generic": "Yanıt tamamlanmadan önce kesildi.",
+      "maxTokens": "Çıktı sınırına ulaşıldı.",
+      "maxTurnRequests": "Tur istek sınırına ulaşıldı."
     },
     "pendingInput": {
       "attachmentsOnly": "%{count} ekler",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} subagents",
         "unnamedTask": "Adsız görev"
       },
-      "title": "Araç Çağrısı"
+      "title": "Araç Çağrısı",
+      "unconfirmed": "Onaylanmadı"
     },
     "topbar": {
       "backToParent": "Ebeveyne Geri Dön",

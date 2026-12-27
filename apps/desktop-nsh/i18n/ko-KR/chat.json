@@ -193,7 +193,8 @@
         "waiting_permission": "권한 대기",
         "waiting_question": "입력 대기"
       }
-    }
+    },
+    "unconfirmed": "결과 미확인"
   },
   "mode": {
     "acpAgent": "ACP 에이전트",
@@ -786,5 +787,19 @@
       "command": "명령",
       "mention": "멘션"
     }
+  },
+  "interaction": {
+    "interrupted": "중단됨",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "답변을 기다리는 동안 앱이 종료되었습니다.",
+      "permission_interrupted": "권한 확인을 기다리는 동안 앱이 종료되었습니다.",
+      "turn_interrupted": "응답이 완료되기 전에 중단되었습니다."
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "출력 길이 한도에 도달했습니다.",
+    "maxTurnRequests": "단일 턴 요청 한도에 도달했습니다.",
+    "generic": "응답이 완료되기 전에 잘렸습니다.",
+    "continue": "계속"
   }
 }

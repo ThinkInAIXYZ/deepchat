@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "Lokale Aufnahme wird in dieser Umgebung nicht unterstützt",
       "workspaceUnavailableTooltip": "Verzeichnis existiert nicht oder ist nicht zugänglich: %{path}"
     },
+    "interaction": {
+      "interrupted": "Unterbrochen",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "Die App wurde vor Ihrer Antwort geschlossen.",
+        "permission_interrupted": "Die App wurde vor der Berechtigungsentscheidung geschlossen.",
+        "turn_interrupted": "Die Antwort wurde vor dem Abschluss unterbrochen."
+      }
+    },
     "memory": {
       "actions": {
         "edit": "Bearbeiten",
@@ -529,6 +537,12 @@
         },
         "title": "Proaktive Zusammenarbeit"
       }
+    },
+    "outputTruncated": {
+      "continue": "Fortfahren",
+      "generic": "Die Antwort wurde vor dem Abschluss abgeschnitten.",
+      "maxTokens": "Ausgabelimit erreicht.",
+      "maxTurnRequests": "Anfragelimit für diese Runde erreicht."
     },
     "pendingInput": {
       "attachmentsOnly": "%{count} Anhänge",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} subagents",
         "unnamedTask": "Unbenannte Aufgabe"
       },
-      "title": "Tool-Aufruf"
+      "title": "Tool-Aufruf",
+      "unconfirmed": "Unbestätigt"
     },
     "topbar": {
       "backToParent": "Zur übergeordneten Sitzung zurück",

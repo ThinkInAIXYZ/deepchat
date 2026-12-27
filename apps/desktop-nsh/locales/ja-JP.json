@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "現在の環境は音声認識に対応していません",
       "workspaceUnavailableTooltip": "ディレクトリが存在しないかアクセスできません: %{path}"
     },
+    "interaction": {
+      "interrupted": "中断されました",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "回答の待機中にアプリが終了しました。",
+        "permission_interrupted": "権限の確認中にアプリが終了しました。",
+        "turn_interrupted": "応答が完了する前に中断されました。"
+      }
+    },
     "memory": {
       "actions": {
         "edit": "編集",
@@ -529,6 +537,12 @@
         },
         "title": "プロアクティブ連携"
       }
+    },
+    "outputTruncated": {
+      "continue": "続ける",
+      "generic": "応答が完了前に切り詰められました。",
+      "maxTokens": "出力の上限に達しました。",
+      "maxTurnRequests": "1ターンのリクエスト上限に達しました。"
     },
     "pendingInput": {
       "attachmentsOnly": "%{count} 件の添付ファイル",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} 個のサブエージェント",
         "unnamedTask": "名前未設定のタスク"
       },
-      "title": "ツール呼び出し"
+      "title": "ツール呼び出し",
+      "unconfirmed": "未確認"
     },
     "topbar": {
       "backToParent": "親セッションに戻る",

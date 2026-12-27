@@ -210,7 +210,8 @@
         "waiting_permission": "等待權限批准",
         "waiting_question": "等待補充輸入"
       }
-    }
+    },
+    "unconfirmed": "結果未確認"
   },
   "mode": {
     "acpAgent": "ACP Agent",
@@ -786,5 +787,19 @@
       "command": "命令",
       "mention": "引用"
     }
+  },
+  "interaction": {
+    "interrupted": "已中斷",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "等待回答時應用程式已關閉。",
+      "permission_interrupted": "等待權限確認時應用程式已關閉。",
+      "turn_interrupted": "回覆在完成前已中斷。"
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "已達到輸出長度上限。",
+    "maxTurnRequests": "已達到單輪請求上限。",
+    "generic": "回覆在完成前已被截斷。",
+    "continue": "繼續"
   }
 }

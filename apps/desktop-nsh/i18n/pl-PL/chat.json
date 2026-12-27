@@ -210,7 +210,8 @@
         "waiting_permission": "Czekam na pozwolenie",
         "waiting_question": "Oczekiwanie na wprowadzenie"
       }
-    }
+    },
+    "unconfirmed": "Niepotwierdzono"
   },
   "mode": {
     "current": "Bieżący tryb: {mode}",
@@ -786,5 +787,19 @@
       "command": "Polecenie",
       "mention": "Wzmianka"
     }
+  },
+  "interaction": {
+    "interrupted": "Przerwano",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "Aplikacja została zamknięta przed udzieleniem odpowiedzi.",
+      "permission_interrupted": "Aplikacja została zamknięta przed rozstrzygnięciem uprawnienia.",
+      "turn_interrupted": "Odpowiedź została przerwana przed zakończeniem."
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "Osiągnięto limit długości odpowiedzi.",
+    "maxTurnRequests": "Osiągnięto limit żądań w jednej turze.",
+    "generic": "Odpowiedź została obcięta przed zakończeniem.",
+    "continue": "Kontynuuj"
   }
 }

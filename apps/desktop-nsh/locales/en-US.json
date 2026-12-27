@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "Local recording is not available here",
       "workspaceUnavailableTooltip": "Directory does not exist or cannot be accessed: %{path}"
     },
+    "interaction": {
+      "interrupted": "Interrupted",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "App closed before your answer.",
+        "permission_interrupted": "App closed before permission was resolved.",
+        "turn_interrupted": "Response was interrupted before completion."
+      }
+    },
     "memory": {
       "actions": {
         "edit": "Edit",
@@ -529,6 +537,12 @@
         },
         "title": "Proactive collaboration"
       }
+    },
+    "outputTruncated": {
+      "continue": "Continue",
+      "generic": "Response was truncated before completion.",
+      "maxTokens": "Output limit reached.",
+      "maxTurnRequests": "Turn request limit reached."
     },
     "pendingInput": {
       "attachmentsOnly": "%{count} attachments",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} subagents",
         "unnamedTask": "Unnamed task"
       },
-      "title": "Tool Call"
+      "title": "Tool Call",
+      "unconfirmed": "Unconfirmed"
     },
     "topbar": {
       "backToParent": "Back to Parent",

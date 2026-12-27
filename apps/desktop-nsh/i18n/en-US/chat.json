@@ -295,7 +295,8 @@
         "waiting_permission": "Waiting for permission",
         "waiting_question": "Waiting for input"
       }
-    }
+    },
+    "unconfirmed": "Unconfirmed"
   },
   "mode": {
     "current": "Current mode: {mode}",
@@ -786,5 +787,19 @@
       "command": "Command",
       "mention": "Mention"
     }
+  },
+  "interaction": {
+    "interrupted": "Interrupted",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "App closed before your answer.",
+      "permission_interrupted": "App closed before permission was resolved.",
+      "turn_interrupted": "Response was interrupted before completion."
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "Output limit reached.",
+    "maxTurnRequests": "Turn request limit reached.",
+    "generic": "Response was truncated before completion.",
+    "continue": "Continue"
   }
 }

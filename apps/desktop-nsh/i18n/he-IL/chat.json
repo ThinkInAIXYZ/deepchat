@@ -193,7 +193,8 @@
         "waiting_permission": "ממתין לאישור",
         "waiting_question": "ממתין לקלט"
       }
-    }
+    },
+    "unconfirmed": "לא אושר"
   },
   "mode": {
     "acpAgent": "סוכן ACP",
@@ -786,5 +787,19 @@
       "command": "פקודה",
       "mention": "אזכור"
     }
+  },
+  "interaction": {
+    "interrupted": "נקטע",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "האפליקציה נסגרה לפני תשובתך.",
+      "permission_interrupted": "האפליקציה נסגרה לפני שהרשאה אושרה.",
+      "turn_interrupted": "התגובה נקטעה לפני שהושלמה."
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "הושגה מגבלת אורך הפלט.",
+    "maxTurnRequests": "הושגה מגבלת הבקשות לתור.",
+    "generic": "התגובה נחתכה לפני שהושלמה.",
+    "continue": "המשך"
   }
 }

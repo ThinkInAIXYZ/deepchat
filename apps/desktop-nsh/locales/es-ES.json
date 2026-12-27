@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "La grabación local no está disponible aquí",
       "workspaceUnavailableTooltip": "El directorio no existe o no se puede acceder a él: %{path}"
     },
+    "interaction": {
+      "interrupted": "Interrumpido",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "La aplicación se cerró antes de tu respuesta.",
+        "permission_interrupted": "La aplicación se cerró antes de resolver el permiso.",
+        "turn_interrupted": "La respuesta se interrumpió antes de completarse."
+      }
+    },
     "memory": {
       "actions": {
         "edit": "Editar",
@@ -529,6 +537,12 @@
         },
         "title": "Colaboración proactiva"
       }
+    },
+    "outputTruncated": {
+      "continue": "Continuar",
+      "generic": "La respuesta se truncó antes de completarse.",
+      "maxTokens": "Se alcanzó el límite de salida.",
+      "maxTurnRequests": "Se alcanzó el límite de solicitudes por turno."
     },
     "pendingInput": {
       "attachmentsOnly": "%{count} adjuntos",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} subagents",
         "unnamedTask": "Tarea sin nombre"
       },
-      "title": "Llamada a herramienta"
+      "title": "Llamada a herramienta",
+      "unconfirmed": "Sin confirmar"
     },
     "topbar": {
       "backToParent": "Volver a la sesión principal",

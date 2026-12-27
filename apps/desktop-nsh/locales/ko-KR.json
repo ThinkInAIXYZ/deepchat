@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "현재 환경은 음성 인식을 지원하지 않습니다",
       "workspaceUnavailableTooltip": "디렉터리가 없거나 접근할 수 없습니다: %{path}"
     },
+    "interaction": {
+      "interrupted": "중단됨",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "답변을 기다리는 동안 앱이 종료되었습니다.",
+        "permission_interrupted": "권한 확인을 기다리는 동안 앱이 종료되었습니다.",
+        "turn_interrupted": "응답이 완료되기 전에 중단되었습니다."
+      }
+    },
     "memory": {
       "actions": {
         "edit": "편집",
@@ -529,6 +537,12 @@
         },
         "title": "능동형 협업"
       }
+    },
+    "outputTruncated": {
+      "continue": "계속",
+      "generic": "응답이 완료되기 전에 잘렸습니다.",
+      "maxTokens": "출력 길이 한도에 도달했습니다.",
+      "maxTurnRequests": "단일 턴 요청 한도에 도달했습니다."
     },
     "pendingInput": {
       "attachmentsOnly": "첨부 %{count}개",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · 하위 에이전트 %{count}개",
         "unnamedTask": "이름 없는 작업"
       },
-      "title": "도구 호출"
+      "title": "도구 호출",
+      "unconfirmed": "결과 미확인"
     },
     "topbar": {
       "backToParent": "상위 세션으로 돌아가기",

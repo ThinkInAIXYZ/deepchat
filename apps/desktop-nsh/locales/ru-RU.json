@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "Текущая среда не поддерживает распознавание речи",
       "workspaceUnavailableTooltip": "Каталог не существует или недоступен: %{path}"
     },
+    "interaction": {
+      "interrupted": "Прервано",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "Приложение закрылось до получения вашего ответа.",
+        "permission_interrupted": "Приложение закрылось до подтверждения разрешения.",
+        "turn_interrupted": "Ответ был прерван до завершения."
+      }
+    },
     "memory": {
       "actions": {
         "edit": "Изменить",
@@ -529,6 +537,12 @@
         },
         "title": "Проактивное сотрудничество"
       }
+    },
+    "outputTruncated": {
+      "continue": "Продолжить",
+      "generic": "Ответ был обрезан до завершения.",
+      "maxTokens": "Достигнут предел длины ответа.",
+      "maxTurnRequests": "Достигнут лимит запросов за ход."
     },
     "pendingInput": {
       "attachmentsOnly": "%{count} вложений",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} субагентов",
         "unnamedTask": "Безымянная задача"
       },
-      "title": "Вызов инструмента"
+      "title": "Вызов инструмента",
+      "unconfirmed": "Не подтверждено"
     },
     "topbar": {
       "backToParent": "Вернуться к родительской сессии",

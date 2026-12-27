@@ -1,6 +1,7 @@
 use crate::acp::{
     AcpPermissionDecision, AcpPermissionOption, AcpPermissionPrompt, AcpPromptOutcome,
-    AcpPromptStatus, AcpSessionEvent, AcpSessionPromptRequest, format_concise_acp_error,
+    AcpPromptStatus, AcpSessionEvent, AcpSessionPromptRequest, compose_acp_error_summary,
+    format_concise_acp_error,
 };
 use crate::files::{detect_mime_type, extract_document};
 use crate::llm::{
@@ -578,6 +579,7 @@ impl ChatService {
                             }));
                     }
 
+                    let mut acp_extra_meta: Option<serde_json::Map<String, Value>> = None;
                     match runner(req).await {
                         Ok(outcome) => {
                             let dangling_tapes = stream_state
@@ -612,6 +614,24 @@ impl ChatService {
                             completed_blocks = blocks;
                             final_status = status;
                             failure_error = err;
+                            let mut meta_map = serde_json::Map::new();
+                            if !outcome.stop_reason.trim().is_empty() {
+                                meta_map.insert("stopReason".into(), json!(outcome.stop_reason));
+                            }
+                            if outcome.status == AcpPromptStatus::Completed
+                                && final_status == "sent"
+                                && matches!(
+                                    outcome.stop_reason.as_str(),
+                                    "max_tokens" | "max_turn_requests"
+                                )
+                            {
+                                meta_map.insert("truncated".into(), json!(true));
+                            } else if outcome.status == AcpPromptStatus::Cancelled {
+                                meta_map.insert("runOutcome".into(), json!("cancelled"));
+                            }
+                            if !meta_map.is_empty() {
+                                acp_extra_meta = Some(meta_map);
+                            }
                             emit_stream_snapshot(
                                 &events,
                                 &req_id_clone,
@@ -712,6 +732,7 @@ impl ChatService {
                         total_cache_write,
                         provider_rounds,
                         total_tool_calls,
+                        acp_extra_meta.as_ref(),
                     );
                     return;
                 }
@@ -720,6 +741,7 @@ impl ChatService {
             // Standard multi-step DeepChat LLM + tool loop (up to 24 rounds)
             let initial_tool_mode = effective_tool_mode;
             let initial_disabled_tools = disabled_tools;
+            let mut llm_extra_meta: Option<serde_json::Map<String, Value>> = None;
             for step in 0..MAX_TOOL_LOOP_STEPS {
                 provider_rounds += 1;
                 let events_cb = Arc::clone(&events);
@@ -1769,6 +1791,9 @@ impl ChatService {
 
                         if turn_cancelled {
                             final_status = "sent".into();
+                            let mut m = serde_json::Map::new();
+                            m.insert("runOutcome".into(), json!("cancelled"));
+                            llm_extra_meta = Some(m);
                             break;
                         }
 
@@ -1816,6 +1841,9 @@ impl ChatService {
                                 }));
                             }
                             final_status = "sent".into();
+                            let mut m = serde_json::Map::new();
+                            m.insert("runOutcome".into(), json!("cancelled"));
+                            llm_extra_meta = Some(m);
                         } else {
                             final_status = "error".into();
                             failure_error = Some(err.clone());
@@ -1855,6 +1883,7 @@ impl ChatService {
                 total_cache_write,
                 provider_rounds,
                 total_tool_calls,
+                llm_extra_meta.as_ref(),
             );
         });
 
@@ -2769,10 +2798,11 @@ fn finalize_turn(
     total_cache_write: u64,
     provider_rounds: usize,
     total_tool_calls: usize,
+    extra_meta: Option<&serde_json::Map<String, Value>>,
 ) {
     let completed_at = now_ms();
     let content_serialized = serde_json::to_string(&final_blocks).unwrap_or_else(|_| "[]".into());
-    let final_meta = json!({
+    let mut final_meta = json!({
         "provider": provider_id,
         "model": model_id,
         "providerId": provider_id,
@@ -2788,6 +2818,11 @@ fn finalize_turn(
         "generationTime": (completed_at - turn_started_ms).max(0),
         "runOutcome": if failure_error.is_some() { "error" } else { "completed" },
     });
+    if let (Some(dst), Some(extra)) = (final_meta.as_object_mut(), extra_meta) {
+        for (k, v) in extra {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
     let _ = sessions.update_message_content(msg_id, &content_serialized, final_status, Some(&final_meta));
     if total_in > 0 || total_out > 0 {
         sessions.record_usage(msg_id, sid, provider_id, model_id, total_in, total_out, total_cached);
@@ -3020,6 +3055,55 @@ struct AcpTapeRecord {
     summary: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AcpToolProtocolStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl AcpToolProtocolStatus {
+    fn from_raw(status: Option<&str>) -> Option<Self> {
+        match status
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("pending") => Some(Self::Pending),
+            Some("in_progress" | "in-progress" | "running") => Some(Self::InProgress),
+            Some("completed" | "done" | "succeeded" | "success") => Some(Self::Completed),
+            Some("failed" | "error") => Some(Self::Failed),
+            Some("cancelled" | "canceled") => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+
+    fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::InProgress => "in_progress",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    fn to_block_and_trace_status(self) -> (&'static str, Option<&'static str>) {
+        match self {
+            Self::Pending | Self::InProgress => ("loading", None),
+            Self::Completed => ("success", Some("success")),
+            Self::Failed => ("error", Some("error")),
+            Self::Cancelled => ("cancelled", Some("cancelled")),
+        }
+    }
+}
+
 struct AcpTrackedToolCall {
     block_idx: usize,
     tool_call_id: String,
@@ -3027,6 +3111,7 @@ struct AcpTrackedToolCall {
     started_at: std::time::Instant,
     dispatched_recorded: bool,
     result_recorded: bool,
+    protocol_status: AcpToolProtocolStatus,
     last_output: Option<String>,
 }
 
@@ -3196,13 +3281,10 @@ impl AcpStreamState {
         let params_str = format_acp_tool_params(raw_input.as_ref(), locations.as_ref());
         let response_str = format_acp_tool_output(content.as_ref(), raw_output.as_ref());
 
-        let (block_status, terminal_trace_status): (&str, Option<&'static str>) =
-            match status.as_deref().map(str::trim) {
-                Some("completed") => ("success", Some("success")),
-                Some("failed" | "error") => ("error", Some("error")),
-                Some("cancelled" | "canceled") => ("denied", Some("cancelled")),
-                _ => ("loading", None),
-            };
+        let parsed_status = AcpToolProtocolStatus::from_raw(status.as_deref());
+        let initial_proto = parsed_status.unwrap_or(AcpToolProtocolStatus::Pending);
+        let (initial_block_status, mut terminal_trace_status) =
+            initial_proto.to_block_and_trace_status();
 
         if !self.tool_calls.contains_key(&key) {
             self.close_active_content();
@@ -3225,6 +3307,7 @@ impl AcpStreamState {
             let mut extra = serde_json::Map::new();
             extra.insert("acpRemoteSessionId".into(), json!(remote_session_id));
             extra.insert("toolSource".into(), json!("acp"));
+            extra.insert("acpToolStatus".into(), json!(initial_proto.as_str()));
             if let Some(ref k) = kind {
                 extra.insert("kind".into(), json!(k));
             }
@@ -3234,7 +3317,7 @@ impl AcpStreamState {
             self.blocks.push(json!({
                 "id": format!("{msg_id}-acp-tc-{seq}"),
                 "type": "tool_call",
-                "status": block_status,
+                "status": initial_block_status,
                 "timestamp": now_ms(),
                 "tool_call": tc_obj,
                 "extra": Value::Object(extra),
@@ -3248,6 +3331,7 @@ impl AcpStreamState {
                     started_at: std::time::Instant::now(),
                     dispatched_recorded: true,
                     result_recorded: false,
+                    protocol_status: initial_proto,
                     last_output: response_str.clone(),
                 },
             );
@@ -3267,8 +3351,23 @@ impl AcpStreamState {
             if let Some(ref resp) = response_str {
                 tracked.last_output = Some(resp.clone());
             }
+            let next_proto = if let Some(ps) = parsed_status {
+                if !tracked.protocol_status.is_terminal() || ps.is_terminal() {
+                    tracked.protocol_status = ps;
+                }
+                Some(tracked.protocol_status)
+            } else {
+                None
+            };
+            let effective_proto = next_proto.unwrap_or(tracked.protocol_status);
+            let (block_status, next_trace) = effective_proto.to_block_and_trace_status();
+            terminal_trace_status = if tracked.result_recorded {
+                None
+            } else {
+                next_trace
+            };
             if let Some(blk) = self.blocks.get_mut(tracked.block_idx) {
-                if status.is_some() {
+                if next_proto.is_some() {
                     blk["status"] = json!(block_status);
                 }
                 if let Some(tc_obj) = blk.get_mut("tool_call").and_then(Value::as_object_mut) {
@@ -3282,7 +3381,7 @@ impl AcpStreamState {
                                 if !prev.is_empty()
                                     && prev != resp
                                     && !resp.starts_with(prev)
-                                    && terminal_trace_status.is_none() =>
+                                    && !effective_proto.is_terminal() =>
                             {
                                 format!("{prev}\n{resp}")
                             }
@@ -3293,6 +3392,7 @@ impl AcpStreamState {
                     }
                 }
                 if let Some(extra) = blk.get_mut("extra").and_then(Value::as_object_mut) {
+                    extra.insert("acpToolStatus".into(), json!(effective_proto.as_str()));
                     if let Some(ref k) = kind {
                         extra.insert("kind".into(), json!(k));
                     }
@@ -3308,7 +3408,7 @@ impl AcpStreamState {
                 if !tracked.result_recorded {
                     tracked.result_recorded = true;
                     let dur_ms = tracked.started_at.elapsed().as_millis() as i64;
-                    let is_err = matches!(trace_st, "error" | "cancelled");
+                    let is_err = trace_st == "error";
                     let out_preview = tracked.last_output.clone();
                     tapes.push(AcpTapeRecord {
                         kind: "tool_result",
@@ -3319,11 +3419,19 @@ impl AcpStreamState {
                         error_summary: if is_err {
                             out_preview
                                 .clone()
-                                .or_else(|| Some(format!("ACP tool `{}` {trace_st}", tracked.tool_name)))
+                                .or_else(|| Some(format!("ACP tool `{}` failed", tracked.tool_name)))
                         } else {
                             None
                         },
-                        summary: if !is_err { out_preview } else { None },
+                        summary: if trace_st == "cancelled" {
+                            out_preview.or_else(|| {
+                                Some(format!("ACP tool `{}` cancelled", tracked.tool_name))
+                            })
+                        } else if !is_err {
+                            out_preview
+                        } else {
+                            None
+                        },
                     });
                 }
             }
@@ -3386,44 +3494,99 @@ impl AcpStreamState {
 
     fn finalize_open_tool_calls(&mut self, turn_status: AcpPromptStatus) -> Vec<AcpTapeRecord> {
         let mut tapes = Vec::new();
-        let (fallback_blk_status, fallback_trace_status): (&str, &'static str) = match turn_status {
-            AcpPromptStatus::Completed => ("success", "success"),
-            AcpPromptStatus::Cancelled => ("denied", "cancelled"),
-            AcpPromptStatus::Refused | AcpPromptStatus::Error => ("error", "error"),
-        };
         for tracked in self.tool_calls.values_mut() {
             if !tracked.result_recorded {
                 tracked.result_recorded = true;
-                if let Some(blk) = self.blocks.get_mut(tracked.block_idx) {
-                    if blk.get("status").and_then(Value::as_str) == Some("loading") {
-                        blk["status"] = json!(fallback_blk_status);
+                let dur_ms = tracked.started_at.elapsed().as_millis() as i64;
+                match turn_status {
+                    AcpPromptStatus::Completed => {
+                        // A25: NEVER fabricate `success` for ACP tool calls that lacked an
+                        // explicit terminal `tool_call_update` (`completed`/`failed`/`cancelled`).
+                        if let Some(blk) = self.blocks.get_mut(tracked.block_idx) {
+                            blk["status"] = json!("unconfirmed");
+                            if let Some(obj) = blk.as_object_mut() {
+                                let ex = obj
+                                    .entry("extra".to_string())
+                                    .or_insert_with(|| json!({}));
+                                if let Some(ex_map) = ex.as_object_mut() {
+                                    ex_map.insert("unconfirmed".into(), json!(true));
+                                    ex_map.insert(
+                                        "unconfirmedReason".into(),
+                                        json!("acp_turn_ended_without_tool_result"),
+                                    );
+                                    ex_map.insert(
+                                        "acpToolStatus".into(),
+                                        json!(tracked.protocol_status.as_str()),
+                                    );
+                                }
+                            }
+                        }
+                        tapes.push(AcpTapeRecord {
+                            kind: "tool_result",
+                            tool_call_id: tracked.tool_call_id.clone(),
+                            tool_name: tracked.tool_name.clone(),
+                            status: "unconfirmed",
+                            duration_ms: Some(dur_ms),
+                            error_summary: None,
+                            summary: Some(format!(
+                                "{} unconfirmed: ACP turn ended without a terminal tool_call_update",
+                                tracked.tool_name
+                            )),
+                        });
+                    }
+                    AcpPromptStatus::Cancelled => {
+                        tracked.protocol_status = AcpToolProtocolStatus::Cancelled;
+                        if let Some(blk) = self.blocks.get_mut(tracked.block_idx) {
+                            if blk.get("status").and_then(Value::as_str) == Some("loading") {
+                                blk["status"] = json!("cancelled");
+                            }
+                            if let Some(ex_map) =
+                                blk.get_mut("extra").and_then(Value::as_object_mut)
+                            {
+                                ex_map.insert("acpToolStatus".into(), json!("cancelled"));
+                            }
+                        }
+                        tapes.push(AcpTapeRecord {
+                            kind: "tool_result",
+                            tool_call_id: tracked.tool_call_id.clone(),
+                            tool_name: tracked.tool_name.clone(),
+                            status: "cancelled",
+                            duration_ms: Some(dur_ms),
+                            error_summary: None,
+                            summary: tracked.last_output.clone().or_else(|| {
+                                Some(format!("ACP tool `{}` cancelled", tracked.tool_name))
+                            }),
+                        });
+                    }
+                    AcpPromptStatus::Refused | AcpPromptStatus::Error => {
+                        tracked.protocol_status = AcpToolProtocolStatus::Failed;
+                        if let Some(blk) = self.blocks.get_mut(tracked.block_idx) {
+                            if blk.get("status").and_then(Value::as_str) == Some("loading") {
+                                blk["status"] = json!("error");
+                            }
+                            if let Some(ex_map) =
+                                blk.get_mut("extra").and_then(Value::as_object_mut)
+                            {
+                                ex_map.insert("acpToolStatus".into(), json!("failed"));
+                            }
+                        }
+                        tapes.push(AcpTapeRecord {
+                            kind: "tool_result",
+                            tool_call_id: tracked.tool_call_id.clone(),
+                            tool_name: tracked.tool_name.clone(),
+                            status: "error",
+                            duration_ms: Some(dur_ms),
+                            error_summary: tracked.last_output.clone().or_else(|| {
+                                Some(format!(
+                                    "ACP tool `{}` terminated with turn status `{}`",
+                                    tracked.tool_name,
+                                    turn_status.as_str()
+                                ))
+                            }),
+                            summary: None,
+                        });
                     }
                 }
-                let dur_ms = tracked.started_at.elapsed().as_millis() as i64;
-                let is_err = matches!(fallback_trace_status, "error" | "cancelled");
-                tapes.push(AcpTapeRecord {
-                    kind: "tool_result",
-                    tool_call_id: tracked.tool_call_id.clone(),
-                    tool_name: tracked.tool_name.clone(),
-                    status: fallback_trace_status,
-                    duration_ms: Some(dur_ms),
-                    error_summary: if is_err {
-                        tracked.last_output.clone().or_else(|| {
-                            Some(format!(
-                                "ACP tool `{}` terminated with turn status `{}`",
-                                tracked.tool_name,
-                                turn_status.as_str()
-                            ))
-                        })
-                    } else {
-                        None
-                    },
-                    summary: if !is_err {
-                        tracked.last_output.clone()
-                    } else {
-                        None
-                    },
-                });
             }
             let _ = tracked.dispatched_recorded;
         }
@@ -3619,37 +3782,23 @@ fn format_acp_outcome_error(
     outcome: &AcpPromptOutcome,
     fallback: &str,
 ) -> (String, Option<String>) {
-    let base_raw = outcome
-        .error
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(fallback);
-    let (base_concise, base_detail) = format_concise_acp_error(base_raw);
-    let stderr_raw = outcome
-        .stderr_summary
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let mut headline = if base_concise.is_empty() {
-        fallback.to_string()
-    } else {
-        base_concise
-    };
-    let mut detail = base_detail;
-
-    if let Some(stderr) = stderr_raw {
-        let (stderr_concise, stderr_detail) = format_concise_acp_error(stderr);
-        if !stderr_concise.is_empty() && !headline.contains(&stderr_concise) {
-            headline = format!("{headline}: {stderr_concise}");
-        }
-        if stderr_detail.is_some() || stderr != stderr_concise {
-            detail = Some(stderr.to_string());
-        }
+    // A24: When `classify_prompt_outcome` already composed the single-pass headline and preserved
+    // the full sanitized `diagnostic_detail`, NEVER re-merge `stderr_summary` a second time.
+    if outcome.diagnostic_detail.is_some() {
+        let headline = outcome
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback)
+            .to_string();
+        return (headline, outcome.diagnostic_detail.clone());
     }
-
-    (headline, detail)
+    compose_acp_error_summary(
+        outcome.error.as_deref(),
+        outcome.stderr_summary.as_deref(),
+        fallback,
+    )
 }
 
 fn has_visible_acp_output(blocks: &[Value]) -> bool {
@@ -3756,6 +3905,26 @@ fn finalize_acp_outcome_blocks(
                     }
                 }));
                 return (blocks, "error".into(), Some(empty_msg));
+            }
+            // A26: Persist structured output-limit truncation indicator for non-empty
+            // `max_tokens` / `max_turn_requests` turns while keeping `status: "sent"`.
+            if matches!(
+                outcome.stop_reason.as_str(),
+                "max_tokens" | "max_turn_requests"
+            ) {
+                blocks.push(json!({
+                    "id": format!("{msg_id}-truncated"),
+                    "type": "action",
+                    "action_type": "output_truncated",
+                    "status": "warning",
+                    "content": "",
+                    "timestamp": now_ms(),
+                    "extra": {
+                        "truncated": true,
+                        "stopReason": outcome.stop_reason,
+                        "canContinue": true,
+                    }
+                }));
             }
             (blocks, "sent".into(), None)
         }
@@ -4689,6 +4858,14 @@ fn summarize_structured_tool_failure(tool_name: &str, val: &Value) -> String {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    if val.get("timedOut").and_then(Value::as_bool) == Some(true)
+        || reason == Some("exec_timeout")
+    {
+        if let Some(ms) = val.get("timeoutMs").and_then(Value::as_u64) {
+            return format!("{tool_name} timed out after {ms}ms (exec_timeout)");
+        }
+        return format!("{tool_name} timed out (exec_timeout)");
+    }
     let lengths = match (
         val.get("actualLength").and_then(Value::as_u64),
         val.get("expectedLength").and_then(Value::as_u64),
@@ -4732,6 +4909,11 @@ fn summarize_tool_result_metadata(tool_name: &str, raw_output: &str) -> String {
         }
         if let Some(cnt) = v.get("imageCount").and_then(Value::as_u64) {
             return format!("{tool_name} generated {cnt} image(s)");
+        }
+        if tool_name == "exec" {
+            if let Some(code) = v.get("exitCode").and_then(Value::as_i64) {
+                return format!("{tool_name} exited with code {code}");
+            }
         }
     }
     format!("{tool_name} succeeded ({} bytes)", raw_output.len())
@@ -5503,5 +5685,508 @@ mod tests {
         );
         assert_eq!(ok_res.status, "success");
         assert!(!ok_res.is_error);
+    }
+
+    #[test]
+    fn a24_format_acp_outcome_error_never_duplicates_composed_refusal() {
+        let stderr = concat!(
+            "117360 |       text: responseBody,\n",
+            "              ^\n",
+            "AI_APICallError: 请求参数 max_tokens 无效\n",
+            "    at Object.doStream (file:///Users/dev/dim/index.mjs:117360:15)"
+        );
+        let (composed, detail) = compose_acp_error_summary(
+            Some("ACP agent refused the prompt"),
+            Some(stderr),
+            "ACP agent refused the prompt",
+        );
+        let outcome = AcpPromptOutcome {
+            text: String::new(),
+            stop_reason: "refusal".into(),
+            status: AcpPromptStatus::Refused,
+            error: Some(composed),
+            stderr_summary: Some(stderr.into()),
+            diagnostic_detail: detail,
+            remote_session_id: "rem-1".into(),
+            resumed: false,
+            resume_notice: None,
+        };
+        let (headline, diag) = format_acp_outcome_error(&outcome, "ACP agent refused the prompt");
+        assert_eq!(headline.matches("请求参数 max_tokens 无效").count(), 1);
+        assert!(!headline.contains("117360"));
+        assert!(!headline.contains("responseBody"));
+        assert!(headline.chars().count() <= 240);
+        assert!(diag.as_deref().unwrap_or("").contains("117360"));
+    }
+
+    #[test]
+    fn a25_acp_tool_calls_never_fabricate_success_and_deduplicate_per_turn() {
+        // 1. Multi-tool same turn: pending, in_progress (no terminal), completed (duplicate update),
+        //    failed, and explicit cancelled + generated answer text preserved!
+        let mut st = AcpStreamState::new();
+        let (_, t_pend) = st.apply_event(
+            "m1",
+            AcpSessionEvent::ToolCall {
+                remote_session_id: "rem-1".into(),
+                tool_call_id: "tc-pending".into(),
+                title: Some("read pending".into()),
+                kind: Some("read".into()),
+                status: Some("pending".into()),
+                raw_input: None,
+                raw_output: None,
+                content: None,
+                locations: None,
+                is_update: false,
+            },
+        );
+        assert_eq!(t_pend.len(), 1);
+        assert_eq!(t_pend[0].kind, "tool_call");
+
+        let (_, t_prog) = st.apply_event(
+            "m1",
+            AcpSessionEvent::ToolCall {
+                remote_session_id: "rem-1".into(),
+                tool_call_id: "tc-inprog".into(),
+                title: Some("read demo".into()),
+                kind: Some("read".into()),
+                status: Some("in_progress".into()),
+                raw_input: None,
+                raw_output: None,
+                content: None,
+                locations: None,
+                is_update: false,
+            },
+        );
+        assert_eq!(t_prog.len(), 1);
+
+        // Explicit completed + duplicate completed -> ONLY 1 tool_result tape!
+        let (_, t_comp_start) = st.apply_event(
+            "m1",
+            AcpSessionEvent::ToolCall {
+                remote_session_id: "rem-1".into(),
+                tool_call_id: "tc-ok".into(),
+                title: Some("search".into()),
+                kind: Some("read".into()),
+                status: Some("in_progress".into()),
+                raw_input: None,
+                raw_output: None,
+                content: None,
+                locations: None,
+                is_update: false,
+            },
+        );
+        assert_eq!(t_comp_start.len(), 1);
+        let (_, t_comp_1) = st.apply_event(
+            "m1",
+            AcpSessionEvent::ToolCall {
+                remote_session_id: "rem-1".into(),
+                tool_call_id: "tc-ok".into(),
+                title: Some("search".into()),
+                kind: Some("read".into()),
+                status: Some("completed".into()),
+                raw_input: None,
+                raw_output: Some(json!("done")),
+                content: None,
+                locations: None,
+                is_update: true,
+            },
+        );
+        assert_eq!(t_comp_1.len(), 1);
+        assert_eq!(t_comp_1[0].kind, "tool_result");
+        assert_eq!(t_comp_1[0].status, "success");
+        let (_, t_comp_dup) = st.apply_event(
+            "m1",
+            AcpSessionEvent::ToolCall {
+                remote_session_id: "rem-1".into(),
+                tool_call_id: "tc-ok".into(),
+                title: Some("search".into()),
+                kind: Some("read".into()),
+                status: Some("completed".into()),
+                raw_input: None,
+                raw_output: Some(json!("done")),
+                content: None,
+                locations: None,
+                is_update: true,
+            },
+        );
+        assert!(t_comp_dup.is_empty(), "duplicate terminal update must not emit second tape");
+
+        // Explicit failed
+        let (_, t_fail) = st.apply_event(
+            "m1",
+            AcpSessionEvent::ToolCall {
+                remote_session_id: "rem-1".into(),
+                tool_call_id: "tc-fail".into(),
+                title: Some("run".into()),
+                kind: Some("execute".into()),
+                status: Some("failed".into()),
+                raw_input: None,
+                raw_output: Some(json!("boom")),
+                content: None,
+                locations: None,
+                is_update: false,
+            },
+        );
+        assert_eq!(t_fail.len(), 2);
+        assert_eq!(t_fail[1].status, "error");
+
+        // Explicit cancelled
+        let (_, t_cancel) = st.apply_event(
+            "m1",
+            AcpSessionEvent::ToolCall {
+                remote_session_id: "rem-1".into(),
+                tool_call_id: "tc-cancel".into(),
+                title: Some("edit".into()),
+                kind: Some("edit".into()),
+                status: Some("cancelled".into()),
+                raw_input: None,
+                raw_output: None,
+                content: None,
+                locations: None,
+                is_update: false,
+            },
+        );
+        assert_eq!(t_cancel.len(), 2);
+        assert_eq!(t_cancel[1].status, "cancelled");
+
+        // Assistant produces normal text answer then turn finishes Completed
+        st.apply_event(
+            "m1",
+            AcpSessionEvent::MessageChunk {
+                text: "Here is the answer.".into(),
+            },
+        );
+        let dangling = st.finalize_open_tool_calls(AcpPromptStatus::Completed);
+        assert_eq!(dangling.len(), 2, "only pending & in_progress should be finalized as unconfirmed");
+        for d in &dangling {
+            assert_eq!(d.kind, "tool_result");
+            assert_eq!(d.status, "unconfirmed");
+            assert!(d.error_summary.is_none());
+            assert!(
+                d.summary
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("unconfirmed: ACP turn ended without a terminal tool_call_update")
+            );
+        }
+
+        let find_tc = |id: &str| {
+            st.blocks
+                .iter()
+                .find(|b| b.pointer("/tool_call/id").and_then(Value::as_str) == Some(id))
+                .cloned()
+                .unwrap()
+        };
+        for unconf_id in ["tc-pending", "tc-inprog"] {
+            let blk = find_tc(unconf_id);
+            assert_eq!(blk["status"], "unconfirmed");
+            assert_eq!(blk.pointer("/extra/unconfirmed"), Some(&json!(true)));
+            assert_eq!(
+                blk.pointer("/extra/unconfirmedReason"),
+                Some(&json!("acp_turn_ended_without_tool_result"))
+            );
+        }
+        assert_eq!(find_tc("tc-ok")["status"], "success");
+        assert_eq!(find_tc("tc-fail")["status"], "error");
+        assert_eq!(find_tc("tc-cancel")["status"], "cancelled");
+
+        // Answer text is preserved!
+        assert!(st.blocks.iter().any(|b| {
+            b["type"] == "content"
+                && b["content"].as_str().unwrap_or("").contains("Here is the answer.")
+        }));
+
+        // 2. Cancelled turn finalizes open in_progress tool as cancelled (not success)
+        let mut st_cancel = AcpStreamState::new();
+        st_cancel.apply_event(
+            "m2",
+            AcpSessionEvent::ToolCall {
+                remote_session_id: "rem-1".into(),
+                tool_call_id: "tc-inprog".into(), // reused ID on next turn gets fresh state!
+                title: Some("read demo".into()),
+                kind: Some("read".into()),
+                status: Some("in_progress".into()),
+                raw_input: None,
+                raw_output: None,
+                content: None,
+                locations: None,
+                is_update: false,
+            },
+        );
+        let cancel_tapes = st_cancel.finalize_open_tool_calls(AcpPromptStatus::Cancelled);
+        assert_eq!(cancel_tapes.len(), 1);
+        assert_eq!(cancel_tapes[0].status, "cancelled");
+        assert_eq!(st_cancel.blocks[0]["status"], "cancelled");
+
+        // 3. Persistence roundtrip: unconfirmed & cancelled survive SQLite reload and tape records
+        let dir = std::env::temp_dir().join(format!("deepchat-a25-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Arc::new(deepchat_storage::StorageRuntime::start_in_process(dir.clone()).unwrap());
+        let handle = crate::schema::open_main_db_handle(&storage, None, None).unwrap();
+        let events: CoreEventSink = Arc::new(|_, _| {});
+        let sessions = SessionService::new(Arc::clone(&storage), handle, events);
+        let sess = sessions
+            .create_session("acp", "A25", None, "acp", "mock", false)
+            .unwrap();
+        let sid = sess["id"].as_str().unwrap().to_string();
+        let msg = sessions
+            .append_message(&sid, "assistant", "[]", "pending", &json!({}))
+            .unwrap();
+        let mid = msg["id"].as_str().unwrap().to_string();
+        sessions
+            .update_message_content(&mid, &serde_json::to_string(&st.blocks).unwrap(), "sent", None)
+            .unwrap();
+        let reloaded = sessions.get_message(&mid).unwrap().unwrap();
+        let rblks: Vec<Value> = serde_json::from_str(reloaded["content"].as_str().unwrap()).unwrap();
+        let r_unconf = rblks
+            .iter()
+            .find(|b| b.pointer("/tool_call/id").and_then(Value::as_str) == Some("tc-inprog"))
+            .unwrap();
+        assert_eq!(r_unconf["status"], "unconfirmed");
+        assert_eq!(r_unconf.pointer("/extra/unconfirmed"), Some(&json!(true)));
+        let r_canc = rblks
+            .iter()
+            .find(|b| b.pointer("/tool_call/id").and_then(Value::as_str) == Some("tc-cancel"))
+            .unwrap();
+        assert_eq!(r_canc["status"], "cancelled");
+
+        // Next turn reusing same toolCallId under a new run_id writes a distinct tape entry
+        let e_turn1 = sessions
+            .record_tool_tape_entry(
+                &sid,
+                "tool_result",
+                "run-turn-1",
+                &mid,
+                "tc-inprog",
+                "read demo",
+                "unconfirmed",
+                Some(15),
+                None,
+                Some("read demo unconfirmed: ACP turn ended without a terminal tool_call_update"),
+            )
+            .unwrap();
+        let e_turn2 = sessions
+            .record_tool_tape_entry(
+                &sid,
+                "tool_result",
+                "run-turn-2",
+                &mid,
+                "tc-inprog",
+                "read demo",
+                "success",
+                Some(10),
+                None,
+                Some("done"),
+            )
+            .unwrap();
+        assert_ne!(e_turn1, e_turn2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a26_acp_output_truncation_block_and_metadata_persist_only_for_non_empty_limits() {
+        let make_outcome = |status: AcpPromptStatus, stop_reason: &str, text: &str| {
+            AcpPromptOutcome {
+                text: text.into(),
+                stop_reason: stop_reason.into(),
+                status,
+                error: if status == AcpPromptStatus::Completed {
+                    None
+                } else {
+                    Some(format!("stopped: {stop_reason}"))
+                },
+                stderr_summary: None,
+                diagnostic_detail: None,
+                remote_session_id: "rem-a26".into(),
+                resumed: false,
+                resume_notice: None,
+            }
+        };
+
+        // 1. max_tokens with text -> sent + output_truncated warning action block
+        let st1 = Arc::new(Mutex::new(AcpStreamState::new()));
+        st1.lock().unwrap().append_chunk("m1", "Partial answer");
+        let (blks1, status1, err1) = finalize_acp_outcome_blocks(
+            &st1,
+            "m1",
+            1000,
+            &make_outcome(AcpPromptStatus::Completed, "max_tokens", "Partial answer"),
+        );
+        assert_eq!(status1, "sent");
+        assert!(err1.is_none());
+        let trunc1 = blks1
+            .iter()
+            .find(|b| b.get("action_type").and_then(Value::as_str) == Some("output_truncated"))
+            .expect("max_tokens with text must append output_truncated action block");
+        assert_eq!(trunc1["type"], "action");
+        assert_eq!(trunc1["status"], "warning");
+        assert_eq!(trunc1.pointer("/extra/truncated"), Some(&json!(true)));
+        assert_eq!(trunc1.pointer("/extra/stopReason"), Some(&json!("max_tokens")));
+        assert_eq!(trunc1.pointer("/extra/canContinue"), Some(&json!(true)));
+
+        // Persist to SQLite and verify reload preserves status="warning" & metadata.truncated=true
+        let dir = std::env::temp_dir().join(format!("deepchat-a26-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Arc::new(deepchat_storage::StorageRuntime::start_in_process(dir.clone()).unwrap());
+        let handle = crate::schema::open_main_db_handle(&storage, None, None).unwrap();
+        let events: CoreEventSink = Arc::new(|_, _| {});
+        let sessions = SessionService::new(Arc::clone(&storage), handle, events);
+        let sess = sessions
+            .create_session("acp", "A26", None, "acp", "mock", false)
+            .unwrap();
+        let sid = sess["id"].as_str().unwrap().to_string();
+        let msg = sessions
+            .append_message(&sid, "assistant", "[]", "pending", &json!({}))
+            .unwrap();
+        let mid = msg["id"].as_str().unwrap().to_string();
+        sessions
+            .update_message_content(
+                &mid,
+                &serde_json::to_string(&blks1).unwrap(),
+                &status1,
+                Some(&json!({ "stopReason": "max_tokens", "truncated": true })),
+            )
+            .unwrap();
+        let reloaded = sessions.get_message(&mid).unwrap().unwrap();
+        assert_eq!(reloaded["status"], "sent");
+        let meta: Value = serde_json::from_str(reloaded["metadata"].as_str().unwrap()).unwrap();
+        assert_eq!(meta["stopReason"], "max_tokens");
+        assert_eq!(meta["truncated"], true);
+        let rblks: Vec<Value> = serde_json::from_str(reloaded["content"].as_str().unwrap()).unwrap();
+        let r_trunc = rblks
+            .iter()
+            .find(|b| b.get("action_type").and_then(Value::as_str) == Some("output_truncated"))
+            .expect("output_truncated block must persist across reload");
+        assert_eq!(r_trunc["status"], "warning");
+        assert_eq!(r_trunc.pointer("/extra/stopReason"), Some(&json!("max_tokens")));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 2. max_turn_requests with text -> sent + output_truncated with stopReason=max_turn_requests
+        let st2 = Arc::new(Mutex::new(AcpStreamState::new()));
+        st2.lock().unwrap().append_chunk("m2", "Step 1 done");
+        let (blks2, status2, err2) = finalize_acp_outcome_blocks(
+            &st2,
+            "m2",
+            1000,
+            &make_outcome(AcpPromptStatus::Completed, "max_turn_requests", "Step 1 done"),
+        );
+        assert_eq!(status2, "sent");
+        assert!(err2.is_none());
+        let trunc2 = blks2
+            .iter()
+            .find(|b| b.get("action_type").and_then(Value::as_str) == Some("output_truncated"))
+            .unwrap();
+        assert_eq!(trunc2.pointer("/extra/stopReason"), Some(&json!("max_turn_requests")));
+
+        // 3. Empty max_tokens -> error, NO output_truncated block
+        let st3 = Arc::new(Mutex::new(AcpStreamState::new()));
+        let (blks3, status3, err3) = finalize_acp_outcome_blocks(
+            &st3,
+            "m3",
+            1000,
+            &make_outcome(AcpPromptStatus::Error, "max_tokens", ""),
+        );
+        assert_eq!(status3, "error");
+        assert!(err3.is_some());
+        assert!(
+            !blks3
+                .iter()
+                .any(|b| b.get("action_type").and_then(Value::as_str) == Some("output_truncated"))
+        );
+
+        // 4. Normal end_turn -> sent, NO output_truncated block
+        let st4 = Arc::new(Mutex::new(AcpStreamState::new()));
+        st4.lock().unwrap().append_chunk("m4", "Complete answer");
+        let (blks4, status4, err4) = finalize_acp_outcome_blocks(
+            &st4,
+            "m4",
+            1000,
+            &make_outcome(AcpPromptStatus::Completed, "end_turn", "Complete answer"),
+        );
+        assert_eq!(status4, "sent");
+        assert!(err4.is_none());
+        assert!(
+            !blks4
+                .iter()
+                .any(|b| b.get("action_type").and_then(Value::as_str) == Some("output_truncated"))
+        );
+
+        // 5. User cancel -> NO output_truncated block
+        let st5 = Arc::new(Mutex::new(AcpStreamState::new()));
+        st5.lock().unwrap().append_chunk("m5", "Halfway");
+        let (blks5, _status5, _err5) = finalize_acp_outcome_blocks(
+            &st5,
+            "m5",
+            1000,
+            &make_outcome(AcpPromptStatus::Cancelled, "cancelled", "Halfway"),
+        );
+        assert!(
+            !blks5
+                .iter()
+                .any(|b| b.get("action_type").and_then(Value::as_str) == Some("output_truncated"))
+        );
+    }
+
+    #[test]
+    fn t20_classify_tool_exec_result_distinguishes_exec_timeout_nonzero_and_web_json() {
+        // 1. Exec timeout (ok: false, isError: true, reason: exec_timeout, timedOut: true, exitCode: -1)
+        let timed_out = classify_tool_exec_result(
+            "exec",
+            Ok(json!({
+                "ok": false,
+                "isError": true,
+                "reason": "exec_timeout",
+                "timedOut": true,
+                "exitCode": -1,
+                "timeoutMs": 350,
+                "stdout": "",
+                "stderr": ""
+            })
+            .to_string()),
+        );
+        assert_eq!(timed_out.status, "error");
+        assert!(timed_out.is_error);
+        let sum = timed_out.tape_error_summary.as_deref().unwrap_or("");
+        assert!(sum.contains("timed out") || sum.contains("exec_timeout"), "summary: {sum}");
+
+        // 2. Normal exec non-zero exit (e.g. `false` / `grep`) with ok: true, exitCode: 1
+        let nonzero = classify_tool_exec_result(
+            "exec",
+            Ok(json!({
+                "ok": true,
+                "exitCode": 1,
+                "timedOut": false,
+                "stdout": "",
+                "stderr": ""
+            })
+            .to_string()),
+        );
+        assert_eq!(nonzero.status, "success");
+        assert!(!nonzero.is_error);
+        assert!(nonzero.output.contains("\"exitCode\":1"));
+        assert!(
+            nonzero
+                .tape_summary
+                .as_deref()
+                .unwrap_or("")
+                .contains("exit"),
+            "summary should preserve exit code info: {:?}",
+            nonzero.tape_summary
+        );
+
+        // 3. Non-exec tool (web_fetch) returning arbitrary JSON with exitCode / timedOut fields
+        let web_exit = classify_tool_exec_result(
+            "web_fetch",
+            Ok(json!({ "exitCode": 1, "title": "API docs" }).to_string()),
+        );
+        assert_eq!(web_exit.status, "success");
+        assert!(!web_exit.is_error);
+
+        let web_timeout_field = classify_tool_exec_result(
+            "web_fetch",
+            Ok(json!({ "timedOut": true, "body": "example" }).to_string()),
+        );
+        assert_eq!(web_timeout_field.status, "success");
+        assert!(!web_timeout_field.is_error);
     }
 }

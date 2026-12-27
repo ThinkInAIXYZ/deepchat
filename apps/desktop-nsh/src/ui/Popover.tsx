@@ -181,7 +181,15 @@ export function Popover(props: PopoverProps) {
             setOpen(false)
           }}
         >
-          <View>{props.children}</View>
+          <View
+            onKeyDown={(ev) => {
+              if (ev.key === 'Escape' && props.closeOnEscape !== false) {
+                setOpen(false)
+              }
+            }}
+          >
+            {props.children}
+          </View>
         </Overlay>
       </If>
     </View>

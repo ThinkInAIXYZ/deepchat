@@ -7671,13 +7671,18 @@ rl.on('line', (line) => {
         assert_eq!(q_blk.pointer("/extra/recoverable"), Some(&json!(true)));
         assert_eq!(q_blk.pointer("/extra/questionResolution"), Some(&json!("interrupted")));
 
-        // Exactly 1 idempotent recovery error block (for UI Retry button)
+        // T21: interrupted question_request carries retryable/interruptedReason cleanly without
+        // appending a redundant English `type: "error"` block.
+        assert_eq!(q_blk.pointer("/extra/retryable"), Some(&json!(true)));
+        assert_eq!(
+            q_blk.pointer("/extra/interruptedReason"),
+            Some(&json!("app_restarted_while_waiting_for_answer"))
+        );
         let err_blks: Vec<&Value> = blks
             .iter()
             .filter(|b| b["type"] == "error" && b.pointer("/extra/interrupted") == Some(&json!(true)))
             .collect();
-        assert_eq!(err_blks.len(), 1);
-        assert_eq!(err_blks[0].pointer("/extra/retryable"), Some(&json!(true)));
+        assert!(err_blks.is_empty());
 
         // Exactly 1 `tool_call` and 1 terminal interrupted `tool_result` in trace (idempotent!)
         let tape_calls = core2

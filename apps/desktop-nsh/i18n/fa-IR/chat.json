@@ -193,7 +193,8 @@
         "waiting_permission": "در انتظار مجوز",
         "waiting_question": "در انتظار ورودی"
       }
-    }
+    },
+    "unconfirmed": "تأیید نشده"
   },
   "mode": {
     "acpAgent": "نماینده ACP",
@@ -786,5 +787,19 @@
       "command": "فرمان",
       "mention": "اشاره"
     }
+  },
+  "interaction": {
+    "interrupted": "متوقف شد",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "برنامه پیش از پاسخ شما بسته شد.",
+      "permission_interrupted": "برنامه پیش از تعیین تکلیف مجوز بسته شد.",
+      "turn_interrupted": "پاسخ پیش از تکمیل متوقف شد."
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "به محدودیت طول خروجی رسید.",
+    "maxTurnRequests": "به محدودیت تعداد درخواست در این نوبت رسید.",
+    "generic": "پاسخ پیش از تکمیل کوتاه شد.",
+    "continue": "ادامه"
   }
 }

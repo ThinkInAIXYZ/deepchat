@@ -1040,7 +1040,7 @@ fn classify_type_outcome(
     )
 }
 
-// === B02 & B03: Target Ownership Graph ===
+// === B02, B03 & B09: Target Ownership Graph & Generation Tracking ===
 
 #[derive(Debug, Default, Clone)]
 struct SessionTargets {
@@ -1049,7 +1049,63 @@ struct SessionTargets {
     target_stack: Vec<String>,
     opener_of: HashMap<String, String>,
     popup_seq: u64,
+    target_generation: u64,
+    previous_target_id: Option<String>,
+    last_target_change_reason: Option<String>,
+    last_action_target_id: Option<String>,
+    last_action_target_generation: Option<u64>,
     destroying: bool,
+}
+
+#[derive(Debug, Clone)]
+struct SessionTargetMetadata {
+    target_id: String,
+    target_generation: u64,
+    previous_target_id: Option<String>,
+    last_target_change_reason: Option<String>,
+    target_changed_since_last_action: bool,
+}
+
+struct PreparedPageAction {
+    sess: Arc<BrowserSession>,
+    cdp: CdpConnection,
+    meta: SessionTargetMetadata,
+    url: String,
+    settled: bool,
+}
+
+enum PageActionPrep {
+    Ready(PreparedPageAction),
+    TargetChanged(Value),
+}
+
+fn attach_target_metadata(
+    payload: &mut Value,
+    meta: &SessionTargetMetadata,
+    url: Option<&str>,
+    settled: bool,
+    force_changed: bool,
+) {
+    let Some(obj) = payload.as_object_mut() else {
+        return;
+    };
+    let changed = force_changed || meta.target_changed_since_last_action;
+    obj.insert("targetId".into(), json!(meta.target_id));
+    obj.insert("targetGeneration".into(), json!(meta.target_generation));
+    if let Some(u) = url.filter(|s| !s.is_empty()) {
+        obj.entry("url".to_string()).or_insert_with(|| json!(u));
+    }
+    obj.insert("targetChanged".into(), json!(changed));
+    obj.insert("targetChangedSinceLastAction".into(), json!(changed));
+    obj.insert("settled".into(), json!(settled));
+    if changed {
+        if let Some(ref prev) = meta.previous_target_id {
+            obj.insert("previousTargetId".into(), json!(prev));
+        }
+        if let Some(ref reason) = meta.last_target_change_reason {
+            obj.insert("targetChangeReason".into(), json!(reason));
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1084,13 +1140,67 @@ impl TargetOwnershipGraph {
             .retain(|_, ts| ts.elapsed() < ttl);
     }
 
+    fn is_destroyed_target(&mut self, target_id: &str) -> bool {
+        self.prune_destroyed();
+        self.destroyed_targets.contains_key(target_id)
+    }
+
     fn register_initial_target(&mut self, session_id: &str, target_id: &str) {
         self.prune_destroyed();
         self.destroyed_targets.remove(target_id);
         let entry = self.by_session.entry(session_id.to_string()).or_default();
         entry.destroying = false;
+        let changed = !entry.active_target_id.is_empty() && entry.active_target_id != target_id;
+        if entry.target_generation == 0 {
+            entry.target_generation = 1;
+            entry.last_target_change_reason = Some("initial".into());
+        } else if changed {
+            entry.previous_target_id = Some(entry.active_target_id.clone());
+            entry.target_generation = entry.target_generation.saturating_add(1);
+            entry.last_target_change_reason = Some("target_created".into());
+        }
         entry.active_target_id = target_id.to_string();
         entry.owned_targets.insert(target_id.to_string());
+    }
+
+    fn target_metadata_of(&self, session_id: &str) -> Option<SessionTargetMetadata> {
+        let st = self.by_session.get(session_id)?;
+        if st.destroying {
+            return None;
+        }
+        let target_gen = st.target_generation.max(1);
+        let changed_since_last_action = match (
+            st.last_action_target_id.as_deref(),
+            st.last_action_target_generation,
+        ) {
+            (Some(last_tid), Some(last_gen)) => {
+                last_tid != st.active_target_id || last_gen != target_gen
+            }
+            _ => false,
+        };
+        let prev_for_change = if changed_since_last_action {
+            st.previous_target_id
+                .clone()
+                .or_else(|| st.last_action_target_id.clone())
+        } else {
+            st.previous_target_id.clone()
+        };
+        Some(SessionTargetMetadata {
+            target_id: st.active_target_id.clone(),
+            target_generation: target_gen,
+            previous_target_id: prev_for_change,
+            last_target_change_reason: st.last_target_change_reason.clone(),
+            target_changed_since_last_action: changed_since_last_action,
+        })
+    }
+
+    fn record_action_target(&mut self, session_id: &str, target_id: &str, target_generation: u64) {
+        if let Some(st) = self.by_session.get_mut(session_id) {
+            if !st.destroying && !target_id.is_empty() {
+                st.last_action_target_id = Some(target_id.to_string());
+                st.last_action_target_generation = Some(target_generation.max(1));
+            }
+        }
     }
 
     fn is_known_owned_target(&self, target_id: &str) -> bool {
@@ -1193,13 +1303,16 @@ impl TargetOwnershipGraph {
             return TargetCreatedAction::CloseOrphan(target_id.to_string());
         }
 
-        if !entry.active_target_id.is_empty()
-            && entry.active_target_id != target_id
-            && entry.owned_targets.contains(&entry.active_target_id)
-        {
-            let prev = entry.active_target_id.clone();
-            entry.target_stack.retain(|id| id != &prev);
-            entry.target_stack.push(prev);
+        let prev_tid = if !entry.active_target_id.is_empty() && entry.active_target_id != target_id {
+            Some(entry.active_target_id.clone())
+        } else {
+            None
+        };
+        if let Some(ref prev) = prev_tid {
+            if entry.owned_targets.contains(prev) {
+                entry.target_stack.retain(|id| id != prev);
+                entry.target_stack.push(prev.clone());
+            }
         }
         entry.owned_targets.insert(target_id.to_string());
         if let Some(oid) = opener_id {
@@ -1207,6 +1320,11 @@ impl TargetOwnershipGraph {
         }
         entry.active_target_id = target_id.to_string();
         entry.popup_seq = entry.popup_seq.saturating_add(1);
+        entry.target_generation = entry.target_generation.max(1).saturating_add(1);
+        if let Some(prev) = prev_tid {
+            entry.previous_target_id = Some(prev);
+        }
+        entry.last_target_change_reason = Some("popup_opened".into());
 
         TargetCreatedAction::SwitchToPopup {
             session_id: sid,
@@ -1248,7 +1366,10 @@ impl TargetOwnershipGraph {
 
         while let Some(fallback_id) = entry.target_stack.pop() {
             if entry.owned_targets.contains(&fallback_id) {
+                entry.previous_target_id = Some(target_id.to_string());
                 entry.active_target_id = fallback_id.clone();
+                entry.target_generation = entry.target_generation.max(1).saturating_add(1);
+                entry.last_target_change_reason = Some("target_closed_fallback".into());
                 return TargetDestroyedAction::FallbackToParent {
                     session_id: sid,
                     target_id: fallback_id,
@@ -1256,7 +1377,10 @@ impl TargetOwnershipGraph {
             }
         }
 
+        entry.previous_target_id = Some(target_id.to_string());
         entry.active_target_id.clear();
+        entry.target_generation = entry.target_generation.max(1).saturating_add(1);
+        entry.last_target_change_reason = Some("target_closed".into());
         TargetDestroyedAction::SessionLostAllTargets { session_id: sid }
     }
 
@@ -1890,6 +2014,30 @@ impl BrowserRegistry {
             .any(|e| e.session_id == session_id)
     }
 
+    fn has_matching_window_open_for_session(
+        &mut self,
+        session_id: &str,
+        target_url: &str,
+    ) -> bool {
+        self.prune_recent_window_opens();
+        self.recent_window_opens.iter().any(|entry| {
+            if entry.session_id != session_id {
+                return false;
+            }
+            if target_url.is_empty()
+                || target_url == "about:blank"
+                || entry.url.is_empty()
+                || entry.url == "about:blank"
+            {
+                return entry.created_at.elapsed() <= Duration::from_millis(2_000);
+            }
+            entry.url == target_url
+                || target_url.starts_with(&entry.url)
+                || entry.url.starts_with(target_url)
+                || target_url.ends_with(&entry.url)
+        })
+    }
+
     fn consume_matching_window_open(
         &mut self,
         target_url: &str,
@@ -1902,12 +2050,17 @@ impl BrowserRegistry {
                     return false;
                 }
             }
-            if target_url.is_empty() || target_url == "about:blank" {
+            if target_url.is_empty()
+                || target_url == "about:blank"
+                || entry.url.is_empty()
+                || entry.url == "about:blank"
+            {
                 return entry.created_at.elapsed() <= Duration::from_millis(2_000);
             }
             entry.url == target_url
                 || target_url.starts_with(&entry.url)
                 || entry.url.starts_with(target_url)
+                || target_url.ends_with(&entry.url)
         })?;
         Some(self.recent_window_opens.remove(idx))
     }
@@ -3372,7 +3525,7 @@ impl BrowserService {
             .ok()
             .and_then(|reg| reg.sessions.get(session_id).cloned());
         if let Some(sess) = existing_sess {
-            sess.wait_for_switching_idle(4_000).await;
+            self.reconcile_pending_popups(&sess).await;
             if let Some(cdp) = sess.current_cdp() {
                 return Ok((sess, cdp));
             }
@@ -4303,33 +4456,219 @@ impl BrowserService {
         true
     }
 
-    async fn require_active_session_cdp(
+    async fn reconcile_pending_popups(&self, sess: &Arc<BrowserSession>) {
+        sess.wait_for_switching_idle(4_000).await;
+
+        let browser_conn = {
+            let guard = self.shared.browser_cdp.lock().await;
+            guard
+                .as_ref()
+                .filter(|(_, c)| c.alive.load(Ordering::SeqCst))
+                .map(|(_, c)| c.clone())
+        };
+        let Some(bconn) = browser_conn else {
+            return;
+        };
+
+        // Up to 4 passes to also catch chained/nested popups (parent -> child -> grandchild).
+        for _ in 0..4 {
+            let Ok(res) = bconn.send_command("Target.getTargets", json!({}), 1_500).await else {
+                break;
+            };
+            let Some(infos) = res.get("targetInfos").and_then(Value::as_array) else {
+                break;
+            };
+
+            let mut discovered: Vec<Value> = Vec::new();
+            {
+                let Ok(mut reg) = self.shared.registry.lock() else {
+                    break;
+                };
+                let owned = reg.ownership.owned_targets_of(&sess.session_id);
+                let creating_isolated = reg.creating_isolated_target_count > 0;
+                for info in infos {
+                    if info.get("type").and_then(Value::as_str) != Some("page") {
+                        continue;
+                    }
+                    let tid = info.get("targetId").and_then(Value::as_str).unwrap_or("");
+                    if tid.is_empty()
+                        || reg.ownership.is_known_owned_target(tid)
+                        || reg.ownership.is_destroyed_target(tid)
+                    {
+                        continue;
+                    }
+                    let oid = info
+                        .get("openerId")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty());
+                    let raw_url = info.get("url").and_then(Value::as_str).unwrap_or("");
+                    let belongs_to_session = match oid {
+                        Some(opener) => owned.contains(opener),
+                        None => {
+                            !creating_isolated
+                                && reg.has_matching_window_open_for_session(&sess.session_id, raw_url)
+                        }
+                    };
+                    if belongs_to_session {
+                        discovered.push(info.clone());
+                    }
+                }
+            }
+
+            if discovered.is_empty() {
+                break;
+            }
+            for info in discovered {
+                self.shared.handle_browser_cdp_event(
+                    "Target.targetCreated",
+                    &json!({ "targetInfo": info }),
+                );
+            }
+            sess.wait_for_switching_idle(5_000).await;
+        }
+    }
+
+    fn mark_action_target(&self, session_id: &str, target_id: &str, target_generation: u64) {
+        if let Ok(mut reg) = self.shared.registry.lock() {
+            reg.ownership
+                .record_action_target(session_id, target_id, target_generation);
+        }
+    }
+
+    async fn prepare_page_action(
         &self,
         session_id: &str,
         tool_name: &str,
-    ) -> Result<(Arc<BrowserSession>, CdpConnection), String> {
+        args: &Value,
+    ) -> Result<PageActionPrep, String> {
         let sess_opt = self
             .shared
             .registry
             .lock()
             .ok()
             .and_then(|reg| reg.sessions.get(session_id).cloned());
-        if let Some(sess) = sess_opt {
-            sess.wait_for_switching_idle(4_000).await;
-            if let Some(cdp) = sess.current_cdp() {
-                let initialized = sess
-                    .state
-                    .lock()
-                    .map(|s| s.initialized && !s.url.is_empty() && s.url != "about:blank")
-                    .unwrap_or(false);
-                if initialized {
-                    return Ok((sess, cdp));
-                }
-            }
+        let Some(sess) = sess_opt else {
+            return Err(format!(
+                "No active webpage is open for this session. Call yo_browser_navigate first before calling {tool_name}."
+            ));
+        };
+
+        self.reconcile_pending_popups(&sess).await;
+
+        let Some(cdp) = sess.current_cdp() else {
+            return Err(format!(
+                "No active webpage is open for this session. Call yo_browser_navigate first before calling {tool_name}."
+            ));
+        };
+
+        let (initialized, snap_tid, url, title, loading) = sess
+            .state
+            .lock()
+            .map(|s| {
+                (
+                    s.initialized && !s.url.is_empty() && s.url != "about:blank",
+                    s.target_id.clone(),
+                    s.url.clone(),
+                    s.title.clone(),
+                    s.loading,
+                )
+            })
+            .unwrap_or((false, String::new(), String::new(), None, false));
+        if !initialized {
+            return Err(format!(
+                "No active webpage is open for this session. Call yo_browser_navigate first before calling {tool_name}."
+            ));
         }
-        Err(format!(
-            "No active webpage is open for this session. Call yo_browser_navigate first before calling {tool_name}."
-        ))
+
+        let (mut meta, has_pending_window_open) = self
+            .shared
+            .registry
+            .lock()
+            .ok()
+            .map(|mut reg| {
+                let m = reg
+                    .ownership
+                    .target_metadata_of(session_id)
+                    .unwrap_or_else(|| SessionTargetMetadata {
+                        target_id: snap_tid.clone(),
+                        target_generation: 1,
+                        previous_target_id: None,
+                        last_target_change_reason: None,
+                        target_changed_since_last_action: false,
+                    });
+                let pending = reg.has_recent_window_open(session_id);
+                (m, pending)
+            })
+            .unwrap_or_else(|| {
+                (
+                    SessionTargetMetadata {
+                        target_id: snap_tid.clone(),
+                        target_generation: 1,
+                        previous_target_id: None,
+                        last_target_change_reason: None,
+                        target_changed_since_last_action: false,
+                    },
+                    false,
+                )
+            });
+        if meta.target_id.is_empty() {
+            meta.target_id = snap_tid;
+        }
+        let settled = sess.switching_inflight.load(Ordering::SeqCst) == 0
+            && !has_pending_window_open
+            && !loading;
+
+        let expected_tid = args
+            .get("expectedTargetId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let expected_gen = args.get("expectedTargetGeneration").and_then(Value::as_u64);
+
+        let tid_mismatch = expected_tid.is_some_and(|exp| exp != meta.target_id);
+        let gen_mismatch = expected_gen.is_some_and(|exp| exp != meta.target_generation);
+        if tid_mismatch || gen_mismatch {
+            let mut payload = json!({
+                "ok": false,
+                "isError": true,
+                "reason": "target_changed",
+                "error": format!(
+                    "Active browser target changed before {tool_name} (expected target={} generation={}, actual target={} generation={}, url={}). Re-inspect the new page before continuing.",
+                    expected_tid.unwrap_or("*"),
+                    expected_gen
+                        .map(|g| g.to_string())
+                        .unwrap_or_else(|| "*".to_string()),
+                    meta.target_id,
+                    meta.target_generation,
+                    url
+                ),
+                "expectedTargetId": expected_tid.map(|s| json!(s)).unwrap_or(Value::Null),
+                "actualTargetId": meta.target_id,
+                "expectedTargetGeneration": expected_gen.map(|g| json!(g)).unwrap_or(Value::Null),
+                "actualTargetGeneration": meta.target_generation,
+                "targetId": meta.target_id,
+                "targetGeneration": meta.target_generation,
+                "url": url,
+                "title": title.as_deref().map(|t| json!(t)).unwrap_or(Value::Null),
+                "targetChanged": true,
+                "targetChangedSinceLastAction": true,
+                "settled": settled,
+            });
+            if let Some(ref prev) = meta.previous_target_id {
+                payload["previousTargetId"] = json!(prev);
+            }
+            if let Some(ref reason) = meta.last_target_change_reason {
+                payload["targetChangeReason"] = json!(reason);
+            }
+            return Ok(PageActionPrep::TargetChanged(payload));
+        }
+
+        Ok(PageActionPrep::Ready(PreparedPageAction {
+            sess,
+            cdp,
+            meta,
+            url,
+            settled,
+        }))
     }
 
     async fn wait_for_click_popup_settle(
@@ -4338,10 +4677,13 @@ impl BrowserService {
         before_popup_seq: u64,
         before_target_id: &str,
         existing_targets: &HashSet<String>,
+        requested_wait_ms: Option<u64>,
     ) {
         let start = Instant::now();
-        let base_window = Duration::from_millis(150);
-        let extended_window = Duration::from_millis(650);
+        let base_ms = requested_wait_ms.unwrap_or(150);
+        let base_window = Duration::from_millis(base_ms);
+        let extended_window =
+            Duration::from_millis(base_ms.saturating_add(500).max(650).min(2_500));
 
         loop {
             let popup_seq = self
@@ -4445,14 +4787,67 @@ impl BrowserService {
                     .map(str::trim)
                     .unwrap_or("");
                 let has_title = !title.is_empty();
-                let (vw, vh) = self
+                let (vw, vh, snap_tid, loading, switching_idle) = self
                     .shared
                     .registry
                     .lock()
                     .ok()
                     .and_then(|reg| reg.sessions.get(session_id).cloned())
-                    .and_then(|s| s.state.lock().ok().map(|st| (st.viewport_width, st.viewport_height)))
-                    .unwrap_or((1280, 800));
+                    .map(|s| {
+                        let idle = s.switching_inflight.load(Ordering::SeqCst) == 0;
+                        let (w, h, tid, ld) = s
+                            .state
+                            .lock()
+                            .map(|st| {
+                                (
+                                    st.viewport_width,
+                                    st.viewport_height,
+                                    st.target_id.clone(),
+                                    st.loading,
+                                )
+                            })
+                            .unwrap_or((1280, 800, String::new(), false));
+                        (w, h, tid, ld, idle)
+                    })
+                    .unwrap_or((1280, 800, String::new(), false, true));
+                let (mut meta, has_pending_window_open) = self
+                    .shared
+                    .registry
+                    .lock()
+                    .ok()
+                    .map(|mut reg| {
+                        let m = reg
+                            .ownership
+                            .target_metadata_of(session_id)
+                            .unwrap_or_else(|| SessionTargetMetadata {
+                                target_id: snap_tid.clone(),
+                                target_generation: 1,
+                                previous_target_id: None,
+                                last_target_change_reason: None,
+                                target_changed_since_last_action: false,
+                            });
+                        let pending = reg.has_recent_window_open(session_id);
+                        (m, pending)
+                    })
+                    .unwrap_or_else(|| {
+                        (
+                            SessionTargetMetadata {
+                                target_id: snap_tid.clone(),
+                                target_generation: 1,
+                                previous_target_id: None,
+                                last_target_change_reason: None,
+                                target_changed_since_last_action: false,
+                            },
+                            false,
+                        )
+                    });
+                if meta.target_id.is_empty() {
+                    meta.target_id = snap_tid;
+                }
+                let page_url = status
+                    .pointer("/page/url")
+                    .and_then(Value::as_str)
+                    .unwrap_or(url);
                 let page_is_error =
                     status.pointer("/page/status").and_then(Value::as_str) == Some("error");
                 let mut out = json!({
@@ -4463,6 +4858,11 @@ impl BrowserService {
                     "viewport": { "width": vw, "height": vh },
                     "titleState": if has_title { "populated" } else { "empty_at_load_snapshot" },
                 });
+                let settled = switching_idle && !has_pending_window_open && !loading;
+                attach_target_metadata(&mut out, &meta, Some(page_url), settled, false);
+                if !meta.target_id.is_empty() {
+                    self.mark_action_target(session_id, &meta.target_id, meta.target_generation);
+                }
                 if page_is_error {
                     out["error"] = json!("Browser navigation ended on an error page");
                 }
@@ -4474,9 +4874,12 @@ impl BrowserService {
                 Ok(out)
             }
             "screenshot" | "yo_browser_screenshot" => {
-                let (sess, cdp) = self
-                    .require_active_session_cdp(session_id, action)
-                    .await?;
+                let prep = match self.prepare_page_action(session_id, action, args).await? {
+                    PageActionPrep::Ready(p) => p,
+                    PageActionPrep::TargetChanged(v) => return Ok(v),
+                };
+                let sess = prep.sess;
+                let cdp = prep.cdp;
                 let full_page = args.get("fullPage").and_then(Value::as_bool).unwrap_or(false);
                 let format = args.get("format").and_then(Value::as_str).unwrap_or("png");
                 let quality = args.get("quality").and_then(Value::as_u64).map(|q| q as u8);
@@ -4526,14 +4929,27 @@ impl BrowserService {
                             "completed",
                             None,
                         );
-                        Ok(json!({
+                        self.mark_action_target(
+                            session_id,
+                            &prep.meta.target_id,
+                            prep.meta.target_generation,
+                        );
+                        let mut out = json!({
                             "ok": true,
                             "mimeType": mime,
                             "width": w,
                             "height": h,
                             "fullPage": full_page,
                             "dataBase64": data,
-                        }))
+                        });
+                        attach_target_metadata(
+                            &mut out,
+                            &prep.meta,
+                            Some(&prep.url),
+                            prep.settled,
+                            false,
+                        );
+                        Ok(out)
                     }
                     Err(err) => {
                         self.shared.emit_activity(
@@ -4553,9 +4969,12 @@ impl BrowserService {
                     .get("expression")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "browser evaluate requires `expression`".to_string())?;
-                let (sess, cdp) = self
-                    .require_active_session_cdp(session_id, action)
-                    .await?;
+                let prep = match self.prepare_page_action(session_id, action, args).await? {
+                    PageActionPrep::Ready(p) => p,
+                    PageActionPrep::TargetChanged(v) => return Ok(v),
+                };
+                let sess = prep.sess;
+                let cdp = prep.cdp;
                 let page_id = sess.state.lock().ok().map(|s| s.page_id.clone());
                 self.shared.emit_activity(
                     session_id,
@@ -4603,11 +5022,24 @@ impl BrowserService {
                             "completed",
                             None,
                         );
-                        Ok(json!({
+                        self.mark_action_target(
+                            session_id,
+                            &prep.meta.target_id,
+                            prep.meta.target_generation,
+                        );
+                        let mut out = json!({
                             "ok": true,
                             "value": v.pointer("/result/value").cloned().unwrap_or(Value::Null),
                             "type": v.pointer("/result/type").and_then(Value::as_str).unwrap_or("undefined"),
-                        }))
+                        });
+                        attach_target_metadata(
+                            &mut out,
+                            &prep.meta,
+                            Some(&prep.url),
+                            prep.settled,
+                            false,
+                        );
+                        Ok(out)
                     }
                     Err(e) => {
                         self.shared.emit_activity(
@@ -4631,9 +5063,23 @@ impl BrowserService {
                     .get("y")
                     .and_then(Value::as_f64)
                     .ok_or_else(|| "browser click requires numeric `y`".to_string())?;
-                let (sess, cdp) = self
-                    .require_active_session_cdp(session_id, action)
-                    .await?;
+                let requested_wait_ms: Option<u64> = args
+                    .get("waitForPopupMs")
+                    .and_then(|v| {
+                        v.as_u64().or_else(|| {
+                            v.as_f64()
+                                .filter(|n| n.is_finite() && *n >= 0.0)
+                                .map(|n| n.round() as u64)
+                        })
+                    })
+                    .map(|ms| ms.clamp(0, 2_000));
+                let prep = match self.prepare_page_action(session_id, action, args).await? {
+                    PageActionPrep::Ready(p) => p,
+                    PageActionPrep::TargetChanged(v) => return Ok(v),
+                };
+                let sess = prep.sess;
+                let cdp = prep.cdp;
+                let before_meta = prep.meta;
                 let page_id = sess.state.lock().ok().map(|s| s.page_id.clone());
 
                 // Verify coordinates lie within current viewport bounds before dispatching mouse events
@@ -4661,25 +5107,18 @@ impl BrowserService {
                     }
                 }
 
-                // B02: Record (session_id, current_target_id, popup_seq, existing_targets) BEFORE click
-                let (before_target_id, before_popup_seq, existing_targets) = self
+                // B02 / B09: Record (session_id, current_target_id, target_gen, popup_seq, existing_targets) BEFORE click
+                let before_target_id = before_meta.target_id.clone();
+                let before_target_gen = before_meta.target_generation;
+                let (before_popup_seq, existing_targets) = self
                     .shared
                     .registry
                     .lock()
                     .ok()
                     .map(|reg| {
-                        let tid = reg
-                            .ownership
-                            .active_target_of(session_id)
-                            .unwrap_or_else(|| {
-                                sess.state
-                                    .lock()
-                                    .map(|s| s.target_id.clone())
-                                    .unwrap_or_default()
-                            });
                         let seq = reg.ownership.popup_seq_of(session_id);
                         let owned = reg.ownership.owned_targets_of(session_id);
-                        (tid, seq, owned)
+                        (seq, owned)
                     })
                     .unwrap_or_default();
 
@@ -4691,6 +5130,16 @@ impl BrowserService {
                     "started",
                     Some(json!({ "point": { "x": x, "y": y } })),
                 );
+
+                if self
+                    .shared
+                    .registry
+                    .lock()
+                    .map(|r| r.sessions.len() > 1)
+                    .unwrap_or(false)
+                {
+                    let _ = cdp.send_command("Page.bringToFront", json!({}), 2_000).await;
+                }
 
                 // Dispatch click ONCE (never replay mouse events if popup switches mid-click!).
                 let _ = cdp
@@ -4750,17 +5199,9 @@ impl BrowserService {
                     before_popup_seq,
                     &before_target_id,
                     &existing_targets,
+                    requested_wait_ms,
                 )
                 .await;
-
-                let after_popup_seq = self
-                    .shared
-                    .registry
-                    .lock()
-                    .ok()
-                    .map(|reg| reg.ownership.popup_seq_of(session_id))
-                    .unwrap_or(before_popup_seq);
-                let opened_new_page = after_popup_seq > before_popup_seq;
 
                 // Refresh live metadata on the CURRENT active target (which is the new popup if opened!)
                 if let Some(active_cdp) = sess.current_cdp() {
@@ -4781,13 +5222,67 @@ impl BrowserService {
                         .await;
                 }
 
-                let (status, active_target_id) = sess
+                let (status, active_target_id, loading) = sess
                     .state
                     .lock()
-                    .map(|s| (s.to_status_json(), s.target_id.clone()))
+                    .map(|s| (s.to_status_json(), s.target_id.clone(), s.loading))
                     .unwrap_or_else(|_| {
-                        (SessionSnapshot::uninitialized().to_status_json(), String::new())
+                        (
+                            SessionSnapshot::uninitialized().to_status_json(),
+                            String::new(),
+                            false,
+                        )
                     });
+                let (after_popup_seq, after_meta, has_pending_window_open) = self
+                    .shared
+                    .registry
+                    .lock()
+                    .ok()
+                    .map(|mut reg| {
+                        let seq = reg.ownership.popup_seq_of(session_id);
+                        let m = reg
+                            .ownership
+                            .target_metadata_of(session_id)
+                            .unwrap_or_else(|| SessionTargetMetadata {
+                                target_id: active_target_id.clone(),
+                                target_generation: before_target_gen,
+                                previous_target_id: None,
+                                last_target_change_reason: None,
+                                target_changed_since_last_action: false,
+                            });
+                        let pending = reg.has_recent_window_open(session_id);
+                        (seq, m, pending)
+                    })
+                    .unwrap_or_else(|| {
+                        (
+                            before_popup_seq,
+                            SessionTargetMetadata {
+                                target_id: active_target_id.clone(),
+                                target_generation: before_target_gen,
+                                previous_target_id: None,
+                                last_target_change_reason: None,
+                                target_changed_since_last_action: false,
+                            },
+                            false,
+                        )
+                    });
+
+                let opened_new_page = after_popup_seq > before_popup_seq;
+                let changed_during_click = opened_new_page
+                    || after_meta.target_id != before_target_id
+                    || after_meta.target_generation != before_target_gen;
+                let target_changed =
+                    changed_during_click || before_meta.target_changed_since_last_action;
+                let settled = sess.switching_inflight.load(Ordering::SeqCst) == 0
+                    && !has_pending_window_open
+                    && !loading;
+                let final_tid = if !after_meta.target_id.is_empty() {
+                    after_meta.target_id.clone()
+                } else {
+                    active_target_id.clone()
+                };
+                self.mark_action_target(session_id, &final_tid, after_meta.target_generation);
+
                 self.shared.emit_activity(
                     session_id,
                     page_id.as_deref(),
@@ -4796,25 +5291,49 @@ impl BrowserService {
                     "completed",
                     Some(json!({ "point": { "x": x, "y": y } })),
                 );
-                Ok(json!({
+                let mut out = json!({
                     "ok": true,
                     "clicked": true,
                     "openedNewPage": opened_new_page,
+                    "targetChanged": target_changed,
+                    "targetChangedSinceLastAction": target_changed,
+                    "settled": settled,
                     "x": x,
                     "y": y,
                     "url": status.pointer("/page/url").cloned().unwrap_or(Value::Null),
                     "title": status.pointer("/page/title").cloned().unwrap_or(Value::Null),
-                    "targetId": active_target_id,
-                }))
+                    "targetId": final_tid,
+                    "targetGeneration": after_meta.target_generation,
+                });
+                if target_changed {
+                    let prev_tid = if changed_during_click {
+                        Some(before_target_id)
+                    } else {
+                        before_meta.previous_target_id
+                    };
+                    if let Some(prev) = prev_tid.filter(|s| !s.is_empty() && s != &final_tid) {
+                        out["previousTargetId"] = json!(prev);
+                    }
+                    if let Some(ref reason) = after_meta.last_target_change_reason {
+                        out["targetChangeReason"] = json!(reason);
+                    }
+                }
+                if let Some(wait_ms) = requested_wait_ms {
+                    out["waitForPopupMs"] = json!(wait_ms);
+                }
+                Ok(out)
             }
             "type" | "yo_browser_type" => {
                 let text = args
                     .get("text")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "browser type requires `text`".to_string())?;
-                let (sess, cdp) = self
-                    .require_active_session_cdp(session_id, action)
-                    .await?;
+                let prep = match self.prepare_page_action(session_id, action, args).await? {
+                    PageActionPrep::Ready(p) => p,
+                    PageActionPrep::TargetChanged(v) => return Ok(v),
+                };
+                let sess = prep.sess;
+                let cdp = prep.cdp;
                 let page_id = sess.state.lock().ok().map(|s| s.page_id.clone());
 
                 let probe_token = format!("dctype-{}", uuid::Uuid::new_v4());
@@ -4841,8 +5360,20 @@ impl BrowserService {
                         "failed",
                         None,
                     );
-                    let outcome = classify_type_outcome(text, &before_snap, None);
-                    return Ok(outcome.to_json());
+                    self.mark_action_target(
+                        session_id,
+                        &prep.meta.target_id,
+                        prep.meta.target_generation,
+                    );
+                    let mut out = classify_type_outcome(text, &before_snap, None).to_json();
+                    attach_target_metadata(
+                        &mut out,
+                        &prep.meta,
+                        Some(&prep.url),
+                        prep.settled,
+                        false,
+                    );
+                    return Ok(out);
                 }
                 if !before_snap.editable {
                     return Err(format!(
@@ -4860,8 +5391,20 @@ impl BrowserService {
                         "failed",
                         None,
                     );
-                    let outcome = classify_type_outcome(text, &before_snap, None);
-                    return Ok(outcome.to_json());
+                    self.mark_action_target(
+                        session_id,
+                        &prep.meta.target_id,
+                        prep.meta.target_generation,
+                    );
+                    let mut out = classify_type_outcome(text, &before_snap, None).to_json();
+                    attach_target_metadata(
+                        &mut out,
+                        &prep.meta,
+                        Some(&prep.url),
+                        prep.settled,
+                        false,
+                    );
+                    return Ok(out);
                 }
 
                 self.shared.emit_activity(
@@ -4915,7 +5458,14 @@ impl BrowserService {
                     if outcome.ok { "completed" } else { "failed" },
                     None,
                 );
-                Ok(outcome.to_json())
+                self.mark_action_target(
+                    session_id,
+                    &prep.meta.target_id,
+                    prep.meta.target_generation,
+                );
+                let mut out = outcome.to_json();
+                attach_target_metadata(&mut out, &prep.meta, Some(&prep.url), prep.settled, false);
+                Ok(out)
             }
             "scroll" | "yo_browser_scroll" => {
                 let raw_dx = args.get("deltaX").and_then(Value::as_f64).filter(|v| v.is_finite());
@@ -4926,11 +5476,49 @@ impl BrowserService {
                     (None, Some(y)) => (0.0, y),
                     (None, None) => (0.0, 400.0),
                 };
-                let requested_x = args.get("x").and_then(Value::as_f64).filter(|v| v.is_finite());
-                let requested_y = args.get("y").and_then(Value::as_f64).filter(|v| v.is_finite());
-                let (sess, cdp) = self
-                    .require_active_session_cdp(session_id, action)
-                    .await?;
+                let parse_optional_coord = |key: &str| -> Result<Option<f64>, String> {
+                    match args.get(key) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(v) => match v.as_f64().filter(|n| n.is_finite()) {
+                            Some(n) => Ok(Some(n)),
+                            None => Err(format!("browser scroll `{key}` must be a finite number")),
+                        },
+                    }
+                };
+                let requested_x = match parse_optional_coord("x") {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        return Ok(json!({
+                            "ok": false,
+                            "isError": true,
+                            "reason": "invalid_coordinates",
+                            "error": msg,
+                            "dispatched": false,
+                            "moved": false,
+                            "scrolled": false,
+                        }));
+                    }
+                };
+                let requested_y = match parse_optional_coord("y") {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        return Ok(json!({
+                            "ok": false,
+                            "isError": true,
+                            "reason": "invalid_coordinates",
+                            "error": msg,
+                            "dispatched": false,
+                            "moved": false,
+                            "scrolled": false,
+                        }));
+                    }
+                };
+                let prep = match self.prepare_page_action(session_id, action, args).await? {
+                    PageActionPrep::Ready(p) => p,
+                    PageActionPrep::TargetChanged(v) => return Ok(v),
+                };
+                let sess = prep.sess;
+                let cdp = prep.cdp;
                 let page_id = sess.state.lock().ok().map(|s| s.page_id.clone());
                 let dir = if dy > 0.0 {
                     "down"
@@ -4941,26 +5529,18 @@ impl BrowserService {
                 } else {
                     "left"
                 };
-                self.shared.emit_activity(
-                    session_id,
-                    page_id.as_deref(),
-                    "scroll",
-                    "mouse_wheel",
-                    "started",
-                    Some(json!({ "direction": dir })),
-                );
 
-                // B06: Capture both window scroll metrics and all scrollable containers hit at (x, y)
-                // BEFORE dispatching the wheel event. Default (x, y) to viewport center.
+                // B06 / B10: Validate optional (x, y) against live viewport bounds [0, vw] x [0, vh]
+                // and capture window + hit scrollable containers BEFORE dispatching the wheel event.
+                // Default (x, y) to viewport center when omitted.
                 let scroll_token = format!("dcscroll-{}", uuid::Uuid::new_v4());
-                let before_expr = build_scroll_before_probe_js(&scroll_token, requested_x, requested_y);
+                let before_expr =
+                    build_scroll_before_probe_js(&scroll_token, requested_x, requested_y);
                 let (fallback_vw, fallback_vh) = sess
                     .state
                     .lock()
                     .map(|s| (s.viewport_width as f64, s.viewport_height as f64))
                     .unwrap_or((1280.0, 800.0));
-                let default_x = requested_x.unwrap_or((fallback_vw / 2.0).floor().max(1.0));
-                let default_y = requested_y.unwrap_or((fallback_vh / 2.0).floor().max(1.0));
 
                 let before_point = cdp
                     .send_command(
@@ -4973,8 +5553,25 @@ impl BrowserService {
                     )
                     .await
                     .ok()
-                    .and_then(|v| v.pointer("/result/value").and_then(Value::as_str).map(String::from))
+                    .and_then(|v| {
+                        v.pointer("/result/value")
+                            .and_then(Value::as_str)
+                            .map(String::from)
+                    })
                     .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+
+                let live_vw = before_point
+                    .as_ref()
+                    .and_then(|v| v.get("viewportWidth").and_then(Value::as_f64))
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .unwrap_or(fallback_vw);
+                let live_vh = before_point
+                    .as_ref()
+                    .and_then(|v| v.get("viewportHeight").and_then(Value::as_f64))
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .unwrap_or(fallback_vh);
+                let default_x = requested_x.unwrap_or((live_vw / 2.0).floor().max(1.0));
+                let default_y = requested_y.unwrap_or((live_vh / 2.0).floor().max(1.0));
                 let target_x = before_point
                     .as_ref()
                     .and_then(|v| v.get("targetX").and_then(Value::as_f64))
@@ -4985,14 +5582,85 @@ impl BrowserService {
                     .and_then(|v| v.get("targetY").and_then(Value::as_f64))
                     .filter(|v| v.is_finite())
                     .unwrap_or(default_y);
+                let out_of_bounds = before_point
+                    .as_ref()
+                    .and_then(|v| v.get("outOfBounds").and_then(Value::as_bool))
+                    .unwrap_or_else(|| {
+                        requested_x.is_some_and(|x| x < 0.0 || x > live_vw)
+                            || requested_y.is_some_and(|y| y < 0.0 || y > live_vh)
+                    });
+                if out_of_bounds {
+                    self.mark_action_target(
+                        session_id,
+                        &prep.meta.target_id,
+                        prep.meta.target_generation,
+                    );
+                    let mut out = json!({
+                        "ok": false,
+                        "isError": true,
+                        "reason": "coordinates_out_of_bounds",
+                        "error": format!(
+                            "Scroll coordinates ({target_x}, {target_y}) are outside current viewport bounds [0, {live_vw}] x [0, {live_vh}]."
+                        ),
+                        "dispatched": false,
+                        "moved": false,
+                        "scrolled": false,
+                        "point": {
+                            "x": round_scroll_metric(target_x),
+                            "y": round_scroll_metric(target_y)
+                        },
+                        "viewport": {
+                            "width": round_scroll_metric(live_vw),
+                            "height": round_scroll_metric(live_vh)
+                        },
+                    });
+                    attach_target_metadata(
+                        &mut out,
+                        &prep.meta,
+                        Some(&prep.url),
+                        prep.settled,
+                        false,
+                    );
+                    return Ok(out);
+                }
+
+                let dispatch_x = before_point
+                    .as_ref()
+                    .and_then(|v| v.get("probeX").and_then(Value::as_f64))
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(target_x);
+                let dispatch_y = before_point
+                    .as_ref()
+                    .and_then(|v| v.get("probeY").and_then(Value::as_f64))
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(target_y);
+
+                self.shared.emit_activity(
+                    session_id,
+                    page_id.as_deref(),
+                    "scroll",
+                    "mouse_wheel",
+                    "started",
+                    Some(json!({ "direction": dir })),
+                );
+
+                if self
+                    .shared
+                    .registry
+                    .lock()
+                    .map(|r| r.sessions.len() > 1)
+                    .unwrap_or(false)
+                {
+                    let _ = cdp.send_command("Page.bringToFront", json!({}), 2_000).await;
+                }
 
                 let wheel_res = cdp
                     .send_command(
                         "Input.dispatchMouseEvent",
                         json!({
                             "type": "mouseWheel",
-                            "x": target_x,
-                            "y": target_y,
+                            "x": dispatch_x,
+                            "y": dispatch_y,
                             "deltaX": dx,
                             "deltaY": dy
                         }),
@@ -5046,13 +5714,20 @@ impl BrowserService {
                     Some(json!({ "direction": dir })),
                 );
 
-                Ok(classify_scroll_outcome(
+                self.mark_action_target(
+                    session_id,
+                    &prep.meta.target_id,
+                    prep.meta.target_generation,
+                );
+                let mut out = classify_scroll_outcome(
                     dx,
                     dy,
                     target_x,
                     target_y,
                     after_probe.as_ref(),
-                ))
+                );
+                attach_target_metadata(&mut out, &prep.meta, Some(&prep.url), prep.settled, false);
+                Ok(out)
             }
             "getStatus" => Ok(json!({ "status": self.get_status(session_id).await })),
             "goBack" => {
@@ -5077,9 +5752,12 @@ impl BrowserService {
                 Ok(json!({ "status": self.reload_session(session_id, timeout).await? }))
             }
             "dom" | "getContent" | "yo_browser_get_content" => {
-                let (sess, cdp) = self
-                    .require_active_session_cdp(session_id, action)
-                    .await?;
+                let prep = match self.prepare_page_action(session_id, action, args).await? {
+                    PageActionPrep::Ready(p) => p,
+                    PageActionPrep::TargetChanged(v) => return Ok(v),
+                };
+                let sess = prep.sess;
+                let cdp = prep.cdp;
                 let page_id = sess.state.lock().ok().map(|s| s.page_id.clone());
                 let max_chars = args
                     .get("maxChars")
@@ -5135,15 +5813,38 @@ impl BrowserService {
                             "completed",
                             None,
                         );
+                        self.mark_action_target(
+                            session_id,
+                            &prep.meta.target_id,
+                            prep.meta.target_generation,
+                        );
                         if let Some(raw) = v.pointer("/result/value").and_then(Value::as_str) {
                             if let Ok(mut parsed) = serde_json::from_str::<Value>(raw) {
                                 if let Some(obj) = parsed.as_object_mut() {
                                     obj.entry("ok").or_insert_with(|| json!(true));
                                 }
+                                attach_target_metadata(
+                                    &mut parsed,
+                                    &prep.meta,
+                                    Some(&prep.url),
+                                    prep.settled,
+                                    false,
+                                );
                                 return Ok(parsed);
                             }
                         }
-                        Ok(json!({ "ok": true, "value": v.pointer("/result/value").cloned().unwrap_or(Value::Null) }))
+                        let mut out = json!({
+                            "ok": true,
+                            "value": v.pointer("/result/value").cloned().unwrap_or(Value::Null),
+                        });
+                        attach_target_metadata(
+                            &mut out,
+                            &prep.meta,
+                            Some(&prep.url),
+                            prep.settled,
+                            false,
+                        );
+                        Ok(out)
                     }
                     Err(err) => {
                         self.shared.emit_activity(
@@ -6624,6 +7325,24 @@ fn build_scroll_before_probe_js(
     ? REQ_Y
     : Math.max(1, Math.floor(vh / 2));
 
+  const outOfBounds =
+    (typeof REQ_X === 'number' && (REQ_X < 0 || REQ_X > vw)) ||
+    (typeof REQ_Y === 'number' && (REQ_Y < 0 || REQ_Y > vh));
+  if (outOfBounds) {{
+    return JSON.stringify({{
+      outOfBounds: true,
+      viewportWidth: vw,
+      viewportHeight: vh,
+      targetX,
+      targetY,
+      probeX: targetX,
+      probeY: targetY,
+      containerCount: 0
+    }});
+  }}
+  const probeX = vw > 0 ? Math.max(0, Math.min(targetX, vw - 1)) : targetX;
+  const probeY = vh > 0 ? Math.max(0, Math.min(targetY, vh - 1)) : targetY;
+
   function readWindowMetrics() {{
     const el = document.scrollingElement || document.documentElement || document.body;
     const scrollX = typeof window.scrollX === 'number' ? window.scrollX : (el ? el.scrollLeft : 0);
@@ -6693,7 +7412,7 @@ fn build_scroll_before_probe_js(
 
   const containers = [];
   const seen = new Set();
-  let cur = deepElementFromPoint(targetX, targetY);
+  let cur = deepElementFromPoint(probeX, probeY);
   while (cur && containers.length < 16) {{
     if (cur !== se && !seen.has(cur) && cur.nodeType === 1) {{
       seen.add(cur);
@@ -6735,8 +7454,13 @@ fn build_scroll_before_probe_js(
   }};
 
   return JSON.stringify({{
+    outOfBounds: false,
+    viewportWidth: vw,
+    viewportHeight: vh,
     targetX,
     targetY,
+    probeX,
+    probeY,
     containerCount: containers.length
   }});
 }})()"#
@@ -9074,5 +9798,810 @@ mod tests {
                 "Dedicated Chrome pid {pid2} leaked after BrowserService::shutdown()"
             );
         }
+    }
+
+    // === B09 Unit & Live Chrome Delayed Popup / Generation Tracking Tests ===
+
+    #[test]
+    fn b09_target_generation_monotonic_and_fallback_tracking() {
+        let mut graph = TargetOwnershipGraph::default();
+        graph.register_initial_target("s1", "t1");
+        graph.register_initial_target("s2", "other1");
+
+        let m1 = graph.target_metadata_of("s1").unwrap();
+        assert_eq!(m1.target_id, "t1");
+        assert_eq!(m1.target_generation, 1);
+        assert!(!m1.target_changed_since_last_action);
+        graph.record_action_target("s1", "t1", 1);
+
+        // Popup opened: generation 1 -> 2
+        let act1 = graph.on_target_created("t2", Some("t1"), None);
+        assert!(matches!(
+            act1,
+            TargetCreatedAction::SwitchToPopup {
+                ref session_id,
+                ref new_target_id,
+                ..
+            } if session_id == "s1" && new_target_id == "t2"
+        ));
+        let m2 = graph.target_metadata_of("s1").unwrap();
+        assert_eq!(m2.target_id, "t2");
+        assert_eq!(m2.target_generation, 2);
+        assert_eq!(m2.previous_target_id.as_deref(), Some("t1"));
+        assert_eq!(m2.last_target_change_reason.as_deref(), Some("popup_opened"));
+        assert!(m2.target_changed_since_last_action);
+        graph.record_action_target("s1", "t2", 2);
+        assert!(!graph.target_metadata_of("s1").unwrap().target_changed_since_last_action);
+
+        // Nested popup: generation 2 -> 3
+        let act2 = graph.on_target_created("t3", Some("t2"), None);
+        assert!(matches!(act2, TargetCreatedAction::SwitchToPopup { .. }));
+        let m3 = graph.target_metadata_of("s1").unwrap();
+        assert_eq!(m3.target_id, "t3");
+        assert_eq!(m3.target_generation, 3);
+        assert_eq!(m3.previous_target_id.as_deref(), Some("t2"));
+        graph.record_action_target("s1", "t3", 3);
+
+        // Closing nested popup falls back to t2 with MONOTONIC generation 3 -> 4 (NOT 2!)
+        let d_act = graph.on_target_destroyed("t3");
+        assert_eq!(
+            d_act,
+            TargetDestroyedAction::FallbackToParent {
+                session_id: "s1".into(),
+                target_id: "t2".into(),
+            }
+        );
+        let m4 = graph.target_metadata_of("s1").unwrap();
+        assert_eq!(m4.target_id, "t2");
+        assert_eq!(m4.target_generation, 4);
+        assert_eq!(m4.previous_target_id.as_deref(), Some("t3"));
+        assert_eq!(
+            m4.last_target_change_reason.as_deref(),
+            Some("target_closed_fallback")
+        );
+        assert!(m4.target_changed_since_last_action);
+
+        // Session s2 remained completely isolated at generation 1
+        let ms2 = graph.target_metadata_of("s2").unwrap();
+        assert_eq!(ms2.target_id, "other1");
+        assert_eq!(ms2.target_generation, 1);
+        assert!(!ms2.target_changed_since_last_action);
+    }
+
+    #[tokio::test]
+    async fn live_chrome_b09_delayed_popup_wait_generation_mismatch_nested_and_isolation() {
+        if BrowserService::detect_chromium_binary().is_none() {
+            return;
+        }
+        use axum::http::Uri;
+        use axum::routing::get;
+
+        let child_hits = Arc::new(AtomicUsize::new(0));
+        let child_hits_c = Arc::clone(&child_hits);
+
+        let app = axum::Router::new()
+            .route(
+                "/parent",
+                get(|uri: Uri| async move {
+                    let query = uri.query().unwrap_or("");
+                    let delay_ms: u64 = query
+                        .split('&')
+                        .find_map(|kv| kv.strip_prefix("delay="))
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0)
+                        .min(1000);
+                    let busy_ms: u64 = query
+                        .split('&')
+                        .find_map(|kv| kv.strip_prefix("busy="))
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0)
+                        .min(600);
+                    let onclick = if delay_ms == 0 {
+                        format!(
+                            "window.open('/child'); const t = performance.now(); while (performance.now() - t < {busy_ms}) {{}}"
+                        )
+                    } else {
+                        format!("setTimeout(() => window.open('/child'), {delay_ms})")
+                    };
+                    let html = format!(
+                        r#"<!doctype html><html><head><title>Parent</title></head>
+<body style="margin:0;padding:0">
+  <button id="open" style="width:180px;height:65px" onclick="{onclick}">Open</button>
+</body></html>"#
+                    );
+                    ([(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")], html)
+                }),
+            )
+            .route(
+                "/nopopup",
+                get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        r#"<!doctype html><html><head><title>NoPopup</title></head>
+<body style="margin:0;padding:0">
+  <button id="inc" style="width:180px;height:65px" onclick="window.__clicks = (window.__clicks || 0) + 1">Click</button>
+</body></html>"#,
+                    )
+                }),
+            )
+            .route(
+                "/child",
+                get(move || {
+                    let hits = Arc::clone(&child_hits_c);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        (
+                            [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                            r#"<!doctype html><html><head><title>Child Page</title></head>
+<body style="margin:0;padding:0">
+  <button id="open-grandchild" style="width:180px;height:65px" onclick="window.open('/grandchild')">Open Grandchild</button>
+</body></html>"#,
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/grandchild",
+                get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        r#"<!doctype html><html><head><title>Grandchild Page</title></head>
+<body style="margin:0;padding:0">
+  <button id="close-me" style="width:180px;height:65px" onclick="window.close()">Close</button>
+</body></html>"#,
+                    )
+                }),
+            )
+            .route(
+                "/other",
+                get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        "<!doctype html><html><head><title>Isolated Other</title></head><body>Other</body></html>",
+                    )
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://127.0.0.1:{port}");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (browser, _) = make_test_browser(tmp.path());
+
+        // Second isolated session stays on /other throughout the entire test
+        let other_nav = browser
+            .evaluate_or_action(
+                "yo_browser_navigate",
+                &json!({ "sessionId": "b09-other", "url": format!("{base}/other") }),
+            )
+            .await
+            .unwrap();
+        let other_tid = other_nav["targetId"].as_str().unwrap().to_string();
+        assert_eq!(other_nav["targetGeneration"], 1);
+
+        // (a) Sync popup + 500ms busy loop: opens ONCE and bumps generation 1 -> 2
+        {
+            let sid = "b09-sync";
+            let hits_before = child_hits.load(Ordering::SeqCst);
+            let nav = browser
+                .evaluate_or_action(
+                    "yo_browser_navigate",
+                    &json!({ "sessionId": sid, "url": format!("{base}/parent?delay=0&busy=500") }),
+                )
+                .await
+                .unwrap();
+            let parent_tid = nav["targetId"].as_str().unwrap().to_string();
+            assert_eq!(nav["targetGeneration"], 1);
+
+            let click = browser
+                .evaluate_or_action(
+                    "yo_browser_click",
+                    &json!({ "sessionId": sid, "x": 22, "y": 22 }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(click["openedNewPage"], true);
+            assert_eq!(click["targetChanged"], true);
+            assert_eq!(click["targetGeneration"], 2);
+            assert_eq!(click["previousTargetId"], parent_tid);
+            assert!(click["url"].as_str().unwrap_or("").ends_with("/child"));
+            assert_eq!(child_hits.load(Ordering::SeqCst), hits_before + 1);
+            browser.destroy_session(sid).await;
+        }
+
+        // (b) 40ms delayed popup caught within default wait window
+        {
+            let sid = "b09-40ms";
+            let hits_before = child_hits.load(Ordering::SeqCst);
+            browser
+                .evaluate_or_action(
+                    "yo_browser_navigate",
+                    &json!({ "sessionId": sid, "url": format!("{base}/parent?delay=40") }),
+                )
+                .await
+                .unwrap();
+            let click = browser
+                .evaluate_or_action(
+                    "yo_browser_click",
+                    &json!({ "sessionId": sid, "x": 22, "y": 22 }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(click["openedNewPage"], true);
+            assert_eq!(click["targetChanged"], true);
+            assert_eq!(click["targetGeneration"], 2);
+            assert!(click["url"].as_str().unwrap_or("").ends_with("/child"));
+            assert_eq!(child_hits.load(Ordering::SeqCst), hits_before + 1);
+            browser.destroy_session(sid).await;
+        }
+
+        // (c) 220ms, 350ms, 450ms delayed popups with explicit bounded waitForPopupMs: 600
+        for delay_ms in [220u64, 350, 450] {
+            let sid = format!("b09-wait-{delay_ms}");
+            let hits_before = child_hits.load(Ordering::SeqCst);
+            let nav = browser
+                .evaluate_or_action(
+                    "yo_browser_navigate",
+                    &json!({ "sessionId": sid, "url": format!("{base}/parent?delay={delay_ms}") }),
+                )
+                .await
+                .unwrap();
+            let parent_tid = nav["targetId"].as_str().unwrap().to_string();
+            assert_eq!(nav["targetGeneration"], 1, "delay={delay_ms}");
+
+            let click = browser
+                .evaluate_or_action(
+                    "yo_browser_click",
+                    &json!({
+                        "sessionId": sid,
+                        "x": 22,
+                        "y": 22,
+                        "waitForPopupMs": 600
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(click["openedNewPage"], true, "delay={delay_ms}");
+            assert_eq!(click["targetChanged"], true, "delay={delay_ms}");
+            assert_eq!(click["targetGeneration"], 2, "delay={delay_ms}");
+            assert_eq!(click["previousTargetId"], parent_tid, "delay={delay_ms}");
+            assert_eq!(click["waitForPopupMs"], 600, "delay={delay_ms}");
+            assert_eq!(click["settled"], true, "delay={delay_ms}");
+            assert!(
+                click["url"].as_str().unwrap_or("").ends_with("/child"),
+                "delay={delay_ms} click={click}"
+            );
+            assert_eq!(
+                child_hits.load(Ordering::SeqCst),
+                hits_before + 1,
+                "delay={delay_ms} should open /child exactly once"
+            );
+
+            let eval = browser
+                .evaluate_or_action(
+                    "yo_browser_evaluate",
+                    &json!({
+                        "sessionId": sid,
+                        "expression": "location.pathname",
+                        "expectedTargetGeneration": 2
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(eval["ok"], true, "delay={delay_ms}");
+            assert_eq!(eval["value"], "/child", "delay={delay_ms}");
+            assert_eq!(eval["targetChanged"], false, "delay={delay_ms}");
+            browser.destroy_session(&sid).await;
+        }
+
+        // (d) Delayed popup exceeding default click wait (450ms) -> mismatch detection + re-inspection
+        let sid_exceed = "b09-exceed";
+        let hits_before = child_hits.load(Ordering::SeqCst);
+        let nav_exceed = browser
+            .evaluate_or_action(
+                "yo_browser_navigate",
+                &json!({ "sessionId": sid_exceed, "url": format!("{base}/parent?delay=450") }),
+            )
+            .await
+            .unwrap();
+        let parent_tid = nav_exceed["targetId"].as_str().unwrap().to_string();
+        assert_eq!(nav_exceed["targetGeneration"], 1);
+
+        // Default click (no waitForPopupMs) returns fast while still on /parent
+        let click_early = browser
+            .evaluate_or_action(
+                "yo_browser_click",
+                &json!({ "sessionId": sid_exceed, "x": 22, "y": 22 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(click_early["openedNewPage"], false);
+        assert_eq!(click_early["targetChanged"], false);
+        assert_eq!(click_early["targetId"], parent_tid);
+        assert_eq!(click_early["targetGeneration"], 1);
+        assert!(
+            click_early["url"]
+                .as_str()
+                .unwrap_or("")
+                .contains("/parent"),
+            "click_early={click_early}"
+        );
+
+        // Immediate evaluate with expectedTargetGeneration: 1 reads /parent cleanly
+        let eval_parent = browser
+            .evaluate_or_action(
+                "yo_browser_evaluate",
+                &json!({
+                    "sessionId": sid_exceed,
+                    "expression": "location.pathname",
+                    "expectedTargetGeneration": 1
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(eval_parent["ok"], true);
+        assert_eq!(eval_parent["value"], "/parent");
+        assert_eq!(eval_parent["targetGeneration"], 1);
+
+        // Wait past the 450ms timer so the delayed popup opens in the background
+        tokio::time::sleep(Duration::from_millis(650)).await;
+
+        // Calling with stale expectedTargetGeneration: 1 MUST reject with target_changed (NOT silently read /child!)
+        let mismatch = browser
+            .evaluate_or_action(
+                "yo_browser_evaluate",
+                &json!({
+                    "sessionId": sid_exceed,
+                    "expression": "location.pathname",
+                    "expectedTargetId": parent_tid,
+                    "expectedTargetGeneration": 1
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(mismatch["ok"], false);
+        assert_eq!(mismatch["isError"], true);
+        assert_eq!(mismatch["reason"], "target_changed");
+        assert_eq!(mismatch["targetChanged"], true);
+        assert_eq!(mismatch["expectedTargetId"], parent_tid);
+        assert_eq!(mismatch["expectedTargetGeneration"], 1);
+        assert_eq!(mismatch["actualTargetGeneration"], 2);
+        let child_tid = mismatch["actualTargetId"].as_str().unwrap().to_string();
+        assert_ne!(child_tid, parent_tid);
+        assert!(mismatch["url"].as_str().unwrap_or("").ends_with("/child"));
+
+        // Calling without expectedTargetGeneration executes on /child AND flags targetChanged + bumped generation
+        let eval_child = browser
+            .evaluate_or_action(
+                "yo_browser_evaluate",
+                &json!({
+                    "sessionId": sid_exceed,
+                    "expression": "location.pathname"
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(eval_child["ok"], true);
+        assert_eq!(eval_child["value"], "/child");
+        assert_eq!(eval_child["targetId"], child_tid);
+        assert_eq!(eval_child["targetGeneration"], 2);
+        assert_eq!(eval_child["targetChanged"], true);
+        assert_eq!(eval_child["targetChangedSinceLastAction"], true);
+        assert_eq!(eval_child["previousTargetId"], parent_tid);
+        assert!(eval_child["url"].as_str().unwrap_or("").ends_with("/child"));
+        assert_eq!(child_hits.load(Ordering::SeqCst), hits_before + 1);
+
+        // Subsequent get_content with updated expectedTargetGeneration: 2 succeeds with targetChanged: false
+        let content_child = browser
+            .evaluate_or_action(
+                "yo_browser_get_content",
+                &json!({
+                    "sessionId": sid_exceed,
+                    "expectedTargetGeneration": 2
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(content_child["ok"], true);
+        assert_eq!(content_child["targetGeneration"], 2);
+        assert_eq!(content_child["targetChanged"], false);
+        assert!(content_child["url"].as_str().unwrap_or("").ends_with("/child"));
+
+        // (e) Non-popup click stays fast (not blindly slowed to 1000ms)
+        {
+            let sid_fast = "b09-nopopup";
+            browser
+                .evaluate_or_action(
+                    "yo_browser_navigate",
+                    &json!({ "sessionId": sid_fast, "url": format!("{base}/nopopup") }),
+                )
+                .await
+                .unwrap();
+            let t0 = Instant::now();
+            let fast_click = browser
+                .evaluate_or_action(
+                    "yo_browser_click",
+                    &json!({ "sessionId": sid_fast, "x": 22, "y": 22 }),
+                )
+                .await
+                .unwrap();
+            let elapsed = t0.elapsed();
+            assert_eq!(fast_click["ok"], true);
+            assert_eq!(fast_click["openedNewPage"], false);
+            assert_eq!(fast_click["targetChanged"], false);
+            assert_eq!(fast_click["targetGeneration"], 1);
+            assert_eq!(fast_click["settled"], true);
+            assert!(
+                elapsed < Duration::from_millis(600),
+                "Non-popup click should stay fast, took {elapsed:?}"
+            );
+            let clicks = browser
+                .evaluate_or_action(
+                    "yo_browser_evaluate",
+                    &json!({ "sessionId": sid_fast, "expression": "window.__clicks" }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(clicks["value"], 1);
+            browser.destroy_session(sid_fast).await;
+        }
+
+        // (f) Nested popup (/child -> /grandchild -> window.close() fallback to /child)
+        let click_gc = browser
+            .evaluate_or_action(
+                "yo_browser_click",
+                &json!({ "sessionId": sid_exceed, "x": 22, "y": 22 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(click_gc["openedNewPage"], true);
+        assert_eq!(click_gc["targetGeneration"], 3);
+        assert_eq!(click_gc["previousTargetId"], child_tid);
+        assert!(click_gc["url"].as_str().unwrap_or("").ends_with("/grandchild"));
+
+        // Close /grandchild -> must fall back to /child and bump generation 3 -> 4
+        let close_gc = browser
+            .evaluate_or_action(
+                "yo_browser_click",
+                &json!({ "sessionId": sid_exceed, "x": 22, "y": 22 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(close_gc["ok"], true);
+        // Wait briefly in case window.close() targetDestroyed arrives right after click
+        let fb_deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let probe = browser
+                .evaluate_or_action(
+                    "yo_browser_evaluate",
+                    &json!({
+                        "sessionId": sid_exceed,
+                        "expression": "location.pathname",
+                        "expectedTargetGeneration": 3
+                    }),
+                )
+                .await
+                .unwrap();
+            if probe["reason"] == "target_changed" && probe["actualTargetGeneration"] == 4 {
+                assert_eq!(probe["actualTargetId"], child_tid);
+                assert!(probe["url"].as_str().unwrap_or("").ends_with("/child"));
+                break;
+            }
+            assert!(
+                Instant::now() < fb_deadline,
+                "Expected fallback to /child at generation 4, got: {probe}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        let after_fb = browser
+            .evaluate_or_action(
+                "yo_browser_evaluate",
+                &json!({
+                    "sessionId": sid_exceed,
+                    "expression": "location.pathname",
+                    "expectedTargetGeneration": 4
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(after_fb["ok"], true);
+        assert_eq!(after_fb["value"], "/child");
+        assert_eq!(after_fb["targetId"], child_tid);
+        assert_eq!(after_fb["targetGeneration"], 4);
+
+        // Verify isolated second session is 100% unaffected
+        let other_eval = browser
+            .evaluate_or_action(
+                "yo_browser_evaluate",
+                &json!({
+                    "sessionId": "b09-other",
+                    "expression": "location.pathname",
+                    "expectedTargetId": other_tid,
+                    "expectedTargetGeneration": 1
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(other_eval["ok"], true);
+        assert_eq!(other_eval["value"], "/other");
+        assert_eq!(other_eval["targetId"], other_tid);
+        assert_eq!(other_eval["targetGeneration"], 1);
+        assert_eq!(other_eval["targetChanged"], false);
+
+        browser.destroy_session(sid_exceed).await;
+        browser.destroy_session("b09-other").await;
+    }
+
+    // === B10 Live Chrome Coordinate-Targeted Multi-Column Scroll Tests ===
+
+    #[tokio::test]
+    async fn live_chrome_b10_coordinate_targeted_multi_column_scroll_and_bounds() {
+        if BrowserService::detect_chromium_binary().is_none() {
+            return;
+        }
+        use axum::routing::get;
+
+        let html = r#"<!doctype html><html><head><title>MultiCol</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100vw; height: 100vh; overflow: hidden; }
+  #left-sidebar { position: fixed; left: 0; top: 0; width: 190px; height: 290px; overflow-y: auto; border: 1px solid #aaa; }
+  #center-pane { position: fixed; left: 220px; top: 0; width: 560px; height: 100vh; overflow: hidden; }
+  #right-sidebar { position: fixed; left: 820px; top: 0; width: 200px; height: 290px; overflow-y: auto; overflow-x: auto; border: 1px solid #aaa; }
+</style></head>
+<body>
+  <div id="left-sidebar"><div style="height: 2000px; width: 150px;">Left tall list</div></div>
+  <div id="center-pane">Non-scrollable center</div>
+  <div id="right-sidebar"><div style="height: 2000px; width: 1200px;">Right tall & wide list</div></div>
+</body></html>"#;
+
+        let app = axum::Router::new().route(
+            "/cols",
+            get(move || async move {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                    html,
+                )
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let url = format!("http://127.0.0.1:{port}/cols");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (browser, _) = make_test_browser(tmp.path());
+        let sid = "b10-main";
+        let sid_other = "b10-other";
+
+        browser
+            .evaluate_or_action("yo_browser_navigate", &json!({ "sessionId": sid, "url": url }))
+            .await
+            .unwrap();
+        browser
+            .evaluate_or_action(
+                "yo_browser_navigate",
+                &json!({ "sessionId": sid_other, "url": url }),
+            )
+            .await
+            .unwrap();
+
+        // 1. Omitting x/y hits non-scrollable center -> deltaAppliedY: 0, scrolled: false
+        let center_scroll = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "deltaY": 350 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(center_scroll["ok"], true);
+        assert_eq!(center_scroll["scrolled"], false);
+        assert_eq!(center_scroll["moved"], false);
+        assert_eq!(center_scroll["deltaAppliedY"], 0);
+
+        // 2. Left sidebar (x: 70, y: 100) scrolls ONLY #left-sidebar by 350
+        let left_scroll = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "x": 70, "y": 100, "deltaY": 350 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(left_scroll["ok"], true);
+        assert_eq!(left_scroll["target"], "container");
+        assert_eq!(left_scroll["scrolled"], true);
+        assert_eq!(left_scroll["deltaAppliedY"], 350);
+        assert_eq!(left_scroll["container"]["id"], "left-sidebar");
+        assert_eq!(left_scroll["atTop"], false);
+
+        let dom_after_left = browser
+            .evaluate_or_action(
+                "yo_browser_evaluate",
+                &json!({
+                    "sessionId": sid,
+                    "expression": "({ left: document.getElementById('left-sidebar').scrollTop, right: document.getElementById('right-sidebar').scrollTop })"
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dom_after_left["value"]["left"], 350);
+        assert_eq!(dom_after_left["value"]["right"], 0);
+
+        // 3. Right sidebar (x: 900, y: 100) scrolls ONLY #right-sidebar by 350
+        let right_scroll = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "x": 900, "y": 100, "deltaY": 350 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(right_scroll["ok"], true);
+        assert_eq!(right_scroll["target"], "container");
+        assert_eq!(right_scroll["scrolled"], true);
+        assert_eq!(right_scroll["deltaAppliedY"], 350);
+        assert_eq!(right_scroll["container"]["id"], "right-sidebar");
+
+        let dom_after_right = browser
+            .evaluate_or_action(
+                "yo_browser_evaluate",
+                &json!({
+                    "sessionId": sid,
+                    "expression": "({ left: document.getElementById('left-sidebar').scrollTop, right: document.getElementById('right-sidebar').scrollTop })"
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dom_after_right["value"]["left"], 350);
+        assert_eq!(dom_after_right["value"]["right"], 350);
+
+        // 4. Negative scroll back to top + top boundary + bottom boundary on #left-sidebar
+        let left_up = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "x": 70, "y": 100, "deltaY": -500 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(left_up["scrolled"], true);
+        assert_eq!(left_up["atTop"], true);
+
+        let left_past_top = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "x": 70, "y": 100, "deltaY": -150 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(left_past_top["scrolled"], false);
+        assert_eq!(left_past_top["atTop"], true);
+        assert_eq!(left_past_top["deltaAppliedY"], 0);
+
+        let left_to_bottom = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "x": 70, "y": 100, "deltaY": 5000 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(left_to_bottom["scrolled"], true);
+        assert_eq!(left_to_bottom["atBottom"], true);
+
+        let left_past_bottom = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "x": 70, "y": 100, "deltaY": 200 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(left_past_bottom["scrolled"], false);
+        assert_eq!(left_past_bottom["atBottom"], true);
+        assert_eq!(left_past_bottom["deltaAppliedY"], 0);
+
+        // 5. Horizontal scroll + boundaries on #right-sidebar
+        let right_h_left_bound = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "x": 900, "y": 100, "deltaX": -150 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(right_h_left_bound["scrolled"], false);
+        assert_eq!(right_h_left_bound["atLeft"], true);
+        assert_eq!(right_h_left_bound["deltaAppliedX"], 0);
+
+        let right_h_move = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "x": 900, "y": 100, "deltaX": 250 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(right_h_move["scrolled"], true);
+        assert_eq!(right_h_move["target"], "container");
+        assert_eq!(right_h_move["deltaAppliedX"], 250);
+        assert_eq!(right_h_move["atLeft"], false);
+
+        let right_h_end = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "x": 900, "y": 100, "deltaX": 3000 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(right_h_end["scrolled"], true);
+        assert_eq!(right_h_end["atRight"], true);
+
+        let right_h_past_end = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "x": 900, "y": 100, "deltaX": 150 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(right_h_past_end["scrolled"], false);
+        assert_eq!(right_h_past_end["atRight"], true);
+        assert_eq!(right_h_past_end["deltaAppliedX"], 0);
+
+        // 6. Out-of-bounds coordinates return explicit structured error without dispatching scroll
+        let oob_neg = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "x": -10, "y": 50, "deltaY": 200 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(oob_neg["ok"], false);
+        assert_eq!(oob_neg["isError"], true);
+        assert_eq!(oob_neg["reason"], "coordinates_out_of_bounds");
+        assert_eq!(oob_neg["dispatched"], false);
+        assert_eq!(oob_neg["scrolled"], false);
+
+        let oob_high = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "x": 5000, "y": 50, "deltaY": 200 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(oob_high["ok"], false);
+        assert_eq!(oob_high["isError"], true);
+        assert_eq!(oob_high["reason"], "coordinates_out_of_bounds");
+        assert_eq!(oob_high["dispatched"], false);
+
+        let invalid_coord = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "x": "not-a-number", "y": 50, "deltaY": 200 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(invalid_coord["ok"], false);
+        assert_eq!(invalid_coord["isError"], true);
+        assert_eq!(invalid_coord["reason"], "invalid_coordinates");
+
+        // 7. Second isolated session is completely unaffected
+        let other_dom = browser
+            .evaluate_or_action(
+                "yo_browser_evaluate",
+                &json!({
+                    "sessionId": sid_other,
+                    "expression": "({ left: document.getElementById('left-sidebar').scrollTop, rightTop: document.getElementById('right-sidebar').scrollTop, rightLeft: document.getElementById('right-sidebar').scrollLeft })"
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(other_dom["value"]["left"], 0);
+        assert_eq!(other_dom["value"]["rightTop"], 0);
+        assert_eq!(other_dom["value"]["rightLeft"], 0);
+
+        browser.destroy_session(sid).await;
+        browser.destroy_session(sid_other).await;
     }
 }

@@ -210,7 +210,8 @@
         "waiting_permission": "Menunggu persetujuan izin",
         "waiting_question": "Menunggu masukan tambahan"
       }
-    }
+    },
+    "unconfirmed": "Belum dikonfirmasi"
   },
   "mode": {
     "current": "Modus saat ini: {mode}",
@@ -786,5 +787,19 @@
       "command": "Perintah",
       "mention": "Sebutan"
     }
+  },
+  "interaction": {
+    "interrupted": "Terputus",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "Aplikasi ditutup sebelum Anda menjawab.",
+      "permission_interrupted": "Aplikasi ditutup sebelum izin diselesaikan.",
+      "turn_interrupted": "Respons terputus sebelum selesai."
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "Batas panjang output tercapai.",
+    "maxTurnRequests": "Batas permintaan per giliran tercapai.",
+    "generic": "Respons terpotong sebelum selesai.",
+    "continue": "Lanjutkan"
   }
 }

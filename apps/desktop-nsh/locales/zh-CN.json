@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "当前环境不支持本地录音",
       "workspaceUnavailableTooltip": "目录不存在或无法访问：%{path}"
     },
+    "interaction": {
+      "interrupted": "已中断",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "等待回答时应用已关闭。",
+        "permission_interrupted": "等待权限确认时应用已关闭。",
+        "turn_interrupted": "回复在完成前已中断。"
+      }
+    },
     "memory": {
       "actions": {
         "edit": "修改",
@@ -529,6 +537,12 @@
         },
         "title": "主动协作"
       }
+    },
+    "outputTruncated": {
+      "continue": "继续",
+      "generic": "回复在完成前已被截断。",
+      "maxTokens": "已达到输出长度上限。",
+      "maxTurnRequests": "已达到单轮请求上限。"
     },
     "pendingInput": {
       "attachmentsOnly": "%{count} 个附件",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} 个 subagent",
         "unnamedTask": "未命名任务"
       },
-      "title": "工具调用"
+      "title": "工具调用",
+      "unconfirmed": "结果未确认"
     },
     "topbar": {
       "backToParent": "返回父会话",

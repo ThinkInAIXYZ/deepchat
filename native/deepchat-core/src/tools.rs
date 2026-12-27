@@ -2,7 +2,7 @@ use crate::files::html_to_markdown;
 use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::{get_app_setting, now_ms, set_app_setting, with_main_db};
 use deepchat_storage::StorageRuntime;
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -620,6 +620,7 @@ impl ToolsAndToolchainsService {
             // Place child in its own process group so timeout/cancel cleanly kills grandchildren too.
             cmd.process_group(0);
         }
+        cmd.kill_on_drop(true);
 
         let mut child = cmd
             .spawn()
@@ -629,6 +630,12 @@ impl ToolsAndToolchainsService {
         if let (Some(pid), Ok(mut g)) = (child_pid, self.active_pids.lock()) {
             g.insert(run_key.clone(), pid);
         }
+        let mut pid_guard = ActivePidGuard {
+            active_pids: Arc::clone(&self.active_pids),
+            run_key: run_key.clone(),
+            pid: child_pid,
+            armed: true,
+        };
 
         let mut stdout_pipe = child.stdout.take();
         let mut stderr_pipe = child.stderr.take();
@@ -677,9 +684,7 @@ impl ToolsAndToolchainsService {
         let (exit_code, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
             Ok(Ok(status)) => (status.code().unwrap_or(-1), false),
             Ok(Err(e)) => {
-                if let Ok(mut g) = self.active_pids.lock() {
-                    g.remove(&run_key);
-                }
+                pid_guard.disarm();
                 return Err(format!("wait error: {e}"));
             }
             Err(_) => {
@@ -693,12 +698,26 @@ impl ToolsAndToolchainsService {
             }
         };
 
-        if let Ok(mut g) = self.active_pids.lock() {
-            g.remove(&run_key);
-        }
+        pid_guard.disarm();
 
-        let (stdout, out_trunc) = out_task.await.unwrap_or_default();
-        let (stderr, err_trunc) = err_task.await.unwrap_or_default();
+        let (stdout, out_trunc) = if timed_out {
+            tokio::time::timeout(Duration::from_millis(500), out_task)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default()
+        } else {
+            out_task.await.unwrap_or_default()
+        };
+        let (stderr, err_trunc) = if timed_out {
+            tokio::time::timeout(Duration::from_millis(500), err_task)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default()
+        } else {
+            err_task.await.unwrap_or_default()
+        };
 
         Ok(ExecCommandResult {
             exit_code,
@@ -2929,20 +2948,29 @@ impl ToolsAndToolchainsService {
 
         match name {
             "read_file" => {
-                let raw_path = args.get("path").and_then(Value::as_str).unwrap_or("");
+                let raw_path = require_non_empty_string_param("read_file", args, "path", &[])?;
+                let start_line = match parse_optional_positive_line_param(args, "startLine")? {
+                    Some(v) => Some(v),
+                    None => parse_optional_positive_line_param(args, "offset")?,
+                };
+                let end_line = parse_optional_positive_line_param(args, "endLine")?;
+                let limit = if end_line.is_none() {
+                    parse_optional_positive_line_param(args, "limit")?
+                } else {
+                    None
+                };
+                let has_range = start_line.is_some() || end_line.is_some() || limit.is_some();
+                if let Some(e) = end_line {
+                    let eff_start = start_line.unwrap_or(1);
+                    if e < eff_start {
+                        return Err(format!(
+                            "read_file invalid line range: endLine ({e}) must be >= startLine ({eff_start})"
+                        ));
+                    }
+                }
                 let safe_path = self.resolve_sandboxed_path(raw_path, project_dir, false)?;
                 let content = std::fs::read_to_string(&safe_path)
                     .map_err(|e| format!("read_file failed: {e}"))?;
-                let start_line = args
-                    .get("startLine")
-                    .or_else(|| args.get("offset"))
-                    .and_then(Value::as_u64)
-                    .map(|v| v.max(1) as usize);
-                let end_line = args
-                    .get("endLine")
-                    .or_else(|| args.get("limit"))
-                    .and_then(Value::as_u64)
-                    .map(|v| v as usize);
                 let max_chars = args
                     .get("maxChars")
                     .and_then(Value::as_u64)
@@ -2951,33 +2979,47 @@ impl ToolsAndToolchainsService {
 
                 let lines: Vec<&str> = content.lines().collect();
                 let total_lines = lines.len();
-                let sliced = if let Some(s) = start_line {
-                    let s_idx = s.saturating_sub(1).min(total_lines);
-                    let e_idx = end_line
-                        .map(|e| {
-                            if args.get("endLine").is_some() {
-                                e.min(total_lines)
-                            } else {
-                                (s_idx + e).min(total_lines)
-                            }
-                        })
-                        .unwrap_or(total_lines);
-                    lines[s_idx..e_idx.max(s_idx)].join("\n")
+                let (selected, line_sliced, returned_range) = if has_range {
+                    let eff_start = start_line.unwrap_or(1);
+                    let s_idx = eff_start.saturating_sub(1).min(total_lines);
+                    let e_idx = if let Some(e) = end_line {
+                        e.min(total_lines)
+                    } else if let Some(l) = limit {
+                        s_idx.saturating_add(l).min(total_lines)
+                    } else {
+                        total_lines
+                    };
+                    let e_idx = e_idx.max(s_idx);
+                    let sliced_flag = s_idx > 0 || e_idx < total_lines;
+                    let range = if e_idx > s_idx {
+                        Some((s_idx + 1, e_idx))
+                    } else {
+                        None
+                    };
+                    (lines[s_idx..e_idx].join("\n"), sliced_flag, range)
                 } else {
-                    content
+                    (content, false, None)
                 };
-                let truncated = sliced.chars().count() > max_chars;
-                let final_text = truncate_chars(&sliced, max_chars);
-                Ok(json!({
+                let char_truncated = selected.chars().count() > max_chars;
+                let truncated = char_truncated || line_sliced;
+                let final_text = truncate_chars(&selected, max_chars);
+                let mut payload = json!({
                     "path": safe_path.display().to_string(),
                     "content": final_text,
                     "totalLines": total_lines,
                     "truncated": truncated,
-                }))
+                    "sliced": line_sliced,
+                    "charTruncated": char_truncated,
+                });
+                if let Some((start_out, end_out)) = returned_range {
+                    payload["startLine"] = json!(start_out);
+                    payload["endLine"] = json!(end_out);
+                }
+                Ok(payload)
             }
             "write_file" => {
-                let raw_path = args.get("path").and_then(Value::as_str).unwrap_or("");
-                let content = args.get("content").and_then(Value::as_str).unwrap_or("");
+                let raw_path = require_non_empty_string_param("write_file", args, "path", &[])?;
+                let content = require_string_param("write_file", args, "content", &[])?;
                 let safe_path = self.resolve_sandboxed_path(raw_path, project_dir, true)?;
                 if let Some(parent) = safe_path.parent() {
                     std::fs::create_dir_all(parent)
@@ -2992,24 +3034,18 @@ impl ToolsAndToolchainsService {
                 }))
             }
             "edit_text" => {
-                let raw_path = args.get("path").and_then(Value::as_str).unwrap_or("");
-                let old_text = args
-                    .get("oldText")
-                    .or_else(|| args.get("old_text"))
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "edit_text requires oldText".to_string())?;
-                let new_text = args
-                    .get("newText")
-                    .or_else(|| args.get("new_text"))
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "edit_text requires newText".to_string())?;
+                let raw_path = require_non_empty_string_param("edit_text", args, "path", &[])?;
+                let old_text =
+                    require_string_param("edit_text", args, "oldText", &["old_text"])?;
+                if old_text.is_empty() {
+                    return Err("edit_text parameter 'oldText' must not be empty".into());
+                }
+                let new_text =
+                    require_string_param("edit_text", args, "newText", &["new_text"])?;
                 let replace_all = args
                     .get("replaceAll")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                if old_text.is_empty() {
-                    return Err("oldText must not be empty".into());
-                }
                 let safe_path = self.resolve_sandboxed_path(raw_path, project_dir, false)?;
                 let existing = std::fs::read_to_string(&safe_path)
                     .map_err(|e| format!("edit_text read failed: {e}"))?;
@@ -3101,10 +3137,10 @@ impl ToolsAndToolchainsService {
                 }))
             }
             "grep_search" => {
-                let pattern = args
-                    .get("pattern")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "grep_search requires pattern".to_string())?;
+                let pattern = require_string_param("grep_search", args, "pattern", &[])?;
+                if pattern.is_empty() {
+                    return Err("grep_search parameter 'pattern' must not be empty".into());
+                }
                 let raw_path = args
                     .get("path")
                     .and_then(Value::as_str)
@@ -3118,25 +3154,27 @@ impl ToolsAndToolchainsService {
                 let include = args
                     .get("include")
                     .and_then(Value::as_str)
-                    .map(|s| s.to_ascii_lowercase());
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_lowercase());
                 let max_results = args
                     .get("maxResults")
                     .and_then(Value::as_u64)
                     .unwrap_or(80)
                     .clamp(1, 300) as usize;
-                let safe_root = self.resolve_sandboxed_path(raw_path, project_dir, false)?;
-                let re_pat = if case_sensitive {
-                    pattern.to_string()
+                let safe_target = self.resolve_sandboxed_path(raw_path, project_dir, false)?;
+                let display_root = if safe_target.is_file() {
+                    safe_target
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| safe_target.clone())
                 } else {
-                    format!("(?i){pattern}")
+                    safe_target.clone()
                 };
-                let re = Regex::new(&re_pat)
-                    .or_else(|_| Regex::new(&regex::escape(pattern)))
-                    .map_err(|e| format!("invalid search pattern: {e}"))?;
+                let re = compile_grep_regex(pattern, case_sensitive)?;
                 let mut hits = Vec::new();
                 walk_grep_files(
-                    &safe_root,
-                    &safe_root,
+                    &display_root,
+                    &safe_target,
                     &re,
                     include.as_deref(),
                     max_results,
@@ -3144,25 +3182,30 @@ impl ToolsAndToolchainsService {
                     &mut hits,
                 );
                 Ok(json!({
-                    "root": safe_root.display().to_string(),
+                    "root": display_root.display().to_string(),
                     "matches": hits,
                 }))
             }
             "exec" | "exec_command" => {
-                let cmd = args.get("command").and_then(Value::as_str).unwrap_or("").trim();
-                if cmd.is_empty() {
-                    return Err("exec requires command".into());
-                }
-                let cmd_args: Vec<String> = args
-                    .get("args")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(Value::as_str)
-                            .map(String::from)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let cmd = require_non_empty_string_param("exec", args, "command", &[])?.trim();
+                let cmd_args: Vec<String> = match args.get("args") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(Value::Array(arr)) => {
+                        let mut out = Vec::with_capacity(arr.len());
+                        for item in arr {
+                            let Some(s) = item.as_str() else {
+                                return Err(
+                                    "exec parameter 'args' must be an array of strings".into(),
+                                );
+                            };
+                            out.push(s.to_string());
+                        }
+                        out
+                    }
+                    Some(_) => {
+                        return Err("exec parameter 'args' must be an array of strings".into());
+                    }
+                };
                 let cwd = if let Some(raw_cwd) = args
                     .get("cwd")
                     .and_then(Value::as_str)
@@ -3185,6 +3228,7 @@ impl ToolsAndToolchainsService {
                     })
                     .unwrap_or_default();
                 let timeout = args.get("timeoutMs").and_then(Value::as_u64).unwrap_or(30_000);
+                let effective_timeout_ms = timeout.clamp(100, 600_000);
 
                 let res = if cmd_args.is_empty()
                     && (cmd.contains(' ')
@@ -3204,20 +3248,54 @@ impl ToolsAndToolchainsService {
                         "/bin/sh".to_string(),
                         vec!["-c".to_string(), cmd.to_string()],
                     );
-                    self.exec_direct(&prog, &sh_args, cwd.as_deref(), &extra_env, timeout)
-                        .await?
+                    self.exec_direct(
+                        &prog,
+                        &sh_args,
+                        cwd.as_deref(),
+                        &extra_env,
+                        effective_timeout_ms,
+                    )
+                    .await?
                 } else {
                     let rewritten = self.rewrite_command(cmd);
-                    self.exec_direct(&rewritten, &cmd_args, cwd.as_deref(), &extra_env, timeout)
-                        .await?
+                    self.exec_direct(
+                        &rewritten,
+                        &cmd_args,
+                        cwd.as_deref(),
+                        &extra_env,
+                        effective_timeout_ms,
+                    )
+                    .await?
                 };
-                serde_json::to_value(res).map_err(|e| e.to_string())
+                if res.timed_out {
+                    Ok(json!({
+                        "ok": false,
+                        "isError": true,
+                        "reason": "exec_timeout",
+                        "error": format!("Command timed out after {} ms", effective_timeout_ms),
+                        "exitCode": -1,
+                        "stdout": res.stdout,
+                        "stderr": res.stderr,
+                        "timedOut": true,
+                        "truncated": res.truncated,
+                        "durationMs": res.duration_ms,
+                    }))
+                } else {
+                    Ok(json!({
+                        "ok": true,
+                        "isError": false,
+                        "exitCode": res.exit_code,
+                        "stdout": res.stdout,
+                        "stderr": res.stderr,
+                        "timedOut": false,
+                        "truncated": res.truncated,
+                        "durationMs": res.duration_ms,
+                    }))
+                }
             }
             "process" => {
-                let action = args
-                    .get("action")
-                    .and_then(Value::as_str)
-                    .unwrap_or("list");
+                let action =
+                    require_non_empty_string_param("process", args, "action", &[])?.trim();
                 match action {
                     "list" => {
                         let list: Vec<Value> = self
@@ -3232,8 +3310,40 @@ impl ToolsAndToolchainsService {
                         Ok(json!({ "processes": list }))
                     }
                     "kill" => {
-                        let target_pid = args.get("pid").and_then(Value::as_u64).map(|p| p as u32);
-                        let target_id = args.get("id").and_then(Value::as_str);
+                        let target_id = match args.get("id").or_else(|| args.get("processId")) {
+                            None | Some(Value::Null) => None,
+                            Some(v) => match v.as_str() {
+                                Some(s) if !s.trim().is_empty() => Some(s),
+                                Some(_) => {
+                                    return Err(
+                                        "process kill parameter 'id' must not be empty".into(),
+                                    );
+                                }
+                                None => {
+                                    return Err(
+                                        "process kill parameter 'id' must be a string".into(),
+                                    );
+                                }
+                            },
+                        };
+                        let target_pid = match args.get("pid") {
+                            None | Some(Value::Null) => None,
+                            Some(v) => match v.as_u64().and_then(|p| u32::try_from(p).ok()) {
+                                Some(p) if p > 0 => Some(p),
+                                _ => {
+                                    return Err(
+                                        "process kill parameter 'pid' must be a positive integer"
+                                            .into(),
+                                    );
+                                }
+                            },
+                        };
+                        if target_id.is_none() && target_pid.is_none() {
+                            return Err(
+                                "process kill requires string parameter 'id' (or 'processId') or integer parameter 'pid'"
+                                    .into(),
+                            );
+                        }
                         let mut killed = false;
                         if let Ok(mut g) = self.active_pids.lock() {
                             let key = if let Some(id) = target_id {
@@ -3264,7 +3374,7 @@ impl ToolsAndToolchainsService {
                 }
             }
             "web_fetch" => {
-                let raw_url = args.get("url").and_then(Value::as_str).unwrap_or("").trim();
+                let raw_url = require_non_empty_string_param("web_fetch", args, "url", &[])?.trim();
                 let parsed = url::Url::parse(raw_url)
                     .map_err(|e| format!("invalid URL: {e}"))?;
                 if !matches!(parsed.scheme(), "http" | "https") {
@@ -3359,15 +3469,15 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
             server_description: "Agent filesystem tools",
             effect: "read",
             mode: "parallel",
-            description: "Read text contents of a file inside the active workspace",
+            description: "Read text contents of a file inside the active workspace. Optionally slice by 1-indexed inclusive startLine and/or endLine (omitting startLine defaults to line 1; omitting endLine defaults to the last line).",
             input_signature: "{ path: string, startLine?: number, endLine?: number, maxChars?: number }",
             call_example: "{\"path\":\"README.md\"}",
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "File path relative to workspace or absolute inside workspace" },
-                    "startLine": { "type": "integer", "description": "Optional 1-indexed start line" },
-                    "endLine": { "type": "integer", "description": "Optional 1-indexed end line (inclusive)" },
+                    "startLine": { "type": "integer", "minimum": 1, "description": "Optional 1-indexed start line (inclusive; defaults to 1 when endLine is provided)" },
+                    "endLine": { "type": "integer", "minimum": 1, "description": "Optional 1-indexed end line (inclusive; defaults to last line when startLine is provided)" },
                     "maxChars": { "type": "integer", "description": "Maximum characters to return" }
                 },
                 "required": ["path"]
@@ -3858,13 +3968,15 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
             server_description: "YoBrowser external CDP browser tools",
             effect: "read",
             mode: "sequential",
-            description: "Extract the current URL, title, viewport dimensions, visible text, and top links from the active external CDP browser page.",
-            input_signature: "{ maxChars?: number }",
+            description: "Extract the current URL, title, viewport dimensions, visible text, and top links from the active external CDP browser page. Optionally pass expectedTargetId/expectedTargetGeneration to detect unexpected page switches.",
+            input_signature: "{ maxChars?: number, expectedTargetId?: string, expectedTargetGeneration?: number }",
             call_example: "{\"maxChars\":24000}",
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "maxChars": { "type": "integer", "description": "Maximum characters of visible page text to return (default 24000, max 64000)." }
+                    "maxChars": { "type": "integer", "description": "Maximum characters of visible page text to return (default 24000, max 64000)." },
+                    "expectedTargetId": { "type": "string", "description": "Optional targetId expected to be active; fails cleanly if the active page target changed." },
+                    "expectedTargetGeneration": { "type": "integer", "description": "Optional target generation expected to be active; fails cleanly if the page switched since the previous step." }
                 },
                 "required": []
             }),
@@ -3894,13 +4006,15 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
             server_description: "YoBrowser external CDP browser tools",
             effect: "write",
             mode: "sequential",
-            description: "Evaluate a JavaScript expression inside the active external CDP browser page and return its JSON-serializable result.",
-            input_signature: "{ expression: string }",
+            description: "Evaluate a JavaScript expression inside the active external CDP browser page and return its JSON-serializable result. Optionally pass expectedTargetId/expectedTargetGeneration to detect unexpected page switches before evaluating.",
+            input_signature: "{ expression: string, expectedTargetId?: string, expectedTargetGeneration?: number }",
             call_example: "{\"expression\":\"document.title\"}",
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "expression": { "type": "string", "description": "JavaScript expression to evaluate." }
+                    "expression": { "type": "string", "description": "JavaScript expression to evaluate." },
+                    "expectedTargetId": { "type": "string", "description": "Optional targetId expected to be active; fails cleanly if the active page target changed." },
+                    "expectedTargetGeneration": { "type": "integer", "description": "Optional target generation expected to be active; fails cleanly if the page switched since the previous step." }
                 },
                 "required": ["expression"]
             }),
@@ -3912,14 +4026,17 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
             server_description: "YoBrowser external CDP browser tools",
             effect: "write",
             mode: "sequential",
-            description: "Click at viewport coordinates (x, y) inside the active external CDP browser page. Coordinates must lie strictly within the current viewport: 0 <= x < window.innerWidth and 0 <= y < window.innerHeight. Scroll elements into view first if they are outside the viewport.",
-            input_signature: "{ x: number, y: number }",
+            description: "Click at viewport coordinates (x, y) inside the active external CDP browser page. Coordinates must lie strictly within the current viewport: 0 <= x < window.innerWidth and 0 <= y < window.innerHeight. Scroll elements into view first if they are outside the viewport. Optionally pass waitForPopupMs (0-2000) when expecting a delayed popup/new tab, and expectedTargetId/expectedTargetGeneration to guard against silent page switches.",
+            input_signature: "{ x: number, y: number, waitForPopupMs?: number, expectedTargetId?: string, expectedTargetGeneration?: number }",
             call_example: "{\"x\":240,\"y\":160}",
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "x": { "type": "number", "description": "Viewport X coordinate in [0, innerWidth)." },
-                    "y": { "type": "number", "description": "Viewport Y coordinate in [0, innerHeight)." }
+                    "y": { "type": "number", "description": "Viewport Y coordinate in [0, innerHeight)." },
+                    "waitForPopupMs": { "type": "integer", "minimum": 0, "maximum": 2000, "description": "Optional bounded wait in milliseconds (up to 2000ms) for a delayed popup or new tab triggered by the click." },
+                    "expectedTargetId": { "type": "string", "description": "Optional targetId expected to be active before clicking; fails cleanly if the active page target changed." },
+                    "expectedTargetGeneration": { "type": "integer", "description": "Optional target generation expected to be active before clicking; fails cleanly if the page switched since the previous step." }
                 },
                 "required": ["x", "y"]
             }),
@@ -3949,14 +4066,16 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
             server_description: "YoBrowser external CDP browser tools",
             effect: "write",
             mode: "sequential",
-            description: "Scroll the active external CDP browser page by (deltaX, deltaY) pixels using mouse wheel input.",
-            input_signature: "{ deltaX?: number, deltaY?: number }",
-            call_example: "{\"deltaY\":600}",
+            description: "Scroll the active external CDP browser page or a specific scrollable container/sidebar by (deltaX, deltaY) CSS pixels using mouse wheel input at optional viewport coordinates (x, y). Coordinates are in CSS viewport pixels and default to the viewport center when omitted; pass (x, y) inside a scrollable sidebar or container to target it directly.",
+            input_signature: "{ deltaX?: number, deltaY?: number, x?: number, y?: number }",
+            call_example: "{\"deltaY\":600,\"x\":240,\"y\":160}",
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "deltaX": { "type": "number", "description": "Horizontal scroll delta in pixels (positive scrolls right)." },
-                    "deltaY": { "type": "number", "description": "Vertical scroll delta in pixels (positive scrolls down)." }
+                    "deltaX": { "type": "number", "description": "Horizontal scroll delta in CSS pixels (positive scrolls right)." },
+                    "deltaY": { "type": "number", "description": "Vertical scroll delta in CSS pixels (positive scrolls down)." },
+                    "x": { "type": "number", "description": "Optional CSS viewport X coordinate in pixels for the wheel event target (defaults to viewport center when omitted; set to target a specific scrollable sidebar or container)." },
+                    "y": { "type": "number", "description": "Optional CSS viewport Y coordinate in pixels for the wheel event target (defaults to viewport center when omitted; set to target a specific scrollable sidebar or container)." }
                 },
                 "required": []
             }),
@@ -4319,9 +4438,11 @@ fn grep_single_file(
     max_results: usize,
     out: &mut Vec<Value>,
 ) {
-    if let Some(inc) = include {
-        let name_l = path.display().to_string().to_ascii_lowercase();
-        if !name_l.contains(inc) {
+    if let Some(inc) = include.filter(|s| !s.is_empty()) {
+        let Some(file_name) = path.file_name().map(|n| n.to_string_lossy().to_lowercase()) else {
+            return;
+        };
+        if !file_name.contains(inc) {
             return;
         }
     }
@@ -4340,9 +4461,14 @@ fn grep_single_file(
     let text = String::from_utf8_lossy(&bytes);
     let rel = path
         .strip_prefix(root)
-        .unwrap_or(path)
-        .display()
-        .to_string();
+        .ok()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| {
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string())
+        });
     for (idx, line) in text.lines().enumerate() {
         if out.len() >= max_results {
             break;
@@ -4355,6 +4481,102 @@ fn grep_single_file(
             }));
         }
     }
+}
+
+struct ActivePidGuard {
+    active_pids: Arc<Mutex<HashMap<String, u32>>>,
+    run_key: String,
+    pid: Option<u32>,
+    armed: bool,
+}
+
+impl ActivePidGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+        if let Ok(mut g) = self.active_pids.lock() {
+            g.remove(&self.run_key);
+        }
+    }
+}
+
+impl Drop for ActivePidGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            #[cfg(unix)]
+            if let Some(pid) = self.pid {
+                kill_process_tree(pid);
+            }
+            let _ = self.pid;
+            if let Ok(mut g) = self.active_pids.lock() {
+                g.remove(&self.run_key);
+            }
+        }
+    }
+}
+
+fn require_string_param<'a>(
+    tool: &str,
+    args: &'a Value,
+    key: &str,
+    aliases: &[&str],
+) -> Result<&'a str, String> {
+    let found = args
+        .get(key)
+        .or_else(|| aliases.iter().find_map(|a| args.get(*a)));
+    match found {
+        None => Err(format!("{tool} requires string parameter '{key}'")),
+        Some(v) => match v.as_str() {
+            Some(s) => Ok(s),
+            None => Err(format!("{tool} parameter '{key}' must be a string")),
+        },
+    }
+}
+
+fn require_non_empty_string_param<'a>(
+    tool: &str,
+    args: &'a Value,
+    key: &str,
+    aliases: &[&str],
+) -> Result<&'a str, String> {
+    let val = require_string_param(tool, args, key, aliases)?;
+    if val.trim().is_empty() {
+        return Err(format!("{tool} parameter '{key}' must not be empty"));
+    }
+    Ok(val)
+}
+
+fn parse_optional_positive_line_param(args: &Value, key: &str) -> Result<Option<usize>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            if let Some(u) = v.as_u64() {
+                if u == 0 {
+                    return Err(format!("read_file parameter '{key}' must be >= 1"));
+                }
+                return Ok(Some(usize::try_from(u).unwrap_or(usize::MAX)));
+            }
+            if let Some(i) = v.as_i64() {
+                if i <= 0 {
+                    return Err(format!("read_file parameter '{key}' must be >= 1"));
+                }
+                return Ok(Some(usize::try_from(i).unwrap_or(usize::MAX)));
+            }
+            Err(format!(
+                "read_file parameter '{key}' must be a positive integer"
+            ))
+        }
+    }
+}
+
+fn compile_grep_regex(pattern: &str, case_sensitive: bool) -> Result<Regex, String> {
+    let build = |src: &str| {
+        RegexBuilder::new(src)
+            .case_insensitive(!case_sensitive)
+            .build()
+    };
+    build(pattern)
+        .or_else(|_| build(&regex::escape(pattern)))
+        .map_err(|e| format!("invalid search pattern: {e}"))
 }
 
 fn is_private_or_loopback_host(host: &str) -> bool {
@@ -6081,5 +6303,713 @@ mod tests {
         assert!(code.contains(&"member_approval_reject".to_string()));
         assert!(!code.contains(&"image_generate".to_string()));
         assert!(code_img.contains(&"image_generate".to_string()));
+    }
+
+    #[tokio::test]
+    async fn t15_write_file_and_side_effect_tools_reject_missing_or_non_string_required_params() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("workspace");
+        std::fs::create_dir_all(&ws).unwrap();
+        let svc = make_test_tools(tmp.path());
+        let ws_str = ws.to_str().unwrap();
+
+        let specimen = ws.join("specimen.log");
+        let original = b"One\nTwo\nThree\nFour\n";
+        assert_eq!(original.len(), 19);
+        std::fs::write(&specimen, original).unwrap();
+
+        let invalid_payloads = [
+            json!({ "path": "specimen.log" }),
+            json!({ "path": "specimen.log", "content": null }),
+            json!({ "path": "specimen.log", "content": 123 }),
+            json!({ "path": "specimen.log", "content": {} }),
+            json!({ "path": "specimen.log", "content": [] }),
+            json!({ "path": "specimen.log", "content": true }),
+        ];
+        for payload in &invalid_payloads {
+            let err = svc
+                .execute_builtin_tool("s1", Some(ws_str), "write_file", payload)
+                .await
+                .unwrap_err();
+            assert!(
+                err.contains("content"),
+                "expected error mentioning 'content' for {payload}, got: {err}"
+            );
+            assert_eq!(
+                std::fs::read(&specimen).unwrap(),
+                original,
+                "existing 19-byte file must remain untouched for {payload}"
+            );
+        }
+
+        // Non-existent path and its parent directory must NOT be created when content is invalid
+        let absent_nested = ws.join("never-created/new.log");
+        for payload in [
+            json!({ "path": "never-created/new.log" }),
+            json!({ "path": "never-created/new.log", "content": null }),
+        ] {
+            let err = svc
+                .execute_builtin_tool("s1", Some(ws_str), "write_file", &payload)
+                .await
+                .unwrap_err();
+            assert!(err.contains("content"), "got: {err}");
+            assert!(!absent_nested.exists());
+            assert!(!ws.join("never-created").exists());
+        }
+
+        // Missing or non-string path fails cleanly
+        assert!(
+            svc.execute_builtin_tool("s1", Some(ws_str), "write_file", &json!({ "content": "x" }))
+                .await
+                .unwrap_err()
+                .contains("path")
+        );
+        assert!(
+            svc.execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "write_file",
+                &json!({ "path": 42, "content": "x" })
+            )
+            .await
+            .unwrap_err()
+            .contains("path")
+        );
+
+        // Explicit empty string "" is allowed per product policy
+        let empty_res = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "write_file",
+                &json!({ "path": "specimen.log", "content": "" }),
+            )
+            .await
+            .expect("explicit empty content should succeed");
+        assert_eq!(empty_res["written"], true);
+        assert_eq!(empty_res["bytesWritten"], 0);
+        assert_eq!(std::fs::read(&specimen).unwrap(), b"");
+
+        // Valid Unicode content writes exact UTF-8 bytes
+        let unicode = "你好世界\nDeepChat 🚀\n";
+        let uni_res = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "write_file",
+                &json!({ "path": "specimen.log", "content": unicode }),
+            )
+            .await
+            .expect("valid unicode content should succeed");
+        assert_eq!(uni_res["written"], true);
+        assert_eq!(uni_res["bytesWritten"], unicode.len());
+        assert_eq!(std::fs::read_to_string(&specimen).unwrap(), unicode);
+
+        // Audit other side-effecting built-in tools
+        assert!(
+            svc.execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "edit_text",
+                &json!({ "path": "specimen.log", "oldText": "你好" })
+            )
+            .await
+            .unwrap_err()
+            .contains("newText")
+        );
+        assert!(
+            svc.execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "edit_text",
+                &json!({ "path": "specimen.log", "oldText": "你好", "newText": 123 })
+            )
+            .await
+            .unwrap_err()
+            .contains("newText")
+        );
+        assert!(
+            svc.execute_builtin_tool("s1", Some(ws_str), "exec", &json!({}))
+                .await
+                .unwrap_err()
+                .contains("command")
+        );
+        assert!(
+            svc.execute_builtin_tool("s1", Some(ws_str), "exec", &json!({ "command": 123 }))
+                .await
+                .unwrap_err()
+                .contains("command")
+        );
+        assert!(
+            svc.execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "exec",
+                &json!({ "command": "echo", "args": [123] })
+            )
+            .await
+            .unwrap_err()
+            .contains("args")
+        );
+        assert!(
+            svc.execute_builtin_tool("s1", Some(ws_str), "process", &json!({}))
+                .await
+                .unwrap_err()
+                .contains("action")
+        );
+        assert!(
+            svc.execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "process",
+                &json!({ "action": "kill" })
+            )
+            .await
+            .unwrap_err()
+            .contains("processId")
+        );
+        assert!(
+            svc.execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "process",
+                &json!({ "action": "kill", "processId": 999 })
+            )
+            .await
+            .unwrap_err()
+            .contains("string")
+        );
+    }
+
+    #[tokio::test]
+    async fn t16_read_file_line_slicing_handles_end_only_start_only_both_neither_empty_and_crlf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("workspace");
+        std::fs::create_dir_all(&ws).unwrap();
+        let svc = make_test_tools(tmp.path());
+        let ws_str = ws.to_str().unwrap();
+
+        let lf_file = ws.join("specimen.log");
+        std::fs::write(&lf_file, "One\nTwo\nThree\nFour\n").unwrap();
+
+        // endLine only: endLine = 1 must strictly exclude line 2
+        let r_end1 = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "read_file",
+                &json!({ "path": "specimen.log", "endLine": 1 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_end1["content"], "One");
+        assert!(!r_end1["content"].as_str().unwrap().contains("Two"));
+        assert_eq!(r_end1["totalLines"], 4);
+        assert_eq!(r_end1["startLine"], 1);
+        assert_eq!(r_end1["endLine"], 1);
+        assert_eq!(r_end1["sliced"], true);
+        assert_eq!(r_end1["charTruncated"], false);
+        assert_eq!(r_end1["truncated"], true);
+
+        // endLine only: endLine = 2
+        let r_end2 = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "read_file",
+                &json!({ "path": "specimen.log", "endLine": 2 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_end2["content"], "One\nTwo");
+        assert_eq!(r_end2["sliced"], true);
+        assert_eq!(r_end2["charTruncated"], false);
+        assert_eq!(r_end2["truncated"], true);
+
+        // startLine only
+        let r_start3 = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "read_file",
+                &json!({ "path": "specimen.log", "startLine": 3 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_start3["content"], "Three\nFour");
+        assert_eq!(r_start3["startLine"], 3);
+        assert_eq!(r_start3["endLine"], 4);
+        assert_eq!(r_start3["sliced"], true);
+        assert_eq!(r_start3["truncated"], true);
+
+        // Both startLine and endLine
+        let r_both = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "read_file",
+                &json!({ "path": "specimen.log", "startLine": 2, "endLine": 3 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_both["content"], "Two\nThree");
+        assert_eq!(r_both["sliced"], true);
+        assert_eq!(r_both["charTruncated"], false);
+
+        // Neither -> preserves exact raw file content
+        let r_raw = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "read_file",
+                &json!({ "path": "specimen.log" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_raw["content"], "One\nTwo\nThree\nFour\n");
+        assert_eq!(r_raw["sliced"], false);
+        assert_eq!(r_raw["charTruncated"], false);
+        assert_eq!(r_raw["truncated"], false);
+
+        // Inverted and zero/invalid ranges error clearly
+        assert!(
+            svc.execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "read_file",
+                &json!({ "path": "specimen.log", "startLine": 3, "endLine": 2 }),
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            svc.execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "read_file",
+                &json!({ "path": "specimen.log", "startLine": 0 }),
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            svc.execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "read_file",
+                &json!({ "path": "specimen.log", "endLine": 0 }),
+            )
+            .await
+            .is_err()
+        );
+
+        // Empty file
+        std::fs::write(ws.join("empty.log"), "").unwrap();
+        let r_empty_raw = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "read_file",
+                &json!({ "path": "empty.log" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_empty_raw["content"], "");
+        assert_eq!(r_empty_raw["totalLines"], 0);
+        assert_eq!(r_empty_raw["truncated"], false);
+
+        let r_empty_end = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "read_file",
+                &json!({ "path": "empty.log", "endLine": 2 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_empty_end["content"], "");
+        assert_eq!(r_empty_end["totalLines"], 0);
+        assert_eq!(r_empty_end["sliced"], false);
+
+        // CRLF file: raw preserves CRLF, sliced strips CR cleanly
+        std::fs::write(ws.join("crlf.log"), "One\r\nTwo\r\nThree\r\nFour\r\n").unwrap();
+        let r_crlf_raw = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "read_file",
+                &json!({ "path": "crlf.log" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_crlf_raw["content"], "One\r\nTwo\r\nThree\r\nFour\r\n");
+
+        let r_crlf_end2 = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "read_file",
+                &json!({ "path": "crlf.log", "endLine": 2 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_crlf_end2["content"], "One\nTwo");
+        assert_eq!(r_crlf_end2["totalLines"], 4);
+        assert_eq!(r_crlf_end2["sliced"], true);
+        assert_eq!(r_crlf_end2["charTruncated"], false);
+    }
+
+    #[tokio::test]
+    async fn t17_grep_search_single_file_and_unicode_paths_return_non_empty_resolvable_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("workspace");
+        let unicode_dir = ws.join("中文 目录");
+        std::fs::create_dir_all(&unicode_dir).unwrap();
+        let svc = make_test_tools(tmp.path());
+        let ws_str = ws.to_str().unwrap();
+
+        let specimen = ws.join("specimen.log");
+        std::fs::write(&specimen, "One\nTwo\nThree\nFour\n").unwrap();
+        let unicode_file = unicode_dir.join("note 1.txt");
+        std::fs::write(&unicode_file, "alpha\nTwo unicode\nomega\n").unwrap();
+
+        // Single-file grep_search
+        let single_res = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "grep_search",
+                &json!({ "path": "specimen.log", "pattern": "Two" }),
+            )
+            .await
+            .unwrap();
+        let single_root = single_res["root"].as_str().unwrap();
+        let single_matches = single_res["matches"].as_array().unwrap();
+        assert_eq!(single_matches.len(), 1);
+        let single_file = single_matches[0]["file"].as_str().unwrap();
+        assert_eq!(single_file, "specimen.log");
+        assert_eq!(single_matches[0]["line"], 2);
+        assert_eq!(
+            Path::new(single_root).join(single_file),
+            std::fs::canonicalize(&specimen).unwrap()
+        );
+
+        // Single-file inside Unicode + spaces subdirectory
+        let uni_single = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "grep_search",
+                &json!({ "path": "中文 目录/note 1.txt", "pattern": "Two" }),
+            )
+            .await
+            .unwrap();
+        let uni_root = uni_single["root"].as_str().unwrap();
+        let uni_matches = uni_single["matches"].as_array().unwrap();
+        assert_eq!(uni_matches.len(), 1);
+        let uni_rel = uni_matches[0]["file"].as_str().unwrap();
+        assert_eq!(uni_rel, "note 1.txt");
+        assert_eq!(uni_matches[0]["line"], 2);
+        assert_eq!(
+            Path::new(uni_root).join(uni_rel),
+            std::fs::canonicalize(&unicode_file).unwrap()
+        );
+
+        // Directory grep_search across both files
+        let dir_res = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "grep_search",
+                &json!({ "path": ".", "pattern": "Two" }),
+            )
+            .await
+            .unwrap();
+        let dir_root = dir_res["root"].as_str().unwrap();
+        let dir_matches = dir_res["matches"].as_array().unwrap();
+        assert_eq!(dir_matches.len(), 2);
+        for m in dir_matches {
+            let f = m["file"].as_str().unwrap();
+            assert!(!f.is_empty(), "match file must never be empty");
+            assert_eq!(m["line"], 2);
+            let joined = Path::new(dir_root).join(f);
+            assert!(
+                joined.is_file(),
+                "Path::new(root).join(file) must resolve to real file: {}",
+                joined.display()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn t18_grep_search_include_matches_only_file_name_never_parent_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("workspace.md");
+        let sub_md = ws.join("folder.md");
+        let sub_upper = ws.join("sub");
+        std::fs::create_dir_all(&sub_md).unwrap();
+        std::fs::create_dir_all(&sub_upper).unwrap();
+        let svc = make_test_tools(tmp.path());
+        let ws_str = ws.to_str().unwrap();
+
+        std::fs::write(sub_md.join("note.log"), "abc[ok\n").unwrap();
+        std::fs::write(ws.join("note.md"), "abc[ok\n").unwrap();
+        std::fs::write(sub_upper.join("UPPER.MD"), "abc[ok\n").unwrap();
+
+        let res = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "grep_search",
+                &json!({ "path": ".", "pattern": "abc", "include": ".md" }),
+            )
+            .await
+            .unwrap();
+        let mut matched_files: Vec<String> = res["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["file"].as_str().unwrap().replace('\\', "/"))
+            .collect();
+        matched_files.sort();
+        assert_eq!(
+            matched_files,
+            vec!["note.md".to_string(), "sub/UPPER.MD".to_string()],
+            "folder.md/note.log inside workspace.md must never match include='.md'"
+        );
+    }
+
+    #[tokio::test]
+    async fn t19_grep_search_literal_fallback_preserves_case_sensitivity() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("workspace");
+        std::fs::create_dir_all(&ws).unwrap();
+        let svc = make_test_tools(tmp.path());
+        let ws_str = ws.to_str().unwrap();
+
+        std::fs::write(
+            ws.join("sample.txt"),
+            "abc[ok\nABC[OK\nfoo123bar\nFOO123BAR\n",
+        )
+        .unwrap();
+
+        // Unclosed-bracket literal fallback `ABC[`
+        let lit_default = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "grep_search",
+                &json!({ "path": "sample.txt", "pattern": "ABC[" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(lit_default["matches"].as_array().unwrap().len(), 2);
+
+        let lit_ci = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "grep_search",
+                &json!({ "path": "sample.txt", "pattern": "ABC[", "caseSensitive": false }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(lit_ci["matches"].as_array().unwrap().len(), 2);
+
+        let lit_cs = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "grep_search",
+                &json!({ "path": "sample.txt", "pattern": "ABC[", "caseSensitive": true }),
+            )
+            .await
+            .unwrap();
+        let lit_cs_hits = lit_cs["matches"].as_array().unwrap();
+        assert_eq!(lit_cs_hits.len(), 1);
+        assert_eq!(lit_cs_hits[0]["line"], 2);
+        assert_eq!(lit_cs_hits[0]["text"], "ABC[OK");
+
+        // Valid regex `foo.*bar`
+        let re_default = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "grep_search",
+                &json!({ "path": "sample.txt", "pattern": "foo.*bar" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(re_default["matches"].as_array().unwrap().len(), 2);
+
+        let re_cs = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "grep_search",
+                &json!({ "path": "sample.txt", "pattern": "foo.*bar", "caseSensitive": true }),
+            )
+            .await
+            .unwrap();
+        let re_cs_hits = re_cs["matches"].as_array().unwrap();
+        assert_eq!(re_cs_hits.len(), 1);
+        assert_eq!(re_cs_hits[0]["line"], 3);
+        assert_eq!(re_cs_hits[0]["text"], "foo123bar");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn t20_exec_timeout_returns_structured_failure_and_reaps_child() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("workspace");
+        std::fs::create_dir_all(&ws).unwrap();
+        let svc = make_test_tools(tmp.path());
+        let ws_str = ws.to_str().unwrap();
+
+        // Normal success: `true`
+        let ok_res = svc
+            .execute_builtin_tool("s1", Some(ws_str), "exec", &json!({ "command": "true" }))
+            .await
+            .unwrap();
+        assert_eq!(ok_res["ok"], true);
+        assert_eq!(ok_res["isError"], false);
+        assert_eq!(ok_res["timedOut"], false);
+        assert_eq!(ok_res["exitCode"], 0);
+
+        // Normal non-zero exit: `false`
+        let nonzero_res = svc
+            .execute_builtin_tool("s1", Some(ws_str), "exec", &json!({ "command": "false" }))
+            .await
+            .unwrap();
+        assert_eq!(nonzero_res["ok"], true);
+        assert_eq!(nonzero_res["isError"], false);
+        assert_eq!(nonzero_res["timedOut"], false);
+        assert_eq!(nonzero_res["exitCode"], 1);
+
+        // Timeout: `sleep 2` with timeoutMs: 250
+        let timeout_res = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "exec",
+                &json!({
+                    "command": "/bin/sh",
+                    "args": ["-c", "printf 'partial-out'; sleep 2"],
+                    "timeoutMs": 250
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(timeout_res["ok"], false);
+        assert_eq!(timeout_res["isError"], true);
+        assert_eq!(timeout_res["timedOut"], true);
+        assert_eq!(timeout_res["reason"], "exec_timeout");
+        assert_eq!(timeout_res["exitCode"], -1);
+        assert!(
+            timeout_res["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("250 ms")
+        );
+        assert!(
+            timeout_res["stdout"]
+                .as_str()
+                .unwrap_or("")
+                .contains("partial-out")
+        );
+
+        // Active process list must be empty (child killed & reaped)
+        let proc_list = svc
+            .execute_builtin_tool(
+                "s1",
+                Some(ws_str),
+                "process",
+                &json!({ "action": "list" }),
+            )
+            .await
+            .unwrap();
+        assert!(
+            proc_list["processes"].as_array().unwrap().is_empty(),
+            "timed-out child must be removed from active process list"
+        );
+    }
+
+    #[test]
+    fn b09_and_b10_browser_tool_schemas_publish_scroll_coordinates_and_target_guards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_test_tools(tmp.path());
+        let defs = svc.list_builtin_tool_definitions();
+
+        let find_def = |tool_name: &str| -> &Value {
+            defs.iter()
+                .find(|d| d.pointer("/function/name").and_then(Value::as_str) == Some(tool_name))
+                .unwrap_or_else(|| panic!("missing tool definition `{tool_name}`"))
+        };
+
+        // B10: yo_browser_scroll publishes optional numeric x and y viewport coordinates
+        let scroll = find_def("yo_browser_scroll");
+        assert_eq!(
+            scroll.pointer("/function/parameters/properties/x/type"),
+            Some(&json!("number"))
+        );
+        assert_eq!(
+            scroll.pointer("/function/parameters/properties/y/type"),
+            Some(&json!("number"))
+        );
+        let scroll_required = scroll
+            .pointer("/function/parameters/required")
+            .and_then(Value::as_array)
+            .unwrap();
+        assert!(!scroll_required.contains(&json!("x")));
+        assert!(!scroll_required.contains(&json!("y")));
+        let scroll_desc = scroll
+            .pointer("/function/description")
+            .and_then(Value::as_str)
+            .unwrap();
+        assert!(
+            scroll_desc.contains("viewport center") && scroll_desc.contains("CSS"),
+            "scroll description should explain CSS viewport coordinates & center default: {scroll_desc}"
+        );
+
+        // Programmatic summary also exposes x and y on yo_browser_scroll
+        let summaries = svc.list_programmatic_tool_summaries();
+        let (scroll_summary, scroll_schema) = summaries
+            .iter()
+            .find(|(s, _)| s.get("name").and_then(Value::as_str) == Some("yo_browser_scroll"))
+            .unwrap();
+        let sig = scroll_summary["inputSignature"].as_str().unwrap();
+        assert!(sig.contains("x?: number") && sig.contains("y?: number"));
+        assert!(scroll_schema.pointer("/properties/x").is_some());
+        assert!(scroll_schema.pointer("/properties/y").is_some());
+
+        // B09: yo_browser_click publishes waitForPopupMs + expectedTargetId/expectedTargetGeneration
+        let click = find_def("yo_browser_click");
+        assert_eq!(
+            click.pointer("/function/parameters/properties/waitForPopupMs/type"),
+            Some(&json!("integer"))
+        );
+        assert_eq!(
+            click.pointer("/function/parameters/properties/expectedTargetId/type"),
+            Some(&json!("string"))
+        );
+        assert_eq!(
+            click.pointer("/function/parameters/properties/expectedTargetGeneration/type"),
+            Some(&json!("integer"))
+        );
+
+        // B09: yo_browser_evaluate & yo_browser_get_content publish expectedTargetId/expectedTargetGeneration
+        for name in ["yo_browser_evaluate", "yo_browser_get_content"] {
+            let def = find_def(name);
+            assert_eq!(
+                def.pointer("/function/parameters/properties/expectedTargetId/type"),
+                Some(&json!("string")),
+                "{name} missing expectedTargetId"
+            );
+            assert_eq!(
+                def.pointer("/function/parameters/properties/expectedTargetGeneration/type"),
+                Some(&json!("integer")),
+                "{name} missing expectedTargetGeneration"
+            );
+        }
     }
 }

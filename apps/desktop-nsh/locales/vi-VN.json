@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "Ghi âm cục bộ không có sẵn ở đây",
       "workspaceUnavailableTooltip": "Thư mục không tồn tại hoặc không thể truy cập: %{path}"
     },
+    "interaction": {
+      "interrupted": "Đã gián đoạn",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "Ứng dụng đã đóng trước khi bạn trả lời.",
+        "permission_interrupted": "Ứng dụng đã đóng trước khi quyền được xác nhận.",
+        "turn_interrupted": "Phản hồi đã bị gián đoạn trước khi hoàn tất."
+      }
+    },
     "memory": {
       "actions": {
         "edit": "Sửa",
@@ -529,6 +537,12 @@
         },
         "title": "Cộng tác chủ động"
       }
+    },
+    "outputTruncated": {
+      "continue": "Tiếp tục",
+      "generic": "Phản hồi đã bị cắt ngắn trước khi hoàn tất.",
+      "maxTokens": "Đã đạt giới hạn độ dài đầu ra.",
+      "maxTurnRequests": "Đã đạt giới hạn yêu cầu trong một lượt."
     },
     "pendingInput": {
       "attachmentsOnly": "Tệp đính kèm %{count}",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} subagent",
         "unnamedTask": "Nhiệm vụ không tên"
       },
-      "title": "Cuộc gọi công cụ"
+      "title": "Cuộc gọi công cụ",
+      "unconfirmed": "Chưa xác nhận"
     },
     "topbar": {
       "backToParent": "Quay lại trang gốc",

@@ -210,7 +210,8 @@
         "waiting_permission": "İzin bekleniyor",
         "waiting_question": "Giriş bekleniyor"
       }
-    }
+    },
+    "unconfirmed": "Onaylanmadı"
   },
   "mode": {
     "current": "Geçerli mod: {mode}",
@@ -786,5 +787,19 @@
       "command": "Komut",
       "mention": "Bahsetme"
     }
+  },
+  "interaction": {
+    "interrupted": "Kesildi",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "Yanıtınızdan önce uygulama kapandı.",
+      "permission_interrupted": "İzin onaylanmadan önce uygulama kapandı.",
+      "turn_interrupted": "Yanıt tamamlanmadan önce kesildi."
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "Çıktı sınırına ulaşıldı.",
+    "maxTurnRequests": "Tur istek sınırına ulaşıldı.",
+    "generic": "Yanıt tamamlanmadan önce kesildi.",
+    "continue": "Devam et"
   }
 }

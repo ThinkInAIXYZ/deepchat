@@ -1,13 +1,7 @@
-import { Text, token, View, type JSX } from 'nsh'
-import {
-  Menu as BaseMenu,
-  MenuItem as BaseMenuItem,
-  MenuSeparator as BaseMenuSeparator,
-  type Align,
-  type Placement
-} from 'nsh/base'
-import { nativeMaterialEnabled, nativePopoverGlassStyle, nativePopoverMacos } from '../stores/app'
+import { signal, Text, token, View, type JSX } from 'nsh'
+import { Button as BaseButton, type Align, type Placement } from 'nsh/base'
 import { Icon, type IconName } from './Icon'
+import { Popover } from './Popover'
 
 export interface DropdownItem {
   id: string
@@ -28,36 +22,45 @@ export interface DropdownMenuProps {
   items: DropdownItem[]
   placement?: Placement
   align?: Align
+  popupTestID?: string
+  itemTestIDPrefix?: string
 }
 
 export function DropdownMenu(props: DropdownMenuProps) {
+  const open = signal(false)
+
   return (
-    <BaseMenu
+    <Popover
+      open={open()}
       placement={props.placement ?? 'bottom'}
       align={props.align ?? 'end'}
-      popupClass={
-        nativeMaterialEnabled()
-          ? 'min-w-44 rounded-xl border p-1 transition-[opacity,transform] duration-150 ease-out'
-          : 'min-w-44 rounded-lg border border-border bg-popover p-1 transition-[opacity,transform] duration-150 ease-out'
-      }
-      popupMacos={nativePopoverMacos()}
-      popupStyle={nativePopoverGlassStyle(12)}
-      popupStartingClass="opacity-0 scale-95"
-      popupEndingClass="opacity-0 scale-95"
+      offset={4}
+      margin={8}
+      triggerRole="button"
+      popupTestID={props.popupTestID}
+      popupClass="min-w-44 p-1"
+      onOpenChange={(next) => open.set(next)}
       trigger={props.trigger}
     >
-      <View class="gap-0.5">
-        <Each of={props.items}>
+      <View role="menu" class="gap-0.5">
+        <Each of={props.items} key={(item) => item.id}>
           {(item) => (
             <View>
               <If when={Boolean(item().separatorBefore)}>
-                <BaseMenuSeparator class="my-1 h-px bg-border/70" />
+                <View class="my-1 h-px bg-border/70" />
               </If>
-              <BaseMenuItem
+              <BaseButton
+                testID={
+                  props.itemTestIDPrefix ? `${props.itemTestIDPrefix}-${item().id}` : undefined
+                }
+                role="menuitem"
                 disabled={item().disabled}
-                destructive={item().destructive}
-                onSelect={() => item().onSelect()}
-                class="flex-row items-center justify-between gap-2 rounded-md px-2.5 py-1.5 hover:bg-accent disabled:opacity-45"
+                onPress={() => {
+                  if (item().disabled) return
+                  open.set(false)
+                  item().onSelect()
+                }}
+                class="w-full flex-row items-center justify-between gap-2 rounded-md px-2.5 py-1.5 hover:bg-accent focus:bg-accent disabled:opacity-45"
                 style={{ borderCurve: 'continuous' }}
               >
                 <View class="flex-row items-center gap-2">
@@ -83,11 +86,11 @@ export function DropdownMenu(props: DropdownMenuProps) {
                 <If when={Boolean(item().shortcut)}>
                   <Text class="text-xs text-muted-foreground">{item().shortcut}</Text>
                 </If>
-              </BaseMenuItem>
+              </BaseButton>
             </View>
           )}
         </Each>
       </View>
-    </BaseMenu>
+    </Popover>
   )
 }

@@ -210,7 +210,8 @@
         "waiting_permission": "Wartet auf Berechtigung",
         "waiting_question": "Wartet auf Eingabe"
       }
-    }
+    },
+    "unconfirmed": "Unbestätigt"
   },
   "mode": {
     "current": "Aktueller Modus: {mode}",
@@ -786,5 +787,19 @@
       "command": "Befehl",
       "mention": "Erwähnung"
     }
+  },
+  "interaction": {
+    "interrupted": "Unterbrochen",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "Die App wurde vor Ihrer Antwort geschlossen.",
+      "permission_interrupted": "Die App wurde vor der Berechtigungsentscheidung geschlossen.",
+      "turn_interrupted": "Die Antwort wurde vor dem Abschluss unterbrochen."
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "Ausgabelimit erreicht.",
+    "maxTurnRequests": "Anfragelimit für diese Runde erreicht.",
+    "generic": "Die Antwort wurde vor dem Abschluss abgeschnitten.",
+    "continue": "Fortfahren"
   }
 }

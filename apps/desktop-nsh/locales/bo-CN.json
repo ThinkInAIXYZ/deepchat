@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "ད་ལྟའི་ཁོར་ཡུག་གིས་རང་འཕྲུལ་སྒྲ་ཕབ་ལ་རྒྱབ་སྐྱོར་མི་བྱེད།",
       "workspaceUnavailableTooltip": "དཀར་ཆག་མེད་པའམ་འཛུལ་སྤྱོད་མི་ཐུབ། %{path}"
     },
+    "interaction": {
+      "interrupted": "བར་ཆད་བྱུང་།",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "ཁྱེད་ཀྱིས་ལན་མ་བཏབ་གོང་མཉེན་ཆས་ཁ་བརྒྱབ་སོང་།",
+        "permission_interrupted": "དབང་ཆ་གཏན་འཁེལ་མ་བྱུང་གོང་མཉེན་ཆས་ཁ་བརྒྱབ་སོང་།",
+        "turn_interrupted": "ལན་འདེབས་མ་ཚར་གོང་བར་ཆད་བྱུང་།"
+      }
+    },
     "memory": {
       "actions": {
         "edit": "བཟོ་བཅོས།",
@@ -529,6 +537,12 @@
         },
         "title": "རང་འགུལ་གྱི་མཉམ་ལས།"
       }
+    },
+    "outputTruncated": {
+      "continue": "མུ་མཐུད།",
+      "generic": "ལན་འདེབས་མ་ཚར་གོང་བཅད་ཟིན།",
+      "maxTokens": "ཕྱིར་འདོན་རིང་ཚད་ཀྱི་ཚད་བཀག་ལ་སླེབས་སོང་།",
+      "maxTurnRequests": "ཐེངས་གཅིག་གི་རེ་འདུན་ཚད་བཀག་ལ་སླེབས་སོང་།"
     },
     "pendingInput": {
       "attachmentsOnly": "%{count} ཟུར་བཀོད་ཡིག་ཆ།",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · ཡན་ལག་ལས་རོགས་ %{count}",
         "unnamedTask": "མིང་མ་བཀོད་པའི་ལས་འགན།"
       },
-      "title": "ལག་ཆ་འབོད་སྐུལ་"
+      "title": "ལག་ཆ་འབོད་སྐུལ་",
+      "unconfirmed": "གཏན་འཁེལ་མ་བྱུང་།"
     },
     "topbar": {
       "backToParent": "ཁྱིམ་བདག་གི་གྲོས་ཚོགས་ལ་ཕྱིར་ལོག",

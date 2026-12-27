@@ -725,33 +725,64 @@ test('keeps composer config popover inside viewport bounds across window sizes a
       [880, 600, 'GPT'],
       [1200, 800, 'NotFound']
     ] as const) {
+      const waitStep = async (step: string, predicate: () => boolean) => {
+        try {
+          await app.waitUntil(predicate)
+        } catch (err) {
+          const searchVal = app.shows('id:composer-model-search')
+            ? app.value('id:composer-model-search')
+            : '<unmounted>'
+          throw new Error(
+            `[U05 ${materialLabel} ${w}x${h} query=${query}] ${step} timed out ` +
+              `(modelPopover=${app.shows('id:composer-model-popover')}, ` +
+              `configPopover=${app.shows('id:composer-config-popover')}, ` +
+              `searchVal=${JSON.stringify(searchVal)}): ${err instanceof Error ? err.message : String(err)}`
+          )
+        }
+      }
+
       await app.setViewport(w, h)
       await app.press('id:composer-config-btn')
-      await app.waitUntil(() => {
+      await waitStep('open config popover inside viewport', () => {
         const box = app.layout('id:composer-config-popover')
         return Boolean(
           box && box.width > 200 && box.height > 80 && box.y >= 0 && box.y + box.height <= h + 1
         )
       })
       await app.press('id:composer-config-btn')
-      await app.waitUntil(() => !app.shows('id:composer-config-popover'))
+      await waitStep('close config popover', () => !app.shows('id:composer-config-popover'))
 
       await app.press('id:composer-model-select')
-      await app.waitUntil(() => {
+      await waitStep('open model search popover', () => {
         const box = app.layout('id:composer-model-search')
         return Boolean(box && box.width > 100 && box.height > 10)
       })
+      await waitStep(
+        'clear previous search on open',
+        () => app.value('id:composer-model-search') === ''
+      )
       await app.type('id:composer-model-search', query)
-      await app.waitUntil(() => app.value('id:composer-model-search') === query)
+      await waitStep(
+        'apply typed model search query',
+        () => app.value('id:composer-model-search') === query
+      )
       if (query === 'Claude') {
-        await app.waitUntil(() => app.shows('id:model-option-anthropic-claude-sonnet-4-5'))
+        await waitStep('show Claude option', () =>
+          app.shows('id:model-option-anthropic-claude-sonnet-4-5')
+        )
       } else if (query === 'GPT') {
-        await app.waitUntil(() => app.shows('id:model-option-openai-gpt-5'))
+        await waitStep('show GPT option', () => app.shows('id:model-option-openai-gpt-5'))
       } else {
-        await app.waitUntil(() => !app.shows('id:model-option-openai-gpt-5'))
+        await waitStep(
+          'hide unmatched models for NotFound',
+          () => !app.shows('id:model-option-openai-gpt-5')
+        )
       }
       await app.keyboard.press('Escape')
-      await app.waitUntil(() => !app.shows('id:composer-model-popover'))
+      await waitStep(
+        'close model popover on Escape while search input focused',
+        () => !app.shows('id:composer-model-popover')
+      )
     }
   }
 })
@@ -1451,4 +1482,183 @@ test('toggles native vibrancy & Liquid Glass preference in General Settings and 
   await app.press('id:native-material-switch')
   await app.waitUntil(() => app.accessibility('id:native-material-switch')?.checked === 'true')
   await app.waitUntil(() => app.storage()['deepchat.nativeMaterialEnabled'] === '1')
+})
+
+test('renders clean localized interrupted ask_user and permission recovery without Denied or raw reason codes (T21)', async () => {
+  for (const spec of [
+    {
+      locale: 'en-US',
+      interrupted: 'Interrupted',
+      questionReason: 'App closed before your answer.',
+      permissionReason: 'App closed before permission was resolved.',
+      genericReason: 'Response was interrupted before completion.',
+      permissionDenied: 'Permission denied',
+      questionRejected: 'Rejected'
+    },
+    {
+      locale: 'zh-CN',
+      interrupted: '已中断',
+      questionReason: '等待回答时应用已关闭。',
+      permissionReason: '等待权限确认时应用已关闭。',
+      genericReason: '回复在完成前已中断。',
+      permissionDenied: '权限已拒绝',
+      questionRejected: '已拒绝'
+    }
+  ] as const) {
+    await using app = await open('./src/TestApp.tsx', {
+      platform: 'macos',
+      width: 1200,
+      height: 820,
+      locale: spec.locale,
+      storage: {
+        'deepchat.nsh.test.locale': spec.locale,
+        'deepchat.nsh.test.seedInterruptedInteractions': '1'
+      }
+    })
+
+    await app.waitUntil(() => app.shows('id:chat-interaction-dock-interrupted'))
+    await app.waitUntil(() => app.shows('id:inline-question-interrupted-q-restarted'))
+    await app.waitUntil(() => app.shows('id:inline-permission-interrupted-perm-int-1'))
+
+    const visible = app.texts()
+    // Localized interrupted badge + reason messages shown cleanly
+    expect(visible.some((line) => line === spec.interrupted)).toBe(true)
+    expect(visible.some((line) => line.includes(spec.questionReason))).toBe(true)
+    expect(visible.some((line) => line.includes(spec.permissionReason))).toBe(true)
+    expect(visible.some((line) => line.includes(spec.genericReason))).toBe(true)
+
+    // NEVER leak raw snake_case reason codes into visible UI text
+    expect(visible.some((line) => line.includes('app_restarted_while_waiting_for_answer'))).toBe(
+      false
+    )
+    expect(visible.some((line) => line.includes('permission_interrupted'))).toBe(false)
+    expect(visible.some((line) => line.includes('unexpected_internal_code'))).toBe(false)
+
+    // Interrupted permission never shows Permission denied; fallback error is suppressed
+    expect(visible.some((line) => line.includes(spec.permissionDenied))).toBe(false)
+    expect(app.shows('id:message-error-fallback-t21-a-1')).toBe(false)
+
+    // Interrupted question shows ONE Retry action while dock owns it (deduplicated)
+    // and non-recoverable interrupted question hides Retry
+    expect(app.shows('id:native-question-retry-q-restarted')).toBe(true)
+    expect(app.shows('id:inline-question-retry-q-restarted')).toBe(false)
+    expect(app.shows('id:inline-question-retry-q-unknown')).toBe(false)
+
+    // Explicitly answered and explicitly denied questions remain accurate
+    expect(app.shows('id:inline-question-resolved-q-answered')).toBe(true)
+    expect(visible.some((line) => line.includes('Plum'))).toBe(true)
+    expect(app.shows('id:inline-question-resolved-q-denied')).toBe(true)
+    expect(visible.some((line) => line.includes(spec.questionRejected))).toBe(true)
+
+    // Dismissing the bottom dock exposes the inline Retry button on the interrupted card cleanly
+    await app.press('id:chat-interaction-dock-interrupted-dismiss-btn')
+    await app.waitUntil(() => !app.shows('id:chat-interaction-dock-interrupted'))
+    await app.waitUntil(() => app.shows('id:inline-question-retry-q-restarted'))
+  }
+})
+
+test('renders unconfirmed ACP tool calls distinctly and shows truncation footer with Continue action (A25 / A26)', async () => {
+  for (const spec of [
+    {
+      locale: 'en-US',
+      unconfirmed: 'Unconfirmed',
+      completed: 'Done',
+      maxTokens: 'Output limit reached.',
+      maxTurnRequests: 'Turn request limit reached.',
+      continueLabel: 'Continue',
+      continueMessage: 'Continue from where you left off.'
+    },
+    {
+      locale: 'zh-CN',
+      unconfirmed: '结果未确认',
+      completed: '完成',
+      maxTokens: '已达到输出长度上限。',
+      maxTurnRequests: '已达到单轮请求上限。',
+      continueLabel: '继续',
+      continueMessage: '请从刚才停下的地方继续。'
+    }
+  ] as const) {
+    await using app = await open('./src/TestApp.tsx', {
+      platform: 'macos',
+      width: 1200,
+      height: 820,
+      locale: spec.locale,
+      storage: {
+        'deepchat.nsh.test.locale': spec.locale,
+        'deepchat.nsh.test.seedAcpToolAndTruncation': '1'
+      }
+    })
+
+    await app.waitUntil(() => app.shows('id:tool-call-unconfirmed-tc-unconfirmed-1'))
+    await app.waitUntil(() => app.shows('id:output-truncated-action-act-trunc-tokens'))
+    await app.waitUntil(() => app.shows('id:output-truncated-action-act-trunc-turns'))
+
+    // A25: unconfirmed tool call shows localized Unconfirmed label and NEVER "Completed"
+    expect(app.shows(`id:tool-call-trigger-tc-unconfirmed-1 >> text:${spec.unconfirmed}`)).toBe(
+      true
+    )
+    expect(app.shows(`id:tool-call-trigger-tc-unconfirmed-1 >> text:${spec.completed}`)).toBe(false)
+    // Confirmed tool call on normal message still shows finished
+    expect(app.shows(`id:tool-call-trigger-tc-confirmed >> text:${spec.completed}`)).toBe(true)
+
+    // A26: normal end_turn message shows zero truncation notice
+    expect(
+      app.shows('id:message-assistant-acp-a-normal >> id:output-truncated-action-acp-a-normal-meta')
+    ).toBe(false)
+
+    // Both max_tokens and max_turn_requests show localized notice + Continue button
+    expect(app.shows(`id:output-truncated-action-act-trunc-tokens >> text:${spec.maxTokens}`)).toBe(
+      true
+    )
+    expect(
+      app.shows(`id:output-truncated-action-act-trunc-turns >> text:${spec.maxTurnRequests}`)
+    ).toBe(true)
+    expect(app.shows('id:output-truncated-continue-act-trunc-turns')).toBe(true)
+
+    // Clicking Continue sends the localized continuation prompt cleanly
+    await app.press('id:output-truncated-continue-act-trunc-turns')
+    await app.waitUntil(() => app.texts().some((line) => line.includes(spec.continueMessage)))
+  }
+})
+
+test('opens new-thread-agent-selector reliably across 6+ Escape cycles and selects ACP agent without duplicate sessions (U08)', async () => {
+  await using app = await open('./src/TestApp.tsx', {
+    platform: 'macos',
+    width: 1200,
+    height: 800,
+    storage: {
+      'deepchat.nsh.test.seedAcpAgent': '1'
+    }
+  })
+
+  await app.waitUntil(() => app.shows('id:new-thread-agent-selector'))
+
+  // 6 consecutive open -> verify enabled ACP candidate -> Escape -> closed cycles
+  for (let cycle = 1; cycle <= 6; cycle += 1) {
+    await app.press('id:new-thread-agent-selector')
+    try {
+      await app.waitUntil(
+        () =>
+          app.shows('id:new-thread-agent-menu') && app.shows('id:new-thread-agent-option-qa-agent')
+      )
+    } catch (err) {
+      throw new Error(
+        `[U08 cycle ${cycle}] agent selector did not display QA Agent ` +
+          `(menu=${app.shows('id:new-thread-agent-menu')}): ${err instanceof Error ? err.message : String(err)}`
+      )
+    }
+    expect(app.texts().some((line) => line === 'DeepChat')).toBe(true)
+    expect(app.texts().some((line) => line === 'QA Agent')).toBe(true)
+
+    await app.keyboard.press('Escape')
+    await app.waitUntil(() => !app.shows('id:new-thread-agent-menu'))
+  }
+
+  // Selecting QA Agent updates the selector without creating duplicate sessions
+  await app.press('id:new-thread-agent-selector')
+  await app.waitUntil(() => app.shows('id:new-thread-agent-option-qa-agent'))
+  await app.press('id:new-thread-agent-option-qa-agent')
+  await app.waitUntil(() => !app.shows('id:new-thread-agent-menu'))
+  await app.waitUntil(() => app.shows('id:new-thread-agent-selector >> text:QA Agent'))
+  expect(app.shows('id:new-thread-view')).toBe(true)
 })

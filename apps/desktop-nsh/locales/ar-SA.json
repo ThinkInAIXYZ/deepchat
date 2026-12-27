@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "التسجيل المحلي غير متاح هنا.",
       "workspaceUnavailableTooltip": "المجلد غير موجود أو يتعذّر الوصول إليه: %{path}"
     },
+    "interaction": {
+      "interrupted": "تمت المقاطعة",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "أُغلق التطبيق قبل تلقي إجابتك.",
+        "permission_interrupted": "أُغلق التطبيق قبل البت في الإذن.",
+        "turn_interrupted": "انقطعت الاستجابة قبل اكتمالها."
+      }
+    },
     "memory": {
       "actions": {
         "edit": "تعديل",
@@ -529,6 +537,12 @@
         },
         "title": "التعاون الاستباقي"
       }
+    },
+    "outputTruncated": {
+      "continue": "متابعة",
+      "generic": "تم اقتطاع الاستجابة قبل اكتمالها.",
+      "maxTokens": "تم بلوغ حد طول المخرجات.",
+      "maxTurnRequests": "تم بلوغ حد الطلبات في هذه الجولة."
     },
     "pendingInput": {
       "attachmentsOnly": "عدد المرفقات: %{count}",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · عدد الوكلاء الفرعيين: %{count}",
         "unnamedTask": "مهمة بلا اسم"
       },
-      "title": "استدعاء أداة"
+      "title": "استدعاء أداة",
+      "unconfirmed": "غير مؤكد"
     },
     "topbar": {
       "backToParent": "العودة إلى الأصل",

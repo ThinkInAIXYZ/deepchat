@@ -193,7 +193,8 @@
         "waiting_question": "Afventer input"
       }
     },
-    "title": "Værktøjsopkald"
+    "title": "Værktøjsopkald",
+    "unconfirmed": "Ubekræftet"
   },
   "mode": {
     "acpAgent": "ACP-agent",
@@ -786,5 +787,19 @@
       "command": "Kommando",
       "mention": "Omtale"
     }
+  },
+  "interaction": {
+    "interrupted": "Afbrudt",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "Appen lukkede før dit svar.",
+      "permission_interrupted": "Appen lukkede før tilladelsen blev afklaret.",
+      "turn_interrupted": "Svaret blev afbrudt før færdiggørelse."
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "Outputgrænsen blev nået.",
+    "maxTurnRequests": "Anmodningsgrænsen for turen blev nået.",
+    "generic": "Svaret blev afkortet før færdiggørelse.",
+    "continue": "Fortsæt"
   }
 }

@@ -42,6 +42,7 @@ import {
   uiFontScale
 } from '../../../stores/app'
 import {
+  activeInterruptedQuestion,
   activePendingInteraction,
   activeSearchMatches,
   chatSearchActiveIndex,
@@ -57,6 +58,7 @@ import {
   resolveAgentOrModelDisplayName,
   retryAssistantMessage,
   selectedVariantByMessageId,
+  sendChatMessage,
   shouldRenderAssistantErrorFallback,
   type ChatMessageBlock,
   type ChatMessageItem
@@ -77,7 +79,11 @@ import {
   tr,
   type IconName
 } from '../../../ui'
-import { formatPermissionDescription } from '../../cli/ToolInteractionBlocks'
+import {
+  formatInterruptedReason,
+  formatPermissionDescription,
+  isInteractionInterrupted
+} from '../../cli/ToolInteractionBlocks'
 import { openMessageTraceDialog } from '../../inspector/TraceDialog'
 import { McpToolAppEmbed } from '../../mcp/McpAppView'
 import { openMessageMemoryImpact } from '../../settings/components/MessageMemoryImpactDialog'
@@ -996,6 +1002,10 @@ export function ToolCallBlock(props: {
 }) {
   const expanded = signal(false)
   const isError = () => props.block.status === 'error'
+  const isUnconfirmed = () =>
+    props.block.status === 'unconfirmed' ||
+    Boolean(props.block.unconfirmed) ||
+    Boolean(props.block.interaction?.unconfirmed)
   const isRunning = () => props.block.status === 'streaming' || props.block.status === 'pending'
   const summary = () => summarizeToolArgs(props.block.toolArgs)
 
@@ -1034,14 +1044,24 @@ export function ToolCallBlock(props: {
           class="h-7 flex-row items-center gap-2 rounded-md border border-border bg-card px-2.5 transition-colors duration-150 hover:bg-accent self-start"
           style={{ maxWidth: 680 }}
         >
-          <If when={!isError() && isRunning()}>
+          <If when={!isError() && !isUnconfirmed() && isRunning()}>
             <Spinner size={13} color={token('muted-foreground')} />
           </If>
-          <If when={isError() || !isRunning()}>
+          <If when={isError() || isUnconfirmed() || !isRunning()}>
             <Icon
-              name={isError() ? 'circle-alert' : resolveToolIcon(props.block.toolName)}
+              name={
+                isError() || isUnconfirmed()
+                  ? 'circle-alert'
+                  : resolveToolIcon(props.block.toolName)
+              }
               size={14}
-              color={isError() ? token('destructive') : token('muted-foreground')}
+              color={
+                isError()
+                  ? token('destructive')
+                  : isUnconfirmed()
+                    ? token('warning')
+                    : token('muted-foreground')
+              }
             />
           </If>
           <Text class="text-xs font-medium text-card-foreground truncate" style={{ maxWidth: 280 }}>
@@ -1055,12 +1075,17 @@ export function ToolCallBlock(props: {
           <If when={isError()}>
             <Text class="text-xs text-destructive">{tr('toolCall.failed')}</Text>
           </If>
-          <If when={!isError() && isRunning()}>
+          <If when={!isError() && isUnconfirmed()}>
+            <Text testID={`tool-call-unconfirmed-${props.block.id}`} class="text-xs text-warning">
+              {tr('chat.toolCall.unconfirmed')}
+            </Text>
+          </If>
+          <If when={!isError() && !isUnconfirmed() && isRunning()}>
             <Text class="text-xs text-muted-foreground animate-pulse">
               {tr('toolCall.response')}
             </Text>
           </If>
-          <If when={!isError() && !isRunning()}>
+          <If when={!isError() && !isUnconfirmed() && !isRunning()}>
             <Text class="text-xs text-muted-foreground">{tr('toolCall.end')}</Text>
           </If>
           <RotatingChevron expanded={expanded()} />
@@ -1338,6 +1363,14 @@ export function MessageBlockRenderer(props: {
     return Boolean(active && active.blockId === props.block.id)
   }
 
+  const questionToolId = () => props.block.questionId ?? props.block.toolId ?? props.block.id
+  const dockOwnsInterruptedQuestion = () => {
+    const active = activeInterruptedQuestion()
+    return Boolean(
+      active && active.messageId === props.messageId && active.toolCallId === questionToolId()
+    )
+  }
+
   return (
     <View
       class={
@@ -1425,33 +1458,70 @@ export function MessageBlockRenderer(props: {
             props.block.interaction?.needsUserAction === false || props.block.status !== 'pending'
           }
         >
-          <View
-            testID={`inline-permission-resolved-${props.block.toolId ?? props.block.id}`}
-            class="flex-row items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 self-start"
-            style={{ maxWidth: 680 }}
-          >
-            <Icon
-              name={props.block.status === 'success' ? 'shield-check' : 'shield-alert'}
-              size={14}
-              color={props.block.status === 'success' ? token('success') : token('destructive')}
-            />
-            <Text
-              class={
-                props.block.status === 'success'
-                  ? 'text-xs font-medium text-success'
-                  : 'text-xs font-medium text-destructive'
-              }
+          <If when={isInteractionInterrupted(props.block)}>
+            <View
+              testID={`inline-permission-interrupted-${props.block.toolId ?? props.block.id}`}
+              class="rounded-lg border border-warning/50 bg-warning-bg px-3 py-2 gap-1.5 self-start"
+              style={{ maxWidth: 680 }}
             >
-              {props.block.status === 'success'
-                ? tr('components.messageBlockPermissionRequest.granted')
-                : tr('components.messageBlockPermissionRequest.denied')}
-            </Text>
-            <If when={Boolean(props.block.toolName)}>
-              <Text class="text-xs text-muted-foreground truncate" style={{ maxWidth: 260 }}>
-                {props.block.toolName}
+              <View class="flex-row items-center gap-2 flex-wrap">
+                <Badge label={tr('chat.interaction.interrupted')} variant="warning" />
+                <Text class="text-xs text-muted-foreground">
+                  {formatInterruptedReason(
+                    props.block.interaction?.interruptedReason,
+                    'permission'
+                  )}
+                </Text>
+                <If when={Boolean(props.block.toolName)}>
+                  <Text class="text-xs text-muted-foreground truncate" style={{ maxWidth: 220 }}>
+                    {props.block.toolName}
+                  </Text>
+                </If>
+              </View>
+              <If when={Boolean(props.onRetry) && props.block.interaction?.recoverable !== false}>
+                <View class="flex-row items-center gap-1.5">
+                  <Button
+                    testID={`inline-permission-retry-${props.block.toolId ?? props.block.id}`}
+                    variant="outline"
+                    size="sm"
+                    icon="refresh-cw"
+                    disabled={isActiveStreaming()}
+                    label={tr('common.retry')}
+                    onPress={() => props.onRetry?.()}
+                  />
+                </View>
+              </If>
+            </View>
+          </If>
+          <If when={!isInteractionInterrupted(props.block)}>
+            <View
+              testID={`inline-permission-resolved-${props.block.toolId ?? props.block.id}`}
+              class="flex-row items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 self-start"
+              style={{ maxWidth: 680 }}
+            >
+              <Icon
+                name={props.block.status === 'success' ? 'shield-check' : 'shield-alert'}
+                size={14}
+                color={props.block.status === 'success' ? token('success') : token('destructive')}
+              />
+              <Text
+                class={
+                  props.block.status === 'success'
+                    ? 'text-xs font-medium text-success'
+                    : 'text-xs font-medium text-destructive'
+                }
+              >
+                {props.block.status === 'success'
+                  ? tr('components.messageBlockPermissionRequest.granted')
+                  : tr('components.messageBlockPermissionRequest.denied')}
               </Text>
-            </If>
-          </View>
+              <If when={Boolean(props.block.toolName)}>
+                <Text class="text-xs text-muted-foreground truncate" style={{ maxWidth: 260 }}>
+                  {props.block.toolName}
+                </Text>
+              </If>
+            </View>
+          </If>
         </If>
       </If>
 
@@ -1484,32 +1554,92 @@ export function MessageBlockRenderer(props: {
             props.block.interaction?.needsUserAction === false || props.block.status !== 'pending'
           }
         >
-          <View
-            testID={`inline-question-resolved-${props.block.questionId ?? props.block.toolId ?? props.block.id}`}
-            class="rounded-lg border border-border bg-card px-3 py-2 gap-1 self-start"
-            style={{ maxWidth: 680 }}
-          >
-            <If when={Boolean(props.block.interaction?.answerText)}>
-              <View class="flex-row items-center gap-1.5">
-                <Icon name="check" size={13} color={token('muted-foreground')} />
-                <Text class="text-xs font-medium text-muted-foreground">
-                  {tr('components.messageBlockQuestionRequest.answerLabel')}
-                </Text>
+          <If when={isInteractionInterrupted(props.block)}>
+            <View
+              testID={`inline-question-interrupted-${questionToolId()}`}
+              class="rounded-lg border border-warning/50 bg-warning-bg px-3 py-2 gap-1.5 self-start"
+              style={{ maxWidth: 680 }}
+            >
+              <View class="flex-row items-center gap-2 flex-wrap">
+                <Badge label={tr('chat.interaction.interrupted')} variant="warning" />
+                <If when={!dockOwnsInterruptedQuestion()}>
+                  <Text class="text-xs text-muted-foreground">
+                    {formatInterruptedReason(
+                      props.block.interaction?.interruptedReason,
+                      'question'
+                    )}
+                  </Text>
+                </If>
+                <If
+                  when={
+                    dockOwnsInterruptedQuestion() &&
+                    Boolean(props.block.interaction?.questionHeader)
+                  }
+                >
+                  <Text class="text-xs text-muted-foreground truncate" style={{ maxWidth: 320 }}>
+                    {props.block.interaction!.questionHeader}
+                  </Text>
+                </If>
               </View>
-              <Text class="text-xs text-foreground">{props.block.interaction!.answerText}</Text>
-            </If>
-            <If when={!props.block.interaction?.answerText}>
-              <Badge
-                label={tr('components.messageBlockQuestionRequest.rejected')}
-                variant="outline"
-              />
-            </If>
-          </View>
+              <If
+                when={
+                  !dockOwnsInterruptedQuestion() &&
+                  Boolean(props.onRetry) &&
+                  props.block.interaction?.recoverable !== false
+                }
+              >
+                <View class="flex-row items-center gap-1.5">
+                  <Button
+                    testID={`inline-question-retry-${questionToolId()}`}
+                    variant="outline"
+                    size="sm"
+                    icon="refresh-cw"
+                    disabled={isActiveStreaming()}
+                    label={tr('common.retry')}
+                    onPress={() => props.onRetry?.()}
+                  />
+                </View>
+              </If>
+            </View>
+          </If>
+          <If when={!isInteractionInterrupted(props.block)}>
+            <View
+              testID={`inline-question-resolved-${props.block.questionId ?? props.block.toolId ?? props.block.id}`}
+              class="rounded-lg border border-border bg-card px-3 py-2 gap-1 self-start"
+              style={{ maxWidth: 680 }}
+            >
+              <If when={Boolean(props.block.interaction?.answerText)}>
+                <View class="flex-row items-center gap-1.5">
+                  <Icon name="check" size={13} color={token('muted-foreground')} />
+                  <Text class="text-xs font-medium text-muted-foreground">
+                    {tr('components.messageBlockQuestionRequest.answerLabel')}
+                  </Text>
+                </View>
+                <Text class="text-xs text-foreground">{props.block.interaction!.answerText}</Text>
+              </If>
+              <If when={!props.block.interaction?.answerText}>
+                <Badge
+                  label={tr('components.messageBlockQuestionRequest.rejected')}
+                  variant="outline"
+                />
+              </If>
+            </View>
+          </If>
         </If>
       </If>
 
       <If when={props.block.type === 'action' && props.block.actionType === 'rate_limit'}>
         <RetryActionBlock block={props.block} />
+      </If>
+
+      <If when={props.block.type === 'action' && props.block.actionType === 'output_truncated'}>
+        <OutputTruncatedNotice
+          id={props.block.id}
+          stopReason={props.block.truncationInfo?.stopReason ?? props.block.interaction?.stopReason}
+          canContinue={
+            props.block.truncationInfo?.canContinue ?? props.block.interaction?.canContinue ?? true
+          }
+        />
       </If>
 
       <If when={props.block.type === 'image'}>
@@ -1560,6 +1690,52 @@ export function MessageBlockRenderer(props: {
             </If>
           </View>
         </View>
+      </If>
+    </View>
+  )
+}
+
+function OutputTruncatedNotice(props: { id: string; stopReason?: string; canContinue?: boolean }) {
+  const continuing = signal(false)
+
+  const noticeText = () => {
+    if (props.stopReason === 'max_tokens') {
+      return tr('chat.outputTruncated.maxTokens')
+    }
+    if (props.stopReason === 'max_turn_requests') {
+      return tr('chat.outputTruncated.maxTurnRequests')
+    }
+    return tr('chat.outputTruncated.generic')
+  }
+
+  const handleContinue = async () => {
+    if (continuing() || isActiveStreaming()) return
+    continuing.set(true)
+    try {
+      await sendChatMessage(tr('chat.guardStop.continueMessage'))
+    } finally {
+      continuing.set(false)
+    }
+  }
+
+  return (
+    <View
+      testID={`output-truncated-action-${props.id}`}
+      class="flex-row items-center gap-2 rounded-lg border border-warning/40 bg-warning-bg px-3 py-1.5 self-start mt-1"
+      style={{ maxWidth: 680 }}
+    >
+      <Icon name="circle-alert" size={14} color={token('warning')} />
+      <Text class="text-xs text-foreground">{noticeText()}</Text>
+      <If when={props.canContinue !== false}>
+        <Button
+          testID={`output-truncated-continue-${props.id}`}
+          variant="outline"
+          size="sm"
+          label={tr('chat.outputTruncated.continue')}
+          disabled={isActiveStreaming() || continuing()}
+          loading={continuing()}
+          onPress={() => void handleContinue()}
+        />
       </If>
     </View>
   )
@@ -1965,6 +2141,22 @@ export function MessageCard(props: { message: ChatMessageItem }) {
                   </View>
                 )}
               </Each>
+
+              <If
+                when={
+                  Boolean(activeMsg().truncated) &&
+                  !activeMsg().isStreaming &&
+                  !activeMsg().blocks.some(
+                    (b) => b.type === 'action' && b.actionType === 'output_truncated'
+                  )
+                }
+              >
+                <OutputTruncatedNotice
+                  id={`${activeMsg().id}-meta`}
+                  stopReason={activeMsg().stopReason}
+                  canContinue
+                />
+              </If>
 
               <If when={showFallbackErrorNotice()}>
                 <View testID={`message-error-fallback-${activeMsg().id}`} class="gap-1.5">

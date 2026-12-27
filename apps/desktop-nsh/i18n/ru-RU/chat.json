@@ -193,7 +193,8 @@
         "waiting_permission": "Ожидает разрешения",
         "waiting_question": "Ожидает ввода"
       }
-    }
+    },
+    "unconfirmed": "Не подтверждено"
   },
   "mode": {
     "acpAgent": "Агент АШП",
@@ -786,5 +787,19 @@
       "command": "Команда",
       "mention": "Упоминание"
     }
+  },
+  "interaction": {
+    "interrupted": "Прервано",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "Приложение закрылось до получения вашего ответа.",
+      "permission_interrupted": "Приложение закрылось до подтверждения разрешения.",
+      "turn_interrupted": "Ответ был прерван до завершения."
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "Достигнут предел длины ответа.",
+    "maxTurnRequests": "Достигнут лимит запросов за ход.",
+    "generic": "Ответ был обрезан до завершения.",
+    "continue": "Продолжить"
   }
 }

@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "La registrazione locale non è supportata nell'ambiente corrente",
       "workspaceUnavailableTooltip": "Directory inesistente o non accessibile: %{path}"
     },
+    "interaction": {
+      "interrupted": "Interrotto",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "L'app è stata chiusa prima della tua risposta.",
+        "permission_interrupted": "L'app è stata chiusa prima della conferma dell'autorizzazione.",
+        "turn_interrupted": "La risposta è stata interrotta prima del completamento."
+      }
+    },
     "memory": {
       "actions": {
         "edit": "Modifica",
@@ -529,6 +537,12 @@
         },
         "title": "Collaborazione proattiva"
       }
+    },
+    "outputTruncated": {
+      "continue": "Continua",
+      "generic": "La risposta è stata troncata prima del completamento.",
+      "maxTokens": "Limite di output raggiunto.",
+      "maxTurnRequests": "Limite di richieste per turno raggiunto."
     },
     "pendingInput": {
       "attachmentsOnly": "%{count} allegati",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} subagent",
         "unnamedTask": "Attività senza nome"
       },
-      "title": "Chiamata strumento"
+      "title": "Chiamata strumento",
+      "unconfirmed": "Non confermato"
     },
     "topbar": {
       "backToParent": "Torna alla conversazione padre",

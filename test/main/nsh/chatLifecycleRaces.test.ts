@@ -137,6 +137,16 @@ vi.mock('../../../apps/desktop-nsh/src/ui', () => ({
 
 vi.mock('../../../apps/desktop-nsh/src/features/cli/ToolInteractionBlocks', () => ({
   extractToolInteractionFields: () => ({}),
+  isInteractionInterrupted: (input?: {
+    interrupted?: boolean
+    questionResolution?: string
+    interactionStatus?: string
+  }) =>
+    Boolean(
+      input?.interrupted ||
+      input?.questionResolution === 'interrupted' ||
+      input?.interactionStatus === 'interrupted'
+    ),
   isStaleDimInteractionError: () => false
 }))
 

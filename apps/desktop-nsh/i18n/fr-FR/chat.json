@@ -193,7 +193,8 @@
         "waiting_permission": "En attente d'autorisation",
         "waiting_question": "En attente d'entrée"
       }
-    }
+    },
+    "unconfirmed": "Non confirmé"
   },
   "mode": {
     "acpAgent": "Agent ACP",
@@ -786,5 +787,19 @@
       "command": "Commande",
       "mention": "Mention"
     }
+  },
+  "interaction": {
+    "interrupted": "Interrompu",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "L'application s'est fermée avant votre réponse.",
+      "permission_interrupted": "L'application s'est fermée avant la confirmation de l'autorisation.",
+      "turn_interrupted": "La réponse a été interrompue avant son achèvement."
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "Limite de sortie atteinte.",
+    "maxTurnRequests": "Limite de requêtes par tour atteinte.",
+    "generic": "La réponse a été tronquée avant son achèvement.",
+    "continue": "Continuer"
   }
 }

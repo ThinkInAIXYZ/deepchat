@@ -23,12 +23,17 @@ export interface NormalizedQuestionOption {
 }
 
 export interface ToolInteractionBlockExtra {
-  actionType?: 'tool_call_permission' | 'question_request'
+  actionType?: 'tool_call_permission' | 'question_request' | 'output_truncated'
   needsUserAction?: boolean
   interrupted?: boolean
   recoverable?: boolean
   interruptedReason?: string
   questionResolution?: string
+  interactionStatus?: string
+  unconfirmed?: boolean
+  truncated?: boolean
+  stopReason?: string
+  canContinue?: boolean
   permissionRequestId?: string
   permissionRequestRaw?: string
   canRememberCommand?: boolean
@@ -42,6 +47,42 @@ export interface ToolInteractionBlockExtra {
   isSkillDraft?: boolean
   skillDraftPreview?: string
   answerText?: string
+}
+
+const INTERRUPTED_REASON_KEYS: Record<string, string> = {
+  app_restarted_while_waiting_for_answer:
+    'chat.interaction.reasons.app_restarted_while_waiting_for_answer',
+  permission_interrupted: 'chat.interaction.reasons.permission_interrupted',
+  turn_interrupted: 'chat.interaction.reasons.turn_interrupted'
+}
+
+export function formatInterruptedReason(reason?: string, kind?: 'question' | 'permission'): string {
+  const normalized = reason?.trim()
+  if (normalized && normalized in INTERRUPTED_REASON_KEYS) {
+    return tr(INTERRUPTED_REASON_KEYS[normalized])
+  }
+  if (!normalized && kind === 'permission') {
+    return tr('chat.interaction.reasons.permission_interrupted')
+  }
+  return tr('chat.interaction.reasons.turn_interrupted')
+}
+
+export function isInteractionInterrupted(input?: {
+  status?: string
+  interaction?: ToolInteractionBlockExtra
+}): boolean {
+  if (!input) return false
+  const inter = input.interaction
+  if (inter?.answerText) return false
+  return (
+    inter?.interrupted === true ||
+    inter?.questionResolution === 'interrupted' ||
+    inter?.interactionStatus === 'interrupted' ||
+    input.status === 'interrupted' ||
+    (inter?.actionType === 'question_request' &&
+      input.status === 'error' &&
+      inter.needsUserAction === false)
+  )
 }
 
 function translateMaybeKey(value: string, vars?: Record<string, string | number>): string {
@@ -103,11 +144,13 @@ export function extractToolInteractionFields(
       ? (rawBlock.tool_call as Record<string, unknown>)
       : undefined
 
-  let actionType: 'tool_call_permission' | 'question_request' | undefined
+  let actionType: 'tool_call_permission' | 'question_request' | 'output_truncated' | undefined
   if (rawActionType === 'tool_call_permission' || rawType === 'approval') {
     actionType = 'tool_call_permission'
   } else if (rawActionType === 'question_request' || rawType === 'question') {
     actionType = 'question_request'
+  } else if (rawActionType === 'output_truncated') {
+    actionType = 'output_truncated'
   }
 
   let parsedDimQuestions: DimQuestion[] = []
@@ -132,25 +175,53 @@ export function extractToolInteractionFields(
     typeof extra.questionResolution === 'string' && extra.questionResolution.trim()
       ? extra.questionResolution.trim()
       : undefined
-  const interrupted =
-    extra.interrupted === true ||
-    rawQuestionResolution === 'interrupted' ||
-    (actionType === 'question_request' && rawStatus === 'error' && extra.needsUserAction === false)
-  const recoverable = extra.recoverable === true || (interrupted && extra.recoverable !== false)
+  const rawInteractionStatus =
+    typeof extra.interactionStatus === 'string' && extra.interactionStatus.trim()
+      ? extra.interactionStatus.trim()
+      : undefined
   const rawInterruptedReason =
     typeof extra.interruptedReason === 'string' && extra.interruptedReason.trim()
       ? extra.interruptedReason.trim()
       : typeof extra.reason === 'string' && extra.reason.trim()
         ? extra.reason.trim()
         : undefined
+  const interrupted =
+    extra.interrupted === true ||
+    rawQuestionResolution === 'interrupted' ||
+    rawInteractionStatus === 'interrupted' ||
+    rawStatus === 'interrupted' ||
+    (actionType === 'question_request' &&
+      rawStatus === 'error' &&
+      extra.needsUserAction === false) ||
+    (actionType === 'tool_call_permission' &&
+      rawStatus === 'error' &&
+      extra.needsUserAction === false &&
+      (rawInterruptedReason === 'permission_interrupted' ||
+        rawInterruptedReason === 'turn_interrupted'))
+  const recoverable = extra.recoverable === true || (interrupted && extra.recoverable !== false)
+  const truncated = extra.truncated === true || rawActionType === 'output_truncated'
+  const stopReason =
+    typeof extra.stopReason === 'string' && extra.stopReason.trim()
+      ? extra.stopReason.trim()
+      : typeof extra.stop_reason === 'string' && extra.stop_reason.trim()
+        ? extra.stop_reason.trim()
+        : undefined
+  const canContinue = extra.canContinue !== false
 
   return {
     actionType,
     needsUserAction: extra.needsUserAction !== false && !interrupted && rawStatus !== 'error',
-    ...(interrupted ? { interrupted: true } : {}),
-    ...(recoverable ? { recoverable: true } : {}),
+    ...(interrupted
+      ? { interrupted: true, recoverable }
+      : recoverable
+        ? { recoverable: true }
+        : {}),
     ...(rawInterruptedReason ? { interruptedReason: rawInterruptedReason } : {}),
     ...(rawQuestionResolution ? { questionResolution: rawQuestionResolution } : {}),
+    ...(rawInteractionStatus ? { interactionStatus: rawInteractionStatus } : {}),
+    ...(extra.unconfirmed === true ? { unconfirmed: true } : {}),
+    ...(truncated ? { truncated: true, canContinue } : {}),
+    ...(stopReason ? { stopReason } : {}),
     permissionRequestId:
       typeof extra.permissionRequestId === 'string' && extra.permissionRequestId
         ? extra.permissionRequestId
@@ -285,8 +356,17 @@ export interface NativeToolPermissionCardProps {
   toolName?: string
   toolArgs?: string
   content: string
-  status?: 'streaming' | 'pending' | 'success' | 'error' | 'rejected'
+  status?:
+    | 'streaming'
+    | 'pending'
+    | 'success'
+    | 'error'
+    | 'rejected'
+    | 'unconfirmed'
+    | 'interrupted'
   needsUserAction?: boolean
+  interrupted?: boolean
+  interruptedReason?: string
   permissionRequestId?: string
   permissionRequestRaw?: string
   canRememberCommand?: boolean
@@ -457,13 +537,35 @@ export function NativeToolPermissionCard(props: NativeToolPermissionCardProps) {
         </View>
       </If>
 
-      <If when={localDecision() === 'granted' || (!isPending() && props.status === 'success')}>
+      <If
+        when={
+          !isPending() &&
+          !localDecision() &&
+          (Boolean(props.interrupted) || props.status === 'interrupted')
+        }
+      >
+        <View class="flex-row items-center gap-2">
+          <Badge label={tr('chat.interaction.interrupted')} variant="warning" />
+          <Text class="text-xs text-muted-foreground flex-1">
+            {formatInterruptedReason(props.interruptedReason, 'permission')}
+          </Text>
+        </View>
+      </If>
+      <If
+        when={
+          localDecision() === 'granted' ||
+          (!isPending() && !props.interrupted && props.status === 'success')
+        }
+      >
         <Badge label={tr('toolCall.badge.allowed')} variant="success" />
       </If>
       <If
         when={
           localDecision() === 'denied' ||
-          (!isPending() && (props.status === 'rejected' || props.status === 'error'))
+          (!isPending() &&
+            !props.interrupted &&
+            props.status !== 'interrupted' &&
+            (props.status === 'rejected' || props.status === 'error'))
         }
       >
         <Badge label={tr('toolCall.badge.denied')} variant="destructive" />
@@ -477,11 +579,20 @@ export interface NativeQuestionRequestCardProps {
   messageId: string
   toolCallId: string
   content: string
-  status?: 'streaming' | 'pending' | 'success' | 'error' | 'rejected'
+  status?:
+    | 'streaming'
+    | 'pending'
+    | 'success'
+    | 'error'
+    | 'rejected'
+    | 'unconfirmed'
+    | 'interrupted'
   needsUserAction?: boolean
   interrupted?: boolean
   recoverable?: boolean
   interruptedReason?: string
+  questionResolution?: string
+  interactionStatus?: string
   questionHeader?: string
   questionText?: string
   questionOptions?: NormalizedQuestionOption[]
@@ -542,6 +653,9 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
     !resolvedAnswer() &&
     !localDismissed() &&
     (Boolean(props.interrupted) ||
+      props.questionResolution === 'interrupted' ||
+      props.interactionStatus === 'interrupted' ||
+      props.status === 'interrupted' ||
       (props.needsUserAction === false && (props.status === 'error' || Boolean(props.recoverable))))
   const isPending = () =>
     localAnswer() === null &&
@@ -889,24 +1003,15 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
         </View>
       </If>
 
-      <If when={!isPending() && Boolean(resolvedAnswer())}>
-        <View class="gap-1 pt-1 border-t border-border">
-          <Text class="text-xs font-medium text-muted-foreground">
-            {tr('components.messageBlockQuestionRequest.answerLabel')}
-          </Text>
-          <Text class="text-xs text-foreground">{resolvedAnswer()}</Text>
-        </View>
-      </If>
-
       <If when={isInterrupted()}>
         <View
           testID={`native-question-interrupted-${props.toolCallId}`}
           class="gap-2.5 pt-1 border-t border-border"
         >
           <View class="flex-row items-center gap-2">
-            <Badge label={tr('chat.workspace.terminal.status.aborted')} variant="destructive" />
+            <Badge label={tr('chat.interaction.interrupted')} variant="warning" />
             <Text class="text-xs text-muted-foreground flex-1">
-              {props.interruptedReason || tr('common.error.sessionInterrupted')}
+              {formatInterruptedReason(props.interruptedReason, 'question')}
             </Text>
           </View>
           <If when={props.recoverable !== false}>
@@ -922,6 +1027,15 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
               />
             </View>
           </If>
+        </View>
+      </If>
+
+      <If when={!isPending() && !isInterrupted() && Boolean(resolvedAnswer())}>
+        <View class="gap-1 pt-1 border-t border-border">
+          <Text class="text-xs font-medium text-muted-foreground">
+            {tr('components.messageBlockQuestionRequest.answerLabel')}
+          </Text>
+          <Text class="text-xs text-foreground">{resolvedAnswer()}</Text>
         </View>
       </If>
 

@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "O ambiente atual não oferece suporte a reconhecimento de voz",
       "workspaceUnavailableTooltip": "O diretório não existe ou não pode ser acessado: %{path}"
     },
+    "interaction": {
+      "interrupted": "Interrompido",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "O aplicativo foi fechado antes da sua resposta.",
+        "permission_interrupted": "O aplicativo foi fechado antes de resolver a permissão.",
+        "turn_interrupted": "A resposta foi interrompida antes de ser concluída."
+      }
+    },
     "memory": {
       "actions": {
         "edit": "Editar",
@@ -529,6 +537,12 @@
         },
         "title": "Colaboração proativa"
       }
+    },
+    "outputTruncated": {
+      "continue": "Continuar",
+      "generic": "A resposta foi truncada antes de ser concluída.",
+      "maxTokens": "Limite de saída atingido.",
+      "maxTurnRequests": "Limite de solicitações por turno atingido."
     },
     "pendingInput": {
       "attachmentsOnly": "%{count} anexos",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} subagentes",
         "unnamedTask": "Tarefa sem nome"
       },
-      "title": "Chamada de ferramenta"
+      "title": "Chamada de ferramenta",
+      "unconfirmed": "Não confirmado"
     },
     "topbar": {
       "backToParent": "Voltar para a sessão pai",

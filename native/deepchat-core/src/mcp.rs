@@ -2282,24 +2282,15 @@ impl McpService {
             .json(&json!({ "query": query, "count": clamped_count, "summary": true }))
             .send()
             .await
-            .map_err(|e| format!("Bocha search failed: {}", redact_sensitive_text(&e.to_string())))?;
-        let status = resp.status();
-        if status.as_u16() == 401 || status.as_u16() == 403 {
-            let primary_key = builtin_required_api_key_spec(server_name)
-                .map(|spec| spec.primary_env_key)
-                .unwrap_or("apiKey");
-            return Err(format!(
-                "Bocha Search API authentication failed (HTTP {}): verify env.{primary_key} in Settings > MCP > {server_name}.",
-                status.as_u16()
-            ));
-        }
-        if !status.is_success() {
-            return Err(format!("Bocha API error: HTTP {}", status.as_u16()));
-        }
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("Bocha search response parse failed: {e}"))?;
+            .map_err(|e| {
+                format!(
+                    "Bocha search failed: {}",
+                    sanitize_search_error_detail(&e.to_string(), api_key, 240)
+                )
+            })?;
+        let body = parse_search_http_json_response("Bocha Search", server_name, resp, api_key)
+            .await?;
+        validate_bocha_search_response(&body, server_name, api_key)?;
         Ok(json!({
             "content": [{ "type": "text", "text": serde_json::to_string_pretty(&body).unwrap_or_default() }],
             "structuredContent": body,
@@ -2338,28 +2329,12 @@ impl McpService {
             .map_err(|e| {
                 format!(
                     "Brave web search failed: {}",
-                    redact_sensitive_text(&e.to_string())
+                    sanitize_search_error_detail(&e.to_string(), api_key, 240)
                 )
             })?;
-        let status = resp.status();
-        if status.as_u16() == 401 || status.as_u16() == 403 {
-            return Err(format!(
-                "Brave Search API authentication failed (HTTP {}): verify env.apiKey in Settings > MCP > braveSearch.",
-                status.as_u16()
-            ));
-        }
-        if !status.is_success() {
-            return Err(format!("Brave API error: HTTP {}", status.as_u16()));
-        }
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("Brave web search response parse failed: {e}"))?;
-        let results = body
-            .pointer("/web/results")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let body =
+            parse_search_http_json_response("Brave Search", "braveSearch", resp, api_key).await?;
+        let results = validate_brave_web_search_response(&body, api_key)?;
         Ok(results
             .iter()
             .enumerate()
@@ -2415,31 +2390,16 @@ impl McpService {
             .header("X-Subscription-Token", api_key)
             .send()
             .await
-            .map_err(|e| format!("Brave local search failed: {e}"))?;
-        if !web_resp.status().is_success() {
-            return Err(format!(
-                "Brave API error: HTTP {}",
-                web_resp.status().as_u16()
-            ));
-        }
-        let web_data: Value = web_resp
-            .json()
-            .await
-            .map_err(|e| format!("Brave local search parse failed: {e}"))?;
-        let location_ids: Vec<String> = web_data
-            .pointer("/locations/results")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| {
-                        item.get("id")
-                            .and_then(Value::as_str)
-                            .filter(|id| !id.is_empty())
-                            .map(String::from)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+            .map_err(|e| {
+                format!(
+                    "Brave local search failed: {}",
+                    sanitize_search_error_detail(&e.to_string(), api_key, 240)
+                )
+            })?;
+        let web_data =
+            parse_search_http_json_response("Brave Search", "braveSearch", web_resp, api_key)
+                .await?;
+        let location_ids = validate_brave_local_discovery_response(&web_data, api_key)?;
 
         if location_ids.is_empty() {
             let web_results = self
@@ -2465,22 +2425,17 @@ impl McpService {
             .header("X-Subscription-Token", api_key)
             .send()
             .await
-            .map_err(|e| format!("Brave POI lookup failed: {e}"))?;
-        if !pois_resp.status().is_success() {
-            return Err(format!(
-                "Brave API error: HTTP {}",
-                pois_resp.status().as_u16()
-            ));
-        }
-        let pois_data: Value = pois_resp
-            .json()
-            .await
-            .map_err(|e| format!("Brave POI parse failed: {e}"))?;
-        let pois = pois_data
-            .get("results")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+            .map_err(|e| {
+                format!(
+                    "Brave POI lookup failed: {}",
+                    sanitize_search_error_detail(&e.to_string(), api_key, 240)
+                )
+            })?;
+        let pois_data =
+            parse_search_http_json_response("Brave Search", "braveSearch", pois_resp, api_key)
+                .await?;
+        let pois =
+            validate_brave_local_results_response(&pois_data, "local_pois", "local POIs", api_key)?;
         if pois.is_empty() {
             let web_results = self
                 .brave_web_search_with_base(api_base, api_key, query, clamped_count, 0, limiter)
@@ -2505,33 +2460,32 @@ impl McpService {
             .header("X-Subscription-Token", api_key)
             .send()
             .await
-            .map_err(|e| format!("Brave descriptions lookup failed: {e}"))?;
-        if !desc_resp.status().is_success() {
-            return Err(format!(
-                "Brave API error: HTTP {}",
-                desc_resp.status().as_u16()
-            ));
-        }
-        let desc_data: Value = desc_resp
-            .json()
-            .await
-            .map_err(|e| format!("Brave descriptions parse failed: {e}"))?;
-        let descriptions: HashMap<String, String> = desc_data
-            .get("results")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| {
-                        let id = item.get("id").and_then(Value::as_str)?;
-                        let desc = item
-                            .get("description")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())?;
-                        Some((id.to_string(), desc.to_string()))
-                    })
-                    .collect()
+            .map_err(|e| {
+                format!(
+                    "Brave descriptions lookup failed: {}",
+                    sanitize_search_error_detail(&e.to_string(), api_key, 240)
+                )
+            })?;
+        let desc_data =
+            parse_search_http_json_response("Brave Search", "braveSearch", desc_resp, api_key)
+                .await?;
+        let desc_rows = validate_brave_local_results_response(
+            &desc_data,
+            "local_descriptions",
+            "local descriptions",
+            api_key,
+        )?;
+        let descriptions: HashMap<String, String> = desc_rows
+            .into_iter()
+            .filter_map(|item| {
+                let id = item.get("id").and_then(Value::as_str)?;
+                let desc = item
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())?;
+                Some((id.to_string(), desc.to_string()))
             })
-            .unwrap_or_default();
+            .collect();
 
         // Step 4: Format POI blocks using updated Brave local schema fields
         let blocks: Vec<Value> = pois
@@ -8129,6 +8083,612 @@ fn redact_sensitive_text(raw: &str) -> String {
     truncate_chars(&out, 2000).0
 }
 
+fn sanitize_search_error_detail(raw: &str, api_key: &str, max_chars: usize) -> String {
+    static RE_URL: OnceLock<regex::Regex> = OnceLock::new();
+    static RE_BEARER: OnceLock<regex::Regex> = OnceLock::new();
+    static RE_KV_SECRET: OnceLock<regex::Regex> = OnceLock::new();
+    static RE_KNOWN_PREFIX: OnceLock<regex::Regex> = OnceLock::new();
+
+    let mut out = raw.to_string();
+    let trimmed_key = api_key.trim();
+    if trimmed_key.len() >= 4 {
+        out = out.replace(trimmed_key, "[redacted]");
+    }
+    let re_url = RE_URL.get_or_init(|| regex::Regex::new(r#"https?://[^\s"'<>]+"#).unwrap());
+    out = re_url.replace_all(&out, "[redacted-url]").into_owned();
+
+    let re_bearer = RE_BEARER
+        .get_or_init(|| regex::Regex::new(r"(?i)\bbearer\s+[A-Za-z0-9._\-+/=]{6,}").unwrap());
+    out = re_bearer.replace_all(&out, "Bearer [redacted]").into_owned();
+
+    let re_kv = RE_KV_SECRET.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?i)\b(api[_\-]?key|subscription[_\-]?token|authorization|access[_\-]?token|secret|token|key)\s*[:=]\s*[^\s,;'"}\]]+"#,
+        )
+        .unwrap()
+    });
+    out = re_kv.replace_all(&out, "$1=[redacted]").into_owned();
+
+    let re_prefix = RE_KNOWN_PREFIX
+        .get_or_init(|| regex::Regex::new(r"\b(?:sk-|BSA|ctx_)[A-Za-z0-9._\-]{6,}\b").unwrap());
+    out = re_prefix.replace_all(&out, "[redacted]").into_owned();
+
+    let collapsed = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (bounded, truncated) = truncate_chars(&collapsed, max_chars);
+    if truncated {
+        format!("{bounded}...")
+    } else {
+        bounded
+    }
+}
+
+fn extract_error_value_summary(val: &Value) -> (Option<i64>, Option<String>, String) {
+    match val {
+        Value::String(s) => (None, None, s.trim().to_string()),
+        Value::Object(map) => {
+            let num_code = map
+                .get("status")
+                .and_then(Value::as_i64)
+                .or_else(|| map.get("code").and_then(Value::as_i64))
+                .or_else(|| {
+                    map.get("code")
+                        .and_then(Value::as_str)
+                        .and_then(|s| s.trim().parse::<i64>().ok())
+                });
+            let code_str = map.get("code").and_then(|v| match v {
+                Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            });
+            let detail = ["detail", "message", "msg", "error_description", "description", "reason", "error"]
+                .iter()
+                .find_map(|k| {
+                    map.get(*k)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                })
+                .or_else(|| code_str.clone())
+                .unwrap_or_else(|| serde_json::to_string(val).unwrap_or_default());
+            (num_code, code_str, detail)
+        }
+        Value::Number(n) => (n.as_i64(), Some(n.to_string()), n.to_string()),
+        other => (None, None, other.to_string()),
+    }
+}
+
+fn extract_top_level_message(map: &Map<String, Value>) -> String {
+    ["msg", "message", "detail", "error_msg", "error_description", "reason"]
+        .iter()
+        .find_map(|k| {
+            map.get(*k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        })
+        .unwrap_or_default()
+}
+
+fn extract_http_error_detail(raw_body: &str, api_key: &str) -> Option<String> {
+    let trimmed = raw_body.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
+        let candidate = map
+            .get("error")
+            .filter(|v| !v.is_null() && v.as_bool() != Some(false))
+            .map(|v| extract_error_value_summary(v).2)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| extract_top_level_message(&map));
+        let cleaned = sanitize_search_error_detail(&candidate, api_key, 180);
+        if !cleaned.is_empty() {
+            return Some(cleaned);
+        }
+        return None;
+    }
+    if !trimmed.starts_with('<') {
+        let cleaned = sanitize_search_error_detail(trimmed, api_key, 160);
+        if !cleaned.is_empty() {
+            return Some(cleaned);
+        }
+    }
+    None
+}
+
+fn classify_search_error_category(code: Option<i64>, text: &str) -> &'static str {
+    if matches!(code, Some(401 | 403)) {
+        return "auth";
+    }
+    if matches!(code, Some(402)) {
+        return "quota";
+    }
+    if matches!(code, Some(429)) {
+        return "rate_limit";
+    }
+    let lower = text.to_ascii_lowercase();
+    if [
+        "unauthorized",
+        "unauthenticated",
+        "forbidden",
+        "invalid token",
+        "token invalid",
+        "invalid subscription",
+        "subscription_token",
+        "invalid api key",
+        "invalid_api_key",
+        "invalid key",
+        "key rejected",
+        "authentication",
+        "auth_failed",
+        "access denied",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        return "auth";
+    }
+    if [
+        "insufficient balance",
+        "insufficient quota",
+        "quota exceeded",
+        "out of quota",
+        "balance",
+        "credit",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        return "quota";
+    }
+    if [
+        "rate limit",
+        "rate_limit",
+        "too many requests",
+        "throttl",
+        "qps",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        return "rate_limit";
+    }
+    "upstream_error"
+}
+
+fn format_classified_search_error(
+    provider: &str,
+    server_name: &str,
+    category: &str,
+    code_label: Option<&str>,
+    detail: &str,
+) -> String {
+    let primary_key = builtin_required_api_key_spec(server_name)
+        .map(|spec| spec.primary_env_key)
+        .unwrap_or("apiKey");
+    let tag = match code_label {
+        Some(code) if !code.is_empty() => format!("{category}, code {code}"),
+        _ => category.to_string(),
+    };
+    let clean_detail = if detail.is_empty() {
+        "upstream reported an error"
+    } else {
+        detail
+    };
+    match category {
+        "auth" => format!(
+            "{provider} API authentication failed ({tag}): {clean_detail}. Verify env.{primary_key} in Settings > MCP > {server_name}."
+        ),
+        "quota" => format!("{provider} API quota exceeded ({tag}): {clean_detail}."),
+        "rate_limit" => format!("{provider} API rate limit exceeded ({tag}): {clean_detail}."),
+        _ => format!("{provider} API error ({tag}): {clean_detail}."),
+    }
+}
+
+async fn parse_search_http_json_response(
+    provider: &str,
+    server_name: &str,
+    resp: reqwest::Response,
+    api_key: &str,
+) -> Result<Value, String> {
+    let status = resp.status();
+    let raw_text = resp.text().await.map_err(|e| {
+        format!(
+            "{provider} response read failed (network_error): {}",
+            sanitize_search_error_detail(&e.to_string(), api_key, 240)
+        )
+    })?;
+    if !status.is_success() {
+        let code = status.as_u16();
+        let detail = extract_http_error_detail(&raw_text, api_key);
+        let detail_paren = detail
+            .as_deref()
+            .map(|d| format!(" ({d})"))
+            .unwrap_or_default();
+        return match code {
+            401 | 403 => {
+                let primary_key = builtin_required_api_key_spec(server_name)
+                    .map(|spec| spec.primary_env_key)
+                    .unwrap_or("apiKey");
+                Err(format!(
+                    "{provider} API authentication failed (auth, HTTP {code}): verify env.{primary_key} in Settings > MCP > {server_name}.{detail_paren}"
+                ))
+            }
+            402 => Err(format!(
+                "{provider} API quota exceeded (quota, HTTP 402): check account balance or quota.{detail_paren}"
+            )),
+            429 => Err(format!(
+                "{provider} API rate limit exceeded (rate_limit, HTTP 429): retry later or check API quota.{detail_paren}"
+            )),
+            _ => {
+                let category = if status.is_server_error() {
+                    "upstream_error"
+                } else {
+                    "request_error"
+                };
+                let detail_colon = detail
+                    .as_deref()
+                    .map(|d| format!(": {d}"))
+                    .unwrap_or_default();
+                Err(format!(
+                    "{provider} API error ({category}, HTTP {code}){detail_colon}"
+                ))
+            }
+        };
+    }
+
+    if raw_text.trim().is_empty() {
+        return Err(format!(
+            "{provider} response format error (invalid_json): empty response body."
+        ));
+    }
+    serde_json::from_str::<Value>(&raw_text).map_err(|e| {
+        format!(
+            "{provider} response format error (invalid_json): failed to parse JSON ({})",
+            sanitize_search_error_detail(&e.to_string(), api_key, 180)
+        )
+    })
+}
+
+fn detect_brave_error_payload(body: &Value, api_key: &str) -> Result<(), String> {
+    let map = body.as_object().ok_or_else(|| {
+        "Brave Search response format error (invalid_response): expected JSON object.".to_string()
+    })?;
+
+    if let Some(err_val) = map
+        .get("error")
+        .filter(|v| !v.is_null() && v.as_bool() != Some(false))
+    {
+        let (num_code, code_str, mut raw_detail) = extract_error_value_summary(err_val);
+        if raw_detail.is_empty() || raw_detail == "true" {
+            raw_detail = extract_top_level_message(map);
+        }
+        let classify_input = match code_str.as_deref() {
+            Some(code) => format!("{code} {raw_detail}"),
+            None => raw_detail.clone(),
+        };
+        let category = classify_search_error_category(num_code, &classify_input);
+        let detail = sanitize_search_error_detail(&raw_detail, api_key, 240);
+        let sanitized_code = code_str
+            .as_deref()
+            .map(|c| sanitize_search_error_detail(c, api_key, 48));
+        return Err(format_classified_search_error(
+            "Brave Search",
+            "braveSearch",
+            category,
+            sanitized_code.as_deref(),
+            &detail,
+        ));
+    }
+
+    if map
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| t.eq_ignore_ascii_case("ErrorResponse") || t.eq_ignore_ascii_case("error"))
+    {
+        let raw_detail = extract_top_level_message(map);
+        let num_code = map.get("status").and_then(Value::as_i64);
+        let category = classify_search_error_category(num_code, &raw_detail);
+        let detail = sanitize_search_error_detail(&raw_detail, api_key, 240);
+        return Err(format_classified_search_error(
+            "Brave Search",
+            "braveSearch",
+            category,
+            None,
+            &detail,
+        ));
+    }
+
+    if let Some(status_val) = map.get("status") {
+        let status_is_err = match status_val {
+            Value::String(s) => matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "error" | "failed" | "fail"
+            ),
+            Value::Number(n) => n.as_i64().is_some_and(|c| c >= 400),
+            _ => false,
+        };
+        if status_is_err {
+            let raw_detail = extract_top_level_message(map);
+            let num_code = status_val.as_i64();
+            let category = classify_search_error_category(num_code, &raw_detail);
+            let detail = sanitize_search_error_detail(&raw_detail, api_key, 240);
+            let code_label = num_code.map(|c| c.to_string());
+            return Err(format_classified_search_error(
+                "Brave Search",
+                "braveSearch",
+                category,
+                code_label.as_deref(),
+                &detail,
+            ));
+        }
+    }
+
+    if map.get("ok").and_then(Value::as_bool) == Some(false)
+        || map.get("success").and_then(Value::as_bool) == Some(false)
+    {
+        let raw_detail = extract_top_level_message(map);
+        let category = classify_search_error_category(None, &raw_detail);
+        let detail = sanitize_search_error_detail(&raw_detail, api_key, 240);
+        return Err(format_classified_search_error(
+            "Brave Search",
+            "braveSearch",
+            category,
+            None,
+            &detail,
+        ));
+    }
+
+    Ok(())
+}
+
+fn validate_brave_web_search_response<'a>(
+    body: &'a Value,
+    api_key: &str,
+) -> Result<Vec<&'a Value>, String> {
+    detect_brave_error_payload(body, api_key)?;
+    if let Some(web_val) = body.get("web").filter(|v| !v.is_null()) {
+        let web_obj = web_val.as_object().ok_or_else(|| {
+            "Brave Search response format error (invalid_response): `web` field must be an object."
+                .to_string()
+        })?;
+        let results = web_obj
+            .get("results")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                "Brave Search response format error (invalid_response): `web.results` must be an array."
+                    .to_string()
+            })?;
+        return Ok(results.iter().collect());
+    }
+
+    let has_valid_envelope = body.get("type").and_then(Value::as_str) == Some("search")
+        || body.get("query").and_then(Value::as_object).is_some();
+    if has_valid_envelope {
+        return Ok(Vec::new());
+    }
+
+    Err(
+        "Brave Search response format error (invalid_response): response is missing `web.results` and valid search envelope."
+            .to_string(),
+    )
+}
+
+fn validate_brave_local_discovery_response(
+    body: &Value,
+    api_key: &str,
+) -> Result<Vec<String>, String> {
+    detect_brave_error_payload(body, api_key)?;
+    if let Some(loc_val) = body.get("locations").filter(|v| !v.is_null()) {
+        let loc_obj = loc_val.as_object().ok_or_else(|| {
+            "Brave Search response format error (invalid_response): `locations` field must be an object."
+                .to_string()
+        })?;
+        let results = loc_obj
+            .get("results")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                "Brave Search response format error (invalid_response): `locations.results` must be an array."
+                    .to_string()
+            })?;
+        let ids = results
+            .iter()
+            .filter_map(|item| {
+                item.get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .map(String::from)
+            })
+            .collect();
+        return Ok(ids);
+    }
+
+    let has_valid_envelope = body.get("type").and_then(Value::as_str) == Some("search")
+        || body.get("query").and_then(Value::as_object).is_some()
+        || body.pointer("/web/results").and_then(Value::as_array).is_some();
+    if has_valid_envelope {
+        return Ok(Vec::new());
+    }
+
+    Err(
+        "Brave Search response format error (invalid_response): local discovery response is missing `locations.results` and valid search envelope."
+            .to_string(),
+    )
+}
+
+fn validate_brave_local_results_response<'a>(
+    body: &'a Value,
+    expected_type: &str,
+    label: &str,
+    api_key: &str,
+) -> Result<Vec<&'a Value>, String> {
+    detect_brave_error_payload(body, api_key)?;
+    if let Some(res_val) = body.get("results") {
+        let arr = res_val.as_array().ok_or_else(|| {
+            format!(
+                "Brave Search response format error (invalid_response): `{label}` results must be an array."
+            )
+        })?;
+        return Ok(arr.iter().collect());
+    }
+    if body.get("type").and_then(Value::as_str) == Some(expected_type) {
+        return Ok(Vec::new());
+    }
+    Err(format!(
+        "Brave Search response format error (invalid_response): `{label}` response is missing `results` array."
+    ))
+}
+
+fn validate_bocha_search_response(
+    body: &Value,
+    server_name: &str,
+    api_key: &str,
+) -> Result<(), String> {
+    let map = body.as_object().ok_or_else(|| {
+        "Bocha Search response format error (invalid_response): expected JSON object.".to_string()
+    })?;
+
+    if let Some(err_val) = map
+        .get("error")
+        .filter(|v| !v.is_null() && v.as_bool() != Some(false))
+    {
+        let (num_code, code_str, mut raw_detail) = extract_error_value_summary(err_val);
+        if raw_detail.is_empty() || raw_detail == "true" {
+            raw_detail = extract_top_level_message(map);
+        }
+        let classify_input = match code_str.as_deref() {
+            Some(code) => format!("{code} {raw_detail}"),
+            None => raw_detail.clone(),
+        };
+        let category = classify_search_error_category(num_code, &classify_input);
+        let detail = sanitize_search_error_detail(&raw_detail, api_key, 240);
+        let sanitized_code = code_str
+            .as_deref()
+            .map(|c| sanitize_search_error_detail(c, api_key, 48));
+        return Err(format_classified_search_error(
+            "Bocha Search",
+            server_name,
+            category,
+            sanitized_code.as_deref(),
+            &detail,
+        ));
+    }
+
+    if let Some(code_val) = map.get("code").filter(|v| !v.is_null()) {
+        match code_val {
+            Value::Number(n) => {
+                if n.as_i64() != Some(200) {
+                    let raw_msg = extract_top_level_message(map);
+                    let category = classify_search_error_category(n.as_i64(), &raw_msg);
+                    let detail = sanitize_search_error_detail(&raw_msg, api_key, 240);
+                    let code_str = n.to_string();
+                    return Err(format_classified_search_error(
+                        "Bocha Search",
+                        server_name,
+                        category,
+                        Some(&code_str),
+                        &detail,
+                    ));
+                }
+            }
+            Value::String(s) => {
+                let trimmed = s.trim();
+                if trimmed != "200" {
+                    let parsed_num = trimmed.parse::<i64>().ok();
+                    let raw_msg = extract_top_level_message(map);
+                    let classify_input = format!("{trimmed} {raw_msg}");
+                    let category = classify_search_error_category(parsed_num, &classify_input);
+                    let detail = sanitize_search_error_detail(&raw_msg, api_key, 240);
+                    let sanitized_code = sanitize_search_error_detail(trimmed, api_key, 48);
+                    return Err(format_classified_search_error(
+                        "Bocha Search",
+                        server_name,
+                        category,
+                        Some(&sanitized_code),
+                        &detail,
+                    ));
+                }
+            }
+            _ => {
+                return Err(
+                    "Bocha Search response format error (invalid_response): invalid `code` field type."
+                        .to_string(),
+                );
+            }
+        }
+    }
+
+    if let Some(status_val) = map.get("status") {
+        let status_is_err = match status_val {
+            Value::String(s) => matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "error" | "failed" | "fail"
+            ),
+            Value::Number(n) => n.as_i64().is_some_and(|c| c >= 400),
+            _ => false,
+        };
+        if status_is_err {
+            let raw_detail = extract_top_level_message(map);
+            let num_code = status_val.as_i64();
+            let category = classify_search_error_category(num_code, &raw_detail);
+            let detail = sanitize_search_error_detail(&raw_detail, api_key, 240);
+            let code_label = num_code.map(|c| c.to_string());
+            return Err(format_classified_search_error(
+                "Bocha Search",
+                server_name,
+                category,
+                code_label.as_deref(),
+                &detail,
+            ));
+        }
+    }
+
+    if map.get("ok").and_then(Value::as_bool) == Some(false)
+        || map.get("success").and_then(Value::as_bool) == Some(false)
+    {
+        let raw_detail = extract_top_level_message(map);
+        let category = classify_search_error_category(None, &raw_detail);
+        let detail = sanitize_search_error_detail(&raw_detail, api_key, 240);
+        return Err(format_classified_search_error(
+            "Bocha Search",
+            server_name,
+            category,
+            None,
+            &detail,
+        ));
+    }
+
+    if let Some(data_val) = map.get("data") {
+        let data_obj = data_val.as_object().ok_or_else(|| {
+            "Bocha Search response format error (invalid_response): `data` must be an object."
+                .to_string()
+        })?;
+        let has_web_pages = data_val
+            .pointer("/webPages/value")
+            .and_then(Value::as_array)
+            .is_some();
+        let has_results = data_obj.get("results").and_then(Value::as_array).is_some();
+        if has_web_pages || has_results {
+            return Ok(());
+        }
+        return Err(
+            "Bocha Search response format error (invalid_response): `data` is missing `webPages.value` array."
+                .to_string(),
+        );
+    }
+
+    if map.get("results").and_then(Value::as_array).is_some() {
+        return Ok(());
+    }
+
+    Err(
+        "Bocha Search response format error (invalid_response): response is missing `data.webPages.value`."
+            .to_string(),
+    )
+}
+
 fn attach_identity_metadata(cfg: &mut Value, prev: Option<&Value>) -> bool {
     let existing_id = prev
         .and_then(|p| p.get("serverId").and_then(Value::as_str))
@@ -10198,6 +10758,545 @@ done
         }
         assert_eq!(brave_hits.lock().unwrap().len(), prev_brave_count);
         assert_eq!(bocha_hits.lock().unwrap().len(), prev_bocha_count);
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn t22_brave_search_error_payloads_http_errors_and_valid_empty_results() {
+        use axum::{
+            Router,
+            http::{StatusCode, Uri},
+            response::IntoResponse,
+            routing::get,
+        };
+
+        let secret_key = "BSA-t22-secret-key-999";
+        let secret_for_srv = secret_key.to_string();
+        let app = Router::new().route(
+            "/res/v1/web/search",
+            get(move |uri: Uri| {
+                let secret_for_srv = secret_for_srv.clone();
+                async move {
+                    let params: HashMap<String, String> =
+                        url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+                            .into_owned()
+                            .collect();
+                    let q = params.get("q").map(String::as_str).unwrap_or("");
+                    let filter = params.get("result_filter").map(String::as_str).unwrap_or("");
+                    if filter == "locations" {
+                        return match q {
+                            "local-err" => (
+                                StatusCode::OK,
+                                axum::Json(json!({ "error": "QA local error" })),
+                            )
+                                .into_response(),
+                            "local-bare" => {
+                                (StatusCode::OK, axum::Json(json!({}))).into_response()
+                            }
+                            "local-401" => (
+                                StatusCode::UNAUTHORIZED,
+                                axum::Json(json!({
+                                    "type": "ErrorResponse",
+                                    "error": { "detail": format!("Bad key {secret_for_srv}") }
+                                })),
+                            )
+                                .into_response(),
+                            _ => (
+                                StatusCode::OK,
+                                axum::Json(json!({ "type": "search", "locations": { "results": [] } })),
+                            )
+                                .into_response(),
+                        };
+                    }
+                    match q {
+                        "valid-one" => (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "type": "search",
+                                "web": {
+                                    "results": [{
+                                        "title": "QA Brave Hit",
+                                        "description": "Verified search result",
+                                        "url": "https://example.com/qa-brave"
+                                    }]
+                                }
+                            })),
+                        )
+                            .into_response(),
+                        "empty-with-web" => (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "type": "search",
+                                "web": { "results": [] }
+                            })),
+                        )
+                            .into_response(),
+                        "empty-no-web" => (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "type": "search",
+                                "query": { "original": "empty-no-web" }
+                            })),
+                        )
+                            .into_response(),
+                        "err-str" => (
+                            StatusCode::OK,
+                            axum::Json(json!({ "error": "QA error" })),
+                        )
+                            .into_response(),
+                        "err-response" => (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "type": "ErrorResponse",
+                                "error": { "detail": "Invalid token" }
+                            })),
+                        )
+                            .into_response(),
+                        "err-status" => (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "status": "error",
+                                "message": "Upstream overloaded"
+                            })),
+                        )
+                            .into_response(),
+                        "http-401" => (
+                            StatusCode::UNAUTHORIZED,
+                            axum::Json(json!({
+                                "type": "ErrorResponse",
+                                "error": { "detail": format!("Subscription token {secret_for_srv} rejected") }
+                            })),
+                        )
+                            .into_response(),
+                        "http-429" => (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            axum::Json(json!({
+                                "type": "ErrorResponse",
+                                "error": { "detail": "Rate limit exceeded" }
+                            })),
+                        )
+                            .into_response(),
+                        "http-500" => (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "X".repeat(2000),
+                        )
+                            .into_response(),
+                        "invalid-json" => {
+                            (StatusCode::OK, "<html>502 Bad Gateway</html>").into_response()
+                        }
+                        "bare-empty-obj" => {
+                            (StatusCode::OK, axum::Json(json!({}))).into_response()
+                        }
+                        "json-array" => {
+                            (StatusCode::OK, axum::Json(json!([]))).into_response()
+                        }
+                        "bad-web-results" => (
+                            StatusCode::OK,
+                            axum::Json(json!({ "web": { "results": "not-an-array" } })),
+                        )
+                            .into_response(),
+                        _ => (StatusCode::NOT_FOUND, "missing").into_response(),
+                    }
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+        mcp.set_search_base_override("braveSearch", &base_url);
+        mcp.handle_route(
+            "mcp.updateServer",
+            &json!({ "serverName": "braveSearch", "config": { "env": { "apiKey": secret_key } } }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        mcp.start_server("braveSearch").await.unwrap();
+
+        // End-to-end chat tool path: (a) valid 1 item, (b) valid empty, (c) HTTP 200 {"error":"QA error"}
+        let ok_one = mcp
+            .call_tool_for_chat(None, "brave_web_search", &json!({ "query": "valid-one" }))
+            .await
+            .expect("valid web.results with 1 item must succeed");
+        assert_eq!(ok_one["isError"], false);
+        assert_eq!(ok_one["structuredContent"]["results"].as_array().unwrap().len(), 1);
+        assert!(ok_one["content"][0]["text"].as_str().unwrap().contains("Found 1 results"));
+
+        let ok_empty = mcp
+            .call_tool_for_chat(None, "brave_web_search", &json!({ "query": "empty-with-web" }))
+            .await
+            .expect("valid empty web.results must succeed");
+        assert_eq!(ok_empty["isError"], false);
+        assert_eq!(ok_empty["structuredContent"]["results"].as_array().unwrap().len(), 0);
+        assert!(ok_empty["content"][0]["text"].as_str().unwrap().contains("Found 0 results"));
+
+        let err_qa = mcp
+            .call_tool_for_chat(None, "brave_web_search", &json!({ "query": "err-str" }))
+            .await
+            .expect_err("HTTP 200 {\"error\":\"QA error\"} must fail");
+        assert!(err_qa.contains("QA error"), "got: {err_qa}");
+        assert!(err_qa.contains("upstream_error"), "got: {err_qa}");
+        assert!(!err_qa.contains("Found 0 results"));
+
+        // Full classification & format matrix with fast test limiter
+        let fast = BraveRateLimiter::with_limits(Duration::from_millis(1), 100);
+
+        let empty_envelope = mcp
+            .brave_web_search_with_base(&base_url, secret_key, "empty-no-web", 5, 0, &fast)
+            .await
+            .expect("valid Brave search envelope without web key must succeed with 0 results");
+        assert!(empty_envelope.is_empty());
+
+        let err_resp = mcp
+            .brave_web_search_with_base(&base_url, secret_key, "err-response", 5, 0, &fast)
+            .await
+            .expect_err("ErrorResponse payload must fail");
+        assert!(err_resp.contains("auth"), "got: {err_resp}");
+        assert!(err_resp.contains("Invalid token"), "got: {err_resp}");
+
+        let err_status = mcp
+            .brave_web_search_with_base(&base_url, secret_key, "err-status", 5, 0, &fast)
+            .await
+            .expect_err("status=error payload must fail");
+        assert!(err_status.contains("Upstream overloaded"), "got: {err_status}");
+
+        let err_401 = mcp
+            .brave_web_search_with_base(&base_url, secret_key, "http-401", 5, 0, &fast)
+            .await
+            .expect_err("HTTP 401 must fail");
+        assert!(err_401.contains("auth"), "got: {err_401}");
+        assert!(err_401.contains("HTTP 401"), "got: {err_401}");
+        assert!(!err_401.contains(secret_key), "API key leaked: {err_401}");
+
+        let err_429 = mcp
+            .brave_web_search_with_base(&base_url, secret_key, "http-429", 5, 0, &fast)
+            .await
+            .expect_err("HTTP 429 must fail");
+        assert!(err_429.contains("rate_limit"), "got: {err_429}");
+        assert!(err_429.contains("HTTP 429"), "got: {err_429}");
+
+        let err_500 = mcp
+            .brave_web_search_with_base(&base_url, secret_key, "http-500", 5, 0, &fast)
+            .await
+            .expect_err("HTTP 500 must fail");
+        assert!(err_500.contains("upstream_error"), "got: {err_500}");
+        assert!(err_500.contains("HTTP 500"), "got: {err_500}");
+        assert!(err_500.len() < 400, "error must be length-bounded, len={}", err_500.len());
+
+        let err_invalid_json = mcp
+            .brave_web_search_with_base(&base_url, secret_key, "invalid-json", 5, 0, &fast)
+            .await
+            .expect_err("invalid JSON must fail");
+        assert!(err_invalid_json.contains("invalid_json"), "got: {err_invalid_json}");
+
+        for malformed_q in ["bare-empty-obj", "json-array", "bad-web-results"] {
+            let err = mcp
+                .brave_web_search_with_base(&base_url, secret_key, malformed_q, 5, 0, &fast)
+                .await
+                .expect_err(&format!("malformed `{malformed_q}` must fail"));
+            assert!(err.contains("invalid_response"), "{malformed_q} -> {err}");
+        }
+
+        // Local search must also reject explicit errors and malformed payloads instead of falling back
+        let local_err = mcp
+            .brave_local_search_with_base(&base_url, secret_key, "local-err", 5, &fast)
+            .await
+            .expect_err("local search HTTP 200 error payload must fail");
+        assert!(local_err.contains("QA local error"), "got: {local_err}");
+
+        let local_bare = mcp
+            .brave_local_search_with_base(&base_url, secret_key, "local-bare", 5, &fast)
+            .await
+            .expect_err("local search bare {} must fail");
+        assert!(local_bare.contains("invalid_response"), "got: {local_bare}");
+
+        let local_401 = mcp
+            .brave_local_search_with_base(&base_url, secret_key, "local-401", 5, &fast)
+            .await
+            .expect_err("local search HTTP 401 must fail");
+        assert!(local_401.contains("auth"), "got: {local_401}");
+        assert!(local_401.contains("HTTP 401"), "got: {local_401}");
+        assert!(!local_401.contains(secret_key), "API key leaked: {local_401}");
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn t23_bocha_search_business_codes_structure_validation_and_key_catalog_toggle() {
+        use axum::{
+            Router,
+            http::StatusCode,
+            response::IntoResponse,
+            routing::post,
+        };
+
+        let secret_key = "sk-bocha-t23-secret-888";
+        let secret_for_srv = secret_key.to_string();
+        let app = Router::new().route(
+            "/v1/web-search",
+            post(move |axum::Json(req): axum::Json<Value>| {
+                let secret_for_srv = secret_for_srv.clone();
+                async move {
+                    let q = req.get("query").and_then(Value::as_str).unwrap_or("");
+                    match q {
+                        "valid-one" => (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "code": 200,
+                                "msg": null,
+                                "data": {
+                                    "webPages": {
+                                        "value": [{
+                                            "name": "QA Bocha Hit",
+                                            "url": "https://example.com/qa-bocha",
+                                            "snippet": "Verified Bocha snippet"
+                                        }]
+                                    }
+                                }
+                            })),
+                        )
+                            .into_response(),
+                        "valid-empty" => (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "code": 200,
+                                "data": { "webPages": { "value": [] } }
+                            })),
+                        )
+                            .into_response(),
+                        "biz-403" => (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "code": 403,
+                                "msg": "QA key rejected",
+                                "data": null
+                            })),
+                        )
+                            .into_response(),
+                        "biz-429" => (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "code": 429,
+                                "msg": format!("Too many requests for {secret_for_srv}"),
+                                "data": null
+                            })),
+                        )
+                            .into_response(),
+                        "biz-402" => (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "code": 402,
+                                "msg": "Insufficient balance",
+                                "data": null
+                            })),
+                        )
+                            .into_response(),
+                        "biz-500" => (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "code": 500,
+                                "msg": "E".repeat(1200),
+                                "data": null
+                            })),
+                        )
+                            .into_response(),
+                        "top-error" => (
+                            StatusCode::OK,
+                            axum::Json(json!({ "error": "proxy failure" })),
+                        )
+                            .into_response(),
+                        "bare-empty-obj" => {
+                            (StatusCode::OK, axum::Json(json!({}))).into_response()
+                        }
+                        "data-null" => (
+                            StatusCode::OK,
+                            axum::Json(json!({ "code": 200, "data": null })),
+                        )
+                            .into_response(),
+                        "data-empty-obj" => (
+                            StatusCode::OK,
+                            axum::Json(json!({ "code": 200, "data": {} })),
+                        )
+                            .into_response(),
+                        "non-json" => {
+                            (StatusCode::OK, "not json at all").into_response()
+                        }
+                        "http-429" => (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            axum::Json(json!({ "msg": "Rate limit reached" })),
+                        )
+                            .into_response(),
+                        "http-401" => (
+                            StatusCode::UNAUTHORIZED,
+                            axum::Json(json!({
+                                "msg": format!("Rejected bearer {secret_for_srv}")
+                            })),
+                        )
+                            .into_response(),
+                        _ => (StatusCode::BAD_REQUEST, "unknown query").into_response(),
+                    }
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+        mcp.set_search_base_override("bochaSearch", &base_url);
+        mcp.handle_route(
+            "mcp.updateServer",
+            &json!({ "serverName": "bochaSearch", "config": { "env": { "apiKey": secret_key } } }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        mcp.start_server("bochaSearch").await.unwrap();
+
+        // (a) Valid response with 1 item
+        let ok_one = mcp
+            .call_tool_for_chat(None, "bocha_web_search", &json!({ "query": "valid-one" }))
+            .await
+            .expect("valid Bocha response must succeed");
+        assert_eq!(ok_one["isError"], false);
+        assert_eq!(
+            ok_one["structuredContent"]["data"]["webPages"]["value"][0]["name"],
+            "QA Bocha Hit"
+        );
+
+        // (b) Valid empty list succeeds cleanly
+        let ok_empty = mcp
+            .call_tool_for_chat(None, "bocha_web_search", &json!({ "query": "valid-empty" }))
+            .await
+            .expect("valid empty Bocha response must succeed");
+        assert_eq!(ok_empty["isError"], false);
+        assert_eq!(
+            ok_empty["structuredContent"]["data"]["webPages"]["value"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+
+        // (c) HTTP 200 business error code 403 -> auth failure
+        let err_403 = mcp
+            .call_tool_for_chat(None, "bocha_web_search", &json!({ "query": "biz-403" }))
+            .await
+            .expect_err("HTTP 200 code=403 must fail");
+        assert!(err_403.contains("auth"), "got: {err_403}");
+        assert!(err_403.contains("403"), "got: {err_403}");
+        assert!(err_403.contains("QA key rejected"), "got: {err_403}");
+        assert!(err_403.contains("env.apiKey"), "got: {err_403}");
+
+        // Business code 429 (redacts key), 402 (quota), 500 (bounded), top-level error
+        let err_biz_429 = mcp
+            .call_tool_for_chat(None, "bocha_web_search", &json!({ "query": "biz-429" }))
+            .await
+            .expect_err("HTTP 200 code=429 must fail");
+        assert!(err_biz_429.contains("rate_limit"), "got: {err_biz_429}");
+        assert!(err_biz_429.contains("429"), "got: {err_biz_429}");
+        assert!(!err_biz_429.contains(secret_key), "API key leaked: {err_biz_429}");
+
+        let err_biz_402 = mcp
+            .call_tool_for_chat(None, "bocha_web_search", &json!({ "query": "biz-402" }))
+            .await
+            .expect_err("HTTP 200 code=402 must fail");
+        assert!(err_biz_402.contains("quota"), "got: {err_biz_402}");
+        assert!(err_biz_402.contains("402"), "got: {err_biz_402}");
+
+        let err_biz_500 = mcp
+            .call_tool_for_chat(None, "bocha_web_search", &json!({ "query": "biz-500" }))
+            .await
+            .expect_err("HTTP 200 code=500 must fail");
+        assert!(err_biz_500.contains("upstream_error"), "got: {err_biz_500}");
+        assert!(err_biz_500.contains("500"), "got: {err_biz_500}");
+        assert!(
+            err_biz_500.len() < 400,
+            "error must be length-bounded, len={}",
+            err_biz_500.len()
+        );
+
+        let err_top = mcp
+            .call_tool_for_chat(None, "bocha_web_search", &json!({ "query": "top-error" }))
+            .await
+            .expect_err("top-level error must fail");
+        assert!(err_top.contains("proxy failure"), "got: {err_top}");
+
+        // (d) Malformed HTTP 200 payloads: {}, data=null, data={}
+        for bad_q in ["bare-empty-obj", "data-null", "data-empty-obj"] {
+            let err = mcp
+                .call_tool_for_chat(None, "bocha_web_search", &json!({ "query": bad_q }))
+                .await
+                .expect_err(&format!("malformed `{bad_q}` must fail"));
+            assert!(err.contains("invalid_response"), "{bad_q} -> {err}");
+        }
+
+        // (e) Non-JSON & HTTP 429 & HTTP 401
+        let err_non_json = mcp
+            .call_tool_for_chat(None, "bocha_web_search", &json!({ "query": "non-json" }))
+            .await
+            .expect_err("non-JSON must fail");
+        assert!(err_non_json.contains("invalid_json"), "got: {err_non_json}");
+
+        let err_http_429 = mcp
+            .call_tool_for_chat(None, "bocha_web_search", &json!({ "query": "http-429" }))
+            .await
+            .expect_err("HTTP 429 must fail");
+        assert!(err_http_429.contains("rate_limit"), "got: {err_http_429}");
+        assert!(err_http_429.contains("HTTP 429"), "got: {err_http_429}");
+
+        let err_http_401 = mcp
+            .call_tool_for_chat(None, "bocha_web_search", &json!({ "query": "http-401" }))
+            .await
+            .expect_err("HTTP 401 must fail");
+        assert!(err_http_401.contains("auth"), "got: {err_http_401}");
+        assert!(err_http_401.contains("HTTP 401"), "got: {err_http_401}");
+        assert!(!err_http_401.contains(secret_key), "API key leaked: {err_http_401}");
+
+        // (f) Saving and clearing key properly toggles model tool catalog
+        let has_bocha_tool = |svc: &McpService| {
+            svc.list_active_tool_definitions_for_chat_sync()
+                .iter()
+                .any(|t| t.name == "bocha_web_search")
+        };
+        assert!(has_bocha_tool(&mcp), "configured bocha_web_search must be in model catalog");
+
+        mcp.handle_route(
+            "mcp.updateServer",
+            &json!({ "serverName": "bochaSearch", "config": { "env": { "apiKey": "" } } }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!has_bocha_tool(&mcp), "clearing key must remove bocha_web_search from catalog");
+
+        mcp.handle_route(
+            "mcp.updateServer",
+            &json!({ "serverName": "bochaSearch", "config": { "env": { "apiKey": secret_key } } }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(has_bocha_tool(&mcp), "re-saving key must restore bocha_web_search in catalog");
+
+        let ok_restored = mcp
+            .call_tool_for_chat(None, "bocha_web_search", &json!({ "query": "valid-one" }))
+            .await
+            .expect("restored bocha_web_search must succeed");
+        assert_eq!(ok_restored["isError"], false);
 
         server_task.abort();
     }

@@ -210,7 +210,8 @@
         "waiting_permission": "Đang chờ sự cho phép",
         "waiting_question": "Đang chờ đầu vào"
       }
-    }
+    },
+    "unconfirmed": "Chưa xác nhận"
   },
   "mode": {
     "current": "Chế độ hiện tại: {mode}",
@@ -786,5 +787,19 @@
       "command": "Lệnh",
       "mention": "Nhắc đến"
     }
+  },
+  "interaction": {
+    "interrupted": "Đã gián đoạn",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "Ứng dụng đã đóng trước khi bạn trả lời.",
+      "permission_interrupted": "Ứng dụng đã đóng trước khi quyền được xác nhận.",
+      "turn_interrupted": "Phản hồi đã bị gián đoạn trước khi hoàn tất."
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "Đã đạt giới hạn độ dài đầu ra.",
+    "maxTurnRequests": "Đã đạt giới hạn yêu cầu trong một lượt.",
+    "generic": "Phản hồi đã bị cắt ngắn trước khi hoàn tất.",
+    "continue": "Tiếp tục"
   }
 }

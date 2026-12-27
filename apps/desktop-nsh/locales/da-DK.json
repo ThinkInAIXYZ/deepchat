@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "Det aktuelle miljø understøtter ikke stemmegenkendelse",
       "workspaceUnavailableTooltip": "Mappen findes ikke eller kan ikke tilgås: %{path}"
     },
+    "interaction": {
+      "interrupted": "Afbrudt",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "Appen lukkede før dit svar.",
+        "permission_interrupted": "Appen lukkede før tilladelsen blev afklaret.",
+        "turn_interrupted": "Svaret blev afbrudt før færdiggørelse."
+      }
+    },
     "memory": {
       "actions": {
         "edit": "Rediger",
@@ -529,6 +537,12 @@
         },
         "title": "Proaktivt samarbejde"
       }
+    },
+    "outputTruncated": {
+      "continue": "Fortsæt",
+      "generic": "Svaret blev afkortet før færdiggørelse.",
+      "maxTokens": "Outputgrænsen blev nået.",
+      "maxTurnRequests": "Anmodningsgrænsen for turen blev nået."
     },
     "pendingInput": {
       "attachmentsOnly": "%{count} vedhæftede filer",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} underagenter",
         "unnamedTask": "Unavngiven opgave"
       },
-      "title": "Værktøjsopkald"
+      "title": "Værktøjsopkald",
+      "unconfirmed": "Ubekræftet"
     },
     "topbar": {
       "backToParent": "Tilbage til forælder",

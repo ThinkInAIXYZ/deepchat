@@ -295,7 +295,8 @@
         "waiting_permission": "等待权限批准",
         "waiting_question": "等待补充输入"
       }
-    }
+    },
+    "unconfirmed": "结果未确认"
   },
   "mode": {
     "current": "当前模式：{mode}",
@@ -786,5 +787,19 @@
       "command": "命令",
       "mention": "引用"
     }
+  },
+  "interaction": {
+    "interrupted": "已中断",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "等待回答时应用已关闭。",
+      "permission_interrupted": "等待权限确认时应用已关闭。",
+      "turn_interrupted": "回复在完成前已中断。"
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "已达到输出长度上限。",
+    "maxTurnRequests": "已达到单轮请求上限。",
+    "generic": "回复在完成前已被截断。",
+    "continue": "继续"
   }
 }

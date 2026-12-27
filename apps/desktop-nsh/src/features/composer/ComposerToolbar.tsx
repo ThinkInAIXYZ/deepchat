@@ -628,6 +628,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
             align="start"
             onOpenChange={(open) => {
               if (open) {
+                modelSearch.set('')
                 modelScrollMaxHeight.set(computeInitialModelScrollMax())
               }
               modelPopoverOpen.set(open)
@@ -697,6 +698,13 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                 value={modelSearch()}
                 placeholder={tr('model.search.placeholder')}
                 onChange={(v) => modelSearch.set(v)}
+                onKeyDown={(ev) => {
+                  if (ev.key === 'Escape') {
+                    modelPopoverOpen.set(false)
+                    modelSearch.set('')
+                    modelSearchRef = null
+                  }
+                }}
               />
               <Scroll testID="composer-model-list" style={{ height: modelScrollMaxHeight() }}>
                 <If when={!catalogLoaded()}>

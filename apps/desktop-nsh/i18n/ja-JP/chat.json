@@ -193,7 +193,8 @@
         "waiting_permission": "権限待ち",
         "waiting_question": "入力待ち"
       }
-    }
+    },
+    "unconfirmed": "未確認"
   },
   "mode": {
     "acpAgent": "ACPエージェント",
@@ -786,5 +787,19 @@
       "command": "コマンド",
       "mention": "メンション"
     }
+  },
+  "interaction": {
+    "interrupted": "中断されました",
+    "reasons": {
+      "app_restarted_while_waiting_for_answer": "回答の待機中にアプリが終了しました。",
+      "permission_interrupted": "権限の確認中にアプリが終了しました。",
+      "turn_interrupted": "応答が完了する前に中断されました。"
+    }
+  },
+  "outputTruncated": {
+    "maxTokens": "出力の上限に達しました。",
+    "maxTurnRequests": "1ターンのリクエスト上限に達しました。",
+    "generic": "応答が完了前に切り詰められました。",
+    "continue": "続ける"
   }
 }

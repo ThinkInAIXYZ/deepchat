@@ -401,6 +401,14 @@
       "voiceRecognitionUnsupportedTitle": "محیط فعلی از تشخیص گفتار پشتیبانی نمی‌کند",
       "workspaceUnavailableTooltip": "فهرست وجود ندارد یا قابل دسترسی نیست: %{path}"
     },
+    "interaction": {
+      "interrupted": "متوقف شد",
+      "reasons": {
+        "app_restarted_while_waiting_for_answer": "برنامه پیش از پاسخ شما بسته شد.",
+        "permission_interrupted": "برنامه پیش از تعیین تکلیف مجوز بسته شد.",
+        "turn_interrupted": "پاسخ پیش از تکمیل متوقف شد."
+      }
+    },
     "memory": {
       "actions": {
         "edit": "ویرایش",
@@ -529,6 +537,12 @@
         },
         "title": "همکاری فعال"
       }
+    },
+    "outputTruncated": {
+      "continue": "ادامه",
+      "generic": "پاسخ پیش از تکمیل کوتاه شد.",
+      "maxTokens": "به محدودیت طول خروجی رسید.",
+      "maxTurnRequests": "به محدودیت تعداد درخواست در این نوبت رسید."
     },
     "pendingInput": {
       "attachmentsOnly": "%{count} پیوست",
@@ -716,7 +730,8 @@
         "summary": "%{mode} · %{count} زیرایجنت",
         "unnamedTask": "وظیفه بی‌نام"
       },
-      "title": "فراخوانی ابزار"
+      "title": "فراخوانی ابزار",
+      "unconfirmed": "تأیید نشده"
     },
     "topbar": {
       "backToParent": "بازگشت به نشست والد",
