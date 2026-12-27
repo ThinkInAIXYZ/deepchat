@@ -129,6 +129,136 @@ const createHarness = async (options?: {
 }
 
 describe('FeishuRuntime', () => {
+  describe('message edit limit', () => {
+    const EDIT_LIMIT = 20
+
+    const setup = async (durationMs: number, finalText: string) => {
+      const harness = await createHarness()
+      const shown = new Map<string, string>()
+      const editCounts = new Map<string, number>()
+      const send = harness.client.sendMarkdown.getMockImplementation()!
+      harness.client.sendMarkdown.mockImplementation(async (target: unknown, text: string) => {
+        const messageId = await send(target, text)
+        shown.set(messageId, text)
+        return messageId
+      })
+      harness.client.updateMarkdown.mockImplementation(async (messageId: string, text: string) => {
+        const count = (editCounts.get(messageId) ?? 0) + 1
+        if (count > EDIT_LIMIT) {
+          throw new Error('The message has reached the number of times it can be edited.')
+        }
+        editCounts.set(messageId, count)
+        shown.set(messageId, text)
+      })
+      const startedAt = Date.now()
+      const getSnapshot = vi.fn(async () => {
+        const progress = Math.min(1, (Date.now() - startedAt) / durationMs)
+        const completed = progress === 1
+        const text = finalText.slice(0, Math.max(1, Math.floor(finalText.length * progress)))
+        return {
+          messageId: 'msg-1',
+          text,
+          traceText: '',
+          deliverySegments: [
+            { key: 'msg-1:0:answer', kind: 'answer', text, sourceMessageId: 'msg-1' }
+          ],
+          statusText: 'Running: writing...',
+          finalText: completed ? text : '',
+          completed,
+          pendingInteraction: null as unknown
+        }
+      })
+      harness.router.handleMessage.mockResolvedValue({
+        replies: [],
+        conversation: { sessionId: 'session-1', eventId: 'msg-1', getSnapshot }
+      })
+      return { harness, shown, editCounts, getSnapshot }
+    }
+
+    it.each([30_000, 4 * 60_000])(
+      'shows the whole answer when it streams for %i ms',
+      async (durationMs) => {
+        vi.useFakeTimers()
+        try {
+          const finalText = `${'word '.repeat(400)}THE END`
+          const { harness, shown, editCounts } = await setup(durationMs, finalText)
+          await harness.onMessage({ parsed: createParsedMessage() })
+          await vi.advanceTimersByTimeAsync(durationMs + 1_000)
+
+          expect([...shown.values()]).toEqual([finalText])
+          expect([...editCounts.values()][0]).toBeLessThanOrEqual(EDIT_LIMIT)
+          expect(harness.client.sendText).not.toHaveBeenCalled()
+          await harness.runtime.stop()
+        } finally {
+          vi.useRealTimers()
+        }
+      }
+    )
+
+    it('completes the first message when the answer continues in a second one', async () => {
+      vi.useFakeTimers()
+      try {
+        const finalText = 'A'.repeat(FEISHU_OUTBOUND_TEXT_LIMIT) + 'B'.repeat(1_000)
+        const { harness, shown } = await setup(4 * 60_000, finalText)
+        await harness.onMessage({ parsed: createParsedMessage() })
+        await vi.advanceTimersByTimeAsync(4 * 60_000 + 1_000)
+
+        expect([...shown.values()].join('')).toBe(finalText)
+        expect(shown.size).toBe(2)
+        await harness.runtime.stop()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('sends the text again when a resumed turn has no edits left', async () => {
+      vi.useFakeTimers()
+      try {
+        const firstText = `${'word '.repeat(400)}Pick one.`
+        const { harness, shown, getSnapshot } = await setup(4 * 60_000, firstText)
+        const stream = getSnapshot.getMockImplementation()!
+        getSnapshot.mockImplementation(async () => {
+          const snapshot = await stream()
+          return snapshot.completed
+            ? {
+                ...snapshot,
+                pendingInteraction: {
+                  type: 'permission',
+                  messageId: 'msg-1',
+                  toolCallId: 'call-1',
+                  toolName: 'exec',
+                  toolArgs: '{}'
+                }
+              }
+            : snapshot
+        })
+        await harness.onMessage({ parsed: createParsedMessage() })
+        await vi.advanceTimersByTimeAsync(4 * 60_000 + 1_000)
+        expect([...shown.values()]).toEqual([firstText])
+
+        const resumedText = `${firstText} THE END`
+        getSnapshot.mockImplementation(async () => ({
+          ...(await stream()),
+          text: resumedText,
+          deliverySegments: [
+            { key: 'msg-1:0:answer', kind: 'answer', text: resumedText, sourceMessageId: 'msg-1' }
+          ],
+          finalText: resumedText
+        }))
+        await harness.onMessage({
+          parsed: createParsedMessage({ eventId: 'evt-2', messageId: 'om_2', text: 'allow' })
+        })
+        await vi.advanceTimersByTimeAsync(1_000)
+
+        expect([...shown.values()].at(-1)).toBe(resumedText)
+        expect(harness.client.sendText).not.toHaveBeenCalled()
+        await harness.runtime.stop()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+  })
+
   it('streams answer text through a CardKit streaming card when enabled', async () => {
     vi.useFakeTimers()
 

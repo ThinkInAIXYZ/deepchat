@@ -39,6 +39,10 @@ const sleep = async (ms: number): Promise<void> => {
 const safeErrorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
 
+// Feishu rejects every edit after the 20th one of a message.
+const FEISHU_MESSAGE_EDIT_LIMIT = 20
+const FEISHU_LIVE_EDIT_BACKOFF_MS = 1_000
+const FEISHU_TRACKED_MESSAGE_LIMIT = 256
 const FEISHU_INTERNAL_ERROR_REPLY = 'An internal error occurred while processing your request.'
 const FEISHU_INBOUND_MESSAGE_ERROR = 'Failed to handle inbound message.'
 const FEISHU_REPLY_DELIVERY_ERROR = 'Failed to deliver reply to Feishu.'
@@ -85,6 +89,7 @@ export class FeishuRuntime {
   }
   private readonly processedInboundByMessage = new Map<string, FeishuProcessedInboundEntry>()
   private readonly processedEventToMessage = new Map<string, string>()
+  private readonly messageEdits = new Map<string, { count: number; editedAt: number }>()
   private readonly endpointOperations = new EndpointOperationQueue((runId) =>
     this.isCurrentRun(runId)
   )
@@ -837,7 +842,8 @@ export class FeishuRuntime {
         target,
         nextState.segments[index] ?? null,
         segment,
-        isStreaming && index === segments.length - 1
+        isStreaming && index === segments.length - 1,
+        isStreaming
       )
       syncedSegments.push(syncedSegment)
     }
@@ -852,7 +858,8 @@ export class FeishuRuntime {
     target: FeishuTransportTarget,
     existing: FeishuRemoteDeliveryState['segments'][number] | null,
     segment: RemoteDeliverySegment,
-    canGrow: boolean
+    canGrow: boolean,
+    live: boolean
   ): Promise<FeishuRemoteDeliveryState['segments'][number]> {
     const normalized = segment.text.trim()
     const optimized = optimizeMarkdownForFeishu(normalized)
@@ -914,7 +921,18 @@ export class FeishuRuntime {
         continue
       }
 
+      const edits = this.messageEdits.get(messageId)
+      if (live && index === nextChunks.length - 1 && edits && !this.canEditLive(edits)) {
+        return existing
+      }
+
+      if (edits && edits.count >= FEISHU_MESSAGE_EDIT_LIMIT) {
+        messageIds[index] = await this.deps.client.sendMarkdown(target, nextChunks[index])
+        continue
+      }
+
       await this.deps.client.updateMarkdown(messageId, nextChunks[index])
+      this.rememberMessageEdit(messageId, (edits?.count ?? 0) + 1)
     }
 
     for (let index = messageIds.length; index < nextChunks.length; index += 1) {
@@ -927,6 +945,23 @@ export class FeishuRuntime {
       kind: segment.kind,
       messageIds,
       lastText: normalized
+    }
+  }
+
+  // Live edits get further apart and leave the last one for the finished text.
+  private canEditLive(edits: { count: number; editedAt: number }): boolean {
+    return (
+      edits.count < FEISHU_MESSAGE_EDIT_LIMIT - 1 &&
+      Date.now() - edits.editedAt >= edits.count * FEISHU_LIVE_EDIT_BACKOFF_MS
+    )
+  }
+
+  private rememberMessageEdit(messageId: string, count: number): void {
+    this.messageEdits.delete(messageId)
+    this.messageEdits.set(messageId, { count, editedAt: Date.now() })
+    if (this.messageEdits.size > FEISHU_TRACKED_MESSAGE_LIMIT) {
+      const [oldestId] = this.messageEdits.keys()
+      this.messageEdits.delete(oldestId)
     }
   }
 
