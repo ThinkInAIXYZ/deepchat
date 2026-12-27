@@ -40,6 +40,8 @@ describe('DeepChatDefaults', () => {
     expect(legal.settings.set).toHaveBeenLastCalledWith('autoCompactionTriggerThreshold', 79)
     legal.defaults.setAutoCompactionTriggerThreshold(72)
     expect(legal.settings.set).toHaveBeenLastCalledWith('autoCompactionTriggerThreshold', 72)
+    legal.defaults.setAutoCompactionTriggerThreshold(95)
+    expect(legal.settings.set).toHaveBeenLastCalledWith('autoCompactionTriggerThreshold', 95)
 
     const invalid = createDefaults({ autoCompactionTriggerThreshold: 4 })
     expect(invalid.defaults.getAutoCompactionTriggerThreshold()).toBe(80)
