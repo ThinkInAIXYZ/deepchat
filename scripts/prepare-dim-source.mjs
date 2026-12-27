@@ -453,7 +453,8 @@ const overflowFiles = [
   'crates/dim-agent-capabilities/src/summary_strategy.rs',
   'crates/dim-agent-capabilities/tests/context_flow.rs',
   'crates/dim-agent-capabilities/tests/context_flow/product_summary.rs',
-  'crates/dim-agent-capabilities/tests/host_flows.rs'
+  'crates/dim-agent-capabilities/tests/host_flows.rs',
+  'xtask/src/summary_eval.rs'
 ]
 const inputQueueFile = 'crates/dim-agent-capabilities/src/input_queue.rs'
 const codeModeFile = 'crates/dim-codemode/src/branch.rs'
@@ -1058,10 +1059,18 @@ try {
   }
   const patch = path.join(root, 'resources/dim-sdk/context-overflow.patch')
   git(['-c', 'core.autocrlf=false', 'apply', '--no-index', patch], stage)
+  // Dim #3363 builds on #3350. A checkout prepared by the previous
+  // version is valid only if it matches this exact intermediate layer.
+  const previous = new Map()
+  for (const { file } of sources) {
+    previous.set(file, await readFile(path.join(stage, file), 'utf8'))
+  }
+  const summaryPatch = path.join(root, 'resources/dim-sdk/summary-overflow.patch')
+  git(['-c', 'core.autocrlf=false', 'apply', '--no-index', summaryPatch], stage)
   for (const { file, original, base } of sources) {
     const patched = await readFile(path.join(stage, file), 'utf8')
     const current = await readFile(path.join(directory, file), 'utf8')
-    if (current !== original && current !== base && current !== patched)
+    if (![original, base, previous.get(file), patched].includes(current))
       throw new Error(`Pinned dim source has unexpected changes: ${file}`)
     if (current !== patched) await writeFile(path.join(directory, file), patched)
     overflowPatches.push({ path: file, sha256: digest(patched) })

@@ -16,6 +16,7 @@ async function sourceDigest(root) {
   const files = [
     'resources/dim-runtime-lock.json',
     'resources/dim-sdk/context-overflow.patch',
+    'resources/dim-sdk/summary-overflow.patch',
     'resources/dim-native-host-lock.json',
     'resources/runtime-versions.json',
     'resources/dim-plugin-runtime/package.json',

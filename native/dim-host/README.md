@@ -33,6 +33,16 @@ projection hooks, patch, preparation step, runtime fingerprint entry and notice.
 Regenerate the native lock and recheck ordinary 413 responses, image limits and
 event replay against that pin before removing the guards.
 
+`resources/dim-sdk/summary-overflow.patch` applies [Dim #3363](https://github.com/arcships/dim/pull/3363)
+(MIT, core `64d151566c`) after #3350. The summarizer uses the provider's
+`ContextTooLong` classification, which on this pin includes an otherwise
+unclassified HTTP 413. The main request still requires a structured code.
+A rejected summary resumes at the first unaccepted text with a half-size probe.
+Both plans of one compaction share the learned size and one call per chunk plus
+eight extra calls. Cutoff replies count as chunks and their text is discarded.
+On an equivalent pin, remove this layer, its assembly and cache entries and its
+notice, then regenerate the native lock and retest both recovery paths.
+
 The builder assembly additionally exposes `replace_session_host`: an explicit
 per-Session host factory using dim's own SessionIdentity. The context plugin
 uses it to supply the public PrepareContext host in place of IdentityContext.
