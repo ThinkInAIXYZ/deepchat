@@ -608,7 +608,7 @@ const DEFAULT_MCP_SERVERS = {
       args: [],
       env: {},
       descriptions:
-        'loopling MCP: make AI video clips, or order a finished short film. Sign in with your loopling account in the browser (OAuth); no API key needed. A clip is quoted first and charged to your prepaid clip balance; clip_make is the only tool that spends. Films are paid for on a page in your own browser. Docs: https://github.com/loopling-ai/loopling-plugins/tree/main/mcp',
+        'loopling MCP: make AI video clips, or order a finished short film. Sign in with your loopling account in the browser (OAuth); no API key needed. Making a clip or a film costs money: the exact price comes first, and it never costs more than that. Docs: https://github.com/loopling-ai/loopling-plugins/tree/main/mcp',
       icons: '🎥',
       disable: false,
       type: 'http' as MCPServerType,
