@@ -647,6 +647,10 @@ Common commands include `/start`, `/help`, `/pair`, `/new`, `/sessions`, `/use`,
       <img src="./src/renderer/src/assets/llm-icons/droprouter.svg" width="50" height="50" alt="DropRouter Icon"><br/>
       <a href="https://droprouter.com">DropRouter</a>
     </td>
+    <td>
+      <img src="./src/renderer/src/assets/llm-icons/voight.svg" width="50" height="50" alt="Voight Icon"><br/>
+      <a href="https://voight.xyz">Voight</a>
+    </td>
   </tr>
 
 </table>

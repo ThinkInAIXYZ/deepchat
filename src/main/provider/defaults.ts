@@ -12,6 +12,7 @@ export const BEATAPI_BASE_URL = 'https://api.beatapi.io/v1'
 export const GUTSVERSE_BASE_URL = 'https://api.gutsverse.com/v1'
 export const SCENEPOND_BASE_URL = 'https://open.scenepond.ai/v1'
 export const DROPROUTER_BASE_URL = 'https://droprouter.com/v1'
+export const VOIGHT_BASE_URL = 'https://gateway.voight.xyz/v1'
 export const XIUAI_BASE_URL = 'https://router-api.xiu.ai/v1'
 export const FLUENCE_BASE_URL = 'https://api.fluence.cloud/v1'
 export const ASSETFEED_BASE_URL = 'https://api.assetfeed.com/api/v1/models'
@@ -1042,6 +1043,19 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://droprouter.com/#api-keys',
       docs: 'https://droprouter.com/docs',
       models: 'https://droprouter.com/models'
+    }
+  },
+  {
+    id: 'voight',
+    name: 'Voight',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: VOIGHT_BASE_URL,
+    websites: {
+      official: 'https://voight.xyz',
+      apiKey: 'https://dashboard.voight.xyz/keys',
+      docs: 'https://docs.voight.xyz/gateway/quickstart',
+      models: 'https://voight.xyz/models'
     }
   },
   {
