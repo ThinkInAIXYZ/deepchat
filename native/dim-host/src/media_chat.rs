@@ -40,6 +40,7 @@ struct Ready {
     tasks: Arc<ModalityTasks>,
     files: Arc<FileStorage>,
     artifacts: Arc<MediaFiles>,
+    auto_compaction: Arc<crate::compaction::AutoCompactionTriggers>,
     image_limits: RwLock<HashMap<(String, String), usize>>,
     /// Where each session last put its product context, so an unchanged block keeps its place.
     /// Most recently used last; the first entry is the one evicted when the table is full.
@@ -47,7 +48,10 @@ struct Ready {
     stop: CancellationToken,
     work: TaskTracker,
 }
-pub fn install(builder: &mut AgentBuilder) {
+pub fn install(
+    builder: &mut AgentBuilder,
+    auto_compaction: Arc<crate::compaction::AutoCompactionTriggers>,
+) {
     let shared = Shared::default();
     builder.process_value(Arc::new(ModelHost(Arc::new(Driver(shared.clone())))));
     builder.process_value(Arc::new(AuxiliaryModelHost(Arc::new(Auxiliary(
@@ -64,7 +68,13 @@ pub fn install(builder: &mut AgentBuilder) {
             context.clone(),
         )))))
     });
-    builder.plugin(move |names| Ok(Box::new(Startup::new(names, shared.clone())?)));
+    builder.plugin(move |names| {
+        Ok(Box::new(Startup::new(
+            names,
+            shared.clone(),
+            auto_compaction.clone(),
+        )?))
+    });
 }
 struct Startup {
     shared: Shared,
@@ -74,9 +84,14 @@ struct Startup {
     tasks: Key<ModalityTasks>,
     files: Key<FileStorage>,
     artifacts: Key<MediaFiles>,
+    auto_compaction: Arc<crate::compaction::AutoCompactionTriggers>,
 }
 impl Startup {
-    fn new(names: &Names<'_>, shared: Shared) -> rutis::Result<Self> {
+    fn new(
+        names: &Names<'_>,
+        shared: Shared,
+        auto_compaction: Arc<crate::compaction::AutoCompactionTriggers>,
+    ) -> rutis::Result<Self> {
         Ok(Self {
             shared,
             model: names.key()?,
@@ -85,6 +100,7 @@ impl Startup {
             tasks: Key::named("modalityTasks"),
             files: names.key()?,
             artifacts: names.key()?,
+            auto_compaction,
         })
     }
 }
@@ -111,6 +127,7 @@ impl DynPlugin for Startup {
                 tasks: ctx.require_at(&self.tasks)?,
                 files: ctx.require_at(&self.files)?,
                 artifacts: ctx.require_at(&self.artifacts)?,
+                auto_compaction: self.auto_compaction.clone(),
                 image_limits: RwLock::new(HashMap::new()),
                 context_anchors: RwLock::new(Vec::new()),
                 stop: ctx.cancellation_token(),
@@ -1113,6 +1130,19 @@ impl ResolveContextModel for MediaContext {
                 .resolve(request.clone(), cancel.clone())
                 .await?;
             let state = ready(&self.0)?;
+            let trigger = request.metadata.as_ref().and_then(|metadata| {
+                let stored = metadata
+                    .session_id
+                    .as_deref()
+                    .and_then(|session| state.auto_compaction.get(session));
+                match stored {
+                    Some(value) => value,
+                    None => metadata
+                        .run_id
+                        .as_deref()
+                        .and_then(crate::compaction::from_revision),
+                }
+            });
             let model_id = ModelId {
                 provider_id: request.provider_id.clone(),
                 model_id: request.model_id.clone(),
@@ -1134,7 +1164,7 @@ impl ResolveContextModel for MediaContext {
                 } else {
                     None
                 };
-                return Ok(
+                return Ok(crate::compaction::apply(
                     if request
                         .capability_snapshot
                         .as_ref()
@@ -1153,10 +1183,11 @@ impl ResolveContextModel for MediaContext {
                     } else {
                         base
                     },
-                );
+                    trigger,
+                ));
             }
             if !is_live_request {
-                return Ok(base);
+                return Ok(crate::compaction::apply(base, trigger));
             }
             let source = input(&state, &request, &cancel).await?;
             let mut measured = (*request).clone();
@@ -1181,7 +1212,10 @@ impl ResolveContextModel for MediaContext {
                 content: MessageContent::Parts(parts),
             }));
             let tokens = base.count_tokens(&measured);
-            Ok(Arc::new(MediaWindow { base, tokens }) as Arc<dyn ContextModel>)
+            Ok(crate::compaction::apply(
+                Arc::new(MediaWindow { base, tokens }) as Arc<dyn ContextModel>,
+                trigger,
+            ))
         })
     }
 }

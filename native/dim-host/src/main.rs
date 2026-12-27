@@ -8,6 +8,7 @@ mod archive_selection;
 mod archive_timeline;
 mod archive_transfer;
 mod child_mcp;
+mod compaction;
 mod context;
 mod decisions;
 mod desktop_events;
@@ -65,11 +66,12 @@ fn install(builder: &mut dim_agent_runtime::AgentBuilder) {
         },
     );
     media_files::install(builder);
-    media_chat::install(builder);
+    let auto_compaction = std::sync::Arc::new(compaction::AutoCompactionTriggers::default());
+    media_chat::install(builder, auto_compaction.clone());
+    settings::install(builder, auto_compaction.clone());
     context::install(builder);
     media_inputs::install(builder);
     media_tasks::install(builder);
-    settings::install(builder);
     permissions::install(builder);
     product_tools::install(builder);
     child_mcp::install(builder);

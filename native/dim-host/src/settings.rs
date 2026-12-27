@@ -14,11 +14,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-pub fn install(builder: &mut AgentBuilder) {
+pub fn install(
+    builder: &mut AgentBuilder,
+    auto_compaction: Arc<crate::compaction::AutoCompactionTriggers>,
+) {
     builder.require_feature(
         dim_agent_runtime::Feature::new("DeepChatNativeSettings")
-            .session("DeepChatNativeSettings", |names| {
-                Ok(Box::new(Settings::new(names)?))
+            .session("DeepChatNativeSettings", move |names| {
+                Ok(Box::new(Settings::new(names, auto_compaction.clone())?))
             }),
     );
 }
@@ -29,9 +32,13 @@ struct Settings {
     creation: Key<SessionConfig>,
     files: Key<FileStorage>,
     media: Key<MediaFiles>,
+    auto_compaction: Arc<crate::compaction::AutoCompactionTriggers>,
 }
 impl Settings {
-    fn new(names: &Names<'_>) -> rutis::Result<Self> {
+    fn new(
+        names: &Names<'_>,
+        auto_compaction: Arc<crate::compaction::AutoCompactionTriggers>,
+    ) -> rutis::Result<Self> {
         Ok(Self {
             tree: names.key()?,
             methods: names.key()?,
@@ -39,6 +46,7 @@ impl Settings {
             creation: names.key()?,
             files: names.key()?,
             media: names.key()?,
+            auto_compaction,
         })
     }
 }
@@ -64,6 +72,7 @@ impl DynPlugin for Settings {
             let creation = ctx.require_at(&self.creation)?;
             let files = ctx.require_at(&self.files)?;
             let media = ctx.require_at(&self.media)?;
+            let auto_compaction = self.auto_compaction.clone();
             methods.register(
                 ctx,
                 "session.deepchat_native",
@@ -90,6 +99,7 @@ impl DynPlugin for Settings {
                     let creation = creation.clone();
                     let files = files.clone();
                     let media = media.clone();
+                    let auto_compaction = auto_compaction.clone();
                     Box::pin(async move {
                         let MethodCall {
                             method,
@@ -99,8 +109,7 @@ impl DynPlugin for Settings {
                         #[derive(Deserialize)]
                         #[serde(rename_all = "camelCase", deny_unknown_fields)]
                         struct Params {
-                            #[serde(rename = "sessionId")]
-                            _session_id: String,
+                            session_id: String,
                             branch_id: String,
                             #[serde(default)]
                             config: Option<ModelConfig>,
@@ -116,8 +125,17 @@ impl DynPlugin for Settings {
                             tool_mode: Option<String>,
                             #[serde(default)]
                             media_options: Option<Value>,
+                            #[serde(default)]
+                            auto_compaction_trigger_percent: Option<f64>,
                         }
                         let p: Params = crate::payload::decode(value, &files, &cancel).await?;
+                        if let Some(percent) = p.auto_compaction_trigger_percent {
+                            if !percent.is_finite() || !(5.0..=95.0).contains(&percent) {
+                                return Err(RpcError::invalid(
+                                    "Invalid auto compaction trigger percent",
+                                ));
+                            }
+                        }
                         let branch = tree.get(&p.branch_id)?;
                         if method.ends_with(".identity") {
                             return reply(json!({"cwd":creation.cwd,"tools":creation.tools,"excludedTools":creation.excluded_tools}));
@@ -210,7 +228,7 @@ impl DynPlugin for Settings {
                                 .insert(
                                     "deepchatMedia".into(),
                                     media
-                                        .store_options(&p._session_id, options, &cancel)
+                                        .store_options(&p.session_id, options, &cancel)
                                         .await?,
                                 );
                         }
@@ -223,6 +241,29 @@ impl DynPlugin for Settings {
                                 .get_or_insert_with(Default::default)
                                 .extensions
                                 .insert("deepchatPermissionMode".into(), json!(mode));
+                        }
+                        // Keep the native Session identity in the typed configuration metadata. The
+                        // context-usage owner rebuilds a control request from this configuration,
+                        // so the per-session auto-compaction trigger remains visible there without
+                        // entering provider requests or hashed extensions. The default leaves the
+                        // configuration untouched.
+                        if let Some(percent) = p.auto_compaction_trigger_percent {
+                            if percent == crate::compaction::DEFAULT_TRIGGER_PERCENT {
+                                if let Some(metadata) = metadata.as_mut()
+                                    && metadata.run_id.as_deref().is_some_and(|value| {
+                                        value.starts_with("auto-compaction/v1:")
+                                    })
+                                {
+                                    metadata.run_id = None;
+                                }
+                            } else {
+                                let metadata = metadata.get_or_insert_with(Default::default);
+                                metadata.session_id = Some(p.session_id.clone());
+                                // A revision in the existing typed run id makes the next context
+                                // configuration observe the new effective threshold, so usage
+                                // calibration uses the same limits as the request.
+                                metadata.run_id = Some(crate::compaction::revision(percent));
+                            }
                         }
                         let outcome = branch
                             .configure(ConfigureUpdate {
@@ -241,6 +282,9 @@ impl DynPlugin for Settings {
                                 "configuration_superseded",
                                 "Native configuration was superseded",
                             ));
+                        }
+                        if let Some(percent) = p.auto_compaction_trigger_percent {
+                            auto_compaction.set(&p.session_id, percent);
                         }
                         reply(json!({"adopted": true}))
                     })
