@@ -27,9 +27,9 @@ const renderElement = (element: FeishuPostElement): string => {
       return href && text && text !== href ? `[${text}](${href})` : href || text
     }
     case 'at': {
-      // Usually the same placeholder as in text messages, for example "@_user_1"
-      const userId = asText(element.user_id)
-      return userId.startsWith('@') ? userId : `@${asText(element.user_name) || userId}`
+      // Without a name this is the same placeholder as in text messages, for example "@_user_1"
+      const name = asText(element.user_name).trim() || asText(element.user_id)
+      return name.startsWith('@') ? name : `@${name}`
     }
     case 'code_block':
       return renderCodeBlock(element)
@@ -42,13 +42,22 @@ const renderElement = (element: FeishuPostElement): string => {
   }
 }
 
-// Reads a rich text ("post") message: a title and rows of elements
+const isMentionOrBlank = (element: FeishuPostElement): boolean =>
+  element.tag === 'at' || (element.tag === 'text' && !asText(element.text).trim())
+
+// Reads a rich text ("post") message: a title and rows of elements. Mentions at the
+// start of the text are left out, as in text messages. An image does not count as text.
 export const parseFeishuPost = (content: Record<string, unknown>): FeishuPostContent => {
   const lines: string[] = []
   const imageKeys: string[] = []
+  let atStart = true
 
   for (const row of Array.isArray(content.content) ? content.content : []) {
-    const elements: FeishuPostElement[] = Array.isArray(row) ? row.filter(isElement) : []
+    const elements: FeishuPostElement[] = []
+    for (const element of Array.isArray(row) ? row.filter(isElement) : []) {
+      if (element.tag !== 'img') atStart &&= isMentionOrBlank(element)
+      if (element.tag === 'img' || !atStart) elements.push(element)
+    }
     const images = elements.filter((element) => element.tag === 'img')
     imageKeys.push(...images.map((image) => asText(image.image_key)).filter(Boolean))
 

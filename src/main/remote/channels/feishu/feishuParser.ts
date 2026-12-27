@@ -48,7 +48,7 @@ export class FeishuParser {
     const content = parseMessageContent(event.message?.content ?? '')
     const post = messageType === 'post' ? parseFeishuPost(content) : null
     const rawText = post
-      ? [post.title, stripLeadingMentions(post.text)].filter(Boolean).join('\n')
+      ? [post.title, post.text].filter(Boolean).join('\n')
       : messageType === 'text'
         ? parseTextContent(event.message?.content ?? '')
         : ''
@@ -89,7 +89,7 @@ export class FeishuParser {
       mentions.some((mention) => mention.id?.open_id && mention.id.open_id === botOpenId)
     )
 
-    const normalizedText = stripLeadingMentions(rawText)
+    const normalizedText = post ? rawText : stripLeadingMentions(rawText)
     if (!normalizedText && attachments.length === 0) {
       return null
     }

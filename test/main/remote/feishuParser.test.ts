@@ -127,6 +127,33 @@ describe('FeishuParser', () => {
     ).toMatchObject({ text: '', attachments: [{ resourceKey: 'img_1' }] })
   })
 
+  it('removes only leading mention elements from rich text messages', () => {
+    const at = { tag: 'at', user_id: '@_user_1', user_name: 'Bot' }
+    const text = (value: string) => ({ tag: 'text', text: value })
+    const parse = (...content: unknown[][]) => parsePost({ title: '', content })
+
+    expect(parse([text('@scope/stop')])).toMatchObject({ text: '@scope/stop', command: null })
+    expect(parse([at, text(' @scope/stop')])).toMatchObject({ text: '@scope/stop', command: null })
+    expect(parse([at, text('hello')])?.text).toBe('hello')
+    expect(parse([text(' '), at, text(' '), at], [at, text(' /status')])?.command).toEqual({
+      name: 'status',
+      args: ''
+    })
+    expect(parse([{ tag: 'img', image_key: 'img_1' }], [at, text(' /status')])).toMatchObject({
+      command: { name: 'status' },
+      attachments: [{ resourceKey: 'img_1' }]
+    })
+    expect(
+      parse([
+        at,
+        text(' ask '),
+        { tag: 'at', user_id: '@_user_2', user_name: 'Li Lei' },
+        text(' or '),
+        { tag: 'at', user_id: '@_user_3', user_name: '' }
+      ])?.text
+    ).toBe('ask @Li Lei or @_user_3')
+  })
+
   it.each([
     {},
     { title: '', content: [[]] },
