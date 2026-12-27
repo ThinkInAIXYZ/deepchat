@@ -1,4 +1,9 @@
-import { parsePermissionReply, permissionReplyCode } from './interaction'
+import {
+  parsePermissionReply,
+  parseQuestionBatchReply,
+  permissionReplyCode,
+  QUESTION_BATCH_REPLY_HINT
+} from './interaction'
 import type { ToolInteractionResponse } from '@shared/types/agent-interface'
 import type {
   RemotePendingInteraction,
@@ -887,6 +892,10 @@ export class RemoteCommandRouter {
       return null
     }
 
+    if (question.batch) {
+      return parseQuestionBatchReply(normalized, question.batch)
+    }
+
     if (!question.multiple) {
       const optionByIndex = Number.parseInt(normalized, 10)
       if (
@@ -944,6 +953,10 @@ export class RemoteCommandRouter {
   private formatPendingTextReplyHint(interaction: RemotePendingInteraction): string {
     if (interaction.type === 'permission') {
       return 'Use /pending to review the current request and its reply code.'
+    }
+
+    if (interaction.question?.batch) {
+      return QUESTION_BATCH_REPLY_HINT
     }
 
     if (interaction.question?.multiple) {

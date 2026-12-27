@@ -1,4 +1,8 @@
-import { parsePermissionReply } from '../conversation/interaction'
+import {
+  parsePermissionReply,
+  parseQuestionBatchReply,
+  QUESTION_BATCH_REPLY_HINT
+} from '../conversation/interaction'
 import type { SessionWithState, ToolInteractionResponse } from '@shared/types/agent-interface'
 import type { RemoteConversationExecution, RemoteConversationRunner } from '../conversation/runner'
 import type {
@@ -251,6 +255,10 @@ export abstract class TextCommandRouter<Deps extends { runner: RemoteConversatio
       return null
     }
 
+    if (question.batch) {
+      return parseQuestionBatchReply(normalized, question.batch)
+    }
+
     if (!question.multiple) {
       if (/^\d+$/.test(normalized)) {
         const optionIndex = Number.parseInt(normalized, 10)
@@ -339,6 +347,10 @@ export abstract class TextCommandRouter<Deps extends { runner: RemoteConversatio
   protected formatPendingTextReplyHint(interaction: RemotePendingInteraction): string {
     if (interaction.type === 'permission') {
       return 'Use /pending to review the current request and its reply code.'
+    }
+
+    if (interaction.question?.batch) {
+      return QUESTION_BATCH_REPLY_HINT
     }
 
     if (interaction.question?.multiple) {

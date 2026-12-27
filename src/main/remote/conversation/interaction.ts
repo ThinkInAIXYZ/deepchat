@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto'
-import type { AssistantMessageBlock, QuestionOption } from '@shared/types/agent-interface'
+import type {
+  AssistantMessageBlock,
+  QuestionOption,
+  ToolInteractionResponse
+} from '@shared/types/agent-interface'
 import { projectPendingInteraction } from '@shared/chat/pendingInteraction'
+import { dimQuestions, type DimQuestion, type DimQuestionAnswer } from '@shared/dimQuestions'
 import type {
   RemotePendingInteraction,
   RemotePendingInteractionPermission,
@@ -26,6 +31,78 @@ export function parsePermissionReply(text: string, interaction: RemotePendingInt
   const match = /^(allow|deny)\s+([a-f0-9]{10})$/i.exec(text.trim())
   if (!match || match[2].toUpperCase() !== permissionReplyCode(interaction)) return null
   return { kind: 'permission' as const, granted: match[1].toLowerCase() === 'allow' }
+}
+
+export const QUESTION_BATCH_REPLY_HINT =
+  'Reply with one line per question, in order. A line can be an option number, a label or your own answer.'
+
+const parseQuestionBatch = (raw: unknown): DimQuestion[] | null => {
+  if (typeof raw !== 'string') return null
+  try {
+    const questions = dimQuestions(JSON.parse(raw))
+    return questions.length > 1 ? questions : null
+  } catch {
+    return null
+  }
+}
+
+const formatQuestionBatch = (batch: DimQuestion[]): string =>
+  batch
+    .map((question, index) =>
+      [
+        `Question ${index + 1}: ${question.question.trim()}`,
+        ...question.options.map((option, optionIndex) =>
+          option.description?.trim()
+            ? `${optionIndex + 1}. ${option.label} - ${option.description.trim()}`
+            : `${optionIndex + 1}. ${option.label}`
+        ),
+        ...(question.multiSelect ? ['(Pick one or more, for example: 1, 2)'] : []),
+        ...(question.allowCustom ? [] : ['(Options only)'])
+      ].join('\n')
+    )
+    .join('\n\n')
+
+const parseQuestionLine = (line: string, question: DimQuestion): DimQuestionAnswer | null => {
+  const { id: questionId, options } = question
+  const label = options.find(
+    (option) => option.label.localeCompare(line, undefined, { sensitivity: 'accent' }) === 0
+  )?.label
+  if (label) return { questionId, selected: [label] }
+
+  if (/^\d+$/.test(line) || (question.multiSelect && /^\d+(\s*[,，、]\s*\d+)+$/.test(line))) {
+    const picked = line
+      .split(/[,，、]/)
+      .map((part) => options[Number.parseInt(part, 10) - 1]?.label)
+    if (picked.every((item) => item !== undefined)) {
+      return { questionId, selected: [...new Set(picked)] }
+    }
+  }
+
+  return question.allowCustom ? { questionId, selected: [], custom: line } : null
+}
+
+/** The agent takes the answers together, so a reply that does not cover every question is dropped. */
+export function parseQuestionBatchReply(
+  text: string,
+  batch: DimQuestion[]
+): ToolInteractionResponse | null {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  if (lines.length !== batch.length) return null
+
+  const answers: DimQuestionAnswer[] = []
+  for (const [index, question] of batch.entries()) {
+    const answer = parseQuestionLine(lines[index], question)
+    if (!answer) return null
+    answers.push(answer)
+  }
+  return {
+    kind: 'question_option',
+    optionLabel: answers.map((answer) => answer.custom ?? answer.selected.join(', ')).join(' / '),
+    answers
+  }
 }
 
 type RemotePendingInteractionWithOrder = RemotePendingInteraction & {
@@ -230,6 +307,21 @@ export const collectPendingInteraction = (
     }
 
     if (actionType === 'question_request') {
+      const batch = parseQuestionBatch(block.extra?.dimQuestions)
+      if (batch) {
+        return {
+          ...base,
+          type: 'question',
+          question: {
+            question: formatQuestionBatch(batch),
+            options: [],
+            custom: true,
+            multiple: true,
+            batch
+          }
+        }
+      }
+
       return {
         ...base,
         type: 'question',
