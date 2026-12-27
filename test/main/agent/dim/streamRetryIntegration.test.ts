@@ -125,6 +125,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
     const attempts = new Map<string, number>()
     const toolExecutions: string[] = []
     let steeringStream: ServerResponse | undefined
+    let retryHeaders: ServerResponse | undefined
     const server = createServer(async (request, response) => {
       let raw = ''
       for await (const part of request) raw += part
@@ -167,6 +168,15 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       if ((marker === 'STEER_THINK' || marker === 'WITHDRAW_THINK') && attempt === 1) {
         steeringStream = response
         response.write(chunk({ role: 'assistant', reasoning_content: 'discard this' }, null))
+        return
+      }
+      if (marker === 'STEER_RETRY') {
+        if (attempt === 1) {
+          response.end(chunk({ role: 'assistant', reasoning_content: 'cut' }, null))
+        } else {
+          response.flushHeaders()
+          retryHeaders = response
+        }
         return
       }
       if (marker === 'WITHDRAW_THINK') {
@@ -440,8 +450,8 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       expect(cancelled.runOutcome).toBe('aborted')
       expect(cancelled.blocks).toEqual([])
 
-      const interruptThinking = async () => {
-        await expect.poll(() => thinking, { timeout: 10_000 }).toBe(true)
+      const steer = async (ready: () => boolean) => {
+        await expect.poll(ready, { timeout: 10_000 }).toBe(true)
         const { inputId, submissionId } = await submit('steer', 'CORRECTION')
         await expect
           .poll(
@@ -459,7 +469,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       }
 
       const resumed = send('WITHDRAW_THINK')
-      const submissionId = await interruptThinking()
+      const submissionId = await steer(() => thinking)
       expect(
         await client.call('session.deepchat_inputs.cancel_submission', {
           ...ref,
@@ -475,10 +485,9 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       // The correction needs its own turn. A second step in this turn would exceed its limit.
       thinking = false
       const steered = send('STEER_THINK', 2, 1)
-      await interruptThinking()
+      await steer(() => thinking)
       steeringStream!.end()
       const corrected = await steered
-      observer.close()
       expect(attempts.get('STEER_THINK')).toBe(1)
       expect(attempts.get('CORRECTION')).toBe(1)
       expect(toolExecutions).toEqual(['call-retry'])
@@ -486,7 +495,21 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       expect(corrected.blocks).toEqual([
         expect.objectContaining({ type: 'content', content: 'corrected' })
       ])
+
+      // The retry is already in flight. Receiving a steer must cancel it even if
+      // the server sends no body, without spending the correction in the old turn.
+      const connecting = send('STEER_RETRY', 2, 1)
+      await steer(() => !!retryHeaders)
+      expect((await connecting).runOutcome).toBe('completed')
+      observer.close()
+      expect(attempts.get('STEER_RETRY')).toBe(2)
+      expect(attempts.get('CORRECTION')).toBe(2)
+      const ends = (await readHistory(client, ref)).filter(
+        (event) => event.type === 'turn' && event.name === 'end'
+      )
+      expect(ends.slice(-2).map((event) => event.data.status)).toEqual(['failed', 'completed'])
     } finally {
+      retryHeaders?.end()
       steeringStream?.end()
       await host.stop().catch(() => {})
       await gateway.stop().catch(() => {})

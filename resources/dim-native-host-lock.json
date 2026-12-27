@@ -14,19 +14,19 @@
   "sourcePatches": [
     {
       "path": "native/dim-patches/stream-retry.patch",
-      "sha256": "b34a52d591326f41b1feebf3b128461422fe4d4311ee223e575cfa87e8561360",
+      "sha256": "b9e33b398edc9640ec9dea03b838c879d737759c2be065c25b4bdf92428e57d9",
       "files": [
         {
           "path": "crates/dim-agent-capabilities/src/model_provider.rs",
-          "sha256": "c3080dbf6f5a8494b8dbbfed23eab11d16ac0c9b7e8962dae928ea385f2e491a"
+          "sha256": "f8fe92075ee59b4c363bd33124bcb73833da734c95d4f6d593556733f3337262"
         },
         {
           "path": "crates/dim-agent-capabilities/src/model_provider/recovery.rs",
-          "sha256": "bf5138cb4724bd87baaddbb692fbe52c7e2f795f6071706f539d465cb3cafb8f"
+          "sha256": "b02916e56b8b3ff31e7f211795f51cd1350212a02bccf1187e28ed66c182b424"
         },
         {
           "path": "crates/dim-agent-capabilities/src/output.rs",
-          "sha256": "c45e1496f07406b0dd320b95fba32453085452c62a7493570ccf97d7e3bd0147"
+          "sha256": "a3cf19f6d17e03d3c81bbcb8b00a2535e8df49270545152fe3dee84cdf9346d9"
         }
       ]
     }
