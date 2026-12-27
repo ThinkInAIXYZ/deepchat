@@ -102,12 +102,15 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
   ['vision', 50],
   ['vision', 80],
   ['screenshot', 50],
+  ['short', 50],
+  ['short', 80],
   ['budget', 80]
 ] as const)(
   'applies the %s compaction trigger and respects the next setting of %i',
   async (mode, nextPercent) => {
     const vision = mode !== 'text'
-    const toolLimit = mode === 'screenshot' ? 1 : mode === 'budget' ? 3 : 0
+    const returnsImage = mode === 'screenshot' || mode === 'short'
+    const toolLimit = returnsImage ? 1 : mode === 'budget' ? 3 : 0
     const executed: unknown[] = []
     let issued = 0
     const mainBodies: ProviderMessage[][] = []
@@ -131,7 +134,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
       const usage = Math.max(1, Math.ceil(bytes / 4))
       requests.push({ kind: summary ? 'summary' : title ? 'title' : 'main', status: 0, usage, max })
       const tooManyImages =
-        mode === 'screenshot' &&
+        returnsImage &&
         main &&
         (body.messages ?? [])
           .flatMap(({ content }) => (Array.isArray(content) ? content : []))
@@ -228,12 +231,13 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
           : [],
         execute: async (call) => {
           executed.push(call.arguments.step)
-          return {
-            content:
-              mode === 'screenshot'
-                ? [imageBlock(screenshot)]
-                : 'result' + call.arguments.step + 'R'.repeat(28_000)
+          const result =
+            'result' + call.arguments.step + 'R'.repeat(mode === 'short' ? 52_000 : 28_000)
+          if (mode === 'short') {
+            // The input fits the native pin intact. Only the tool reply crosses 50%.
+            return { content: [{ type: 'text', text: result }, imageBlock(screenshot)] }
           }
+          return { content: returnsImage ? [imageBlock(screenshot)] : result }
         }
       }),
       context: product.prepare,
@@ -316,12 +320,12 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
       if (vision) {
         if (toolLimit) await client.call('session.deepchat_tools.refresh', ref)
         percent = nextPercent
-        await send('x'.repeat(60_000))
-        const text = 'y'.repeat(mode === 'budget' ? 138_000 : 70_000)
-        await send(text, png)
-        const turns = await readEvents(client, ref)
         const lastTurn = (events: HistoryEvent[]) =>
           events.filter((event) => event.type === 'turn' && event.name === 'end').at(-1)?.data
+        await send('x'.repeat(60_000))
+        const text = 'y'.repeat(mode === 'short' ? 2_500 : mode === 'budget' ? 138_000 : 70_000)
+        await send(text, png)
+        const turns = await readEvents(client, ref)
         expect(lastTurn(turns)?.status).toBe('completed')
         if (mode === 'budget') {
           expect(
@@ -337,14 +341,14 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
         } else {
           expectCompactions(turns, percent === 50)
         }
-        if (mode === 'screenshot') {
+        if (returnsImage) {
           expect(executed).toEqual([1])
           const rejected = JSON.stringify(mainBodies[2])
           expect(rejected.includes(png) && rejected.includes(screenshot)).toBe(true)
         }
         expect(
           requests.filter((request) => request.kind === 'main').map((request) => request.status)
-        ).toEqual(mode === 'screenshot' ? [200, 200, 400, 200] : Array(2 + toolLimit).fill(200))
+        ).toEqual(returnsImage ? [200, 200, 400, 200] : Array(2 + toolLimit).fill(200))
         const imageMessages = mainBodies
           .at(-1)!
           .filter(

@@ -583,7 +583,13 @@ impl ModelDriver for Driver {
                 model_id: request.model_id.clone(),
             };
             let Some(plan) = conversation(&state, &model)? else {
-                let request = crate::vision_pins::restore(&state.lookup, request, &cancel).await?;
+                let request = crate::vision_pins::project(
+                    &state.lookup,
+                    request,
+                    &cancel,
+                    crate::vision_pins::Projection::Send,
+                )
+                .await?;
                 let rewritten = rewrite(&state, request, &cancel).await?;
                 let mut current = anchor(&state, &rewritten);
                 let mut attempts = 0usize;
@@ -1151,6 +1157,13 @@ impl ResolveContextModel for MediaContext {
             });
             let media = conversation(&state, &model_id)?;
             if media.is_none() {
+                let request = crate::vision_pins::project(
+                    &state.lookup,
+                    request,
+                    &cancel,
+                    crate::vision_pins::Projection::Measure,
+                )
+                .await?;
                 // Only apply learned per-prompt image limits to live, compactable ContextPolicy
                 // requests so persistent ContextUsage keeps a stable counter algorithm across
                 // turns/restarts and un-cuttable single-message prompts fall through to

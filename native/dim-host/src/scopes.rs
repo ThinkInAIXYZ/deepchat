@@ -553,6 +553,16 @@ async fn operator_inputs(
     Ok(found)
 }
 
+pub(crate) async fn latest_operator_is_pinned(
+    timeline: &Timeline,
+    through: u64,
+    pins: &[String],
+) -> Result<bool, RpcError> {
+    Ok(latest_operator_input(timeline, through, None)
+        .await?
+        .is_some_and(|input| pins.contains(&input.id)))
+}
+
 async fn latest_operator_input(
     timeline: &Timeline,
     through: u64,
@@ -590,7 +600,7 @@ fn is_native_scheduler_submission(value: &str) -> bool {
     value.starts_with("wakeup:") || value.starts_with("scheduler:")
 }
 
-fn is_operator_input(input: &InputMessageData) -> bool {
+pub(crate) fn is_operator_input(input: &InputMessageData) -> bool {
     if input.user.is_none()
         || input
             .submission_id

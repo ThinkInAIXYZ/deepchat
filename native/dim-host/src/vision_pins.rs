@@ -1,16 +1,16 @@
 //! Native compaction can replace a running turn's input with a text-only excerpt.
 //! Recover the original from the branch for this invocation, never in stored history.
 use crate::{
-    facts::{and, equal, events, one_of},
+    facts::{and, equal, one_of},
     inputs::DeepChatInputMetadata,
     media_history::{
         SYNTHETIC_USER_INDICES_EXT, VisionContext, active_user_message_index, count_message_images,
-        synthetic_user_indices,
+        synthetic_user_indices, trailing_context_message_count,
     },
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use dim_agent_capabilities::{context_model::ProductContextModel, host::*};
-use dim_agent_runtime::{QueryOutput, Timeline};
+use dim_agent_runtime::{QueryEvent, QueryOutput, Session, Timeline, TimelineQueryScope};
 use dim_agent_types::{
     ContentBlock, ContextCompactionResult, EventKind, ImageSourceType, InputBlock,
     InputMessageData, Message, MessageContent, MessagePart, ModelRequest,
@@ -72,47 +72,69 @@ fn unavailable() -> HostError {
     )
 }
 
-pub(crate) async fn restore(
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Projection {
+    Measure,
+    Send,
+}
+
+// The policy measures excerpts. Only expand them at dispatch, but use the same
+// ownership for complete images when applying learned limits and retrying a 400.
+pub(crate) async fn project(
     lookup: &Ctx,
     mut request: Arc<ModelRequest>,
     cancel: &CancellationToken,
+    projection: Projection,
 ) -> Result<Arc<ModelRequest>, HostError> {
-    // The marker is only a fast path. Never use user-supplied text to look up an input.
     if !request
         .capability_snapshot
         .as_ref()
         .is_some_and(|s| s.capabilities.vision)
-        || !request.messages.iter().any(|m| {
-            m.role == Role::User
-                && matches!(&m.content, MessageContent::Text(text)
-                if text.ends_with(']') && text.contains("[input "))
-        })
     {
         return Ok(request);
     }
     let Some(meta) = &request.metadata else {
         return Ok(request);
     };
-    let (Some(session_id), Some(turn), Some(branch)) = (
+    let (Some(session_id), Some(turn), Some(id)) = (
         &meta.session_id,
         &meta.turn_id,
-        meta.extensions
-            .get(crate::media_chat::BRANCH_EXT)
-            .and_then(|v| v.as_str()),
+        meta.extensions.get("requestId").and_then(|v| v.as_str()),
     ) else {
         return Ok(request);
     };
+    // An image followed by another user-role message may precede replayed state.
+    // The excerpt marker is only a fast path, never an input identifier.
+    let prior_image = active_user_message_index(&request).is_some_and(|last| {
+        request.messages[..last]
+            .iter()
+            .any(|m| m.role == Role::User && count_message_images(m) > 0)
+    });
+    let excerpt = projection == Projection::Send
+        && request.messages.iter().any(|m| {
+            m.role == Role::User
+                && matches!(&m.content,
+            MessageContent::Text(text) if text.ends_with(']') && text.contains("[input "))
+        });
+    if !prior_image && !excerpt {
+        return Ok(request);
+    }
     let (_, session) = lookup
         .get::<AgentIndex>()
         .and_then(|agents| agents.session(session_id))
         .ok_or_else(unavailable)?;
-    let source = session
-        .service::<DeepChatInputMetadata>(branch)
-        .map_err(|_| unavailable())?;
     let turn = turn.clone();
+    let branch = meta
+        .extensions
+        .get(crate::media_chat::BRANCH_EXT)
+        .and_then(|v| v.as_str());
+    let source = tokio::select! {
+        _ = cancel.cancelled() => return Err(HostError::Cancelled("Model request cancelled".into())),
+        result = frame_source(&session, branch, &turn, id) => result?,
+    };
     let restored = tokio::select! {
         _ = cancel.cancelled() => return Err(HostError::Cancelled("Model request cancelled".into())),
-        result = restore_pins(&source.timeline, &turn, &mut request) => result?,
+        result = project_pins(&source.timeline, &turn, &mut request, projection) => result?,
     };
     if restored {
         let model = VisionContext::new(
@@ -144,30 +166,85 @@ pub(crate) async fn restore(
     Ok(request)
 }
 
-// The latest completed replacement leads the projection, including on tool continuations.
-// Use its typed pin ids and positions, never an id parsed from an arbitrary message.
-async fn restore_pins(
+async fn read(
+    timeline: &Timeline,
+    through: u64,
+    scope: TimelineQueryScope,
+    filter: serde_json::Value,
+    limit: usize,
+) -> Result<Vec<QueryEvent>, HostError> {
+    let mut query = crate::scopes::latest(through, filter).map_err(|_| unavailable())?;
+    query.scope = scope;
+    query.page.as_mut().ok_or_else(unavailable)?.limit =
+        std::num::NonZeroU64::new(limit as u64).ok_or_else(unavailable)?;
+    match timeline
+        .query(query)
+        .await
+        .map_err(|_| unavailable())?
+        .result
+    {
+        QueryOutput::Events { events } => Ok(events),
+        _ => Err(unavailable()),
+    }
+}
+
+async fn frame_source(
+    session: &Session,
+    branch: Option<&str>,
+    turn: &str,
+    request_id: &str,
+) -> Result<Arc<DeepChatInputMetadata>, HostError> {
+    if let Some(branch) = branch {
+        return session
+            .service::<DeepChatInputMetadata>(branch)
+            .map_err(|_| unavailable());
+    }
+    // Without desktop context there is no branch stamp. Match the live
+    // model frame on its own branch, including in forked sessions.
+    for branch in session.branches() {
+        let Ok(source) = session.service::<DeepChatInputMetadata>(&branch.id) else {
+            continue;
+        };
+        let rows = read(
+            &source.timeline,
+            source.timeline.committed(),
+            TimelineQueryScope::Branch,
+            equal("kind", json!("step/model-start")),
+            1,
+        )
+        .await?;
+        if let Some(row) = rows.first()
+            && let EventKind::ModelStart(start) = &row.event.kind
+            && start.request_id == request_id
+            && start.turn_id == turn
+        {
+            return Ok(source);
+        }
+    }
+    Err(unavailable())
+}
+
+// A completed replacement leads the projection, followed by the keyed baseline,
+// retained history and desktop context. Read only this turn's visible ancestry.
+async fn project_pins(
     timeline: &Timeline,
     turn: &str,
     request: &mut Arc<ModelRequest>,
+    projection: Projection,
 ) -> Result<bool, HostError> {
-    let query = crate::scopes::latest(
-        timeline.committed(),
+    let through = timeline.committed();
+    let rows = read(
+        timeline,
+        through,
+        TimelineQueryScope::Chain,
         and(vec![
             equal("kind", json!("context/compaction")),
             equal("data.status", json!("completed")),
             equal("data.turn_id", json!(turn)),
         ]),
+        1,
     )
-    .map_err(|_| unavailable())?;
-    let QueryOutput::Events { events: rows } = timeline
-        .query(query)
-        .await
-        .map_err(|_| unavailable())?
-        .result
-    else {
-        return Err(unavailable());
-    };
+    .await?;
     let Some(row) = rows.first() else {
         return Ok(false);
     };
@@ -191,71 +268,94 @@ async fn restore_pins(
     if replacement.len().checked_sub(offset) != Some(ids.len()) {
         return Err(unavailable());
     }
-    let pins: Vec<_> = ids
-        .iter()
-        .enumerate()
-        .filter_map(|(i, id)| {
-            // An intact multi-message input has one id per block. An excerpt has just one.
-            if (i > 0 && &ids[i - 1] == id) || ids.get(i + 1) == Some(id) {
-                return None;
-            }
-            let index = offset + i;
-            match &replacement[index].content {
-                MessageContent::Text(text) if text.ends_with(&format!("[input {id}]")) => {
-                    Some((index, id))
-                }
-                _ => None,
-            }
-        })
-        .collect();
-    if pins.is_empty() {
+    if ids.is_empty() {
         return Ok(false);
     }
-    let inputs = events(
+    // Image adaptation may replace unsupported image parts before dispatch.
+    // Verify the unchanged strategy and digest before using positional data.
+    if !request
+        .messages
+        .iter()
+        .map(Arc::as_ref)
+        .take(offset)
+        .eq(&replacement[..offset])
+    {
+        return Err(unavailable());
+    }
+    let inputs = read(
         timeline,
+        through,
+        TimelineQueryScope::Chain,
         and(vec![
             equal("kind", json!("input/message")),
-            one_of(
-                "id",
-                json!(pins.iter().map(|(_, id)| id).collect::<Vec<_>>()),
-            ),
+            one_of("id", json!(ids)),
         ]),
+        ids.len(),
     )
-    .await
-    .map_err(|_| unavailable())?;
+    .await?;
     let mut restored = false;
-    let mut baseline_start = replacement.len();
-    for (index, id) in pins.into_iter().rev() {
+    let mut synthetic = synthetic_user_indices(request);
+    synthetic.extend(0..offset);
+    let mut position = offset;
+    let mut original = offset;
+    // Intact multi-block inputs have repeated ids. Only a single-message
+    // excerpt can need expansion. The final message in each group is the user.
+    for group in ids.chunk_by(|a, b| a == b) {
+        let id = &group[0];
         let event = inputs
             .iter()
-            .find(|e| &e.id == id)
+            .find(|e| &e.event.id == id)
             .ok_or_else(unavailable)?;
-        let EventKind::InputMessage(input) = &event.kind else {
+        let EventKind::InputMessage(input) = &event.event.kind else {
             return Err(unavailable());
         };
-        let Some(messages) = image_input(input)? else {
-            continue;
-        };
-        if request.messages.get(index).map(Arc::as_ref) != Some(&replacement[index]) {
-            return Err(unavailable());
-        }
-        baseline_start += messages.len() - 1;
-        Arc::make_mut(request)
-            .messages
-            .splice(index..=index, messages);
-        restored = true;
-    }
-    if restored && !context_baseline.is_empty() {
-        // Dim replays keyed state immediately after the replacement. These user-role
-        // messages must not displace the restored input during image pruning or retry.
-        let mut synthetic = synthetic_user_indices(request);
-        for (i, entry) in context_baseline.iter().enumerate() {
-            let position = baseline_start + i;
-            if request.messages.get(position) != Some(&entry.message) {
+        let mut len = group.len();
+        if projection == Projection::Send
+            && len == 1
+            && matches!(&replacement[original].content, MessageContent::Text(text) if text.ends_with(&format!("[input {id}]")))
+            && let Some(messages) = image_input(input)?
+        {
+            if request.messages.get(position).map(Arc::as_ref) != Some(&replacement[original]) {
                 return Err(unavailable());
             }
-            synthetic.push(position);
+            len = messages.len();
+            Arc::make_mut(request)
+                .messages
+                .splice(position..=position, messages);
+            restored = true;
         }
+        let end = position + len;
+        let raw_end = if crate::scopes::is_operator_input(input) {
+            end - 1
+        } else {
+            end
+        };
+        synthetic.extend(position..raw_end);
+        position = end;
+        original += group.len();
+    }
+    for entry in context_baseline {
+        if request.messages.get(position) != Some(&entry.message) {
+            return Err(unavailable());
+        }
+        synthetic.push(position);
+        position += 1;
+    }
+    // Tools can append user-role context of their own. Only exclude it if
+    // no newer operator input has been consumed since the pinned message.
+    let end = request.messages.len() - trailing_context_message_count(request);
+    let retained = request
+        .messages
+        .get(position..end)
+        .ok_or_else(unavailable)?;
+    if retained.iter().any(|message| message.role == Role::User)
+        && crate::scopes::latest_operator_is_pinned(timeline, through, ids)
+            .await
+            .map_err(|_| unavailable())?
+    {
+        synthetic.extend((position..end).filter(|&i| request.messages[i].role == Role::User));
+    }
+    if !synthetic.is_empty() {
         Arc::make_mut(request)
             .metadata
             .get_or_insert_with(Default::default)
