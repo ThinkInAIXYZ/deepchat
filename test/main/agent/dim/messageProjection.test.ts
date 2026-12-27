@@ -32,7 +32,6 @@ function makeMessage(overrides: Partial<ChatMessageRecord> = {}): ChatMessageRec
     content: '[]',
     status: 'sent',
     isContextEdge: 0,
-    isVariant: 0,
     metadata: '{}',
     createdAt: 1,
     updatedAt: 1,
@@ -164,5 +163,38 @@ describe('dim JSON parsing guards', () => {
     expect(JSON.parse(imported.messages[0].metadata)).toMatchObject({
       dim: { sessionId: 'native-1', branchId: 'main', imported: true }
     })
+  })
+
+  it('filters non-object assistant block entries on turn/end while preserving valid siblings', () => {
+    const binding = makeBinding({
+      activeTurnId: 'turn-1',
+      assistantMessageId: 'dim:native-1:main:turn-1'
+    })
+    const result = projectDimEvent(
+      binding,
+      {
+        id: 'ev-2',
+        sequence: '2',
+        create_at: 200,
+        type: 'turn',
+        name: 'end',
+        data: { turn_id: 'turn-1', status: 'completed', reason: 'end_turn' }
+      },
+      () =>
+        makeMessage({
+          id: 'dim:native-1:main:turn-1',
+          role: 'assistant',
+          content: JSON.stringify([
+            null,
+            'bad',
+            { type: 'content', content: 'kept', status: 'loading', timestamp: 100 }
+          ])
+        }),
+      () => null
+    )
+    expect(result.messages).toHaveLength(1)
+    expect(JSON.parse(result.messages[0].content)).toEqual([
+      { type: 'content', content: 'kept', status: 'success', timestamp: 100 }
+    ])
   })
 })

@@ -62,13 +62,21 @@ export function parseUserContent(rawContent: string): UserMessageContent | null 
   }
 }
 
-export function parseAssistantBlocks(rawContent: string): AssistantMessageBlock[] {
+function isAssistantBlockObject(value: unknown): value is AssistantMessageBlock {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+export function tryParseAssistantBlocks(rawContent: string): AssistantMessageBlock[] | null {
   try {
-    const parsed = JSON.parse(rawContent) as AssistantMessageBlock[]
-    return Array.isArray(parsed) ? parsed : []
+    const parsed = JSON.parse(rawContent) as unknown
+    return Array.isArray(parsed) ? parsed.filter(isAssistantBlockObject) : null
   } catch {
-    return []
+    return null
   }
+}
+
+export function parseAssistantBlocks(rawContent: string): AssistantMessageBlock[] {
+  return tryParseAssistantBlocks(rawContent) ?? []
 }
 
 interface UserMessageFileRowInput {

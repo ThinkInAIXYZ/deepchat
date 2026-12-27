@@ -101,4 +101,12 @@ it('handles malformed or non-object stored metadata and content without crashing
   await expect(
     makeInteractions(validMeta, '{}').respondToolInteraction('session', 'msg', 'call-1', response)
   ).rejects.toThrow(staleDimInteractionMessages.noLongerPending)
+  await expect(
+    makeInteractions(validMeta, '[null]').respondToolInteraction(
+      'session',
+      'msg',
+      'call-1',
+      response
+    )
+  ).rejects.toThrow(staleDimInteractionMessages.noLongerPending)
 })

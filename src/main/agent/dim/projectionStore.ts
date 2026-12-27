@@ -2,6 +2,7 @@ import { indexDimInspectorEvent } from './timelineInspectorProjection'
 import { dimSequence } from './sessionConnection'
 import type { ChatMessageRecord } from '@shared/types/agent-interface'
 import type { SessionDatabase } from '@/session/data/database'
+import { toAssistantBlock, tryParseAssistantBlocks } from '@/session/data/messageContent'
 import { TranscriptProjectionApplier } from '@/session/data/transcriptProjection'
 import type { DimSessionBinding } from '@/session/data/tables/dimSessionBindings'
 import type { DimEvent } from './sessionConnection'
@@ -56,12 +57,19 @@ export class DimProjectionStore {
         (id) => {
           const row = this.database.deepchatMessagesTable.get(id)
           if (!row) return null
+          let content = row.content
+          if (row.role === 'assistant' && tryParseAssistantBlocks(content) === null) {
+            const assistantRows = this.database.deepchatAssistantBlocksTable.listByMessageId(row.id)
+            if (assistantRows.length > 0) {
+              content = JSON.stringify(assistantRows.map((blockRow) => toAssistantBlock(blockRow)))
+            }
+          }
           return {
             id: row.id,
             sessionId: row.session_id,
             orderSeq: row.order_seq,
             role: row.role,
-            content: row.content,
+            content,
             status: row.status,
             isContextEdge: row.is_context_edge,
             metadata: row.metadata,

@@ -550,3 +550,29 @@ it('projects dim compaction start, completed summary, failure, and skipped/cance
   })
   expect(pinnedOnlyMetadata.compactionSummary).toBeUndefined()
 })
+
+it('recovers normalized assistant blocks when stored content is malformed before turn/end', () => {
+  const { data, sqlite, binding, projection } = database()
+  projection.apply(binding, event(1, 'turn', 'start', { turn_id: 'turn' }))
+  projection.apply(
+    binding,
+    event(2, 'step', 'text', { turn_id: 'turn', request_id: 'req', delta: 'answer' })
+  )
+  const [message] = data.deepchatMessagesTable.getBySession('app')
+  sqlite.prepare('UPDATE deepchat_messages SET content = ? WHERE id = ?').run('{bad', message.id)
+
+  projection.apply(
+    binding,
+    event(3, 'turn', 'end', { turn_id: 'turn', status: 'completed', reason: 'end_turn' })
+  )
+
+  expect(data.dimSessionBindingsTable.get('app')).toMatchObject({
+    cursor: '3',
+    status: 'idle'
+  })
+  const updated = data.deepchatMessagesTable.get(message.id)
+  expect(JSON.parse(updated!.content)).toMatchObject([{ content: 'answer', status: 'success' }])
+  expect(data.deepchatAssistantBlocksTable.listByMessageId(message.id)).toMatchObject([
+    { text_content: 'answer', status: 'success' }
+  ])
+})

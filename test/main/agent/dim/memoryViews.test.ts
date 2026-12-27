@@ -93,6 +93,14 @@ it('skips messages with malformed or non-object metadata when filtering by messa
   const { sqlite, events, transcript, views } = fixture()
   transcript.mockResolvedValue({
     through: '10',
+    activeTurnId: '',
+    summary: '',
+    contextFromOrderSeq: 0,
+    pendingInputs: [],
+    excludedContextMessageIds: [],
+    images: {},
+    contextText: {},
+    pluginHookState: [],
     messages: [
       {
         id: 'msg-bad',
@@ -102,7 +110,6 @@ it('skips messages with malformed or non-object metadata when filtering by messa
         content: '[]',
         status: 'sent',
         isContextEdge: 0,
-        isVariant: 0,
         metadata: '{invalid',
         createdAt: 1,
         updatedAt: 1
