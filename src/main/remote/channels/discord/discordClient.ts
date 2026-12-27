@@ -43,6 +43,38 @@ export class DiscordApiRequestError extends Error {
 
 const DISCORD_API_BASE_URL = 'https://discord.com/api/v10'
 const DISCORD_REQUEST_TIMEOUT_MS = 35_000
+const MAX_RATE_LIMIT_RETRIES = 3
+const MAX_RETRY_AFTER_SEC = 60
+
+// Discord says how long to wait. Giving up instead would drop the rest of an answer.
+const getRetryDelayMs = async (response: Response): Promise<number | null> => {
+  if (response.status !== 429) {
+    return null
+  }
+
+  const body = (await response
+    .clone()
+    .json()
+    .catch(() => null)) as { retry_after?: number } | null
+  const seconds = Number(body?.retry_after ?? response.headers.get('Retry-After') ?? Number.NaN)
+  return seconds >= 0 && seconds <= MAX_RETRY_AFTER_SEC ? Math.ceil(seconds * 1000) : null
+}
+
+/** Ends early when the client is closed. False then, because nobody waits for the message anymore. */
+const waitToRetry = async (ms: number, closed: AbortSignal): Promise<boolean> => {
+  if (!closed.aborted) {
+    await new Promise<void>((resolve) => {
+      const finish = (): void => {
+        clearTimeout(timer)
+        closed.removeEventListener('abort', finish)
+        resolve()
+      }
+      const timer = setTimeout(finish, ms)
+      closed.addEventListener('abort', finish)
+    })
+  }
+  return !closed.aborted
+}
 
 const normalizeResponseError = async (response: Response): Promise<string> => {
   const fallback = `${response.status} ${response.statusText}`.trim()
@@ -69,11 +101,18 @@ const createTextPayload = (content: string) => ({
 })
 
 export class DiscordClient {
+  private readonly closed = new AbortController()
+
   constructor(
     private readonly credentials: {
       botToken: string
     }
   ) {}
+
+  /** Requests that wait for a rate limit fail at once. */
+  close(): void {
+    this.closed.abort()
+  }
 
   getBotToken(): string {
     return this.credentials.botToken
@@ -247,20 +286,26 @@ export class DiscordClient {
       headers.Authorization = `Bot ${this.credentials.botToken}`
     }
 
-    const timeoutSignal = AbortSignal.timeout(DISCORD_REQUEST_TIMEOUT_MS)
-    const response = await fetch(`${DISCORD_API_BASE_URL}${path}`, {
-      ...init,
-      signal: init.signal ? AbortSignal.any([timeoutSignal, init.signal]) : timeoutSignal,
-      headers: {
-        ...headers,
-        ...(init.headers as Record<string, string> | undefined)
+    for (let attempt = 1; ; attempt += 1) {
+      const timeoutSignal = AbortSignal.timeout(DISCORD_REQUEST_TIMEOUT_MS)
+      const response = await fetch(`${DISCORD_API_BASE_URL}${path}`, {
+        ...init,
+        signal: init.signal ? AbortSignal.any([timeoutSignal, init.signal]) : timeoutSignal,
+        headers: {
+          ...headers,
+          ...(init.headers as Record<string, string> | undefined)
+        }
+      })
+
+      if (response.ok) {
+        return response
       }
-    })
 
-    if (!response.ok) {
-      throw new DiscordApiRequestError(response.status, await normalizeResponseError(response))
+      const retryDelayMs =
+        attempt <= MAX_RATE_LIMIT_RETRIES ? await getRetryDelayMs(response) : null
+      if (retryDelayMs === null || !(await waitToRetry(retryDelayMs, this.closed.signal))) {
+        throw new DiscordApiRequestError(response.status, await normalizeResponseError(response))
+      }
     }
-
-    return response
   }
 }
