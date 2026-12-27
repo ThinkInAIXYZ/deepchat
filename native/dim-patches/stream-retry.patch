@@ -226,7 +226,7 @@ index 146fc4d..c2fad2e 100644
              if let FailureAction::RecoverCredentials(_) = action {
                  check_cancel(cancel)?;
 diff --git a/crates/dim-agent-capabilities/src/output.rs b/crates/dim-agent-capabilities/src/output.rs
-index fc9a9f0..a6a96f9 100644
+index fc9a9f0..b332305 100644
 --- a/crates/dim-agent-capabilities/src/output.rs
 +++ b/crates/dim-agent-capabilities/src/output.rs
 @@ -1,18 +1,16 @@
@@ -357,7 +357,7 @@ index fc9a9f0..a6a96f9 100644
 +        matches!(&*self.0.lock().unwrap(), GateState::Backoff(pending) if !pending.is_empty())
 +    }
 +
-+    fn interrupted(&self) -> bool {
++    fn end_connecting(&self) -> bool {
 +        let mut state = self.0.lock().unwrap();
 +        // A pre-output error (for example 503) may itself back off.
 +        if matches!(*state, GateState::Connecting(_)) {
@@ -367,20 +367,18 @@ index fc9a9f0..a6a96f9 100644
      }
  }
 
-@@ -95,7 +154,12 @@ pub(crate) fn closure(
+@@ -95,7 +154,10 @@ pub(crate) fn closure(
  /// What one request committed to the Timeline, and its progress: received
  /// output not committed yet.
  pub(crate) struct Output {
 +    /// Original failure until a retry actually starts producing output.
 +    cut: Option<HostError>,
-+    /// Only a further backoff after a failed cut retry is interruptible by a steer.
-+    waiting_again: bool,
      timeline: Arc<Timeline>,
 +    dispatcher: Option<watch::Receiver<DispatchState>>,
      gate: Arc<OutputGate>,
      progress: Arc<StateCell<ModelProgress>>,
      scope: ModelCallData,
-@@ -112,6 +176,8 @@ pub(crate) struct Output {
+@@ -112,6 +174,8 @@ pub(crate) struct Output {
      /// Unix milliseconds at which the current thinking block started.
      thinking_started_at: Option<u64>,
      text_since: Option<Instant>,
@@ -389,7 +387,7 @@ index fc9a9f0..a6a96f9 100644
      pub started: Vec<StartedCall>,
      committed_text: String,
      committed_thinking: String,
-@@ -122,6 +188,7 @@ pub(crate) struct Output {
+@@ -122,6 +186,7 @@ pub(crate) struct Output {
  impl Output {
      pub fn new(
          timeline: Arc<Timeline>,
@@ -397,17 +395,16 @@ index fc9a9f0..a6a96f9 100644
          gate: Arc<OutputGate>,
          progress: Arc<StateCell<ModelProgress>>,
          scope: ModelCallData,
-@@ -133,6 +200,9 @@ impl Output {
+@@ -133,6 +198,8 @@ impl Output {
          });
          Self {
              timeline,
 +            dispatcher,
 +            cut: None,
-+            waiting_again: false,
              gate,
              progress,
              scope,
-@@ -143,6 +213,7 @@ impl Output {
+@@ -143,6 +210,7 @@ impl Output {
              thinking_part_committed: false,
              thinking_started_at: None,
              text_since: None,
@@ -415,7 +412,7 @@ index fc9a9f0..a6a96f9 100644
              started: Vec::new(),
              committed_text: String::new(),
              committed_thinking: String::new(),
-@@ -242,6 +313,73 @@ impl Output {
+@@ -242,6 +310,73 @@ impl Output {
              }
          });
      }
@@ -489,7 +486,7 @@ index fc9a9f0..a6a96f9 100644
      /// Visible output arrived; a request replaced by a steer stops here.
      fn receive(&self) -> Result<(), HostError> {
          if self.gate.receive() {
-@@ -267,6 +405,7 @@ impl Output {
+@@ -267,6 +402,7 @@ impl Output {
              None => self.timeline.append(draft),
          }
          .map_err(|error| HostError::failed(error.to_string()))?;
@@ -497,12 +494,11 @@ index fc9a9f0..a6a96f9 100644
          let (turn_id, request_id) = match &event.kind {
              EventKind::Text(d) | EventKind::Thinking(d) => (&d.turn_id, &d.request_id),
              EventKind::ToolUseStart(d) => (&d.turn_id, &d.request_id),
-@@ -536,6 +675,64 @@ impl crate::model_provider::RetryObserver for Output {
+@@ -536,6 +672,70 @@ impl crate::model_provider::RetryObserver for Output {
              });
          });
      }
 +    fn retrying(&mut self, error: &HostError) {
-+        self.waiting_again = self.cut.is_some();
 +        if self.cut.is_none() && self.gate.begin_backoff() {
 +            self.cut = Some(error.clone());
 +        }
@@ -522,10 +518,11 @@ index fc9a9f0..a6a96f9 100644
 +    fn finish_retry(&mut self, cancel: CancellationToken) -> HostFuture<'_, ()> {
 +        Box::pin(async move {
 +            if let Some(cut) = &self.cut {
-+                // Invocation and stream errors can beat delivery of a committed
-+                // steer or stop. Keep Connecting until their callbacks finish.
++                // The request has ended. A steer and its withdrawal delivered
++                // together now can cancel out unless they interrupted it in flight.
++                let interrupted = self.gate.end_connecting();
 +                self.sync_inputs(&cancel).await?;
-+                if self.gate.interrupted() {
++                if interrupted || self.gate.has_steer() {
 +                    return Err(cut.clone());
 +                }
 +            }
@@ -534,9 +531,15 @@ index fc9a9f0..a6a96f9 100644
 +    }
 +    fn wait_for_steer(&self, cancel: CancellationToken) -> HostFuture<'_, ()> {
 +        Box::pin(async move {
-+            let (true, Some(cut), Some(mut dispatched)) =
-+                (self.waiting_again, &self.cut, self.dispatcher.clone())
-+            else {
++            // Even the first cut can follow several HTTP backoffs.
++            let Some(cut) = &self.cut else {
++                return std::future::pending().await;
++            };
++            let Some(mut dispatched) = self.dispatcher.clone() else {
++                crate::context_policy::check_cancel(&cancel)?;
++                if self.gate.has_steer() {
++                    return Err(cut.clone());
++                }
 +                return std::future::pending().await;
 +            };
 +            let mut published = self.timeline.watch();
@@ -562,7 +565,7 @@ index fc9a9f0..a6a96f9 100644
  }
 
  pub(crate) async fn consume_output(
-@@ -546,12 +743,29 @@ pub(crate) async fn consume_output(
+@@ -546,12 +746,29 @@ pub(crate) async fn consume_output(
  ) -> Result<FinishReason, HostError> {
      let mut stream = stream.fuse();
      let result = parse_output(&mut stream, output, cancel.clone(), replay_safe).await;
@@ -597,7 +600,7 @@ index fc9a9f0..a6a96f9 100644
  }
 
  async fn parse_output(
-@@ -599,19 +813,24 @@ async fn parse_output(
+@@ -599,19 +816,24 @@ async fn parse_output(
          };
          if !matches!(chunk, ModelChunk::MessageStart { .. }) {
              *replay_safe = false;
@@ -633,7 +636,7 @@ index fc9a9f0..a6a96f9 100644
              continue;
          }
          if finish.is_some() {
-@@ -774,3 +993,371 @@ async fn parse_output(
+@@ -774,3 +996,371 @@ async fn parse_output(
          "Provider stream ended without message_stop",
      ))
  }

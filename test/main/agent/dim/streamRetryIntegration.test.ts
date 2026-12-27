@@ -145,8 +145,12 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       const marker = markerOf(body)
       const attempt = (attempts.get(marker) ?? 0) + 1
       attempts.set(marker, attempt)
-      if (marker === 'STEER_BACKOFF' && attempt === 2) {
-        response.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '32' })
+      const mixed = marker === 'STEER_MIXED'
+      if ((mixed && attempt <= 5) || (marker === 'STEER_BACKOFF' && attempt === 2)) {
+        response.writeHead(503, {
+          'Content-Type': 'application/json',
+          'Retry-After': mixed ? '0' : '32'
+        })
         response.end(JSON.stringify({ error: { message: 'unavailable', type: 'server_error' } }))
         return
       }
@@ -175,8 +179,8 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         response.write(chunk({ role: 'assistant', reasoning_content: 'discard this' }, null))
         return
       }
-      if (marker === 'STEER_RETRY' || marker === 'STEER_BACKOFF') {
-        if (attempt === 1) {
+      if (marker === 'STEER_RETRY' || marker === 'STEER_BACKOFF' || mixed) {
+        if (attempt === (mixed ? 6 : 1)) {
           response.end(chunk({ role: 'assistant', reasoning_content: 'cut' }, null))
         } else {
           response.flushHeaders()
@@ -518,9 +522,18 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       const backingOff = send('STEER_BACKOFF', 2, 1)
       await steer(() => (waiting?.retry as Json | undefined)?.attempt === 3)
       expect((await backingOff).runOutcome).toBe('completed')
-      observer.close()
       expect(attempts.get('STEER_BACKOFF')).toBe(2)
       expect(attempts.get('CORRECTION')).toBe(3)
+
+      // HTTP errors can make the very first cut wait 24–30 seconds.
+      const mixed = send('STEER_MIXED', 2, 1)
+      await steer(() => (waiting?.retry as Json | undefined)?.attempt === 7)
+      const retryAt = Number((waiting?.retry as Json).retryAtMs)
+      expect((await mixed).runOutcome).toBe('completed')
+      expect(Date.now()).toBeLessThan(retryAt)
+      expect(attempts.get('STEER_MIXED')).toBe(6)
+      expect(attempts.get('CORRECTION')).toBe(4)
+      observer.close()
     } finally {
       retryHeaders?.end()
       steeringStream?.end()

@@ -14,7 +14,7 @@
   "sourcePatches": [
     {
       "path": "native/dim-patches/stream-retry.patch",
-      "sha256": "3531efef768f5e1621f72da232893c8c05f0f8f1a78a7aa9189f3821ac1b1550",
+      "sha256": "3ea2b46e443bb518eb2a9161a6ea9f4883df0f6e52567189bd8128503a64b35a",
       "files": [
         {
           "path": "crates/dim-agent-capabilities/src/model_provider.rs",
@@ -26,7 +26,7 @@
         },
         {
           "path": "crates/dim-agent-capabilities/src/output.rs",
-          "sha256": "0a66036f6baa257d3fbc71cbdfb12186e4720e2976537b31b5089c49a2bc27c5"
+          "sha256": "46b2b28d6da90aa11bea9e34afec36774cd43ae73cd694fab799b10fe92d750e"
         }
       ]
     }
