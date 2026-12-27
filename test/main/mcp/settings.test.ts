@@ -519,6 +519,41 @@ describe('McpSettings', () => {
     expect(store.get('mcpServers').loopling).toEqual(refreshed)
   })
 
+  it('returns the refreshed loopling description when saving it fails and saves it on the next read', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const settings = new McpSettings()
+    const store = (settings as any).mcpStore
+    const current = await settings.getMcpServers()
+    const saved = {
+      ...current,
+      loopling: { ...current.loopling, descriptions: LOOPLING_BETA_8_DESCRIPTION }
+    }
+    store.set('mcpServers', saved)
+    vi.spyOn(store, 'set').mockImplementationOnce(() => {
+      throw new Error('SQLITE_BUSY')
+    })
+
+    expect(await settings.getMcpServers()).toEqual(current)
+    expect(store.get('mcpServers')).toEqual(saved)
+    expect(await settings.getMcpServers()).toEqual(current)
+    expect(store.get('mcpServers')).toEqual(current)
+  })
+
+  it('still reports a failed save when more than the loopling description changed', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const settings = new McpSettings()
+    const store = (settings as any).mcpStore
+    const { loopling } = await settings.getMcpServers()
+    store.set('mcpServers', {
+      loopling: { ...loopling, descriptions: LOOPLING_BETA_8_DESCRIPTION }
+    })
+    vi.spyOn(store, 'set').mockImplementationOnce(() => {
+      throw new Error('SQLITE_BUSY')
+    })
+
+    await expect(settings.getMcpServers()).rejects.toThrow('SQLITE_BUSY')
+  })
+
   it.each([
     ['an edited description', { descriptions: `${LOOPLING_BETA_8_DESCRIPTION} Ask me first.` }],
     [

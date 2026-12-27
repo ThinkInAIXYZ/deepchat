@@ -849,16 +849,18 @@ export class McpSettings {
     this.mcpStore.set('mcpServers', servers)
   }
 
-  private refreshStockLooplingDescription(servers: Record<string, MCPServerConfig>): void {
+  private refreshStockLooplingDescription(servers: Record<string, MCPServerConfig>): boolean {
     const preset = DEFAULT_MCP_SERVERS.mcpServers.loopling
     const current = servers.loopling
     if (
-      current?.type === preset.type &&
-      current.baseUrl === preset.baseUrl &&
-      current.descriptions === SUPERSEDED_LOOPLING_DESCRIPTION
+      current?.type !== preset.type ||
+      current.baseUrl !== preset.baseUrl ||
+      current.descriptions !== SUPERSEDED_LOOPLING_DESCRIPTION
     ) {
-      servers.loopling = { ...current, descriptions: preset.descriptions }
+      return false
     }
+    servers.loopling = { ...current, descriptions: preset.descriptions }
+    return true
   }
 
   private getRemovedBuiltInServers(): string[] {
@@ -1003,7 +1005,6 @@ export class McpSettings {
         ])
       )
     )
-    this.refreshStockLooplingDescription(updatedServers)
     const removedBuiltInServers = new Set(this.getRemovedBuiltInServers())
     let hasChanges = legacyEnabledServers.size > 0 || legacyKeysPresent
 
@@ -1061,17 +1062,25 @@ export class McpSettings {
       hasChanges = true
     }
 
-    if (
+    const mustSave =
       hasChanges ||
       Object.keys(updatedServers).length !== Object.keys(storedServers).length ||
       Object.entries(updatedServers).some(
         ([serverName, config]) =>
           JSON.stringify(storedServers[serverName]) !== JSON.stringify(config)
       )
-    ) {
+    const descriptionRefreshed = this.refreshStockLooplingDescription(updatedServers)
+    if (mustSave) {
       this.mcpStore.set('mcpServers', updatedServers)
       this.mcpStore.delete('defaultServer')
       this.mcpStore.delete('defaultServers')
+    } else if (descriptionRefreshed) {
+      try {
+        this.mcpStore.set('mcpServers', updatedServers)
+      } catch (error) {
+        // A text must not keep the servers from starting; the next read tries to save it again.
+        console.warn('Failed to save the refreshed loopling description:', error)
+      }
     }
 
     return Promise.resolve(updatedServers)
