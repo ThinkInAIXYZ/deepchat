@@ -1,7 +1,7 @@
-use dim_agent_capabilities::host::{ContextContribution, ContextCounter, ContextModel};
+use dim_agent_capabilities::host::{ContextContribution, ContextCounter, ContextModel, HostFuture};
 use dim_agent_types::{
-    ContentBlock, ImageSource, ImageSourceType, Message, MessageContent, MessagePart,
-    ModelRequest, Role, SystemPrompt, ToolContent, ToolDefinition,
+    ContentBlock, ContextBaselineEntry, ImageSource, ImageSourceType, Message, MessageContent,
+    MessagePart, ModelRequest, Role, SystemPrompt, ToolContent, ToolDefinition,
 };
 use sha2::Digest;
 use std::sync::Arc;
@@ -1248,6 +1248,22 @@ impl ContextModel for VisionContext {
     }
     fn content_tokens(&self, request: &ModelRequest) -> f64 {
         self.base.count_tokens(request)
+    }
+    fn recovery_input<'a>(
+        &'a self,
+        timeline: &'a dim_agent_runtime::Timeline,
+        request: Arc<ModelRequest>,
+        replacement: &'a [Message],
+        baseline: &'a [ContextBaselineEntry],
+        ids: &'a [String],
+    ) -> HostFuture<'a, Arc<ModelRequest>> {
+        Box::pin(crate::vision_pins::recovery_input(
+            timeline,
+            request,
+            replacement,
+            baseline,
+            ids,
+        ))
     }
     fn projected_input(&self, request: &ModelRequest) -> Option<ModelRequest> {
         let html = crate::html_history::prepare(request);

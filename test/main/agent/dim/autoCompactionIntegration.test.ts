@@ -102,6 +102,8 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
   ['vision', 50],
   ['vision', 80],
   ['screenshot', 50],
+  ['restored', 50],
+  ['skipped', 50],
   ['short', 50],
   ['short', 80],
   ['boundary', 50],
@@ -110,7 +112,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
   'applies the %s compaction trigger and respects the next setting of %i',
   async (mode, nextPercent) => {
     const vision = mode !== 'text'
-    const returnsImage = mode === 'screenshot' || mode === 'short'
+    const returnsImage = mode === 'screenshot' || mode === 'short' || mode === 'restored'
     const toolLimit = returnsImage ? 1 : mode === 'budget' ? 3 : 0
     const executed: unknown[] = []
     let issued = 0
@@ -140,7 +142,11 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
         (body.messages ?? [])
           .flatMap(({ content }) => (Array.isArray(content) ? content : []))
           .filter((part) => part.type === 'image_url').length > 1
-      if (tooManyImages || usage + max > 70_000) {
+      const rejectRestored =
+        main &&
+        ((mode === 'restored' && mainBodies.length === 4) ||
+          (mode === 'skipped' && mainBodies.length === 2))
+      if (tooManyImages || rejectRestored || usage + max > 70_000) {
         requests.at(-1)!.status = 400
         response.writeHead(400, { 'Content-Type': 'application/json' })
         response.end(
@@ -157,6 +163,8 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
       }
       const callTool = main && mainBodies.length > 1 && issued < toolLimit
       if (callTool) issued++
+      const summaryText =
+        mode === 'restored' && issued ? 'Earlier screenshot. '.repeat(30) : 'summary'
       const delta = callTool
         ? {
             role: 'assistant',
@@ -169,7 +177,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
               }
             ]
           }
-        : { role: 'assistant', content: summary ? 'summary' : title ? 'title' : 'ok' }
+        : { role: 'assistant', content: summary ? summaryText : title ? 'title' : 'ok' }
       requests.at(-1)!.status = 200
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       response.end(
@@ -232,6 +240,9 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
           : [],
         execute: async (call) => {
           executed.push(call.arguments.step)
+          if (mode === 'restored') {
+            return { content: [{ type: 'text', text: 'screen' }, imageBlock(screenshot)] }
+          }
           const result =
             'result' + call.arguments.step + 'R'.repeat(mode === 'short' ? 52_000 : 28_000)
           if (mode === 'short') {
@@ -323,6 +334,33 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
         percent = nextPercent
         const lastTurn = (events: HistoryEvent[]) =>
           events.filter((event) => event.type === 'turn' && event.name === 'end').at(-1)?.data
+        if (mode === 'restored' || mode === 'skipped') {
+          // Automatic compaction stores an excerpt. Recovery must measure the
+          // original user message restored at dispatch, even after pruning a screenshot.
+          const tool = mode === 'restored'
+          if (!tool) await configure(28_000)
+          await send('x'.repeat(tool ? 60_000 : 20_000), screenshot)
+          const text = 'y'.repeat(tool ? 70_000 : 26_000)
+          await send(text, png)
+          const events = await readEvents(client, ref)
+          expect(events.filter((e) => e.name === 'compaction').map((e) => e.data?.status)).toEqual([
+            'completed',
+            tool ? 'failed' : 'skipped'
+          ])
+          expect(executed).toEqual(tool ? [1] : [])
+          expect(mainBodies).toHaveLength(tool ? 4 : 2)
+          const rejected = JSON.stringify(mainBodies.at(-1))
+          expect(rejected).toContain(text)
+          expect(rejected).toContain(png)
+          expect(rejected).not.toContain(screenshot)
+          const end = lastTurn(events)
+          expect(end?.status).toBe('failed')
+          const error = String(end?.error)
+          expect(error).toContain(tool ? 'does not reduce input' : 'nothing_to_compact')
+          const messages = /messages (\d+) tokens/.exec(error)
+          expect(Number(messages?.[1])).toBeGreaterThanOrEqual(text.length / 4 + 1600)
+          return
+        }
         if (mode === 'boundary') {
           // The input fits on its own, but the compacted prefix leaves no room
           // and there is no retained history to summarize a second time.

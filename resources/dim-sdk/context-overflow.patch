@@ -103,7 +103,7 @@ index ae9355547..18004896a 100644
                          } else {
                              self.end(
 diff --git a/crates/dim-agent-capabilities/src/context_policy.rs b/crates/dim-agent-capabilities/src/context_policy.rs
-index 3e724031d..c0ca16362 100644
+index 3e724031d..ff994c5af 100644
 --- a/crates/dim-agent-capabilities/src/context_policy.rs
 +++ b/crates/dim-agent-capabilities/src/context_policy.rs
 @@ -254,4 +254,6 @@ pub(crate) struct View {
@@ -128,7 +128,16 @@ index 3e724031d..c0ca16362 100644
 +    budget: f64,
      history: &'a [HistoryEntry],
      /// The index in the view's history where `history` starts.
-@@ -345,6 +350,13 @@ impl Pass<'_> {
+@@ -324,6 +329,7 @@ struct Pass<'a> {
+
+ impl Pass<'_> {
+-    fn compose(
++    async fn compose(
+         &self,
++        timeline: &Timeline,
+         window: &CutWindow,
+         retain_from: String,
+@@ -345,6 +351,13 @@ impl Pass<'_> {
              return Err("Compaction cut lies inside the retained tail.");
          }
 -        let pinned = pinned_inputs(self.view, Some(window), self.turn, &retain_from, self.model);
@@ -144,13 +153,35 @@ index 3e724031d..c0ca16362 100644
 +        let digest = digest_entries(self.view, window, self.model, self.budget);
          let message = digest
              .as_ref()
-@@ -507,4 +519,5 @@ impl ContextPolicy {
+@@ -362,5 +375,14 @@ impl Pass<'_> {
+         let tokens = self
+             .view
+-            .compacted(self.model, kept, &replacement, &baseline)
++            .compacted(
++                timeline,
++                self.model,
++                kept,
++                &replacement,
++                &baseline,
++                pinned.ids.as_deref(),
++            )
++            .await
++            .map_err(|_| "Unable to restore the compacted input for recovery.")?
+             .1;
+         Ok(Composed {
+@@ -507,4 +529,5 @@ impl ContextPolicy {
              checkpoint,
              prepared,
 +            rejected_input: None,
              adopted,
              reused_compaction,
-@@ -1085,5 +1098,6 @@ impl ContextPolicy {
+@@ -995,4 +1018,5 @@ impl ContextPolicy {
+         source: &ContextPrepareData,
+         usage: Option<&crate::context_usage::ContextUsage>,
++        rejected_parts: Option<&str>,
+         cancel: CancellationToken,
+         cancelled: &(dyn Fn() -> String + Sync),
+@@ -1085,5 +1109,6 @@ impl ContextPolicy {
                  .resolver
                  .resolve(request.clone(), cancel.clone())
 -                .await?;
@@ -158,7 +189,7 @@ index 3e724031d..c0ca16362 100644
 +                .map_err(crate::context_preparation::without_model_failure)?;
              check_cancel(&cancel)?;
              let evidence = usage
-@@ -1118,8 +1132,7 @@ impl ContextPolicy {
+@@ -1118,8 +1143,7 @@ impl ContextPolicy {
                      return Ok(PreparedRequest {
                          request,
 -                        estimate: Some(crate::context_usage::PreparedEstimate::new(
@@ -170,14 +201,14 @@ index 3e724031d..c0ca16362 100644
 +                        recovered: false,
                      });
                  }
-@@ -1135,5 +1148,5 @@ impl ContextPolicy {
+@@ -1135,5 +1159,5 @@ impl ContextPolicy {
          let context = PolicyContext::from_stream(&streamed);
          let original = request.clone();
 -        let view = self
 +        let mut view = self
              .view(request, context, streamed.history, source.through, reusable)
              .await?;
-@@ -1149,5 +1162,6 @@ impl ContextPolicy {
+@@ -1149,5 +1173,6 @@ impl ContextPolicy {
                      .resolver
                      .resolve(view.prepared.clone(), cancel.clone())
 -                    .await?;
@@ -185,7 +216,7 @@ index 3e724031d..c0ca16362 100644
 +                    .map_err(crate::context_preparation::without_model_failure)?;
                  check_cancel(&cancel)?;
                  let evidence = match usage {
-@@ -1182,12 +1196,19 @@ impl ContextPolicy {
+@@ -1182,12 +1207,19 @@ impl ContextPolicy {
              })
          });
 +        // Local and image-pressure budget failures use a synthetic over-window
@@ -209,7 +240,7 @@ index 3e724031d..c0ca16362 100644
 +                recovered: false,
              });
          }
-@@ -1200,8 +1221,7 @@ impl ContextPolicy {
+@@ -1200,8 +1232,7 @@ impl ContextPolicy {
              return Ok(PreparedRequest {
                  request: view.prepared,
 -                estimate: Some(crate::context_usage::PreparedEstimate::new(
@@ -221,7 +252,7 @@ index 3e724031d..c0ca16362 100644
 +                recovered: false,
              });
          }
-@@ -1234,20 +1254,34 @@ impl ContextPolicy {
+@@ -1234,20 +1265,36 @@ impl ContextPolicy {
          match (&data.outcome, compacted.request) {
              (_, Some(request)) => {
 -                let request = request?;
@@ -232,6 +263,7 @@ index 3e724031d..c0ca16362 100644
 +                            &error.to_string(),
 +                            &view.prepared,
 +                            model.as_ref(),
++                            rejected_parts,
 +                        ));
 +                    }
 +                    Err(error) => return Err(error),
@@ -244,6 +276,7 @@ index 3e724031d..c0ca16362 100644
 +                        model.as_ref(),
 +                        &view,
 +                        &request,
++                        rejected_parts,
 +                    ));
                  }
                  Ok(PreparedRequest {
@@ -267,15 +300,17 @@ index 3e724031d..c0ca16362 100644
 +                    recovered: recovery,
                  })
              }
-@@ -1256,15 +1290,18 @@ impl ContextPolicy {
+@@ -1255,16 +1302,20 @@ impl ContextPolicy {
+                 Err(HostError::Cancelled(reason.clone()))
              }
-             (ContextCompactionResult::Failed { error, .. }, _) if recovery => {
+-            (ContextCompactionResult::Failed { error, .. }, _) if recovery => {
 -                Err(HostError::failed(error.clone()))
-+                Err(recovery_failure(error, &view.prepared, model.as_ref()))
-             }
+-            }
 -            (ContextCompactionResult::Skipped { reason, .. }, _) if recovery => Err(
 -                HostError::failed(format!("Context recovery could not compact: {reason}")),
--            ),
++            (ContextCompactionResult::Failed { error, .. }, _) if recovery => Err(
++                recovery_failure(error, &view.prepared, model.as_ref(), rejected_parts),
+             ),
 -            _ => Ok(PreparedRequest {
 -                request: view.prepared,
 -                estimate: Some(crate::context_usage::PreparedEstimate::new(
@@ -286,6 +321,7 @@ index 3e724031d..c0ca16362 100644
 +                    &view.prepared,
                      model.as_ref(),
 -                )),
++                    rejected_parts,
 +                ))
 +            }
 +            _ => Ok(PreparedRequest {
@@ -295,7 +331,7 @@ index 3e724031d..c0ca16362 100644
 +                recovered: false,
              }),
          }
-@@ -1291,4 +1328,9 @@ impl ContextPolicy {
+@@ -1291,4 +1342,9 @@ impl ContextPolicy {
          let turn = turn_id.map(|turn| (turn, carried.as_ref()));
          let manual = step.trigger == CompactionTrigger::Manual;
 +        let budget = crate::summary_strategy::shaping_budget(
@@ -305,7 +341,7 @@ index 3e724031d..c0ca16362 100644
 +        );
          let rule = Retention::new(view, model.as_ref(), turn, manual, &order);
          let mut cuts = legal_cuts(&order, &view.history);
-@@ -1296,5 +1338,7 @@ impl ContextPolicy {
+@@ -1296,5 +1352,7 @@ impl ContextPolicy {
              &view.history,
              &cuts,
 -            self.strategy.replacement_size(model.as_ref()),
@@ -314,27 +350,27 @@ index 3e724031d..c0ca16362 100644
 +            budget,
          );
          if let Some(limit) = limit {
-@@ -1359,5 +1403,5 @@ impl ContextPolicy {
+@@ -1359,5 +1417,5 @@ impl ContextPolicy {
                  retain_from,
                  retain_limit,
 -                estimated_input_tokens: estimate.input,
 +                estimated_input_tokens: view.rejected_input.unwrap_or(estimate.input),
                  estimated_output_tokens: output,
                  entries_replaced: replaced as u64,
-@@ -1380,5 +1424,5 @@ impl ContextPolicy {
+@@ -1380,5 +1438,5 @@ impl ContextPolicy {
                      ),
                      composed.tokens,
 -                    BOUND_SHARE * input_budget(model.as_ref()),
 +                    BOUND_SHARE * budget,
                  );
                  ContextCompactionResult::Completed {
-@@ -1432,4 +1476,5 @@ impl ContextPolicy {
+@@ -1432,4 +1490,5 @@ impl ContextPolicy {
                      turn,
                      recovery: step.provider_budget.is_some(),
 +                    budget,
                      history: &view.history,
                      offset: 0,
-@@ -1451,6 +1496,16 @@ impl ContextPolicy {
+@@ -1451,6 +1510,16 @@ impl ContextPolicy {
                  // replacement's actual size, and a later cut re-runs the
                  // strategy once as a rolling continuation of this one.
 -                let redo = (composed.tokens > BOUND_SHARE * input_budget(model.as_ref()))
@@ -353,13 +389,13 @@ index 3e724031d..c0ca16362 100644
 +                    })
                      .flatten();
                  match redo {
-@@ -1465,4 +1520,5 @@ impl ContextPolicy {
+@@ -1465,4 +1534,5 @@ impl ContextPolicy {
                                      turn: turn_id.map(|turn| (turn, Some(&redo.carried))),
                                      recovery: step.provider_budget.is_some(),
 +                                    budget,
                                      history: &redo.history,
                                      offset: composed.kept,
-@@ -1572,6 +1628,15 @@ impl ContextPolicy {
+@@ -1572,6 +1642,15 @@ impl ContextPolicy {
                  .collect(),
          ) - empty;
 -        let pinned =
@@ -377,17 +413,86 @@ index 3e724031d..c0ca16362 100644
 +        ) - empty;
          let previous = view.checkpoint.as_ref().map_or(0., |checkpoint| {
              let len = checkpoint.replacement.len();
-@@ -1820,10 +1885,19 @@ impl View {
+@@ -1634,4 +1713,5 @@ impl ContextPolicy {
+             replacement,
+             context_baseline,
++            pinned_inputs,
+             ..
+         } = &data.outcome
+@@ -1643,11 +1723,19 @@ impl ContextPolicy {
+         };
+         let request = match self.kept_entry(view, retain_from).await {
+-            Ok(kept) => {
+-                let (request, tokens) =
+-                    view.compacted(model.as_ref(), kept, replacement, context_baseline);
+-                view.check_compacted(model.as_ref(), tokens)
+-                    .map(|()| request)
+-                    .map_err(HostError::failed)
+-            }
++            Ok(kept) => view
++                .compacted(
++                    &self.timeline,
++                    model.as_ref(),
++                    kept,
++                    replacement,
++                    context_baseline,
++                    pinned_inputs.as_deref(),
++                )
++                .await
++                .and_then(|(request, tokens)| {
++                    view.check_compacted(model.as_ref(), tokens)
++                        .map(|()| request)
++                        .map_err(HostError::failed)
++                }),
+             Err(error) => Err(error),
+         };
+@@ -1713,5 +1801,8 @@ impl ContextPolicy {
+                     }
+                 };
+-                match pass.compose(&window, retain_from.clone(), replacement) {
++                match pass
++                    .compose(&self.timeline, &window, retain_from.clone(), replacement)
++                    .await
++                {
+                     Ok(composed) => match pass.view.check_compacted(pass.model, composed.tokens) {
+                         Ok(()) => StepOutcome::Completed {
+@@ -1806,11 +1897,13 @@ impl ContextPolicy {
+ impl View {
+     /// The request with `history[..kept]` replaced and its token estimate.
+-    fn compacted(
++    async fn compacted(
+         &self,
++        timeline: &Timeline,
+         model: &dyn ContextModel,
+         kept: usize,
+         replacement: &[Message],
+         baseline: &[ContextBaselineEntry],
+-    ) -> (Arc<ModelRequest>, f64) {
++        ids: Option<&[String]>,
++    ) -> Result<(Arc<ModelRequest>, f64), HostError> {
+         let request = project(
+             &self.request,
+@@ -1820,10 +1913,28 @@ impl View {
              &self.history[kept..],
          );
 -        let tokens = model.count_tokens(&request);
+-        (request, tokens)
 +        let tokens = if self.rejected_input.is_some() {
-+            let projected = model.projected_input(&request);
-+            model.content_tokens(projected.as_ref().unwrap_or(&request))
++            let candidate = model
++                .recovery_input(
++                    timeline,
++                    request.clone(),
++                    replacement,
++                    baseline,
++                    ids.unwrap_or_default(),
++                )
++                .await?;
++            let projected = model.projected_input(&candidate);
++            model.content_tokens(projected.as_ref().unwrap_or(&candidate))
 +        } else {
 +            model.count_tokens(&request)
 +        };
-         (request, tokens)
++        Ok((request, tokens))
      }
 
      fn check_compacted(&self, model: &dyn ContextModel, tokens: f64) -> Result<(), &'static str> {
@@ -399,33 +504,33 @@ index 3e724031d..c0ca16362 100644
 +        {
              if tokens < model.context_window() {
                  Ok(())
-@@ -1940,4 +2014,5 @@ fn digest_entries(
+@@ -1940,4 +2051,5 @@ fn digest_entries(
      window: &CutWindow,
      model: &dyn ContextModel,
 +    budget: f64,
  ) -> Option<DigestEntries> {
      let previous = view
-@@ -2001,5 +2076,5 @@ fn digest_entries(
+@@ -2001,5 +2113,5 @@ fn digest_entries(
              )) - empty
          };
 -        let limit = DIGEST_SHARE * input_budget(model);
 +        let limit = DIGEST_SHARE * budget;
          if (dropped || !entries.is_empty()) && count(&entries, dropped) > limit {
              dropped = true;
-@@ -2073,4 +2148,5 @@ fn pinned_inputs(
+@@ -2073,4 +2185,5 @@ fn pinned_inputs(
      retain_from: &str,
      model: &dyn ContextModel,
 +    budget: f64,
  ) -> Pinned {
      let Some((turn_id, carried)) = turn else {
-@@ -2157,5 +2233,5 @@ fn pinned_inputs(
+@@ -2157,5 +2270,5 @@ fn pinned_inputs(
              - model.count_tokens(&ModelRequest::new("", "", Vec::new()))
      };
 -    let limit = PINNED_SHARE * input_budget(model);
 +    let limit = PINNED_SHARE * budget;
      let total: f64 = pins.iter().map(|pin| count(&pin.messages)).sum();
      let share = if total <= limit {
-@@ -2167,5 +2243,12 @@ fn pinned_inputs(
+@@ -2167,5 +2280,12 @@ fn pinned_inputs(
      let mut ids = Vec::new();
      for pin in pins {
 -        if count(&pin.messages) <= share {
@@ -439,13 +544,13 @@ index 3e724031d..c0ca16362 100644
 +        if keep_image || count(&pin.messages) <= share {
              ids.extend(std::iter::repeat_n(pin.id.clone(), pin.messages.len()));
              messages.extend(pin.messages);
-@@ -2369,4 +2452,5 @@ impl<'a> Retention<'a> {
+@@ -2369,4 +2489,5 @@ impl<'a> Retention<'a> {
          cut: &CompactionCut,
          replacement_size: f64,
 +        budget: f64,
      ) -> f64 {
          let count = |messages: Vec<Message>| {
-@@ -2381,8 +2465,16 @@ impl<'a> Retention<'a> {
+@@ -2381,8 +2502,16 @@ impl<'a> Retention<'a> {
                  .collect(),
          ) - self.empty;
 -        let pins =
@@ -466,7 +571,7 @@ index 3e724031d..c0ca16362 100644
 +        self.frame + baseline + pins + DIGEST_SHARE * budget + replacement_size
      }
 
-@@ -2405,9 +2497,9 @@ impl<'a> Retention<'a> {
+@@ -2405,9 +2534,9 @@ impl<'a> Retention<'a> {
          cuts: &[CompactionCut],
          replacement_size: f64,
 +        budget: f64,
@@ -478,13 +583,13 @@ index 3e724031d..c0ca16362 100644
 +            let resident_tokens = self.resident(history, cut, replacement_size, budget);
              tail[cut.entry] <= (RETAINED_SHARE * budget).min(BOUND_SHARE * budget - resident_tokens)
          });
-@@ -2444,4 +2536,5 @@ fn replanned(
+@@ -2444,4 +2573,5 @@ fn replanned(
      first: &Composed,
      order: &CutOrder,
 +    budget: f64,
  ) -> Option<Replan> {
      let carried = CarriedPins::new(
-@@ -2464,5 +2557,10 @@ fn replanned(
+@@ -2464,5 +2594,10 @@ fn replanned(
          .map_or(first.replacement.len(), |parts| parts.strategy as usize)
          .min(first.replacement.len());
 -    let limit = rule.limit(history, &cuts, rule.tokens(&first.replacement[..strategy]))?;
@@ -496,24 +601,32 @@ index 3e724031d..c0ca16362 100644
 +    )?;
      if cuts[limit].entry == 0 {
          return None;
-@@ -2580,4 +2678,5 @@ fn recovery_overflow(
+@@ -2580,4 +2715,6 @@ fn recovery_overflow(
      model: &dyn ContextModel,
      view: &View,
 +    request: &ModelRequest,
++    rejected_parts: Option<&str>,
  ) -> HostError {
      let message = match outcome {
-@@ -2612,5 +2711,67 @@ fn recovery_overflow(
+@@ -2612,5 +2749,74 @@ fn recovery_overflow(
          _ => "Context recovery could not fit the request.".into(),
      };
 -    HostError::failed(message)
-+    recovery_failure(&message, request, model)
++    recovery_failure(&message, request, model, rejected_parts)
 +}
 +
-+fn recovery_failure(message: &str, request: &ModelRequest, model: &dyn ContextModel) -> HostError {
++fn recovery_failure(
++    message: &str,
++    request: &ModelRequest,
++    model: &dyn ContextModel,
++    rejected_parts: Option<&str>,
++) -> HostError {
 +    let mut reason = "Context recovery failed.".to_owned();
 +    let mut message = message.to_owned();
-+    let projected = model.projected_input(request);
-+    if let Some(parts) = estimated_parts(projected.as_ref().unwrap_or(request), model) {
++    if let Some(parts) = rejected_parts.map(str::to_owned).or_else(|| {
++        let projected = model.projected_input(request);
++        estimated_parts(projected.as_ref().unwrap_or(request), model)
++    }) {
 +        for text in [&mut reason, &mut message] {
 +            text.push(' ');
 +            text.push_str(&parts);
@@ -572,10 +685,17 @@ index 3e724031d..c0ca16362 100644
  }
 
 diff --git a/crates/dim-agent-capabilities/src/context_preparation.rs b/crates/dim-agent-capabilities/src/context_preparation.rs
-index 5c2ccb0b1..d65a606c2 100644
+index 5c2ccb0b1..219c24cc6 100644
 --- a/crates/dim-agent-capabilities/src/context_preparation.rs
 +++ b/crates/dim-agent-capabilities/src/context_preparation.rs
-@@ -412,4 +412,18 @@ pub enum ContextOpError {
+@@ -371,4 +371,6 @@ impl ConfigurationPublisher {
+ #[derive(Default)]
+ struct PreparationState {
++    // One active request per branch. Keep only its display estimate, never the images.
++    rejected_parts: Option<(String, String)>,
+     /// The running request and its cancellation.
+     current: Option<(String, CancellationToken)>,
+@@ -412,4 +414,18 @@ pub enum ContextOpError {
  }
 
 +pub(super) fn without_model_failure(mut error: HostError) -> HostError {
@@ -594,7 +714,7 @@ index 5c2ccb0b1..d65a606c2 100644
 +
  pub struct ContextPreparation {
      state: Mutex<PreparationState>,
-@@ -419,13 +433,5 @@ pub struct ContextPreparation {
+@@ -419,13 +435,5 @@ pub struct ContextPreparation {
      policy: Option<ContextPolicy>,
      usage: Arc<crate::context_usage::ContextUsage>,
 -    references: Mutex<
@@ -609,7 +729,7 @@ index 5c2ccb0b1..d65a606c2 100644
 +    references: Mutex<std::collections::HashMap<String, PreparedReference>>,
      timeline: Arc<Timeline>,
      identity: Arc<TimelineIdentity>,
-@@ -718,10 +724,18 @@ impl ContextPreparation {
+@@ -718,10 +726,18 @@ impl ContextPreparation {
                          budget,
                          presentation,
 +                        model,
@@ -630,7 +750,7 @@ index 5c2ccb0b1..d65a606c2 100644
 +                        }),
                      },
                  },
-@@ -799,4 +813,37 @@ impl ContextPreparation {
+@@ -799,4 +815,40 @@ impl ContextPreparation {
          AgentError::aggregate(submitted.err().into_iter().chain(fault).collect())
      }
 +    pub(crate) fn recovery_budget(
@@ -645,6 +765,9 @@ index 5c2ccb0b1..d65a606c2 100644
 +            .filter(|prepared| !prepared.recovered)?
 +            .model
 +            .clone();
++        self.state.lock().unwrap().rejected_parts =
++            crate::context_policy::estimated_parts(&call.request, model.as_ref())
++                .map(|parts| (call.request_id.clone(), parts));
 +        Some(ProviderOutputBudgetFacts {
 +            input_tokens: model.content_tokens(&call.request),
 +            context_window: model.context_window(),
@@ -668,7 +791,7 @@ index 5c2ccb0b1..d65a606c2 100644
 +
      /// Checks the actual final request. Its preparation estimate is reused only
      /// for the same request object and compatible model counter and limits.
-@@ -810,12 +857,16 @@ impl ContextPreparation {
+@@ -810,12 +862,16 @@ impl ContextPreparation {
          match &self.policy {
              Some(policy) => {
 -                let reference = self.references.lock().unwrap().get(request_id).and_then(
@@ -693,7 +816,7 @@ index 5c2ccb0b1..d65a606c2 100644
 +                        });
                  policy.validate(request, reference.as_ref(), cancel).await
              }
-@@ -851,5 +902,6 @@ impl ContextPreparation {
+@@ -851,5 +907,6 @@ impl ContextPreparation {
                  cancel.clone(),
              )
 -            .await?;
@@ -701,7 +824,7 @@ index 5c2ccb0b1..d65a606c2 100644
 +            .map_err(without_model_failure)?;
          validate_capability_snapshot(&request)?;
          crate::context_policy::check_cancel(&cancel)?;
-@@ -883,28 +935,31 @@ impl ContextPreparation {
+@@ -883,28 +940,44 @@ impl ContextPreparation {
                  .unwrap_or_else(|| "Operation cancelled".to_owned())
          };
 -        let prepared = match &self.policy {
@@ -720,6 +843,18 @@ index 5c2ccb0b1..d65a606c2 100644
 +        let Some(policy) = &self.policy else {
 +            return Ok(request);
 +        };
++        let rejected_parts = self
++            .state
++            .lock()
++            .unwrap()
++            .rejected_parts
++            .take()
++            .filter(|(id, _)| {
++                source
++                    .failure_chain
++                    .as_ref()
++                    .is_some_and(|chain| chain.from_request_id == *id)
++            });
 +        let crate::context_policy::PreparedRequest {
 +            request,
 +            estimate,
@@ -740,6 +875,7 @@ index 5c2ccb0b1..d65a606c2 100644
 -        Ok(prepared.request)
 +                &source,
 +                exact_prefix.then_some(self.usage.as_ref()),
++                rejected_parts.as_ref().map(|(_, parts)| parts.as_str()),
 +                cancel,
 +                &cancelled,
 +            )
@@ -757,7 +893,7 @@ index 5c2ccb0b1..d65a606c2 100644
      }
  }
 diff --git a/crates/dim-agent-capabilities/src/host.rs b/crates/dim-agent-capabilities/src/host.rs
-index f42b6ef9e..f1d886f1a 100644
+index f42b6ef9e..57ba0dac2 100644
 --- a/crates/dim-agent-capabilities/src/host.rs
 +++ b/crates/dim-agent-capabilities/src/host.rs
 @@ -28,4 +28,6 @@ pub struct ModelFailureFacts {
@@ -798,12 +934,24 @@ index f42b6ef9e..f1d886f1a 100644
 +
      fn invoke(
          &self,
-@@ -883,4 +899,12 @@ pub trait ContextModel: Send + Sync + 'static {
+@@ -883,4 +899,24 @@ pub trait ContextModel: Send + Sync + 'static {
      fn threshold_tokens(&self) -> f64;
      fn count_tokens(&self, request: &ModelRequest) -> f64;
 +    /// Ordinary content size, excluding policy weights used to trigger compaction.
 +    fn content_tokens(&self, request: &ModelRequest) -> f64 {
 +        self.count_tokens(request)
++    }
++    /// Expand a proposed replacement for comparison only. Its pinned input IDs
++    /// are authoritative even before the compaction is on the timeline.
++    fn recovery_input<'a>(
++        &'a self,
++        _timeline: &'a dim_agent_runtime::Timeline,
++        request: Arc<ModelRequest>,
++        _replacement: &'a [Message],
++        _baseline: &'a [ContextBaselineEntry],
++        _ids: &'a [String],
++    ) -> HostFuture<'a, Arc<ModelRequest>> {
++        Box::pin(async move { Ok(request) })
 +    }
 +    /// Apply the same content projection as the driver before comparing a retry.
 +    fn projected_input(&self, _request: &ModelRequest) -> Option<ModelRequest> {
@@ -811,7 +959,7 @@ index f42b6ef9e..f1d886f1a 100644
 +    }
      /// Additive counting for persisted context statistics, or `None` when this
      /// model's complete-request count cannot be composed from contributions.
-@@ -983,4 +1007,7 @@ pub trait CompactionStrategy: Send + Sync + 'static {
+@@ -983,4 +1019,7 @@ pub trait CompactionStrategy: Send + Sync + 'static {
      /// kept and reported (ContextCompaction §5.2).
      fn replacement_size(&self, model: &dyn ContextModel) -> f64;
 +    fn replacement_size_for_budget(&self, model: &dyn ContextModel, _budget: f64) -> f64 {

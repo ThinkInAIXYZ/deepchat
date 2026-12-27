@@ -102,15 +102,15 @@
     },
     {
       "path": "crates/dim-agent-capabilities/src/context_policy.rs",
-      "sha256": "7d728dd3d6f1ad8fce36176bd03981159759d937187bd246dc3bd57881758aed"
+      "sha256": "707bf51250e5cb5e417bf1dc5172ca05130ab772f3b278717531db26ecdb8591"
     },
     {
       "path": "crates/dim-agent-capabilities/src/context_preparation.rs",
-      "sha256": "5d578736e1122e047f47ace868f190c764e7a6ed1ba5b759f99500b983e22019"
+      "sha256": "f8a9fa906844585d33133ea25e74bfabae0eb2865c7e7c97f6592e75eff0c6fc"
     },
     {
       "path": "crates/dim-agent-capabilities/src/host.rs",
-      "sha256": "a13e9b46355d6cd4968881b78dba2b0b6eccda08ced98389e1786d03bc00d660"
+      "sha256": "6d6c28f26aea57e2f357c085dca22784505c3e742216ae61add495806f347184"
     },
     {
       "path": "crates/dim-agent-capabilities/src/model_provider.rs",

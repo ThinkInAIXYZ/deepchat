@@ -23,12 +23,15 @@ shares the existing retry limits and does not learn a smaller window for later c
 The media driver counts each dispatch, including direct image pruning, against the
 same eight attempts and five minutes of backoff. It reports the last request sent so
 recovery can compare it with a projected candidate before committing a summary.
-Image pressure affects compaction policy only. Error details use ordinary content sizes.
+The comparison restores pinned image inputs from their original events and applies
+the same image limits as dispatch. Stored excerpts stay unchanged. Image pressure
+affects compaction policy only. Error details use ordinary content estimates for
+the rejected request.
 The desktop follows `d7f852c31b` by deferring errors during recovery to the turn result.
-When a future pin includes equivalent behavior, retire the media driver hooks,
-patch, preparation step, runtime fingerprint entry and notice, then regenerate the
-native lock. Recheck ordinary 413 responses, image limits and event replay against
-that pin before removing the guards.
+When a future pin includes equivalent behavior, retire the media driver and candidate
+projection hooks, patch, preparation step, runtime fingerprint entry and notice.
+Regenerate the native lock and recheck ordinary 413 responses, image limits and
+event replay against that pin before removing the guards.
 
 The builder assembly additionally exposes `replace_session_host`: an explicit
 per-Session host factory using dim's own SessionIdentity. The context plugin
