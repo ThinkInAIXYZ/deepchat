@@ -3,6 +3,7 @@ import fs from 'fs/promises'
 import path from 'path'
 import { readTextFile } from '../readTextFile'
 import { getLanguageFromFilename } from '@shared/utils/codeLanguage'
+import { getMarkdownCodeFence } from './markdownFence'
 
 export class CodeFileAdapter extends BaseFileAdapter {
   private maxFileSize: number
@@ -188,10 +189,11 @@ export class CodeFileAdapter extends BaseFileAdapter {
   public async getLLMContent(): Promise<string | undefined> {
     const content = await this.getContent()
     const language = getLanguageFromFilename(this.filePath)
+    const fence = getMarkdownCodeFence(content)
     return `
-  \`\`\`${language}
-  ${content}
-  \`\`\``
+${fence}${language}
+${content}
+${fence}`
   }
 
   async getThumbnail(): Promise<string | undefined> {

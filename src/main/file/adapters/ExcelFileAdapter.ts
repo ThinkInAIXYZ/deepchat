@@ -1,6 +1,7 @@
 import { BaseFileAdapter } from './BaseFileAdapter'
 import fs from 'fs/promises'
 import type * as XLSX from 'xlsx'
+import { getMarkdownCodeFence } from './markdownFence'
 
 type XlsxModule = typeof import('xlsx')
 let xlsxModulePromise: Promise<XlsxModule> | null = null
@@ -99,6 +100,8 @@ export class ExcelFileAdapter extends BaseFileAdapter {
       const range = XLSX.utils.decode_range(sheet['!ref'] || 'A1:A1')
       const totalRows = range.e.r - range.s.r + 1
       const totalCols = range.e.c - range.s.c + 1
+      const preview = this.generateSheetContent(sheet).split('\n').slice(0, 10).join('\n')
+      const fence = getMarkdownCodeFence(preview)
 
       return `
         ### Sheet: ${sheetName}
@@ -106,10 +109,10 @@ export class ExcelFileAdapter extends BaseFileAdapter {
         * **Total Columns:** ${totalCols}
 
         #### Data Preview (First 10 Rows)
-        \`\`\`
-        ${this.generateSheetContent(sheet).split('\n').slice(0, 10).join('\n')}
-        \`\`\`
-      `
+${fence}
+${preview}
+${fence}
+`
     }).join('\n')
 
     return fileDescription + sheetsContent

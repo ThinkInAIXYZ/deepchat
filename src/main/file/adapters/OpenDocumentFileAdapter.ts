@@ -3,6 +3,7 @@ import fs from 'fs/promises'
 import path from 'path'
 import { unzip } from 'fflate'
 import { parseStringPromise } from 'xml2js'
+import { getMarkdownCodeFence } from './markdownFence'
 
 type XmlNode = {
   '#name': string
@@ -130,15 +131,16 @@ export class OpenDocumentFileAdapter extends BaseFileAdapter {
     if (!content) {
       return undefined
     }
+    const fence = getMarkdownCodeFence(content)
 
     return `
     # OpenDocument File Description
 
     ## Document Content
-    \`\`\`
-    ${content}
-    \`\`\`
-    `
+${fence}
+${content}
+${fence}
+`
   }
 
   async getThumbnail(): Promise<string | undefined> {

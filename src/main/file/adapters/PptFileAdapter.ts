@@ -3,6 +3,7 @@ import fs from 'fs/promises'
 import path from 'path'
 import { unzip, type Unzipped } from 'fflate'
 import { parseStringPromise } from 'xml2js'
+import { getMarkdownCodeFence } from './markdownFence'
 
 type XmlNode = {
   '#name': string
@@ -148,11 +149,12 @@ export class PptFileAdapter extends BaseFileAdapter {
       const slidesContent = await Promise.all(
         slideFiles.map(async (file, index) => {
           const textLines = await this.readSlideText(file.content)
+          const fence = getMarkdownCodeFence(textLines.join('\n'))
 
           return `### Slide ${index + 1}
-\`\`\`
+${fence}
 ${textLines.join('\n')}
-\`\`\`
+${fence}
 `
         })
       )

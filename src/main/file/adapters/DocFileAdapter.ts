@@ -1,6 +1,7 @@
 import { BaseFileAdapter } from './BaseFileAdapter'
 import fs from 'fs/promises'
 import TurndownService from 'turndown'
+import { getMarkdownCodeFence } from './markdownFence'
 
 export class DocFileAdapter extends BaseFileAdapter {
   private fileContent: string | undefined
@@ -96,11 +97,12 @@ export class DocFileAdapter extends BaseFileAdapter {
 
     const pagesContent = pages
       .map((page, index) => {
+        const fence = getMarkdownCodeFence(page)
         return `### Page ${index + 1}
-      \`\`\`
-      ${page}
-      \`\`\`
-      `
+${fence}
+${page}
+${fence}
+`
       })
       .join('\n')
 

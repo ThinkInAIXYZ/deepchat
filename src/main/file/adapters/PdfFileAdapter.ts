@@ -1,5 +1,6 @@
 import { BaseFileAdapter } from './BaseFileAdapter'
 import fs from 'fs/promises'
+import { getMarkdownCodeFence } from './markdownFence'
 import type { Result as PdfParseResult } from 'pdf-parse-new'
 import {
   PDF_LOW_TEXT_PAGE_SAMPLE_LIMIT,
@@ -168,7 +169,8 @@ export class PdfFileAdapter extends BaseFileAdapter {
       }
 
       if (paragraph.includes('\t') || /\s{3,}/.test(paragraph)) {
-        return '```\n' + paragraph + '\n```'
+        const fence = getMarkdownCodeFence(paragraph)
+        return fence + '\n' + paragraph + '\n' + fence
       }
 
       return paragraph
