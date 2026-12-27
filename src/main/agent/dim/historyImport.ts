@@ -7,7 +7,11 @@ import type {
 import type { JsonValue } from '@shared/contracts/json'
 import type { DimSessionBinding } from '@/session/data/tables/dimSessionBindings'
 import type { DimEvent } from './sessionConnection'
-import { parseAssistantBlocks, parseUserContent } from '@/session/data/messageContent'
+import {
+  parseAssistantBlocks,
+  parseMessageMetadata,
+  parseUserContent
+} from '@/session/data/messageContent'
 
 export interface DimHistorySnapshot {
   formatVersion: 1
@@ -117,7 +121,7 @@ export function projectDimHistory(
       throw new Error('Invalid native imported message identity')
     ids.add(message.id)
     previous = message.orderSeq
-    const metadata = JSON.parse(message.metadata) as MessageMetadata
+    const metadata = parseMessageMetadata(message.metadata)
     return {
       ...message,
       metadata: JSON.stringify({

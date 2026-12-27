@@ -357,7 +357,7 @@ export function parseMessageMetadata(raw: string | MessageMetadata): MessageMeta
 
   try {
     const parsed = JSON.parse(raw) as MessageMetadata
-    return parsed && typeof parsed === 'object' ? parsed : {}
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
   } catch {
     return {}
   }

@@ -1,10 +1,6 @@
 import type { SessionDatabase } from '@/session/data/database'
-import type {
-  AssistantMessageBlock,
-  MessageMetadata,
-  ToolInteractionResponse,
-  ToolInteractionResult
-} from '@shared/types/agent-interface'
+import { parseAssistantBlocks, parseMessageMetadata } from '@/session/data/messageContent'
+import type { ToolInteractionResponse, ToolInteractionResult } from '@shared/types/agent-interface'
 import type { DimSessionControls } from './sessionControls'
 import type { JsonValue } from '@shared/contracts/json'
 import { dimQuestions, staleDimInteractionMessages } from '@shared/dimQuestions'
@@ -132,13 +128,13 @@ export class DimInteractions {
     const message = this.database.deepchatMessagesTable.get(messageId)
     if (!binding || !message || message.session_id !== sessionId || message.role !== 'assistant')
       throw new Error(staleDimInteractionMessages.wrongSession)
-    const metadata = JSON.parse(message.metadata) as MessageMetadata
+    const metadata = parseMessageMetadata(message.metadata)
     if (
       metadata.dim?.sessionId !== binding.dimSessionId ||
       metadata.dim.branchId !== binding.branchId
     )
       throw new Error(staleDimInteractionMessages.replacedScope)
-    const blocks = JSON.parse(message.content) as AssistantMessageBlock[]
+    const blocks = parseAssistantBlocks(message.content)
     const block = blocks.find(
       (candidate) =>
         candidate.type === 'action' &&

@@ -11,6 +11,7 @@ import { dimSequence, type DimEvent } from './sessionConnection'
 import { dimQuestions } from '@shared/dimQuestions'
 import { projectDimHistory } from './historyImport'
 import { isNativeSchedulerBlocks, isNativeSchedulerSubmission } from './provenance'
+import { parseAssistantBlocks, parseMessageMetadata } from '@/session/data/messageContent'
 
 export interface DimProjection {
   event?: DimEvent
@@ -273,7 +274,7 @@ export function projectDimEvent(
     const original = readMessage(userIdentity(event.data.input_id).id)
     clearInputCache(event.data.input_id)
     if (original) {
-      const metadata = JSON.parse(original.metadata) as MessageMetadata
+      const metadata = parseMessageMetadata(original.metadata)
       if (metadata.dim && binding.activeTurnId)
         metadata.dim = { ...metadata.dim, turnId: binding.activeTurnId }
       if (metadata.inputReceipt) {
@@ -381,7 +382,7 @@ export function projectDimEvent(
   if (key === 'context/compaction-start') {
     const id = dimCompactionMessageId(binding, String(event.sequence))
     const existing = readMessage(id)
-    const previousMetadata = existing ? (JSON.parse(existing.metadata) as MessageMetadata) : null
+    const previousMetadata = existing ? parseMessageMetadata(existing.metadata) : null
     const record: ChatMessageRecord = existing
       ? { ...existing, updatedAt: now }
       : createMessage(id, 'assistant', '[]', 'sent')
@@ -424,7 +425,7 @@ export function projectDimEvent(
         : undefined
     const summary = !isFailed ? extractDimCompactionSummary(event.data) : undefined
     const id = existing?.id ?? dimCompactionMessageId(binding, startKey ?? String(event.sequence))
-    const previousMetadata = existing ? (JSON.parse(existing.metadata) as MessageMetadata) : null
+    const previousMetadata = existing ? parseMessageMetadata(existing.metadata) : null
     const record: ChatMessageRecord = existing
       ? { ...existing, updatedAt: now }
       : createMessage(id, 'assistant', '[]', isFailed ? 'error' : 'sent')
@@ -466,8 +467,8 @@ export function projectDimEvent(
   const original = readMessage(binding.assistantMessageId)
   if (!original) throw new Error('dim projection is missing its active assistant message')
   const message: ChatMessageRecord = { ...original, updatedAt: now }
-  const blocks = JSON.parse(original.content) as AssistantMessageBlock[]
-  const metadata = JSON.parse(original.metadata) as MessageMetadata
+  const blocks = parseAssistantBlocks(original.content)
+  const metadata = parseMessageMetadata(original.metadata)
   let changed = false
   const settleModelOutput = (status: 'success' | 'error' = 'success') => {
     for (const block of blocks) {

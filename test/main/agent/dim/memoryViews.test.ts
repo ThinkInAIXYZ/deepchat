@@ -88,3 +88,31 @@ it('rejects ownership removal during reads and excludes another agent before que
     sqlite.close()
   }
 })
+
+it('skips messages with malformed or non-object metadata when filtering by messageId', async () => {
+  const { sqlite, events, transcript, views } = fixture()
+  transcript.mockResolvedValue({
+    through: '10',
+    messages: [
+      {
+        id: 'msg-bad',
+        sessionId: 'product',
+        orderSeq: 1,
+        role: 'assistant',
+        content: '[]',
+        status: 'sent',
+        isContextEdge: 0,
+        isVariant: 0,
+        metadata: '{invalid',
+        createdAt: 1,
+        updatedAt: 1
+      }
+    ]
+  })
+  try {
+    expect(await views.list('agent', { sessionId: 'product', messageId: 'msg-bad' })).toEqual([])
+    expect(events).not.toHaveBeenCalled()
+  } finally {
+    sqlite.close()
+  }
+})
