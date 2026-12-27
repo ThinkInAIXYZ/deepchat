@@ -2,7 +2,7 @@ import type { JsonValue } from '@shared/contracts/json'
 import type { TapeInspectorFactRecord, TapeInspectorFacts } from '@shared/types/tape-inspector'
 import type { SessionDatabase } from '@/session/data/database'
 import type { DimSessionBinding } from '@/session/data/tables/dimSessionBindings'
-import { dimSequence, type DimEvent } from './sessionConnection'
+import { dimSequence, isDimRecoveryAttempt, type DimEvent } from './sessionConnection'
 
 const object = (value: JsonValue | undefined): Record<string, JsonValue> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value : {}
@@ -73,7 +73,8 @@ export function indexDimInspectorEvent(
                 : kind === 'step/model-output-end'
                   ? 'provider/attempt_completed'
                   : undefined
-    const status = text(event.data.status)
+    const recovering = isDimRecoveryAttempt(event)
+    const status = recovering ? undefined : text(event.data.status)
     const facts: TapeInspectorFacts = {
       ...((callName ?? previous?.facts?.toolName)
         ? { toolName: callName ?? previous?.facts?.toolName }
@@ -88,7 +89,7 @@ export function indexDimInspectorEvent(
             status: result.isError === true ? 'error' : 'success'
           }
         : {}),
-      ...(text(event.data.error)
+      ...(!recovering && text(event.data.error)
         ? { isError: true, contentPreview: preview(event.data.error), status: 'error' }
         : {}),
       ...(text(event.data.finish_reason) ? { stopReason: text(event.data.finish_reason) } : {})

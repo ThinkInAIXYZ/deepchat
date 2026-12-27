@@ -299,6 +299,16 @@ describe('MessageBlock basics', () => {
     )
   })
 
+  it('shows native token estimates without inferring HTTP errors from them', async () => {
+    const content = 'Rejected. Largest estimated parts: messages 24000 tokens, tools 401 tokens'
+    const wrapper = mount(MessageBlockError, {
+      props: { block: createBlock({ type: 'error', content }) }
+    })
+    await wrapper.get('button').trigger('click')
+    expect(wrapper.text()).toContain(content)
+    expect(wrapper.text()).not.toContain('common.error.causeOfError')
+  })
+
   it('expands error details and explanation', async () => {
     const wrapper = mount(MessageBlockError, {
       props: {
