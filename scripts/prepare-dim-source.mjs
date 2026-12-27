@@ -1,14 +1,15 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const lock = JSON.parse(await readFile(path.join(root, 'resources/dim-runtime-lock.json'), 'utf8'))
 const directory = path.join(root, 'native/dim-source')
-function git(args) {
-  const result = spawnSync('git', ['-C', directory, ...args], {
+function git(args, cwd = directory) {
+  const result = spawnSync('git', ['-C', cwd, ...args], {
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,
     windowsHide: true
@@ -440,6 +441,20 @@ if (waitCurrent !== waitOriginal && waitCurrent !== waitExpected)
   throw new Error('Pinned native wait source has unexpected changes')
 if (waitCurrent !== waitExpected) await writeFile(path.join(directory, waitFile), waitExpected)
 const agentLoopFile = 'crates/dim-agent-capabilities/src/agent_loop.rs'
+const overflowFiles = [
+  'crates/dim-agent-aimux/src/stream.rs',
+  agentLoopFile,
+  'crates/dim-agent-capabilities/src/context_policy.rs',
+  'crates/dim-agent-capabilities/src/context_preparation.rs',
+  'crates/dim-agent-capabilities/src/context_usage.rs',
+  'crates/dim-agent-capabilities/src/host.rs',
+  'crates/dim-agent-capabilities/src/model_provider.rs',
+  'crates/dim-agent-capabilities/src/output.rs',
+  'crates/dim-agent-capabilities/src/summary_strategy.rs',
+  'crates/dim-agent-capabilities/tests/context_flow.rs',
+  'crates/dim-agent-capabilities/tests/context_flow/product_summary.rs',
+  'crates/dim-agent-capabilities/tests/host_flows.rs'
+]
 const inputQueueFile = 'crates/dim-agent-capabilities/src/input_queue.rs'
 const codeModeFile = 'crates/dim-codemode/src/branch.rs'
 // Keep the inactive Git Bash override in the same revision-checked write as
@@ -516,7 +531,7 @@ git([
   `:!${googleOptionsFile}`,
   `:!${usageFile}`,
   `:!${waitFile}`,
-  `:!${agentLoopFile}`,
+  ...overflowFiles.map((file) => `:!${file}`),
   `:!${inputQueueFile}`,
   `:!${codeModeFile}`
 ])
@@ -1028,11 +1043,32 @@ for (const [before, after] of [
     throw new Error('Native agent loop applied-input cancel seam changed')
   agentLoopExpected = agentLoopExpected.replace(before, after)
 }
-const agentLoopCurrent = await readFile(path.join(directory, agentLoopFile), 'utf8')
-if (agentLoopCurrent !== agentLoopOriginal && agentLoopCurrent !== agentLoopExpected)
-  throw new Error('Pinned native agent loop has unexpected changes')
-if (agentLoopCurrent !== agentLoopExpected)
-  await writeFile(path.join(directory, agentLoopFile), agentLoopExpected)
+// Dim #3350 is based on the pinned sources plus our input-cancellation changes.
+// Apply in isolation so a stale or edited checkout cannot become the patch base.
+const overflowPatches = []
+const stage = await mkdtemp(path.join(tmpdir(), 'deepchat-dim-overflow-'))
+try {
+  const sources = []
+  for (const file of overflowFiles) {
+    const original = git(['show', `HEAD:${file}`]) + '\n'
+    const base = file === agentLoopFile ? agentLoopExpected : original
+    await mkdir(path.dirname(path.join(stage, file)), { recursive: true })
+    await writeFile(path.join(stage, file), base)
+    sources.push({ file, original, base })
+  }
+  const patch = path.join(root, 'resources/dim-sdk/context-overflow.patch')
+  git(['-c', 'core.autocrlf=false', 'apply', '--no-index', patch], stage)
+  for (const { file, original, base } of sources) {
+    const patched = await readFile(path.join(stage, file), 'utf8')
+    const current = await readFile(path.join(directory, file), 'utf8')
+    if (current !== original && current !== base && current !== patched)
+      throw new Error(`Pinned dim source has unexpected changes: ${file}`)
+    if (current !== patched) await writeFile(path.join(directory, file), patched)
+    overflowPatches.push({ path: file, sha256: digest(patched) })
+  }
+} finally {
+  await rm(stage, { recursive: true, force: true })
+}
 
 const inputQueueOriginal = git(['show', `HEAD:${inputQueueFile}`]) + '\n'
 let inputQueueExpected = inputQueueOriginal
@@ -1192,7 +1228,7 @@ export const nativeSource = {
     { path: cliFile, sha256: digest(cliExpected) },
     ...endpointPatches,
     { path: waitFile, sha256: digest(waitExpected) },
-    { path: agentLoopFile, sha256: digest(agentLoopExpected) },
+    ...overflowPatches,
     { path: inputQueueFile, sha256: digest(inputQueueExpected) },
     { path: codeModeFile, sha256: digest(codeModeExpected) },
     ...shellSettingsPatches

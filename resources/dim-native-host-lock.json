@@ -93,8 +93,52 @@
       "sha256": "c68f0b9302e4f852fd02c78fcea8c3a051290736cee99e56cf3e46e31c2eadd6"
     },
     {
+      "path": "crates/dim-agent-aimux/src/stream.rs",
+      "sha256": "15e68936d8f0a518ec65150b8ebe1933dfbbb22550306ea2fc8bf3f3c1848b90"
+    },
+    {
       "path": "crates/dim-agent-capabilities/src/agent_loop.rs",
-      "sha256": "272ceab2bc2357804f3531e55ea32fa47600934e42c38d473acfe01b209c5dd8"
+      "sha256": "6534eae925656d00030d68577821ef90723922e6dd8a7b3a0428eef27c2a0411"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/src/context_policy.rs",
+      "sha256": "69504526d844fbf161c2532f3b3d348010a499fd8f63c5299a8197be8a9cc227"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/src/context_preparation.rs",
+      "sha256": "cf3c4dc8949b4198b74b11a9e35f1fe4ba412841c93ac4b8ea5b1ca65fd63d64"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/src/context_usage.rs",
+      "sha256": "a030fd7af04459e2cc8e4b2de2d26937d69ff12f3393ec38bc971e7856fbb047"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/src/host.rs",
+      "sha256": "70468699c26de9220bca636f4d618f76fe2fb12f1d0a2e31a7ab8cbf19d379e8"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/src/model_provider.rs",
+      "sha256": "414dab86dd3606c9f0ee5493c438267152c1fc4e257ea4ccf8e458b827c5e810"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/src/output.rs",
+      "sha256": "e97f75297f2c55a205f34a990b9897db3f098303f396f03fbf02116596549c74"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/src/summary_strategy.rs",
+      "sha256": "8d6e1fcbdeda76d89a120a61502cfd8ce68d333e2fd0b51523ee45256e80a2b2"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/tests/context_flow.rs",
+      "sha256": "f72dd9508b4ad473c7ddb347ae82e6421cd72a35f4f56c68f84e9c15a8e2ee3e"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/tests/context_flow/product_summary.rs",
+      "sha256": "1d1c3679b70e05ecc4102eaa7f82acee17f394c268b225ef3481cb76397dbe8b"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/tests/host_flows.rs",
+      "sha256": "6b001f792ada90dbac6465e1f672584ee790e8d9e8160aee71d8be9ff9cad90f"
     },
     {
       "path": "crates/dim-agent-capabilities/src/input_queue.rs",

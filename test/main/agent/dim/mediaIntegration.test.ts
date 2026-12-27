@@ -1291,6 +1291,8 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
     const pngBase64 =
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
     const MAX_IMAGES = 4
+    const overflowRequests: { images: string[]; current: boolean }[] = []
+    let rejection: Record<string, string> | undefined
     const chatRequests: Array<{
       model: string
       imageCount: number
@@ -1382,6 +1384,15 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
           }
           return false
         })
+      if (body.model === 'vision-overflow' && !isSummary && !isTitle && rejection) {
+        overflowRequests.push({ images: imageUrls, current: userPromptContains('current image') })
+        if (overflowRequests.length === 1) {
+          response
+            .writeHead(413, { 'Content-Type': 'application/json' })
+            .end(JSON.stringify({ error: rejection }))
+          return
+        }
+      }
       const wantsLookupTool =
         !isSummary && !isTitle && toolResultCount === 0 && userPromptContains('USE_LOOKUP_TOOL')
       const wantsScreenshotThenText =
@@ -2248,6 +2259,79 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       expect(placeholderReqs[1].imageUrls).toEqual(
         placeholderGoodTags.map((tag) => imageDataUrl(tag).url)
       )
+
+      // A status-only 413 and a structured overflow can have identical stored failure codes.
+      const model = await new DimModelBridge(host).configure({
+        key: 'vision-overflow',
+        displayName: 'vision-overflow',
+        connection: {
+          driverKind: 'openai-compatible',
+          auth: { type: 'anonymous' },
+          baseUrl: provider.baseUrl
+        },
+        model: {
+          modelId: 'vision-overflow',
+          displayName: 'vision-overflow',
+          status: 'active',
+          capabilities: {
+            modalities: ['text', 'image'],
+            toolCalling: false,
+            streaming: true,
+            structuredOutput: true,
+            vision: true,
+            audio: false,
+            reasoning: false,
+            contextWindow: 128000,
+            maxOutputTokens: 1024
+          }
+        }
+      })
+      const payload = { message: 'payload', code: 'gateway_error' }
+      const oldImage = imageDataUrl('H').url
+      const currentImage = imageDataUrl('A').url
+      for (const [error, status, summaries] of [
+        [payload, 'failed', 0],
+        [{ ...payload, type: 'context_too_long' }, 'completed', 1],
+        [
+          {
+            type: 'invalid_request_error',
+            message: 'Too many images in prompt. At most 1 images per prompt.'
+          },
+          'completed',
+          0
+        ]
+      ] as const) {
+        const { sessionId } = await client.call<{ sessionId: string }>('deepchat.host.launch', {
+          cwd: profile,
+          model: { ...model },
+          tools: []
+        })
+        const scope = { sessionId, branchId: 'main' }
+        const sendImage = async (text: string, tag: string) => {
+          await client.call('deepchat.host.input', {
+            ...scope,
+            mode: 'queue',
+            submissionId: randomUUID(),
+            rawBlocks: [],
+            content: [{ type: 'text', text }, imageBlock(tag)]
+          })
+          await client.call('deepchat.host.idle', scope)
+        }
+        await sendImage('history' + ' z'.repeat(5200), 'H')
+        const start = chatRequests.length
+        overflowRequests.length = 0
+        rejection = error
+        await sendImage('current image', 'A')
+        rejection = undefined
+        expect((await content.latest(scope, ['turn/end']))?.event.data.status).toBe(status)
+        expect(chatRequests.slice(start).filter((request) => request.isSummary)).toHaveLength(
+          summaries
+        )
+        expect(overflowRequests).toEqual([
+          { images: [oldImage, currentImage], current: true },
+          ...(status === 'completed' ? [{ images: [currentImage], current: true }] : [])
+        ])
+      }
 
       // Part 7: Restart host and verify persisted ContextUsage restores cleanly on the original session.
       await host.stop()

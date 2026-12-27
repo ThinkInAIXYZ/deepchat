@@ -12,8 +12,18 @@ suite. Its TS plugin bindings do not expose arbitrary `ModelConfig` adoption or
 `ProviderSecretHost` dependency and resolving explicitly marked custom-header
 references through that same host when a connection is opened. Every SDK
 extension is enumerated and hashed in the provenance lock; all other tracked
-source must match the pinned revision. Loop, queue, context and model drivers
-remain upstream implementations.
+source must match the pinned revision.
+
+`resources/dim-sdk/context-overflow.patch` adapts [Dim #3350](https://github.com/arcships/dim/pull/3350)
+(MIT, core `0396c0096e`, tests `ba6c165857`) after the input cancellation change.
+On alpha.23 a bare HTTP 413 and an explicit context rejection can produce identical
+stored failures. Only a structured match during classification enables the new main
+request recovery. Image limit handling runs first. Recovery keeps the current image,
+shares the existing retry limits and does not learn a smaller window for later calls.
+The desktop follows `d7f852c31b` by deferring errors during recovery to the turn result.
+When a future pin includes equivalent behavior, remove the patch, preparation step,
+runtime fingerprint entry and notice, then regenerate the native lock. Recheck ordinary
+413 responses, image limits and event replay against that pin before removing the guards.
 
 The builder assembly additionally exposes `replace_session_host`: an explicit
 per-Session host factory using dim's own SessionIdentity. The context plugin

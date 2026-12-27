@@ -98,6 +98,7 @@ await writeFile(
     'Allows explicit wait timeouts up to one hour.\n' +
     'Allows cancelling applied-but-unconsumed native inputs by input identity.\n' +
     'Runs Code Mode evaluation on a bounded blocking worker so the host can deliver cancellation.\n' +
+    'Backports Dim #3350 (0396c0096e) for provider context overflow recovery. MIT, Copyright (c) 2026 arcships.\n' +
     'DeepChat adds configuration, auxiliary-model, context and credential-reference plugins.\n' +
     'Execution implementations are supplied by dim. DeepChat additions: Apache-2.0.\n'
 )
