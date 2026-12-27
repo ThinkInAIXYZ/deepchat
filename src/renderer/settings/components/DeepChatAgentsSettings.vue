@@ -796,7 +796,7 @@
                 type="number"
                 min="5"
                 max="95"
-                step="0.1"
+                step="any"
                 aria-describedby="auto-compaction-trigger-threshold-hint"
               />
               <span

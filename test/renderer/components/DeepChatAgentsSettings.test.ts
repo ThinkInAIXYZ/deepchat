@@ -691,22 +691,21 @@ describe('DeepChatAgentsSettings', () => {
       false
     )
     expect(wrapper.text()).toContain('settings.deepchatAgents.compactionDescription')
-    expect(
-      (
-        wrapper.get('[data-testid="auto-compaction-trigger-threshold-input"]')
-          .element as HTMLInputElement
-      ).value
-    ).toBe('65')
+    const threshold = wrapper.get<HTMLInputElement>(
+      '[data-testid="auto-compaction-trigger-threshold-input"]'
+    )
+    expect(threshold.element.value).toBe('65')
 
     await wrapper.get('[data-testid="deepchat-agent-name-input"]').setValue('Snapshot Agent')
-    await wrapper.get('[data-testid="auto-compaction-trigger-threshold-input"]').setValue('90')
+    await threshold.setValue('79.75')
+    expect(threshold.element.validity.valid).toBe(true)
     await wrapper.get('[data-testid="deepchat-agent-save-button"]').trigger('click')
     await flushPromises()
 
     expect(configService.createDeepChatAgent).toHaveBeenCalledOnce()
     expect(configService.createDeepChatAgent.mock.calls[0][0].config).toMatchObject({
       autoCompactionEnabled: false,
-      autoCompactionTriggerThreshold: 90,
+      autoCompactionTriggerThreshold: 79.75,
       autoCompactionRetainRecentPairs: 4
     })
   })
