@@ -401,6 +401,55 @@ describe('RemoteCommandRouter', () => {
     ])
   })
 
+  it('takes a reply as an option number only when it is all digits', async () => {
+    const interaction = {
+      type: 'question',
+      messageId: 'assistant-2',
+      toolCallId: 'tool-2',
+      toolName: 'ask_user',
+      toolArgs: '{}',
+      question: {
+        question: 'When should I send the report?',
+        options: [{ label: 'Right now' }, { label: 'Tomorrow morning' }],
+        custom: true,
+        multiple: false
+      }
+    }
+    const respondToPendingInteraction = vi
+      .fn()
+      .mockResolvedValue({ waitingForUserMessage: false, execution: null })
+    const router = new RemoteCommandRouter({
+      authGuard: {
+        ensureAuthorized: vi.fn().mockReturnValue({ ok: true, userId: 123 }),
+        pair: vi.fn()
+      } as any,
+      runner: createRunner({
+        getPendingInteraction: vi.fn().mockResolvedValue(interaction),
+        respondToPendingInteraction
+      }) as any,
+      bindingStore: createBindingStore() as any,
+      getPollerStatus: vi.fn()
+    })
+
+    const picked = await router.handleMessage(createMessage({ text: '1' }))
+    const typed = await router.handleMessage(createMessage({ text: '1 week after the release' }))
+
+    expect(picked.replies).toEqual(['Selected: Right now'])
+    expect(typed.replies).toEqual(['Answer received: 1 week after the release'])
+    expect(respondToPendingInteraction).toHaveBeenNthCalledWith(
+      1,
+      'telegram:100:0',
+      { kind: 'question_option', optionLabel: 'Right now' },
+      interaction
+    )
+    expect(respondToPendingInteraction).toHaveBeenNthCalledWith(
+      2,
+      'telegram:100:0',
+      { kind: 'question_custom', answerText: '1 week after the release' },
+      interaction
+    )
+  })
+
   it('refreshes expired pending interaction callbacks with the latest prompt', async () => {
     const bindingStore = createBindingStore()
     bindingStore.getPendingInteractionState.mockReturnValue(null)
