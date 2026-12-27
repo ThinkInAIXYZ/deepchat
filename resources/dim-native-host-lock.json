@@ -11,6 +11,22 @@
     "path": "crates/dim-app-server/src/provider.rs",
     "sha256": "0b40a6ea95dc9891227a6424bd4298caf291251cdffdccff9e9d4aed0e00ece5"
   },
+  "sourcePatches": [
+    {
+      "path": "native/dim-patches/stream-retry.patch",
+      "sha256": "4365495c60bf793e04e57fff71aa78de621d0f2fcc3081fcb50f3c495abaf4ba",
+      "files": [
+        {
+          "path": "crates/dim-agent-capabilities/src/model_provider/recovery.rs",
+          "sha256": "9d4429f78adc2774b11e9497f1a8294dfa3f59dc76c453928ccc50c6cfc51b2a"
+        },
+        {
+          "path": "crates/dim-agent-capabilities/src/output.rs",
+          "sha256": "0d47de592a718a82f1b2e3a84fb2251256c920d3a82e54dbb59ed12e64caead0"
+        }
+      ]
+    }
+  ],
   "extensionPatches": [
     {
       "path": "crates/dim-agent-runtime/src/assembly.rs",
