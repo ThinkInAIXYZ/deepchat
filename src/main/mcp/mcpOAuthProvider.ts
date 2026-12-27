@@ -25,6 +25,7 @@ export type DeepChatMcpOAuthProviderOptions = {
   interactive?: boolean
   clientMetadataUrl?: string
   scopes?: string[]
+  canPersist?: () => boolean
 }
 
 const discoveryIssuer = (state: OAuthDiscoveryState): string =>
@@ -86,6 +87,9 @@ export class DeepChatMcpOAuthProvider implements OAuthClientProvider {
     clientInformation: StoredOAuthClientInformation,
     context?: OAuthClientInformationContext
   ): void {
+    if (!this.canPersist()) {
+      return
+    }
     this.activateContext(context)
     this.moveActiveEntry({
       ...this.activeBinding,
@@ -102,6 +106,9 @@ export class DeepChatMcpOAuthProvider implements OAuthClientProvider {
   }
 
   saveTokens(tokens: StoredOAuthTokens, context?: OAuthClientInformationContext): void {
+    if (!this.canPersist()) {
+      return
+    }
     this.activateContext(context)
     const tokenExpiresAt =
       typeof tokens.expires_in === 'number' &&
@@ -131,6 +138,9 @@ export class DeepChatMcpOAuthProvider implements OAuthClientProvider {
   }
 
   saveCodeVerifier(codeVerifier: string): void {
+    if (!this.canPersist()) {
+      return
+    }
     this.store.saveEntry(this.activeCredentialKey, {
       codeVerifier,
       binding: this.activeBinding
@@ -146,10 +156,16 @@ export class DeepChatMcpOAuthProvider implements OAuthClientProvider {
   }
 
   invalidateCredentials(scope: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery'): void {
+    if (!this.canPersist()) {
+      return
+    }
     this.store.clearEntryScope(this.activeCredentialKey, scope)
   }
 
   saveDiscoveryState(state: OAuthDiscoveryState): void {
+    if (!this.canPersist()) {
+      return
+    }
     const nextBinding: McpCredentialBinding = {
       ...this.activeBinding,
       authorizationServerIssuer: discoveryIssuer(state),
@@ -229,10 +245,17 @@ export class DeepChatMcpOAuthProvider implements OAuthClientProvider {
     })
   }
 
+  private canPersist(): boolean {
+    return this.options.canPersist ? this.options.canPersist() : true
+  }
+
   private moveActiveEntry(nextBinding: McpCredentialBinding): void {
     const nextKey = this.options.credentialKey(nextBinding)
     if (nextKey === this.activeCredentialKey) {
       this.activeBinding = nextBinding
+      return
+    }
+    if (!this.canPersist()) {
       return
     }
 

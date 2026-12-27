@@ -585,12 +585,45 @@ describe('MCP interactive OAuth', () => {
       refreshStarted = resolve
     })
 
+    const inflightRefresh = manager.nativeAuthorization('example', completeConfig)
+    await refreshObserved
+    expect(
+      manager.handleConnectionError('example', completeConfig, new Error('401 unauthorized'))
+    ).toBe(true)
+    const concurrentDuringError = manager.nativeAuthorization('example', completeConfig)
+    releaseRefresh()
+
+    await expect(Promise.all([inflightRefresh, concurrentDuringError])).resolves.toEqual([
+      'Bearer access-3',
+      'Bearer access-3'
+    ])
+    expect(tokenRequests).toHaveLength(3)
+
+    await expect(manager.nativeAuthorization('example', completeConfig)).resolves.toBe(
+      'Bearer access-3'
+    )
+    expect(tokenRequests).toHaveLength(3)
+
+    const updated = store.findInteractiveCredential({
+      ...identity,
+      endpoint
+    })!
+    store.saveEntry(updated.key, { tokenExpiresAt: Date.now() + 30_000 })
+    refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve
+    })
+    refreshObserved = new Promise<void>((resolve) => {
+      refreshStarted = resolve
+    })
+
     const preLogout = manager.nativeAuthorization('example', completeConfig)
     await refreshObserved
     manager.logout('example', completeConfig)
 
     await expect(manager.nativeAuthorization('example', completeConfig)).resolves.toBeUndefined()
     releaseRefresh()
-    await preLogout
+    await expect(preLogout).resolves.toBeUndefined()
+    expect(store.findInteractiveCredential({ ...identity, endpoint })).toBeNull()
+    await expect(manager.nativeAuthorization('example', completeConfig)).resolves.toBeUndefined()
   })
 })
