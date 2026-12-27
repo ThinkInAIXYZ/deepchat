@@ -2345,6 +2345,44 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('resolves Voight with public model discovery and a text-generation check', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'voight')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      routeStrategy: 'none',
+      embeddingStrategy: 'none',
+      checkModelId: 'z-ai/glm-5.3-flash'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'z-ai/glm-5.3-flash', object: 'model', owned_by: 'z-ai' },
+          { id: 'qwen/qwen4-35b-a3b', object: 'model', owned_by: 'qwen' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'z-ai/glm-5.3-flash', providerId: 'voight' }),
+      expect.objectContaining({ id: 'qwen/qwen4-35b-a3b', providerId: 'voight' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://gateway.voight.xyz/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('resolves bf16.ai with OpenAI-compatible discovery and a text-generation check', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'bf16')!
     expect(defaults).toBeDefined()
