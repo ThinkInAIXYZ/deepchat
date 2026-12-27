@@ -104,6 +104,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
   ['screenshot', 50],
   ['short', 50],
   ['short', 80],
+  ['boundary', 50],
   ['budget', 80]
 ] as const)(
   'applies the %s compaction trigger and respects the next setting of %i',
@@ -322,6 +323,22 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
         percent = nextPercent
         const lastTurn = (events: HistoryEvent[]) =>
           events.filter((event) => event.type === 'turn' && event.name === 'end').at(-1)?.data
+        if (mode === 'boundary') {
+          // The input fits on its own, but the compacted prefix leaves no room
+          // and there is no retained history to summarize a second time.
+          await send('x'.repeat(5_000))
+          await send('y'.repeat(246_500), png)
+          const events = await readEvents(client, ref)
+          expect(
+            events.filter((event) => event.name === 'compaction').map((event) => event.data?.status)
+          ).toEqual(['completed'])
+          expect(lastTurn(events)).toMatchObject({
+            status: 'failed',
+            error: expect.stringMatching(/input budget.*Shorten/i)
+          })
+          expect(mainBodies).toHaveLength(1)
+          return
+        }
         await send('x'.repeat(60_000))
         const text = 'y'.repeat(mode === 'short' ? 2_500 : mode === 'budget' ? 138_000 : 70_000)
         await send(text, png)

@@ -136,7 +136,7 @@ pub(crate) async fn project(
         _ = cancel.cancelled() => return Err(HostError::Cancelled("Model request cancelled".into())),
         result = project_pins(&source.timeline, &turn, &mut request, projection) => result?,
     };
-    if restored {
+    if let Some(restored) = restored {
         let model = VisionContext::new(
             ProductContextModel
                 .resolve(request.clone(), cancel.clone())
@@ -146,12 +146,13 @@ pub(crate) async fn project(
         let context_window = model.context_window();
         let requested_max_tokens = model.output_tokens();
         if input_tokens > context_window - requested_max_tokens {
-            // Preparation counted the excerpt. Give the native loop the actual size so
-            // it can compact once more on this step without repeating completed tools.
+            // With no history left to cut, a recovery attempt would replace the
+            // actionable failure with "nothing_to_compact".
+            let can_compact = restored.can_compact(&request, &model);
             return Err(HostError::Failed {
                 kind: HostErrorKind::InvalidRequest,
                 message: "The compacted history and full image message exceed the model's input budget. Shorten the message or start a new chat.".into(),
-                budget: Some(ProviderOutputBudgetFacts {
+                budget: can_compact.then_some(ProviderOutputBudgetFacts {
                     input_tokens,
                     context_window,
                     requested_max_tokens,
@@ -224,6 +225,26 @@ async fn frame_source(
     Err(unavailable())
 }
 
+struct Restored {
+    strategy: usize,
+    history_start: usize,
+}
+
+impl Restored {
+    fn can_compact(&self, request: &ModelRequest, model: &dyn ContextModel) -> bool {
+        let end = request.messages.len() - trailing_context_message_count(request);
+        if self.history_start >= end {
+            return false;
+        }
+        // Even a zero-length summary cannot shrink the pins, digest, replayed
+        // state or desktop context. Keep the original tools and system prompt.
+        let mut minimum = request.clone();
+        minimum.messages.drain(self.history_start..end);
+        minimum.messages.drain(..self.strategy);
+        model.count_tokens(&minimum) <= model.context_window() - model.output_tokens()
+    }
+}
+
 // A completed replacement leads the projection, followed by the keyed baseline,
 // retained history and desktop context. Read only this turn's visible ancestry.
 async fn project_pins(
@@ -231,7 +252,7 @@ async fn project_pins(
     turn: &str,
     request: &mut Arc<ModelRequest>,
     projection: Projection,
-) -> Result<bool, HostError> {
+) -> Result<Option<Restored>, HostError> {
     let through = timeline.committed();
     let rows = read(
         timeline,
@@ -246,7 +267,7 @@ async fn project_pins(
     )
     .await?;
     let Some(row) = rows.first() else {
-        return Ok(false);
+        return Ok(None);
     };
     let EventKind::ContextCompaction(data) = &row.event.kind else {
         return Err(unavailable());
@@ -259,7 +280,7 @@ async fn project_pins(
         ..
     } = &data.outcome
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let offset = parts
         .strategy
@@ -269,7 +290,7 @@ async fn project_pins(
         return Err(unavailable());
     }
     if ids.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     // Image adaptation may replace unsupported image parts before dispatch.
     // Verify the unchanged strategy and digest before using positional data.
@@ -362,7 +383,10 @@ async fn project_pins(
             .extensions
             .insert(SYNTHETIC_USER_INDICES_EXT.into(), json!(synthetic));
     }
-    Ok(restored)
+    Ok(restored.then_some(Restored {
+        strategy: parts.strategy as usize,
+        history_start: position,
+    }))
 }
 
 fn image_input(input: &InputMessageData) -> Result<Option<Vec<Arc<Message>>>, HostError> {
