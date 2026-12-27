@@ -6,12 +6,13 @@ use crate::schema::{
 use chrono::DateTime;
 use deepchat_storage::StorageRuntime;
 use regex::Regex;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 use url::Url;
@@ -1272,6 +1273,7 @@ pub struct ProviderCatalogService {
     ctx: Arc<CoreRuntimeContext>,
     oauth: Arc<OAuthManager>,
     provider_db: RwLock<Option<Arc<ProviderDbCache>>>,
+    import_sessions: RwLock<HashMap<String, ProviderImportScanSession>>,
 }
 
 impl ProviderCatalogService {
@@ -1287,6 +1289,7 @@ impl ProviderCatalogService {
             ctx,
             oauth,
             provider_db: RwLock::new(None),
+            import_sessions: RwLock::new(HashMap::new()),
         };
         svc.ensure_default_providers();
         svc
@@ -5582,15 +5585,9 @@ impl ProviderCatalogService {
                     }
                 })))
             }
-            "providers.syncModelScopeMcpServers" => Some(Ok(json!({
-                "result": {
-                    "syncedCount": 0,
-                    "addedCount": 0,
-                    "updatedCount": 0,
-                    "skippedCount": 0,
-                    "servers": [],
-                }
-            }))),
+            "providers.syncModelScopeMcpServers" => {
+                Some(self.sync_modelscope_mcp_servers(input).await)
+            }
             "providers.listModels" => {
                 let pid = input.get("providerId").and_then(Value::as_str).unwrap_or("");
                 Some(self.list_models_for_provider(pid).map(|(pm, cm)| {
@@ -5708,26 +5705,8 @@ impl ProviderCatalogService {
                     Ok(json!({ "success": ok }))
                 }.await)
             }
-            "providers.import.scan" => {
-                let session_id = uuid::Uuid::new_v4().to_string();
-                Some(Ok(json!({
-                    "sessionId": session_id,
-                    "sourceOrder": [],
-                    "sources": [],
-                    "providers": [],
-                })))
-            }
-            "providers.import.apply" => Some(Ok(json!({
-                "summary": {
-                    "imported": 0,
-                    "created": 0,
-                    "updated": 0,
-                    "skipped": 0,
-                    "overwritten": 0,
-                    "models": 0,
-                },
-                "results": [],
-            }))),
+            "providers.import.scan" => Some(self.scan_provider_imports(input)),
+            "providers.import.apply" => Some(self.apply_provider_imports(input)),
             "providers.runAcpDebugAction" => Some(Ok(json!({
                 "result": {
                     "status": "error",
@@ -6086,6 +6065,4057 @@ impl ProviderCatalogService {
             "models.transcribeAudio" => Some(Err("Audio transcription requires an audio-capable provider endpoint".into())),
             _ => None,
         }
+    }
+}
+
+// ============================================================================
+// P01: External Agent Provider Import (CC Switch, Alma, Cherry Studio, Hermes, OpenClaw)
+// ============================================================================
+
+const PROVIDER_IMPORT_SOURCE_IDS: [&str; 5] = [
+    "cc-switch",
+    "alma",
+    "cherry-studio",
+    "hermes",
+    "openclaw",
+];
+
+const PROVIDER_IMPORT_CUSTOM_API_TYPES: [&str; 9] = [
+    "openai-completions",
+    "openai",
+    "openai-responses",
+    "anthropic",
+    "gemini",
+    "ollama",
+    "mistral",
+    "jev",
+    "workers-ai",
+];
+
+const PROVIDER_IMPORT_SESSION_TTL_MS: i64 = 10 * 60 * 1000;
+const PROVIDER_IMPORT_MAX_SESSIONS: usize = 16;
+
+const CC_SWITCH_APP_TYPES: [&str; 6] = [
+    "claude",
+    "claude-desktop",
+    "gemini",
+    "opencode",
+    "openclaw",
+    "hermes",
+];
+
+const CC_SWITCH_DB_FILE_NAME: &str = "cc-switch.db";
+const CC_SWITCH_DESKTOP_CONFIG_DIR_NAME: &str = "com.ccswitch.desktop";
+const CC_SWITCH_DESKTOP_APP_PATHS_FILE_NAME: &str = "app_paths.json";
+const CHERRY_STUDIO_LEVELDB_RELATIVE_PATH: &str = "Local Storage/leveldb";
+const CHERRY_STUDIO_CONFIG_RELATIVE_PATH: &str = ".cherrystudio/config/config.json";
+
+const PROVIDER_IMPORT_API_KEY_PLACEHOLDERS: &[&str] = &[
+    "api-key",
+    "apikey",
+    "your-api-key",
+    "your-api-key-here",
+    "replace-with-your-api-key",
+    "sk-xxx",
+    "sk-xxxx",
+    "xxx",
+    "xxxx",
+    "<api-key>",
+    "<your-api-key>",
+];
+
+const PROVIDER_IMPORT_OPENAI_COMPATIBLE_TYPES: &[&str] = &[
+    "custom",
+    "openai",
+    "openai-chat",
+    "openai-compatible",
+    "openai-completions",
+    "openai-responses",
+    "gateway",
+    "vertexai",
+    "mistral",
+];
+
+const PROVIDER_IMPORT_ID_ALIASES: &[(&str, &str)] = &[
+    ("openai-response", "openai-responses"),
+    ("openai-responses", "openai-responses"),
+    ("anthropic", "anthropic"),
+    ("claude", "anthropic"),
+    ("claude-official", "anthropic"),
+    ("anthropic-official", "anthropic"),
+    ("new-api", "new-api"),
+    ("silicon", "silicon"),
+    ("siliconflow", "silicon"),
+    ("siliconcloud", "silicon"),
+    ("silicon-flow", "silicon"),
+    ("deepseek", "deepseek"),
+    ("ppio", "ppio"),
+    ("ppinfra", "ppio"),
+    ("openrouter", "openrouter"),
+    ("requesty", "requesty"),
+    ("litellm", "litellm"),
+    ("demonroute", "demonroute"),
+    ("orcarouter", "orcarouter"),
+    ("synthorai", "synthorai"),
+    ("jiekou", "jiekou"),
+    ("zenmux", "zenmux"),
+    ("poe", "poe"),
+    ("vercel-ai-gateway", "vercel-ai-gateway"),
+    ("together", "together"),
+    ("github", "github"),
+    ("github-copilot", "github-copilot"),
+    ("doubao", "doubao"),
+    ("doubao-seed", "doubao"),
+    ("doubaoseed", "doubao"),
+    ("minimax", "minimax"),
+    ("minimax-cn", "minimax"),
+    ("minimax-en", "minimax"),
+    ("zhipu", "zhipu"),
+    ("zhipu-glm", "zhipu"),
+    ("bigmodel", "zhipu"),
+    ("moonshot", "moonshot"),
+    ("kimi", "moonshot"),
+    ("kimi-code", "kimi-for-coding"),
+    ("kimi-coding", "kimi-for-coding"),
+    ("kimi-for-coding", "kimi-for-coding"),
+    ("dashscope", "dashscope"),
+    ("volcengine", "doubao"),
+    ("ark", "doubao"),
+    ("lmstudio", "lmstudio"),
+    ("groq", "groq"),
+    ("mistral", "mistral"),
+    ("grok", "grok"),
+    ("aihubmix", "aihubmix"),
+    ("hunyuan", "hunyuan"),
+    ("modelscope", "modelscope"),
+    ("azure-openai", "azure-openai"),
+    ("aws-bedrock", "aws-bedrock"),
+    ("o3fan", "o3fan"),
+];
+
+#[derive(Debug, Clone, Copy)]
+struct ProviderImportSourceDef {
+    id: &'static str,
+    name: &'static str,
+    unix_relative_path: &'static str,
+    linux_xdg_relative_path: Option<&'static str>,
+    windows_base_appdata: bool,
+    windows_relative_path: &'static str,
+    prefix: &'static str,
+}
+
+const PROVIDER_IMPORT_SOURCES: [ProviderImportSourceDef; 5] = [
+    ProviderImportSourceDef {
+        id: "cc-switch",
+        name: "CC Switch",
+        unix_relative_path: ".cc-switch/cc-switch.db",
+        linux_xdg_relative_path: None,
+        windows_base_appdata: false,
+        windows_relative_path: ".cc-switch/cc-switch.db",
+        prefix: "ccswitch",
+    },
+    ProviderImportSourceDef {
+        id: "alma",
+        name: "Alma",
+        unix_relative_path: "Library/Application Support/alma/chat_threads.db",
+        linux_xdg_relative_path: Some("alma/chat_threads.db"),
+        windows_base_appdata: true,
+        windows_relative_path: "alma/chat_threads.db",
+        prefix: "alma",
+    },
+    ProviderImportSourceDef {
+        id: "cherry-studio",
+        name: "Cherry Studio",
+        unix_relative_path: "Library/Application Support/CherryStudio/Local Storage/leveldb",
+        linux_xdg_relative_path: Some("CherryStudio/Local Storage/leveldb"),
+        windows_base_appdata: true,
+        windows_relative_path: "CherryStudio/Local Storage/leveldb",
+        prefix: "cherry",
+    },
+    ProviderImportSourceDef {
+        id: "hermes",
+        name: "Hermes",
+        unix_relative_path: ".hermes/config.yaml",
+        linux_xdg_relative_path: None,
+        windows_base_appdata: false,
+        windows_relative_path: ".hermes/config.yaml",
+        prefix: "hermes",
+    },
+    ProviderImportSourceDef {
+        id: "openclaw",
+        name: "OpenClaw",
+        unix_relative_path: ".openclaw/gateway.yaml",
+        linux_xdg_relative_path: None,
+        windows_base_appdata: false,
+        windows_relative_path: ".openclaw/gateway.yaml",
+        prefix: "openclaw",
+    },
+];
+
+#[derive(Debug, Clone)]
+struct ProviderImportEnv {
+    home_dir: Option<PathBuf>,
+    app_data_dir: Option<PathBuf>,
+    xdg_config_home: Option<PathBuf>,
+    legacy_unix_home: Option<PathBuf>,
+    platform: String,
+}
+
+impl ProviderImportEnv {
+    fn from_process_env() -> Self {
+        let platform = if cfg!(target_os = "macos") {
+            "darwin"
+        } else if cfg!(target_os = "linux") {
+            "linux"
+        } else if cfg!(target_os = "windows") {
+            "win32"
+        } else {
+            std::env::consts::OS
+        }
+        .to_string();
+
+        let env_path = |key: &str| -> Option<PathBuf> {
+            std::env::var(key)
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+
+        let home_env = env_path("HOME");
+        let userprofile_env = env_path("USERPROFILE");
+        let appdata_env = env_path("APPDATA");
+        let xdg_env = env_path("XDG_CONFIG_HOME");
+
+        let home_dir = if platform == "win32" {
+            userprofile_env.clone().or_else(|| home_env.clone())
+        } else {
+            home_env.clone().or(userprofile_env)
+        };
+        let app_data_dir = appdata_env.or_else(|| {
+            home_dir
+                .as_ref()
+                .map(|h| h.join("AppData").join("Roaming"))
+        });
+
+        Self {
+            home_dir,
+            app_data_dir,
+            xdg_config_home: xdg_env,
+            legacy_unix_home: home_env,
+            platform,
+        }
+    }
+
+    fn from_input_or_process_env(input: &Value) -> Self {
+        let mut env = Self::from_process_env();
+        if let Some(p) = input
+            .get("platform")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            env.platform = p.to_string();
+        }
+        if let Some(h) = input
+            .get("homeDir")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let hp = PathBuf::from(h);
+            if input.get("appDataDir").is_none() {
+                env.app_data_dir = Some(hp.join("AppData").join("Roaming"));
+            }
+            env.home_dir = Some(hp);
+        }
+        if let Some(a) = input
+            .get("appDataDir")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            env.app_data_dir = Some(PathBuf::from(a));
+        }
+        if let Some(x) = input
+            .get("xdgConfigHome")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            env.xdg_config_home = Some(PathBuf::from(x));
+        }
+        env
+    }
+
+    fn is_supported_platform(&self) -> bool {
+        matches!(self.platform.as_str(), "darwin" | "linux" | "win32")
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ProviderImportRawModel {
+    id: String,
+    name: String,
+    group: String,
+}
+
+#[derive(Debug, Clone)]
+struct ProviderImportRawProvider {
+    id: String,
+    source_id: &'static str,
+    source_name: &'static str,
+    source_provider_id: String,
+    name: String,
+    provider_type: String,
+    api_format: String,
+    api_key: String,
+    base_url: String,
+    models: Vec<ProviderImportRawModel>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderImportTargetKind {
+    Builtin,
+    Custom,
+    Unsupported,
+}
+
+impl ProviderImportTargetKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Builtin => "builtin",
+            Self::Custom => "custom",
+            Self::Unsupported => "unsupported",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderImportApplyMode {
+    Full,
+    CredentialsOnly,
+}
+
+#[derive(Debug, Clone)]
+struct ProviderImportMapping {
+    target_kind: ProviderImportTargetKind,
+    target_provider_id: String,
+    target_provider_name: String,
+    target_api_type: String,
+    import_mode: ProviderImportApplyMode,
+}
+
+#[derive(Debug, Clone)]
+struct ProviderImportScanSession {
+    created_at_ms: i64,
+    raw_providers: Vec<ProviderImportRawProvider>,
+}
+
+#[derive(Debug, Clone)]
+struct ProviderImportPlannedModel {
+    id: String,
+    name: String,
+    group: String,
+    model_type: Option<&'static str>,
+}
+
+#[derive(Debug, Clone)]
+struct ProviderImportPlannedProvider {
+    raw: ProviderImportRawProvider,
+    mapping: ProviderImportMapping,
+    target_provider_id: String,
+    name: String,
+    api_type: String,
+    api_key: String,
+    base_url: String,
+    enable: bool,
+    custom: bool,
+    models: Vec<ProviderImportPlannedModel>,
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedImportPath {
+    source_path: Option<PathBuf>,
+    display_path: String,
+}
+
+fn source_prefix(source_id: &str) -> &'static str {
+    PROVIDER_IMPORT_SOURCES
+        .iter()
+        .find(|d| d.id == source_id)
+        .map(|d| d.prefix)
+        .unwrap_or("import")
+}
+
+fn normalize_import_token(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut prev_dash = false;
+    for ch in value.trim().chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower == '_' || lower == '.' || lower.is_whitespace() {
+            if !prev_dash {
+                out.push('-');
+                prev_dash = true;
+            }
+        } else {
+            out.push(lower);
+            prev_dash = lower == '-';
+        }
+    }
+    out
+}
+
+fn normalize_import_name(value: &str) -> String {
+    normalize_import_token(value)
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect()
+}
+
+fn normalize_import_url(value: &str) -> String {
+    value.trim().trim_end_matches('/').to_string()
+}
+
+fn has_http_base_url(value: &str) -> bool {
+    let lower = normalize_import_url(value).to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+fn is_openai_name(value: &str) -> bool {
+    let norm = normalize_import_name(value);
+    norm == "openai" || norm == "open-ai"
+}
+
+fn mask_import_api_key(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.is_empty() {
+        return String::new();
+    }
+    if chars.len() <= 4 {
+        return "****".to_string();
+    }
+    if chars.len() <= 8 {
+        let head: String = chars[..2].iter().collect();
+        let tail: String = chars[chars.len() - 2..].iter().collect();
+        return format!("{head}***{tail}");
+    }
+    let head: String = chars[..4].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}...{tail}")
+}
+
+fn is_importable_api_key(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.contains("${") || trimmed.contains("{{") {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    !PROVIDER_IMPORT_API_KEY_PLACEHOLDERS.contains(&lower.as_str())
+}
+
+fn resolve_provider_id_alias(token: &str) -> Option<&'static str> {
+    PROVIDER_IMPORT_ID_ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == token)
+        .map(|(_, target)| *target)
+}
+
+fn host_matches_domain(url_str: &str, domain: &str) -> bool {
+    let Ok(parsed) = Url::parse(url_str.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let h = host.to_ascii_lowercase();
+    h == domain || h.ends_with(&format!(".{domain}"))
+}
+
+fn detect_provider_id_from_base_url(base_url_lower: &str) -> Option<&'static str> {
+    if base_url_lower.contains("api.anthropic.com") {
+        return Some("anthropic");
+    }
+    if base_url_lower.contains("ppinfra.com") {
+        return Some("ppio");
+    }
+    if base_url_lower.contains("api.deepseek.com") {
+        return Some("deepseek");
+    }
+    if base_url_lower.contains("api.minimaxi.com") || base_url_lower.contains("api.minimax.io") {
+        return Some("minimax");
+    }
+    if base_url_lower.contains("bigmodel.cn") || base_url_lower.contains("api.z.ai") {
+        return Some("zhipu");
+    }
+    if base_url_lower.contains("api.kimi.com/coding") {
+        return Some("kimi-for-coding");
+    }
+    if base_url_lower.contains("api.moonshot.cn") || base_url_lower.contains("api.kimi.com") {
+        return Some("moonshot");
+    }
+    if base_url_lower.contains("dashscope.aliyuncs.com") {
+        return Some("dashscope");
+    }
+    if base_url_lower.contains("volces.com") || base_url_lower.contains("bytepluses.com") {
+        return Some("doubao");
+    }
+    if base_url_lower.contains("api.siliconflow.cn") {
+        return Some("silicon");
+    }
+    if base_url_lower.contains("openrouter.ai") {
+        return Some("openrouter");
+    }
+    if host_matches_domain(base_url_lower, "requesty.ai") {
+        return Some("requesty");
+    }
+    if host_matches_domain(base_url_lower, "demonroute.com") {
+        return Some("demonroute");
+    }
+    if host_matches_domain(base_url_lower, "opper.ai") {
+        return Some("opper");
+    }
+    if base_url_lower.contains("api.orcarouter.ai") {
+        return Some("orcarouter");
+    }
+    if base_url_lower.contains("synthorai.io") {
+        return Some("synthorai");
+    }
+    if base_url_lower.contains("aihubmix.com") {
+        return Some("aihubmix");
+    }
+    if base_url_lower.contains("modelscope.cn") {
+        return Some("modelscope");
+    }
+    if base_url_lower.contains("api.mistral.ai") {
+        return Some("mistral");
+    }
+    if base_url_lower.contains("api.x.ai") {
+        return Some("grok");
+    }
+    if base_url_lower.contains("api.groq.com") {
+        return Some("groq");
+    }
+    if base_url_lower.contains("api.together.xyz") {
+        return Some("together");
+    }
+    if base_url_lower.contains("jiekou.ai") {
+        return Some("jiekou");
+    }
+    if base_url_lower.contains("zenmux.ai") {
+        return Some("zenmux");
+    }
+    if base_url_lower.contains("api.poe.com") {
+        return Some("poe");
+    }
+    if base_url_lower.contains("generativelanguage.googleapis.com") {
+        return Some("gemini");
+    }
+    None
+}
+
+fn normalize_import_source_api_type(value: &str) -> String {
+    let norm = normalize_import_token(value);
+    match norm.as_str() {
+        "anthropic" | "anthropic-messages" | "anthropic-messages-api" => "anthropic".to_string(),
+        "gemini" | "gemini-native" | "google-generative-ai" => "gemini".to_string(),
+        "openai-responses" | "openai-response" | "codex-responses" | "responses" => {
+            "openai-responses".to_string()
+        }
+        "chat-completions"
+        | "chat-completion"
+        | "openai-completions"
+        | "openai-compatible"
+        | "openai-chat"
+        | "openai" => "openai-completions".to_string(),
+        "bedrock-converse" | "bedrock-converse-stream" | "aws-bedrock" => "aws-bedrock".to_string(),
+        _ => norm,
+    }
+}
+
+fn resolve_custom_import_api_type(explicit: Option<&str>, source_type: &str) -> String {
+    if let Some(v) = explicit {
+        if PROVIDER_IMPORT_CUSTOM_API_TYPES.contains(&v) {
+            return v.to_string();
+        }
+    }
+    if PROVIDER_IMPORT_CUSTOM_API_TYPES.contains(&source_type) {
+        return source_type.to_string();
+    }
+    "openai-completions".to_string()
+}
+
+fn should_import_provider_model(api_type: &str, model_id: &str) -> bool {
+    api_type != "workers-ai" || is_jev_judgment_model_id(model_id)
+}
+
+fn resolve_imported_model_type(api_type: &str, model_id: &str) -> Option<&'static str> {
+    if api_type == "jev" {
+        return Some("judgment");
+    }
+    if api_type == "workers-ai" && is_jev_judgment_model_id(model_id) {
+        return Some("judgment");
+    }
+    None
+}
+
+fn json_value_to_trimmed_string(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.trim().to_string(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn normalize_import_models_array(val: Option<&Value>) -> Vec<ProviderImportRawModel> {
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for entry in arr {
+        match entry {
+            Value::String(s) => {
+                let id = s.trim().to_string();
+                if !id.is_empty() && seen.insert(id.clone()) {
+                    out.push(ProviderImportRawModel {
+                        name: id.clone(),
+                        id,
+                        group: "custom".to_string(),
+                    });
+                }
+            }
+            Value::Object(map) => {
+                let id = json_value_to_trimmed_string(
+                    map.get("id")
+                        .or_else(|| map.get("name"))
+                        .or_else(|| map.get("model")),
+                );
+                if id.is_empty() || !seen.insert(id.clone()) {
+                    continue;
+                }
+                let name = json_value_to_trimmed_string(map.get("name"));
+                let group = json_value_to_trimmed_string(map.get("group"));
+                out.push(ProviderImportRawModel {
+                    name: if name.is_empty() { id.clone() } else { name },
+                    id,
+                    group: if group.is_empty() {
+                        "custom".to_string()
+                    } else {
+                        group
+                    },
+                });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn normalize_import_model_collection(val: Option<&Value>) -> Vec<ProviderImportRawModel> {
+    if val.is_some_and(Value::is_array) {
+        return normalize_import_models_array(val);
+    }
+    let Some(obj) = val.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for (raw_id, entry) in obj {
+        let id = raw_id.trim().to_string();
+        if id.is_empty() || !seen.insert(id.clone()) {
+            continue;
+        }
+        let item = entry.as_object();
+        let name = item
+            .map(|m| {
+                json_value_to_trimmed_string(
+                    m.get("name")
+                        .or_else(|| m.get("label"))
+                        .or_else(|| m.get("alias")),
+                )
+            })
+            .unwrap_or_default();
+        let group = item
+            .map(|m| json_value_to_trimmed_string(m.get("group")))
+            .unwrap_or_default();
+        out.push(ProviderImportRawModel {
+            name: if name.is_empty() { id.clone() } else { name },
+            id,
+            group: if group.is_empty() {
+                "custom".to_string()
+            } else {
+                group
+            },
+        });
+    }
+    out
+}
+
+fn models_from_string_list(values: Vec<String>) -> Vec<ProviderImportRawModel> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for raw in values {
+        let id = raw.trim().to_string();
+        if !id.is_empty() && seen.insert(id.clone()) {
+            out.push(ProviderImportRawModel {
+                name: id.clone(),
+                id,
+                group: "custom".to_string(),
+            });
+        }
+    }
+    out
+}
+
+fn build_unix_display_path(rel: &str) -> String {
+    format!("~/{}", rel.trim_start_matches('/'))
+}
+
+fn build_windows_display_path(base: &str, rel: &str) -> String {
+    format!("{base}\\{}", rel.replace('/', "\\").trim_start_matches('\\'))
+}
+
+fn relative_contained_path(base: &Path, target: &Path) -> Option<String> {
+    let rel = target.strip_prefix(base).ok()?;
+    let rel_str = rel.to_string_lossy().replace('\\', "/");
+    if rel_str.is_empty() {
+        None
+    } else {
+        Some(rel_str)
+    }
+}
+
+fn build_detected_source_display_path(env: &ProviderImportEnv, source_path: &Path) -> String {
+    if env.platform == "win32" {
+        if let Some(app_data) = &env.app_data_dir {
+            if let Some(rel) = relative_contained_path(app_data, source_path) {
+                return build_windows_display_path("%APPDATA%", &rel);
+            }
+        }
+        if let Some(home) = &env.home_dir {
+            if let Some(rel) = relative_contained_path(home, source_path) {
+                return build_windows_display_path("%USERPROFILE%", &rel);
+            }
+        }
+        return source_path.display().to_string();
+    }
+
+    if let Some(home) = &env.home_dir {
+        if let Some(rel) = relative_contained_path(home, source_path) {
+            return build_unix_display_path(&rel);
+        }
+    }
+    if env.platform == "linux" {
+        if let Some(xdg) = &env.xdg_config_home {
+            if let Some(rel) = relative_contained_path(xdg, source_path) {
+                return format!("$XDG_CONFIG_HOME/{rel}");
+            }
+        }
+    }
+    source_path.display().to_string()
+}
+
+fn resolve_detected_path(home_dir: &Path, raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed == "~" {
+        return Some(home_dir.to_path_buf());
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        return Some(home_dir.join(rest));
+    }
+    let candidate = PathBuf::from(trimmed);
+    if candidate.is_absolute() {
+        Some(candidate)
+    } else {
+        Some(home_dir.join(candidate))
+    }
+}
+
+fn resolve_cc_switch_override_path(env: &ProviderImportEnv) -> Option<ResolvedImportPath> {
+    let home = env.home_dir.as_ref()?;
+    let app_paths_file = if env.platform == "win32" {
+        env.app_data_dir
+            .as_ref()?
+            .join(CC_SWITCH_DESKTOP_CONFIG_DIR_NAME)
+            .join(CC_SWITCH_DESKTOP_APP_PATHS_FILE_NAME)
+    } else if env.platform == "linux" {
+        let base = env
+            .xdg_config_home
+            .clone()
+            .unwrap_or_else(|| home.join(".config"));
+        base.join(CC_SWITCH_DESKTOP_CONFIG_DIR_NAME)
+            .join(CC_SWITCH_DESKTOP_APP_PATHS_FILE_NAME)
+    } else {
+        home.join("Library/Application Support")
+            .join(CC_SWITCH_DESKTOP_CONFIG_DIR_NAME)
+            .join(CC_SWITCH_DESKTOP_APP_PATHS_FILE_NAME)
+    };
+    if !app_paths_file.exists() {
+        return None;
+    }
+    let content = fs::read_to_string(&app_paths_file).ok()?;
+    let parsed: Value = serde_json::from_str(&content).ok()?;
+    let override_dir = parsed
+        .get("app_config_dir_override")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let db_path = resolve_detected_path(home, override_dir)?.join(CC_SWITCH_DB_FILE_NAME);
+    if !db_path.exists() {
+        return None;
+    }
+    let display_path = build_detected_source_display_path(env, &db_path);
+    Some(ResolvedImportPath {
+        source_path: Some(db_path),
+        display_path,
+    })
+}
+
+fn resolve_cherry_studio_custom_path(env: &ProviderImportEnv) -> Option<ResolvedImportPath> {
+    let home = env.home_dir.as_ref()?;
+    let config_path = home.join(CHERRY_STUDIO_CONFIG_RELATIVE_PATH);
+    if !config_path.exists() {
+        return None;
+    }
+    let content = fs::read_to_string(&config_path).ok()?;
+    let parsed: Value = serde_json::from_str(&content).ok()?;
+    let app_data_path = parsed.get("appDataPath")?;
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut push_candidate = |raw: &str| {
+        if let Some(p) = resolve_detected_path(home, raw) {
+            if seen.insert(p.clone()) {
+                candidates.push(p);
+            }
+        }
+    };
+
+    if let Some(single) = app_data_path.as_str() {
+        push_candidate(single);
+    } else if let Some(arr) = app_data_path.as_array() {
+        let mut entries: Vec<(bool, String)> = arr
+            .iter()
+            .filter_map(|item| {
+                let obj = item.as_object()?;
+                let data_path = json_value_to_trimmed_string(obj.get("dataPath"));
+                if data_path.is_empty() {
+                    return None;
+                }
+                let exe_path = json_value_to_trimmed_string(obj.get("executablePath"));
+                let exe_exists = !exe_path.is_empty() && Path::new(&exe_path).exists();
+                Some((exe_exists, data_path))
+            })
+            .collect();
+        entries.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, dp) in entries {
+            push_candidate(&dp);
+        }
+    }
+
+    for dir in candidates {
+        let leveldb_path = dir.join(CHERRY_STUDIO_LEVELDB_RELATIVE_PATH);
+        if leveldb_path.exists() {
+            let display_path = build_detected_source_display_path(env, &leveldb_path);
+            return Some(ResolvedImportPath {
+                source_path: Some(leveldb_path),
+                display_path,
+            });
+        }
+    }
+    None
+}
+
+fn resolve_import_source_path(
+    env: &ProviderImportEnv,
+    def: &ProviderImportSourceDef,
+) -> ResolvedImportPath {
+    if def.id == "cc-switch" {
+        if let Some(override_path) = resolve_cc_switch_override_path(env) {
+            return override_path;
+        }
+    }
+    if def.id == "cherry-studio" {
+        if let Some(custom_path) = resolve_cherry_studio_custom_path(env) {
+            return custom_path;
+        }
+    }
+
+    if env.platform == "win32" {
+        let base_opt = if def.windows_base_appdata {
+            env.app_data_dir.as_ref()
+        } else {
+            env.home_dir.as_ref()
+        };
+        let display_base = if def.windows_base_appdata {
+            "%APPDATA%"
+        } else {
+            "%USERPROFILE%"
+        };
+        if let Some(base) = base_opt {
+            let source_path = base.join(def.windows_relative_path);
+            if def.id == "cc-switch" && !source_path.exists() {
+                if let Some(legacy_home) = &env.legacy_unix_home {
+                    let legacy_path = legacy_home.join(def.windows_relative_path);
+                    if legacy_path.exists() {
+                        return ResolvedImportPath {
+                            source_path: Some(legacy_path),
+                            display_path: build_windows_display_path(
+                                "%HOME%",
+                                def.windows_relative_path,
+                            ),
+                        };
+                    }
+                }
+            }
+            return ResolvedImportPath {
+                source_path: Some(source_path),
+                display_path: build_windows_display_path(display_base, def.windows_relative_path),
+            };
+        }
+        return ResolvedImportPath {
+            source_path: None,
+            display_path: build_windows_display_path(display_base, def.windows_relative_path),
+        };
+    }
+
+    if env.platform == "linux" {
+        if let Some(xdg_rel) = def.linux_xdg_relative_path {
+            let xdg_base = env
+                .xdg_config_home
+                .clone()
+                .or_else(|| env.home_dir.as_ref().map(|h| h.join(".config")));
+            if let Some(base) = xdg_base {
+                let candidate = base.join(xdg_rel);
+                if candidate.exists() {
+                    let display_path = build_detected_source_display_path(env, &candidate);
+                    return ResolvedImportPath {
+                        source_path: Some(candidate),
+                        display_path,
+                    };
+                }
+            }
+        }
+    }
+
+    let source_path = env
+        .home_dir
+        .as_ref()
+        .map(|h| h.join(def.unix_relative_path));
+    ResolvedImportPath {
+        source_path,
+        display_path: build_unix_display_path(def.unix_relative_path),
+    }
+}
+
+fn sqlite_val_to_string(v: &rusqlite::types::Value) -> String {
+    match v {
+        rusqlite::types::Value::Text(s) => s.trim().to_string(),
+        rusqlite::types::Value::Integer(n) => n.to_string(),
+        rusqlite::types::Value::Real(f) => f.to_string(),
+        rusqlite::types::Value::Blob(b) => String::from_utf8_lossy(b).trim().to_string(),
+        rusqlite::types::Value::Null => String::new(),
+    }
+}
+
+fn sqlite_table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>, String> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|e| format!("sqlite schema inspect failed: {e}"))?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| format!("sqlite schema query failed: {e}"))?;
+    let mut cols = HashSet::new();
+    for col in rows {
+        cols.insert(col.map_err(|e| format!("sqlite schema row failed: {e}"))?);
+    }
+    Ok(cols)
+}
+
+fn open_readonly_sqlite(db_path: &Path) -> Result<Connection, String> {
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("failed opening sqlite database: {e}"))?;
+    // Verify the file is a readable SQLite database (open alone may defer header validation).
+    let _: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| r.get(0))
+        .map_err(|e| format!("invalid sqlite database: {e}"))?;
+    Ok(conn)
+}
+
+fn read_alma_providers(
+    def: &ProviderImportSourceDef,
+    db_path: &Path,
+) -> Result<Vec<ProviderImportRawProvider>, String> {
+    let conn = open_readonly_sqlite(db_path)?;
+    let has_table: bool = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'providers'",
+            [],
+            |_| Ok(true),
+        )
+        .optional()
+        .map_err(|e| format!("failed checking Alma providers table: {e}"))?
+        .unwrap_or(false);
+    if !has_table {
+        return Ok(Vec::new());
+    }
+    let cols = sqlite_table_columns(&conn, "providers")?;
+    let col_expr = |name: &str| -> String {
+        if cols.contains(name) {
+            name.to_string()
+        } else {
+            format!("NULL AS {name}")
+        }
+    };
+    let sql = format!(
+        "SELECT {}, {}, {}, {}, {}, {}, {}, {} FROM providers WHERE COALESCE({}, '') != 'acp'",
+        col_expr("id"),
+        col_expr("name"),
+        col_expr("type"),
+        col_expr("api_key"),
+        col_expr("base_url"),
+        col_expr("api_format"),
+        col_expr("models"),
+        col_expr("available_models"),
+        if cols.contains("type") { "type" } else { "''" }
+    );
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| format!("failed querying Alma providers: {e}"))?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, rusqlite::types::Value>(0)?,
+                r.get::<_, rusqlite::types::Value>(1)?,
+                r.get::<_, rusqlite::types::Value>(2)?,
+                r.get::<_, rusqlite::types::Value>(3)?,
+                r.get::<_, rusqlite::types::Value>(4)?,
+                r.get::<_, rusqlite::types::Value>(5)?,
+                r.get::<_, rusqlite::types::Value>(6)?,
+                r.get::<_, rusqlite::types::Value>(7)?,
+            ))
+        })
+        .map_err(|e| format!("failed reading Alma provider rows: {e}"))?;
+
+    let mut out = Vec::new();
+    for (idx, row_res) in rows.enumerate() {
+        let (v_id, v_name, v_type, v_key, v_url, v_fmt, v_models, v_avail) =
+            row_res.map_err(|e| format!("failed decoding Alma row: {e}"))?;
+        let raw_id = sqlite_val_to_string(&v_id);
+        let source_provider_id = if raw_id.is_empty() {
+            format!("provider-{}", idx + 1)
+        } else {
+            raw_id
+        };
+        let raw_name = sqlite_val_to_string(&v_name);
+        let models_json = serde_json::from_str::<Value>(&sqlite_val_to_string(&v_models)).ok();
+        let avail_json = serde_json::from_str::<Value>(&sqlite_val_to_string(&v_avail)).ok();
+        let models = normalize_import_models_array(models_json.as_ref());
+        let final_models = if models.is_empty() {
+            normalize_import_models_array(avail_json.as_ref())
+        } else {
+            models
+        };
+        out.push(ProviderImportRawProvider {
+            id: format!("{}:{source_provider_id}", def.id),
+            source_id: def.id,
+            source_name: def.name,
+            name: if raw_name.is_empty() {
+                source_provider_id.clone()
+            } else {
+                raw_name
+            },
+            source_provider_id,
+            provider_type: sqlite_val_to_string(&v_type),
+            api_format: sqlite_val_to_string(&v_fmt),
+            api_key: sqlite_val_to_string(&v_key),
+            base_url: sqlite_val_to_string(&v_url),
+            models: final_models,
+        });
+    }
+    Ok(out)
+}
+
+fn resolve_cc_switch_opencode_api_type(npm_package: &str) -> String {
+    let lower = npm_package.trim().to_ascii_lowercase();
+    if lower.contains("anthropic") {
+        "anthropic".to_string()
+    } else if lower.contains("google") {
+        "gemini".to_string()
+    } else if lower.contains("amazon-bedrock") {
+        "aws-bedrock".to_string()
+    } else if lower.contains("openai-compatible") {
+        "openai-completions".to_string()
+    } else if lower.contains("openai") {
+        "openai-responses".to_string()
+    } else {
+        "openai-completions".to_string()
+    }
+}
+
+fn parse_cc_switch_settings_config(
+    app_type: &str,
+    settings: &Map<String, Value>,
+    meta: Option<&Map<String, Value>>,
+) -> Option<(String, String, String, Vec<ProviderImportRawModel>)> {
+    match app_type {
+        "claude" | "claude-desktop" => {
+            let env = settings.get("env").and_then(Value::as_object);
+            let get_env = |k: &str| {
+                env.map(|m| json_value_to_trimmed_string(m.get(k)))
+                    .unwrap_or_default()
+            };
+            let mut model_strings = vec![
+                get_env("ANTHROPIC_MODEL"),
+                get_env("ANTHROPIC_DEFAULT_HAIKU_MODEL"),
+                get_env("ANTHROPIC_DEFAULT_SONNET_MODEL"),
+                get_env("ANTHROPIC_DEFAULT_OPUS_MODEL"),
+            ];
+            if let Some(routes) = meta
+                .and_then(|m| m.get("claudeDesktopModelRoutes"))
+                .and_then(Value::as_object)
+            {
+                for route in routes.values() {
+                    if let Some(m) = route.as_object() {
+                        let model = json_value_to_trimmed_string(m.get("model"));
+                        if !model.is_empty() {
+                            model_strings.push(model);
+                        }
+                    }
+                }
+            }
+            let auth_token = get_env("ANTHROPIC_AUTH_TOKEN");
+            let api_key = if auth_token.is_empty() {
+                get_env("ANTHROPIC_API_KEY")
+            } else {
+                auth_token
+            };
+            Some((
+                api_key,
+                get_env("ANTHROPIC_BASE_URL"),
+                "anthropic".to_string(),
+                models_from_string_list(model_strings),
+            ))
+        }
+        "gemini" => {
+            let env = settings.get("env").and_then(Value::as_object);
+            let get_env = |k: &str| {
+                env.map(|m| json_value_to_trimmed_string(m.get(k)))
+                    .unwrap_or_default()
+            };
+            let model = get_env("GEMINI_MODEL");
+            let models = if model.is_empty() {
+                Vec::new()
+            } else {
+                models_from_string_list(vec![model])
+            };
+            Some((
+                get_env("GEMINI_API_KEY"),
+                get_env("GOOGLE_GEMINI_BASE_URL"),
+                "gemini".to_string(),
+                models,
+            ))
+        }
+        "opencode" => {
+            let options = settings.get("options").and_then(Value::as_object);
+            let api_key = options
+                .map(|m| json_value_to_trimmed_string(m.get("apiKey")))
+                .unwrap_or_default();
+            let base_url = options
+                .map(|m| {
+                    json_value_to_trimmed_string(m.get("baseURL").or_else(|| m.get("baseUrl")))
+                })
+                .unwrap_or_default();
+            let npm = json_value_to_trimmed_string(settings.get("npm"));
+            Some((
+                api_key,
+                base_url,
+                resolve_cc_switch_opencode_api_type(&npm),
+                normalize_import_model_collection(settings.get("models")),
+            ))
+        }
+        "openclaw" => Some((
+            json_value_to_trimmed_string(settings.get("apiKey")),
+            json_value_to_trimmed_string(settings.get("baseUrl")),
+            normalize_import_source_api_type(&json_value_to_trimmed_string(settings.get("api"))),
+            normalize_import_model_collection(settings.get("models")),
+        )),
+        "hermes" => Some((
+            json_value_to_trimmed_string(settings.get("api_key")),
+            json_value_to_trimmed_string(settings.get("base_url")),
+            normalize_import_source_api_type(&json_value_to_trimmed_string(
+                settings.get("api_mode"),
+            )),
+            normalize_import_model_collection(settings.get("models")),
+        )),
+        _ => None,
+    }
+}
+
+fn read_cc_switch_providers(
+    def: &ProviderImportSourceDef,
+    db_path: &Path,
+) -> Result<Vec<ProviderImportRawProvider>, String> {
+    let conn = open_readonly_sqlite(db_path)?;
+    let has_table: bool = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'providers'",
+            [],
+            |_| Ok(true),
+        )
+        .optional()
+        .map_err(|e| format!("failed checking CC Switch providers table: {e}"))?
+        .unwrap_or(false);
+    if !has_table {
+        return Ok(Vec::new());
+    }
+    let cols = sqlite_table_columns(&conn, "providers")?;
+    if !cols.contains("app_type") || !cols.contains("settings_config") {
+        return Err("CC Switch providers table is missing required columns".to_string());
+    }
+    let meta_col = if cols.contains("meta") {
+        "meta"
+    } else {
+        "NULL AS meta"
+    };
+    let name_col = if cols.contains("name") {
+        "name"
+    } else {
+        "NULL AS name"
+    };
+    let id_col = if cols.contains("id") {
+        "id"
+    } else {
+        "NULL AS id"
+    };
+    let sql = format!(
+        "SELECT {id_col}, app_type, {name_col}, settings_config, {meta_col}
+         FROM providers
+         WHERE app_type IN ('claude', 'claude-desktop', 'gemini', 'opencode', 'openclaw', 'hermes')"
+    );
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| format!("failed querying CC Switch providers: {e}"))?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, rusqlite::types::Value>(0)?,
+                r.get::<_, rusqlite::types::Value>(1)?,
+                r.get::<_, rusqlite::types::Value>(2)?,
+                r.get::<_, rusqlite::types::Value>(3)?,
+                r.get::<_, rusqlite::types::Value>(4)?,
+            ))
+        })
+        .map_err(|e| format!("failed reading CC Switch provider rows: {e}"))?;
+
+    let mut out = Vec::new();
+    for (idx, row_res) in rows.enumerate() {
+        let (v_id, v_app, v_name, v_cfg, v_meta) =
+            row_res.map_err(|e| format!("failed decoding CC Switch row: {e}"))?;
+        let app_type = normalize_import_token(&sqlite_val_to_string(&v_app));
+        if !CC_SWITCH_APP_TYPES.contains(&app_type.as_str()) {
+            continue;
+        }
+        let cfg_str = sqlite_val_to_string(&v_cfg);
+        let Ok(Value::Object(settings)) = serde_json::from_str::<Value>(&cfg_str) else {
+            continue;
+        };
+        let meta_val = serde_json::from_str::<Value>(&sqlite_val_to_string(&v_meta)).ok();
+        let meta_obj = meta_val.as_ref().and_then(Value::as_object);
+        let Some((api_key, base_url, provider_type, models)) =
+            parse_cc_switch_settings_config(&app_type, &settings, meta_obj)
+        else {
+            continue;
+        };
+        let raw_id = sqlite_val_to_string(&v_id);
+        let source_provider_id = if raw_id.is_empty() {
+            format!("{app_type}-provider-{}", idx + 1)
+        } else {
+            raw_id
+        };
+        let raw_name = sqlite_val_to_string(&v_name);
+        out.push(ProviderImportRawProvider {
+            id: format!("{}:{app_type}:{source_provider_id}", def.id),
+            source_id: def.id,
+            source_name: def.name,
+            name: if raw_name.is_empty() {
+                source_provider_id.clone()
+            } else {
+                raw_name
+            },
+            source_provider_id,
+            provider_type,
+            api_format: String::new(),
+            api_key,
+            base_url,
+            models,
+        });
+    }
+    Ok(out)
+}
+
+// --- Pure-Rust LevelDB reader for Cherry Studio Local Storage ---
+
+fn read_u64_varint(buf: &[u8], pos: &mut usize) -> Result<u64, String> {
+    let mut result: u64 = 0;
+    let mut shift: u32 = 0;
+    while *pos < buf.len() {
+        let byte = buf[*pos];
+        *pos += 1;
+        result |= ((byte & 0x7f) as u64) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(result);
+        }
+        shift += 7;
+        if shift >= 64 {
+            return Err("varint overflow".to_string());
+        }
+    }
+    Err("unexpected EOF in varint".to_string())
+}
+
+fn snappy_decompress(src: &[u8]) -> Result<Vec<u8>, String> {
+    let mut pos = 0usize;
+    let uncompressed_len = read_u64_varint(src, &mut pos)? as usize;
+    if uncompressed_len > 64 * 1024 * 1024 {
+        return Err("snappy block exceeds safety limit".to_string());
+    }
+    let mut out = Vec::with_capacity(uncompressed_len.min(1024 * 1024));
+    while pos < src.len() {
+        let tag = src[pos];
+        pos += 1;
+        match tag & 0x03 {
+            0 => {
+                let len_code = (tag >> 2) as usize;
+                let len = if len_code < 60 {
+                    len_code + 1
+                } else {
+                    let extra = len_code - 59;
+                    if pos + extra > src.len() {
+                        return Err("truncated snappy literal length".to_string());
+                    }
+                    let mut n = 0usize;
+                    for i in 0..extra {
+                        n |= (src[pos + i] as usize) << (8 * i);
+                    }
+                    pos += extra;
+                    n + 1
+                };
+                if pos + len > src.len() {
+                    return Err("truncated snappy literal bytes".to_string());
+                }
+                out.extend_from_slice(&src[pos..pos + len]);
+                pos += len;
+            }
+            1 => {
+                if pos >= src.len() {
+                    return Err("truncated snappy copy-1".to_string());
+                }
+                let len = (((tag >> 2) & 0x07) as usize) + 4;
+                let offset = ((((tag >> 5) & 0x07) as usize) << 8) | (src[pos] as usize);
+                pos += 1;
+                if offset == 0 || offset > out.len() {
+                    return Err("invalid snappy copy-1 offset".to_string());
+                }
+                for _ in 0..len {
+                    let b = out[out.len() - offset];
+                    out.push(b);
+                }
+            }
+            2 => {
+                if pos + 2 > src.len() {
+                    return Err("truncated snappy copy-2".to_string());
+                }
+                let len = ((tag >> 2) as usize) + 1;
+                let offset = u16::from_le_bytes([src[pos], src[pos + 1]]) as usize;
+                pos += 2;
+                if offset == 0 || offset > out.len() {
+                    return Err("invalid snappy copy-2 offset".to_string());
+                }
+                for _ in 0..len {
+                    let b = out[out.len() - offset];
+                    out.push(b);
+                }
+            }
+            _ => {
+                if pos + 4 > src.len() {
+                    return Err("truncated snappy copy-4".to_string());
+                }
+                let len = ((tag >> 2) as usize) + 1;
+                let offset =
+                    u32::from_le_bytes([src[pos], src[pos + 1], src[pos + 2], src[pos + 3]])
+                        as usize;
+                pos += 4;
+                if offset == 0 || offset > out.len() {
+                    return Err("invalid snappy copy-4 offset".to_string());
+                }
+                for _ in 0..len {
+                    let b = out[out.len() - offset];
+                    out.push(b);
+                }
+            }
+        }
+        if out.len() > uncompressed_len {
+            return Err("snappy output exceeded declared length".to_string());
+        }
+    }
+    if out.len() != uncompressed_len {
+        return Err("snappy output length mismatch".to_string());
+    }
+    Ok(out)
+}
+
+fn read_leveldb_block_entries(block: &[u8]) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
+    if block.len() < 4 {
+        return Err("truncated leveldb block".to_string());
+    }
+    let num_restarts =
+        u32::from_le_bytes(block[block.len() - 4..].try_into().unwrap()) as usize;
+    let restarts_bytes = num_restarts
+        .checked_mul(4)
+        .and_then(|n| n.checked_add(4))
+        .ok_or_else(|| "invalid leveldb restart count".to_string())?;
+    if restarts_bytes > block.len() {
+        return Err("invalid leveldb restart table".to_string());
+    }
+    let entries_end = block.len() - restarts_bytes;
+    let mut cursor = 0usize;
+    let mut prev_key: Vec<u8> = Vec::new();
+    let mut entries = Vec::new();
+    while cursor < entries_end {
+        let shared = read_u64_varint(block, &mut cursor)? as usize;
+        let non_shared = read_u64_varint(block, &mut cursor)? as usize;
+        let val_len = read_u64_varint(block, &mut cursor)? as usize;
+        if shared > prev_key.len() || cursor + non_shared + val_len > entries_end {
+            return Err("corrupt leveldb block entry".to_string());
+        }
+        let mut key = Vec::with_capacity(shared + non_shared);
+        key.extend_from_slice(&prev_key[..shared]);
+        key.extend_from_slice(&block[cursor..cursor + non_shared]);
+        cursor += non_shared;
+        let val = block[cursor..cursor + val_len].to_vec();
+        cursor += val_len;
+        prev_key = key.clone();
+        entries.push((key, val));
+    }
+    Ok(entries)
+}
+
+fn read_leveldb_table_block(data: &[u8], offset: u64, size: u64) -> Result<Vec<u8>, String> {
+    let off = offset as usize;
+    let sz = size as usize;
+    let end = off
+        .checked_add(sz)
+        .and_then(|v| v.checked_add(5))
+        .ok_or_else(|| "leveldb block handle overflow".to_string())?;
+    if end > data.len() {
+        return Err("leveldb block handle out of bounds".to_string());
+    }
+    let raw = &data[off..off + sz];
+    let compression = data[off + sz];
+    match compression {
+        0 => Ok(raw.to_vec()),
+        1 => snappy_decompress(raw),
+        _ => Err(format!("unsupported leveldb block compression: {compression}")),
+    }
+}
+
+fn parse_leveldb_sstable(
+    data: &[u8],
+    records: &mut Vec<(Vec<u8>, u64, u8, Vec<u8>)>,
+) -> Result<(), String> {
+    const LEVELDB_MAGIC: u64 = 0xdb47_7524_8b80_fb57;
+    if data.len() < 48 {
+        return Err("corrupt leveldb table: too small".to_string());
+    }
+    let footer = &data[data.len() - 48..];
+    let magic = u64::from_le_bytes(footer[40..48].try_into().unwrap());
+    if magic != LEVELDB_MAGIC {
+        return Err("corrupt leveldb table: invalid magic".to_string());
+    }
+    let mut fpos = 0usize;
+    let _meta_off = read_u64_varint(footer, &mut fpos)?;
+    let _meta_sz = read_u64_varint(footer, &mut fpos)?;
+    let idx_off = read_u64_varint(footer, &mut fpos)?;
+    let idx_sz = read_u64_varint(footer, &mut fpos)?;
+
+    let idx_block = read_leveldb_table_block(data, idx_off, idx_sz)?;
+    let idx_entries = read_leveldb_block_entries(&idx_block)?;
+    for (_, handle_bytes) in idx_entries {
+        let mut hpos = 0usize;
+        let data_off = read_u64_varint(&handle_bytes, &mut hpos)?;
+        let data_sz = read_u64_varint(&handle_bytes, &mut hpos)?;
+        let data_block = read_leveldb_table_block(data, data_off, data_sz)?;
+        let data_entries = read_leveldb_block_entries(&data_block)?;
+        for (internal_key, value) in data_entries {
+            if internal_key.len() < 8 {
+                continue;
+            }
+            let tag = u64::from_le_bytes(
+                internal_key[internal_key.len() - 8..].try_into().unwrap(),
+            );
+            let val_type = (tag & 0xff) as u8;
+            let seq = tag >> 8;
+            let user_key = internal_key[..internal_key.len() - 8].to_vec();
+            records.push((user_key, seq, val_type, value));
+        }
+    }
+    Ok(())
+}
+
+fn parse_leveldb_wal_log(
+    data: &[u8],
+    records: &mut Vec<(Vec<u8>, u64, u8, Vec<u8>)>,
+) -> Result<(), String> {
+    const BLOCK_SIZE: usize = 32_768;
+    let mut pos = 0usize;
+    let mut assembled: Vec<u8> = Vec::new();
+    let mut in_fragment = false;
+    let mut batches: Vec<Vec<u8>> = Vec::new();
+
+    while pos < data.len() {
+        let block_offset = pos % BLOCK_SIZE;
+        let block_remaining = BLOCK_SIZE - block_offset;
+        if block_remaining < 7 {
+            pos += block_remaining;
+            continue;
+        }
+        if pos + 7 > data.len() {
+            return Err("truncated leveldb wal header".to_string());
+        }
+        let crc = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
+        let len = u16::from_le_bytes(data[pos + 4..pos + 6].try_into().unwrap()) as usize;
+        let rec_type = data[pos + 6];
+        if crc == 0 && len == 0 && rec_type == 0 {
+            pos += block_remaining;
+            continue;
+        }
+        if 7 + len > block_remaining || pos + 7 + len > data.len() {
+            return Err("corrupt leveldb wal record length".to_string());
+        }
+        let payload = &data[pos + 7..pos + 7 + len];
+        pos += 7 + len;
+        match rec_type {
+            1 => {
+                if in_fragment {
+                    assembled.clear();
+                    in_fragment = false;
+                }
+                batches.push(payload.to_vec());
+            }
+            2 => {
+                assembled.clear();
+                assembled.extend_from_slice(payload);
+                in_fragment = true;
+            }
+            3 => {
+                if !in_fragment {
+                    return Err("unexpected middle leveldb wal fragment".to_string());
+                }
+                assembled.extend_from_slice(payload);
+            }
+            4 => {
+                if !in_fragment {
+                    return Err("unexpected last leveldb wal fragment".to_string());
+                }
+                assembled.extend_from_slice(payload);
+                batches.push(std::mem::take(&mut assembled));
+                in_fragment = false;
+            }
+            _ => return Err(format!("invalid leveldb wal record type: {rec_type}")),
+        }
+    }
+
+    for batch in batches {
+        if batch.len() < 12 {
+            return Err("corrupt leveldb write batch header".to_string());
+        }
+        let base_seq = u64::from_le_bytes(batch[0..8].try_into().unwrap());
+        let count = u32::from_le_bytes(batch[8..12].try_into().unwrap());
+        let mut bpos = 12usize;
+        for i in 0..count {
+            if bpos >= batch.len() {
+                return Err("truncated leveldb write batch entry".to_string());
+            }
+            let tag = batch[bpos];
+            bpos += 1;
+            let seq = base_seq.saturating_add(i as u64);
+            match tag {
+                1 => {
+                    let klen = read_u64_varint(&batch, &mut bpos)? as usize;
+                    if bpos + klen > batch.len() {
+                        return Err("truncated leveldb put key".to_string());
+                    }
+                    let key = batch[bpos..bpos + klen].to_vec();
+                    bpos += klen;
+                    let vlen = read_u64_varint(&batch, &mut bpos)? as usize;
+                    if bpos + vlen > batch.len() {
+                        return Err("truncated leveldb put value".to_string());
+                    }
+                    let val = batch[bpos..bpos + vlen].to_vec();
+                    bpos += vlen;
+                    records.push((key, seq, 1, val));
+                }
+                0 => {
+                    let klen = read_u64_varint(&batch, &mut bpos)? as usize;
+                    if bpos + klen > batch.len() {
+                        return Err("truncated leveldb delete key".to_string());
+                    }
+                    let key = batch[bpos..bpos + klen].to_vec();
+                    bpos += klen;
+                    records.push((key, seq, 0, Vec::new()));
+                }
+                _ => return Err(format!("invalid leveldb write batch tag: {tag}")),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_cherry_persisted_value(raw: &[u8]) -> Option<Value> {
+    let try_parse_text = |s: &str| -> Option<Value> {
+        let cleaned: String = s
+            .chars()
+            .map(|c| {
+                let cp = c as u32;
+                if cp < 32 && cp != 9 && cp != 10 && cp != 13 {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let trimmed = cleaned.trim();
+        let slice = if let Some(idx) = trimmed.find('{') {
+            &trimmed[idx..]
+        } else {
+            trimmed
+        };
+        serde_json::from_str::<Value>(slice)
+            .ok()
+            .filter(Value::is_object)
+    };
+
+    if raw.first() == Some(&0x01) {
+        if let Ok(text) = std::str::from_utf8(&raw[1..]) {
+            if let Some(v) = try_parse_text(text) {
+                return Some(v);
+            }
+        }
+    }
+    if raw.first() == Some(&0x00) && raw.len() > 1 && (raw.len() - 1) % 2 == 0 {
+        let units: Vec<u16> = raw[1..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        if let Ok(text) = String::from_utf16(&units) {
+            if let Some(v) = try_parse_text(&text) {
+                return Some(v);
+            }
+        }
+    }
+    let clean_bytes: Vec<u8> = raw.iter().copied().filter(|&b| b != 0).collect();
+    let text = String::from_utf8_lossy(&clean_bytes);
+    try_parse_text(&text)
+}
+
+fn read_cherry_studio_providers(
+    def: &ProviderImportSourceDef,
+    db_path: &Path,
+) -> Result<Vec<ProviderImportRawProvider>, String> {
+    if !db_path.is_dir() {
+        return Err("Cherry Studio LevelDB path is not a directory".to_string());
+    }
+    let entries = fs::read_dir(db_path)
+        .map_err(|e| format!("failed reading Cherry Studio directory: {e}"))?;
+
+    let mut ldb_files: Vec<PathBuf> = Vec::new();
+    let mut log_files: Vec<PathBuf> = Vec::new();
+    let mut saw_current = false;
+    let mut saw_non_meta_file = false;
+
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("failed enumerating LevelDB entry: {e}"))?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == "CURRENT" {
+            let content = fs::read_to_string(&path)
+                .map_err(|e| format!("failed reading LevelDB CURRENT: {e}"))?;
+            if content.trim().is_empty() {
+                return Err("corrupt LevelDB CURRENT file".to_string());
+            }
+            saw_current = true;
+            continue;
+        }
+        if name == "LOCK" || name == "LOG" || name == "LOG.old" || name.starts_with("MANIFEST-") {
+            continue;
+        }
+        saw_non_meta_file = true;
+        if name.ends_with(".ldb") || name.ends_with(".sst") {
+            ldb_files.push(path);
+        } else if name.ends_with(".log") {
+            log_files.push(path);
+        }
+    }
+
+    if !saw_current && ldb_files.is_empty() && log_files.is_empty() && saw_non_meta_file {
+        return Err("invalid Cherry Studio LevelDB directory".to_string());
+    }
+
+    ldb_files.sort();
+    log_files.sort();
+
+    let mut records: Vec<(Vec<u8>, u64, u8, Vec<u8>)> = Vec::new();
+    for file in &ldb_files {
+        let data = fs::read(file).map_err(|e| format!("failed reading LevelDB table: {e}"))?;
+        parse_leveldb_sstable(&data, &mut records)?;
+    }
+    for file in &log_files {
+        let data = fs::read(file).map_err(|e| format!("failed reading LevelDB log: {e}"))?;
+        parse_leveldb_wal_log(&data, &mut records)?;
+    }
+
+    // Keep highest-sequence record matching `persist:cherry-studio`
+    let mut best: Option<(u64, u8, Vec<u8>)> = None;
+    for (key, seq, val_type, val) in records {
+        let key_text = String::from_utf8_lossy(&key);
+        if !key_text.contains("persist:cherry-studio") {
+            continue;
+        }
+        if best.as_ref().is_none_or(|(best_seq, _, _)| seq >= *best_seq) {
+            best = Some((seq, val_type, val));
+        }
+    }
+
+    let Some((_, val_type, raw_val)) = best else {
+        return Ok(Vec::new());
+    };
+    if val_type != 1 {
+        return Ok(Vec::new());
+    }
+    let Some(root) = parse_cherry_persisted_value(&raw_val) else {
+        return Ok(Vec::new());
+    };
+    let llm_val = match root.get("llm") {
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
+        Some(v @ Value::Object(_)) => Some(v.clone()),
+        _ => None,
+    };
+    let Some(providers) = llm_val
+        .as_ref()
+        .and_then(|v| v.get("providers"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(Vec::new());
+    };
+
+    let mut out = Vec::new();
+    for (idx, item) in providers.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let raw_id = json_value_to_trimmed_string(obj.get("id"));
+        let source_provider_id = if raw_id.is_empty() {
+            format!("provider-{}", idx + 1)
+        } else {
+            raw_id
+        };
+        let raw_name = json_value_to_trimmed_string(obj.get("name"));
+        let raw_type = json_value_to_trimmed_string(obj.get("type").or_else(|| obj.get("id")));
+        let base_url =
+            json_value_to_trimmed_string(obj.get("apiHost").or_else(|| obj.get("baseUrl")));
+        out.push(ProviderImportRawProvider {
+            id: format!("{}:{source_provider_id}", def.id),
+            source_id: def.id,
+            source_name: def.name,
+            name: if raw_name.is_empty() {
+                source_provider_id.clone()
+            } else {
+                raw_name
+            },
+            source_provider_id,
+            provider_type: raw_type,
+            api_format: String::new(),
+            api_key: json_value_to_trimmed_string(obj.get("apiKey")),
+            base_url,
+            models: normalize_import_models_array(obj.get("models")),
+        });
+    }
+    Ok(out)
+}
+
+// --- Pure-Rust strict YAML/JSON subset parser for Hermes & OpenClaw configs ---
+
+#[derive(Debug, Clone)]
+struct YamlLine {
+    indent: usize,
+    text: String,
+}
+
+fn strip_yaml_comment(line: &str) -> Result<String, String> {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let chars: Vec<char> = line.chars().collect();
+    for (i, &ch) in chars.iter().enumerate() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                if i + 1 < chars.len() && chars[i + 1] == '\'' {
+                    continue;
+                }
+                in_single = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '#' if i == 0 || chars[i - 1].is_whitespace() => {
+                return Ok(chars[..i].iter().collect::<String>().trim_end().to_string());
+            }
+            _ => {}
+        }
+    }
+    if in_single || in_double {
+        return Err("unterminated quoted string in YAML".to_string());
+    }
+    Ok(line.trim_end().to_string())
+}
+
+fn split_yaml_key_value(text: &str) -> Option<(String, String)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                if i + 1 < chars.len() && chars[i + 1] == '\'' {
+                    i += 2;
+                    continue;
+                }
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        match ch {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth = depth.saturating_sub(1),
+            ':' if depth == 0 => {
+                let next_is_sep = i + 1 == chars.len() || chars[i + 1].is_whitespace();
+                if next_is_sep {
+                    let raw_key: String = chars[..i].iter().collect();
+                    let key = unquote_yaml_key(raw_key.trim())?;
+                    if key.is_empty() {
+                        return None;
+                    }
+                    let val: String = chars[i + 1..].iter().collect();
+                    return Some((key, val.trim().to_string()));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn unquote_yaml_key(raw: &str) -> Option<String> {
+    if raw.starts_with('"') && raw.ends_with('"') && raw.len() >= 2 {
+        serde_json::from_str::<String>(raw).ok()
+    } else if raw.starts_with('\'') && raw.ends_with('\'') && raw.len() >= 2 {
+        Some(raw[1..raw.len() - 1].replace("''", "'"))
+    } else {
+        Some(raw.to_string())
+    }
+}
+
+fn split_yaml_flow_items(inner: &str) -> Result<Vec<String>, String> {
+    let mut items = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut depth = 0usize;
+    let chars: Vec<char> = inner.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_double {
+            current.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_single {
+            current.push(ch);
+            if ch == '\'' {
+                if i + 1 < chars.len() && chars[i + 1] == '\'' {
+                    current.push('\'');
+                    i += 2;
+                    continue;
+                }
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_double = true;
+                current.push(ch);
+            }
+            '\'' => {
+                in_single = true;
+                current.push(ch);
+            }
+            '[' | '{' => {
+                depth += 1;
+                current.push(ch);
+            }
+            ']' | '}' => {
+                if depth == 0 {
+                    return Err("unmatched closing bracket in YAML flow collection".to_string());
+                }
+                depth -= 1;
+                current.push(ch);
+            }
+            ',' if depth == 0 => {
+                items.push(current.trim().to_string());
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+        i += 1;
+    }
+    if in_single || in_double || depth != 0 {
+        return Err("unterminated YAML flow collection".to_string());
+    }
+    let tail = current.trim().to_string();
+    if !tail.is_empty() {
+        items.push(tail);
+    }
+    Ok(items)
+}
+
+fn parse_yaml_scalar_or_flow(raw: &str) -> Result<Value, String> {
+    let s = raw.trim();
+    if s.is_empty() || s == "null" || s == "~" || s == "Null" || s == "NULL" {
+        return Ok(Value::Null);
+    }
+    if s.starts_with('[') {
+        if !s.ends_with(']') {
+            return Err("unterminated YAML flow sequence".to_string());
+        }
+        let inner = s[1..s.len() - 1].trim();
+        if inner.is_empty() {
+            return Ok(Value::Array(Vec::new()));
+        }
+        let parts = split_yaml_flow_items(inner)?;
+        let mut arr = Vec::with_capacity(parts.len());
+        for part in parts {
+            arr.push(parse_yaml_scalar_or_flow(&part)?);
+        }
+        return Ok(Value::Array(arr));
+    }
+    if s.starts_with('{') {
+        if !s.ends_with('}') {
+            return Err("unterminated YAML flow mapping".to_string());
+        }
+        let inner = s[1..s.len() - 1].trim();
+        if inner.is_empty() {
+            return Ok(Value::Object(Map::new()));
+        }
+        let parts = split_yaml_flow_items(inner)?;
+        let mut map = Map::new();
+        for part in parts {
+            let Some((k, v)) = split_yaml_key_value(&part) else {
+                return Err("invalid entry in YAML flow mapping".to_string());
+            };
+            map.insert(k, parse_yaml_scalar_or_flow(&v)?);
+        }
+        return Ok(Value::Object(map));
+    }
+    if s.starts_with('"') {
+        return serde_json::from_str::<String>(s)
+            .map(Value::String)
+            .map_err(|_| "invalid double-quoted YAML string".to_string());
+    }
+    if s.starts_with('\'') {
+        if s.len() < 2 || !s.ends_with('\'') {
+            return Err("unterminated single-quoted YAML string".to_string());
+        }
+        return Ok(Value::String(s[1..s.len() - 1].replace("''", "'")));
+    }
+    if matches!(s, "true" | "True" | "TRUE") {
+        return Ok(Value::Bool(true));
+    }
+    if matches!(s, "false" | "False" | "FALSE") {
+        return Ok(Value::Bool(false));
+    }
+    if let Ok(n) = s.parse::<i64>() {
+        return Ok(json!(n));
+    }
+    if let Ok(f) = s.parse::<f64>() {
+        if f.is_finite() {
+            return Ok(json!(f));
+        }
+    }
+    Ok(Value::String(s.to_string()))
+}
+
+fn is_yaml_seq_item(text: &str) -> bool {
+    text == "-" || text.starts_with("- ")
+}
+
+fn parse_yaml_map_entry_value(
+    lines: &[YamlLine],
+    idx: &mut usize,
+    map_indent: usize,
+    val_rest: &str,
+) -> Result<Value, String> {
+    if !val_rest.is_empty() {
+        return parse_yaml_scalar_or_flow(val_rest);
+    }
+    if *idx < lines.len() {
+        let next = &lines[*idx];
+        if next.indent > map_indent
+            || (next.indent == map_indent && is_yaml_seq_item(&next.text))
+        {
+            return parse_yaml_node(lines, idx);
+        }
+    }
+    Ok(Value::Null)
+}
+
+fn parse_yaml_node(lines: &[YamlLine], idx: &mut usize) -> Result<Value, String> {
+    let base_indent = lines[*idx].indent;
+    if is_yaml_seq_item(&lines[*idx].text) {
+        let mut items = Vec::new();
+        while *idx < lines.len()
+            && lines[*idx].indent == base_indent
+            && is_yaml_seq_item(&lines[*idx].text)
+        {
+            let raw = lines[*idx].text.clone();
+            let after_dash = raw.strip_prefix('-').unwrap_or("");
+            let ws_after_dash = after_dash.chars().take_while(|c| *c == ' ').count();
+            let inline = after_dash[ws_after_dash..].trim();
+            let inline_col = base_indent + 1 + ws_after_dash;
+            *idx += 1;
+
+            if inline.is_empty() {
+                if *idx < lines.len() && lines[*idx].indent > base_indent {
+                    items.push(parse_yaml_node(lines, idx)?);
+                } else {
+                    items.push(Value::Null);
+                }
+            } else if !inline.starts_with('{')
+                && !inline.starts_with('[')
+                && split_yaml_key_value(inline).is_some()
+            {
+                let (first_key, first_val_rest) = split_yaml_key_value(inline).unwrap();
+                let mut map = Map::new();
+                let first_val =
+                    parse_yaml_map_entry_value(lines, idx, inline_col, &first_val_rest)?;
+                map.insert(first_key, first_val);
+
+                while *idx < lines.len() && lines[*idx].indent == inline_col {
+                    if is_yaml_seq_item(&lines[*idx].text) {
+                        break;
+                    }
+                    let line_text = lines[*idx].text.clone();
+                    let Some((k, v_rest)) = split_yaml_key_value(&line_text) else {
+                        return Err("invalid YAML mapping entry in sequence item".to_string());
+                    };
+                    *idx += 1;
+                    let v = parse_yaml_map_entry_value(lines, idx, inline_col, &v_rest)?;
+                    map.insert(k, v);
+                }
+                items.push(Value::Object(map));
+            } else {
+                items.push(parse_yaml_scalar_or_flow(inline)?);
+            }
+        }
+        return Ok(Value::Array(items));
+    }
+
+    let mut map = Map::new();
+    while *idx < lines.len() && lines[*idx].indent == base_indent {
+        if is_yaml_seq_item(&lines[*idx].text) {
+            break;
+        }
+        let line_text = lines[*idx].text.clone();
+        let Some((k, v_rest)) = split_yaml_key_value(&line_text) else {
+            return Err("invalid YAML mapping line".to_string());
+        };
+        *idx += 1;
+        let v = parse_yaml_map_entry_value(lines, idx, base_indent, &v_rest)?;
+        map.insert(k, v);
+    }
+    Ok(Value::Object(map))
+}
+
+fn parse_simple_yaml(raw: &str) -> Result<Value, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Value::Null);
+    }
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        return serde_json::from_str::<Value>(trimmed)
+            .map_err(|e| format!("invalid JSON/YAML document: {e}"));
+    }
+
+    let mut lines = Vec::new();
+    for raw_line in raw.lines() {
+        let without_cr = raw_line.trim_end_matches('\r');
+        let leading_ws: String = without_cr
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        let rest = &without_cr[leading_ws.len()..];
+        if rest.trim().is_empty() || rest.trim_start().starts_with('#') {
+            continue;
+        }
+        if leading_ws.contains('\t') {
+            return Err("tab indentation is not allowed in YAML".to_string());
+        }
+        let cleaned = strip_yaml_comment(rest)?;
+        let cleaned_trimmed = cleaned.trim();
+        if cleaned_trimmed.is_empty() || cleaned_trimmed == "---" || cleaned_trimmed == "..." {
+            continue;
+        }
+        lines.push(YamlLine {
+            indent: leading_ws.len(),
+            text: cleaned_trimmed.to_string(),
+        });
+    }
+
+    if lines.is_empty() {
+        return Ok(Value::Null);
+    }
+    let mut idx = 0usize;
+    let value = parse_yaml_node(&lines, &mut idx)?;
+    if idx < lines.len() {
+        return Err("unexpected trailing content or invalid indentation in YAML".to_string());
+    }
+    Ok(value)
+}
+
+fn read_yaml_providers_list(
+    def: &ProviderImportSourceDef,
+    providers: &[Value],
+) -> Vec<ProviderImportRawProvider> {
+    let mut out = Vec::new();
+    for (idx, item) in providers.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let raw_id = json_value_to_trimmed_string(obj.get("id"));
+        let source_provider_id = if raw_id.is_empty() {
+            format!("provider-{}", idx + 1)
+        } else {
+            raw_id
+        };
+        let raw_name = json_value_to_trimmed_string(obj.get("name"));
+        let api_key =
+            json_value_to_trimmed_string(obj.get("apiKey").or_else(|| obj.get("api_key")));
+        let base_url = json_value_to_trimmed_string(
+            obj.get("apiHost")
+                .or_else(|| obj.get("baseUrl"))
+                .or_else(|| obj.get("base_url")),
+        );
+        out.push(ProviderImportRawProvider {
+            id: format!("{}:{source_provider_id}", def.id),
+            source_id: def.id,
+            source_name: def.name,
+            name: if raw_name.is_empty() {
+                source_provider_id.clone()
+            } else {
+                raw_name
+            },
+            source_provider_id,
+            provider_type: json_value_to_trimmed_string(obj.get("type")),
+            api_format: String::new(),
+            api_key,
+            base_url,
+            models: normalize_import_models_array(obj.get("models")),
+        });
+    }
+    out
+}
+
+fn read_hermes_providers(
+    def: &ProviderImportSourceDef,
+    config_path: &Path,
+) -> Result<Vec<ProviderImportRawProvider>, String> {
+    let content =
+        fs::read_to_string(config_path).map_err(|e| format!("failed reading Hermes config: {e}"))?;
+    let parsed = parse_simple_yaml(&content)?;
+    if parsed.is_null() {
+        return Ok(Vec::new());
+    }
+    if !parsed.is_object() {
+        return Err("Hermes config root must be a mapping".to_string());
+    }
+    let providers = parsed
+        .pointer("/llm/providers")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    Ok(read_yaml_providers_list(def, providers))
+}
+
+fn read_openclaw_providers(
+    def: &ProviderImportSourceDef,
+    config_path: &Path,
+) -> Result<Vec<ProviderImportRawProvider>, String> {
+    let content = fs::read_to_string(config_path)
+        .map_err(|e| format!("failed reading OpenClaw config: {e}"))?;
+    let parsed = parse_simple_yaml(&content)?;
+    if parsed.is_null() {
+        return Ok(Vec::new());
+    }
+    if !parsed.is_object() {
+        return Err("OpenClaw config root must be a mapping".to_string());
+    }
+    let providers = parsed
+        .get("providers")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    Ok(read_yaml_providers_list(def, providers))
+}
+
+fn read_import_source_providers(
+    def: &ProviderImportSourceDef,
+    source_path: &Path,
+) -> Result<Vec<ProviderImportRawProvider>, String> {
+    match def.id {
+        "alma" => read_alma_providers(def, source_path),
+        "cherry-studio" => read_cherry_studio_providers(def, source_path),
+        "hermes" => read_hermes_providers(def, source_path),
+        "openclaw" => read_openclaw_providers(def, source_path),
+        "cc-switch" => read_cc_switch_providers(def, source_path),
+        other => Err(format!("unknown provider import source: {other}")),
+    }
+}
+
+fn import_custom_fingerprint(base_url: &str, api_key: &str) -> String {
+    let u = normalize_import_url(base_url);
+    let k = api_key.trim();
+    if u.is_empty() || k.is_empty() {
+        String::new()
+    } else {
+        format!("{u}::{k}")
+    }
+}
+
+fn build_custom_provider_base_id(raw: &ProviderImportRawProvider) -> String {
+    let seed = if raw.source_provider_id.trim().is_empty() {
+        raw.name.as_str()
+    } else {
+        raw.source_provider_id.as_str()
+    };
+    let clean: String = normalize_import_token(seed)
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let suffix = if clean.is_empty() { "provider" } else { &clean };
+    format!("{}_{suffix}", source_prefix(raw.source_id))
+}
+
+fn build_unique_provider_id(base_id: &str, existing_ids: &HashSet<String>) -> String {
+    if !existing_ids.contains(base_id) {
+        return base_id.to_string();
+    }
+    let mut index = 2usize;
+    loop {
+        let candidate = format!("{base_id}-{index}");
+        if !existing_ids.contains(&candidate) {
+            return candidate;
+        }
+        index += 1;
+    }
+}
+
+fn resolve_builtin_import_mode(
+    raw: &ProviderImportRawProvider,
+    target: &ProviderRecord,
+    source_type: &str,
+) -> ProviderImportApplyMode {
+    if raw.source_id != "cc-switch" {
+        return ProviderImportApplyMode::Full;
+    }
+    if source_type == "anthropic" && target.api_type != "anthropic" {
+        return ProviderImportApplyMode::CredentialsOnly;
+    }
+    if source_type == "gemini" && target.api_type != "gemini" {
+        return ProviderImportApplyMode::CredentialsOnly;
+    }
+    if source_type == "openai-responses" && target.api_type != "openai-responses" {
+        return ProviderImportApplyMode::CredentialsOnly;
+    }
+    ProviderImportApplyMode::Full
+}
+
+fn has_required_import_credentials(
+    raw: &ProviderImportRawProvider,
+    mapping: &ProviderImportMapping,
+) -> bool {
+    match mapping.target_kind {
+        ProviderImportTargetKind::Unsupported => false,
+        ProviderImportTargetKind::Custom => {
+            !raw.api_key.trim().is_empty() && has_http_base_url(&raw.base_url)
+        }
+        ProviderImportTargetKind::Builtin => !raw.api_key.trim().is_empty(),
+    }
+}
+
+// ============================================================================
+// P02: ModelScope MCP Servers Sync
+// ============================================================================
+
+const MODELSCOPE_MCP_DEFAULT_ENDPOINT: &str =
+    "https://www.modelscope.cn/openapi/v1/mcp/servers/operational";
+const MODELSCOPE_MCP_EMOJIS: &[&str] = &[
+    "🔧", "⚡", "🚀", "🔨", "⚙️", "🛠️", "🔥", "💡", "⭐", "🎯", "🎨", "🔮", "💎", "🎪", "🎭",
+    "🔬", "📱", "💻", "🖥️", "⌨️", "🖱️", "📡", "📣", "🔔", "📻", "📷", "🔍", "💰", "🎮", "📝",
+    "📊", "📦", "✉️", "🗞️", "🔖",
+];
+
+fn deterministic_modelscope_emoji(seed: &str) -> &'static str {
+    let digest = Sha256::digest(seed.as_bytes());
+    let idx = (digest[0] as usize) % MODELSCOPE_MCP_EMOJIS.len();
+    MODELSCOPE_MCP_EMOJIS[idx]
+}
+
+fn compute_mcp_binding_hash_local(cfg: &Value) -> String {
+    let server_type = cfg.get("type").and_then(Value::as_str).unwrap_or("stdio");
+    let base_url = cfg.get("baseUrl").and_then(Value::as_str).unwrap_or("");
+    let command = cfg.get("command").and_then(Value::as_str).unwrap_or("");
+    let args = cfg.get("args").map(|a| a.to_string()).unwrap_or_default();
+    let auth_mode = cfg
+        .pointer("/authorization/mode")
+        .and_then(Value::as_str)
+        .unwrap_or("none");
+    let issuer = cfg
+        .pointer("/authorization/authorizationServerIssuer")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let client_id = cfg
+        .pointer("/authorization/clientId")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let raw =
+        format!("{server_type}|{base_url}|{command}|{args}|{auth_mode}|{issuer}|{client_id}");
+    Sha256::digest(raw.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn is_plugin_owned_mcp_entry(cfg: &Value) -> bool {
+    cfg.get("ownerPluginId")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+        || cfg
+            .get("pluginId")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+        || cfg
+            .get("source")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.eq_ignore_ascii_case("plugin"))
+        || cfg
+            .get("managedByPlugin")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        || cfg
+            .pointer("/env/DEEPCHAT_PLUGIN_ID")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn resolve_modelscope_mcp_endpoint(
+    provider: &ProviderRecord,
+    endpoint_override: Option<&str>,
+) -> Result<String, String> {
+    if let Some(ov) = endpoint_override.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(ov.trim_end_matches('/').to_string());
+    }
+    if let Ok(env_ep) = std::env::var("DEEPCHAT_MODELSCOPE_MCP_ENDPOINT") {
+        let trimmed = env_ep.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.trim_end_matches('/').to_string());
+        }
+    }
+    if let Some(extra_ep) = provider
+        .extra
+        .get("mcpSyncEndpoint")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(extra_ep.trim_end_matches('/').to_string());
+    }
+
+    let base = provider.base_url.trim();
+    if base.is_empty() {
+        return Ok(MODELSCOPE_MCP_DEFAULT_ENDPOINT.to_string());
+    }
+    let parsed =
+        Url::parse(base).map_err(|_| format!("Invalid ModelScope base URL: {base}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(format!("Invalid ModelScope base URL: {base}"));
+    }
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    if host == "api-inference.modelscope.cn" {
+        return Ok(MODELSCOPE_MCP_DEFAULT_ENDPOINT.to_string());
+    }
+    let trimmed = base.trim_end_matches('/');
+    let path = parsed.path().trim_end_matches('/');
+    if path.contains("/mcp/servers") {
+        return Ok(trimmed.to_string());
+    }
+    if path.ends_with("/openapi/v1") {
+        return Ok(format!("{trimmed}/mcp/servers/operational"));
+    }
+    if path.is_empty() || path == "/v1" {
+        return Ok(format!(
+            "{}/openapi/v1/mcp/servers/operational",
+            parsed.origin().ascii_serialization()
+        ));
+    }
+    Ok(format!("{trimmed}/openapi/v1/mcp/servers/operational"))
+}
+
+impl ProviderCatalogService {
+    fn prune_import_sessions_locked(sessions: &mut HashMap<String, ProviderImportScanSession>) {
+        let now = now_ms();
+        sessions.retain(|_, s| now.saturating_sub(s.created_at_ms) <= PROVIDER_IMPORT_SESSION_TTL_MS);
+        while sessions.len() >= PROVIDER_IMPORT_MAX_SESSIONS {
+            let oldest_id = sessions
+                .iter()
+                .min_by_key(|(_, s)| s.created_at_ms)
+                .map(|(k, _)| k.clone());
+            if let Some(id) = oldest_id {
+                sessions.remove(&id);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn map_import_provider(
+        &self,
+        raw: &ProviderImportRawProvider,
+        existing_providers: &[ProviderRecord],
+        explicit_target_api_type: Option<&str>,
+    ) -> ProviderImportMapping {
+        let by_id: HashMap<String, &ProviderRecord> = existing_providers
+            .iter()
+            .map(|p| (p.id.to_ascii_lowercase(), p))
+            .collect();
+        let source_id_tok = normalize_import_token(&raw.source_provider_id);
+        let source_name_tok = normalize_import_name(&raw.name);
+        let source_type_raw = if raw.api_format.trim().is_empty() {
+            raw.provider_type.as_str()
+        } else {
+            raw.api_format.as_str()
+        };
+        let source_type = normalize_import_source_api_type(source_type_raw);
+        let base_url_lower = raw.base_url.to_ascii_lowercase();
+
+        let matched_id: Option<String> = detect_provider_id_from_base_url(&base_url_lower)
+            .map(String::from)
+            .or_else(|| by_id.contains_key(&source_id_tok).then(|| source_id_tok.clone()))
+            .or_else(|| resolve_provider_id_alias(&source_id_tok).map(String::from))
+            .or_else(|| {
+                by_id
+                    .contains_key(&source_name_tok)
+                    .then(|| source_name_tok.clone())
+            })
+            .or_else(|| resolve_provider_id_alias(&source_name_tok).map(String::from));
+
+        if let Some(pid) = matched_id {
+            if let Some(target) = by_id.get(&pid) {
+                return ProviderImportMapping {
+                    target_kind: ProviderImportTargetKind::Builtin,
+                    target_provider_id: target.id.clone(),
+                    target_provider_name: target.name.clone(),
+                    target_api_type: target.api_type.clone(),
+                    import_mode: resolve_builtin_import_mode(raw, target, &source_type),
+                };
+            }
+        }
+
+        if (source_type == "openai-completions" || source_type == "openai-responses")
+            && (is_openai_name(&raw.source_provider_id) || is_openai_name(&raw.name))
+        {
+            if let Some(target) = by_id.get("openai") {
+                return ProviderImportMapping {
+                    target_kind: ProviderImportTargetKind::Builtin,
+                    target_provider_id: target.id.clone(),
+                    target_provider_name: target.name.clone(),
+                    target_api_type: target.api_type.clone(),
+                    import_mode: resolve_builtin_import_mode(raw, target, &source_type),
+                };
+            }
+        }
+
+        if PROVIDER_IMPORT_OPENAI_COMPATIBLE_TYPES.contains(&source_type.as_str()) {
+            return ProviderImportMapping {
+                target_kind: ProviderImportTargetKind::Custom,
+                target_provider_id: build_custom_provider_base_id(raw),
+                target_provider_name: raw.name.clone(),
+                target_api_type: resolve_custom_import_api_type(
+                    explicit_target_api_type,
+                    &source_type,
+                ),
+                import_mode: ProviderImportApplyMode::Full,
+            };
+        }
+
+        if raw.source_id == "cc-switch" && source_type == "aws-bedrock" {
+            return ProviderImportMapping {
+                target_kind: ProviderImportTargetKind::Unsupported,
+                target_provider_id: String::new(),
+                target_provider_name: raw.name.clone(),
+                target_api_type: String::new(),
+                import_mode: ProviderImportApplyMode::Full,
+            };
+        }
+
+        if !raw.api_key.trim().is_empty() && has_http_base_url(&raw.base_url) {
+            return ProviderImportMapping {
+                target_kind: ProviderImportTargetKind::Custom,
+                target_provider_id: build_custom_provider_base_id(raw),
+                target_provider_name: raw.name.clone(),
+                target_api_type: resolve_custom_import_api_type(
+                    explicit_target_api_type,
+                    &source_type,
+                ),
+                import_mode: ProviderImportApplyMode::Full,
+            };
+        }
+
+        ProviderImportMapping {
+            target_kind: ProviderImportTargetKind::Unsupported,
+            target_provider_id: String::new(),
+            target_provider_name: raw.name.clone(),
+            target_api_type: String::new(),
+            import_mode: ProviderImportApplyMode::Full,
+        }
+    }
+
+    fn is_import_target_configured(
+        &self,
+        raw: &ProviderImportRawProvider,
+        mapping: &ProviderImportMapping,
+        existing_providers: &[ProviderRecord],
+    ) -> bool {
+        match mapping.target_kind {
+            ProviderImportTargetKind::Builtin => {
+                let Some(current) = existing_providers
+                    .iter()
+                    .find(|p| p.id == mapping.target_provider_id)
+                else {
+                    return false;
+                };
+                if !current.api_key.trim().is_empty()
+                    || !self.resolve_provider_secret(current).trim().is_empty()
+                {
+                    return true;
+                }
+                if current
+                    .extra
+                    .get("oauthToken")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+                    || current
+                        .extra
+                        .get("copilotClientId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+                    || current
+                        .extra
+                        .get("credential")
+                        .is_some_and(|v| !v.is_null())
+                {
+                    return true;
+                }
+                let default_url = BUILTIN_PROVIDER_PRESETS
+                    .iter()
+                    .find(|p| p.id == mapping.target_provider_id)
+                    .map(|p| p.base_url)
+                    .unwrap_or("");
+                normalize_import_url(&current.base_url) != normalize_import_url(default_url)
+            }
+            ProviderImportTargetKind::Custom => {
+                let fp = import_custom_fingerprint(&raw.base_url, &raw.api_key);
+                !fp.is_empty()
+                    && existing_providers.iter().any(|p| {
+                        p.custom && import_custom_fingerprint(&p.base_url, &p.api_key) == fp
+                    })
+            }
+            ProviderImportTargetKind::Unsupported => false,
+        }
+    }
+
+    fn build_import_preview_json(
+        &self,
+        raw: &ProviderImportRawProvider,
+        existing_providers: &[ProviderRecord],
+    ) -> (Value, ProviderImportTargetKind, bool, bool) {
+        let mapping = self.map_import_provider(raw, existing_providers, None);
+        let configured = self.is_import_target_configured(raw, &mapping, existing_providers);
+        let has_creds = has_required_import_credentials(raw, &mapping);
+        let can_select_custom =
+            mapping.target_kind == ProviderImportTargetKind::Custom && !raw.base_url.trim().is_empty();
+        let selectable = mapping.target_kind != ProviderImportTargetKind::Unsupported
+            && (has_creds || can_select_custom);
+        let default_selected = has_creds && !configured;
+
+        let mut warnings: Vec<&'static str> = Vec::new();
+        if configured {
+            warnings.push("already_configured");
+        }
+        if !has_creds && mapping.target_kind != ProviderImportTargetKind::Unsupported {
+            warnings.push("missing_api_key");
+        }
+        if mapping.target_kind == ProviderImportTargetKind::Unsupported {
+            warnings.push("unsupported_provider");
+        }
+        if mapping.import_mode == ProviderImportApplyMode::CredentialsOnly {
+            warnings.push("credential_only_import");
+        }
+
+        let source_type = if raw.api_format.trim().is_empty() {
+            raw.provider_type.clone()
+        } else {
+            raw.api_format.clone()
+        };
+        let model_preview: Vec<String> = raw
+            .models
+            .iter()
+            .take(3)
+            .map(|m| {
+                if m.name.is_empty() {
+                    m.id.clone()
+                } else {
+                    m.name.clone()
+                }
+            })
+            .collect();
+
+        let preview = json!({
+            "id": raw.id,
+            "sourceId": raw.source_id,
+            "sourceName": raw.source_name,
+            "sourceProviderId": raw.source_provider_id,
+            "name": raw.name,
+            "sourceType": source_type,
+            "targetKind": mapping.target_kind.as_str(),
+            "targetProviderId": mapping.target_provider_id,
+            "targetProviderName": mapping.target_provider_name,
+            "targetApiType": mapping.target_api_type,
+            "apiKeyMasked": mask_import_api_key(&raw.api_key),
+            "baseUrl": raw.base_url,
+            "modelCount": raw.models.len(),
+            "modelPreview": model_preview,
+            "configured": configured,
+            "selectable": selectable,
+            "defaultSelected": default_selected,
+            "warnings": warnings,
+        });
+        (preview, mapping.target_kind, selectable, default_selected)
+    }
+
+    pub fn scan_provider_imports(&self, input: &Value) -> Result<Value, String> {
+        let env = ProviderImportEnv::from_input_or_process_env(input);
+        self.scan_provider_imports_with_env(&env)
+    }
+
+    fn scan_provider_imports_with_env(&self, env: &ProviderImportEnv) -> Result<Value, String> {
+        let existing_providers = self.list_providers_raw()?;
+        let session_id = uuid::Uuid::new_v4().to_string();
+
+        if !env.is_supported_platform() {
+            let sources: Vec<Value> = PROVIDER_IMPORT_SOURCES
+                .iter()
+                .map(|def| {
+                    json!({
+                        "id": def.id,
+                        "name": def.name,
+                        "status": "unsupported_platform",
+                        "configPath": build_unix_display_path(def.unix_relative_path),
+                        "providerCount": 0,
+                        "selectable": false,
+                        "defaultSelected": false,
+                        "message": "Provider import is not supported on this platform",
+                    })
+                })
+                .collect();
+            if let Ok(mut guard) = self.import_sessions.write() {
+                Self::prune_import_sessions_locked(&mut guard);
+                guard.insert(
+                    session_id.clone(),
+                    ProviderImportScanSession {
+                        created_at_ms: now_ms(),
+                        raw_providers: Vec::new(),
+                    },
+                );
+            }
+            return Ok(json!({
+                "sessionId": session_id,
+                "sourceOrder": PROVIDER_IMPORT_SOURCE_IDS,
+                "sources": sources,
+                "providers": [],
+            }));
+        }
+
+        let mut sources_json = Vec::with_capacity(PROVIDER_IMPORT_SOURCES.len());
+        let mut all_raw_providers: Vec<ProviderImportRawProvider> = Vec::new();
+        let mut all_previews: Vec<Value> = Vec::new();
+
+        for def in &PROVIDER_IMPORT_SOURCES {
+            let resolved = resolve_import_source_path(env, def);
+            let Some(source_path) = resolved.source_path.filter(|p| p.exists()) else {
+                sources_json.push(json!({
+                    "id": def.id,
+                    "name": def.name,
+                    "status": "not_found",
+                    "configPath": resolved.display_path,
+                    "providerCount": 0,
+                    "selectable": false,
+                    "defaultSelected": false,
+                }));
+                continue;
+            };
+
+            match read_import_source_providers(def, &source_path) {
+                Ok(readable) => {
+                    let mut source_raw = Vec::new();
+                    let mut source_previews = Vec::new();
+                    let mut any_selectable = false;
+                    let mut any_default_selected = false;
+
+                    for raw in readable {
+                        if !is_importable_api_key(&raw.api_key) {
+                            continue;
+                        }
+                        let (preview, target_kind, selectable, default_selected) =
+                            self.build_import_preview_json(&raw, &existing_providers);
+                        if raw.source_id == "cc-switch"
+                            && target_kind == ProviderImportTargetKind::Unsupported
+                        {
+                            continue;
+                        }
+                        any_selectable |= selectable;
+                        any_default_selected |= default_selected;
+                        source_raw.push(raw);
+                        source_previews.push(preview);
+                    }
+
+                    sources_json.push(json!({
+                        "id": def.id,
+                        "name": def.name,
+                        "status": "found",
+                        "configPath": resolved.display_path,
+                        "providerCount": source_raw.len(),
+                        "selectable": any_selectable,
+                        "defaultSelected": any_default_selected,
+                    }));
+                    all_raw_providers.extend(source_raw);
+                    all_previews.extend(source_previews);
+                }
+                Err(_) => {
+                    sources_json.push(json!({
+                        "id": def.id,
+                        "name": def.name,
+                        "status": "error",
+                        "configPath": resolved.display_path,
+                        "providerCount": 0,
+                        "selectable": false,
+                        "defaultSelected": false,
+                        "message": "Failed to read provider config",
+                    }));
+                }
+            }
+        }
+
+        if let Ok(mut guard) = self.import_sessions.write() {
+            Self::prune_import_sessions_locked(&mut guard);
+            guard.insert(
+                session_id.clone(),
+                ProviderImportScanSession {
+                    created_at_ms: now_ms(),
+                    raw_providers: all_raw_providers,
+                },
+            );
+        }
+
+        Ok(json!({
+            "sessionId": session_id,
+            "sourceOrder": PROVIDER_IMPORT_SOURCE_IDS,
+            "sources": sources_json,
+            "providers": all_previews,
+        }))
+    }
+
+    pub fn apply_provider_imports(&self, input: &Value) -> Result<Value, String> {
+        let session_id = input
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if session_id.is_empty() {
+            return Err("Provider import scan sessionId is required".to_string());
+        }
+
+        let conflict_policy = input
+            .get("conflictPolicy")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("overwrite");
+        if !matches!(conflict_policy, "overwrite" | "skip" | "merge") {
+            return Err(format!(
+                "Unsupported provider import conflictPolicy: {conflict_policy}"
+            ));
+        }
+
+        let session = {
+            let mut guard = self
+                .import_sessions
+                .write()
+                .map_err(|_| "provider import session lock poisoned".to_string())?;
+            Self::prune_import_sessions_locked(&mut guard);
+            guard.get(session_id).cloned()
+        }
+        .ok_or_else(|| {
+            "Provider import scan session not found or expired; please scan again".to_string()
+        })?;
+
+        let selections_arr = input
+            .get("selections")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "Provider import selections array is required".to_string())?;
+
+        let mut selected_by_source: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut options_by_provider_id: HashMap<String, String> = HashMap::new();
+
+        for sel in selections_arr {
+            let Some(sel_obj) = sel.as_object() else {
+                return Err("Invalid provider import selection entry".to_string());
+            };
+            let source_id = sel_obj
+                .get("sourceId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if !PROVIDER_IMPORT_SOURCE_IDS.contains(&source_id) {
+                return Err(format!("Unsupported provider import source: {source_id}"));
+            }
+            let provider_ids = sel_obj
+                .get("providerIds")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    format!("Selection for source '{source_id}' is missing providerIds")
+                })?;
+
+            let entry = selected_by_source
+                .entry(source_id.to_string())
+                .or_default();
+            for pid_val in provider_ids {
+                let pid = pid_val.as_str().map(str::trim).unwrap_or("");
+                if pid.is_empty() {
+                    return Err("Selected providerId must not be empty".to_string());
+                }
+                let exists_in_scan = session
+                    .raw_providers
+                    .iter()
+                    .any(|p| p.source_id == source_id && p.id == pid);
+                if !exists_in_scan {
+                    return Err(format!(
+                        "Selected provider '{pid}' not found in scan session for source '{source_id}'"
+                    ));
+                }
+                entry.insert(pid.to_string());
+            }
+
+            if let Some(opts_obj) = sel_obj.get("providerOptions").and_then(Value::as_object) {
+                for (pid, opt_val) in opts_obj {
+                    if let Some(api_type) = opt_val
+                        .get("targetApiType")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if !PROVIDER_IMPORT_CUSTOM_API_TYPES.contains(&api_type) {
+                            return Err(format!(
+                                "Unsupported custom provider targetApiType: {api_type}"
+                            ));
+                        }
+                        options_by_provider_id.insert(pid.clone(), api_type.to_string());
+                    }
+                }
+            }
+        }
+
+        let mut selected_providers: Vec<ProviderImportRawProvider> = Vec::new();
+        for source_id in PROVIDER_IMPORT_SOURCE_IDS {
+            let Some(wanted) = selected_by_source.get(source_id) else {
+                continue;
+            };
+            if wanted.is_empty() {
+                continue;
+            }
+            for raw in &session.raw_providers {
+                if raw.source_id == source_id && wanted.contains(&raw.id) {
+                    selected_providers.push(raw.clone());
+                }
+            }
+        }
+
+        if selected_providers.is_empty() {
+            return Err("No providers selected for import".to_string());
+        }
+
+        let existing_providers = self.list_providers_raw()?;
+        let mut reserved_ids: HashSet<String> =
+            existing_providers.iter().map(|p| p.id.clone()).collect();
+        let mut planned_custom_fingerprints: HashMap<String, String> = HashMap::new();
+        let mut planned_by_target: HashMap<String, ProviderImportPlannedProvider> = HashMap::new();
+        let mut planned_order: Vec<String> = Vec::new();
+        let mut result_by_id: HashMap<String, Value> = HashMap::new();
+
+        let make_result_item = |raw: &ProviderImportRawProvider,
+                                mapping: &ProviderImportMapping,
+                                target_provider_id: &str,
+                                status: &str,
+                                model_count: usize,
+                                message: Option<&str>|
+         -> Value {
+            let target_name = if mapping.target_kind == ProviderImportTargetKind::Custom {
+                raw.name.as_str()
+            } else {
+                mapping.target_provider_name.as_str()
+            };
+            let mut item = json!({
+                "id": raw.id,
+                "sourceId": raw.source_id,
+                "sourceName": raw.source_name,
+                "sourceProviderId": raw.source_provider_id,
+                "name": raw.name,
+                "targetKind": mapping.target_kind.as_str(),
+                "targetProviderId": target_provider_id,
+                "targetProviderName": target_name,
+                "status": status,
+                "modelCount": model_count,
+            });
+            if let Some(msg) = message {
+                item["message"] = json!(msg);
+            }
+            item
+        };
+
+        for raw in &selected_providers {
+            let explicit_api = options_by_provider_id.get(&raw.id).map(String::as_str);
+            let mapping = self.map_import_provider(raw, &existing_providers, explicit_api);
+            if mapping.target_kind == ProviderImportTargetKind::Unsupported
+                || !has_required_import_credentials(raw, &mapping)
+            {
+                result_by_id.insert(
+                    raw.id.clone(),
+                    make_result_item(
+                        raw,
+                        &mapping,
+                        &mapping.target_provider_id,
+                        "skipped",
+                        0,
+                        Some("Unsupported provider or missing required credentials"),
+                    ),
+                );
+                continue;
+            }
+
+            let target_provider_id = if mapping.target_kind == ProviderImportTargetKind::Custom {
+                let fp = import_custom_fingerprint(&raw.base_url, &raw.api_key);
+                if let Some(existing_match) = existing_providers.iter().find(|p| {
+                    p.custom && !fp.is_empty() && import_custom_fingerprint(&p.base_url, &p.api_key) == fp
+                }) {
+                    existing_match.id.clone()
+                } else if let Some(planned_id) = planned_custom_fingerprints.get(&fp) {
+                    planned_id.clone()
+                } else {
+                    let unique = build_unique_provider_id(&mapping.target_provider_id, &reserved_ids);
+                    reserved_ids.insert(unique.clone());
+                    if !fp.is_empty() {
+                        planned_custom_fingerprints.insert(fp, unique.clone());
+                    }
+                    unique
+                }
+            } else {
+                mapping.target_provider_id.clone()
+            };
+
+            let current = existing_providers
+                .iter()
+                .find(|p| p.id == target_provider_id);
+            let already_configured =
+                self.is_import_target_configured(raw, &mapping, &existing_providers);
+
+            if conflict_policy == "skip" && already_configured {
+                result_by_id.insert(
+                    raw.id.clone(),
+                    make_result_item(
+                        raw,
+                        &mapping,
+                        &target_provider_id,
+                        "skipped",
+                        0,
+                        Some("Already configured"),
+                    ),
+                );
+                continue;
+            }
+
+            let (final_name, final_api_type, final_api_key, final_base_url, final_custom) =
+                if let Some(cur) = current {
+                    let next_key = if conflict_policy == "merge" && !cur.api_key.trim().is_empty() {
+                        cur.api_key.clone()
+                    } else {
+                        raw.api_key.clone()
+                    };
+                    let next_base_url = if mapping.import_mode
+                        == ProviderImportApplyMode::CredentialsOnly
+                        || (conflict_policy == "merge" && !cur.base_url.trim().is_empty())
+                        || raw.base_url.trim().is_empty()
+                    {
+                        cur.base_url.clone()
+                    } else {
+                        raw.base_url.clone()
+                    };
+                    if mapping.target_kind == ProviderImportTargetKind::Custom {
+                        (
+                            raw.name.clone(),
+                            mapping.target_api_type.clone(),
+                            next_key,
+                            next_base_url,
+                            true,
+                        )
+                    } else {
+                        (
+                            cur.name.clone(),
+                            cur.api_type.clone(),
+                            next_key,
+                            next_base_url,
+                            cur.custom,
+                        )
+                    }
+                } else {
+                    (
+                        raw.name.clone(),
+                        mapping.target_api_type.clone(),
+                        raw.api_key.clone(),
+                        raw.base_url.clone(),
+                        true,
+                    )
+                };
+
+            let planned_models: Vec<ProviderImportPlannedModel> =
+                if mapping.import_mode == ProviderImportApplyMode::CredentialsOnly {
+                    Vec::new()
+                } else {
+                    let mut seen_mids = HashSet::new();
+                    raw.models
+                        .iter()
+                        .filter(|m| {
+                            !m.id.trim().is_empty()
+                                && seen_mids.insert(m.id.clone())
+                                && should_import_provider_model(&final_api_type, &m.id)
+                        })
+                        .map(|m| ProviderImportPlannedModel {
+                            id: m.id.clone(),
+                            name: if m.name.is_empty() {
+                                m.id.clone()
+                            } else {
+                                m.name.clone()
+                            },
+                            group: if m.group.is_empty() {
+                                "custom".to_string()
+                            } else {
+                                m.group.clone()
+                            },
+                            model_type: resolve_imported_model_type(&final_api_type, &m.id),
+                        })
+                        .collect()
+                };
+
+            let planned = ProviderImportPlannedProvider {
+                raw: raw.clone(),
+                mapping: mapping.clone(),
+                target_provider_id: target_provider_id.clone(),
+                name: final_name,
+                api_type: final_api_type,
+                api_key: final_api_key,
+                base_url: final_base_url,
+                enable: true,
+                custom: final_custom,
+                models: planned_models,
+            };
+
+            let target_key = format!("{}:{target_provider_id}", mapping.target_kind.as_str());
+            if let Some(prev) = planned_by_target.insert(target_key.clone(), planned) {
+                result_by_id.insert(
+                    prev.raw.id.clone(),
+                    make_result_item(
+                        &prev.raw,
+                        &prev.mapping,
+                        &prev.target_provider_id,
+                        "overwritten",
+                        0,
+                        None,
+                    ),
+                );
+            } else {
+                planned_order.push(target_key);
+            }
+        }
+
+        let winning_plans: Vec<ProviderImportPlannedProvider> = planned_order
+            .into_iter()
+            .filter_map(|k| planned_by_target.remove(&k))
+            .collect();
+
+        let existing_by_id: HashMap<String, &ProviderRecord> = existing_providers
+            .iter()
+            .map(|p| (p.id.clone(), p))
+            .collect();
+
+        let mut changed_provider_ids: Vec<String> = Vec::new();
+        let mut providers_with_models: Vec<String> = Vec::new();
+
+        if !winning_plans.is_empty() {
+            let now = now_ms();
+            let applied_statuses: Vec<(String, &'static str, usize)> =
+                with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+                    let mut next_sort_order: i64 = tx
+                        .query_row(
+                            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM providers",
+                            [],
+                            |r| r.get(0),
+                        )
+                        .unwrap_or(0);
+
+                    let mut statuses = Vec::with_capacity(winning_plans.len());
+
+                    for plan in &winning_plans {
+                        let existing_rec = existing_by_id.get(&plan.target_provider_id).copied();
+                        let is_update = existing_rec.is_some();
+                        let enc_key = if plan.api_key.is_empty() {
+                            String::new()
+                        } else {
+                            encrypt_secret(self.ctx.master_key.as_ref(), &plan.api_key)
+                        };
+
+                        let mut extra_map = existing_rec
+                            .and_then(|e| e.extra.as_object().cloned())
+                            .unwrap_or_default();
+                        extra_map.remove("apiKey");
+                        extra_map.insert("id".into(), json!(plan.target_provider_id));
+                        extra_map.insert("name".into(), json!(plan.name));
+                        extra_map.insert("apiType".into(), json!(plan.api_type));
+                        extra_map.insert("baseUrl".into(), json!(plan.base_url));
+                        extra_map.insert("enable".into(), json!(plan.enable));
+                        extra_map.insert("custom".into(), json!(plan.custom));
+                        let sanitized_json = Value::Object(extra_map).to_string();
+                        let cap_pid = existing_rec.and_then(|e| e.capability_provider_id.clone());
+
+                        if is_update {
+                            tx.execute(
+                                "UPDATE providers
+                                 SET name = ?1, api_type = ?2, api_key = ?3, base_url = ?4,
+                                     enabled = ?5, custom = ?6, capability_provider_id = ?7,
+                                     provider_json = ?8, updated_at = ?9
+                                 WHERE id = ?10",
+                                params![
+                                    plan.name,
+                                    plan.api_type,
+                                    enc_key,
+                                    plan.base_url,
+                                    if plan.enable { 1 } else { 0 },
+                                    if plan.custom { 1 } else { 0 },
+                                    cap_pid,
+                                    sanitized_json,
+                                    now,
+                                    plan.target_provider_id,
+                                ],
+                            )
+                            .map_err(|e| format!("failed updating imported provider: {e}"))?;
+                        } else {
+                            tx.execute(
+                                "INSERT INTO providers
+                                 (id, name, api_type, api_key, base_url, enabled, custom, capability_provider_id, sort_order, provider_json, created_at, updated_at)
+                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+                                params![
+                                    plan.target_provider_id,
+                                    plan.name,
+                                    plan.api_type,
+                                    enc_key,
+                                    plan.base_url,
+                                    if plan.enable { 1 } else { 0 },
+                                    if plan.custom { 1 } else { 0 },
+                                    cap_pid,
+                                    next_sort_order,
+                                    sanitized_json,
+                                    now,
+                                ],
+                            )
+                            .map_err(|e| format!("failed inserting imported provider: {e}"))?;
+                            next_sort_order += 1;
+                        }
+
+                        for model in &plan.models {
+                            let mut model_obj = json!({
+                                "id": model.id,
+                                "name": model.name,
+                                "group": model.group,
+                                "providerId": plan.target_provider_id,
+                                "isCustom": true,
+                                "enabled": true,
+                            });
+                            if let Some(mt) = model.model_type {
+                                model_obj["type"] = json!(mt);
+                            }
+                            tx.execute(
+                                "INSERT INTO provider_models
+                                 (provider_id, model_id, source, name, group_name, sort_order, model_json, created_at, updated_at)
+                                 VALUES (?1, ?2, 'custom', ?3, ?4, 0, ?5, ?6, ?6)
+                                 ON CONFLICT(provider_id, model_id, source) DO UPDATE SET
+                                   name = excluded.name,
+                                   group_name = excluded.group_name,
+                                   model_json = excluded.model_json,
+                                   updated_at = excluded.updated_at",
+                                params![
+                                    plan.target_provider_id,
+                                    model.id,
+                                    model.name,
+                                    model.group,
+                                    model_obj.to_string(),
+                                    now,
+                                ],
+                            )
+                            .map_err(|e| format!("failed persisting imported model: {e}"))?;
+
+                            let _ = tx.execute(
+                                "DELETE FROM model_status WHERE provider_id = ?1 AND model_id = ?2",
+                                params![plan.target_provider_id, model.id],
+                            );
+                            let status_key =
+                                format!("model_status_v2_{}|{}", plan.target_provider_id, model.id);
+                            tx.execute(
+                                "INSERT INTO model_status (status_key, provider_id, model_id, enabled, updated_at)
+                                 VALUES (?1, ?2, ?3, 1, ?4)",
+                                params![status_key, plan.target_provider_id, model.id, now],
+                            )
+                            .map_err(|e| format!("failed enabling imported model: {e}"))?;
+                        }
+
+                        statuses.push((
+                            plan.raw.id.clone(),
+                            if is_update { "updated" } else { "created" },
+                            plan.models.len(),
+                        ));
+                    }
+
+                    tx.commit()
+                        .map_err(|e| format!("failed committing provider import transaction: {e}"))?;
+                    Ok(statuses)
+                })?;
+
+            for (plan, (_, status, model_count)) in winning_plans.iter().zip(applied_statuses) {
+                changed_provider_ids.push(plan.target_provider_id.clone());
+                if model_count > 0 {
+                    providers_with_models.push(plan.target_provider_id.clone());
+                }
+                result_by_id.insert(
+                    plan.raw.id.clone(),
+                    make_result_item(
+                        &plan.raw,
+                        &plan.mapping,
+                        &plan.target_provider_id,
+                        status,
+                        model_count,
+                        None,
+                    ),
+                );
+            }
+        }
+
+        // Consume session only after successful commit/completion.
+        if let Ok(mut guard) = self.import_sessions.write() {
+            guard.remove(session_id);
+        }
+
+        if !changed_provider_ids.is_empty() {
+            self.ctx.emit(
+                "providers.changed",
+                json!({
+                    "reason": "provider-batch-update",
+                    "providerIds": changed_provider_ids,
+                    "version": now_ms(),
+                }),
+            );
+        }
+        for pid in providers_with_models {
+            self.ctx.emit("models.changed", json!({ "providerId": pid }));
+        }
+
+        let mut ordered_results = Vec::with_capacity(selected_providers.len());
+        let mut created = 0usize;
+        let mut updated = 0usize;
+        let mut skipped = 0usize;
+        let mut overwritten = 0usize;
+        let mut models = 0usize;
+
+        for raw in &selected_providers {
+            if let Some(item) = result_by_id.remove(&raw.id) {
+                match item.get("status").and_then(Value::as_str).unwrap_or("") {
+                    "created" => {
+                        created += 1;
+                        models += item.get("modelCount").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    }
+                    "updated" => {
+                        updated += 1;
+                        models += item.get("modelCount").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    }
+                    "skipped" => skipped += 1,
+                    "overwritten" => overwritten += 1,
+                    _ => {}
+                }
+                ordered_results.push(item);
+            }
+        }
+
+        Ok(json!({
+            "summary": {
+                "imported": created + updated,
+                "created": created,
+                "updated": updated,
+                "skipped": skipped,
+                "overwritten": overwritten,
+                "models": models,
+            },
+            "results": ordered_results,
+        }))
+    }
+
+    fn http_client_with_timeout_ms(&self, timeout_ms: u64) -> reqwest::Client {
+        let cfg = self.ctx.proxy_settings();
+        let mut builder = reqwest::Client::builder().timeout(Duration::from_millis(timeout_ms));
+        match cfg.mode.as_str() {
+            "none" => {
+                builder = builder.no_proxy();
+            }
+            "custom" => {
+                let trimmed = cfg.custom_proxy_url.trim();
+                if !trimmed.is_empty() {
+                    if let Ok(proxy) = reqwest::Proxy::all(trimmed) {
+                        builder = builder.proxy(proxy);
+                    }
+                }
+            }
+            _ => {}
+        }
+        builder.build().unwrap_or_default()
+    }
+
+    async fn fetch_modelscope_mcp_page(
+        &self,
+        client: &reqwest::Client,
+        endpoint: &str,
+        api_key: &str,
+        page_number: usize,
+        page_size: usize,
+        retry_count: usize,
+    ) -> Result<Value, String> {
+        let mut parsed =
+            Url::parse(endpoint).map_err(|_| format!("Invalid ModelScope MCP endpoint: {endpoint}"))?;
+        {
+            let mut pairs = parsed.query_pairs_mut();
+            pairs.append_pair("page_number", &page_number.to_string());
+            pairs.append_pair("page_size", &page_size.to_string());
+        }
+        let url = parsed.to_string();
+
+        let mut last_err = String::new();
+        for attempt in 0..=retry_count {
+            let resp = client
+                .get(&url)
+                .header("Content-Type", "application/json")
+                .header("Authorization", format!("Bearer {api_key}"))
+                .send()
+                .await;
+
+            match resp {
+                Ok(r) => {
+                    let status = r.status();
+                    if status == reqwest::StatusCode::UNAUTHORIZED
+                        || status == reqwest::StatusCode::FORBIDDEN
+                    {
+                        return Err(
+                            "ModelScope MCP sync unauthorized: Invalid or expired API key"
+                                .to_string(),
+                        );
+                    }
+                    let body = r.text().await.unwrap_or_default();
+                    if !status.is_success() {
+                        let snippet: String = body.trim().chars().take(300).collect();
+                        last_err = if snippet.is_empty() {
+                            format!(
+                                "ModelScope MCP sync failed: HTTP {}",
+                                status.as_u16()
+                            )
+                        } else {
+                            format!(
+                                "ModelScope MCP sync failed: HTTP {} - {snippet}",
+                                status.as_u16()
+                            )
+                        };
+                        if status.is_server_error() && attempt < retry_count {
+                            continue;
+                        }
+                        return Err(last_err);
+                    }
+                    let payload: Value = serde_json::from_str(&body).map_err(|_| {
+                        "Invalid JSON response from ModelScope MCP API".to_string()
+                    })?;
+                    if payload.get("success") == Some(&Value::Bool(false)) {
+                        let msg = payload
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("unknown error");
+                        return Err(format!("ModelScope MCP sync failed: {msg}"));
+                    }
+                    return Ok(payload);
+                }
+                Err(e) => {
+                    last_err = format!("ModelScope MCP sync request failed: {e}");
+                    if attempt < retry_count {
+                        continue;
+                    }
+                }
+            }
+        }
+        Err(last_err)
+    }
+
+    fn emit_mcp_config_changed_after_sync(&self) {
+        let Ok((servers_map, mcp_enabled)) =
+            with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT name, config_json FROM mcp_servers ORDER BY sort_order ASC, created_at ASC",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let mut map = Map::new();
+                for row in stmt
+                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                    .map_err(|e| e.to_string())?
+                    .flatten()
+                {
+                    if let Ok(val) = serde_json::from_str::<Value>(&row.1) {
+                        if !is_plugin_owned_mcp_entry(&val) {
+                            map.insert(row.0, val);
+                        }
+                    }
+                }
+                let mcp_enabled = conn
+                    .query_row(
+                        "SELECT value_json FROM mcp_settings WHERE key = 'mcpEnabled'",
+                        [],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                    .and_then(|v| v.as_bool())
+                    .or_else(|| {
+                        get_app_setting(conn, "mcp.enabled")
+                            .as_ref()
+                            .and_then(Value::as_bool)
+                    })
+                    .unwrap_or(true);
+                Ok((Value::Object(map), mcp_enabled))
+            })
+        else {
+            return;
+        };
+        self.ctx.emit(
+            "mcp.config.changed",
+            json!({
+                "mcpServers": servers_map,
+                "mcpEnabled": mcp_enabled,
+                "version": now_ms(),
+            }),
+        );
+    }
+
+    pub async fn sync_modelscope_mcp_servers(&self, input: &Value) -> Result<Value, String> {
+        self.sync_modelscope_mcp_servers_with_endpoint(input, None)
+            .await
+    }
+
+    async fn sync_modelscope_mcp_servers_with_endpoint(
+        &self,
+        input: &Value,
+        endpoint_override: Option<&str>,
+    ) -> Result<Value, String> {
+        let provider_id = input
+            .get("providerId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if provider_id.is_empty() {
+            return Err("Provider ID is required for ModelScope MCP sync".to_string());
+        }
+
+        let provider = self
+            .get_provider(provider_id)?
+            .ok_or_else(|| format!("Provider not found: {provider_id}"))?;
+
+        if provider.id != "modelscope" && !provider.api_type.eq_ignore_ascii_case("modelscope") {
+            return Err(format!(
+                "MCP sync is only supported for ModelScope provider, got: {}",
+                provider.id
+            ));
+        }
+
+        let api_key = self.resolve_provider_secret(&provider);
+        if api_key.trim().is_empty() {
+            return Err("ModelScope API key is required for MCP sync".to_string());
+        }
+
+        let sync_opts = input.get("syncOptions");
+        let start_page = sync_opts
+            .and_then(|o| o.get("page_number").or_else(|| o.get("pageNumber")))
+            .and_then(Value::as_u64)
+            .map(|v| v.max(1) as usize)
+            .unwrap_or(1);
+        let page_size = sync_opts
+            .and_then(|o| o.get("page_size").or_else(|| o.get("pageSize")))
+            .and_then(Value::as_u64)
+            .map(|v| v.clamp(1, 200) as usize)
+            .unwrap_or(50);
+        let timeout_ms = sync_opts
+            .and_then(|o| o.get("timeout"))
+            .and_then(Value::as_u64)
+            .map(|v| v.clamp(100, 120_000))
+            .unwrap_or(30_000);
+        let retry_count = sync_opts
+            .and_then(|o| o.get("retryCount").or_else(|| o.get("retry_count")))
+            .and_then(Value::as_u64)
+            .map(|v| v.min(3) as usize)
+            .unwrap_or(0);
+        let max_pages = sync_opts
+            .and_then(|o| o.get("maxPages").or_else(|| o.get("max_pages")))
+            .and_then(Value::as_u64)
+            .map(|v| v.clamp(1, 200) as usize)
+            .unwrap_or(50);
+
+        let endpoint = resolve_modelscope_mcp_endpoint(&provider, endpoint_override)?;
+        let client = self.http_client_with_timeout_ms(timeout_ms);
+
+        let mut all_remote_entries: Vec<Value> = Vec::new();
+        let mut seen_remote_keys: HashSet<String> = HashSet::new();
+        let mut total_raw_fetched = 0usize;
+
+        for page_offset in 0..max_pages {
+            let page = start_page + page_offset;
+            let payload = self
+                .fetch_modelscope_mcp_page(
+                    &client,
+                    &endpoint,
+                    &api_key,
+                    page,
+                    page_size,
+                    retry_count,
+                )
+                .await?;
+
+            let data_obj = payload
+                .get("data")
+                .and_then(Value::as_object)
+                .ok_or_else(|| {
+                    "Invalid response from ModelScope MCP API: missing data object".to_string()
+                })?;
+            let list = data_obj
+                .get("mcp_server_list")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    "Invalid response from ModelScope MCP API: missing data.mcp_server_list"
+                        .to_string()
+                })?;
+
+            if list.is_empty() {
+                break;
+            }
+            total_raw_fetched += list.len();
+
+            let mut new_in_page = 0usize;
+            for entry in list {
+                let Some(obj) = entry.as_object() else {
+                    continue;
+                };
+                let remote_id = json_value_to_trimmed_string(obj.get("id"));
+                let remote_name = json_value_to_trimmed_string(obj.get("name"));
+                let dedupe_key = if !remote_id.is_empty() {
+                    remote_id
+                } else {
+                    remote_name
+                };
+                if !dedupe_key.is_empty() && !seen_remote_keys.insert(dedupe_key) {
+                    continue;
+                }
+                new_in_page += 1;
+                all_remote_entries.push(entry.clone());
+            }
+
+            if page_offset > 0 && new_in_page == 0 {
+                break;
+            }
+
+            let total_count = data_obj
+                .get("total_count")
+                .or_else(|| data_obj.get("total"))
+                .and_then(Value::as_u64)
+                .map(|v| v as usize);
+            if let Some(total) = total_count {
+                let prior = start_page.saturating_sub(1).saturating_mul(page_size);
+                if prior.saturating_add(total_raw_fetched) >= total {
+                    break;
+                }
+            } else if data_obj
+                .get("has_more")
+                .or_else(|| data_obj.get("hasMore"))
+                .and_then(Value::as_bool)
+                == Some(false)
+            {
+                break;
+            } else if list.len() < page_size {
+                break;
+            }
+        }
+
+        let mut added_count = 0usize;
+        let mut updated_count = 0usize;
+        let mut skipped_count = 0usize;
+        let mut errors: Vec<String> = Vec::new();
+        let mut servers_summary: Vec<Value> = Vec::new();
+
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+
+            let mut by_name: HashMap<String, Value> = HashMap::new();
+            let mut by_modelscope_source_id: HashMap<String, String> = HashMap::new();
+            let mut next_sort_order: i64 = 0;
+
+            {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT name, config_json, sort_order FROM mcp_servers ORDER BY sort_order ASC, created_at ASC",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map([], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, i64>(2)?,
+                        ))
+                    })
+                    .map_err(|e| e.to_string())?;
+                for row in rows.flatten() {
+                    let (name, raw_json, sort_order) = row;
+                    if sort_order >= next_sort_order {
+                        next_sort_order = sort_order + 1;
+                    }
+                    if let Ok(cfg) = serde_json::from_str::<Value>(&raw_json) {
+                        if cfg
+                            .get("source")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| s == "modelscope")
+                        {
+                            if let Some(sid) = cfg
+                                .get("sourceId")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                by_modelscope_source_id.insert(sid.to_string(), name.clone());
+                            }
+                        }
+                        by_name.insert(name, cfg);
+                    }
+                }
+            }
+
+            let now = now_ms();
+
+            for entry in &all_remote_entries {
+                let Some(obj) = entry.as_object() else {
+                    continue;
+                };
+                let remote_id = json_value_to_trimmed_string(obj.get("id"));
+                let raw_name = json_value_to_trimmed_string(obj.get("name"));
+                let server_name = if !raw_name.is_empty() {
+                    raw_name.clone()
+                } else {
+                    remote_id.clone()
+                };
+                if server_name.is_empty() {
+                    errors.push("Skipping ModelScope MCP server without id or name".to_string());
+                    skipped_count += 1;
+                    continue;
+                }
+                let stable_id = if !remote_id.is_empty() {
+                    remote_id.clone()
+                } else {
+                    server_name.clone()
+                };
+
+                let base_url = obj
+                    .get("operational_urls")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| {
+                        arr.iter().find_map(|item| {
+                            let u = item
+                                .get("url")
+                                .and_then(Value::as_str)
+                                .or_else(|| item.as_str())
+                                .map(str::trim)
+                                .unwrap_or("");
+                            if has_http_base_url(u) {
+                                Some(u.to_string())
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .or_else(|| {
+                        let u = json_value_to_trimmed_string(
+                            obj.get("operational_url").or_else(|| obj.get("baseUrl")),
+                        );
+                        if has_http_base_url(&u) { Some(u) } else { None }
+                    });
+
+                let Some(base_url) = base_url else {
+                    errors.push(format!("No operational URLs found for server {stable_id}"));
+                    skipped_count += 1;
+                    continue;
+                };
+
+                let chinese_name = json_value_to_trimmed_string(obj.get("chinese_name"));
+                let locale_zh_name = json_value_to_trimmed_string(entry.pointer("/locales/zh/name"));
+                let display_name = if !chinese_name.is_empty() {
+                    chinese_name
+                } else if !locale_zh_name.is_empty() {
+                    locale_zh_name
+                } else {
+                    server_name.clone()
+                };
+
+                let locale_zh_desc =
+                    json_value_to_trimmed_string(entry.pointer("/locales/zh/description"));
+                let locale_en_desc =
+                    json_value_to_trimmed_string(entry.pointer("/locales/en/description"));
+                let raw_desc = json_value_to_trimmed_string(obj.get("description"));
+                let description = if !locale_zh_desc.is_empty() {
+                    locale_zh_desc
+                } else if !raw_desc.is_empty() {
+                    raw_desc
+                } else if !locale_en_desc.is_empty() {
+                    locale_en_desc
+                } else {
+                    format!("ModelScope MCP Server: {display_name}")
+                };
+
+                let remote_type = obj
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|t| matches!(*t, "sse" | "http"))
+                    .unwrap_or("sse");
+
+                // Resolve matching existing row by stable ModelScope sourceId first, then by name.
+                let matched_existing_name = by_modelscope_source_id.get(&stable_id).cloned().or_else(
+                    || {
+                        by_name.get(&server_name).and_then(|cfg| {
+                            if !is_plugin_owned_mcp_entry(cfg)
+                                && cfg
+                                    .get("source")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|s| s == "modelscope")
+                            {
+                                Some(server_name.clone())
+                            } else {
+                                None
+                            }
+                        })
+                    },
+                );
+
+                if let Some(existing_name) = matched_existing_name {
+                    let Some(existing_cfg) = by_name.get(&existing_name) else {
+                        continue;
+                    };
+                    if is_plugin_owned_mcp_entry(existing_cfg) {
+                        skipped_count += 1;
+                        servers_summary.push(json!({
+                            "name": existing_name,
+                            "sourceId": stable_id,
+                            "displayName": display_name,
+                            "baseUrl": base_url,
+                            "status": "skipped",
+                        }));
+                        continue;
+                    }
+
+                    let prev_url = existing_cfg
+                        .get("baseUrl")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let prev_desc = existing_cfg
+                        .get("descriptions")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let prev_type = existing_cfg
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("sse");
+                    let prev_sid = existing_cfg
+                        .get("sourceId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let prev_display = existing_cfg
+                        .get("displayName")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+
+                    let changed = prev_url != base_url
+                        || prev_desc != description
+                        || prev_type != remote_type
+                        || prev_sid != stable_id
+                        || (!prev_display.is_empty() && prev_display != display_name);
+
+                    if !changed {
+                        skipped_count += 1;
+                        servers_summary.push(json!({
+                            "name": existing_name,
+                            "sourceId": stable_id,
+                            "displayName": display_name,
+                            "baseUrl": base_url,
+                            "status": "skipped",
+                        }));
+                        continue;
+                    }
+
+                    // Merge remote-managed fields while strictly preserving all user customizations
+                    // (`enabled`, `disable`, `env`, `customHeaders`, `icons`, `serverId`, etc.).
+                    let mut merged = existing_cfg.clone();
+                    if let Some(m) = merged.as_object_mut() {
+                        m.insert("baseUrl".into(), json!(base_url));
+                        m.insert("descriptions".into(), json!(description));
+                        m.insert("type".into(), json!(remote_type));
+                        m.insert("source".into(), json!("modelscope"));
+                        m.insert("sourceId".into(), json!(stable_id));
+                        m.insert("displayName".into(), json!(display_name));
+                        if !m.contains_key("serverId") {
+                            m.insert("serverId".into(), json!(uuid::Uuid::new_v4().to_string()));
+                        }
+                    }
+                    let prev_hash = existing_cfg
+                        .get("bindingHash")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let prev_gen = existing_cfg
+                        .get("configGeneration")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(1);
+                    let next_hash = compute_mcp_binding_hash_local(&merged);
+                    let next_gen = if !prev_hash.is_empty() && prev_hash != next_hash {
+                        prev_gen + 1
+                    } else {
+                        prev_gen.max(1)
+                    };
+                    if let Some(m) = merged.as_object_mut() {
+                        m.insert("bindingHash".into(), json!(next_hash));
+                        m.insert("configGeneration".into(), json!(next_gen));
+                    }
+
+                    tx.execute(
+                        "UPDATE mcp_servers SET config_json = ?1, updated_at = ?2 WHERE name = ?3",
+                        params![merged.to_string(), now, existing_name],
+                    )
+                    .map_err(|e| format!("failed updating ModelScope MCP server: {e}"))?;
+
+                    by_modelscope_source_id.insert(stable_id.clone(), existing_name.clone());
+                    by_name.insert(existing_name.clone(), merged);
+                    updated_count += 1;
+                    servers_summary.push(json!({
+                        "name": existing_name,
+                        "sourceId": stable_id,
+                        "displayName": display_name,
+                        "baseUrl": base_url,
+                        "status": "updated",
+                    }));
+                    continue;
+                }
+
+                // If a non-ModelScope user/plugin server already occupies `server_name`, never overwrite it.
+                if by_name.contains_key(&server_name) {
+                    skipped_count += 1;
+                    servers_summary.push(json!({
+                        "name": server_name,
+                        "sourceId": stable_id,
+                        "displayName": display_name,
+                        "baseUrl": base_url,
+                        "status": "skipped",
+                    }));
+                    continue;
+                }
+
+                let mut cfg = json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": description,
+                    "icons": deterministic_modelscope_emoji(&stable_id),
+                    "enabled": false,
+                    "disable": false,
+                    "type": remote_type,
+                    "baseUrl": base_url,
+                    "source": "modelscope",
+                    "sourceId": stable_id,
+                    "displayName": display_name,
+                    "serverId": uuid::Uuid::new_v4().to_string(),
+                    "configGeneration": 1,
+                });
+                let hash = compute_mcp_binding_hash_local(&cfg);
+                cfg["bindingHash"] = json!(hash);
+
+                tx.execute(
+                    "INSERT INTO mcp_servers (name, config_json, sort_order, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?4)",
+                    params![server_name, cfg.to_string(), next_sort_order, now],
+                )
+                .map_err(|e| format!("failed inserting ModelScope MCP server: {e}"))?;
+                next_sort_order += 1;
+
+                by_modelscope_source_id.insert(stable_id.clone(), server_name.clone());
+                by_name.insert(server_name.clone(), cfg);
+                added_count += 1;
+                servers_summary.push(json!({
+                    "name": server_name,
+                    "sourceId": stable_id,
+                    "displayName": display_name,
+                    "baseUrl": base_url,
+                    "status": "added",
+                }));
+            }
+
+            tx.commit()
+                .map_err(|e| format!("failed committing ModelScope MCP sync transaction: {e}"))?;
+            Ok(())
+        })?;
+
+        if added_count > 0 || updated_count > 0 {
+            self.emit_mcp_config_changed_after_sync();
+        }
+
+        let synced_count = added_count + updated_count + skipped_count;
+        let imported_count = added_count + updated_count;
+        let success = errors.is_empty();
+        let message = if success {
+            "ModelScope MCP servers synced successfully"
+        } else {
+            "ModelScope MCP sync completed with errors"
+        };
+
+        Ok(json!({
+            "result": {
+                "success": success,
+                "message": message,
+                "synced": synced_count,
+                "imported": imported_count,
+                "skipped": skipped_count,
+                "errors": errors,
+                "syncedCount": synced_count,
+                "addedCount": added_count,
+                "updatedCount": updated_count,
+                "skippedCount": skipped_count,
+                "servers": servers_summary,
+            }
+        }))
     }
 }
 
@@ -7060,6 +11090,1101 @@ mod tests {
         let ppio_status = svc.get_key_status_for_provider(&ppio).await.unwrap().unwrap();
         assert_eq!(ppio_status["limit_remaining"], "¥2.5");
         assert_eq!(ppio_status["remainNum"], 25000.0);
+
+        srv.abort();
+    }
+
+    fn make_test_provider_service_with_events(
+        dir: &Path,
+    ) -> (Arc<ProviderCatalogService>, Arc<Mutex<Vec<(String, Value)>>>) {
+        let storage = Arc::new(StorageRuntime::start(dir.to_path_buf()).unwrap());
+        let handle = open_main_db_handle(&storage, None, Some(&[9u8; 32])).unwrap();
+        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_sink = Arc::clone(&events);
+        let ctx = Arc::new(CoreRuntimeContext::new(
+            dir.to_path_buf(),
+            dir.to_path_buf(),
+            dir.join("resources"),
+            "1.2.1-test".into(),
+            Some([9u8; 32]),
+            Arc::new(move |name, payload| {
+                events_sink.lock().unwrap().push((name, payload));
+            }),
+            Arc::new(StandaloneHostBridge),
+        ));
+        let oauth = Arc::new(OAuthManager::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            Arc::clone(&ctx),
+        ));
+        (
+            Arc::new(ProviderCatalogService::new(storage, handle, ctx, oauth)),
+            events,
+        )
+    }
+
+    fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
+        loop {
+            let mut byte = (val & 0x7f) as u8;
+            val >>= 7;
+            if val != 0 {
+                byte |= 0x80;
+            }
+            buf.push(byte);
+            if val == 0 {
+                break;
+            }
+        }
+    }
+
+    fn write_synthetic_cherry_leveldb_wal(dir: &Path, providers: Value) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("CURRENT"), "MANIFEST-000001\n").unwrap();
+
+        let key = b"_file://\x00\x01persist:cherry-studio";
+        let root = json!({
+            "llm": json!({ "providers": providers }).to_string(),
+        })
+        .to_string();
+        let mut val = Vec::with_capacity(1 + root.len());
+        val.push(0x01);
+        val.extend_from_slice(root.as_bytes());
+
+        let mut batch = Vec::new();
+        batch.extend_from_slice(&1u64.to_le_bytes());
+        batch.extend_from_slice(&1u32.to_le_bytes());
+        batch.push(1u8); // Put
+        write_varint(&mut batch, key.len() as u64);
+        batch.extend_from_slice(key);
+        write_varint(&mut batch, val.len() as u64);
+        batch.extend_from_slice(&val);
+
+        let mut wal = Vec::new();
+        wal.extend_from_slice(&0x1234_5678u32.to_le_bytes());
+        wal.extend_from_slice(&(batch.len() as u16).to_le_bytes());
+        wal.push(1u8); // FULL record
+        wal.extend_from_slice(&batch);
+        fs::write(dir.join("000003.log"), wal).unwrap();
+    }
+
+    fn create_synthetic_alma_db(db_path: &Path) {
+        fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let conn = Connection::open(db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE providers (
+                id TEXT,
+                name TEXT,
+                type TEXT,
+                api_key TEXT,
+                base_url TEXT,
+                api_format TEXT,
+                enabled INTEGER,
+                models TEXT,
+                available_models TEXT
+            );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO providers VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                "deepseek",
+                "DeepSeek",
+                "deepseek",
+                "sk-alma-secret-deepseek-9999",
+                "https://api.deepseek.com/v1",
+                "",
+                1,
+                json!([{ "id": "deepseek-reasoner", "name": "DeepSeek Reasoner" }]).to_string(),
+                "[]",
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO providers VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                "my-gw",
+                "Team Gateway",
+                "openai-compatible",
+                "sk-alma-custom-gw-8888",
+                "https://gw.example.com/v1",
+                "",
+                1,
+                json!([{ "id": "jev-1.13.0", "name": "Jev 1.13.0" }]).to_string(),
+                "[]",
+            ],
+        )
+        .unwrap();
+        // ACP rows and placeholder keys must be excluded from preview.
+        conn.execute(
+            "INSERT INTO providers VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                "acp-ignored",
+                "ACP Ignored",
+                "acp",
+                "sk-acp-should-ignore",
+                "https://acp.example.com",
+                "",
+                1,
+                "[]",
+                "[]",
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO providers VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                "placeholder-ignored",
+                "Placeholder",
+                "openai",
+                "your-api-key",
+                "https://api.openai.com/v1",
+                "",
+                1,
+                "[]",
+                "[]",
+            ],
+        )
+        .unwrap();
+    }
+
+    fn create_synthetic_cc_switch_db(db_path: &Path) {
+        fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let conn = Connection::open(db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE providers (
+                id TEXT,
+                app_type TEXT,
+                name TEXT,
+                settings_config TEXT,
+                meta TEXT
+            );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO providers VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                "deepseek",
+                "claude",
+                "DeepSeek Claude",
+                json!({
+                    "env": {
+                        "ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic",
+                        "ANTHROPIC_AUTH_TOKEN": "sk-ccswitch-deepseek-5555",
+                        "ANTHROPIC_MODEL": "deepseek-v4-pro"
+                    }
+                })
+                .to_string(),
+                "{}",
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO providers VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                "opencode-gw",
+                "opencode",
+                "OpenCode Gateway",
+                json!({
+                    "npm": "@ai-sdk/openai-compatible",
+                    "options": {
+                        "apiKey": "sk-ccswitch-opencode-4444",
+                        "baseURL": "https://opencode.example.com/v1"
+                    },
+                    "models": {
+                        "gpt-5.4": { "name": "GPT-5.4" }
+                    }
+                })
+                .to_string(),
+                "{}",
+            ],
+        )
+        .unwrap();
+        // Codex rows must be ignored.
+        conn.execute(
+            "INSERT INTO providers VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                "codex-row",
+                "codex",
+                "Codex",
+                json!({ "auth": { "OPENAI_API_KEY": "sk-codex-ignored" } }).to_string(),
+                "{}",
+            ],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn p01_import_scan_empty_valid_and_corrupt_sources_never_leak_raw_keys() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let svc = make_test_provider_service(data_dir.path());
+
+        // 1. Empty isolated HOME -> all 5 sources reported as not_found.
+        let empty_home = tempfile::tempdir().unwrap();
+        let empty_scan = svc
+            .scan_provider_imports(&json!({
+                "homeDir": empty_home.path().display().to_string(),
+                "platform": "darwin"
+            }))
+            .unwrap();
+        assert!(!empty_scan["sessionId"].as_str().unwrap().is_empty());
+        assert_eq!(
+            empty_scan["sourceOrder"],
+            json!(["cc-switch", "alma", "cherry-studio", "hermes", "openclaw"])
+        );
+        let empty_sources = empty_scan["sources"].as_array().unwrap();
+        assert_eq!(empty_sources.len(), 5);
+        for s in empty_sources {
+            assert_eq!(s["status"], "not_found");
+            assert_eq!(s["providerCount"], 0);
+            assert_eq!(s["selectable"], false);
+        }
+        assert!(empty_scan["providers"].as_array().unwrap().is_empty());
+
+        // 2. Unsupported platform -> explicit unsupported_platform status & message.
+        let unsupported = svc
+            .scan_provider_imports(&json!({
+                "homeDir": empty_home.path().display().to_string(),
+                "platform": "freebsd"
+            }))
+            .unwrap();
+        for s in unsupported["sources"].as_array().unwrap() {
+            assert_eq!(s["status"], "unsupported_platform");
+            assert!(s["message"].as_str().is_some_and(|m| !m.is_empty()));
+        }
+
+        // 3. Mixed valid sources (CC Switch, Alma, Cherry Studio, Hermes) + corrupt OpenClaw JSON.
+        let iso_home = tempfile::tempdir().unwrap();
+        create_synthetic_cc_switch_db(&iso_home.path().join(".cc-switch/cc-switch.db"));
+        create_synthetic_alma_db(
+            &iso_home
+                .path()
+                .join("Library/Application Support/alma/chat_threads.db"),
+        );
+        write_synthetic_cherry_leveldb_wal(
+            &iso_home
+                .path()
+                .join("Library/Application Support/CherryStudio/Local Storage/leveldb"),
+            json!([
+                {
+                    "id": "ppio",
+                    "name": "PPIO",
+                    "type": "openai",
+                    "apiKey": "sk-cherry-ppio-7777",
+                    "apiHost": "https://api.ppinfra.com/v3/openai",
+                    "models": [{ "id": "deepseek-r1", "name": "DeepSeek R1" }]
+                }
+            ]),
+        );
+        fs::create_dir_all(iso_home.path().join(".hermes")).unwrap();
+        fs::write(
+            iso_home.path().join(".hermes/config.yaml"),
+            [
+                "llm:",
+                "  providers:",
+                "    - id: openai",
+                "      name: OpenAI",
+                "      type: openai",
+                "      apiKey: sk-hermes-openai-6666",
+                "      baseUrl: https://api.openai.com/v1",
+                "      models:",
+                "        - id: gpt-4o",
+                "          name: GPT-4o",
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        fs::create_dir_all(iso_home.path().join(".openclaw")).unwrap();
+        fs::write(
+            iso_home.path().join(".openclaw/gateway.yaml"),
+            "{\"providers\": [corrupt-json",
+        )
+        .unwrap();
+
+        let scan = svc
+            .scan_provider_imports(&json!({
+                "homeDir": iso_home.path().display().to_string(),
+                "platform": "darwin"
+            }))
+            .unwrap();
+
+        // Security invariant: raw API keys MUST NEVER appear anywhere in scan preview output!
+        let serialized_preview = scan.to_string();
+        for raw_secret in [
+            "sk-alma-secret-deepseek-9999",
+            "sk-alma-custom-gw-8888",
+            "sk-ccswitch-deepseek-5555",
+            "sk-ccswitch-opencode-4444",
+            "sk-cherry-ppio-7777",
+            "sk-hermes-openai-6666",
+        ] {
+            assert!(
+                !serialized_preview.contains(raw_secret),
+                "raw secret leaked into scan preview: {raw_secret}"
+            );
+        }
+
+        let find_src = |id: &str| {
+            scan["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(find_src("cc-switch")["status"], "found");
+        assert_eq!(find_src("cc-switch")["providerCount"], 2);
+        assert_eq!(find_src("alma")["status"], "found");
+        assert_eq!(find_src("alma")["providerCount"], 2);
+        assert_eq!(find_src("cherry-studio")["status"], "found");
+        assert_eq!(find_src("cherry-studio")["providerCount"], 1);
+        assert_eq!(find_src("hermes")["status"], "found");
+        assert_eq!(find_src("hermes")["providerCount"], 1);
+        assert_eq!(find_src("openclaw")["status"], "error");
+        assert_eq!(find_src("openclaw")["selectable"], false);
+        assert!(find_src("openclaw")["message"].as_str().is_some());
+
+        let providers = scan["providers"].as_array().unwrap();
+        assert_eq!(providers.len(), 6);
+        let alma_ds = providers
+            .iter()
+            .find(|p| p["id"] == "alma:deepseek")
+            .unwrap();
+        assert_eq!(alma_ds["apiKeyMasked"], "sk-a...9999");
+        assert_eq!(alma_ds["targetKind"], "builtin");
+        assert_eq!(alma_ds["targetProviderId"], "deepseek");
+        assert_eq!(alma_ds["modelPreview"], json!(["DeepSeek Reasoner"]));
+
+        let cc_ds = providers
+            .iter()
+            .find(|p| p["id"] == "cc-switch:claude:deepseek")
+            .unwrap();
+        assert!(
+            cc_ds["warnings"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("credential_only_import"))
+        );
+
+        // 4. Windows APPDATA / USERPROFILE path resolution + corrupt Alma SQLite.
+        let win_home = tempfile::tempdir().unwrap();
+        let win_appdata = win_home.path().join("AppData/Roaming");
+        fs::create_dir_all(win_appdata.join("alma")).unwrap();
+        fs::write(win_appdata.join("alma/chat_threads.db"), "not-a-sqlite-db").unwrap();
+        fs::create_dir_all(win_home.path().join(".hermes")).unwrap();
+        fs::write(
+            win_home.path().join(".hermes/config.yaml"),
+            "llm:\n  providers:\n    - id: win-gw\n      name: Win GW\n      type: openai-compatible\n      apiKey: sk-win-secret-1234\n      baseUrl: https://win.example.com/v1\n",
+        )
+        .unwrap();
+        let win_scan = svc
+            .scan_provider_imports(&json!({
+                "homeDir": win_home.path().display().to_string(),
+                "appDataDir": win_appdata.display().to_string(),
+                "platform": "win32"
+            }))
+            .unwrap();
+        let win_alma = win_scan["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "alma")
+            .unwrap();
+        assert_eq!(win_alma["status"], "error");
+        assert_eq!(win_alma["configPath"], "%APPDATA%\\alma\\chat_threads.db");
+        let win_hermes = win_scan["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "hermes")
+            .unwrap();
+        assert_eq!(win_hermes["status"], "found");
+        assert_eq!(win_hermes["configPath"], "%USERPROFILE%\\.hermes\\config.yaml");
+    }
+
+    #[test]
+    fn p01_import_apply_session_validation_conflicts_encryption_and_restart_persistence() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let (svc, events) = make_test_provider_service_with_events(data_dir.path());
+
+        // 1. Missing / unknown sessionId must error cleanly (never silent all-zero).
+        let err_missing = svc
+            .apply_provider_imports(&json!({
+                "sessionId": "",
+                "selections": [{ "sourceId": "alma", "providerIds": ["alma:deepseek"] }]
+            }))
+            .unwrap_err();
+        assert!(err_missing.contains("sessionId"));
+
+        let err_unknown = svc
+            .apply_provider_imports(&json!({
+                "sessionId": "nonexistent-session-id",
+                "selections": [{ "sourceId": "alma", "providerIds": ["alma:deepseek"] }]
+            }))
+            .unwrap_err();
+        assert!(err_unknown.contains("not found or expired"));
+
+        // Prepare isolated HOME with Alma, Hermes, and OpenClaw (Hermes & OpenClaw both map to `openai`).
+        let iso_home = tempfile::tempdir().unwrap();
+        create_synthetic_alma_db(
+            &iso_home
+                .path()
+                .join("Library/Application Support/alma/chat_threads.db"),
+        );
+        fs::create_dir_all(iso_home.path().join(".hermes")).unwrap();
+        fs::write(
+            iso_home.path().join(".hermes/config.yaml"),
+            [
+                "llm:",
+                "  providers:",
+                "    - id: openai",
+                "      name: OpenAI",
+                "      type: openai",
+                "      apiKey: sk-hermes-first-1111",
+                "      baseUrl: https://api.openai.com/v1",
+                "      models:",
+                "        - id: gpt-4o",
+                "          name: GPT-4o",
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        fs::create_dir_all(iso_home.path().join(".openclaw")).unwrap();
+        fs::write(
+            iso_home.path().join(".openclaw/gateway.yaml"),
+            [
+                "providers:",
+                "  - id: openai",
+                "    name: OpenAI",
+                "    type: openai",
+                "    apiKey: sk-openclaw-wins-2222",
+                "    baseUrl: https://api.openai.com/v1",
+                "    models:",
+                "      - id: gpt-4.1",
+                "        name: GPT-4.1",
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+
+        let scan_input = json!({
+            "homeDir": iso_home.path().display().to_string(),
+            "platform": "darwin"
+        });
+
+        // 2. Expired sessionId must fail cleanly.
+        let expired_scan = svc.scan_provider_imports(&scan_input).unwrap();
+        let expired_sid = expired_scan["sessionId"].as_str().unwrap().to_string();
+        {
+            let mut guard = svc.import_sessions.write().unwrap();
+            guard.get_mut(&expired_sid).unwrap().created_at_ms =
+                now_ms() - PROVIDER_IMPORT_SESSION_TTL_MS - 1_000;
+        }
+        let err_expired = svc
+            .apply_provider_imports(&json!({
+                "sessionId": expired_sid,
+                "selections": [{ "sourceId": "hermes", "providerIds": ["hermes:openai"] }]
+            }))
+            .unwrap_err();
+        assert!(err_expired.contains("expired"));
+
+        // 3. Fresh scan + invalid providerId selection fails cleanly.
+        let scan = svc.scan_provider_imports(&scan_input).unwrap();
+        let sid = scan["sessionId"].as_str().unwrap().to_string();
+        assert!(
+            svc.apply_provider_imports(&json!({
+                "sessionId": sid,
+                "selections": [{ "sourceId": "alma", "providerIds": ["alma:does-not-exist"] }]
+            }))
+            .is_err()
+        );
+
+        // 4. Apply conflicting Hermes + OpenClaw (`openai`) and custom Alma (`my-gw` as `jev`).
+        events.lock().unwrap().clear();
+        let applied = svc
+            .apply_provider_imports(&json!({
+                "sessionId": sid,
+                "selections": [
+                    {
+                        "sourceId": "alma",
+                        "providerIds": ["alma:my-gw"],
+                        "providerOptions": {
+                            "alma:my-gw": { "targetApiType": "jev" }
+                        }
+                    },
+                    { "sourceId": "hermes", "providerIds": ["hermes:openai"] },
+                    { "sourceId": "openclaw", "providerIds": ["openclaw:openai"] }
+                ]
+            }))
+            .unwrap();
+
+        assert_eq!(applied["summary"]["imported"], 2);
+        assert_eq!(applied["summary"]["created"], 1);
+        assert_eq!(applied["summary"]["updated"], 1);
+        assert_eq!(applied["summary"]["overwritten"], 1);
+        assert_eq!(applied["summary"]["skipped"], 0);
+        assert_eq!(applied["summary"]["models"], 2);
+
+        let results = applied["results"].as_array().unwrap();
+        let status_for = |id: &str| {
+            results
+                .iter()
+                .find(|r| r["id"] == id)
+                .unwrap()["status"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(status_for("alma:my-gw"), "created");
+        assert_eq!(status_for("hermes:openai"), "overwritten");
+        assert_eq!(status_for("openclaw:openai"), "updated");
+
+        // Replaying the consumed sessionId must fail!
+        assert!(
+            svc.apply_provider_imports(&json!({
+                "sessionId": sid,
+                "selections": [{ "sourceId": "hermes", "providerIds": ["hermes:openai"] }]
+            }))
+            .is_err()
+        );
+
+        // Verify `providers.changed` event emitted with contract fields.
+        let emitted = events.lock().unwrap().clone();
+        let changed_ev = emitted
+            .iter()
+            .find(|(name, _)| name == "providers.changed")
+            .expect("providers.changed event should be emitted");
+        assert_eq!(changed_ev.1["reason"], "provider-batch-update");
+        assert!(changed_ev.1["version"].as_i64().is_some());
+
+        // Verify encrypted API keys in raw SQLite and zero plaintext apiKey in provider_json.
+        with_main_db(&svc.storage, &svc.main_db_handle, |conn| {
+            for pid in ["openai", "alma_my-gw"] {
+                let (raw_key, prov_json): (String, String) = conn
+                    .query_row(
+                        "SELECT api_key, provider_json FROM providers WHERE id = ?1",
+                        params![pid],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .unwrap();
+                assert!(
+                    raw_key.starts_with("dcn1:"),
+                    "expected encrypted dcn1 api_key for {pid}, got {raw_key}"
+                );
+                assert!(!prov_json.contains("sk-openclaw-wins-2222"));
+                assert!(!prov_json.contains("sk-alma-custom-gw-8888"));
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        // 5. Simulate restart by instantiating a fresh ProviderCatalogService on the same SQLite DB.
+        let reloaded = make_test_provider_service(data_dir.path());
+        let openai = reloaded.get_provider("openai").unwrap().unwrap();
+        assert_eq!(openai.api_key, "sk-openclaw-wins-2222");
+        assert!(openai.enable);
+        let (_, openai_custom_models) = reloaded.list_models_for_provider("openai").unwrap();
+        assert!(
+            openai_custom_models
+                .iter()
+                .any(|m| m["id"] == "gpt-4.1" && m["enabled"] == true)
+        );
+
+        let alma_gw = reloaded.get_provider("alma_my-gw").unwrap().unwrap();
+        assert!(alma_gw.custom);
+        assert_eq!(alma_gw.api_type, "jev");
+        assert_eq!(alma_gw.api_key, "sk-alma-custom-gw-8888");
+        assert_eq!(alma_gw.base_url, "https://gw.example.com/v1");
+        let (_, gw_models) = reloaded.list_models_for_provider("alma_my-gw").unwrap();
+        let jev_model = gw_models.iter().find(|m| m["id"] == "jev-1.13.0").unwrap();
+        assert_eq!(jev_model["type"], "judgment");
+        assert_eq!(jev_model["enabled"], true);
+
+        // 6. Re-scan shows configured + already_configured warning, and skip policy skips them.
+        let rescan = reloaded.scan_provider_imports(&scan_input).unwrap();
+        let rescan_gw = rescan["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "alma:my-gw")
+            .unwrap();
+        assert_eq!(rescan_gw["configured"], true);
+        assert_eq!(rescan_gw["defaultSelected"], false);
+        assert!(
+            rescan_gw["warnings"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("already_configured"))
+        );
+
+        let skip_applied = reloaded
+            .apply_provider_imports(&json!({
+                "sessionId": rescan["sessionId"],
+                "conflictPolicy": "skip",
+                "selections": [
+                    { "sourceId": "alma", "providerIds": ["alma:my-gw"] },
+                    { "sourceId": "openclaw", "providerIds": ["openclaw:openai"] }
+                ]
+            }))
+            .unwrap();
+        assert_eq!(skip_applied["summary"]["imported"], 0);
+        assert_eq!(skip_applied["summary"]["skipped"], 2);
+
+        // 7. Duplicate re-import with default overwrite updates custom provider in place (no duplicate).
+        let rescan2 = reloaded.scan_provider_imports(&scan_input).unwrap();
+        let dup_applied = reloaded
+            .apply_provider_imports(&json!({
+                "sessionId": rescan2["sessionId"],
+                "selections": [{ "sourceId": "alma", "providerIds": ["alma:my-gw"] }]
+            }))
+            .unwrap();
+        assert_eq!(dup_applied["summary"]["created"], 0);
+        assert_eq!(dup_applied["summary"]["updated"], 1);
+        let custom_gw_count = reloaded
+            .list_providers_raw()
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.id.starts_with("alma_my-gw"))
+            .count();
+        assert_eq!(custom_gw_count, 1);
+    }
+
+    #[tokio::test]
+    async fn p02_modelscope_mcp_sync_validation_and_http_errors() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mode: Arc<Mutex<String>> = Arc::new(Mutex::new("500".to_string()));
+        let mode_clone = Arc::clone(&mode);
+
+        let app = Router::new().route(
+            "/openapi/v1/mcp/servers/operational",
+            get(move |headers: HeaderMap| {
+                let m = mode_clone.lock().unwrap().clone();
+                async move {
+                    if m == "401"
+                        || headers.get("authorization").and_then(|v| v.to_str().ok())
+                            != Some("Bearer ms-secret-key")
+                    {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            r#"{"success":false,"message":"unauthorized"}"#,
+                        );
+                    }
+                    if m == "500" {
+                        return (StatusCode::INTERNAL_SERVER_ERROR, "upstream failure");
+                    }
+                    (
+                        StatusCode::OK,
+                        r#"{"success":false,"message":"modelscope api error"}"#,
+                    )
+                }
+            }),
+        );
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_test_provider_service(tmp.path());
+
+        // 1. Nonexistent provider fails clearly.
+        let err_missing = svc
+            .handle_route(
+                "providers.syncModelScopeMcpServers",
+                &json!({ "providerId": "qa-missing" }),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(err_missing.contains("not found"), "unexpected err: {err_missing}");
+
+        // 2. Non-ModelScope provider fails clearly.
+        let err_other = svc
+            .handle_route(
+                "providers.syncModelScopeMcpServers",
+                &json!({ "providerId": "openai" }),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            err_other.contains("only supported for ModelScope"),
+            "unexpected err: {err_other}"
+        );
+
+        // 3. ModelScope without API key fails clearly.
+        let err_no_key = svc
+            .handle_route(
+                "providers.syncModelScopeMcpServers",
+                &json!({ "providerId": "modelscope" }),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            err_no_key.contains("API key is required"),
+            "unexpected err: {err_no_key}"
+        );
+
+        // Configure ModelScope with key + local mock base URL.
+        svc.upsert_provider(
+            &json!({
+                "id": "modelscope",
+                "baseUrl": format!("http://{addr}/v1"),
+                "enable": true
+            }),
+            Some("ms-secret-key"),
+        )
+        .unwrap();
+
+        // 4. HTTP 500 error fails clearly (not fake 0-change success).
+        let err_500 = svc
+            .handle_route(
+                "providers.syncModelScopeMcpServers",
+                &json!({ "providerId": "modelscope" }),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(err_500.contains("500"), "unexpected err: {err_500}");
+
+        // 5. HTTP 401 unauthorized fails clearly.
+        *mode.lock().unwrap() = "401".to_string();
+        let err_401 = svc
+            .handle_route(
+                "providers.syncModelScopeMcpServers",
+                &json!({ "providerId": "modelscope" }),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            err_401.to_ascii_lowercase().contains("unauthorized"),
+            "unexpected err: {err_401}"
+        );
+
+        // 6. API envelope `success: false` fails clearly.
+        *mode.lock().unwrap() = "api_err".to_string();
+        let err_api = svc
+            .handle_route(
+                "providers.syncModelScopeMcpServers",
+                &json!({ "providerId": "modelscope" }),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            err_api.contains("modelscope api error"),
+            "unexpected err: {err_api}"
+        );
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn p02_modelscope_mcp_sync_pagination_idempotent_merge_user_preservation_and_empty() {
+        use axum::http::Uri;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let pages_state: Arc<Mutex<Vec<Vec<Value>>>> = Arc::new(Mutex::new(vec![
+            vec![
+                json!({
+                    "id": "ms-srv-1",
+                    "name": "ms-fetch",
+                    "chinese_name": "抓取工具",
+                    "description": "Fetch v1",
+                    "operational_urls": [{ "id": "u1", "url": "https://mcp.example.com/fetch/v1" }],
+                    "locales": { "zh": { "name": "抓取工具", "description": "抓取服务 v1" } }
+                }),
+                json!({
+                    "id": "ms-srv-2",
+                    "name": "ms-search",
+                    "description": "Search v1",
+                    "operational_urls": [{ "id": "u2", "url": "https://mcp.example.com/search/v1" }]
+                }),
+            ],
+            vec![json!({
+                "id": "ms-srv-3",
+                "name": "ms-math",
+                "description": "Math v1",
+                "operational_urls": [{ "id": "u3", "url": "https://mcp.example.com/math/v1" }]
+            })],
+        ]));
+        let requested_pages: Arc<Mutex<Vec<(usize, usize)>>> = Arc::new(Mutex::new(Vec::new()));
+
+        let state_ref = Arc::clone(&pages_state);
+        let req_ref = Arc::clone(&requested_pages);
+        let app = Router::new().route(
+            "/openapi/v1/mcp/servers/operational",
+            get(move |headers: HeaderMap, uri: Uri| {
+                let state = Arc::clone(&state_ref);
+                let reqs = Arc::clone(&req_ref);
+                async move {
+                    if headers.get("authorization").and_then(|v| v.to_str().ok())
+                        != Some("Bearer ms-live-key")
+                    {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            json!({ "success": false, "message": "bad key" }).to_string(),
+                        );
+                    }
+                    let q: HashMap<String, String> = Url::parse(&format!("http://localhost{uri}"))
+                        .map(|u| u.query_pairs().into_owned().collect())
+                        .unwrap_or_default();
+                    let page_number = q
+                        .get("page_number")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(1);
+                    let page_size = q
+                        .get("page_size")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(50);
+                    reqs.lock().unwrap().push((page_number, page_size));
+
+                    let pages = state.lock().unwrap();
+                    let total_count: usize = pages.iter().map(Vec::len).sum();
+                    let list = pages
+                        .get(page_number.saturating_sub(1))
+                        .cloned()
+                        .unwrap_or_default();
+                    (
+                        StatusCode::OK,
+                        json!({
+                            "code": 200,
+                            "success": true,
+                            "message": "ok",
+                            "data": {
+                                "mcp_server_list": list,
+                                "total_count": total_count
+                            }
+                        })
+                        .to_string(),
+                    )
+                }
+            }),
+        );
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (svc, events) = make_test_provider_service_with_events(tmp.path());
+
+        // Configure ModelScope with local mock server URL and API key.
+        svc.upsert_provider(
+            &json!({
+                "id": "modelscope",
+                "baseUrl": format!("http://{addr}/v1"),
+                "enable": true
+            }),
+            Some("ms-live-key"),
+        )
+        .unwrap();
+
+        // Seed an unrelated user server to guarantee it is never overwritten or dropped.
+        with_main_db(&svc.storage, &svc.main_db_handle, |conn| {
+            conn.execute(
+                "INSERT INTO mcp_servers (name, config_json, sort_order, created_at, updated_at)
+                 VALUES (?1, ?2, 0, 1, 1)",
+                params![
+                    "user-custom-stdio",
+                    json!({
+                        "type": "stdio",
+                        "command": "/usr/local/bin/my-mcp",
+                        "args": [],
+                        "env": {},
+                        "enabled": true
+                    })
+                    .to_string(),
+                ],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+
+        // 1. 2-page pagination import (`page_size = 2`, 3 servers across 2 pages).
+        events.lock().unwrap().clear();
+        let sync1 = svc
+            .handle_route(
+                "providers.syncModelScopeMcpServers",
+                &json!({
+                    "providerId": "modelscope",
+                    "syncOptions": { "page_number": 1, "page_size": 2 }
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(*requested_pages.lock().unwrap(), vec![(1, 2), (2, 2)]);
+        let r1 = &sync1["result"];
+        assert_eq!(r1["success"], true);
+        assert_eq!(r1["syncedCount"], 3);
+        assert_eq!(r1["addedCount"], 3);
+        assert_eq!(r1["updatedCount"], 0);
+        assert_eq!(r1["skippedCount"], 0);
+        assert_eq!(r1["synced"], 3);
+        assert_eq!(r1["imported"], 3);
+        assert_eq!(r1["skipped"], 0);
+        assert_eq!(r1["errors"], json!([]));
+        assert_eq!(r1["servers"].as_array().unwrap().len(), 3);
+
+        // Verify `mcp.config.changed` event was emitted.
+        let emitted1 = events.lock().unwrap().clone();
+        let mcp_ev = emitted1
+            .iter()
+            .find(|(name, _)| name == "mcp.config.changed")
+            .expect("mcp.config.changed must be emitted when servers are added");
+        assert!(mcp_ev.1["mcpServers"]["ms-fetch"].is_object());
+        assert!(mcp_ev.1["mcpServers"]["ms-math"].is_object());
+
+        // 2. Customize `ms-fetch` user fields (enabled, env, customHeaders, icons) and record its serverId.
+        let original_server_id: String = with_main_db(&svc.storage, &svc.main_db_handle, |conn| {
+            let raw: String = conn
+                .query_row(
+                    "SELECT config_json FROM mcp_servers WHERE name = 'ms-fetch'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let mut cfg: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(cfg["enabled"], false);
+            assert_eq!(cfg["source"], "modelscope");
+            assert_eq!(cfg["sourceId"], "ms-srv-1");
+            let sid = cfg["serverId"].as_str().unwrap().to_string();
+            cfg["enabled"] = json!(true);
+            cfg["env"] = json!({ "USER_API_TOKEN": "keep-this-env" });
+            cfg["customHeaders"] = json!({ "X-Custom": "preserved" });
+            cfg["icons"] = json!("⭐");
+            conn.execute(
+                "UPDATE mcp_servers SET config_json = ?1 WHERE name = 'ms-fetch'",
+                params![cfg.to_string()],
+            )
+            .unwrap();
+            Ok(sid)
+        })
+        .unwrap();
+
+        // 3. Re-sync with 1 updated (`ms-srv-1` new URL & description) + 1 unchanged (`ms-srv-2`).
+        *pages_state.lock().unwrap() = vec![vec![
+            json!({
+                "id": "ms-srv-1",
+                "name": "ms-fetch",
+                "chinese_name": "抓取工具",
+                "description": "Fetch v2",
+                "operational_urls": [{ "id": "u1-v2", "url": "https://mcp.example.com/fetch/v2" }],
+                "locales": { "zh": { "name": "抓取工具", "description": "抓取服务 v2" } }
+            }),
+            json!({
+                "id": "ms-srv-2",
+                "name": "ms-search",
+                "description": "Search v1",
+                "operational_urls": [{ "id": "u2", "url": "https://mcp.example.com/search/v1" }]
+            }),
+        ]];
+        events.lock().unwrap().clear();
+
+        let sync2 = svc
+            .handle_route(
+                "providers.syncModelScopeMcpServers",
+                &json!({ "providerId": "modelscope" }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let r2 = &sync2["result"];
+        assert_eq!(r2["success"], true);
+        assert_eq!(r2["syncedCount"], 2);
+        assert_eq!(r2["addedCount"], 0);
+        assert_eq!(r2["updatedCount"], 1);
+        assert_eq!(r2["skippedCount"], 1);
+        assert_eq!(r2["imported"], 1);
+        assert_eq!(r2["skipped"], 1);
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(n, _)| n == "mcp.config.changed")
+        );
+
+        // Verify persistence after reload & user config preservation!
+        let reloaded = make_test_provider_service(tmp.path());
+        with_main_db(&reloaded.storage, &reloaded.main_db_handle, |conn| {
+            let raw: String = conn
+                .query_row(
+                    "SELECT config_json FROM mcp_servers WHERE name = 'ms-fetch'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let cfg: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(cfg["baseUrl"], "https://mcp.example.com/fetch/v2");
+            assert_eq!(cfg["descriptions"], "抓取服务 v2");
+            assert_eq!(cfg["enabled"], true);
+            assert_eq!(cfg["env"]["USER_API_TOKEN"], "keep-this-env");
+            assert_eq!(cfg["customHeaders"]["X-Custom"], "preserved");
+            assert_eq!(cfg["icons"], "⭐");
+            assert_eq!(cfg["serverId"], original_server_id);
+            assert_eq!(cfg["configGeneration"], 2);
+
+            // Unrelated user server still intact.
+            let user_raw: String = conn
+                .query_row(
+                    "SELECT config_json FROM mcp_servers WHERE name = 'user-custom-stdio'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let user_cfg: Value = serde_json::from_str(&user_raw).unwrap();
+            assert_eq!(user_cfg["command"], "/usr/local/bin/my-mcp");
+            Ok(())
+        })
+        .unwrap();
+
+        // 4. Repeat sync with identical state -> 0 added, 0 updated, 2 skipped, no spurious event.
+        events.lock().unwrap().clear();
+        let sync3 = svc
+            .handle_route(
+                "providers.syncModelScopeMcpServers",
+                &json!({ "providerId": "modelscope" }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let r3 = &sync3["result"];
+        assert_eq!(r3["addedCount"], 0);
+        assert_eq!(r3["updatedCount"], 0);
+        assert_eq!(r3["skippedCount"], 2);
+        assert_eq!(r3["syncedCount"], 2);
+        assert_eq!(r3["imported"], 0);
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(n, _)| n == "mcp.config.changed")
+        );
+
+        // 5. Empty remote list -> clean 0 changes.
+        *pages_state.lock().unwrap() = vec![];
+        let sync4 = svc
+            .handle_route(
+                "providers.syncModelScopeMcpServers",
+                &json!({ "providerId": "modelscope" }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let r4 = &sync4["result"];
+        assert_eq!(r4["success"], true);
+        assert_eq!(r4["syncedCount"], 0);
+        assert_eq!(r4["addedCount"], 0);
+        assert_eq!(r4["updatedCount"], 0);
+        assert_eq!(r4["skippedCount"], 0);
+        assert_eq!(r4["imported"], 0);
+        assert_eq!(r4["skipped"], 0);
+        assert_eq!(r4["errors"], json!([]));
+        assert_eq!(r4["servers"], json!([]));
 
         srv.abort();
     }

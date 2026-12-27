@@ -1846,7 +1846,12 @@
       "credentialConfigured": "Kimlik bilgisi yapılandırıldı",
       "credentialMemoryOnly": "Bu kimlik bilgisi yalnızca bellekte saklanır ve DeepChat kapatıldığında kaybolur.",
       "credentialRemoveError": "Korumalı kimlik bilgisi kaldırılamadı",
-      "credentialSaveError": "Korumalı kimlik bilgisi kaydedilemedi"
+      "credentialSaveError": "Korumalı kimlik bilgisi kaydedilemedi",
+      "apiKeyRequiredStatus": "API anahtarı gerekli",
+      "apiKeyRequiredHint": "Bu hizmeti etkinleştirmek için {field} için geçerli bir API anahtarı girip kaydedin.",
+      "apiKeyEmptyError": "Devam etmeden önce {field} için bir API anahtarı girin.",
+      "apiKeyPlaceholderError": "Yer tutucu değeri {field} için gerçek bir API anahtarıyla değiştirin.",
+      "apiKeyWhitespaceError": "{field} API anahtarı boşluk içeremez."
     },
     "deleteServer": "Sunucuyu Sil",
     "editServer": "Sunucuyu Düzenle",

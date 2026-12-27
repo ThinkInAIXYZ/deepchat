@@ -1473,7 +1473,12 @@
       "credentialConfigured": "اعتبارنامه پیکربندی شده است",
       "credentialMemoryOnly": "این اعتبارنامه فقط در حافظه نگه‌داری می‌شود و با خروج از DeepChat از بین می‌رود.",
       "credentialRemoveError": "حذف اعتبارنامهٔ محافظت‌شده ناموفق بود",
-      "credentialSaveError": "ذخیرهٔ اعتبارنامهٔ محافظت‌شده ناموفق بود"
+      "credentialSaveError": "ذخیرهٔ اعتبارنامهٔ محافظت‌شده ناموفق بود",
+      "apiKeyRequiredStatus": "کلید API لازم است",
+      "apiKeyRequiredHint": "یک کلید API معتبر برای {field} وارد کرده و ذخیره کنید تا این سرویس فعال شود.",
+      "apiKeyEmptyError": "پیش از ادامه، کلید API را برای {field} وارد کنید.",
+      "apiKeyPlaceholderError": "مقدار جایگزین را با کلید API واقعی برای {field} جایگزین کنید.",
+      "apiKeyWhitespaceError": "کلید API برای {field} نباید شامل فاصله باشد."
     },
     "deleteServer": "پاک کردن کارساز",
     "editServer": "ویرایش کارساز",

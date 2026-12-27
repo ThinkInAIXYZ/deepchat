@@ -1847,7 +1847,12 @@
       "credentialConfigured": "كىنىشكا سەپلەندى",
       "credentialMemoryOnly": "بۇ دەلىل بولغاچقا پەقەت ئىچقى ساقلاش ئورنىدا ساقلىنىدۇ، DeepChat دىن چىققاندا يوقاتىلىدۇ.",
       "credentialRemoveError": "مۇداپىئە قىلىنغان دەلىللەرنى چىقىرىۋېتىش مەغلۇپ بولدى",
-      "credentialSaveError": "مۇداپىئە قىلىنغان دەلىللەرنى ساقلاش مەغلۇپ بولدى"
+      "credentialSaveError": "مۇداپىئە قىلىنغان دەلىللەرنى ساقلاش مەغلۇپ بولدى",
+      "apiKeyRequiredStatus": "API ئاچقۇچى زۆرۈر",
+      "apiKeyRequiredHint": "بۇ مۇلازىمەتنى قوزغىتىش ئۈچۈن {field} نىڭ ئىناۋەتلىك API ئاچقۇچىنى كىرگۈزۈپ ساقلاڭ.",
+      "apiKeyEmptyError": "داۋاملاشتۇرۇشتىن بۇرۇن {field} نىڭ API ئاچقۇچىنى كىرگۈزۈڭ.",
+      "apiKeyPlaceholderError": "ئورۇن ئىگىلىگۈچى قىممەتنى {field} نىڭ ھەقىقىي API ئاچقۇچىغا ئالماشتۇرۇڭ.",
+      "apiKeyWhitespaceError": "{field} نىڭ API ئاچقۇچىدا بوشلۇق بولماسلىقى كېرەك."
     },
     "deleteServer": "مۇلازىمېتىرنى ئۆچۈرۈش",
     "editServer": "سېرۋېرنى تەھرىرلەش",

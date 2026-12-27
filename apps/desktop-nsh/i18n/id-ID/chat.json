@@ -87,7 +87,7 @@
       },
       "descriptions": {
         "agent": "Gunakan perangkat alat standar Agent.",
-        "code": "Rangkai alat yang aktif melalui kode.",
+        "code": "Memperluas mode Agent dengan alat delegasi, percabangan, pelacakan tujuan, dan persetujuan anggota jika didukung oleh sesi.",
         "minimal": "Sederhanakan operasi file sambil mempertahankan alat lain yang diaktifkan."
       },
       "useModelDefault": "Gunakan bawaan model",

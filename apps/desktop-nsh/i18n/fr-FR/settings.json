@@ -1462,7 +1462,12 @@
       "credentialConfigured": "Informations d’identification configurées",
       "credentialMemoryOnly": "Ces informations d’identification sont uniquement conservées en mémoire et seront perdues à la fermeture de DeepChat.",
       "credentialRemoveError": "Échec de la suppression des informations d’identification protégées",
-      "credentialSaveError": "Échec de l’enregistrement de l’identifiant protégé"
+      "credentialSaveError": "Échec de l’enregistrement de l’identifiant protégé",
+      "apiKeyRequiredStatus": "Clé API requise",
+      "apiKeyRequiredHint": "Saisissez une clé API valide pour {field} et enregistrez pour activer ce service.",
+      "apiKeyEmptyError": "Saisissez une clé API pour {field} avant de continuer.",
+      "apiKeyPlaceholderError": "Remplacez la valeur fictive par une vraie clé API pour {field}.",
+      "apiKeyWhitespaceError": "La clé API pour {field} ne doit pas contenir d’espaces."
     },
     "builtIn": "intégré",
     "builtInServerCannotBeRemoved": "Les services intégrés ne peuvent pas être supprimés, seuls les paramètres de modification et les variables d'environnement sont prises en charge.",

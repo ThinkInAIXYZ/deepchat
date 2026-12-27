@@ -1462,7 +1462,12 @@
       "credentialConfigured": "認証情報を設定済み",
       "credentialMemoryOnly": "この認証情報はメモリ内だけに保存され、DeepChat 終了時に失われます。",
       "credentialRemoveError": "保護された認証情報を削除できませんでした",
-      "credentialSaveError": "保護された認証情報を保存できませんでした"
+      "credentialSaveError": "保護された認証情報を保存できませんでした",
+      "apiKeyRequiredStatus": "API キーが必要",
+      "apiKeyRequiredHint": "このサービスを有効にするには、{field} の有効な API キーを入力して保存してください。",
+      "apiKeyEmptyError": "続行する前に {field} の API キーを入力してください。",
+      "apiKeyPlaceholderError": "プレースホルダーではなく、{field} の実際の API キーを入力してください。",
+      "apiKeyWhitespaceError": "{field} の API キーに空白を含めることはできません。"
     },
     "deleteServer": "サーバーを削除",
     "editServer": "サーバーを編集",

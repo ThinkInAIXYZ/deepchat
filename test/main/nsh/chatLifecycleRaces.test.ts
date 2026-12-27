@@ -350,7 +350,8 @@ describe('R01: ACP first-turn send with and without warmed draft', () => {
       files: undefined,
       inlineItems: undefined
     })
-    expect(mockState.sessionClient.discardDraftSession).toHaveBeenCalledWith('acp-draft-1')
+    // A08: promoted ACP draft must NEVER be discarded after sendMessage accepts; only clear local ref.
+    expect(mockState.sessionClient.discardDraftSession).not.toHaveBeenCalled()
     expect(activeSessionId()).toBe('acp-draft-1')
     expect(acpDraftSessionId()).toBeNull()
     expect(acpConfigOptions()).toHaveLength(1)

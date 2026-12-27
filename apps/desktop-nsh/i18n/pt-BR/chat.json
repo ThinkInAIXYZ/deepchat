@@ -87,7 +87,7 @@
       },
       "descriptions": {
         "agent": "Use o conjunto de ferramentas padrão do agente.",
-        "code": "Combine as ferramentas ativadas por código.",
+        "code": "Estende o modo Agent com ferramentas de delegação, ramificação, acompanhamento de metas e aprovação de membros quando suportado pela sessão.",
         "minimal": "Simplifica as operações de arquivo e mantém as outras ferramentas ativadas."
       },
       "useModelDefault": "Usar padrão do modelo",

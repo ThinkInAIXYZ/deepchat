@@ -358,7 +358,7 @@
       "toolMode": {
         "descriptions": {
           "agent": "Gunakan set alat Agent standard.",
-          "code": "Gabungkan alat yang didayakan melalui kod.",
+          "code": "Meluaskan mod Agent dengan alat delegasi, pencabangan, penjejakan matlamat dan kelulusan ahli apabila disokong oleh sesi.",
           "minimal": "Permudahkan operasi fail sambil mengekalkan alat lain yang didayakan."
         },
         "locked": "Anda boleh menukar mod selepas respons ini selesai.",
@@ -3440,6 +3440,11 @@
         "add": "Tambah ke",
         "addArg": "Tambah parameter",
         "addFolder": "Tambah folder",
+        "apiKeyEmptyError": "Masukkan kunci API untuk %{field} sebelum meneruskan.",
+        "apiKeyPlaceholderError": "Gantikan nilai pemegang tempat dengan kunci API sebenar untuk %{field}.",
+        "apiKeyRequiredHint": "Masukkan kunci API yang sah untuk %{field} dan simpan untuk mendayakan perkhidmatan ini.",
+        "apiKeyRequiredStatus": "Kunci API diperlukan",
+        "apiKeyWhitespaceError": "Kunci API untuk %{field} tidak boleh mengandungi ruang.",
         "argPlaceholder": "Masukkan nilai parameter",
         "args": "parameter",
         "argsPlaceholder": "Satu parameter setiap baris",

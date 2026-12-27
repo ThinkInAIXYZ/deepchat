@@ -1473,7 +1473,12 @@
       "credentialConfigured": "Credencial configurada",
       "credentialMemoryOnly": "Esta credencial é armazenada somente na memória e será perdida quando o DeepChat for encerrado.",
       "credentialRemoveError": "Falha ao remover a credencial protegida",
-      "credentialSaveError": "Falha ao salvar a credencial protegida"
+      "credentialSaveError": "Falha ao salvar a credencial protegida",
+      "apiKeyRequiredStatus": "Chave de API obrigatória",
+      "apiKeyRequiredHint": "Insira uma chave de API válida para {field} e salve para ativar este serviço.",
+      "apiKeyEmptyError": "Insira uma chave de API para {field} antes de continuar.",
+      "apiKeyPlaceholderError": "Substitua o valor de exemplo por uma chave de API real para {field}.",
+      "apiKeyWhitespaceError": "A chave de API para {field} não pode conter espaços."
     },
     "deleteServer": "Excluir Servidor",
     "editServer": "Editar Servidor",

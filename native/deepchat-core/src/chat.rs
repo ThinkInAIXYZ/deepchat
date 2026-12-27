@@ -1,6 +1,6 @@
 use crate::acp::{
     AcpPermissionDecision, AcpPermissionOption, AcpPermissionPrompt, AcpPromptOutcome,
-    AcpPromptStatus, AcpSessionPromptRequest,
+    AcpPromptStatus, AcpSessionEvent, AcpSessionPromptRequest, format_concise_acp_error,
 };
 use crate::files::{detect_mime_type, extract_document};
 use crate::llm::{
@@ -58,6 +58,33 @@ pub struct ToolInteractionDecision {
     pub cancelled: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChildApprovalOutcome {
+    Resolved {
+        tool_call_id: String,
+        permission_request_id: String,
+    },
+    NoPendingApproval,
+    NotFound {
+        requested_tool_call_id: Option<String>,
+        requested_permission_request_id: Option<String>,
+    },
+    AlreadyResolved {
+        tool_call_id: String,
+        permission_request_id: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct ToolExecOutcome {
+    status: &'static str, // "success" | "error" | "cancelled"
+    output: String,
+    is_error: bool,
+    tape_error_summary: Option<String>,
+    tape_summary: Option<String>,
+    cancelled: bool,
+}
+
 struct PendingInteractionEntry {
     session_id: String,
     tool_call_id: String,
@@ -102,6 +129,7 @@ pub struct ChatService {
     ctx: RwLock<Option<Arc<CoreRuntimeContext>>>,
     active_turns: Arc<Mutex<HashMap<String, Arc<ActiveTurn>>>>, // sessionId -> turn
     pending_interactions: Arc<Mutex<HashMap<String, PendingInteractionEntry>>>, // toolCallId -> waiter
+    resolved_child_approvals: Arc<Mutex<HashMap<String, Vec<(String, String)>>>>, // sessionId -> [(toolCallId, permReqId)]
     remembered_tools_by_session: Arc<Mutex<HashMap<String, HashSet<String>>>>,
     run_records: Arc<Mutex<HashMap<String, RunRecord>>>, // runId -> record
     tool_executor: RwLock<Option<ToolExecutorCallback>>,
@@ -128,6 +156,7 @@ impl ChatService {
             ctx: RwLock::new(None),
             active_turns: Arc::new(Mutex::new(HashMap::new())),
             pending_interactions: Arc::new(Mutex::new(HashMap::new())),
+            resolved_child_approvals: Arc::new(Mutex::new(HashMap::new())),
             remembered_tools_by_session: Arc::new(Mutex::new(HashMap::new())),
             run_records: Arc::new(Mutex::new(HashMap::new())),
             tool_executor: RwLock::new(None),
@@ -328,6 +357,11 @@ impl ChatService {
         let assistant_msg_id = assistant_msg["id"].as_str().unwrap_or("").to_string();
         emitted_messages.push(assistant_msg);
 
+        // Register active run BEFORE broadcasting `sessions.messages.changed` so concurrent
+        // `sessions.listMessagesPage` / `sessions.restore` calls never treat this live pending
+        // turn as an orphaned pre-restart message.
+        self.sessions.register_active_run(&request_id, session_id);
+
         // Emit sessions.messages.changed immediately so optimistic UI messages align to DB IDs!
         (self.events)(
             "sessions.messages.changed".into(),
@@ -338,21 +372,7 @@ impl ChatService {
             }),
         );
 
-        // Resolve available tools from argument or injected tool_lister (for effective_tool_mode),
-        // filtering canonically disabled tools
-        let effective_tools: Vec<ToolDefinition> = if !provided_tools.is_empty() {
-            provided_tools
-        } else if let Some(lister) = self.tool_lister.read().ok().and_then(|g| g.clone()) {
-            lister(session_id, effective_tool_mode)
-        } else {
-            Vec::new()
-        }
-        .into_iter()
-        .filter(|t| {
-            let canon = crate::tools::canonicalize_tool_name(&t.name);
-            !disabled_tools.contains(&t.name) && !disabled_tools.contains(&canon)
-        })
-        .collect();
+        let tool_lister = self.tool_lister.read().ok().and_then(|g| g.clone());
 
         let effective_params = self.providers.resolve_effective_generation_params(
             &provider_id,
@@ -365,7 +385,13 @@ impl ChatService {
         let ocr_extractor = self.ocr_extractor.read().ok().and_then(|g| g.clone());
 
         // Build clean conversation history from SQLite (NEVER polluting with reasoning or error blocks!)
-        let history_rows = self.sessions.list_messages(session_id, 200)?;
+        let history_rows = match self.sessions.list_messages(session_id, 200) {
+            Ok(rows) => rows,
+            Err(err) => {
+                self.sessions.finish_active_run(&request_id);
+                return Err(err);
+            }
+        };
         let is_first_turn = history_rows.len() <= 2;
         let session_system_prompt = gen_settings
             .get("systemPrompt")
@@ -409,7 +435,6 @@ impl ChatService {
                 prev.cancel.cancel();
             }
         }
-        self.sessions.register_active_run(&request_id, session_id);
 
         // Emit Zod-valid initial snapshot (`chat.stream.updated` + `chat.stream.activity`)
         let revision = Arc::new(AtomicU64::new(0));
@@ -469,10 +494,13 @@ impl ChatService {
                     );
                     req.raw_content = Some(raw_content_owned);
                     req.cancel = Some(cancel.clone());
+                    req.require_local_session_exists = true;
 
-                    // Incremental streaming chunk callback -> live `chat.stream.updated` snapshots
+                    // A09: Rich ACP session/update event callback -> live `chat.stream.updated`
+                    // snapshots + persisted reasoning/plan/tool_call blocks + Trace Inspector entries!
                     {
                         let state_cb = Arc::clone(&stream_state);
+                        let sessions_cb = Arc::clone(&sessions);
                         let events_cb = Arc::clone(&events);
                         let req_id_cb = req_id_clone.clone();
                         let sid_cb = sid.clone();
@@ -480,14 +508,27 @@ impl ChatService {
                         let pid_cb = provider_id.clone();
                         let mod_cb = model_id.clone();
                         let rev_cb = Arc::clone(&revision);
-                        req.on_chunk = Some(Arc::new(move |delta: &str| {
-                            if delta.is_empty() {
-                                return;
+                        req.on_event = Some(Arc::new(move |ev: AcpSessionEvent| {
+                            let (snapshot, tape_entries) = {
+                                let Ok(mut st) = state_cb.lock() else {
+                                    return;
+                                };
+                                st.apply_event(&mid_cb, ev)
+                            };
+                            for tape in tape_entries {
+                                let _ = sessions_cb.record_tool_tape_entry(
+                                    &sid_cb,
+                                    tape.kind,
+                                    &req_id_cb,
+                                    &mid_cb,
+                                    &tape.tool_call_id,
+                                    &tape.tool_name,
+                                    tape.status,
+                                    tape.duration_ms,
+                                    tape.error_summary.as_deref(),
+                                    tape.summary.as_deref(),
+                                );
                             }
-                            let snapshot = state_cb
-                                .lock()
-                                .ok()
-                                .map(|mut st| st.append_chunk(&mid_cb, delta));
                             if let Some(blocks) = snapshot {
                                 emit_stream_snapshot(
                                     &events_cb,
@@ -539,6 +580,29 @@ impl ChatService {
 
                     match runner(req).await {
                         Ok(outcome) => {
+                            let dangling_tapes = stream_state
+                                .lock()
+                                .ok()
+                                .map(|mut st| st.finalize_open_tool_calls(outcome.status))
+                                .unwrap_or_default();
+                            for tape in dangling_tapes {
+                                let _ = sessions.record_tool_tape_entry(
+                                    &sid,
+                                    tape.kind,
+                                    &req_id_clone,
+                                    &msg_id_clone,
+                                    &tape.tool_call_id,
+                                    &tape.tool_name,
+                                    tape.status,
+                                    tape.duration_ms,
+                                    tape.error_summary.as_deref(),
+                                    tape.summary.as_deref(),
+                                );
+                            }
+                            total_tool_calls = stream_state
+                                .lock()
+                                .map(|st| st.tool_call_count())
+                                .unwrap_or(0);
                             let (blocks, status, err) = finalize_acp_outcome_blocks(
                                 &stream_state,
                                 &msg_id_clone,
@@ -560,6 +624,29 @@ impl ChatService {
                             );
                         }
                         Err(err) => {
+                            let dangling_tapes = stream_state
+                                .lock()
+                                .ok()
+                                .map(|mut st| st.finalize_open_tool_calls(AcpPromptStatus::Error))
+                                .unwrap_or_default();
+                            for tape in dangling_tapes {
+                                let _ = sessions.record_tool_tape_entry(
+                                    &sid,
+                                    tape.kind,
+                                    &req_id_clone,
+                                    &msg_id_clone,
+                                    &tape.tool_call_id,
+                                    &tape.tool_name,
+                                    tape.status,
+                                    tape.duration_ms,
+                                    tape.error_summary.as_deref(),
+                                    tape.summary.as_deref(),
+                                );
+                            }
+                            total_tool_calls = stream_state
+                                .lock()
+                                .map(|st| st.tool_call_count())
+                                .unwrap_or(0);
                             let mut blocks = stream_state
                                 .lock()
                                 .ok()
@@ -568,15 +655,27 @@ impl ChatService {
                                     st.blocks.clone()
                                 })
                                 .unwrap_or_default();
+                            let (concise_err, diagnostic_detail) = format_concise_acp_error(&err);
+                            let display_err = if concise_err.is_empty() {
+                                err.clone()
+                            } else {
+                                concise_err
+                            };
                             final_status = "error".into();
-                            failure_error = Some(err.clone());
-                            blocks.push(json!({
+                            failure_error = Some(display_err.clone());
+                            let mut err_blk = json!({
                                 "id": format!("{msg_id_clone}-err"),
                                 "type": "error",
-                                "content": err,
+                                "content": display_err,
                                 "status": "error",
                                 "timestamp": now_ms(),
-                            }));
+                            });
+                            if let Some(detail) = diagnostic_detail {
+                                err_blk["extra"] = json!({
+                                    "diagnosticDetail": detail,
+                                });
+                            }
+                            blocks.push(err_blk);
                             completed_blocks = blocks;
                             emit_stream_snapshot(
                                 &events,
@@ -619,6 +718,8 @@ impl ChatService {
             }
 
             // Standard multi-step DeepChat LLM + tool loop (up to 24 rounds)
+            let initial_tool_mode = effective_tool_mode;
+            let initial_disabled_tools = disabled_tools;
             for step in 0..MAX_TOOL_LOOP_STEPS {
                 provider_rounds += 1;
                 let events_cb = Arc::clone(&events);
@@ -629,6 +730,48 @@ impl ChatService {
                 let mod_cb = model_id.clone();
                 let rev_cb = Arc::clone(&revision);
                 let prior_blocks_snapshot = completed_blocks.clone();
+
+                // T09: Compute the step's exact canonicalized allowed tool definitions from live
+                // session mode, capabilities, and disabledAgentTools so the outbound `tools` array
+                // and execution-time allowlist ALWAYS stay in lockstep.
+                let (step_tool_mode, _) = if step == 0 {
+                    (initial_tool_mode, "initial")
+                } else {
+                    sessions.resolve_effective_tool_mode(&sid)
+                };
+                let step_disabled_tools: HashSet<String> = if step == 0 {
+                    initial_disabled_tools.clone()
+                } else {
+                    load_session_disabled_tool_set(&sessions, &sid)
+                };
+                let step_allow_orch = sessions
+                    .is_orchestration_allowed(&sid, step_tool_mode)
+                    .is_ok();
+                let step_allow_img = sessions
+                    .resolve_image_generation_target(Some(&sid))
+                    .is_some();
+                let step_tools: Vec<ToolDefinition> = if !provided_tools.is_empty() {
+                    provided_tools.clone()
+                } else if let Some(ref lister) = tool_lister {
+                    lister(&sid, step_tool_mode)
+                } else {
+                    Vec::new()
+                }
+                .into_iter()
+                .filter(|t| {
+                    !crate::tools::is_tool_disabled(&t.name, &step_disabled_tools)
+                        && crate::tools::is_builtin_tool_allowed_for_mode(
+                            &t.name,
+                            step_tool_mode,
+                            step_allow_orch,
+                            step_allow_img,
+                        )
+                })
+                .collect();
+                let step_allowed_names: HashSet<String> = step_tools
+                    .iter()
+                    .flat_map(|t| [t.name.clone(), crate::tools::canonicalize_tool_name(&t.name)])
+                    .collect();
 
                 // Automatic memory recall before EACH model request (#2817):
                 // Uses the latest consumed user question so tool follow-ups keep the last
@@ -668,7 +811,7 @@ impl ChatService {
                         &provider_id,
                         &model_id,
                         &request_messages,
-                        &effective_tools,
+                        &step_tools,
                         &effective_params,
                         cancel.clone(),
                         |chunk| match chunk {
@@ -757,7 +900,7 @@ impl ChatService {
                     &json!({
                         "model": model_id,
                         "messageCount": request_messages.len(),
-                        "toolCount": effective_tools.len(),
+                        "toolCount": step_tools.len(),
                         "step": step + 1,
                     })
                     .to_string(),
@@ -844,16 +987,7 @@ impl ChatService {
                         let mut turn_cancelled = false;
                         for (tc_idx, tc) in completion.tool_calls.iter().enumerate() {
                             total_tool_calls += 1;
-                            let policy = tool_policy_checker
-                                .as_ref()
-                                .and_then(|checker| checker(&tc.name));
-                            let remember_key =
-                                tool_approval_remember_key(&tc.name, &tc.arguments);
-                            let already_remembered = remembered_tools
-                                .lock()
-                                .ok()
-                                .and_then(|g| g.get(&sid).map(|s| s.contains(&remember_key)))
-                                .unwrap_or(false);
+                            let canonical_name = crate::tools::canonicalize_tool_name(&tc.name);
                             let block_id = format!("{msg_id_clone}-tc-{step}-{tc_idx}");
                             let tc_started_ts = now_ms();
                             let tc_started_inst = std::time::Instant::now();
@@ -874,8 +1008,102 @@ impl ChatService {
                                 Some(&dispatch_summary),
                             );
 
-                            // T05: Native structured `ask_user` interaction flow
-                            if tc.name == "ask_user" {
+                            // T09: Execution-time allowlist & live session capability gating BEFORE
+                            // any user prompt (`ask_user`), permission gate, or tool executor call!
+                            let (live_mode, _) = sessions.resolve_effective_tool_mode(&sid);
+                            let live_disabled = load_session_disabled_tool_set(&sessions, &sid);
+                            let live_allow_orch = sessions
+                                .is_orchestration_allowed(&sid, live_mode)
+                                .is_ok();
+                            let live_allow_img = sessions
+                                .resolve_image_generation_target(Some(&sid))
+                                .is_some();
+                            let in_step_allowlist = step_allowed_names.contains(&tc.name)
+                                || step_allowed_names.contains(&canonical_name);
+                            let disabled_now =
+                                crate::tools::is_tool_disabled(&tc.name, &step_disabled_tools)
+                                    || crate::tools::is_tool_disabled(&tc.name, &live_disabled);
+                            let mode_cap_ok = crate::tools::is_builtin_tool_allowed_for_mode(
+                                &canonical_name,
+                                live_mode,
+                                live_allow_orch,
+                                live_allow_img,
+                            );
+
+                            if !in_step_allowlist || disabled_now || !mode_cap_ok {
+                                let dur_ms = tc_started_inst.elapsed().as_millis() as i64;
+                                let err_text = format!(
+                                    "Tool '{}' is disabled or unavailable in '{}' mode",
+                                    tc.name, live_mode
+                                );
+                                let rejected_json = json!({
+                                    "ok": false,
+                                    "isError": true,
+                                    "error": err_text,
+                                    "reason": "tool_disabled_or_unavailable",
+                                    "tool": canonical_name,
+                                    "requestedTool": tc.name,
+                                    "toolMode": live_mode,
+                                })
+                                .to_string();
+                                let _ = sessions.record_tool_tape_entry(
+                                    &sid,
+                                    "tool_result",
+                                    &req_id_clone,
+                                    &msg_id_clone,
+                                    &tc.id,
+                                    &tc.name,
+                                    "error",
+                                    Some(dur_ms),
+                                    Some(&err_text),
+                                    Some(&err_text),
+                                );
+                                completed_blocks.push(json!({
+                                    "id": block_id,
+                                    "type": "tool_call",
+                                    "status": "error",
+                                    "timestamp": tc_started_ts,
+                                    "tool_call": {
+                                        "id": tc.id,
+                                        "name": tc.name,
+                                        "params": tc.arguments,
+                                        "response": rejected_json,
+                                    }
+                                }));
+                                emit_stream_snapshot(
+                                    &events,
+                                    &req_id_clone,
+                                    &sid,
+                                    &msg_id_clone,
+                                    &provider_id,
+                                    &model_id,
+                                    &revision,
+                                    completed_blocks.clone(),
+                                );
+                                current_messages.push(ChatMessageInput {
+                                    role: "tool".into(),
+                                    content: rejected_json,
+                                    tool_call_id: Some(tc.id.clone()),
+                                    tool_calls: Vec::new(),
+                                });
+                                continue;
+                            }
+
+                            let policy = tool_policy_checker
+                                .as_ref()
+                                .and_then(|checker| {
+                                    checker(&canonical_name).or_else(|| checker(&tc.name))
+                                });
+                            let remember_key =
+                                tool_approval_remember_key(&canonical_name, &tc.arguments);
+                            let already_remembered = remembered_tools
+                                .lock()
+                                .ok()
+                                .and_then(|g| g.get(&sid).map(|s| s.contains(&remember_key)))
+                                .unwrap_or(false);
+
+                            // T05: Native structured `ask_user` interaction flow (handles canonical aliases)
+                            if canonical_name == "ask_user" {
                                 match parse_ask_user_questions(&tc.arguments) {
                                     Err(validation_err) => {
                                         let dur_ms = tc_started_inst.elapsed().as_millis() as i64;
@@ -925,6 +1153,7 @@ impl ChatService {
                                     Ok(questions) => {
                                         let decision = request_ask_user_interaction(
                                             &pending_interactions,
+                                            &sessions,
                                             &events,
                                             &req_id_clone,
                                             &sid,
@@ -949,6 +1178,18 @@ impl ChatService {
                                         let q_json = serde_json::to_string(&questions)
                                             .unwrap_or_else(|_| "[]".into());
                                         let first_q = questions.first();
+                                        let first_multi = first_q
+                                            .and_then(|q| q.get("multiSelect"))
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(false);
+                                        let first_custom = first_q
+                                            .and_then(|q| q.get("allowCustom"))
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(true);
+                                        let first_opts = first_q
+                                            .and_then(|q| q.get("options"))
+                                            .cloned()
+                                            .unwrap_or_else(|| json!([]));
 
                                         if decision.approved {
                                             let (answer_summary, response_json) =
@@ -990,18 +1231,36 @@ impl ChatService {
                                                     "params": tc.arguments,
                                                 },
                                                 "extra": {
+                                                    "toolCallId": tc.id,
+                                                    "runId": req_id_clone,
+                                                    "interactionStatus": "answered",
                                                     "needsUserAction": false,
                                                     "questionResolution": "replied",
                                                     "dimRequestId": req_id_clone,
                                                     "dimQuestions": q_json,
+                                                    "questions": questions,
                                                     "questionHeader": first_q.and_then(|q| q.get("header")).cloned().unwrap_or(Value::Null),
+                                                    "question": q_texts,
                                                     "questionText": q_texts,
-                                                    "questionOptions": first_q.and_then(|q| q.get("options")).cloned().unwrap_or_else(|| json!([])),
-                                                    "questionMultiple": first_q.and_then(|q| q.get("multiSelect")).and_then(Value::as_bool).unwrap_or(false),
-                                                    "questionCustom": first_q.and_then(|q| q.get("allowCustom")).and_then(Value::as_bool).unwrap_or(true),
+                                                    "options": first_opts,
+                                                    "questionOptions": first_opts,
+                                                    "multiSelect": first_multi,
+                                                    "questionMultiple": first_multi,
+                                                    "allowOther": first_custom,
+                                                    "questionCustom": first_custom,
                                                     "answerText": answer_summary,
                                                 }
                                             }));
+                                            // T13: Durably persist answered ask_user state immediately so a crash
+                                            // after submission preserves the user's answer without duplicating tool_result!
+                                            let settled_json = serde_json::to_string(&completed_blocks)
+                                                .unwrap_or_else(|_| "[]".into());
+                                            let _ = sessions.update_message_content(
+                                                &msg_id_clone,
+                                                &settled_json,
+                                                "pending",
+                                                None,
+                                            );
                                             emit_stream_snapshot(
                                                 &events,
                                                 &req_id_clone,
@@ -1069,17 +1328,33 @@ impl ChatService {
                                                     "params": tc.arguments,
                                                 },
                                                 "extra": {
+                                                    "toolCallId": tc.id,
+                                                    "runId": req_id_clone,
+                                                    "interactionStatus": "rejected",
                                                     "needsUserAction": false,
                                                     "questionResolution": "rejected",
                                                     "dimRequestId": req_id_clone,
                                                     "dimQuestions": q_json,
+                                                    "questions": questions,
                                                     "questionHeader": first_q.and_then(|q| q.get("header")).cloned().unwrap_or(Value::Null),
+                                                    "question": q_texts,
                                                     "questionText": q_texts,
-                                                    "questionOptions": first_q.and_then(|q| q.get("options")).cloned().unwrap_or_else(|| json!([])),
-                                                    "questionMultiple": first_q.and_then(|q| q.get("multiSelect")).and_then(Value::as_bool).unwrap_or(false),
-                                                    "questionCustom": first_q.and_then(|q| q.get("allowCustom")).and_then(Value::as_bool).unwrap_or(true),
+                                                    "options": first_opts,
+                                                    "questionOptions": first_opts,
+                                                    "multiSelect": first_multi,
+                                                    "questionMultiple": first_multi,
+                                                    "allowOther": first_custom,
+                                                    "questionCustom": first_custom,
                                                 }
                                             }));
+                                            let settled_json = serde_json::to_string(&completed_blocks)
+                                                .unwrap_or_else(|_| "[]".into());
+                                            let _ = sessions.update_message_content(
+                                                &msg_id_clone,
+                                                &settled_json,
+                                                "pending",
+                                                None,
+                                            );
                                             emit_stream_snapshot(
                                                 &events,
                                                 &req_id_clone,
@@ -1157,7 +1432,7 @@ impl ChatService {
                                 Some("ask") => permission_mode == "default" && !already_remembered,
                                 _ => {
                                     permission_mode == "default"
-                                        && !is_read_only_tool_call(&tc.name, &tc.arguments)
+                                        && !is_read_only_tool_call(&canonical_name, &tc.arguments)
                                         && !already_remembered
                                 }
                             };
@@ -1167,6 +1442,7 @@ impl ChatService {
                             } else {
                                 let decision = request_tool_approval(
                                     &pending_interactions,
+                                    &sessions,
                                     &events,
                                     &req_id_clone,
                                     &sid,
@@ -1268,45 +1544,45 @@ impl ChatService {
                                 running_snapshot,
                             );
 
-                            let (tool_status, tool_output, cancelled_during_exec) =
-                                if let Some(exec) = &tool_executor {
-                                    let args_val: Value = serde_json::from_str(&tc.arguments)
-                                        .unwrap_or_else(|_| json!({}));
-                                    let exec_fut = exec(
-                                        sid.clone(),
-                                        tc.id.clone(),
-                                        tc.name.clone(),
-                                        args_val,
-                                    );
-                                    tokio::select! {
-                                        _ = cancel.cancelled() => {
-                                            ("cancelled", "Tool execution cancelled".to_string(), true)
-                                        }
-                                        res = exec_fut => match res {
-                                            Ok(out) => ("success", out, false),
-                                            Err(err) => ("error", format!("Tool error: {err}"), false),
-                                        }
-                                    }
-                                } else {
-                                    (
-                                        "error",
-                                        format!(
-                                            "Tool `{}` is not registered in this runtime",
-                                            tc.name
-                                        ),
-                                        false,
-                                    )
-                                };
-
-                            let dur_ms = tc_started_inst.elapsed().as_millis() as i64;
-                            let (tape_err, tape_sum) = if tool_status == "success" {
-                                (
-                                    None,
-                                    Some(summarize_tool_result_metadata(&tc.name, &tool_output)),
-                                )
+                            let outcome = if let Some(exec) = &tool_executor {
+                                let args_val: Value = serde_json::from_str(&tc.arguments)
+                                    .unwrap_or_else(|_| json!({}));
+                                let exec_fut = exec(
+                                    sid.clone(),
+                                    tc.id.clone(),
+                                    canonical_name.clone(),
+                                    args_val,
+                                );
+                                tokio::select! {
+                                    _ = cancel.cancelled() => ToolExecOutcome {
+                                        status: "cancelled",
+                                        output: "Tool execution cancelled".to_string(),
+                                        is_error: true,
+                                        tape_error_summary: Some("Tool execution cancelled".to_string()),
+                                        tape_summary: Some("Tool execution cancelled".to_string()),
+                                        cancelled: true,
+                                    },
+                                    res = exec_fut => classify_tool_exec_result(&tc.name, res),
+                                }
                             } else {
-                                (Some(tool_output.as_str()), None)
+                                let msg = format!(
+                                    "Tool `{}` is not registered in this runtime",
+                                    tc.name
+                                );
+                                ToolExecOutcome {
+                                    status: "error",
+                                    output: msg.clone(),
+                                    is_error: true,
+                                    tape_error_summary: Some(msg.clone()),
+                                    tape_summary: Some(msg),
+                                    cancelled: false,
+                                }
                             };
+
+                            let tool_status = outcome.status;
+                            let tool_output = outcome.output;
+                            let cancelled_during_exec = outcome.cancelled;
+                            let dur_ms = tc_started_inst.elapsed().as_millis() as i64;
                             let _ = sessions.record_tool_tape_entry(
                                 &sid,
                                 "tool_result",
@@ -1316,12 +1592,12 @@ impl ChatService {
                                 &tc.name,
                                 tool_status,
                                 Some(dur_ms),
-                                tape_err,
-                                tape_sum.as_deref(),
+                                outcome.tape_error_summary.as_deref(),
+                                outcome.tape_summary.as_deref(),
                             );
 
                             let (display_output, llm_tool_content) =
-                                if tool_status == "success" {
+                                if !outcome.is_error && tool_status == "success" {
                                     let (clean_text, images) =
                                         extract_tool_result_images(&tc.name, &tool_output);
                                     if images.is_empty() {
@@ -1876,7 +2152,13 @@ impl ChatService {
                 };
 
                 let resumed = if let Some(entry) = entry_opt {
-                    let _ = &entry.kind;
+                    if entry.kind == "permission" {
+                        self.record_resolved_child_approval(
+                            &entry.session_id,
+                            &entry.tool_call_id,
+                            &entry.permission_request_id,
+                        );
+                    }
                     if approved && remember {
                         if let Ok(mut g) = self.remembered_tools_by_session.lock() {
                             g.entry(entry.session_id)
@@ -1963,6 +2245,13 @@ impl ChatService {
                 };
                 let dismissed = entry_opt
                     .map(|entry| {
+                        if entry.kind == "permission" {
+                            self.record_resolved_child_approval(
+                                &entry.session_id,
+                                &entry.tool_call_id,
+                                &entry.permission_request_id,
+                            );
+                        }
                         let _ = entry.tx.send(ToolInteractionDecision {
                             approved: false,
                             remember_for_session: false,
@@ -2236,13 +2525,84 @@ impl ChatService {
     }
 
     pub fn cancel_session_stream(&self, session_id: &str) -> bool {
-        if let Ok(mut g) = self.active_turns.lock() {
+        let cancelled = if let Ok(mut g) = self.active_turns.lock() {
             if let Some(t) = g.remove(session_id) {
                 t.cancel.cancel();
-                return true;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        // A22: Immediately unblock any pending permission/question interactions for this session
+        let pending_entries: Vec<PendingInteractionEntry> = self
+            .pending_interactions
+            .lock()
+            .ok()
+            .map(|mut g| {
+                let keys: Vec<String> = g
+                    .iter()
+                    .filter(|(_, e)| e.session_id == session_id)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                keys.into_iter().filter_map(|k| g.remove(&k)).collect()
+            })
+            .unwrap_or_default();
+        let unblocked = !pending_entries.is_empty();
+        for entry in pending_entries {
+            let _ = entry.tx.send(ToolInteractionDecision {
+                approved: false,
+                remember_for_session: false,
+                response_text: None,
+                answers: None,
+                cancelled: true,
+            });
+        }
+        cancelled || unblocked
+    }
+
+    fn record_resolved_child_approval(
+        &self,
+        session_id: &str,
+        tool_call_id: &str,
+        permission_request_id: &str,
+    ) {
+        if let Ok(mut g) = self.resolved_child_approvals.lock() {
+            let entries = g.entry(session_id.to_string()).or_default();
+            entries.push((tool_call_id.to_string(), permission_request_id.to_string()));
+            if entries.len() > 128 {
+                let excess = entries.len() - 128;
+                entries.drain(0..excess);
             }
         }
-        false
+    }
+
+    fn find_resolved_child_approval(
+        &self,
+        session_id: &str,
+        tool_call_id: Option<&str>,
+        permission_request_id: Option<&str>,
+    ) -> Option<(String, String)> {
+        let tid = tool_call_id.map(str::trim).filter(|s| !s.is_empty());
+        let pid = permission_request_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if tid.is_none() && pid.is_none() {
+            return None;
+        }
+        self.resolved_child_approvals.lock().ok().and_then(|g| {
+            g.get(session_id).and_then(|list| {
+                list.iter()
+                    .rev()
+                    .find(|(t, p)| {
+                        let t_ok = tid.is_none_or(|want| t == want);
+                        let p_ok = pid.is_none_or(|want| p == want);
+                        t_ok && p_ok
+                    })
+                    .cloned()
+            })
+        })
     }
 
     pub fn respond_child_permission_interaction(
@@ -2252,50 +2612,79 @@ impl ChatService {
         permission_request_id: Option<&str>,
         approved: bool,
         remember: bool,
-    ) -> bool {
-        let entry_opt = self.pending_interactions.lock().ok().and_then(|mut g| {
-            let key = if let Some(tid) = tool_call_id.filter(|s| !s.trim().is_empty()) {
-                g.get(tid)
-                    .filter(|e| e.session_id == child_session_id)
-                    .map(|_| tid.to_string())
-                    .or_else(|| {
-                        g.iter()
-                            .find(|(_, e)| {
-                                e.session_id == child_session_id && e.tool_call_id == tid
-                            })
-                            .map(|(k, _)| k.clone())
-                    })
-            } else if let Some(pid) = permission_request_id.filter(|s| !s.trim().is_empty()) {
-                g.iter()
-                    .find(|(_, e)| {
-                        e.session_id == child_session_id && e.permission_request_id == pid
-                    })
-                    .map(|(k, _)| k.clone())
-            } else {
-                g.iter()
-                    .find(|(_, e)| e.session_id == child_session_id && e.kind == "permission")
-                    .map(|(k, _)| k.clone())
-            };
-            key.and_then(|k| g.remove(&k))
-        });
+    ) -> ChildApprovalOutcome {
+        let want_tid = tool_call_id.map(str::trim).filter(|s| !s.is_empty());
+        let want_pid = permission_request_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let (entry_opt, had_any_pending_for_child) = self
+            .pending_interactions
+            .lock()
+            .ok()
+            .map(|mut g| {
+                let has_any = g
+                    .values()
+                    .any(|e| e.session_id == child_session_id && e.kind == "permission");
+                let key = if want_tid.is_some() || want_pid.is_some() {
+                    g.iter()
+                        .find(|(k, e)| {
+                            e.session_id == child_session_id
+                                && e.kind == "permission"
+                                && want_tid
+                                    .is_none_or(|tid| k.as_str() == tid || e.tool_call_id == tid)
+                                && want_pid.is_none_or(|pid| e.permission_request_id == pid)
+                        })
+                        .map(|(k, _)| k.clone())
+                } else {
+                    g.iter()
+                        .find(|(_, e)| e.session_id == child_session_id && e.kind == "permission")
+                        .map(|(k, _)| k.clone())
+                };
+                (key.and_then(|k| g.remove(&k)), has_any)
+            })
+            .unwrap_or((None, false));
+
         if let Some(entry) = entry_opt {
-            if approved && remember {
-                if let Ok(mut g) = self.remembered_tools_by_session.lock() {
-                    g.entry(entry.session_id)
-                        .or_default()
-                        .insert(entry.remember_key);
-                }
-            }
-            let _ = entry.tx.send(ToolInteractionDecision {
+            let resolved_tid = entry.tool_call_id.clone();
+            let resolved_pid = entry.permission_request_id.clone();
+            let send_res = entry.tx.send(ToolInteractionDecision {
                 approved,
                 remember_for_session: remember,
                 response_text: None,
                 answers: None,
                 cancelled: !approved,
             });
-            true
+            if send_res.is_ok() {
+                if approved && remember {
+                    if let Ok(mut g) = self.remembered_tools_by_session.lock() {
+                        g.entry(entry.session_id)
+                            .or_default()
+                            .insert(entry.remember_key);
+                    }
+                }
+                self.record_resolved_child_approval(child_session_id, &resolved_tid, &resolved_pid);
+                ChildApprovalOutcome::Resolved {
+                    tool_call_id: resolved_tid,
+                    permission_request_id: resolved_pid,
+                }
+            } else {
+                ChildApprovalOutcome::NoPendingApproval
+            }
+        } else if let Some((resolved_tid, resolved_pid)) =
+            self.find_resolved_child_approval(child_session_id, want_tid, want_pid)
+        {
+            ChildApprovalOutcome::AlreadyResolved {
+                tool_call_id: resolved_tid,
+                permission_request_id: resolved_pid,
+            }
+        } else if !had_any_pending_for_child {
+            ChildApprovalOutcome::NoPendingApproval
         } else {
-            false
+            ChildApprovalOutcome::NotFound {
+                requested_tool_call_id: want_tid.map(String::from),
+                requested_permission_request_id: want_pid.map(String::from),
+            }
         }
     }
 
@@ -2621,10 +3010,35 @@ fn drain_and_mark_steered_inputs(
     true
 }
 
+struct AcpTapeRecord {
+    kind: &'static str,
+    tool_call_id: String,
+    tool_name: String,
+    status: &'static str,
+    duration_ms: Option<i64>,
+    error_summary: Option<String>,
+    summary: Option<String>,
+}
+
+struct AcpTrackedToolCall {
+    block_idx: usize,
+    tool_call_id: String,
+    tool_name: String,
+    started_at: std::time::Instant,
+    dispatched_recorded: bool,
+    result_recorded: bool,
+    last_output: Option<String>,
+}
+
 struct AcpStreamState {
     blocks: Vec<Value>,
     content_block_seq: usize,
+    reasoning_block_seq: usize,
+    tool_block_seq: usize,
     active_content_idx: Option<usize>,
+    active_reasoning_idx: Option<usize>,
+    plan_block_idx: Option<usize>,
+    tool_calls: HashMap<(String, String), AcpTrackedToolCall>,
 }
 
 impl AcpStreamState {
@@ -2632,7 +3046,31 @@ impl AcpStreamState {
         Self {
             blocks: Vec::new(),
             content_block_seq: 0,
+            reasoning_block_seq: 0,
+            tool_block_seq: 0,
             active_content_idx: None,
+            active_reasoning_idx: None,
+            plan_block_idx: None,
+            tool_calls: HashMap::new(),
+        }
+    }
+
+    fn close_active_content(&mut self) {
+        if let Some(idx) = self.active_content_idx.take() {
+            if let Some(blk) = self.blocks.get_mut(idx) {
+                blk["status"] = json!("success");
+            }
+        }
+    }
+
+    fn close_active_reasoning(&mut self) {
+        if let Some(idx) = self.active_reasoning_idx.take() {
+            if let Some(blk) = self.blocks.get_mut(idx) {
+                blk["status"] = json!("success");
+                if let Some(rt) = blk.get_mut("reasoning_time").and_then(Value::as_object_mut) {
+                    rt.insert("end".into(), json!(now_ms()));
+                }
+            }
         }
     }
 
@@ -2640,6 +3078,7 @@ impl AcpStreamState {
         if chunk.is_empty() {
             return self.blocks.clone();
         }
+        self.close_active_reasoning();
         if let Some(idx) = self.active_content_idx {
             if let Some(blk) = self.blocks.get_mut(idx) {
                 if let Some(cur) = blk.get("content").and_then(Value::as_str) {
@@ -2665,12 +3104,339 @@ impl AcpStreamState {
         self.blocks.clone()
     }
 
-    fn push_permission_block(&mut self, action_block: Value) -> Vec<Value> {
-        if let Some(idx) = self.active_content_idx.take() {
+    fn append_thought(&mut self, msg_id: &str, chunk: &str) -> Vec<Value> {
+        if chunk.is_empty() {
+            return self.blocks.clone();
+        }
+        self.close_active_content();
+        let now = now_ms();
+        if let Some(idx) = self.active_reasoning_idx {
             if let Some(blk) = self.blocks.get_mut(idx) {
-                blk["status"] = json!("success");
+                if let Some(cur) = blk.get("content").and_then(Value::as_str) {
+                    let mut next = String::with_capacity(cur.len() + chunk.len());
+                    next.push_str(cur);
+                    next.push_str(chunk);
+                    blk["content"] = json!(next);
+                    if let Some(rt) = blk.get_mut("reasoning_time").and_then(Value::as_object_mut) {
+                        rt.insert("end".into(), json!(now));
+                    }
+                    return self.blocks.clone();
+                }
             }
         }
+        let seq = self.reasoning_block_seq;
+        self.reasoning_block_seq += 1;
+        let idx = self.blocks.len();
+        self.blocks.push(json!({
+            "id": format!("{msg_id}-r-{seq}"),
+            "type": "reasoning_content",
+            "content": chunk,
+            "status": "loading",
+            "timestamp": now,
+            "reasoning_time": { "start": now, "end": now },
+        }));
+        self.active_reasoning_idx = Some(idx);
+        self.blocks.clone()
+    }
+
+    fn apply_plan(&mut self, msg_id: &str, entries: Vec<Value>, raw: Value) -> Vec<Value> {
+        let now = now_ms();
+        let formatted = format_acp_plan_entries(&entries);
+        let all_done = !entries.is_empty()
+            && entries.iter().all(|e| {
+                matches!(
+                    e.get("status").and_then(Value::as_str),
+                    Some("completed" | "done")
+                )
+            });
+        let status = if all_done { "success" } else { "loading" };
+        let extra = json!({
+            "entries": entries,
+            "rawPlan": raw,
+        });
+        if let Some(idx) = self.plan_block_idx {
+            if let Some(blk) = self.blocks.get_mut(idx) {
+                blk["content"] = json!(formatted);
+                blk["status"] = json!(status);
+                blk["extra"] = extra;
+                return self.blocks.clone();
+            }
+        }
+        self.close_active_content();
+        self.close_active_reasoning();
+        let idx = self.blocks.len();
+        self.blocks.push(json!({
+            "id": format!("{msg_id}-plan-0"),
+            "type": "plan",
+            "content": formatted,
+            "status": status,
+            "timestamp": now,
+            "extra": extra,
+        }));
+        self.plan_block_idx = Some(idx);
+        self.blocks.clone()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_tool_call(
+        &mut self,
+        msg_id: &str,
+        remote_session_id: String,
+        tool_call_id: String,
+        title: Option<String>,
+        kind: Option<String>,
+        status: Option<String>,
+        raw_input: Option<Value>,
+        raw_output: Option<Value>,
+        content: Option<Value>,
+        locations: Option<Value>,
+    ) -> (Vec<Value>, Vec<AcpTapeRecord>) {
+        let mut tapes = Vec::new();
+        let key = (remote_session_id.clone(), tool_call_id.clone());
+        let params_str = format_acp_tool_params(raw_input.as_ref(), locations.as_ref());
+        let response_str = format_acp_tool_output(content.as_ref(), raw_output.as_ref());
+
+        let (block_status, terminal_trace_status): (&str, Option<&'static str>) =
+            match status.as_deref().map(str::trim) {
+                Some("completed") => ("success", Some("success")),
+                Some("failed" | "error") => ("error", Some("error")),
+                Some("cancelled" | "canceled") => ("denied", Some("cancelled")),
+                _ => ("loading", None),
+            };
+
+        if !self.tool_calls.contains_key(&key) {
+            self.close_active_content();
+            self.close_active_reasoning();
+            let seq = self.tool_block_seq;
+            self.tool_block_seq += 1;
+            let idx = self.blocks.len();
+            let tool_name = title
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| tool_call_id.clone());
+            let mut tc_obj = json!({
+                "id": tool_call_id,
+                "name": tool_name,
+                "params": params_str.clone().unwrap_or_default(),
+            });
+            if let Some(ref resp) = response_str {
+                tc_obj["response"] = json!(resp);
+            }
+            let mut extra = serde_json::Map::new();
+            extra.insert("acpRemoteSessionId".into(), json!(remote_session_id));
+            extra.insert("toolSource".into(), json!("acp"));
+            if let Some(ref k) = kind {
+                extra.insert("kind".into(), json!(k));
+            }
+            if let Some(ref locs) = locations {
+                extra.insert("locations".into(), locs.clone());
+            }
+            self.blocks.push(json!({
+                "id": format!("{msg_id}-acp-tc-{seq}"),
+                "type": "tool_call",
+                "status": block_status,
+                "timestamp": now_ms(),
+                "tool_call": tc_obj,
+                "extra": Value::Object(extra),
+            }));
+            self.tool_calls.insert(
+                key.clone(),
+                AcpTrackedToolCall {
+                    block_idx: idx,
+                    tool_call_id: tool_call_id.clone(),
+                    tool_name: tool_name.clone(),
+                    started_at: std::time::Instant::now(),
+                    dispatched_recorded: true,
+                    result_recorded: false,
+                    last_output: response_str.clone(),
+                },
+            );
+            tapes.push(AcpTapeRecord {
+                kind: "tool_call",
+                tool_call_id: tool_call_id.clone(),
+                tool_name,
+                status: "dispatched",
+                duration_ms: None,
+                error_summary: None,
+                summary: params_str.clone(),
+            });
+        } else if let Some(tracked) = self.tool_calls.get_mut(&key) {
+            if let Some(ref new_title) = title.as_ref().filter(|s| !s.is_empty()) {
+                tracked.tool_name = (*new_title).clone();
+            }
+            if let Some(ref resp) = response_str {
+                tracked.last_output = Some(resp.clone());
+            }
+            if let Some(blk) = self.blocks.get_mut(tracked.block_idx) {
+                if status.is_some() {
+                    blk["status"] = json!(block_status);
+                }
+                if let Some(tc_obj) = blk.get_mut("tool_call").and_then(Value::as_object_mut) {
+                    tc_obj.insert("name".into(), json!(tracked.tool_name));
+                    if let Some(ref p) = params_str {
+                        tc_obj.insert("params".into(), json!(p));
+                    }
+                    if let Some(ref resp) = response_str {
+                        let merged = match tc_obj.get("response").and_then(Value::as_str) {
+                            Some(prev)
+                                if !prev.is_empty()
+                                    && prev != resp
+                                    && !resp.starts_with(prev)
+                                    && terminal_trace_status.is_none() =>
+                            {
+                                format!("{prev}\n{resp}")
+                            }
+                            _ => resp.clone(),
+                        };
+                        tc_obj.insert("response".into(), json!(merged));
+                        tracked.last_output = Some(merged);
+                    }
+                }
+                if let Some(extra) = blk.get_mut("extra").and_then(Value::as_object_mut) {
+                    if let Some(ref k) = kind {
+                        extra.insert("kind".into(), json!(k));
+                    }
+                    if let Some(ref locs) = locations {
+                        extra.insert("locations".into(), locs.clone());
+                    }
+                }
+            }
+        }
+
+        if let Some(trace_st) = terminal_trace_status {
+            if let Some(tracked) = self.tool_calls.get_mut(&key) {
+                if !tracked.result_recorded {
+                    tracked.result_recorded = true;
+                    let dur_ms = tracked.started_at.elapsed().as_millis() as i64;
+                    let is_err = matches!(trace_st, "error" | "cancelled");
+                    let out_preview = tracked.last_output.clone();
+                    tapes.push(AcpTapeRecord {
+                        kind: "tool_result",
+                        tool_call_id: tracked.tool_call_id.clone(),
+                        tool_name: tracked.tool_name.clone(),
+                        status: trace_st,
+                        duration_ms: Some(dur_ms),
+                        error_summary: if is_err {
+                            out_preview
+                                .clone()
+                                .or_else(|| Some(format!("ACP tool `{}` {trace_st}", tracked.tool_name)))
+                        } else {
+                            None
+                        },
+                        summary: if !is_err { out_preview } else { None },
+                    });
+                }
+            }
+        }
+
+        (self.blocks.clone(), tapes)
+    }
+
+    fn apply_event(
+        &mut self,
+        msg_id: &str,
+        event: AcpSessionEvent,
+    ) -> (Option<Vec<Value>>, Vec<AcpTapeRecord>) {
+        match event {
+            AcpSessionEvent::MessageChunk { text } => {
+                if text.is_empty() {
+                    (None, Vec::new())
+                } else {
+                    (Some(self.append_chunk(msg_id, &text)), Vec::new())
+                }
+            }
+            AcpSessionEvent::ThoughtChunk { text } => {
+                if text.is_empty() {
+                    (None, Vec::new())
+                } else {
+                    (Some(self.append_thought(msg_id, &text)), Vec::new())
+                }
+            }
+            AcpSessionEvent::Plan { entries, raw } => {
+                (Some(self.apply_plan(msg_id, entries, raw)), Vec::new())
+            }
+            AcpSessionEvent::ToolCall {
+                remote_session_id,
+                tool_call_id,
+                title,
+                kind,
+                status,
+                raw_input,
+                raw_output,
+                content,
+                locations,
+                is_update: _,
+            } => {
+                let (blocks, tapes) = self.apply_tool_call(
+                    msg_id,
+                    remote_session_id,
+                    tool_call_id,
+                    title,
+                    kind,
+                    status,
+                    raw_input,
+                    raw_output,
+                    content,
+                    locations,
+                );
+                (Some(blocks), tapes)
+            }
+        }
+    }
+
+    fn finalize_open_tool_calls(&mut self, turn_status: AcpPromptStatus) -> Vec<AcpTapeRecord> {
+        let mut tapes = Vec::new();
+        let (fallback_blk_status, fallback_trace_status): (&str, &'static str) = match turn_status {
+            AcpPromptStatus::Completed => ("success", "success"),
+            AcpPromptStatus::Cancelled => ("denied", "cancelled"),
+            AcpPromptStatus::Refused | AcpPromptStatus::Error => ("error", "error"),
+        };
+        for tracked in self.tool_calls.values_mut() {
+            if !tracked.result_recorded {
+                tracked.result_recorded = true;
+                if let Some(blk) = self.blocks.get_mut(tracked.block_idx) {
+                    if blk.get("status").and_then(Value::as_str) == Some("loading") {
+                        blk["status"] = json!(fallback_blk_status);
+                    }
+                }
+                let dur_ms = tracked.started_at.elapsed().as_millis() as i64;
+                let is_err = matches!(fallback_trace_status, "error" | "cancelled");
+                tapes.push(AcpTapeRecord {
+                    kind: "tool_result",
+                    tool_call_id: tracked.tool_call_id.clone(),
+                    tool_name: tracked.tool_name.clone(),
+                    status: fallback_trace_status,
+                    duration_ms: Some(dur_ms),
+                    error_summary: if is_err {
+                        tracked.last_output.clone().or_else(|| {
+                            Some(format!(
+                                "ACP tool `{}` terminated with turn status `{}`",
+                                tracked.tool_name,
+                                turn_status.as_str()
+                            ))
+                        })
+                    } else {
+                        None
+                    },
+                    summary: if !is_err {
+                        tracked.last_output.clone()
+                    } else {
+                        None
+                    },
+                });
+            }
+            let _ = tracked.dispatched_recorded;
+        }
+        tapes
+    }
+
+    fn tool_call_count(&self) -> usize {
+        self.tool_calls.len()
+    }
+
+    fn push_permission_block(&mut self, action_block: Value) -> Vec<Value> {
+        self.close_active_content();
+        self.close_active_reasoning();
         self.blocks.push(action_block);
         self.blocks.clone()
     }
@@ -2700,10 +3466,13 @@ impl AcpStreamState {
     }
 
     fn finish_content_blocks(&mut self) {
-        self.active_content_idx = None;
+        self.close_active_content();
+        self.close_active_reasoning();
         for blk in &mut self.blocks {
-            if blk.get("type").and_then(Value::as_str) == Some("content")
-                && blk.get("status").and_then(Value::as_str) == Some("loading")
+            if matches!(
+                blk.get("type").and_then(Value::as_str),
+                Some("content" | "reasoning_content" | "plan")
+            ) && blk.get("status").and_then(Value::as_str) == Some("loading")
             {
                 blk["status"] = json!("success");
             }
@@ -2718,6 +3487,96 @@ impl AcpStreamState {
                     .is_some_and(|s| !s.is_empty())
         })
     }
+}
+
+fn format_acp_plan_entries(entries: &[Value]) -> String {
+    if entries.is_empty() {
+        return String::new();
+    }
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let content = entry
+                .get("content")
+                .or_else(|| entry.get("title"))
+                .or_else(|| entry.get("step"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let status = entry
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("pending");
+            let marker = match status {
+                "completed" | "done" => "[x]",
+                "in_progress" => "[-]",
+                _ => "[ ]",
+            };
+            Some(format!("- {marker} {content}"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn format_acp_tool_params(raw_input: Option<&Value>, locations: Option<&Value>) -> Option<String> {
+    if let Some(input) = raw_input.filter(|v| !v.is_null()) {
+        if let Some(s) = input.as_str() {
+            return Some(s.to_string());
+        }
+        return serde_json::to_string(input).ok();
+    }
+    if let Some(locs) = locations.and_then(Value::as_array).filter(|a| !a.is_empty()) {
+        return serde_json::to_string(&json!({ "locations": locs })).ok();
+    }
+    None
+}
+
+fn format_acp_tool_output(content: Option<&Value>, raw_output: Option<&Value>) -> Option<String> {
+    if let Some(c) = content.filter(|v| !v.is_null()) {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(s) = c.as_str() {
+            if !s.is_empty() {
+                parts.push(s.to_string());
+            }
+        } else if let Some(arr) = c.as_array() {
+            for item in arr {
+                if let Some(txt) = item
+                    .pointer("/content/text")
+                    .or_else(|| item.get("text"))
+                    .and_then(Value::as_str)
+                {
+                    if !txt.is_empty() {
+                        parts.push(txt.to_string());
+                    }
+                } else if item.get("type").and_then(Value::as_str) == Some("diff") {
+                    let p = item.get("path").and_then(Value::as_str).unwrap_or("");
+                    parts.push(format!("diff: {p}"));
+                } else if let Some(s) = item.as_str() {
+                    if !s.is_empty() {
+                        parts.push(s.to_string());
+                    }
+                }
+            }
+        } else if let Some(txt) = c
+            .pointer("/content/text")
+            .or_else(|| c.get("text"))
+            .and_then(Value::as_str)
+        {
+            if !txt.is_empty() {
+                parts.push(txt.to_string());
+            }
+        }
+        if !parts.is_empty() {
+            return Some(parts.join("\n"));
+        }
+    }
+    if let Some(ro) = raw_output.filter(|v| !v.is_null()) {
+        if let Some(s) = ro.as_str() {
+            return Some(s.to_string());
+        }
+        return serde_json::to_string(ro).ok();
+    }
+    None
 }
 
 struct AcpPendingCleanupGuard {
@@ -2756,22 +3615,66 @@ fn resolve_acp_agent_id(agent_id: &str, model_id: &str) -> String {
     }
 }
 
-fn format_acp_outcome_error(outcome: &AcpPromptOutcome, fallback: &str) -> String {
-    let base = outcome
+fn format_acp_outcome_error(
+    outcome: &AcpPromptOutcome,
+    fallback: &str,
+) -> (String, Option<String>) {
+    let base_raw = outcome
         .error
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(fallback);
-    match outcome
+    let (base_concise, base_detail) = format_concise_acp_error(base_raw);
+    let stderr_raw = outcome
         .stderr_summary
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(stderr) if !base.contains(stderr) => format!("{base}\n{stderr}"),
-        _ => base.to_string(),
+        .filter(|s| !s.is_empty());
+
+    let mut headline = if base_concise.is_empty() {
+        fallback.to_string()
+    } else {
+        base_concise
+    };
+    let mut detail = base_detail;
+
+    if let Some(stderr) = stderr_raw {
+        let (stderr_concise, stderr_detail) = format_concise_acp_error(stderr);
+        if !stderr_concise.is_empty() && !headline.contains(&stderr_concise) {
+            headline = format!("{headline}: {stderr_concise}");
+        }
+        if stderr_detail.is_some() || stderr != stderr_concise {
+            detail = Some(stderr.to_string());
+        }
     }
+
+    (headline, detail)
+}
+
+fn has_visible_acp_output(blocks: &[Value]) -> bool {
+    blocks.iter().any(|b| {
+        let btype = b.get("type").and_then(Value::as_str).unwrap_or("");
+        let is_notice = b
+            .pointer("/extra/acpNotice")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if is_notice {
+            return false;
+        }
+        match btype {
+            "content" => b
+                .get("content")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty()),
+            "tool_call" | "plan" | "image" | "action" => true,
+            "reasoning_content" => b
+                .get("content")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty()),
+            _ => false,
+        }
+    })
 }
 
 fn finalize_acp_outcome_blocks(
@@ -2813,7 +3716,7 @@ fn finalize_acp_outcome_blocks(
         );
     }
 
-    if !has_streamed_content && !outcome.text.is_empty() {
+    if !has_streamed_content && !outcome.text.trim().is_empty() {
         blocks.push(json!({
             "id": format!("{msg_id}-c-0"),
             "type": "content",
@@ -2825,62 +3728,96 @@ fn finalize_acp_outcome_blocks(
 
     match outcome.status {
         AcpPromptStatus::Completed => {
-            if !has_streamed_content && outcome.text.is_empty() && blocks.is_empty() {
+            // A20: Preserve valid tool-only, plan-only, reasoning-only, or text replies as `sent`.
+            // When genuinely NO visible output exists (empty or whitespace-only text AND zero
+            // visible tool/plan/reasoning/image/action blocks), NEVER fabricate a blank
+            // `content: "", status: "success"` block — emit an explicit empty-output error notice!
+            if !has_visible_acp_output(&blocks) {
+                blocks.retain(|b| {
+                    b.get("type").and_then(Value::as_str) != Some("content")
+                        || b.pointer("/extra/acpNotice")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                });
+                let empty_msg =
+                    "ACP agent finished the turn without producing any output. You can retry the message."
+                        .to_string();
                 blocks.push(json!({
-                    "id": format!("{msg_id}-c-0"),
-                    "type": "content",
-                    "content": "",
-                    "status": "success",
+                    "id": format!("{msg_id}-empty"),
+                    "type": "error",
+                    "content": empty_msg,
+                    "status": "error",
                     "timestamp": now_ms(),
+                    "extra": {
+                        "acpStatus": "empty_output",
+                        "emptyOutput": true,
+                        "stopReason": outcome.stop_reason,
+                        "remoteSessionId": outcome.remote_session_id,
+                    }
                 }));
+                return (blocks, "error".into(), Some(empty_msg));
             }
             (blocks, "sent".into(), None)
         }
         AcpPromptStatus::Refused => {
-            let err_msg = format_acp_outcome_error(outcome, "ACP agent refused the prompt");
+            let (err_msg, detail) =
+                format_acp_outcome_error(outcome, "ACP agent refused the prompt");
+            let mut extra = json!({
+                "acpStatus": outcome.status.as_str(),
+                "stopReason": outcome.stop_reason,
+                "remoteSessionId": outcome.remote_session_id,
+            });
+            if let Some(d) = detail {
+                extra["diagnosticDetail"] = json!(d);
+            }
             blocks.push(json!({
                 "id": format!("{msg_id}-err"),
                 "type": "error",
                 "content": err_msg,
                 "status": "error",
                 "timestamp": now_ms(),
-                "extra": {
-                    "acpStatus": outcome.status.as_str(),
-                    "stopReason": outcome.stop_reason,
-                    "remoteSessionId": outcome.remote_session_id,
-                }
+                "extra": extra,
             }));
             (blocks, "error".into(), Some(err_msg))
         }
         AcpPromptStatus::Cancelled => {
-            let err_msg = format_acp_outcome_error(outcome, "ACP prompt was cancelled");
+            let (err_msg, detail) =
+                format_acp_outcome_error(outcome, "ACP prompt was cancelled");
+            let mut extra = json!({
+                "acpStatus": outcome.status.as_str(),
+                "stopReason": outcome.stop_reason,
+                "remoteSessionId": outcome.remote_session_id,
+            });
+            if let Some(d) = detail {
+                extra["diagnosticDetail"] = json!(d);
+            }
             blocks.push(json!({
                 "id": format!("{msg_id}-err"),
                 "type": "error",
                 "content": err_msg,
                 "status": "error",
                 "timestamp": now_ms(),
-                "extra": {
-                    "acpStatus": outcome.status.as_str(),
-                    "stopReason": outcome.stop_reason,
-                    "remoteSessionId": outcome.remote_session_id,
-                }
+                "extra": extra,
             }));
             (blocks, "error".into(), Some(err_msg))
         }
         AcpPromptStatus::Error => {
-            let err_msg = format_acp_outcome_error(outcome, "ACP prompt failed");
+            let (err_msg, detail) = format_acp_outcome_error(outcome, "ACP prompt failed");
+            let mut extra = json!({
+                "acpStatus": outcome.status.as_str(),
+                "stopReason": outcome.stop_reason,
+                "remoteSessionId": outcome.remote_session_id,
+            });
+            if let Some(d) = detail {
+                extra["diagnosticDetail"] = json!(d);
+            }
             blocks.push(json!({
                 "id": format!("{msg_id}-err"),
                 "type": "error",
                 "content": err_msg,
                 "status": "error",
                 "timestamp": now_ms(),
-                "extra": {
-                    "acpStatus": outcome.status.as_str(),
-                    "stopReason": outcome.stop_reason,
-                    "remoteSessionId": outcome.remote_session_id,
-                }
+                "extra": extra,
             }));
             (blocks, "error".into(), Some(err_msg))
         }
@@ -3124,6 +4061,7 @@ async fn await_acp_permission_decision(
 #[allow(clippy::too_many_arguments)]
 async fn request_tool_approval(
     pending: &Arc<Mutex<HashMap<String, PendingInteractionEntry>>>,
+    sessions: &Arc<SessionService>,
     events: &CoreEventSink,
     request_id: &str,
     session_id: &str,
@@ -3169,6 +4107,9 @@ async fn request_tool_approval(
             "params": tc.arguments,
         },
         "extra": {
+            "toolCallId": tc.id,
+            "runId": request_id,
+            "interactionStatus": "pending",
             "needsUserAction": true,
             "permissionRequestId": perm_req_id,
             "permissionRequest": perm_request_meta.to_string(),
@@ -3178,6 +4119,9 @@ async fn request_tool_approval(
             "rememberable": !matches!(tc.name.as_str(), "schedule" | "wait" | "wakeup" | "image_generate"),
         }
     }));
+    // T13: Persist pending permission prompt durably before awaiting user input.
+    let persisted_json = serde_json::to_string(&live_blocks).unwrap_or_else(|_| "[]".into());
+    let _ = sessions.update_message_content(message_id, &persisted_json, "pending", None);
     emit_stream_snapshot(
         events,
         request_id,
@@ -3215,6 +4159,7 @@ async fn request_tool_approval(
 #[allow(clippy::too_many_arguments)]
 async fn request_ask_user_interaction(
     pending: &Arc<Mutex<HashMap<String, PendingInteractionEntry>>>,
+    sessions: &Arc<SessionService>,
     events: &CoreEventSink,
     request_id: &str,
     session_id: &str,
@@ -3251,6 +4196,18 @@ async fn request_ask_user_interaction(
         .join("\n");
     let q_json = serde_json::to_string(questions).unwrap_or_else(|_| "[]".into());
     let first_q = questions.first();
+    let first_multi = first_q
+        .and_then(|q| q.get("multiSelect"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let first_custom = first_q
+        .and_then(|q| q.get("allowCustom"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let first_opts = first_q
+        .and_then(|q| q.get("options"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
 
     let mut live_blocks = prior_blocks.to_vec();
     live_blocks.push(json!({
@@ -3277,17 +4234,28 @@ async fn request_ask_user_interaction(
             "params": tc.arguments,
         },
         "extra": {
+            "toolCallId": tc.id,
+            "runId": request_id,
+            "interactionStatus": "pending",
             "needsUserAction": true,
             "questionResolution": "asked",
             "dimRequestId": request_id,
             "dimQuestions": q_json,
+            "questions": questions,
             "questionHeader": first_q.and_then(|q| q.get("header")).cloned().unwrap_or(Value::Null),
+            "question": q_texts,
             "questionText": q_texts,
-            "questionOptions": first_q.and_then(|q| q.get("options")).cloned().unwrap_or_else(|| json!([])),
-            "questionMultiple": first_q.and_then(|q| q.get("multiSelect")).and_then(Value::as_bool).unwrap_or(false),
-            "questionCustom": first_q.and_then(|q| q.get("allowCustom")).and_then(Value::as_bool).unwrap_or(true),
+            "options": first_opts,
+            "questionOptions": first_opts,
+            "multiSelect": first_multi,
+            "questionMultiple": first_multi,
+            "allowOther": first_custom,
+            "questionCustom": first_custom,
         }
     }));
+    // T13: Persist structured pending ask_user snapshot durably to SQLite BEFORE waiting for input!
+    let persisted_json = serde_json::to_string(&live_blocks).unwrap_or_else(|_| "[]".into());
+    let _ = sessions.update_message_content(message_id, &persisted_json, "pending", None);
     emit_stream_snapshot(
         events,
         request_id,
@@ -3613,6 +4581,135 @@ fn summarize_tool_dispatch_metadata(tool_name: &str, raw_args: &str) -> String {
         format!("{tool_name}()")
     } else {
         format!("{tool_name}({})", keys.join(", "))
+    }
+}
+
+fn load_session_disabled_tool_set(
+    sessions: &Arc<SessionService>,
+    session_id: &str,
+) -> HashSet<String> {
+    let raw: Vec<String> = sessions
+        .get_session(session_id)
+        .ok()
+        .flatten()
+        .and_then(|s| s.get("disabledAgentTools").and_then(Value::as_array).cloned())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    crate::tools::canonicalize_disabled_tool_names(&raw)
+        .into_iter()
+        .collect()
+}
+
+/// B05: Separates transport success (`Ok(String)`) from structured operational failure
+/// (`ok: false` or `isError: true`) while preserving the full structured JSON payload for the LLM
+/// and emitting a redacted, non-secret failure summary for Trace Inspector.
+fn classify_tool_exec_result(tool_name: &str, res: Result<String, String>) -> ToolExecOutcome {
+    match res {
+        Ok(out) => {
+            let parsed = serde_json::from_str::<Value>(&out).ok();
+            let structured_error = parsed.as_ref().is_some_and(|v| {
+                v.get("ok").and_then(Value::as_bool) == Some(false)
+                    || v.get("isError").and_then(Value::as_bool) == Some(true)
+            });
+            if structured_error {
+                let summary = parsed
+                    .as_ref()
+                    .map(|v| summarize_structured_tool_failure(tool_name, v))
+                    .unwrap_or_else(|| format!("{tool_name} failed"));
+                ToolExecOutcome {
+                    status: "error",
+                    output: out,
+                    is_error: true,
+                    tape_error_summary: Some(summary.clone()),
+                    tape_summary: Some(summary),
+                    cancelled: false,
+                }
+            } else {
+                let summary = summarize_tool_result_metadata(tool_name, &out);
+                ToolExecOutcome {
+                    status: "success",
+                    output: out,
+                    is_error: false,
+                    tape_error_summary: None,
+                    tape_summary: Some(summary),
+                    cancelled: false,
+                }
+            }
+        }
+        Err(err) => {
+            let redacted = crate::sessions::redact_tape_text(&err, 220);
+            let summary = format!("{tool_name} failed: {redacted}");
+            ToolExecOutcome {
+                status: "error",
+                output: format!("Tool error: {err}"),
+                is_error: true,
+                tape_error_summary: Some(summary.clone()),
+                tape_summary: Some(summary),
+                cancelled: false,
+            }
+        }
+    }
+}
+
+/// Builds a concise, secret-safe failure summary from a structured tool JSON payload.
+/// Never reads raw `actual` or `expected` text fields (protecting password/sensitive inputs).
+fn summarize_structured_tool_failure(tool_name: &str, val: &Value) -> String {
+    if let Some(sum) = val
+        .get("summary")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return crate::sessions::redact_tape_text(sum, 240);
+    }
+    if let Some(err) = val
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let redacted = crate::sessions::redact_tape_text(err, 200);
+        if redacted.starts_with(tool_name) {
+            return redacted;
+        }
+        return format!("{tool_name} failed: {redacted}");
+    }
+    let status = val
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let reason = val
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let lengths = match (
+        val.get("actualLength").and_then(Value::as_u64),
+        val.get("expectedLength").and_then(Value::as_u64),
+    ) {
+        (Some(a), Some(e)) => Some(format!("actualLength={a}, expectedLength={e}")),
+        _ => None,
+    };
+    let mut parts = Vec::new();
+    if let Some(st) = status {
+        parts.push(format!("[{st}]"));
+    }
+    if let Some(r) = reason {
+        parts.push(format!("({r})"));
+    }
+    if let Some(l) = lengths {
+        parts.push(l);
+    }
+    if parts.is_empty() {
+        format!("{tool_name} failed")
+    } else {
+        format!("{tool_name} failed {}", parts.join(" "))
     }
 }
 
@@ -4347,5 +5444,64 @@ mod tests {
         );
         assert!(img_desc.contains("cost"));
         assert_eq!(img_meta["costConfirmation"], true);
+    }
+
+    #[test]
+    fn b05_classify_tool_exec_result_distinguishes_structured_errors_and_never_leaks_secrets() {
+        let partial = classify_tool_exec_result(
+            "yo_browser_type",
+            Ok(json!({
+                "ok": false,
+                "isError": true,
+                "status": "partial",
+                "actualLength": 2,
+                "expectedLength": 5,
+                "actual": "12",
+                "expected": "12345",
+                "reason": "maxlength_or_truncated",
+                "summary": "Input truncated (2/5 chars)"
+            })
+            .to_string()),
+        );
+        assert_eq!(partial.status, "error");
+        assert!(partial.is_error);
+        assert_eq!(
+            partial.tape_summary.as_deref(),
+            Some("Input truncated (2/5 chars)")
+        );
+        assert!(partial.output.contains("\"status\":\"partial\""));
+
+        // Fallback summary when `summary` & `error` are absent MUST NOT read raw `actual`/`expected`!
+        let fallback_pw = classify_tool_exec_result(
+            "yo_browser_type",
+            Ok(json!({
+                "ok": false,
+                "status": "not_written",
+                "actualLength": 0,
+                "expectedLength": 12,
+                "expected": "TopSecretPass!",
+                "reason": "readonly_or_disabled"
+            })
+            .to_string()),
+        );
+        assert_eq!(fallback_pw.status, "error");
+        assert!(fallback_pw.is_error);
+        let sum = fallback_pw.tape_summary.as_deref().unwrap_or("");
+        assert!(!sum.contains("TopSecretPass!"));
+        assert!(!sum.contains("succeeded"));
+        assert!(sum.contains("not_written"));
+
+        let ok_res = classify_tool_exec_result(
+            "yo_browser_type",
+            Ok(json!({
+                "ok": true,
+                "isError": false,
+                "status": "written",
+                "summary": "yo_browser_type wrote 3/3 chars"
+            })
+            .to_string()),
+        );
+        assert_eq!(ok_res.status, "success");
+        assert!(!ok_res.is_error);
     }
 }

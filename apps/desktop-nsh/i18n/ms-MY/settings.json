@@ -1846,7 +1846,12 @@
       "credentialConfigured": "Kelayakan dikonfigurasikan",
       "credentialMemoryOnly": "Kelayakan ini disimpan dalam memori sahaja dan akan hilang apabila DeepChat ditutup.",
       "credentialRemoveError": "Gagal mengalih keluar kelayakan terlindung",
-      "credentialSaveError": "Gagal menyimpan kelayakan terlindung"
+      "credentialSaveError": "Gagal menyimpan kelayakan terlindung",
+      "apiKeyRequiredStatus": "Kunci API diperlukan",
+      "apiKeyRequiredHint": "Masukkan kunci API yang sah untuk {field} dan simpan untuk mendayakan perkhidmatan ini.",
+      "apiKeyEmptyError": "Masukkan kunci API untuk {field} sebelum meneruskan.",
+      "apiKeyPlaceholderError": "Gantikan nilai pemegang tempat dengan kunci API sebenar untuk {field}.",
+      "apiKeyWhitespaceError": "Kunci API untuk {field} tidak boleh mengandungi ruang."
     },
     "deleteServer": "Padam pelayan",
     "editServer": "Edit pelayan",

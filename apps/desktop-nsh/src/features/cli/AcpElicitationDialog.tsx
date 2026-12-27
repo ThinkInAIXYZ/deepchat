@@ -8,6 +8,7 @@ import type {
 import { isValidElicitationFormat } from '@shared/types/elicitation'
 import { createAcpExtensionsClient } from '../../api'
 import { coreStatus } from '../../api'
+import { activeSessionId } from '../../stores/sessionStore'
 import { Badge, Button, Checkbox, Dialog, InlineError, Input, RadioGroup, tr } from '../../ui'
 
 function orderFields(fields: AcpElicitationField[]): AcpElicitationField[] {
@@ -186,7 +187,20 @@ export function AcpElicitationDialog() {
 
   const submittedIds = new Set<string>()
   let refreshSequence = 0
+  let lastSnapshotVersion = -1
   let hydratedCoreReady = false
+  let lastSeenSessionId: string | null = activeSessionId()
+
+  const clearAllState = () => {
+    refreshSequence += 1
+    lastSnapshotVersion = -1
+    submittedIds.clear()
+    requests.set([])
+    valuesById.set({})
+    fieldErrorsById.set({})
+    submitErrorById.set({})
+    busyIds.set({})
+  }
 
   const pruneRequestState = (requestId: string) => {
     valuesById.update((map) => {
@@ -221,10 +235,22 @@ export function AcpElicitationDialog() {
     try {
       const snapshot = await createAcpExtensionsClient().listElicitations()
       if (seq !== refreshSequence) return
+      if (typeof snapshot?.version === 'number') {
+        if (snapshot.version < lastSnapshotVersion) return
+        lastSnapshotVersion = snapshot.version
+      }
       const nextList = Array.isArray(snapshot?.requests) ? snapshot.requests : []
+      const serverIds = new Set(nextList.map((entry) => entry.requestId))
+      for (const submittedId of Array.from(submittedIds)) {
+        if (!serverIds.has(submittedId)) {
+          submittedIds.delete(submittedId)
+        }
+      }
       const now = Date.now()
       const activeList = nextList.filter(
-        (entry) => entry.expiresAt === undefined || entry.expiresAt > now
+        (entry) =>
+          !submittedIds.has(entry.requestId) &&
+          (entry.expiresAt === undefined || entry.expiresAt > now)
       )
       requests.set(activeList)
 
@@ -232,7 +258,6 @@ export function AcpElicitationDialog() {
       for (const existingId of Object.keys(valuesById())) {
         if (!activeIds.has(existingId)) {
           pruneRequestState(existingId)
-          submittedIds.delete(existingId)
         }
       }
       valuesById.update((map) => {
@@ -258,9 +283,7 @@ export function AcpElicitationDialog() {
     })
     cleanup(() => {
       offChanged()
-      valuesById.set({})
-      fieldErrorsById.set({})
-      submitErrorById.set({})
+      clearAllState()
     })
   } catch {
     // standalone preview/test mode
@@ -270,9 +293,20 @@ export function AcpElicitationDialog() {
     const ready = coreStatus().state === 'ready'
     if (ready && !hydratedCoreReady) {
       hydratedCoreReady = true
+      lastSnapshotVersion = -1
       queueMicrotask(() => void refresh())
     } else if (!ready) {
       hydratedCoreReady = false
+      queueMicrotask(() => clearAllState())
+    }
+  })
+
+  effect(() => {
+    const sid = activeSessionId()
+    if (sid === lastSeenSessionId) return
+    lastSeenSessionId = sid
+    if (coreStatus().state === 'ready') {
+      queueMicrotask(() => void refresh())
     }
   })
 

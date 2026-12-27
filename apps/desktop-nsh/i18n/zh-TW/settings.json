@@ -1462,7 +1462,12 @@
       "credentialConfigured": "憑證已設定",
       "credentialMemoryOnly": "此憑證僅儲存在記憶體中，結束 DeepChat 後會遺失。",
       "credentialRemoveError": "移除受保護憑證失敗",
-      "credentialSaveError": "儲存受保護憑證失敗"
+      "credentialSaveError": "儲存受保護憑證失敗",
+      "apiKeyRequiredStatus": "需要 API 金鑰",
+      "apiKeyRequiredHint": "請輸入 {field} 的有效 API 金鑰並儲存，以啟用此服務。",
+      "apiKeyEmptyError": "請先輸入 {field} 的 API 金鑰後再繼續。",
+      "apiKeyPlaceholderError": "請將預留位置替換為 {field} 的真實 API 金鑰。",
+      "apiKeyWhitespaceError": "{field} 的 API 金鑰不可包含空白。"
     },
     "deleteServer": "刪除伺服器",
     "editServer": "編輯伺服器",

@@ -87,7 +87,7 @@
       },
       "descriptions": {
         "agent": "Gunakan set alat Agent standard.",
-        "code": "Gabungkan alat yang didayakan melalui kod.",
+        "code": "Meluaskan mod Agent dengan alat delegasi, pencabangan, penjejakan matlamat dan kelulusan ahli apabila disokong oleh sesi.",
         "minimal": "Permudahkan operasi fail sambil mengekalkan alat lain yang didayakan."
       },
       "useModelDefault": "Gunakan lalai model",

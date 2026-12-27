@@ -195,7 +195,11 @@ export const toolsListDefinitionsRoute = defineRouteContract({
     chatMode: z.enum(['agent', 'acp agent']).optional(),
     supportsVision: z.boolean().optional(),
     agentWorkspacePath: z.string().nullable().optional(),
-    conversationId: z.string().optional()
+    conversationId: z.string().optional(),
+    toolMode: z.enum(['agent', 'code', 'minimal']).optional(),
+    agentId: z.string().optional(),
+    providerId: z.string().optional(),
+    modelId: z.string().optional()
   }),
   output: z.object({
     tools: z.array(MCPToolDefinitionSchema)

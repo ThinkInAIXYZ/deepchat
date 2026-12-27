@@ -3,30 +3,28 @@ import { Button as BaseButton } from 'nsh/base'
 import { AVAILABLE_TOOL_MODES, type ToolMode } from '@shared/toolMode'
 import type { MCPServerConfig, MCPToolDefinition } from '@shared/types/mcp'
 import type { PluginListItem } from '@shared/types/plugin'
-import {
-  coreStatus,
-  createMcpClient,
-  createPluginClient,
-  createSkillClient,
-  createToolClient
-} from '../../api'
+import { coreStatus, createMcpClient, createPluginClient, createSkillClient } from '../../api'
 import { openSettingsSection } from '../../stores/app'
 import { isActiveStreaming } from '../../stores/chatStreamStore'
 import {
   activeDisabledAgentTools,
   activePendingDisabledAgentTools,
   activeToolModeOverride,
+  getConfigurableAgentToolDefinitions,
   hydrateSessionDisabledAgentTools,
   hydrateSessionToolMode,
   normalizeDisabledAgentToolNames,
   resolvedActiveToolMode,
+  selectedModelId,
+  selectedProviderId,
   setActiveAgentToolGroupEnabled,
   setActiveToolMode,
   toggleActiveAgentTool,
   toolModeError,
-  toolModeSaving
+  toolModeSaving,
+  waitPendingToolModeUpdate
 } from '../../stores/modelCatalogStore'
-import { selectedProjectPath } from '../../stores/projectStore'
+import { selectedAgentId, selectedProjectPath } from '../../stores/projectStore'
 import { activeSession, activeSessionId } from '../../stores/sessionStore'
 import { Badge, Icon, Spinner, Switch, tr } from '../../ui'
 
@@ -177,7 +175,25 @@ export function ComposerToolsConfigSection(props: ComposerToolsConfigSectionProp
   const isGroupPending = (group: ToolGroup): boolean =>
     group.items.some((item) => isToolPending(item.toolName))
 
-  const loadAll = async (sid: string | null, wsPath: string | null) => {
+  interface ToolConfigLoadContext {
+    sid: string | null
+    wsPath: string | null
+    mode: ToolMode
+    agentId: string
+    providerId: string
+    modelId: string
+  }
+
+  const currentLoadContext = (): ToolConfigLoadContext => ({
+    sid: activeSessionId(),
+    wsPath: workspacePath(),
+    mode: resolvedActiveToolMode(),
+    agentId: selectedAgentId(),
+    providerId: selectedProviderId(),
+    modelId: selectedModelId()
+  })
+
+  const loadAll = async (req: ToolConfigLoadContext) => {
     const tokenId = ++latestLoadToken
 
     if (coreStatus().state !== 'ready') {
@@ -193,7 +209,11 @@ export function ComposerToolsConfigSection(props: ComposerToolsConfigSectionProp
     toolsLoading.set(true)
     mcpLoading.set(true)
 
-    const toolClient = createToolClient()
+    if (req.sid) {
+      await waitPendingToolModeUpdate(req.sid)
+      if (tokenId !== latestLoadToken || !props.open) return
+    }
+
     const mcpClient = createMcpClient()
     const pluginClient = createPluginClient()
 
@@ -207,13 +227,21 @@ export function ComposerToolsConfigSection(props: ComposerToolsConfigSectionProp
       mcpToolsRes,
       pluginsRes
     ] = await Promise.allSettled([
-      toolClient.getConfigurableAgentToolDefinitions({
+      getConfigurableAgentToolDefinitions({
         chatMode: 'agent',
-        conversationId: sid ?? undefined,
-        agentWorkspacePath: wsPath
+        conversationId: req.sid ?? undefined,
+        agentWorkspacePath: req.wsPath,
+        ...(!req.sid
+          ? {
+              toolMode: req.mode,
+              agentId: req.agentId || undefined,
+              providerId: req.providerId || undefined,
+              modelId: req.modelId || undefined
+            }
+          : {})
       }),
-      sid ? hydrateSessionDisabledAgentTools(sid) : Promise.resolve([]),
-      sid ? hydrateSessionToolMode(sid) : Promise.resolve(),
+      req.sid ? hydrateSessionDisabledAgentTools(req.sid) : Promise.resolve([]),
+      req.sid ? hydrateSessionToolMode(req.sid) : Promise.resolve(),
       mcpClient.getMcpEnabled(),
       mcpClient.getMcpServers(),
       mcpClient.getMcpClients(),
@@ -221,7 +249,17 @@ export function ComposerToolsConfigSection(props: ComposerToolsConfigSectionProp
       pluginClient.listPlugins()
     ])
 
-    if (tokenId !== latestLoadToken) return
+    if (tokenId !== latestLoadToken || !props.open) return
+    if (
+      !req.sid &&
+      (activeSessionId() !== null ||
+        resolvedActiveToolMode() !== req.mode ||
+        selectedAgentId() !== req.agentId ||
+        selectedProviderId() !== req.providerId ||
+        selectedModelId() !== req.modelId)
+    ) {
+      return
+    }
 
     if (toolDefsRes.status === 'fulfilled' && Array.isArray(toolDefsRes.value)) {
       agentTools.set(toolDefsRes.value.filter((tool) => tool.source === 'agent'))
@@ -319,15 +357,15 @@ export function ComposerToolsConfigSection(props: ComposerToolsConfigSectionProp
   effect(() => {
     const isOpen = props.open
     const ready = coreStatus().state === 'ready'
-    const sid = activeSessionId()
-    const wsPath = workspacePath()
-    const mode = resolvedActiveToolMode()
-    if (!isOpen) return
+    const ctx = currentLoadContext()
+    if (!isOpen) {
+      latestLoadToken += 1
+      return
+    }
     void ready
-    void mode
     queueMicrotask(() => {
       if (!props.open) return
-      void loadAll(sid, wsPath)
+      void loadAll(ctx)
     })
   })
 
@@ -335,7 +373,7 @@ export function ComposerToolsConfigSection(props: ComposerToolsConfigSectionProp
     const unsubSkill = createSkillClient().onSessionChanged((payload) => {
       const sid = activeSessionId()
       if (!props.open || !sid || payload?.conversationId !== sid) return
-      void loadAll(sid, workspacePath())
+      void loadAll(currentLoadContext())
     })
     cleanup(unsubSkill)
   } catch {
@@ -346,11 +384,11 @@ export function ComposerToolsConfigSection(props: ComposerToolsConfigSectionProp
     const mcpClient = createMcpClient()
     const unsubMcpConfig = mcpClient.onConfigChanged(() => {
       if (!props.open) return
-      void loadAll(activeSessionId(), workspacePath())
+      void loadAll(currentLoadContext())
     })
     const unsubMcpStatus = mcpClient.onServerStatusChanged(() => {
       if (!props.open) return
-      void loadAll(activeSessionId(), workspacePath())
+      void loadAll(currentLoadContext())
     })
     cleanup(() => {
       unsubMcpConfig()

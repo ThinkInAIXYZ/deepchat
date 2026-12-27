@@ -1462,7 +1462,12 @@
       "credentialConfigured": "Учётные данные настроены",
       "credentialMemoryOnly": "Эти учётные данные хранятся только в памяти и будут утрачены после выхода из DeepChat.",
       "credentialRemoveError": "Не удалось удалить защищённые учётные данные",
-      "credentialSaveError": "Не удалось сохранить защищённые учётные данные"
+      "credentialSaveError": "Не удалось сохранить защищённые учётные данные",
+      "apiKeyRequiredStatus": "Требуется API-ключ",
+      "apiKeyRequiredHint": "Введите действительный API-ключ для {field} и сохраните, чтобы включить этот сервис.",
+      "apiKeyEmptyError": "Введите API-ключ для {field}, прежде чем продолжить.",
+      "apiKeyPlaceholderError": "Замените значение-заполнитель настоящим API-ключом для {field}.",
+      "apiKeyWhitespaceError": "API-ключ для {field} не должен содержать пробелы."
     },
     "deleteServer": "Удалить сервер",
     "editServer": "Редактировать сервер",

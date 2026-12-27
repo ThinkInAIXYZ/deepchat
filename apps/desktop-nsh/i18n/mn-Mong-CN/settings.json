@@ -1846,7 +1846,12 @@
       "credentialConfigured": "ᠶᠢᠨ ᠦᠨᠡᠮᠯᠡᠯ ᠦᠨ ᠲᠣᠬᠢᠷᠠᠭᠤᠯᠤᠯᠲᠠ",
       "credentialMemoryOnly": "ᠡᠨᠡ ᠦᠨᠡᠮᠯᠡᠯ ᠢ ᠵᠥᠪᠬᠡᠨ ᠳᠣᠲᠣᠭᠠᠳᠤ ᠬᠠᠳᠠᠭᠠᠯᠠᠭᠤᠷ ᠲᠤ ᠬᠠᠳᠠᠭᠠᠯᠠᠭᠳᠠᠨ᠎ᠠ ᠂ DeepChat ᠡᠴᠡ ᠭᠠᠷᠪᠠᠯ ᠠᠯᠳᠠᠨ᠎ᠠ ᠃",
       "credentialRemoveError": "ᠶᠢᠨ ᠬᠠᠮᠠᠭᠠᠯᠠᠯᠲᠠ ᠶᠢᠨ ᠦᠨᠡᠮᠯᠡᠯ ᠢ ᠠᠪᠴᠤ ᠳᠠᠭᠤᠰᠬᠠᠭᠰᠠᠨ ᠦᠭᠡᠢ",
-      "credentialSaveError": "ᠬᠠᠮᠠᠭᠠᠯᠠᠯᠲᠠ ᠶᠢᠨ ᠦᠨᠡᠮᠯᠡᠯ ᠢ ᠬᠠᠳᠠᠭᠠᠯᠠᠵᠤ ᠴᠢᠳᠠᠭᠰᠠᠨ ᠦᠭᠡᠢ"
+      "credentialSaveError": "ᠬᠠᠮᠠᠭᠠᠯᠠᠯᠲᠠ ᠶᠢᠨ ᠦᠨᠡᠮᠯᠡᠯ ᠢ ᠬᠠᠳᠠᠭᠠᠯᠠᠵᠤ ᠴᠢᠳᠠᠭᠰᠠᠨ ᠦᠭᠡᠢ",
+      "apiKeyRequiredStatus": "API ᠲᠦᠯᠬᠢᠭᠦᠷ ᠱᠠᠭᠠᠷᠳᠠᠯᠭ᠎ᠠ ᠲᠠᠢ",
+      "apiKeyRequiredHint": "ᠡᠨᠡ ᠦᠢᠯᠡᠴᠢᠯᠡᠭᠡ ᠶᠢ ᠠᠰᠢᠭᠯᠠᠬᠤ ᠶᠢᠨ ᠲᠤᠯᠠᠳᠠ {field} ᠤᠨ ᠬᠦᠴᠦᠨ ᠲᠡᠢ API ᠲᠦᠯᠬᠢᠭᠦᠷ ᠣᠷᠣᠭᠤᠯᠵᠤ ᠬᠠᠳᠠᠭᠠᠯᠠᠨ᠎ᠠ ᠤᠤ ᠃",
+      "apiKeyEmptyError": "ᠦᠷᠭᠦᠯᠵᠢᠯᠡᠭᠦᠯᠬᠦ ᠡᠴᠡ ᠡᠮᠦᠨ᠎ᠡ {field} ᠤᠨ API ᠲᠦᠯᠬᠢᠭᠦᠷ ᠢ ᠣᠷᠣᠭᠤᠯᠤᠨ᠎ᠠ ᠤᠤ ᠃",
+      "apiKeyPlaceholderError": "ᠣᠷᠣᠯᠠᠭᠴᠢ ᠤᠳᠬ᠎ᠠ ᠶᠢ {field} ᠤᠨ ᠵᠢᠩᠬᠢᠨᠢ API ᠲᠦᠯᠬᠢᠭᠦᠷ ᠢᠶᠡᠷ ᠰᠣᠯᠢᠨ᠎ᠠ ᠤᠤ ᠃",
+      "apiKeyWhitespaceError": "{field} ᠤᠨ API ᠲᠦᠯᠬᠢᠭᠦᠷ ᠬᠣᠭᠣᠰᠣᠨ ᠵᠠᠢ ᠠᠭᠤᠯᠵᠤ ᠪᠣᠯᠬᠤ ᠦᠭᠡᠢ ᠃"
     },
     "deleteServer": "ᠰᠧᠷᠸᠧᠷ ᠢ ᠬᠠᠰᠤᠬᠤ",
     "editServer": "ᠰᠧᠷᠸᠧᠷ ᠢ ᠨᠠᠶᠢᠷᠠᠭᠤᠯᠬᠤ",

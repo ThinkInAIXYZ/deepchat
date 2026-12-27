@@ -8,7 +8,9 @@ import {
   type ToolMode,
   type ToolModeOverride
 } from '@shared/toolMode'
+import type { AcpAuthChallenge, AcpAuthMethodView } from '@shared/types/acp'
 import type { SessionGenerationSettings } from '@shared/types/agent-interface'
+import type { MCPToolDefinition } from '@shared/types/mcp'
 import {
   coreStatus,
   createConfigClient,
@@ -16,11 +18,12 @@ import {
   createOnboardingClient,
   createProviderCatalogClient,
   createProviderClient,
-  createSessionClient
+  createSessionClient,
+  createToolClient
 } from '../api'
 import { pushToast, tr } from '../ui'
 import { selectedAgent } from './projectStore'
-import { activeSessionId } from './sessionStore'
+import { activeSessionId, onActiveSessionChange } from './sessionStore'
 
 const ONBOARDING_DISMISSED_KEY = 'deepchat.nsh.onboardingDismissed'
 
@@ -217,16 +220,31 @@ export const activePendingDisabledAgentTools = computed<string[]>(() => {
   return sid ? (pendingDisabledAgentToolsById()[sid] ?? []) : []
 })
 
-export const acpDraftSessionId = signal<string | null>(null)
-export const acpConfigLoading = signal<boolean>(false)
-export const acpConfigError = signal<string | null>(null)
-export const acpAuthChallenge = signal<{
+export type AcpConfigStatus = 'idle' | 'loading' | 'ready' | 'unsupported' | 'error'
+
+export interface AcpComposerAuthChallenge {
+  id?: string
   agentId: string
+  agentName?: string
+  workdir?: string
+  methods?: AcpAuthMethodView[]
+  origin?: AcpAuthChallenge['origin']
+  sessionId?: string
+  status?: 'ready' | 'auth_required' | 'unsupported'
   message?: string | null
   authUrl?: string | null
-} | null>(null)
+}
+
+export const acpDraftSessionId = signal<string | null>(null)
+export const acpConfigLoading = signal<boolean>(false)
+export const acpConfigStatus = signal<AcpConfigStatus>('idle')
+export const acpConfigError = signal<string | null>(null)
+export const acpAuthChallenge = signal<AcpComposerAuthChallenge | null>(null)
 export const acpConfigOptions = signal<AcpConfigOptionItem[]>([])
 export const acpSessionCommands = signal<AcpSlashCommandItem[]>([])
+export const acpConfigOptionsBySession = signal<Record<string, AcpConfigOptionItem[]>>({})
+export const acpConfigStatusBySession = signal<Record<string, AcpConfigStatus>>({})
+export const acpSessionCommandsBySession = signal<Record<string, AcpSlashCommandItem[]>>({})
 
 export const onboardingRequired = signal<boolean>(false)
 export const onboardingDismissed = signal<boolean>(false)
@@ -234,12 +252,19 @@ export const onboardingDismissed = signal<boolean>(false)
 let capabilityReqSeq = 0
 let acpWarmupSeq = 0
 let acpWarmupAgentId: string | null = null
+let acpWarmupProjectDir = ''
+let acpActiveSessionOwnerId: string | null = null
 let acpDraftOwner: {
   sessionId: string
   agentId: string
   projectDir: string
   permissionMode: PermissionModeOption
 } | null = null
+const acpConfigVersionBySession = new Map<string, number>()
+const acpConfigEventSeqBySession = new Map<string, number>()
+const acpCommandsVersionBySession = new Map<string, number>()
+const acpCommandsEventSeqBySession = new Map<string, number>()
+const acpOptionWriteSeqBySession = new Map<string, number>()
 let generationHydrateSeq = 0
 let activeGenerationOwnerId: string | null = null
 let permissionModeHydrateSeq = 0
@@ -1111,15 +1136,284 @@ export async function refreshActiveModelCapabilities(
   }
 }
 
-export function cancelAcpWarmup(options?: { deferSignals?: boolean }): void {
+export async function getConfigurableAgentToolDefinitions(options: {
+  conversationId?: string | null
+  agentWorkspacePath?: string | null
+  chatMode?: 'agent' | 'acp agent'
+  supportsVision?: boolean
+  toolMode?: ToolMode
+  agentId?: string
+  providerId?: string
+  modelId?: string
+}): Promise<MCPToolDefinition[]> {
+  const conversationId = options.conversationId?.trim() || undefined
+  const draftToolMode = options.toolMode ?? resolvedActiveToolMode()
+  const draftAgentId = (options.agentId ?? selectedAgent().id)?.trim() || undefined
+  const draftProviderId = (options.providerId ?? selectedProviderId())?.trim() || undefined
+  const draftModelId = (options.modelId ?? selectedModelId())?.trim() || undefined
+
+  return await createToolClient().getConfigurableAgentToolDefinitions({
+    chatMode: options.chatMode ?? 'agent',
+    agentWorkspacePath: options.agentWorkspacePath ?? null,
+    ...(options.supportsVision !== undefined ? { supportsVision: options.supportsVision } : {}),
+    ...(conversationId
+      ? { conversationId }
+      : {
+          toolMode: draftToolMode,
+          ...(draftAgentId ? { agentId: draftAgentId } : {}),
+          ...(draftProviderId ? { providerId: draftProviderId } : {}),
+          ...(draftModelId ? { modelId: draftModelId } : {})
+        })
+  })
+}
+
+function normalizeAcpCommands(
+  raw: ReadonlyArray<{ name: string; description?: string; input?: { hint: string } | null }>
+): AcpSlashCommandItem[] {
+  const result: AcpSlashCommandItem[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    const name = item?.name?.trim()
+    if (!name || seen.has(name)) continue
+    seen.add(name)
+    result.push({
+      name,
+      description: typeof item.description === 'string' ? item.description : '',
+      ...(item.input !== undefined ? { input: item.input } : {})
+    })
+  }
+  return result
+}
+
+function isActiveAcpTargetSession(
+  sessionId: string | null | undefined,
+  agentId?: string,
+  workdir?: string
+): boolean {
+  const activeSid = activeSessionId()
+  if (activeSid !== null) {
+    return Boolean(sessionId && sessionId === activeSid)
+  }
+  const currentAgent = selectedAgent()
+  if (currentAgent.type !== 'acp') return false
+  const draftSid = acpDraftSessionId()
+  if (draftSid !== null) {
+    return Boolean(sessionId && sessionId === draftSid)
+  }
+  if (!agentId || agentId !== currentAgent.id) return false
+  if (acpWarmupAgentId !== agentId) return false
+  if (workdir !== undefined && acpWarmupProjectDir && workdir.trim() !== acpWarmupProjectDir) {
+    return false
+  }
+  return true
+}
+
+function discardAbandonedAcpDraft(sessionId: string | null | undefined): void {
+  const sid = sessionId?.trim()
+  if (!sid || sid === activeSessionId()) return
+  if (coreStatus().state !== 'ready') return
+  const client = createSessionClient()
+  if (typeof client.discardDraftSession !== 'function') return
+  void client.discardDraftSession(sid).catch(() => {})
+}
+
+function syncActiveAcpViewForSession(sessionId: string | null): void {
+  if (sessionId === null) {
+    const draftSid = acpDraftSessionId()
+    if (selectedAgent().type !== 'acp' || !draftSid) {
+      acpConfigOptions.set([])
+      acpSessionCommands.set([])
+      acpConfigStatus.set(acpConfigLoading() ? 'loading' : 'idle')
+      acpConfigError.set(null)
+      return
+    }
+    const opts = acpConfigOptionsBySession()[draftSid] ?? []
+    const cmds = acpSessionCommandsBySession()[draftSid] ?? []
+    const st = acpConfigStatusBySession()[draftSid] ?? (opts.length > 0 ? 'ready' : 'idle')
+    acpConfigOptions.set(opts)
+    acpSessionCommands.set(cmds)
+    acpConfigStatus.set(st)
+    acpConfigError.set(null)
+    return
+  }
+
+  const opts = acpConfigOptionsBySession()[sessionId] ?? []
+  const cmds = acpSessionCommandsBySession()[sessionId] ?? []
+  const st = acpConfigStatusBySession()[sessionId] ?? (opts.length > 0 ? 'ready' : 'idle')
+  acpConfigOptions.set(opts)
+  acpSessionCommands.set(cmds)
+  acpConfigStatus.set(st)
+  acpConfigError.set(null)
+  acpAuthChallenge.set(null)
+}
+
+onActiveSessionChange((nextSessionId) => {
+  acpActiveSessionOwnerId = nextSessionId
+  syncActiveAcpViewForSession(nextSessionId)
+})
+
+export function clearAcpAuthChallengeForAgent(agentId?: string | null): void {
+  const current = acpAuthChallenge()
+  if (!current) return
+  if (!agentId || current.agentId === agentId) {
+    acpAuthChallenge.set(null)
+  }
+}
+
+export function applyAcpConfigOptionsReady(payload: {
+  conversationId?: string
+  agentId: string
+  workdir: string
+  configState: {
+    source: 'configOptions' | 'legacy'
+    options: AcpConfigOptionItem[]
+  }
+  version: number
+}): void {
+  const sid = payload.conversationId?.trim() || null
+  const nextOptions = Array.isArray(payload.configState?.options)
+    ? (payload.configState.options as AcpConfigOptionItem[])
+    : []
+  const nextStatus: AcpConfigStatus = nextOptions.length > 0 ? 'ready' : 'unsupported'
+
+  if (sid) {
+    const prevVersion = acpConfigVersionBySession.get(sid) ?? -1
+    if (typeof payload.version === 'number' && payload.version < prevVersion) {
+      return
+    }
+    if (typeof payload.version === 'number') {
+      acpConfigVersionBySession.set(sid, payload.version)
+    }
+    acpConfigEventSeqBySession.set(sid, (acpConfigEventSeqBySession.get(sid) ?? 0) + 1)
+    acpConfigOptionsBySession.update((map) => ({ ...map, [sid]: nextOptions }))
+    acpConfigStatusBySession.update((map) => ({ ...map, [sid]: nextStatus }))
+  }
+
+  if (isActiveAcpTargetSession(sid, payload.agentId, payload.workdir)) {
+    acpConfigOptions.set(nextOptions)
+    acpConfigStatus.set(nextStatus)
+    acpConfigError.set(null)
+  }
+}
+
+export function applyAcpModesReady(payload: {
+  conversationId?: string
+  agentId: string
+  workdir: string
+  current: string
+  available: Array<{ id: string; name: string; description: string }>
+  version: number
+}): void {
+  const sid = payload.conversationId?.trim() || null
+  if (sid) {
+    const prevVersion = acpConfigVersionBySession.get(sid) ?? -1
+    if (typeof payload.version === 'number' && payload.version < prevVersion) {
+      return
+    }
+    if (typeof payload.version === 'number') {
+      acpConfigVersionBySession.set(sid, payload.version)
+    }
+  }
+
+  const available = Array.isArray(payload.available) ? payload.available : []
+  const modeOption: AcpConfigOptionItem = {
+    id: 'mode',
+    label: 'Mode',
+    type: 'select',
+    category: 'mode',
+    currentValue: payload.current,
+    options: available.map((entry) => ({
+      value: entry.id,
+      label: entry.name || entry.id,
+      description: entry.description || null
+    }))
+  }
+
+  const mergeModeOption = (existing: AcpConfigOptionItem[]): AcpConfigOptionItem[] => {
+    const idx = existing.findIndex((opt) => opt.id === 'mode' || opt.category === 'mode')
+    if (idx === -1) {
+      return available.length > 0 || payload.current ? [...existing, modeOption] : existing
+    }
+    const prev = existing[idx]
+    const merged: AcpConfigOptionItem = {
+      ...prev,
+      currentValue: payload.current || prev.currentValue,
+      options: available.length > 0 ? modeOption.options : prev.options
+    }
+    const next = [...existing]
+    next[idx] = merged
+    return next
+  }
+
+  if (sid) {
+    const currentList = acpConfigOptionsBySession()[sid] ?? []
+    const nextOptions = mergeModeOption(currentList)
+    const nextStatus: AcpConfigStatus = nextOptions.length > 0 ? 'ready' : 'unsupported'
+    acpConfigEventSeqBySession.set(sid, (acpConfigEventSeqBySession.get(sid) ?? 0) + 1)
+    acpConfigOptionsBySession.update((map) => ({ ...map, [sid]: nextOptions }))
+    acpConfigStatusBySession.update((map) => ({ ...map, [sid]: nextStatus }))
+    if (isActiveAcpTargetSession(sid, payload.agentId, payload.workdir)) {
+      acpConfigOptions.set(nextOptions)
+      acpConfigStatus.set(nextStatus)
+      acpConfigError.set(null)
+    }
+    return
+  }
+
+  if (isActiveAcpTargetSession(null, payload.agentId, payload.workdir)) {
+    const nextOptions = mergeModeOption(acpConfigOptions())
+    acpConfigOptions.set(nextOptions)
+    acpConfigStatus.set(nextOptions.length > 0 ? 'ready' : 'unsupported')
+    acpConfigError.set(null)
+  }
+}
+
+export function applyAcpCommandsReady(payload: {
+  conversationId: string
+  agentId: string
+  commands: Array<{
+    name: string
+    description: string
+    input?: { hint: string } | null
+  }>
+  version: number
+}): void {
+  const sid = payload.conversationId?.trim()
+  if (!sid) return
+  const prevVersion = acpCommandsVersionBySession.get(sid) ?? -1
+  if (typeof payload.version === 'number' && payload.version < prevVersion) {
+    return
+  }
+  if (typeof payload.version === 'number') {
+    acpCommandsVersionBySession.set(sid, payload.version)
+  }
+  const normalized = normalizeAcpCommands(Array.isArray(payload.commands) ? payload.commands : [])
+  acpCommandsEventSeqBySession.set(sid, (acpCommandsEventSeqBySession.get(sid) ?? 0) + 1)
+  acpSessionCommandsBySession.update((map) => ({ ...map, [sid]: normalized }))
+
+  if (isActiveAcpTargetSession(sid, payload.agentId)) {
+    acpSessionCommands.set(normalized)
+  }
+}
+
+export function cancelAcpWarmup(options?: {
+  deferSignals?: boolean
+  discardRemote?: boolean
+}): void {
   const seq = ++acpWarmupSeq
+  const abandonedDraftId = acpDraftOwner?.sessionId ?? acpDraftSessionId()
   acpWarmupAgentId = null
+  acpWarmupProjectDir = ''
   acpDraftOwner = null
+  if (options?.discardRemote && abandonedDraftId) {
+    discardAbandonedAcpDraft(abandonedDraftId)
+  }
   const resetSignals = () => {
     acpDraftSessionId.set(null)
     acpConfigOptions.set([])
     acpSessionCommands.set([])
     acpConfigLoading.set(false)
+    acpConfigStatus.set('idle')
     acpConfigError.set(null)
     acpAuthChallenge.set(null)
   }
@@ -1153,6 +1447,9 @@ export function clearAcpDraftSession(sessionId?: string | null): void {
   if (sessionId && acpDraftSessionId() !== sessionId) return
   acpDraftOwner = null
   acpDraftSessionId.set(null)
+  if (sessionId) {
+    acpActiveSessionOwnerId = sessionId
+  }
 }
 
 export async function ensureAcpComposerState(options: {
@@ -1183,24 +1480,50 @@ export async function ensureAcpComposerState(options: {
       ) {
         return false
       }
+    } else if (activeSessionId() !== null && activeSessionId() !== options.sessionId) {
+      return false
     }
     return true
   }
   const cleanProjectDir = options.projectDir?.trim() || ''
   const agentChanged = acpWarmupAgentId !== options.agentId
+  const sessionChanged = acpActiveSessionOwnerId !== options.sessionId
   const projectChanged =
     options.sessionId === null &&
     acpDraftOwner !== null &&
     (acpDraftOwner.agentId !== options.agentId || acpDraftOwner.projectDir !== cleanProjectDir)
   acpWarmupAgentId = options.agentId
-  if (agentChanged || projectChanged) {
+  acpWarmupProjectDir = cleanProjectDir
+  acpActiveSessionOwnerId = options.sessionId
+
+  if (options.sessionId !== null) {
+    const staleDraftId = acpDraftOwner?.sessionId ?? acpDraftSessionId()
+    if (staleDraftId && staleDraftId !== options.sessionId) {
+      discardAbandonedAcpDraft(staleDraftId)
+    }
+    acpDraftOwner = null
+    acpDraftSessionId.set(null)
+    acpAuthChallenge.set(null)
+    if (sessionChanged || agentChanged) {
+      const cachedOpts = acpConfigOptionsBySession()[options.sessionId] ?? []
+      const cachedCmds = acpSessionCommandsBySession()[options.sessionId] ?? []
+      acpConfigOptions.set(cachedOpts)
+      acpSessionCommands.set(cachedCmds)
+    }
+  } else if (agentChanged || projectChanged || sessionChanged) {
+    const staleDraftId = acpDraftOwner?.sessionId ?? acpDraftSessionId()
+    if (staleDraftId && (agentChanged || projectChanged)) {
+      discardAbandonedAcpDraft(staleDraftId)
+    }
     acpDraftOwner = null
     acpDraftSessionId.set(null)
     acpConfigOptions.set([])
     acpSessionCommands.set([])
     acpAuthChallenge.set(null)
   }
+
   acpConfigLoading.set(true)
+  acpConfigStatus.set('loading')
   acpConfigError.set(null)
   try {
     const client = createSessionClient()
@@ -1212,6 +1535,7 @@ export async function ensureAcpComposerState(options: {
         acpConfigOptions.set([])
         acpSessionCommands.set([])
         acpAuthChallenge.set(null)
+        acpConfigStatus.set('idle')
         return
       }
       const requestedPermissionMode = permissionMode()
@@ -1220,8 +1544,14 @@ export async function ensureAcpComposerState(options: {
         projectDir: cleanProjectDir,
         permissionMode: requestedPermissionMode
       })
-      if (!isCurrentTarget()) return
-      targetSessionId = draft?.session?.id ?? null
+      const createdDraftId = draft?.session?.id ?? null
+      if (!isCurrentTarget()) {
+        if (createdDraftId) {
+          discardAbandonedAcpDraft(createdDraftId)
+        }
+        return
+      }
+      targetSessionId = createdDraftId
       acpDraftSessionId.set(targetSessionId)
       acpDraftOwner = targetSessionId
         ? {
@@ -1233,15 +1563,28 @@ export async function ensureAcpComposerState(options: {
         : null
       if (draft?.status === 'auth_required') {
         const challenge = draft.challenge as
-          | { message?: string | null; authUrl?: string | null; description?: string | null }
+          | (Partial<AcpAuthChallenge> & {
+              message?: string | null
+              authUrl?: string | null
+              description?: string | null
+              status?: 'ready' | 'auth_required' | 'unsupported'
+            })
           | undefined
         acpAuthChallenge.set({
-          agentId: options.agentId,
+          id: challenge?.id,
+          agentId: challenge?.agentId ?? options.agentId,
+          agentName: challenge?.agentName,
+          workdir: challenge?.workdir ?? cleanProjectDir,
+          methods: Array.isArray(challenge?.methods) ? challenge.methods : [],
+          origin: challenge?.origin,
+          sessionId: challenge?.sessionId ?? targetSessionId ?? undefined,
+          status: challenge?.status ?? 'auth_required',
           message: challenge?.message ?? challenge?.description ?? null,
           authUrl: challenge?.authUrl ?? null
         })
         acpConfigOptions.set([])
         acpSessionCommands.set([])
+        acpConfigStatus.set('idle')
         return
       }
       acpAuthChallenge.set(null)
@@ -1254,8 +1597,12 @@ export async function ensureAcpComposerState(options: {
     if (!targetSessionId) {
       acpConfigOptions.set([])
       acpSessionCommands.set([])
+      acpConfigStatus.set('idle')
       return
     }
+
+    const configEventSeqBeforeFetch = acpConfigEventSeqBySession.get(targetSessionId) ?? 0
+    const commandsEventSeqBeforeFetch = acpCommandsEventSeqBySession.get(targetSessionId) ?? 0
 
     const [cfgRes, cmdRes] = await Promise.allSettled([
       client.getAcpSessionConfigOptions(targetSessionId),
@@ -1263,20 +1610,57 @@ export async function ensureAcpComposerState(options: {
     ])
     if (!isCurrentTarget()) return
 
-    if (cfgRes.status === 'fulfilled' && cfgRes.value?.options) {
-      acpConfigOptions.set(cfgRes.value.options as AcpConfigOptionItem[])
+    const hasNewerConfigEvent =
+      (acpConfigEventSeqBySession.get(targetSessionId) ?? 0) > configEventSeqBeforeFetch
+    const hasNewerCommandsEvent =
+      (acpCommandsEventSeqBySession.get(targetSessionId) ?? 0) > commandsEventSeqBeforeFetch
+
+    if (hasNewerConfigEvent) {
+      const liveOpts = acpConfigOptionsBySession()[targetSessionId] ?? []
+      const liveStatus =
+        acpConfigStatusBySession()[targetSessionId] ??
+        (liveOpts.length > 0 ? 'ready' : 'unsupported')
+      acpConfigOptions.set(liveOpts)
+      acpConfigStatus.set(liveStatus)
+    } else if (cfgRes.status === 'fulfilled') {
+      const fetchedOptions = Array.isArray(cfgRes.value?.options)
+        ? (cfgRes.value.options as AcpConfigOptionItem[])
+        : []
+      const existingCached = acpConfigOptionsBySession()[targetSessionId]
+      const finalOptions =
+        fetchedOptions.length > 0
+          ? fetchedOptions
+          : Array.isArray(existingCached) && existingCached.length > 0
+            ? existingCached
+            : []
+      const nextStatus: AcpConfigStatus = finalOptions.length > 0 ? 'ready' : 'unsupported'
+      acpConfigOptionsBySession.update((map) => ({ ...map, [targetSessionId!]: finalOptions }))
+      acpConfigStatusBySession.update((map) => ({ ...map, [targetSessionId!]: nextStatus }))
+      acpConfigOptions.set(finalOptions)
+      acpConfigStatus.set(nextStatus)
     } else {
+      const errMsg =
+        cfgRes.reason instanceof Error ? cfgRes.reason.message : String(cfgRes.reason ?? '')
       acpConfigOptions.set([])
+      acpConfigStatus.set('error')
+      acpConfigError.set(errMsg || tr('common.error.requestFailed'))
     }
-    if (cmdRes.status === 'fulfilled' && Array.isArray(cmdRes.value)) {
-      acpSessionCommands.set(cmdRes.value)
+
+    if (hasNewerCommandsEvent) {
+      acpSessionCommands.set(acpSessionCommandsBySession()[targetSessionId] ?? [])
+    } else if (cmdRes.status === 'fulfilled' && Array.isArray(cmdRes.value)) {
+      const normalizedCmds = normalizeAcpCommands(cmdRes.value)
+      acpSessionCommandsBySession.update((map) => ({ ...map, [targetSessionId!]: normalizedCmds }))
+      acpSessionCommands.set(normalizedCmds)
     } else {
-      acpSessionCommands.set([])
+      const cachedCmds = acpSessionCommandsBySession()[targetSessionId] ?? []
+      acpSessionCommands.set(cachedCmds)
     }
   } catch (error) {
     if (isCurrentTarget()) {
       acpConfigOptions.set([])
       acpSessionCommands.set([])
+      acpConfigStatus.set('error')
       acpConfigError.set(error instanceof Error ? error.message : String(error))
     }
   } finally {
@@ -1293,23 +1677,64 @@ export async function setAcpComposerOption(
 ): Promise<boolean> {
   const targetId = sessionId || acpDraftSessionId()
   if (!targetId || coreStatus().state !== 'ready') return false
+
+  const writeSeq = (acpOptionWriteSeqBySession.get(targetId) ?? 0) + 1
+  acpOptionWriteSeqBySession.set(targetId, writeSeq)
+
+  const cachedForTarget = acpConfigOptionsBySession()[targetId]
+  const previousOptions = Array.isArray(cachedForTarget)
+    ? cachedForTarget
+    : isActiveAcpTargetSession(targetId)
+      ? acpConfigOptions()
+      : []
+
   try {
     const nextState = await createSessionClient().setAcpSessionConfigOption(
       targetId,
       configId,
       value
     )
-    if (nextState?.options) {
-      acpConfigOptions.set(nextState.options as AcpConfigOptionItem[])
-    } else {
-      acpConfigOptions.update((list) =>
-        list.map((opt) => (opt.id === configId ? { ...opt, currentValue: value } : opt))
-      )
+    if (acpOptionWriteSeqBySession.get(targetId) !== writeSeq) {
+      return false
     }
-    acpConfigError.set(null)
+    if (!nextState || !Array.isArray(nextState.options)) {
+      acpConfigOptionsBySession.update((map) => ({ ...map, [targetId]: previousOptions }))
+      if (isActiveAcpTargetSession(targetId)) {
+        acpConfigOptions.set(previousOptions)
+        acpConfigError.set(tr('common.error.operationFailed'))
+      }
+      pushToast({
+        title: tr('common.error.operationFailed'),
+        tone: 'error',
+        durationMs: 3200
+      })
+      return false
+    }
+
+    const confirmedOptions = nextState.options as AcpConfigOptionItem[]
+    const nextStatus: AcpConfigStatus = confirmedOptions.length > 0 ? 'ready' : 'unsupported'
+    acpConfigOptionsBySession.update((map) => ({ ...map, [targetId]: confirmedOptions }))
+    acpConfigStatusBySession.update((map) => ({ ...map, [targetId]: nextStatus }))
+    if (isActiveAcpTargetSession(targetId)) {
+      acpConfigOptions.set(confirmedOptions)
+      acpConfigStatus.set(nextStatus)
+      acpConfigError.set(null)
+    }
     return true
   } catch (error) {
-    acpConfigError.set(error instanceof Error ? error.message : String(error))
+    if (acpOptionWriteSeqBySession.get(targetId) === writeSeq) {
+      acpConfigOptionsBySession.update((map) => ({ ...map, [targetId]: previousOptions }))
+      if (isActiveAcpTargetSession(targetId)) {
+        acpConfigOptions.set(previousOptions)
+        acpConfigError.set(error instanceof Error ? error.message : String(error))
+      }
+    }
+    pushToast({
+      title: tr('common.error.operationFailed'),
+      description: error instanceof Error ? error.message : String(error),
+      tone: 'error',
+      durationMs: 3200
+    })
     return false
   }
 }

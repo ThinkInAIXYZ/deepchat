@@ -38,8 +38,60 @@ const DEFAULT_EXTENSION_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub type AcpBoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 pub type AcpChunkCallback = Arc<dyn Fn(&str) + Send + Sync>;
+pub type AcpEventCallback = Arc<dyn Fn(AcpSessionEvent) + Send + Sync>;
 pub type AcpPermissionCallback =
     Arc<dyn Fn(AcpPermissionPrompt) -> AcpBoxFuture<AcpPermissionDecision> + Send + Sync>;
+pub type AcpElicitationCallback = Arc<
+    dyn Fn(AcpElicitationRequest) -> AcpBoxFuture<Result<Value, (i64, String)>> + Send + Sync,
+>;
+
+const MAX_ACP_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+const MAX_ACP_TEXT_RESOURCE_BYTES: usize = 4 * 1024 * 1024;
+const ACP_AUTH_REQUIRED_CODE: i64 = -32000;
+const LEGACY_MODEL_CONFIG_ID: &str = "__acp_legacy_model__";
+const LEGACY_MODE_CONFIG_ID: &str = "__acp_legacy_mode__";
+
+#[derive(Debug, Clone)]
+pub enum AcpSessionEvent {
+    MessageChunk {
+        text: String,
+    },
+    ThoughtChunk {
+        text: String,
+    },
+    Plan {
+        entries: Vec<Value>,
+        raw: Value,
+    },
+    ToolCall {
+        remote_session_id: String,
+        tool_call_id: String,
+        title: Option<String>,
+        kind: Option<String>,
+        status: Option<String>,
+        raw_input: Option<Value>,
+        raw_output: Option<Value>,
+        content: Option<Value>,
+        locations: Option<Value>,
+        is_update: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct AcpElicitationRequest {
+    pub local_session_id: String,
+    pub remote_session_id: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub request_id: Value,
+    pub params: Value,
+}
+
+#[derive(Debug, Clone)]
+pub enum AcpDraftPrepareResult {
+    Ready,
+    AuthRequired(Value),
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,6 +115,14 @@ pub struct AcpNegotiatedCapabilities {
     pub prompt_image: bool,
     pub prompt_audio: bool,
     pub prompt_embedded_context: bool,
+    #[serde(default)]
+    pub mcp_http: bool,
+    #[serde(default)]
+    pub mcp_sse: bool,
+    #[serde(default)]
+    pub auth_methods: Vec<Value>,
+    #[serde(default)]
+    pub raw_initialize_result: Value,
     pub raw_agent_capabilities: Value,
     pub extensions: Value,
     pub history_method: Option<String>,
@@ -117,10 +177,12 @@ pub struct AcpSessionPromptRequest {
     pub prompt: String,
     pub raw_content: Option<Value>,
     pub on_chunk: Option<AcpChunkCallback>,
+    pub on_event: Option<AcpEventCallback>,
     pub on_permission_request: Option<AcpPermissionCallback>,
     pub cancel: Option<CancellationToken>,
     pub permission_timeout: Option<Duration>,
     pub prompt_timeout: Option<Duration>,
+    pub require_local_session_exists: bool,
 }
 
 impl AcpSessionPromptRequest {
@@ -137,10 +199,12 @@ impl AcpSessionPromptRequest {
             prompt: prompt.into(),
             raw_content: None,
             on_chunk: None,
+            on_event: None,
             on_permission_request: None,
             cancel: None,
             permission_timeout: None,
             prompt_timeout: None,
+            require_local_session_exists: false,
         }
     }
 }
@@ -240,17 +304,19 @@ struct LiveAcpSession {
     #[allow(dead_code)]
     local_session_id: String,
     agent_id: String,
+    agent_name: String,
     workdir: String,
     remote_session_id: String,
     #[allow(dead_code)]
     connection_id: String,
     capabilities: AcpNegotiatedCapabilities,
+    config_state: Option<Value>,
+    commands: Vec<Value>,
     next_rpc_id: u64,
     child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,
     reader: BufReader<tokio::process::ChildStdout>,
     stderr_buf: Arc<Mutex<BoundedStderrBuffer>>,
-    replied_server_req_ids: HashSet<String>,
 }
 
 impl LiveAcpSession {
@@ -327,6 +393,16 @@ struct AcpLaunchSpec {
     display_name: String,
 }
 
+struct PendingAcpElicitation {
+    view: Value,
+    local_session_id: String,
+    #[allow(dead_code)]
+    remote_session_id: String,
+    elicitation_id: Option<String>,
+    requested_schema: Option<Value>,
+    tx: Option<oneshot::Sender<Value>>,
+}
+
 /// External Agent Client Protocol (ACP) Runtime, Registry & Auth Governance.
 pub struct AcpService {
     storage: Arc<StorageRuntime>,
@@ -338,12 +414,19 @@ pub struct AcpService {
     challenges: Mutex<HashMap<String, Value>>,
     auth_runs: Arc<Mutex<HashMap<String, AcpAuthRunState>>>,
     active_auth_procs: Arc<Mutex<HashMap<String, ActiveAuthProcess>>>,
-    elicitations: Mutex<HashMap<String, Value>>,
+    elicitations: Arc<Mutex<HashMap<String, PendingAcpElicitation>>>,
     extension_states: Mutex<HashMap<String, Value>>,
     live_sessions: Mutex<HashMap<String, Arc<AsyncMutex<LiveAcpSession>>>>,
+    session_connect_locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    deleted_sessions: Mutex<HashSet<String>>,
+    session_commands: Mutex<HashMap<String, Vec<Value>>>,
+    session_config_states: Mutex<HashMap<String, Value>>,
+    process_config_states: Mutex<HashMap<(String, String), Value>>,
+    agent_auth_methods: Mutex<HashMap<String, Vec<Value>>>,
     permission_handler: RwLock<Option<AcpPermissionCallback>>,
-    elicitation_version: AtomicU64,
+    elicitation_version: Arc<AtomicU64>,
     auth_version_clock: Arc<AtomicI64>,
+    mismatched_session_notifications: Arc<AtomicU64>,
 }
 
 impl AcpService {
@@ -362,13 +445,565 @@ impl AcpService {
             challenges: Mutex::new(HashMap::new()),
             auth_runs: Arc::new(Mutex::new(HashMap::new())),
             active_auth_procs: Arc::new(Mutex::new(HashMap::new())),
-            elicitations: Mutex::new(HashMap::new()),
+            elicitations: Arc::new(Mutex::new(HashMap::new())),
             extension_states: Mutex::new(HashMap::new()),
             live_sessions: Mutex::new(HashMap::new()),
+            session_connect_locks: Mutex::new(HashMap::new()),
+            deleted_sessions: Mutex::new(HashSet::new()),
+            session_commands: Mutex::new(HashMap::new()),
+            session_config_states: Mutex::new(HashMap::new()),
+            process_config_states: Mutex::new(HashMap::new()),
+            agent_auth_methods: Mutex::new(HashMap::new()),
             permission_handler: RwLock::new(None),
-            elicitation_version: AtomicU64::new(1),
+            elicitation_version: Arc::new(AtomicU64::new(1)),
             auth_version_clock: Arc::new(AtomicI64::new(now_ms())),
+            mismatched_session_notifications: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    pub fn mismatched_session_notification_count(&self) -> u64 {
+        self.mismatched_session_notifications
+            .load(Ordering::SeqCst)
+    }
+
+    pub fn is_acp_enabled(&self) -> bool {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            Ok(get_app_setting(conn, "acp.enabled")
+                .as_ref()
+                .and_then(Value::as_bool)
+                .unwrap_or(false))
+        })
+        .unwrap_or(false)
+    }
+
+    pub fn is_known_acp_agent(&self, agent_id: &str) -> bool {
+        let id = agent_id.trim();
+        if id.is_empty() || id == "deepchat" {
+            return false;
+        }
+        if self
+            .load_manual_agents()
+            .iter()
+            .any(|m| m.get("id").and_then(Value::as_str) == Some(id))
+        {
+            return true;
+        }
+        self.list_hydrated_registry_agents()
+            .iter()
+            .any(|r| r.get("id").and_then(Value::as_str) == Some(id))
+    }
+
+    /// Returns unified ACP agents configured in ACP settings (manual + registry),
+    /// with effective enabled status reflecting both global `acp.enabled` and per-agent toggle.
+    pub fn list_configured_acp_agents(&self) -> (bool, Vec<Value>, HashSet<String>) {
+        let acp_enabled = self.is_acp_enabled();
+        let mut by_id: HashMap<String, Value> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        let mut all_known_ids: HashSet<String> = HashSet::new();
+
+        for reg in self.list_hydrated_registry_agents() {
+            let Some(id) = reg
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+            else {
+                continue;
+            };
+            all_known_ids.insert(id.clone());
+            let item_enabled = reg.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+            if !item_enabled {
+                continue;
+            }
+            let name = reg
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&id);
+            let mut obj = json!({
+                "id": id,
+                "name": name,
+                "type": "acp",
+                "agentType": "acp",
+                "enabled": acp_enabled && item_enabled,
+                "protected": false,
+                "source": "registry",
+            });
+            if let Some(desc) = reg.get("description").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                obj["description"] = json!(desc);
+            }
+            if let Some(ic) = reg.get("icon").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                obj["icon"] = json!(ic);
+            }
+            if let Some(inst) = reg.get("installState").filter(|v| v.is_object()) {
+                obj["installState"] = inst.clone();
+            }
+            if !by_id.contains_key(&id) {
+                order.push(id.clone());
+            }
+            by_id.insert(id, obj);
+        }
+
+        for manual in self.load_manual_agents() {
+            let Some(id) = manual
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+            else {
+                continue;
+            };
+            all_known_ids.insert(id.clone());
+            let item_enabled = manual
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !item_enabled {
+                by_id.remove(&id);
+                continue;
+            }
+            let name = manual
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&id);
+            let mut obj = json!({
+                "id": id,
+                "name": name,
+                "type": "acp",
+                "agentType": "acp",
+                "enabled": acp_enabled && item_enabled,
+                "protected": false,
+                "source": "manual",
+            });
+            if let Some(desc) = manual
+                .get("description")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                obj["description"] = json!(desc);
+            }
+            if let Some(ic) = manual
+                .get("icon")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                obj["icon"] = json!(ic);
+            }
+            if !by_id.contains_key(&id) {
+                order.push(id.clone());
+            }
+            by_id.insert(id, obj);
+        }
+
+        let agents: Vec<Value> = order
+            .into_iter()
+            .filter_map(|id| by_id.remove(&id))
+            .collect();
+        (acp_enabled, agents, all_known_ids)
+    }
+
+    fn session_connect_lock(&self, local_session_id: &str) -> Arc<AsyncMutex<()>> {
+        let mut g = self
+            .session_connect_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            g.entry(local_session_id.to_string())
+                .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
+        )
+    }
+
+    fn is_session_deleted(&self, local_session_id: &str) -> bool {
+        self.deleted_sessions
+            .lock()
+            .map(|g| g.contains(local_session_id))
+            .unwrap_or(false)
+    }
+
+    fn local_session_exists_in_db(&self, local_session_id: &str) -> bool {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            conn.query_row(
+                "SELECT 1 FROM new_sessions WHERE id = ?1",
+                params![local_session_id],
+                |_| Ok(true),
+            )
+            .optional()
+            .map(|o| o.unwrap_or(false))
+            .map_err(|e| e.to_string())
+        })
+        .unwrap_or(false)
+    }
+
+    fn cancel_elicitations_for_session(&self, local_session_id: &str) {
+        let removed: Vec<PendingAcpElicitation> = {
+            let mut g = self
+                .elicitations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let keys: Vec<String> = g
+                .iter()
+                .filter(|(_, e)| e.local_session_id == local_session_id)
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.into_iter().filter_map(|k| g.remove(&k)).collect()
+        };
+        if !removed.is_empty() {
+            for mut entry in removed {
+                if let Some(tx) = entry.tx.take() {
+                    let _ = tx.send(json!({ "action": "cancel" }));
+                }
+            }
+            let ver = self.elicitation_version.fetch_add(1, Ordering::SeqCst) + 1;
+            self.emit("acp.elicitation.changed", json!({ "version": ver }));
+        }
+    }
+
+    fn complete_elicitation_by_id(&self, local_session_id: &str, elicitation_id: &str) {
+        let removed: Vec<PendingAcpElicitation> = {
+            let mut g = self
+                .elicitations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let keys: Vec<String> = g
+                .iter()
+                .filter(|(_, e)| {
+                    e.local_session_id == local_session_id
+                        && e.elicitation_id.as_deref() == Some(elicitation_id)
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.into_iter().filter_map(|k| g.remove(&k)).collect()
+        };
+        if !removed.is_empty() {
+            for mut entry in removed {
+                if let Some(tx) = entry.tx.take() {
+                    let _ = tx.send(json!({ "action": "cancel" }));
+                }
+            }
+            let ver = self.elicitation_version.fetch_add(1, Ordering::SeqCst) + 1;
+            self.emit("acp.elicitation.changed", json!({ "version": ver }));
+        }
+    }
+
+    fn build_elicitation_handler(&self) -> AcpElicitationCallback {
+        let elicitations = Arc::clone(&self.elicitations);
+        let version = Arc::clone(&self.elicitation_version);
+        let ctx_opt = self.ctx.get().cloned();
+        Arc::new(move |req: AcpElicitationRequest| {
+            let elicitations = Arc::clone(&elicitations);
+            let version = Arc::clone(&version);
+            let ctx_opt = ctx_opt.clone();
+            Box::pin(async move {
+                let parsed = parse_incoming_elicitation(&req)?;
+                let req_uuid = parsed.request_id.clone();
+                let (tx, rx) = oneshot::channel::<Value>();
+                {
+                    let mut g = elicitations.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.len() >= 32 {
+                        return Ok(json!({ "action": "cancel" }));
+                    }
+                    g.insert(
+                        req_uuid.clone(),
+                        PendingAcpElicitation {
+                            view: parsed.view,
+                            local_session_id: req.local_session_id.clone(),
+                            remote_session_id: req.remote_session_id.clone(),
+                            elicitation_id: parsed.elicitation_id,
+                            requested_schema: parsed.requested_schema,
+                            tx: Some(tx),
+                        },
+                    );
+                }
+                let ver = version.fetch_add(1, Ordering::SeqCst) + 1;
+                if let Some(ref ctx) = ctx_opt {
+                    ctx.emit("acp.elicitation.changed", json!({ "version": ver }));
+                }
+
+                struct ElicitationDropGuard {
+                    elicitations: Arc<Mutex<HashMap<String, PendingAcpElicitation>>>,
+                    version: Arc<AtomicU64>,
+                    ctx: Option<Arc<CoreRuntimeContext>>,
+                    req_uuid: String,
+                    armed: bool,
+                }
+                impl Drop for ElicitationDropGuard {
+                    fn drop(&mut self) {
+                        if !self.armed {
+                            return;
+                        }
+                        let removed = self
+                            .elicitations
+                            .lock()
+                            .ok()
+                            .and_then(|mut g| g.remove(&self.req_uuid))
+                            .is_some();
+                        if removed {
+                            let ver = self.version.fetch_add(1, Ordering::SeqCst) + 1;
+                            if let Some(ref ctx) = self.ctx {
+                                ctx.emit("acp.elicitation.changed", json!({ "version": ver }));
+                            }
+                        }
+                    }
+                }
+                let mut guard = ElicitationDropGuard {
+                    elicitations: Arc::clone(&elicitations),
+                    version: Arc::clone(&version),
+                    ctx: ctx_opt,
+                    req_uuid,
+                    armed: true,
+                };
+                let answer = rx.await.unwrap_or_else(|_| json!({ "action": "cancel" }));
+                guard.armed = false;
+                Ok(answer)
+            })
+        })
+    }
+
+    /// Resolves user-selected, enabled, non-deleted, non-plugin shared MCP servers filtered by
+    /// the ACP agent's negotiated `mcpCapabilities` (`stdio` always allowed; `http`/`sse` gated).
+    fn resolve_shared_mcp_servers(&self, caps: &AcpNegotiatedCapabilities) -> Vec<Value> {
+        let selections: Vec<String> =
+            with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                Ok(get_app_setting(conn, "acp.sharedMcpSelections")
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default())
+            })
+            .unwrap_or_default();
+        if selections.is_empty() {
+            return Vec::new();
+        }
+        let server_configs: HashMap<String, Value> =
+            with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                let mut stmt = conn
+                    .prepare("SELECT name, config_json FROM mcp_servers ORDER BY sort_order ASC, created_at ASC")
+                    .map_err(|e| e.to_string())?;
+                let mut out = HashMap::new();
+                for row in stmt
+                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                    .map_err(|e| e.to_string())?
+                    .flatten()
+                {
+                    if let Ok(val) = serde_json::from_str::<Value>(&row.1) {
+                        out.insert(row.0, val);
+                    }
+                }
+                Ok(out)
+            })
+            .unwrap_or_default();
+
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for raw_name in selections {
+            let name = raw_name.trim().to_string();
+            if name.is_empty() || !seen.insert(name.clone()) {
+                continue;
+            }
+            let Some(cfg) = server_configs.get(&name) else {
+                continue;
+            };
+            if crate::mcp::is_plugin_owned_mcp_config(&name, cfg) {
+                continue;
+            }
+            if !cfg.get("enabled").and_then(Value::as_bool).unwrap_or(false) {
+                continue;
+            }
+            if let Some(converted) = convert_mcp_config_to_acp(&name, cfg, caps) {
+                out.push(converted);
+            }
+        }
+        out
+    }
+
+    pub fn get_session_commands(&self, local_session_id: &str) -> Vec<Value> {
+        if let Ok(g) = self.session_commands.lock() {
+            if let Some(cmds) = g.get(local_session_id) {
+                return cmds.clone();
+            }
+        }
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let cfg_raw: Option<String> = conn
+                .query_row(
+                    "SELECT config_json FROM acp_sessions WHERE id = ?1",
+                    params![local_session_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            Ok(cfg_raw
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .and_then(|v| v.get("commands").and_then(Value::as_array).cloned())
+                .unwrap_or_default())
+        })
+        .unwrap_or_default()
+    }
+
+    fn update_session_commands(&self, local_session_id: &str, agent_id: &str, commands: Vec<Value>) {
+        if self.is_session_deleted(local_session_id) {
+            return;
+        }
+        if let Ok(mut g) = self.session_commands.lock() {
+            g.insert(local_session_id.to_string(), commands.clone());
+        }
+        let cmds_val = Value::Array(commands.clone());
+        let now = now_ms();
+        let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let existing_cfg: Option<String> = conn
+                .query_row(
+                    "SELECT config_json FROM acp_sessions WHERE id = ?1",
+                    params![local_session_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some(raw_cfg) = existing_cfg {
+                let mut cfg = serde_json::from_str::<Value>(&raw_cfg)
+                    .ok()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                cfg["commands"] = cmds_val;
+                conn.execute(
+                    "UPDATE acp_sessions SET config_json = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![cfg.to_string(), now, local_session_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        });
+        self.emit(
+            "sessions.acp.commands.ready",
+            json!({
+                "conversationId": local_session_id,
+                "agentId": agent_id,
+                "commands": commands,
+                "version": now,
+            }),
+        );
+    }
+
+    pub fn get_session_config_state(&self, local_session_id: &str) -> Value {
+        if let Ok(g) = self.session_config_states.lock() {
+            if let Some(st) = g.get(local_session_id) {
+                return st.clone();
+            }
+        }
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let cfg_raw: Option<String> = conn
+                .query_row(
+                    "SELECT config_json FROM acp_sessions WHERE id = ?1",
+                    params![local_session_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            Ok(cfg_raw
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .and_then(|v| v.get("configState").cloned())
+                .filter(Value::is_object)
+                .unwrap_or(Value::Null))
+        })
+        .unwrap_or(Value::Null)
+    }
+
+    fn update_session_config_state(
+        &self,
+        local_session_id: &str,
+        agent_id: &str,
+        workdir: &str,
+        config_state: Value,
+    ) {
+        if self.is_session_deleted(local_session_id) || !config_state.is_object() {
+            return;
+        }
+        if let Ok(mut g) = self.session_config_states.lock() {
+            g.insert(local_session_id.to_string(), config_state.clone());
+        }
+        if !agent_id.is_empty() {
+            if let Ok(mut g) = self.process_config_states.lock() {
+                g.insert(
+                    (agent_id.to_string(), workdir.to_string()),
+                    config_state.clone(),
+                );
+            }
+        }
+        let now = now_ms();
+        let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let existing_cfg: Option<String> = conn
+                .query_row(
+                    "SELECT config_json FROM acp_sessions WHERE id = ?1",
+                    params![local_session_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some(raw_cfg) = existing_cfg {
+                let mut cfg = serde_json::from_str::<Value>(&raw_cfg)
+                    .ok()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                cfg["configState"] = config_state.clone();
+                conn.execute(
+                    "UPDATE acp_sessions SET config_json = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![cfg.to_string(), now, local_session_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        });
+        self.emit(
+            "sessions.acp.configOptions.ready",
+            json!({
+                "conversationId": local_session_id,
+                "agentId": agent_id,
+                "workdir": workdir,
+                "configState": config_state,
+                "version": now,
+            }),
+        );
+        if let Some((current, available)) = extract_mode_event_payload(&config_state) {
+            self.emit(
+                "sessions.acp.modes.ready",
+                json!({
+                    "conversationId": local_session_id,
+                    "agentId": agent_id,
+                    "workdir": workdir,
+                    "current": current,
+                    "available": available,
+                    "version": now,
+                }),
+            );
+        }
+    }
+
+    fn apply_current_mode_update(
+        &self,
+        local_session_id: &str,
+        agent_id: &str,
+        workdir: &str,
+        mode_id: &str,
+    ) {
+        let cur = self.get_session_config_state(local_session_id);
+        let next = if cur.is_object() {
+            update_config_state_mode_value(&cur, mode_id)
+        } else {
+            json!({
+                "source": "legacy",
+                "options": [{
+                    "id": LEGACY_MODE_CONFIG_ID,
+                    "label": "Mode",
+                    "description": Value::Null,
+                    "type": "select",
+                    "category": "mode",
+                    "currentValue": mode_id,
+                    "options": [{ "value": mode_id, "label": mode_id, "description": Value::Null }]
+                }]
+            })
+        };
+        self.update_session_config_state(local_session_id, agent_id, workdir, next);
     }
 
     pub fn set_ctx(&self, ctx: Arc<CoreRuntimeContext>) {
@@ -1125,6 +1760,7 @@ impl AcpService {
     /// Cleanly disconnects the live ACP subprocess for `local_session_id` while preserving its
     /// SQLite `acp_sessions` binding so subsequent turns can resume via `session/load`.
     pub async fn disconnect_session(&self, local_session_id: &str) {
+        self.cancel_elicitations_for_session(local_session_id);
         let removed = self
             .live_sessions
             .lock()
@@ -1138,8 +1774,168 @@ impl AcpService {
         }
     }
 
+    /// A21: Resets the ACP runtime and persisted remote session binding for `local_session_id`
+    /// (called on `sessions.clearMessages`), so the next prompt starts a brand-new `session/new`
+    /// and restarts never resume the cleared remote session ID.
+    pub async fn reset_session_binding(&self, local_session_id: &str) {
+        let sid = local_session_id.trim();
+        if sid.is_empty() {
+            return;
+        }
+        self.cancel_elicitations_for_session(sid);
+        let removed = self
+            .live_sessions
+            .lock()
+            .ok()
+            .and_then(|mut g| g.remove(sid));
+        let mut agent_id_for_ext: Option<String> = None;
+        if let Some(sess_arc) = removed {
+            let mut sess = sess_arc.lock().await;
+            agent_id_for_ext = Some(sess.agent_id.clone());
+            if sess.capabilities.close_session && !sess.remote_session_id.is_empty() {
+                let close_id = sess.next_id();
+                let close_req = json!({
+                    "jsonrpc": "2.0",
+                    "id": close_id,
+                    "method": "session/close",
+                    "params": { "sessionId": sess.remote_session_id }
+                });
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(150),
+                    send_acp_line(&mut sess.stdin, &close_req),
+                )
+                .await;
+            }
+            sess.shutdown_child().await;
+        }
+        if let Ok(mut g) = self.session_commands.lock() {
+            g.remove(sid);
+        }
+        if let Ok(mut g) = self.session_config_states.lock() {
+            g.remove(sid);
+        }
+        let now = now_ms();
+        let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let _ = conn.execute(
+                "UPDATE acp_sessions
+                 SET remote_session_id = NULL, fingerprint = NULL, status = 'idle', config_json = '{}', updated_at = ?1
+                 WHERE id = ?2",
+                params![now, sid],
+            );
+            Ok(())
+        });
+        let aid = agent_id_for_ext.unwrap_or_else(|| "acp".into());
+        let rev_opt = {
+            let mut g = self
+                .extension_states
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = g.get_mut(sid) {
+                entry["connected"] = json!(false);
+                entry["remoteSessionId"] = json!("");
+                entry["tasksStale"] = json!(true);
+                let next_rev = entry.get("revision").and_then(Value::as_u64).unwrap_or(0) + 1;
+                entry["revision"] = json!(next_rev);
+                Some(next_rev)
+            } else {
+                None
+            }
+        };
+        if let Some(rev) = rev_opt {
+            self.emit(
+                "acp.extensions.changed",
+                json!({
+                    "conversationId": sid,
+                    "agentId": aid,
+                    "revision": rev,
+                }),
+            );
+        }
+    }
+
+    /// A08 & A22: Permanently tears down the ACP child process, pending elicitations/RPCs,
+    /// extension state, and persisted `acp_sessions` row for a deleted or discarded local session,
+    /// marking it deleted so late callbacks can NEVER recreate an orphan `acp_sessions` row.
+    pub async fn close_session_runtime(&self, local_session_id: &str) {
+        let sid = local_session_id.trim();
+        if sid.is_empty() {
+            return;
+        }
+        if let Ok(mut g) = self.deleted_sessions.lock() {
+            g.insert(sid.to_string());
+        }
+        self.cancel_elicitations_for_session(sid);
+        let removed = self
+            .live_sessions
+            .lock()
+            .ok()
+            .and_then(|mut g| g.remove(sid));
+        let mut agent_id_for_ext = "acp".to_string();
+        if let Some(sess_arc) = removed {
+            let mut sess = sess_arc.lock().await;
+            agent_id_for_ext = sess.agent_id.clone();
+            if sess.capabilities.close_session && !sess.remote_session_id.is_empty() {
+                let close_id = sess.next_id();
+                let close_req = json!({
+                    "jsonrpc": "2.0",
+                    "id": close_id,
+                    "method": "session/close",
+                    "params": { "sessionId": sess.remote_session_id }
+                });
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(120),
+                    send_acp_line(&mut sess.stdin, &close_req),
+                )
+                .await;
+            }
+            sess.shutdown_child().await;
+        }
+        if let Ok(mut g) = self.session_commands.lock() {
+            g.remove(sid);
+        }
+        if let Ok(mut g) = self.session_config_states.lock() {
+            g.remove(sid);
+        }
+        if let Ok(mut g) = self.session_connect_locks.lock() {
+            g.remove(sid);
+        }
+        let removed_ext_rev = {
+            let mut g = self
+                .extension_states
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            g.remove(sid)
+                .map(|entry| entry.get("revision").and_then(Value::as_u64).unwrap_or(0) + 1)
+        };
+        let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let _ = conn.execute("DELETE FROM acp_sessions WHERE id = ?1", params![sid]);
+            Ok(())
+        });
+        if let Some(rev) = removed_ext_rev {
+            self.emit(
+                "acp.extensions.changed",
+                json!({
+                    "conversationId": sid,
+                    "agentId": agent_id_for_ext,
+                    "revision": rev,
+                }),
+            );
+        }
+    }
+
     /// Terminates all live ACP subprocesses cleanly (e.g. on application shutdown).
     pub async fn shutdown(&self) {
+        let all_elicitations: Vec<PendingAcpElicitation> = self
+            .elicitations
+            .lock()
+            .ok()
+            .map(|mut g| g.drain().map(|(_, v)| v).collect())
+            .unwrap_or_default();
+        for mut entry in all_elicitations {
+            if let Some(tx) = entry.tx.take() {
+                let _ = tx.send(json!({ "action": "cancel" }));
+            }
+        }
         let all: Vec<(String, Arc<AsyncMutex<LiveAcpSession>>)> = self
             .live_sessions
             .lock()
@@ -1246,6 +2042,7 @@ impl AcpService {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn persist_session_binding(
         &self,
         local_session_id: &str,
@@ -1255,11 +2052,40 @@ impl AcpService {
         capabilities: &AcpNegotiatedCapabilities,
         resume_notice: Option<&str>,
         status: &str,
+        config_state: Option<&Value>,
+        commands: Option<&[Value]>,
+        require_local_session_exists: bool,
     ) -> Result<(), String> {
+        if self.is_session_deleted(local_session_id) {
+            return Err(format!(
+                "ACP session `{local_session_id}` was deleted; refusing to persist orphan binding"
+            ));
+        }
         let fp = Self::session_fingerprint(agent_id, Some(workdir), remote_session_id);
         let now = now_ms();
         let caps_val = serde_json::to_value(capabilities).unwrap_or_else(|_| json!({}));
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            if self.is_session_deleted(local_session_id) {
+                return Err(format!(
+                    "ACP session `{local_session_id}` was deleted; refusing to persist orphan binding"
+                ));
+            }
+            if require_local_session_exists {
+                let exists: bool = conn
+                    .query_row(
+                        "SELECT 1 FROM new_sessions WHERE id = ?1",
+                        params![local_session_id],
+                        |_| Ok(true),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?
+                    .unwrap_or(false);
+                if !exists {
+                    return Err(format!(
+                        "Local session `{local_session_id}` no longer exists; refusing to persist orphan ACP binding"
+                    ));
+                }
+            }
             let existing_cfg: Option<String> = conn
                 .query_row(
                     "SELECT config_json FROM acp_sessions WHERE id = ?1",
@@ -1279,6 +2105,12 @@ impl AcpService {
                     obj.insert("resumeNotice".into(), json!(notice));
                 } else {
                     obj.remove("resumeNotice");
+                }
+                if let Some(cs) = config_state.filter(|v| v.is_object()) {
+                    obj.insert("configState".into(), cs.clone());
+                }
+                if let Some(cmds) = commands {
+                    obj.insert("commands".into(), Value::Array(cmds.to_vec()));
                 }
             }
             conn.execute(
@@ -1313,6 +2145,7 @@ impl AcpService {
         local_session_id: &str,
         agent_id: &str,
         workdir: &str,
+        cancel: Option<&CancellationToken>,
     ) -> Result<
         (
             tokio::process::Child,
@@ -1320,12 +2153,18 @@ impl AcpService {
             BufReader<tokio::process::ChildStdout>,
             Arc<Mutex<BoundedStderrBuffer>>,
             AcpNegotiatedCapabilities,
+            String,
             u64,
-            HashSet<String>,
         ),
-        String,
+        AcpConnectError,
     > {
-        let spec = self.resolve_launch_spec(agent_id)?;
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(AcpConnectError::Cancelled);
+        }
+        let spec = self
+            .resolve_launch_spec(agent_id)
+            .map_err(AcpConnectError::Other)?;
+        let display_name = spec.display_name.clone();
         let mut cmd = Command::new(&spec.program);
         cmd.args(&spec.args)
             .stdin(Stdio::piped())
@@ -1357,19 +2196,19 @@ impl AcpService {
         }
 
         let mut child = cmd.spawn().map_err(|e| {
-            format!(
+            AcpConnectError::Other(format!(
                 "Failed spawning ACP agent `{agent_id}` (`{}`): {e}",
                 spec.program
-            )
+            ))
         })?;
         let mut stdin = child
             .stdin
             .take()
-            .ok_or_else(|| format!("ACP agent `{agent_id}` stdin unavailable"))?;
+            .ok_or_else(|| AcpConnectError::Other(format!("ACP agent `{agent_id}` stdin unavailable")))?;
         let stdout = child
             .stdout
             .take()
-            .ok_or_else(|| format!("ACP agent `{agent_id}` stdout unavailable"))?;
+            .ok_or_else(|| AcpConnectError::Other(format!("ACP agent `{agent_id}` stdout unavailable")))?;
         let stderr = child.stderr.take();
         let stderr_buf = Arc::new(Mutex::new(BoundedStderrBuffer::new(MAX_STDERR_RING_BYTES)));
         if let Some(mut serr) = stderr {
@@ -1387,9 +2226,8 @@ impl AcpService {
             });
         }
         let mut reader = BufReader::new(stdout);
-        let mut replied_ids = HashSet::new();
 
-        // 1. initialize
+        // 1. initialize (advertising elicitation support for A15!)
         let init_req = json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -1399,6 +2237,7 @@ impl AcpService {
                 "clientCapabilities": {
                     "fs": { "readTextFile": false, "writeTextFile": false },
                     "terminal": false,
+                    "elicitation": { "form": {}, "url": {} },
                     "_meta": {
                         "lody": {
                             "subagentEvents": { "version": 1 }
@@ -1412,49 +2251,66 @@ impl AcpService {
             let _ = child.kill().await;
             let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
             let stderr_note = stderr_buf.lock().ok().and_then(|g| g.snapshot_sanitized());
-            return Err(format_error_with_stderr(
+            return Err(AcpConnectError::Other(format_error_with_stderr(
                 &format!("ACP agent `{agent_id}` initialize send failed: {err}"),
                 stderr_note.as_deref(),
-            ));
+            )));
         }
 
         let init_res = exchange_acp_rpc(
             &mut stdin,
             &mut reader,
-            &mut replied_ids,
             1,
             DEFAULT_INIT_TIMEOUT,
-            None,
+            cancel,
             local_session_id,
             "",
             agent_id,
+            &display_name,
+            None,
             None,
             DEFAULT_PERMISSION_TIMEOUT,
+            Some(&self.mismatched_session_notifications),
             |_, _| {},
         )
         .await;
         let init_val = match init_res {
             Ok(v) => v,
+            Err(AcpRpcError::Cancelled) => {
+                let _ = child.kill().await;
+                let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+                return Err(AcpConnectError::Cancelled);
+            }
             Err(rpc_err) => {
                 let _ = child.kill().await;
                 let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
                 tokio::time::sleep(Duration::from_millis(20)).await;
+                if is_auth_required_rpc_error(&rpc_err) {
+                    let methods = extract_auth_methods_from_error(&rpc_err);
+                    return Err(AcpConnectError::AuthRequired {
+                        message: rpc_err.message(),
+                        methods,
+                    });
+                }
                 let stderr_note = stderr_buf.lock().ok().and_then(|g| g.snapshot_sanitized());
-                return Err(format_error_with_stderr(
+                return Err(AcpConnectError::Other(format_error_with_stderr(
                     &format!("ACP agent `{agent_id}` initialize failed: {}", rpc_err.message()),
                     stderr_note.as_deref(),
-                ));
+                )));
             }
         };
         let capabilities = parse_negotiated_capabilities(&init_val);
+        if let Ok(mut g) = self.agent_auth_methods.lock() {
+            g.insert(agent_id.to_string(), capabilities.auth_methods.clone());
+        }
         Ok((
             child,
             stdin,
             reader,
             stderr_buf,
             capabilities,
+            display_name,
             2,
-            replied_ids,
         ))
     }
 
@@ -1463,7 +2319,40 @@ impl AcpService {
         local_session_id: &str,
         agent_id: &str,
         workdir: &str,
-    ) -> Result<(Arc<AsyncMutex<LiveAcpSession>>, bool, Option<String>), String> {
+        cancel: Option<&CancellationToken>,
+        require_local_session_exists: bool,
+    ) -> Result<(Arc<AsyncMutex<LiveAcpSession>>, bool, Option<String>), AcpConnectError> {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(AcpConnectError::Cancelled);
+        }
+        if self.is_session_deleted(local_session_id) {
+            return Err(AcpConnectError::Cancelled);
+        }
+        if require_local_session_exists && !self.local_session_exists_in_db(local_session_id) {
+            return Err(AcpConnectError::Other(format!(
+                "Local session `{local_session_id}` does not exist"
+            )));
+        }
+
+        // A18: Serialize connection establishment per local_session_id so overlapping requests
+        // never race into duplicate `session/new` calls!
+        let connect_lock = self.session_connect_lock(local_session_id);
+        let _connect_guard = if let Some(tok) = cancel {
+            tokio::select! {
+                biased;
+                _ = tok.cancelled() => return Err(AcpConnectError::Cancelled),
+                guard = connect_lock.lock() => guard,
+            }
+        } else {
+            connect_lock.lock().await
+        };
+
+        if cancel.is_some_and(CancellationToken::is_cancelled)
+            || self.is_session_deleted(local_session_id)
+        {
+            return Err(AcpConnectError::Cancelled);
+        }
+
         // 1. Reuse existing live session for this exact local_session_id if alive & matching.
         let existing_live = self
             .live_sessions
@@ -1487,7 +2376,9 @@ impl AcpService {
         }
 
         // 2. Check persisted SQLite binding for this local_session_id ONLY (never merge across local sessions!).
-        let persisted = self.load_persisted_binding(local_session_id)?;
+        let persisted = self
+            .load_persisted_binding(local_session_id)
+            .map_err(AcpConnectError::Other)?;
         let prev_remote_sid = persisted
             .as_ref()
             .filter(|b| {
@@ -1495,14 +2386,35 @@ impl AcpService {
             })
             .map(|b| b.remote_session_id.clone());
 
-        // 3. Spawn process & initialize (capture fresh negotiated capabilities).
-        let (mut child, mut stdin, mut reader, stderr_buf, capabilities, mut next_id, mut replied_ids) =
-            self.spawn_and_initialize(local_session_id, agent_id, workdir)
-                .await?;
+        // 3. Spawn process & initialize (capture fresh negotiated capabilities & authMethods).
+        let (
+            mut child,
+            mut stdin,
+            mut reader,
+            stderr_buf,
+            capabilities,
+            agent_name,
+            mut next_id,
+        ) = self
+            .spawn_and_initialize(local_session_id, agent_id, workdir, cancel)
+            .await?;
+
+        if cancel.is_some_and(CancellationToken::is_cancelled)
+            || self.is_session_deleted(local_session_id)
+        {
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+            return Err(AcpConnectError::Cancelled);
+        }
+
+        // A14: Resolve user-selected, enabled shared MCP servers filtered by negotiated mcpCapabilities!
+        let mcp_servers = self.resolve_shared_mcp_servers(&capabilities);
 
         let mut resumed = false;
         let mut resume_notice: Option<String> = None;
         let mut remote_session_id: Option<String> = None;
+        let mut initial_config_state: Option<Value> = None;
+        let mut initial_commands: Option<Vec<Value>> = None;
 
         // 4. Attempt session/load (or session/resume) if we had a persisted remote session ID.
         if let Some(prev_rid) = prev_remote_sid {
@@ -1516,30 +2428,42 @@ impl AcpService {
                     "params": {
                         "sessionId": prev_rid,
                         "cwd": workdir,
-                        "mcpServers": [],
+                        "mcpServers": mcp_servers,
                     }
                 });
                 let load_result = match send_acp_line(&mut stdin, &load_req).await {
                     Ok(()) => {
-                        // Suppress historical replay notifications emitted during session/load!
+                        // Suppress historical chat/tool replay notifications during session/load,
+                        // while capturing available_commands_update & config_option_update!
                         exchange_acp_rpc(
                             &mut stdin,
                             &mut reader,
-                            &mut replied_ids,
                             load_id,
                             DEFAULT_SESSION_TIMEOUT,
-                            None,
+                            cancel,
                             local_session_id,
                             &prev_rid,
                             agent_id,
+                            &agent_name,
+                            None,
                             None,
                             DEFAULT_PERMISSION_TIMEOUT,
-                            |_, _| {},
+                            Some(&self.mismatched_session_notifications),
+                            |method, params| {
+                                if method == "session/update"
+                                    && matches_remote_session_id(params, &prev_rid)
+                                {
+                                    capture_session_metadata_update(
+                                        params,
+                                        &mut initial_config_state,
+                                        &mut initial_commands,
+                                    );
+                                }
+                            },
                         )
                         .await
-                        .map_err(|e| e.message())
                     }
-                    Err(e) => Err(e),
+                    Err(e) => Err(AcpRpcError::Io(e)),
                 };
                 match load_result {
                     Ok(res) => {
@@ -1550,12 +2474,34 @@ impl AcpService {
                             .filter(|s| !s.trim().is_empty())
                             .map(String::from)
                             .unwrap_or(prev_rid);
+                        if let Some(cs) = normalize_acp_config_state(&res) {
+                            initial_config_state = Some(cs);
+                        }
                         remote_session_id = Some(loaded_rid);
                         resumed = true;
                     }
+                    Err(AcpRpcError::Cancelled) => {
+                        let _ = child.kill().await;
+                        let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+                        return Err(AcpConnectError::Cancelled);
+                    }
+                    Err(rpc_err) if is_auth_required_rpc_error(&rpc_err) => {
+                        let _ = child.kill().await;
+                        let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+                        let mut methods = capabilities.auth_methods.clone();
+                        let err_methods = extract_auth_methods_from_error(&rpc_err);
+                        if methods.is_empty() && !err_methods.is_empty() {
+                            methods = err_methods;
+                        }
+                        return Err(AcpConnectError::AuthRequired {
+                            message: rpc_err.message(),
+                            methods,
+                        });
+                    }
                     Err(err) => {
                         resume_notice = Some(format!(
-                            "Failed to resume ACP session `{prev_rid}` via session/load ({err}); created a new remote session."
+                            "Failed to resume ACP session `{prev_rid}` via session/load ({}); created a new remote session.",
+                            err.message()
                         ));
                     }
                 }
@@ -1569,27 +2515,40 @@ impl AcpService {
                     "params": {
                         "sessionId": prev_rid,
                         "cwd": workdir,
-                        "mcpServers": [],
+                        "mcpServers": mcp_servers,
                     }
                 });
                 let resume_result = match send_acp_line(&mut stdin, &resume_req).await {
-                    Ok(()) => exchange_acp_rpc(
-                        &mut stdin,
-                        &mut reader,
-                        &mut replied_ids,
-                        resume_id,
-                        DEFAULT_SESSION_TIMEOUT,
-                        None,
-                        local_session_id,
-                        &prev_rid,
-                        agent_id,
-                        None,
-                        DEFAULT_PERMISSION_TIMEOUT,
-                        |_, _| {},
-                    )
-                    .await
-                    .map_err(|e| e.message()),
-                    Err(e) => Err(e),
+                    Ok(()) => {
+                        exchange_acp_rpc(
+                            &mut stdin,
+                            &mut reader,
+                            resume_id,
+                            DEFAULT_SESSION_TIMEOUT,
+                            cancel,
+                            local_session_id,
+                            &prev_rid,
+                            agent_id,
+                            &agent_name,
+                            None,
+                            None,
+                            DEFAULT_PERMISSION_TIMEOUT,
+                            Some(&self.mismatched_session_notifications),
+                            |method, params| {
+                                if method == "session/update"
+                                    && matches_remote_session_id(params, &prev_rid)
+                                {
+                                    capture_session_metadata_update(
+                                        params,
+                                        &mut initial_config_state,
+                                        &mut initial_commands,
+                                    );
+                                }
+                            },
+                        )
+                        .await
+                    }
+                    Err(e) => Err(AcpRpcError::Io(e)),
                 };
                 match resume_result {
                     Ok(res) => {
@@ -1600,12 +2559,34 @@ impl AcpService {
                             .filter(|s| !s.trim().is_empty())
                             .map(String::from)
                             .unwrap_or(prev_rid);
+                        if let Some(cs) = normalize_acp_config_state(&res) {
+                            initial_config_state = Some(cs);
+                        }
                         remote_session_id = Some(loaded_rid);
                         resumed = true;
                     }
+                    Err(AcpRpcError::Cancelled) => {
+                        let _ = child.kill().await;
+                        let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+                        return Err(AcpConnectError::Cancelled);
+                    }
+                    Err(rpc_err) if is_auth_required_rpc_error(&rpc_err) => {
+                        let _ = child.kill().await;
+                        let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+                        let mut methods = capabilities.auth_methods.clone();
+                        let err_methods = extract_auth_methods_from_error(&rpc_err);
+                        if methods.is_empty() && !err_methods.is_empty() {
+                            methods = err_methods;
+                        }
+                        return Err(AcpConnectError::AuthRequired {
+                            message: rpc_err.message(),
+                            methods,
+                        });
+                    }
                     Err(err) => {
                         resume_notice = Some(format!(
-                            "Failed to resume ACP session `{prev_rid}` via session/resume ({err}); created a new remote session."
+                            "Failed to resume ACP session `{prev_rid}` via session/resume ({}); created a new remote session.",
+                            err.message()
                         ));
                     }
                 }
@@ -1620,6 +2601,13 @@ impl AcpService {
         let remote_sid = if let Some(rid) = remote_session_id {
             rid
         } else {
+            if cancel.is_some_and(CancellationToken::is_cancelled)
+                || self.is_session_deleted(local_session_id)
+            {
+                let _ = child.kill().await;
+                let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+                return Err(AcpConnectError::Cancelled);
+            }
             let new_id = next_id;
             next_id += 1;
             let new_req = json!({
@@ -1628,49 +2616,78 @@ impl AcpService {
                 "method": "session/new",
                 "params": {
                     "cwd": workdir,
-                    "mcpServers": [],
+                    "mcpServers": mcp_servers,
                 }
             });
             if let Err(err) = send_acp_line(&mut stdin, &new_req).await {
                 let _ = child.kill().await;
                 let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
                 let stderr_note = stderr_buf.lock().ok().and_then(|g| g.snapshot_sanitized());
-                return Err(format_error_with_stderr(
+                return Err(AcpConnectError::Other(format_error_with_stderr(
                     &format!("ACP agent `{agent_id}` session/new send failed: {err}"),
                     stderr_note.as_deref(),
-                ));
+                )));
             }
             let new_res = exchange_acp_rpc(
                 &mut stdin,
                 &mut reader,
-                &mut replied_ids,
                 new_id,
                 DEFAULT_SESSION_TIMEOUT,
-                None,
+                cancel,
                 local_session_id,
                 "",
                 agent_id,
+                &agent_name,
+                None,
                 None,
                 DEFAULT_PERMISSION_TIMEOUT,
-                |_, _| {},
+                Some(&self.mismatched_session_notifications),
+                |method, params| {
+                    if method == "session/update" {
+                        capture_session_metadata_update(
+                            params,
+                            &mut initial_config_state,
+                            &mut initial_commands,
+                        );
+                    }
+                },
             )
             .await;
             let new_val = match new_res {
                 Ok(v) => v,
+                Err(AcpRpcError::Cancelled) => {
+                    let _ = child.kill().await;
+                    let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+                    return Err(AcpConnectError::Cancelled);
+                }
                 Err(rpc_err) => {
                     let _ = child.kill().await;
                     let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
                     tokio::time::sleep(Duration::from_millis(20)).await;
+                    if is_auth_required_rpc_error(&rpc_err) {
+                        let mut methods = capabilities.auth_methods.clone();
+                        let err_methods = extract_auth_methods_from_error(&rpc_err);
+                        if methods.is_empty() && !err_methods.is_empty() {
+                            methods = err_methods;
+                        }
+                        return Err(AcpConnectError::AuthRequired {
+                            message: rpc_err.message(),
+                            methods,
+                        });
+                    }
                     let stderr_note = stderr_buf.lock().ok().and_then(|g| g.snapshot_sanitized());
-                    return Err(format_error_with_stderr(
+                    return Err(AcpConnectError::Other(format_error_with_stderr(
                         &format!(
                             "ACP agent `{agent_id}` session/new failed: {}",
                             rpc_err.message()
                         ),
                         stderr_note.as_deref(),
-                    ));
+                    )));
                 }
             };
+            if let Some(cs) = normalize_acp_config_state(&new_val) {
+                initial_config_state = Some(cs);
+            }
             new_val
                 .get("sessionId")
                 .or_else(|| new_val.get("session_id"))
@@ -1679,14 +2696,21 @@ impl AcpService {
                 .filter(|s| !s.is_empty())
                 .map(String::from)
                 .ok_or_else(|| {
-                    format!(
+                    AcpConnectError::Other(format!(
                         "ACP agent `{agent_id}` returned session/new without a valid sessionId"
-                    )
+                    ))
                 })?
         };
 
+        // Check deletion before persisting binding (A08 & A22)!
+        if self.is_session_deleted(local_session_id) {
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+            return Err(AcpConnectError::Cancelled);
+        }
+
         let connection_id = format!("conn-{}", uuid::Uuid::new_v4());
-        self.persist_session_binding(
+        if let Err(err) = self.persist_session_binding(
             local_session_id,
             agent_id,
             workdir,
@@ -1694,7 +2718,21 @@ impl AcpService {
             &capabilities,
             resume_notice.as_deref(),
             "active",
-        )?;
+            initial_config_state.as_ref(),
+            initial_commands.as_deref(),
+            require_local_session_exists,
+        ) {
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+            return Err(AcpConnectError::Other(err));
+        }
+
+        if let Some(ref cs) = initial_config_state {
+            self.update_session_config_state(local_session_id, agent_id, workdir, cs.clone());
+        }
+        if let Some(ref cmds) = initial_commands {
+            self.update_session_commands(local_session_id, agent_id, cmds.clone());
+        }
 
         self.sync_extension_connection_state(
             local_session_id,
@@ -1708,21 +2746,252 @@ impl AcpService {
         let live = Arc::new(AsyncMutex::new(LiveAcpSession {
             local_session_id: local_session_id.to_string(),
             agent_id: agent_id.to_string(),
+            agent_name,
             workdir: workdir.to_string(),
             remote_session_id: remote_sid,
             connection_id,
             capabilities,
+            config_state: initial_config_state,
+            commands: initial_commands.unwrap_or_default(),
             next_rpc_id: next_id,
             child,
             stdin,
             reader,
             stderr_buf,
-            replied_server_req_ids: replied_ids,
         }));
         if let Ok(mut g) = self.live_sessions.lock() {
             g.insert(local_session_id.to_string(), Arc::clone(&live));
         }
         Ok((live, resumed, resume_notice))
+    }
+
+    /// A11 & A16: Warms up a draft ACP session via real `initialize` + `session/new`, capturing
+    /// `configOptions`, `available_commands_update`, and real `auth_required` challenges.
+    pub async fn prepare_draft_session(
+        &self,
+        local_session_id: &str,
+        agent_id: &str,
+        workdir: &str,
+    ) -> Result<AcpDraftPrepareResult, String> {
+        let resolved_wd = self.resolve_session_workdir(local_session_id, workdir)?;
+        let agent_name = self
+            .resolve_launch_spec(agent_id)
+            .map(|s| s.display_name)
+            .unwrap_or_else(|_| agent_id.to_string());
+        match self
+            .ensure_live_session_for_prompt(local_session_id, agent_id, &resolved_wd, None, true)
+            .await
+        {
+            Ok((_live, _resumed, _notice)) => {
+                let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let _ = conn.execute(
+                        "UPDATE acp_sessions SET status = 'idle', updated_at = ?1 WHERE id = ?2",
+                        params![now_ms(), local_session_id],
+                    );
+                    Ok(())
+                });
+                Ok(AcpDraftPrepareResult::Ready)
+            }
+            Err(AcpConnectError::AuthRequired { message, methods }) => {
+                let cid = format!("acp-chal-{}", uuid::Uuid::new_v4());
+                let challenge = json!({
+                    "id": cid,
+                    "agentId": agent_id,
+                    "agentName": agent_name,
+                    "workdir": resolved_wd,
+                    "methods": methods,
+                    "origin": "draft_session",
+                    "sessionId": local_session_id,
+                    "message": message,
+                });
+                if let Ok(mut g) = self.challenges.lock() {
+                    g.insert(cid, challenge.clone());
+                }
+                Ok(AcpDraftPrepareResult::AuthRequired(challenge))
+            }
+            Err(AcpConnectError::Cancelled) => Err("ACP draft warmup cancelled".into()),
+            Err(AcpConnectError::Other(e)) => Err(e),
+        }
+    }
+
+    /// A11: Sends a real `session/set_config_option` (or `session/set_mode` / `session/set_model`
+    /// for legacy options) over the active ACP connection, updates local state ONLY after remote
+    /// confirmation, and rolls back cleanly on rejection/failure.
+    pub async fn set_session_config_option(
+        &self,
+        local_session_id: &str,
+        config_id: &str,
+        value: Value,
+    ) -> Result<Value, String> {
+        let sid = local_session_id.trim();
+        let cid = config_id.trim();
+        if sid.is_empty() || cid.is_empty() {
+            return Err("ACP setAcpSessionConfigOption requires sessionId and configId".into());
+        }
+
+        // Resolve agent_id + workdir from live session, acp_sessions, or new_sessions
+        let (agent_id, workdir) = {
+            let live_meta = self
+                .live_sessions
+                .lock()
+                .ok()
+                .and_then(|g| g.get(sid).cloned());
+            if let Some(arc) = live_meta {
+                let guard = arc.lock().await;
+                (guard.agent_id.clone(), guard.workdir.clone())
+            } else {
+                with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let row: Option<(String, Option<String>)> = conn
+                        .query_row(
+                            "SELECT COALESCE(NULLIF(a.agent_id, ''), NULLIF(s.agent_id, ''), ''),
+                                    COALESCE(NULLIF(a.workdir, ''), NULLIF(s.project_dir, ''), '')
+                             FROM new_sessions s
+                             LEFT JOIN acp_sessions a ON a.id = s.id
+                             WHERE s.id = ?1
+                             UNION ALL
+                             SELECT agent_id, workdir FROM acp_sessions WHERE id = ?1
+                             LIMIT 1",
+                            params![sid],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()
+                        .map_err(|e| e.to_string())?;
+                    Ok(row.unwrap_or_else(|| (String::new(), None)))
+                })
+                .map(|(a, w)| (a, w.unwrap_or_default()))?
+            }
+        };
+        if agent_id.is_empty() || agent_id == "acp" {
+            return Err(format!("ACP session `{sid}` has no valid ACP agentId"));
+        }
+        let resolved_wd = self.resolve_session_workdir(sid, &workdir)?;
+        let require_local = self.local_session_exists_in_db(sid);
+
+        let (sess_arc, _, _) = self
+            .ensure_live_session_for_prompt(sid, &agent_id, &resolved_wd, None, require_local)
+            .await
+            .map_err(|e| e.into_message())?;
+
+        let prev_state = self.get_session_config_state(sid);
+        let is_legacy_mode = cid == LEGACY_MODE_CONFIG_ID
+            || (prev_state.get("source").and_then(Value::as_str) == Some("legacy")
+                && config_option_category(&prev_state, cid) == Some("mode"));
+        let is_legacy_model = cid == LEGACY_MODEL_CONFIG_ID
+            || (prev_state.get("source").and_then(Value::as_str) == Some("legacy")
+                && config_option_category(&prev_state, cid) == Some("model"));
+
+        let mut evict_dead = false;
+        let mut live_updated_state: Option<Value> = None;
+        let rpc_res = {
+            let mut sess = sess_arc.lock().await;
+            let remote_sid = sess.remote_session_id.clone();
+            let agent_name = sess.agent_name.clone();
+            let rpc_id = sess.next_id();
+            let req = if is_legacy_mode {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "method": "session/set_mode",
+                    "params": {
+                        "sessionId": remote_sid,
+                        "modeId": value,
+                    }
+                })
+            } else if is_legacy_model {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "method": "session/set_model",
+                    "params": {
+                        "sessionId": remote_sid,
+                        "modelId": value,
+                    }
+                })
+            } else {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "method": "session/set_config_option",
+                    "params": {
+                        "sessionId": remote_sid,
+                        "configId": cid,
+                        "value": value,
+                    }
+                })
+            };
+
+            if let Err(err) = send_acp_line(&mut sess.stdin, &req).await {
+                evict_dead = true;
+                Err(format!("ACP config option send failed: {err}"))
+            } else {
+                let LiveAcpSession { stdin, reader, .. } = &mut *sess;
+                match exchange_acp_rpc(
+                    stdin,
+                    reader,
+                    rpc_id,
+                    DEFAULT_SESSION_TIMEOUT,
+                    None,
+                    sid,
+                    &remote_sid,
+                    &agent_id,
+                    &agent_name,
+                    None,
+                    None,
+                    DEFAULT_PERMISSION_TIMEOUT,
+                    Some(&self.mismatched_session_notifications),
+                    |method, params| {
+                        if method == "session/update"
+                            && matches_remote_session_id(params, &remote_sid)
+                        {
+                            let mut ignored_cmds = None;
+                            capture_session_metadata_update(
+                                params,
+                                &mut live_updated_state,
+                                &mut ignored_cmds,
+                            );
+                        }
+                    },
+                )
+                .await
+                {
+                    Ok(v) => Ok(v),
+                    Err(rpc_err) => {
+                        if matches!(
+                            rpc_err,
+                            AcpRpcError::Eof | AcpRpcError::Io(_) | AcpRpcError::Timeout(_)
+                        ) {
+                            evict_dead = true;
+                        }
+                        Err(rpc_err.message())
+                    }
+                }
+            }
+        };
+
+        if evict_dead {
+            self.evict_live_session_sync(sid, &agent_id);
+        }
+
+        // On remote rejection/error, DO NOT overwrite local configState!
+        let resp = rpc_res?;
+        let next_state = if let Some(cs) = normalize_acp_config_state(&resp) {
+            cs
+        } else if let Some(cs) = live_updated_state {
+            cs
+        } else if prev_state.is_object() {
+            update_config_state_option_value(&prev_state, cid, &value)
+        } else {
+            Value::Null
+        };
+
+        if next_state.is_object() {
+            {
+                let mut guard = sess_arc.lock().await;
+                guard.config_state = Some(next_state.clone());
+            }
+            self.update_session_config_state(sid, &agent_id, &resolved_wd, next_state.clone());
+        }
+        Ok(next_state)
     }
 
     /// Ensures a live ACP connection exists for an ALREADY-BOUND session (for A05 history & A06
@@ -1736,6 +3005,12 @@ impl AcpService {
         if sid.is_empty() {
             return Err("ACP sessionId is required".into());
         }
+        if self.is_session_deleted(sid) {
+            return Err(format!("ACP session `{sid}` was deleted"));
+        }
+
+        let connect_lock = self.session_connect_lock(sid);
+        let _connect_guard = connect_lock.lock().await;
 
         // 1. Check live in-memory session first.
         let existing_live = self
@@ -1768,22 +3043,31 @@ impl AcpService {
         let workdir = self.resolve_session_workdir(sid, &binding.workdir)?;
 
         // 3. Spawn & initialize to obtain freshly negotiated capabilities.
-        let (mut child, mut stdin, mut reader, stderr_buf, capabilities, mut next_id, mut replied_ids) =
-            self.spawn_and_initialize(sid, &binding.agent_id, &workdir)
-                .await?;
+        let (mut child, mut stdin, mut reader, stderr_buf, capabilities, agent_name, mut next_id) =
+            self.spawn_and_initialize(sid, &binding.agent_id, &workdir, None)
+                .await
+                .map_err(|e| e.into_message())?;
 
-        // 4. If agent advertises loadSession, attach to the existing remote_session_id.
-        if capabilities.load_session {
+        // A14: Pass configured shared MCP servers on extension reconnect too!
+        let mcp_servers = self.resolve_shared_mcp_servers(&capabilities);
+
+        // 4. If agent advertises loadSession (or resumeSession), attach to the existing remote_session_id.
+        if capabilities.load_session || capabilities.resume_session {
+            let attach_method = if capabilities.load_session {
+                "session/load"
+            } else {
+                "session/resume"
+            };
             let load_id = next_id;
             next_id += 1;
             let load_req = json!({
                 "jsonrpc": "2.0",
                 "id": load_id,
-                "method": "session/load",
+                "method": attach_method,
                 "params": {
                     "sessionId": binding.remote_session_id,
                     "cwd": workdir,
-                    "mcpServers": [],
+                    "mcpServers": mcp_servers,
                 }
             });
             if let Err(err) = send_acp_line(&mut stdin, &load_req).await {
@@ -1797,15 +3081,17 @@ impl AcpService {
             if let Err(rpc_err) = exchange_acp_rpc(
                 &mut stdin,
                 &mut reader,
-                &mut replied_ids,
                 load_id,
                 DEFAULT_SESSION_TIMEOUT,
                 None,
                 sid,
                 &binding.remote_session_id,
                 &binding.agent_id,
+                &agent_name,
+                None,
                 None,
                 DEFAULT_PERMISSION_TIMEOUT,
+                Some(&self.mismatched_session_notifications),
                 |_, _| {},
             )
             .await
@@ -1833,6 +3119,9 @@ impl AcpService {
             &capabilities,
             None,
             "idle",
+            None,
+            None,
+            false,
         )?;
         self.sync_extension_connection_state(
             sid,
@@ -1846,16 +3135,23 @@ impl AcpService {
         let live = Arc::new(AsyncMutex::new(LiveAcpSession {
             local_session_id: sid.to_string(),
             agent_id: binding.agent_id,
+            agent_name,
             workdir,
             remote_session_id: binding.remote_session_id,
             connection_id,
             capabilities,
+            config_state: binding.config_json.get("configState").cloned().filter(Value::is_object),
+            commands: binding
+                .config_json
+                .get("commands")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
             next_rpc_id: next_id,
             child,
             stdin,
             reader,
             stderr_buf,
-            replied_server_req_ids: replied_ids,
         }));
         if let Ok(mut g) = self.live_sessions.lock() {
             g.insert(sid.to_string(), Arc::clone(&live));
@@ -1863,11 +3159,11 @@ impl AcpService {
         Ok(live)
     }
 
-    /// Strongly-typed ACP session prompt entry point (A01–A04).
-    /// Resolves the agent strictly by `req.agent_id`, validates `req.workdir`, maintains a
-    /// persistent per-`local_session_id` ACP runtime with `session/load` resume across restarts,
-    /// handles bidirectional `session/request_permission` requests, captures bounded redacted
-    /// `stderr`, and returns a structured `AcpPromptOutcome` recorded accurately in `acp_turns`.
+    /// Strongly-typed ACP session prompt entry point (A01–A23).
+    /// Resolves the agent strictly by `req.agent_id`, validates `req.workdir`, serializes
+    /// per-session connection establishment, checks cancellation before handshake & before write,
+    /// filters notifications by `params.sessionId`, streams text/thought/plan/tool_call/commands/
+    /// configOptions, bridges permissions & elicitations, and returns a structured outcome.
     pub async fn run_acp_session_prompt(
         &self,
         req: AcpSessionPromptRequest,
@@ -1880,13 +3176,52 @@ impl AcpService {
         if agent_id.is_empty() {
             return Err("ACP prompt requires a non-empty agent_id".into());
         }
+        if req.cancel.as_ref().is_some_and(CancellationToken::is_cancelled)
+            || self.is_session_deleted(&local_session_id)
+        {
+            return Ok(AcpPromptOutcome {
+                text: String::new(),
+                stop_reason: "cancelled".into(),
+                status: AcpPromptStatus::Cancelled,
+                error: Some("ACP prompt was cancelled".into()),
+                stderr_summary: None,
+                remote_session_id: String::new(),
+                resumed: false,
+                resume_notice: None,
+            });
+        }
         let workdir = self.resolve_session_workdir(&local_session_id, &req.workdir)?;
         // Validate agent registration up front so unknown agent errors ALWAYS name `agent_id`.
         let _ = self.resolve_launch_spec(&agent_id)?;
 
-        let (sess_arc, resumed, resume_notice) = self
-            .ensure_live_session_for_prompt(&local_session_id, &agent_id, &workdir)
-            .await?;
+        let (sess_arc, resumed, resume_notice) = match self
+            .ensure_live_session_for_prompt(
+                &local_session_id,
+                &agent_id,
+                &workdir,
+                req.cancel.as_ref(),
+                req.require_local_session_exists,
+            )
+            .await
+        {
+            Ok(v) => v,
+            Err(AcpConnectError::Cancelled) => {
+                return Ok(AcpPromptOutcome {
+                    text: String::new(),
+                    stop_reason: "cancelled".into(),
+                    status: AcpPromptStatus::Cancelled,
+                    error: Some("ACP prompt was cancelled".into()),
+                    stderr_summary: None,
+                    remote_session_id: String::new(),
+                    resumed: false,
+                    resume_notice: None,
+                });
+            }
+            Err(AcpConnectError::AuthRequired { message, .. }) => {
+                return Err(format!("ACP agent `{agent_id}` requires authentication: {message}"));
+            }
+            Err(AcpConnectError::Other(err)) => return Err(err),
+        };
 
         let effective_perm_handler = req.on_permission_request.clone().or_else(|| {
             self.permission_handler
@@ -1894,186 +3229,368 @@ impl AcpService {
                 .ok()
                 .and_then(|g| g.clone())
         });
+        let elicitation_handler = self.build_elicitation_handler();
         let permission_timeout = req.permission_timeout.unwrap_or(DEFAULT_PERMISSION_TIMEOUT);
         let prompt_timeout = req.prompt_timeout.unwrap_or(DEFAULT_PROMPT_TIMEOUT);
         let on_chunk = req.on_chunk.clone();
+        let on_event = req.on_event.clone();
         let cancel = req.cancel.clone();
 
         let mut ext_notifications: Vec<(String, Value)> = Vec::new();
+        let mut pending_commands_update: Option<Vec<Value>> = None;
+        let mut pending_config_update: Option<Value> = None;
+        let mut pending_mode_update: Option<String> = None;
         let mut evict_dead = false;
 
         let outcome = {
             let mut sess = sess_arc.lock().await;
-            sess.clear_stderr();
-            let remote_sid = sess.remote_session_id.clone();
-            let prompt_blocks =
-                build_prompt_blocks(&req.prompt, req.raw_content.as_ref(), &sess.capabilities);
-            let rpc_id = sess.next_id();
-            let prompt_req = json!({
-                "jsonrpc": "2.0",
-                "id": rpc_id,
-                "method": "session/prompt",
-                "params": {
-                    "sessionId": remote_sid,
-                    "prompt": prompt_blocks,
-                }
-            });
-
-            let send_res = send_acp_line(&mut sess.stdin, &prompt_req).await;
-            let mut accumulated = String::new();
-
-            let rpc_res = match send_res {
-                Ok(()) => {
-                    let LiveAcpSession {
-                        stdin,
-                        reader,
-                        replied_server_req_ids,
-                        ..
-                    } = &mut *sess;
-                    exchange_acp_rpc(
-                        stdin,
-                        reader,
-                        replied_server_req_ids,
-                        rpc_id,
-                        prompt_timeout,
-                        cancel.as_ref(),
-                        &local_session_id,
-                        &remote_sid,
-                        &agent_id,
-                        effective_perm_handler.as_ref(),
-                        permission_timeout,
-                        |method, params| {
-                            if method == "session/update" {
-                                let update = params.get("update").unwrap_or(&Value::Null);
-                                let kind = update
-                                    .get("sessionUpdate")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("");
-                                if kind == "agent_message_chunk" {
-                                    if let Some(txt) = update
-                                        .pointer("/content/text")
-                                        .or_else(|| update.get("text"))
-                                        .and_then(Value::as_str)
-                                    {
-                                        accumulated.push_str(txt);
-                                        if let Some(ref cb) = on_chunk {
-                                            cb(txt);
-                                        }
-                                    }
-                                }
-                                if update.get("_meta").is_some()
-                                    || kind == "usage_update"
-                                {
-                                    ext_notifications
-                                        .push((method.to_string(), params.clone()));
-                                }
-                            } else if method.starts_with("_lody/") {
-                                ext_notifications.push((method.to_string(), params.clone()));
-                            }
-                        },
-                    )
-                    .await
-                }
-                Err(io_err) => Err(AcpRpcError::Io(io_err)),
-            };
-
-            match &rpc_res {
-                Err(AcpRpcError::Cancelled) | Err(AcpRpcError::Timeout(_)) => {
-                    let cancel_msg = json!({
-                        "jsonrpc": "2.0",
-                        "method": "session/cancel",
-                        "params": { "sessionId": remote_sid }
-                    });
-                    let _ = send_acp_line(&mut sess.stdin, &cancel_msg).await;
-                    if matches!(rpc_res, Err(AcpRpcError::Timeout(_))) {
-                        sess.shutdown_child().await;
-                        evict_dead = true;
-                    } else {
-                        // Brief grace wait for final cancelled ack; if not received cleanly, reset process.
-                        let drain_res = tokio::time::timeout(Duration::from_millis(400), async {
-                            let LiveAcpSession {
-                                stdin,
-                                reader,
-                                replied_server_req_ids,
-                                ..
-                            } = &mut *sess;
-                            exchange_acp_rpc(
-                                stdin,
-                                reader,
-                                replied_server_req_ids,
-                                rpc_id,
-                                Duration::from_millis(400),
-                                None,
-                                &local_session_id,
-                                &remote_sid,
-                                &agent_id,
-                                None,
-                                Duration::from_millis(100),
-                                |_, _| {},
-                            )
-                            .await
-                        })
-                        .await;
-                        if !matches!(drain_res, Ok(Ok(_))) {
-                            sess.shutdown_child().await;
-                            evict_dead = true;
-                        }
-                    }
-                }
-                Err(AcpRpcError::Eof) | Err(AcpRpcError::Io(_)) => {
-                    let _ = tokio::time::timeout(Duration::from_millis(150), sess.child.wait()).await;
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+            // A18 & A22: Re-check cancellation & deletion AFTER acquiring session lock and BEFORE writing `session/prompt`!
+            if cancel.as_ref().is_some_and(CancellationToken::is_cancelled)
+                || self.is_session_deleted(&local_session_id)
+            {
+                let remote_sid = sess.remote_session_id.clone();
+                if self.is_session_deleted(&local_session_id) {
+                    sess.shutdown_child().await;
                     evict_dead = true;
                 }
-                Ok(_) | Err(AcpRpcError::JsonRpc { .. }) => {
-                    // Yield briefly so any stderr bytes flushed right before prompt response are captured.
-                    tokio::time::sleep(Duration::from_millis(15)).await;
+                AcpPromptOutcome {
+                    text: String::new(),
+                    stop_reason: "cancelled".into(),
+                    status: AcpPromptStatus::Cancelled,
+                    error: Some("ACP prompt was cancelled".into()),
+                    stderr_summary: None,
+                    remote_session_id: remote_sid,
+                    resumed,
+                    resume_notice,
                 }
-            }
+            } else {
+                sess.clear_stderr();
+                let remote_sid = sess.remote_session_id.clone();
+                let agent_name = sess.agent_name.clone();
+                let prompt_blocks =
+                    build_prompt_blocks(&req.prompt, req.raw_content.as_ref(), &sess.capabilities);
+                let rpc_id = sess.next_id();
+                let prompt_req = json!({
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "method": "session/prompt",
+                    "params": {
+                        "sessionId": remote_sid,
+                        "prompt": prompt_blocks,
+                    }
+                });
 
-            let stderr_summary = sess.stderr_summary();
-            classify_prompt_outcome(
-                rpc_res,
-                accumulated,
-                on_chunk.as_ref(),
-                stderr_summary,
-                remote_sid,
-                resumed,
-                resume_notice,
-            )
+                let send_res = send_acp_line(&mut sess.stdin, &prompt_req).await;
+                let mut accumulated = String::new();
+
+                let rpc_res = match send_res {
+                    Ok(()) => {
+                        let LiveAcpSession { stdin, reader, .. } = &mut *sess;
+                        exchange_acp_rpc(
+                            stdin,
+                            reader,
+                            rpc_id,
+                            prompt_timeout,
+                            cancel.as_ref(),
+                            &local_session_id,
+                            &remote_sid,
+                            &agent_id,
+                            &agent_name,
+                            effective_perm_handler.as_ref(),
+                            Some(&elicitation_handler),
+                            permission_timeout,
+                            Some(&self.mismatched_session_notifications),
+                            |method, params| {
+                                if method == "elicitation/complete" {
+                                    if let Some(eid) = params
+                                        .get("elicitationId")
+                                        .and_then(Value::as_str)
+                                    {
+                                        self.complete_elicitation_by_id(&local_session_id, eid);
+                                    }
+                                    return;
+                                }
+                                // A19: Strictly filter ALL session/update & _lody/* notifications by params.sessionId!
+                                if !matches_remote_session_id(params, &remote_sid) {
+                                    self.mismatched_session_notifications
+                                        .fetch_add(1, Ordering::SeqCst);
+                                    return;
+                                }
+                                if method == "session/update" {
+                                    let update = params.get("update").unwrap_or(&Value::Null);
+                                    let skip_transcript = update
+                                        .pointer("/_meta/lody/task/skipTranscript")
+                                        .and_then(Value::as_bool)
+                                        == Some(true);
+                                    let kind = update
+                                        .get("sessionUpdate")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("");
+                                    match kind {
+                                        "agent_message_chunk" if !skip_transcript => {
+                                            if let Some(txt) = extract_update_text(update) {
+                                                accumulated.push_str(&txt);
+                                                if let Some(ref cb) = on_chunk {
+                                                    cb(&txt);
+                                                }
+                                                if let Some(ref ev_cb) = on_event {
+                                                    ev_cb(AcpSessionEvent::MessageChunk {
+                                                        text: txt,
+                                                    });
+                                                }
+                                            }
+                                        }
+                                        "agent_thought_chunk" if !skip_transcript => {
+                                            if let Some(txt) = extract_update_text(update) {
+                                                if !txt.is_empty() {
+                                                    if let Some(ref ev_cb) = on_event {
+                                                        ev_cb(AcpSessionEvent::ThoughtChunk {
+                                                            text: txt,
+                                                        });
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        "plan" | "plan_update" if !skip_transcript => {
+                                            let entries = update
+                                                .get("entries")
+                                                .or_else(|| update.get("plan"))
+                                                .and_then(Value::as_array)
+                                                .cloned()
+                                                .unwrap_or_default();
+                                            if let Some(ref ev_cb) = on_event {
+                                                ev_cb(AcpSessionEvent::Plan {
+                                                    entries,
+                                                    raw: update.clone(),
+                                                });
+                                            }
+                                        }
+                                        "tool_call" | "tool_call_update" if !skip_transcript => {
+                                            if let Some(tc_id) = update
+                                                .get("toolCallId")
+                                                .or_else(|| update.get("id"))
+                                                .and_then(Value::as_str)
+                                                .map(str::trim)
+                                                .filter(|s| !s.is_empty())
+                                            {
+                                                let title = update
+                                                    .pointer("/_meta/lody/toolName")
+                                                    .or_else(|| update.get("title"))
+                                                    .or_else(|| update.get("name"))
+                                                    .and_then(Value::as_str)
+                                                    .map(str::trim)
+                                                    .filter(|s| !s.is_empty())
+                                                    .map(String::from);
+                                                let tc_kind = update
+                                                    .get("kind")
+                                                    .and_then(Value::as_str)
+                                                    .map(String::from);
+                                                let tc_status = update
+                                                    .get("status")
+                                                    .and_then(Value::as_str)
+                                                    .map(String::from);
+                                                let raw_input = update
+                                                    .get("rawInput")
+                                                    .or_else(|| update.get("raw_input"))
+                                                    .cloned();
+                                                let raw_output = update
+                                                    .get("rawOutput")
+                                                    .or_else(|| update.get("raw_output"))
+                                                    .cloned();
+                                                let content = update.get("content").cloned();
+                                                let locations = update.get("locations").cloned();
+                                                if let Some(ref ev_cb) = on_event {
+                                                    ev_cb(AcpSessionEvent::ToolCall {
+                                                        remote_session_id: remote_sid.clone(),
+                                                        tool_call_id: tc_id.to_string(),
+                                                        title,
+                                                        kind: tc_kind,
+                                                        status: tc_status,
+                                                        raw_input,
+                                                        raw_output,
+                                                        content,
+                                                        locations,
+                                                        is_update: kind == "tool_call_update",
+                                                    });
+                                                }
+                                            }
+                                        }
+                                        "available_commands_update" => {
+                                            let cmds = normalize_acp_available_commands(update);
+                                            pending_commands_update = Some(cmds.clone());
+                                            self.update_session_commands(
+                                                &local_session_id,
+                                                &agent_id,
+                                                cmds,
+                                            );
+                                        }
+                                        "config_option_update" => {
+                                            if let Some(cs) = normalize_acp_config_state(update) {
+                                                pending_config_update = Some(cs.clone());
+                                                self.update_session_config_state(
+                                                    &local_session_id,
+                                                    &agent_id,
+                                                    &workdir,
+                                                    cs,
+                                                );
+                                            }
+                                        }
+                                        "current_mode_update" => {
+                                            if let Some(mid) = update
+                                                .get("currentModeId")
+                                                .and_then(Value::as_str)
+                                                .map(str::trim)
+                                                .filter(|s| !s.is_empty())
+                                            {
+                                                pending_mode_update = Some(mid.to_string());
+                                                self.apply_current_mode_update(
+                                                    &local_session_id,
+                                                    &agent_id,
+                                                    &workdir,
+                                                    mid,
+                                                );
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                    if update.get("_meta").is_some() || kind == "usage_update" {
+                                        ext_notifications
+                                            .push((method.to_string(), params.clone()));
+                                    }
+                                } else if method.starts_with("_lody/") {
+                                    ext_notifications.push((method.to_string(), params.clone()));
+                                }
+                            },
+                        )
+                        .await
+                    }
+                    Err(io_err) => Err(AcpRpcError::Io(io_err)),
+                };
+
+                if let Some(cmds) = pending_commands_update {
+                    sess.commands = cmds;
+                }
+                if let Some(cs) = pending_config_update {
+                    sess.config_state = Some(cs);
+                } else if let Some(mid) = pending_mode_update {
+                    let next = sess
+                        .config_state
+                        .as_ref()
+                        .map(|cur| update_config_state_mode_value(cur, &mid));
+                    if let Some(cs) = next {
+                        sess.config_state = Some(cs);
+                    }
+                }
+
+                match &rpc_res {
+                    Err(AcpRpcError::Cancelled) | Err(AcpRpcError::Timeout(_)) => {
+                        self.cancel_elicitations_for_session(&local_session_id);
+                        let cancel_msg = json!({
+                            "jsonrpc": "2.0",
+                            "method": "session/cancel",
+                            "params": { "sessionId": remote_sid }
+                        });
+                        let _ = send_acp_line(&mut sess.stdin, &cancel_msg).await;
+                        if matches!(rpc_res, Err(AcpRpcError::Timeout(_)))
+                            || self.is_session_deleted(&local_session_id)
+                        {
+                            sess.shutdown_child().await;
+                            evict_dead = true;
+                        } else {
+                            // Brief grace wait for final cancelled ack; if not received cleanly, reset process.
+                            let drain_res =
+                                tokio::time::timeout(Duration::from_millis(400), async {
+                                    let LiveAcpSession { stdin, reader, .. } = &mut *sess;
+                                    exchange_acp_rpc(
+                                        stdin,
+                                        reader,
+                                        rpc_id,
+                                        Duration::from_millis(400),
+                                        None,
+                                        &local_session_id,
+                                        &remote_sid,
+                                        &agent_id,
+                                        &agent_name,
+                                        None,
+                                        None,
+                                        Duration::from_millis(100),
+                                        Some(&self.mismatched_session_notifications),
+                                        |_, _| {},
+                                    )
+                                    .await
+                                })
+                                .await;
+                            if !matches!(drain_res, Ok(Ok(_))) {
+                                sess.shutdown_child().await;
+                                evict_dead = true;
+                            }
+                        }
+                    }
+                    Err(AcpRpcError::Eof) | Err(AcpRpcError::Io(_)) => {
+                        self.cancel_elicitations_for_session(&local_session_id);
+                        let _ =
+                            tokio::time::timeout(Duration::from_millis(150), sess.child.wait())
+                                .await;
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        evict_dead = true;
+                    }
+                    Ok(_) | Err(AcpRpcError::JsonRpc { .. }) => {
+                        // Yield briefly so any stderr bytes flushed right before prompt response are captured.
+                        tokio::time::sleep(Duration::from_millis(15)).await;
+                    }
+                }
+
+                let stderr_summary = sess.stderr_summary();
+                classify_prompt_outcome(
+                    rpc_res,
+                    accumulated,
+                    on_chunk.as_ref(),
+                    on_event.as_ref(),
+                    stderr_summary,
+                    remote_sid,
+                    resumed,
+                    resume_notice,
+                )
+            }
         };
 
         if evict_dead {
             self.evict_live_session_sync(&local_session_id, &agent_id);
         }
 
-        if !ext_notifications.is_empty() {
-            self.apply_extension_notifications(&local_session_id, &agent_id, &ext_notifications);
-        }
+        if !self.is_session_deleted(&local_session_id) {
+            if !ext_notifications.is_empty() {
+                self.apply_extension_notifications(
+                    &local_session_id,
+                    &agent_id,
+                    &ext_notifications,
+                );
+            }
 
-        let turn_payload = json!({
-            "text": outcome.text,
-            "status": outcome.status.as_str(),
-            "stopReason": outcome.stop_reason,
-            "error": outcome.error,
-            "stderrSummary": outcome.stderr_summary,
-            "remoteSessionId": outcome.remote_session_id,
-            "resumed": outcome.resumed,
-            "resumeNotice": outcome.resume_notice,
-        });
-        let _ = self.record_turn(
-            &local_session_id,
-            &req.prompt,
-            outcome.status.as_str(),
-            &turn_payload,
-        );
-        let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let _ = conn.execute(
-                "UPDATE acp_sessions SET status = 'idle', updated_at = ?1 WHERE id = ?2",
-                params![now_ms(), local_session_id],
+            let turn_payload = json!({
+                "text": outcome.text,
+                "status": outcome.status.as_str(),
+                "stopReason": outcome.stop_reason,
+                "error": outcome.error,
+                "stderrSummary": outcome.stderr_summary,
+                "remoteSessionId": outcome.remote_session_id,
+                "resumed": outcome.resumed,
+                "resumeNotice": outcome.resume_notice,
+            });
+            let _ = self.record_turn(
+                &local_session_id,
+                &req.prompt,
+                outcome.status.as_str(),
+                &turn_payload,
             );
-            Ok(())
-        });
+            let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                let _ = conn.execute(
+                    "UPDATE acp_sessions SET status = 'idle', updated_at = ?1 WHERE id = ?2",
+                    params![now_ms(), local_session_id],
+                );
+                Ok(())
+            });
+        }
 
         Ok(outcome)
     }
@@ -2097,7 +3614,7 @@ impl AcpService {
                 prompt,
             ))
             .await;
-        self.disconnect_session(&ephemeral_sid).await;
+        self.close_session_runtime(&ephemeral_sid).await;
         match outcome {
             Ok(res) if res.is_success() => Ok(res.text),
             Ok(res) => Err(res.error.unwrap_or_else(|| {
@@ -2339,23 +3856,27 @@ impl AcpService {
                     let LiveAcpSession {
                         stdin,
                         reader,
-                        replied_server_req_ids,
+                        agent_name,
                         ..
                     } = &mut *sess;
                     exchange_acp_rpc(
                         stdin,
                         reader,
-                        replied_server_req_ids,
                         rpc_id,
                         DEFAULT_EXTENSION_TIMEOUT,
                         None,
                         session_id,
                         &remote_sid_owned,
                         &agent_id_owned,
+                        agent_name,
+                        None,
                         None,
                         DEFAULT_PERMISSION_TIMEOUT,
+                        Some(&self.mismatched_session_notifications),
                         |method, params| {
-                            if method == "session/update" {
+                            if method == "session/update"
+                                && matches_remote_session_id(params, &remote_sid_owned)
+                            {
                                 replay_updates.push(params.clone());
                             }
                         },
@@ -2775,21 +4296,23 @@ impl AcpService {
                 let LiveAcpSession {
                     stdin,
                     reader,
-                    replied_server_req_ids,
+                    agent_name,
                     ..
                 } = &mut *sess;
                 match exchange_acp_rpc(
                     stdin,
                     reader,
-                    replied_server_req_ids,
                     rpc_id,
                     DEFAULT_EXTENSION_TIMEOUT,
                     None,
                     session_id,
                     &remote_sid,
                     &agent_id_owned,
+                    agent_name,
+                    None,
                     None,
                     DEFAULT_PERMISSION_TIMEOUT,
+                    Some(&self.mismatched_session_notifications),
                     |_, _| {},
                 )
                 .await
@@ -2866,304 +4389,47 @@ impl AcpService {
 
     pub async fn handle_route(&self, route: &str, input: &Value) -> Option<Result<Value, String>> {
         match route {
-            // === acpAuth.* (5 routes) ===
+            // === acpAuth.* (5 routes — A16 real handshake & protocol/terminal auth) ===
             "acpAuth.inspect" => {
                 let agent_id = input
                     .get("agentId")
                     .and_then(Value::as_str)
-                    .unwrap_or("acp-agent");
-                let workdir = input
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if agent_id.is_empty() {
+                    return Some(Err("acpAuth.inspect requires agentId".into()));
+                }
+                let requested_wd = input
                     .get("workdir")
                     .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
-                    .unwrap_or_else(|| self.storage.user_data_dir.display().to_string());
-                let agent_name = self
-                    .resolve_launch_spec(agent_id)
-                    .map(|s| s.display_name)
-                    .unwrap_or_else(|_| agent_id.to_string());
-
-                let cid = format!("acp-chal-{}", uuid::Uuid::new_v4());
-                let challenge = json!({
-                    "id": cid,
-                    "agentId": agent_id,
-                    "agentName": agent_name,
-                    "workdir": workdir,
-                    "methods": [
-                        {
-                            "id": "terminal-login",
-                            "name": format!("Sign in with {agent_name} CLI"),
-                            "description": "Authenticate interactively using the agent CLI process",
-                            "type": "terminal",
-                        }
-                    ],
-                    "origin": "settings_probe",
-                });
-                if let Ok(mut g) = self.challenges.lock() {
-                    g.insert(cid, challenge.clone());
-                }
-                Some(Ok(json!({ "challenge": challenge })))
+                    .map(str::trim)
+                    .unwrap_or("");
+                let workdir = if !requested_wd.is_empty() {
+                    if !Path::new(requested_wd).is_dir() {
+                        return Some(Err(format!(
+                            "ACP workdir does not exist or is not a directory: {requested_wd}"
+                        )));
+                    }
+                    requested_wd.to_string()
+                } else {
+                    self.storage.user_data_dir.display().to_string()
+                };
+                Some(self.handle_acp_auth_inspect(&agent_id, &workdir).await)
             }
             "acpAuth.start" => {
                 let cid = input
                     .get("challengeId")
                     .and_then(Value::as_str)
-                    .unwrap_or("");
+                    .unwrap_or("")
+                    .to_string();
                 let method_id = input
                     .get("methodId")
                     .and_then(Value::as_str)
-                    .unwrap_or("terminal-login");
-                let challenge = self
-                    .challenges
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.get(cid).cloned());
-                let Some(ch) = challenge else {
-                    return Some(Err(format!("ACP auth challenge not found: {cid}")));
-                };
-                let agent_id = ch["agentId"].as_str().unwrap_or("acp").to_string();
-                let workdir = ch["workdir"].as_str().unwrap_or("").to_string();
-                let run_id = format!("acp-run-{}", uuid::Uuid::new_v4());
-
-                let spec = match self.resolve_launch_spec(&agent_id) {
-                    Ok(s) => s,
-                    Err(err) => {
-                        let ver = self.next_auth_version();
-                        let fail_status = json!({
-                            "challengeId": cid,
-                            "runId": run_id,
-                            "state": "failed",
-                            "error": err,
-                            "version": ver,
-                        });
-                        self.emit("acpAuth.stateChanged", fail_status.clone());
-                        return Some(Ok(fail_status));
-                    }
-                };
-
-                // Build auth command: prefer login subcommand for known agent CLIs when terminal-login
-                let (program, args) = build_auth_command(&agent_id, method_id, &spec, &self.tools);
-                let mut cmd = Command::new(&program);
-                cmd.args(&args)
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped());
-                if !workdir.is_empty() && Path::new(&workdir).is_dir() {
-                    cmd.current_dir(&workdir);
-                }
-                let augmented_path = self.tools.augmented_path_env(
-                    spec.env
-                        .get("PATH")
-                        .or_else(|| spec.env.get("Path"))
-                        .map(String::as_str),
-                );
-                if !augmented_path.is_empty() {
-                    cmd.env("PATH", &augmented_path);
-                    #[cfg(windows)]
-                    cmd.env("Path", &augmented_path);
-                }
-                for (k, v) in &spec.env {
-                    if k == "PATH" || (cfg!(windows) && k.eq_ignore_ascii_case("path")) {
-                        continue;
-                    }
-                    cmd.env(k, v);
-                }
-                #[cfg(unix)]
-                {
-                    cmd.process_group(0);
-                }
-
-                let mut child = match cmd.spawn() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        let err_msg = format!(
-                            "Failed starting ACP auth command `{program}`: {e}"
-                        );
-                        let ver = self.next_auth_version();
-                        let fail_status = json!({
-                            "challengeId": cid,
-                            "runId": run_id,
-                            "state": "failed",
-                            "error": err_msg,
-                            "version": ver,
-                        });
-                        if let Ok(mut g) = self.auth_runs.lock() {
-                            g.insert(
-                                run_id.clone(),
-                                AcpAuthRunState {
-                                    challenge_id: cid.to_string(),
-                                    run_id: run_id.clone(),
-                                    agent_id: agent_id.clone(),
-                                    state: "failed".into(),
-                                    error: Some(err_msg),
-                                    reconnect_attempts: 0,
-                                    version: ver,
-                                },
-                            );
-                        }
-                        self.emit("acpAuth.stateChanged", fail_status.clone());
-                        return Some(Ok(fail_status));
-                    }
-                };
-
-                let child_stdin = child.stdin.take();
-                let child_stdout = child.stdout.take();
-                let child_stderr = child.stderr.take();
-                let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
-                let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
-
-                let ver = self.next_auth_version();
-                if let Ok(mut g) = self.auth_runs.lock() {
-                    g.insert(
-                        run_id.clone(),
-                        AcpAuthRunState {
-                            challenge_id: cid.to_string(),
-                            run_id: run_id.clone(),
-                            agent_id: agent_id.clone(),
-                            state: "running".into(),
-                            error: None,
-                            reconnect_attempts: 0,
-                            version: ver,
-                        },
-                    );
-                }
-                if let Ok(mut g) = self.active_auth_procs.lock() {
-                    g.insert(
-                        run_id.clone(),
-                        ActiveAuthProcess {
-                            stdin_tx,
-                            cancel_tx: Some(cancel_tx),
-                        },
-                    );
-                }
-
-                let ctx_opt = self.ctx.get().cloned();
-                let runs_arc = Arc::clone(&self.auth_runs);
-                let procs_arc = Arc::clone(&self.active_auth_procs);
-                let clock_arc = Arc::clone(&self.auth_version_clock);
-                let cid_owned = cid.to_string();
-                let run_id_owned = run_id.clone();
-
-                // Background writer task for interactive stdin
-                if let Some(mut sin) = child_stdin {
-                    tokio::spawn(async move {
-                        while let Some(chunk) = stdin_rx.recv().await {
-                            if sin.write_all(chunk.as_bytes()).await.is_err() {
-                                break;
-                            }
-                            let _ = sin.flush().await;
-                        }
-                    });
-                }
-
-                // Stream stdout chunks via `acpAuth.output`
-                if let Some(mut sout) = child_stdout {
-                    let ctx_c = ctx_opt.clone();
-                    let cid_c = cid_owned.clone();
-                    let rid_c = run_id_owned.clone();
-                    let clk_c = Arc::clone(&clock_arc);
-                    tokio::spawn(async move {
-                        let mut buf = [0u8; 4096];
-                        while let Ok(n) = sout.read(&mut buf).await {
-                            if n == 0 {
-                                break;
-                            }
-                            let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-                            if let Some(ref ctx) = ctx_c {
-                                ctx.emit(
-                                    "acpAuth.output",
-                                    json!({
-                                        "challengeId": cid_c,
-                                        "runId": rid_c,
-                                        "data": text,
-                                        "version": next_monotonic_ms(&clk_c),
-                                    }),
-                                );
-                            }
-                        }
-                    });
-                }
-
-                // Stream stderr chunks via `acpAuth.output`
-                if let Some(mut serr) = child_stderr {
-                    let ctx_c = ctx_opt.clone();
-                    let cid_c = cid_owned.clone();
-                    let rid_c = run_id_owned.clone();
-                    let clk_c = Arc::clone(&clock_arc);
-                    tokio::spawn(async move {
-                        let mut buf = [0u8; 4096];
-                        while let Ok(n) = serr.read(&mut buf).await {
-                            if n == 0 {
-                                break;
-                            }
-                            let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-                            if let Some(ref ctx) = ctx_c {
-                                ctx.emit(
-                                    "acpAuth.output",
-                                    json!({
-                                        "challengeId": cid_c,
-                                        "runId": rid_c,
-                                        "data": text,
-                                        "version": next_monotonic_ms(&clk_c),
-                                    }),
-                                );
-                            }
-                        }
-                    });
-                }
-
-                // Monitor exit or cancellation
-                tokio::spawn(async move {
-                    let (final_state, final_err) = tokio::select! {
-                        _ = &mut cancel_rx => {
-                            let _ = child.kill().await;
-                            let _ = child.wait().await;
-                            ("cancelled".to_string(), None)
-                        }
-                        status = child.wait() => {
-                            match status {
-                                Ok(s) if s.success() => ("succeeded".to_string(), None),
-                                Ok(s) => (
-                                    "failed".to_string(),
-                                    Some(format!("Authentication process exited with code {}", s.code().unwrap_or(-1))),
-                                ),
-                                Err(e) => ("failed".to_string(), Some(format!("Authentication process error: {e}"))),
-                            }
-                        }
-                    };
-                    if let Ok(mut g) = procs_arc.lock() {
-                        g.remove(&run_id_owned);
-                    }
-                    let next_ver = next_monotonic_ms(&clock_arc);
-                    if let Ok(mut g) = runs_arc.lock() {
-                        if let Some(r) = g.get_mut(&run_id_owned) {
-                            r.state = final_state.clone();
-                            r.error = final_err.clone();
-                            r.version = next_ver;
-                        }
-                    }
-                    if let Some(ref ctx) = ctx_opt {
-                        let mut ev = json!({
-                            "challengeId": cid_owned,
-                            "runId": run_id_owned,
-                            "state": final_state,
-                            "version": next_ver,
-                        });
-                        if let Some(err) = final_err {
-                            ev["error"] = json!(err);
-                        }
-                        ctx.emit("acpAuth.stateChanged", ev);
-                    }
-                });
-
-                let start_status = json!({
-                    "challengeId": cid,
-                    "runId": run_id,
-                    "state": "running",
-                    "version": ver,
-                });
-                self.emit("acpAuth.stateChanged", start_status.clone());
-                Some(Ok(start_status))
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                Some(self.handle_acp_auth_start(&cid, &method_id).await)
             }
             "acpAuth.input" => {
                 let run_id = input.get("runId").and_then(Value::as_str).unwrap_or("");
@@ -3236,11 +4502,22 @@ impl AcpService {
 
             // === acp.* extension routes (9 routes — exact Zod contracts) ===
             "acp.elicitation.list" => {
+                let now = now_ms();
                 let requests: Vec<Value> = self
                     .elicitations
                     .lock()
                     .ok()
-                    .map(|g| g.values().cloned().collect())
+                    .map(|g| {
+                        g.values()
+                            .filter(|e| {
+                                e.view
+                                    .get("expiresAt")
+                                    .and_then(Value::as_i64)
+                                    .is_none_or(|exp| exp > now)
+                            })
+                            .map(|e| e.view.clone())
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let ver = self.elicitation_version.load(Ordering::SeqCst);
                 Some(Ok(json!({ "requests": requests, "version": ver })))
@@ -3249,15 +4526,60 @@ impl AcpService {
                 let req_id = input
                     .get("requestId")
                     .and_then(Value::as_str)
-                    .unwrap_or("");
-                let resolved = self
-                    .elicitations
-                    .lock()
-                    .ok()
-                    .and_then(|mut g| g.remove(req_id))
-                    .is_some();
-                let ver = self.elicitation_version.fetch_add(1, Ordering::SeqCst) + 1;
-                self.emit("acp.elicitation.changed", json!({ "version": ver }));
+                    .unwrap_or("")
+                    .trim();
+                let action = input
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if !matches!(action, "accept" | "decline" | "cancel") {
+                    return Some(Err(format!(
+                        "Invalid ACP elicitation action `{action}`; expected accept, decline, or cancel"
+                    )));
+                }
+                let content = input.get("content").cloned();
+                let resolved = {
+                    let mut g = self
+                        .elicitations
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let Some(existing) = g.get(req_id) else {
+                        return Some(Ok(json!({ "resolved": false })));
+                    };
+                    if action == "accept" {
+                        if let Some(ref schema) = existing.requested_schema {
+                            if let Err(validation_err) =
+                                validate_elicitation_accept_content(schema, content.as_ref())
+                            {
+                                return Some(Err(validation_err));
+                            }
+                        }
+                    }
+                    if let Some(mut entry) = g.remove(req_id) {
+                        let response_payload = if action == "accept" {
+                            let mut obj = json!({ "action": "accept" });
+                            if let Some(c) = content.filter(Value::is_object) {
+                                obj["content"] = c;
+                            } else {
+                                obj["content"] = json!({});
+                            }
+                            obj
+                        } else {
+                            json!({ "action": action })
+                        };
+                        if let Some(tx) = entry.tx.take() {
+                            let _ = tx.send(response_payload);
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if resolved {
+                    let ver = self.elicitation_version.fetch_add(1, Ordering::SeqCst) + 1;
+                    self.emit("acp.elicitation.changed", json!({ "version": ver }));
+                }
                 Some(Ok(json!({ "resolved": resolved })))
             }
             "acp.extensions.inspect" => {
@@ -3704,19 +5026,19 @@ impl AcpService {
             }
             "config.ensureAcpAgentInstalled" => {
                 let agent_id = input.get("agentId").and_then(Value::as_str).unwrap_or("");
-                Some(
-                    self.ensure_agent_installed_inner(agent_id, false)
-                        .await
-                        .map(|install_state| json!({ "installState": install_state })),
-                )
+                let res = self.ensure_agent_installed_inner(agent_id, false).await;
+                if res.is_ok() {
+                    self.emit_agents_changed();
+                }
+                Some(res.map(|install_state| json!({ "installState": install_state })))
             }
             "config.repairAcpAgent" => {
                 let agent_id = input.get("agentId").and_then(Value::as_str).unwrap_or("");
-                Some(
-                    self.ensure_agent_installed_inner(agent_id, true)
-                        .await
-                        .map(|install_state| json!({ "installState": install_state })),
-                )
+                let res = self.ensure_agent_installed_inner(agent_id, true).await;
+                if res.is_ok() {
+                    self.emit_agents_changed();
+                }
+                Some(res.map(|install_state| json!({ "installState": install_state })))
             }
             "config.uninstallAcpRegistryAgent" => {
                 let agent_id = input.get("agentId").and_then(Value::as_str).unwrap_or("");
@@ -3731,6 +5053,7 @@ impl AcpService {
                 let mut states = self.load_install_states();
                 states.remove(agent_id);
                 let _ = self.save_install_states(&states);
+                self.emit_agents_changed();
                 Some(Ok(json!({ "ok": true })))
             }
             "config.listManualAcpAgents" => Some(Ok(json!({ "agents": self.load_manual_agents() }))),
@@ -3877,8 +5200,1453 @@ impl AcpService {
                 }
                 Some(Ok(json!({ "markup": "" })))
             }
+            // === A17: ACP debug, warmup & process configOptions routes (intercepted before providers.rs) ===
+            "providers.runAcpDebugAction" => Some(self.handle_run_acp_debug_action(input).await),
+            "providers.warmupAcpProcess" => Some(self.handle_warmup_acp_process(input).await),
+            "providers.getAcpProcessConfigOptions" => {
+                Some(self.handle_get_acp_process_config_options(input).await)
+            }
             _ => None,
         }
+    }
+
+    async fn handle_acp_auth_inspect(
+        &self,
+        agent_id: &str,
+        workdir: &str,
+    ) -> Result<Value, String> {
+        let spec = self.resolve_launch_spec(agent_id)?;
+        let agent_name = spec.display_name.clone();
+
+        // 1. If a live session is already active & healthy for this agent_id, inspect its real
+        // negotiated `authMethods` without spawning a duplicate process!
+        let existing_live_caps: Option<AcpNegotiatedCapabilities> = {
+            let candidates: Vec<Arc<AsyncMutex<LiveAcpSession>>> = self
+                .live_sessions
+                .lock()
+                .ok()
+                .map(|g| g.values().cloned().collect())
+                .unwrap_or_default();
+            let mut found = None;
+            for arc in candidates {
+                let mut guard = arc.lock().await;
+                if guard.agent_id == agent_id && guard.is_alive() {
+                    found = Some(guard.capabilities.clone());
+                    break;
+                }
+            }
+            found
+        };
+
+        let (methods, auth_status, message): (Vec<Value>, &str, Option<String>) =
+            if let Some(caps) = existing_live_caps {
+                (caps.auth_methods, "ready", None)
+            } else {
+                // 2. Run a real short-lived handshake probe (`initialize` + `session/new`) to
+                // discover the agent's ACTUAL `authMethods` and real auth status!
+                let probe_sid = format!("acp-auth-probe-{}", uuid::Uuid::new_v4());
+                match self
+                    .spawn_and_initialize(&probe_sid, agent_id, workdir, None)
+                    .await
+                {
+                    Ok((
+                        mut child,
+                        mut stdin,
+                        mut reader,
+                        _stderr_buf,
+                        capabilities,
+                        display_name,
+                        mut next_id,
+                    )) => {
+                        let mcp_servers = self.resolve_shared_mcp_servers(&capabilities);
+                        let new_id = next_id;
+                        next_id += 1;
+                        let new_req = json!({
+                            "jsonrpc": "2.0",
+                            "id": new_id,
+                            "method": "session/new",
+                            "params": {
+                                "cwd": workdir,
+                                "mcpServers": mcp_servers,
+                            }
+                        });
+                        let new_res = match send_acp_line(&mut stdin, &new_req).await {
+                            Ok(()) => {
+                                exchange_acp_rpc(
+                                    &mut stdin,
+                                    &mut reader,
+                                    new_id,
+                                    DEFAULT_SESSION_TIMEOUT,
+                                    None,
+                                    &probe_sid,
+                                    "",
+                                    agent_id,
+                                    &display_name,
+                                    None,
+                                    None,
+                                    DEFAULT_PERMISSION_TIMEOUT,
+                                    Some(&self.mismatched_session_notifications),
+                                    |_, _| {},
+                                )
+                                .await
+                            }
+                            Err(e) => Err(AcpRpcError::Io(e)),
+                        };
+
+                        if let Ok(ref new_val) = new_res {
+                            if let Some(cs) = normalize_acp_config_state(new_val) {
+                                if let Ok(mut g) = self.process_config_states.lock() {
+                                    g.insert((agent_id.to_string(), workdir.to_string()), cs);
+                                }
+                            }
+                            if capabilities.close_session {
+                                if let Some(rid) = new_val
+                                    .get("sessionId")
+                                    .or_else(|| new_val.get("session_id"))
+                                    .and_then(Value::as_str)
+                                {
+                                    let close_req = json!({
+                                        "jsonrpc": "2.0",
+                                        "id": next_id,
+                                        "method": "session/close",
+                                        "params": { "sessionId": rid }
+                                    });
+                                    let _ = send_acp_line(&mut stdin, &close_req).await;
+                                }
+                            }
+                        }
+
+                        let _ = stdin.shutdown().await;
+                        if tokio::time::timeout(Duration::from_millis(200), child.wait())
+                            .await
+                            .is_err()
+                        {
+                            let _ = child.kill().await;
+                            let _ = tokio::time::timeout(Duration::from_millis(200), child.wait())
+                                .await;
+                        }
+
+                        match new_res {
+                            Ok(_) => (capabilities.auth_methods, "ready", None),
+                            Err(ref rpc_err) if is_auth_required_rpc_error(rpc_err) => {
+                                let mut m = capabilities.auth_methods;
+                                let err_m = extract_auth_methods_from_error(rpc_err);
+                                if m.is_empty() && !err_m.is_empty() {
+                                    m = err_m;
+                                }
+                                let st = if m.is_empty() {
+                                    "unsupported"
+                                } else {
+                                    "auth_required"
+                                };
+                                (m, st, Some(rpc_err.message()))
+                            }
+                            Err(rpc_err) => {
+                                return Err(format!(
+                                    "ACP auth probe failed for `{agent_id}`: {}",
+                                    rpc_err.message()
+                                ));
+                            }
+                        }
+                    }
+                    Err(AcpConnectError::AuthRequired { message, methods }) => {
+                        let st = if methods.is_empty() {
+                            "unsupported"
+                        } else {
+                            "auth_required"
+                        };
+                        (methods, st, Some(message))
+                    }
+                    Err(err) => return Err(err.into_message()),
+                }
+            };
+
+        let cid = format!("acp-chal-{}", uuid::Uuid::new_v4());
+        let mut challenge = json!({
+            "id": cid,
+            "agentId": agent_id,
+            "agentName": agent_name,
+            "workdir": workdir,
+            "methods": methods,
+            "origin": "settings_probe",
+            "status": auth_status,
+        });
+        if let Some(msg) = message {
+            challenge["message"] = json!(msg);
+        }
+        if let Ok(mut g) = self.challenges.lock() {
+            g.insert(cid, challenge.clone());
+        }
+        Ok(json!({ "challenge": challenge, "status": auth_status }))
+    }
+
+    async fn handle_acp_auth_start(
+        &self,
+        cid: &str,
+        method_id: &str,
+    ) -> Result<Value, String> {
+        let challenge = self
+            .challenges
+            .lock()
+            .ok()
+            .and_then(|g| g.get(cid).cloned());
+        let Some(ch) = challenge else {
+            return Err(format!("ACP auth challenge not found: {cid}"));
+        };
+        let agent_id = ch["agentId"].as_str().unwrap_or("acp").to_string();
+        let workdir = ch["workdir"].as_str().unwrap_or("").to_string();
+        let run_id = format!("acp-run-{}", uuid::Uuid::new_v4());
+
+        let declared_methods = ch
+            .get("methods")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let selected_method = declared_methods
+            .iter()
+            .find(|m| m.get("id").and_then(Value::as_str) == Some(method_id))
+            .cloned();
+
+        let Some(method_obj) = selected_method else {
+            let err_msg = format!(
+                "Auth method `{method_id}` is not declared or supported by ACP agent `{agent_id}`"
+            );
+            let ver = self.next_auth_version();
+            let fail_status = json!({
+                "challengeId": cid,
+                "runId": run_id,
+                "state": "failed",
+                "error": err_msg,
+                "version": ver,
+            });
+            if let Ok(mut g) = self.auth_runs.lock() {
+                g.insert(
+                    run_id.clone(),
+                    AcpAuthRunState {
+                        challenge_id: cid.to_string(),
+                        run_id: run_id.clone(),
+                        agent_id: agent_id.clone(),
+                        state: "failed".into(),
+                        error: Some(err_msg),
+                        reconnect_attempts: 0,
+                        version: ver,
+                    },
+                );
+            }
+            self.emit("acpAuth.stateChanged", fail_status.clone());
+            return Ok(fail_status);
+        };
+
+        let method_type = method_obj
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("agent");
+
+        if method_type == "unsupported" {
+            let err_msg = format!(
+                "ACP auth method `{method_id}` on `{agent_id}` is unsupported by host"
+            );
+            let ver = self.next_auth_version();
+            let fail_status = json!({
+                "challengeId": cid,
+                "runId": run_id,
+                "state": "failed",
+                "error": err_msg,
+                "version": ver,
+            });
+            if let Ok(mut g) = self.auth_runs.lock() {
+                g.insert(
+                    run_id.clone(),
+                    AcpAuthRunState {
+                        challenge_id: cid.to_string(),
+                        run_id: run_id.clone(),
+                        agent_id: agent_id.clone(),
+                        state: "failed".into(),
+                        error: Some(err_msg),
+                        reconnect_attempts: 0,
+                        version: ver,
+                    },
+                );
+            }
+            self.emit("acpAuth.stateChanged", fail_status.clone());
+            return Ok(fail_status);
+        }
+
+        // === Protocol auth method (`type == "agent"`): send real ACP `authenticate` JSON-RPC ===
+        if method_type == "agent" {
+            let ver = self.next_auth_version();
+            if let Ok(mut g) = self.auth_runs.lock() {
+                g.insert(
+                    run_id.clone(),
+                    AcpAuthRunState {
+                        challenge_id: cid.to_string(),
+                        run_id: run_id.clone(),
+                        agent_id: agent_id.clone(),
+                        state: "running".into(),
+                        error: None,
+                        reconnect_attempts: 0,
+                        version: ver,
+                    },
+                );
+            }
+            self.emit(
+                "acpAuth.stateChanged",
+                json!({
+                    "challengeId": cid,
+                    "runId": run_id,
+                    "state": "running",
+                    "version": ver,
+                }),
+            );
+
+            let auth_probe_sid = format!("acp-auth-exec-{}", uuid::Uuid::new_v4());
+            let (final_state, final_err) = match self
+                .spawn_and_initialize(&auth_probe_sid, &agent_id, &workdir, None)
+                .await
+            {
+                Ok((
+                    mut child,
+                    mut stdin,
+                    mut reader,
+                    stderr_buf,
+                    _caps,
+                    display_name,
+                    next_id,
+                )) => {
+                    let auth_req = json!({
+                        "jsonrpc": "2.0",
+                        "id": next_id,
+                        "method": "authenticate",
+                        "params": {
+                            "methodId": method_id,
+                        }
+                    });
+                    let rpc_res = match send_acp_line(&mut stdin, &auth_req).await {
+                        Ok(()) => {
+                            exchange_acp_rpc(
+                                &mut stdin,
+                                &mut reader,
+                                next_id,
+                                DEFAULT_SESSION_TIMEOUT,
+                                None,
+                                &auth_probe_sid,
+                                "",
+                                &agent_id,
+                                &display_name,
+                                None,
+                                None,
+                                DEFAULT_PERMISSION_TIMEOUT,
+                                Some(&self.mismatched_session_notifications),
+                                |_, _| {},
+                            )
+                            .await
+                        }
+                        Err(e) => Err(AcpRpcError::Io(e)),
+                    };
+                    let _ = stdin.shutdown().await;
+                    if tokio::time::timeout(Duration::from_millis(200), child.wait())
+                        .await
+                        .is_err()
+                    {
+                        let _ = child.kill().await;
+                        let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+                    }
+                    match rpc_res {
+                        Ok(_) => ("succeeded".to_string(), None),
+                        Err(rpc_err) => {
+                            let stderr_note =
+                                stderr_buf.lock().ok().and_then(|g| g.snapshot_sanitized());
+                            (
+                                "failed".to_string(),
+                                Some(format_error_with_stderr(
+                                    &format!("ACP authenticate failed: {}", rpc_err.message()),
+                                    stderr_note.as_deref(),
+                                )),
+                            )
+                        }
+                    }
+                }
+                Err(err) => ("failed".to_string(), Some(err.into_message())),
+            };
+
+            let end_ver = self.next_auth_version();
+            if let Ok(mut g) = self.auth_runs.lock() {
+                if let Some(r) = g.get_mut(&run_id) {
+                    r.state = final_state.clone();
+                    r.error = final_err.clone();
+                    r.version = end_ver;
+                }
+            }
+            let mut out = json!({
+                "challengeId": cid,
+                "runId": run_id,
+                "state": final_state,
+                "version": end_ver,
+            });
+            if let Some(err) = final_err {
+                out["error"] = json!(err);
+            }
+            self.emit("acpAuth.stateChanged", out.clone());
+            return Ok(out);
+        }
+
+        // === Terminal auth method (`type == "terminal"`): ONLY run explicit terminal auth command!
+        // NEVER fall back to running the normal stdio ACP agent command as a fake login! ===
+        let spec = match self.resolve_launch_spec(&agent_id) {
+            Ok(s) => s,
+            Err(err) => {
+                let ver = self.next_auth_version();
+                let fail_status = json!({
+                    "challengeId": cid,
+                    "runId": run_id,
+                    "state": "failed",
+                    "error": err,
+                    "version": ver,
+                });
+                self.emit("acpAuth.stateChanged", fail_status.clone());
+                return Ok(fail_status);
+            }
+        };
+
+        let Some((program, args, extra_env)) =
+            build_terminal_auth_command(&agent_id, method_id, &method_obj, &self.tools)
+        else {
+            let err_msg = format!(
+                "No terminal login command is configured for ACP agent `{agent_id}` method `{method_id}`"
+            );
+            let ver = self.next_auth_version();
+            let fail_status = json!({
+                "challengeId": cid,
+                "runId": run_id,
+                "state": "failed",
+                "error": err_msg,
+                "version": ver,
+            });
+            if let Ok(mut g) = self.auth_runs.lock() {
+                g.insert(
+                    run_id.clone(),
+                    AcpAuthRunState {
+                        challenge_id: cid.to_string(),
+                        run_id: run_id.clone(),
+                        agent_id: agent_id.clone(),
+                        state: "failed".into(),
+                        error: Some(err_msg),
+                        reconnect_attempts: 0,
+                        version: ver,
+                    },
+                );
+            }
+            self.emit("acpAuth.stateChanged", fail_status.clone());
+            return Ok(fail_status);
+        };
+
+        let mut cmd = Command::new(&program);
+        cmd.args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if !workdir.is_empty() && Path::new(&workdir).is_dir() {
+            cmd.current_dir(&workdir);
+        }
+        let augmented_path = self.tools.augmented_path_env(
+            spec.env
+                .get("PATH")
+                .or_else(|| spec.env.get("Path"))
+                .map(String::as_str),
+        );
+        if !augmented_path.is_empty() {
+            cmd.env("PATH", &augmented_path);
+            #[cfg(windows)]
+            cmd.env("Path", &augmented_path);
+        }
+        for (k, v) in &spec.env {
+            if k == "PATH" || (cfg!(windows) && k.eq_ignore_ascii_case("path")) {
+                continue;
+            }
+            cmd.env(k, v);
+        }
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        #[cfg(unix)]
+        {
+            cmd.process_group(0);
+        }
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let err_msg = format!("Failed starting ACP auth command `{program}`: {e}");
+                let ver = self.next_auth_version();
+                let fail_status = json!({
+                    "challengeId": cid,
+                    "runId": run_id,
+                    "state": "failed",
+                    "error": err_msg,
+                    "version": ver,
+                });
+                if let Ok(mut g) = self.auth_runs.lock() {
+                    g.insert(
+                        run_id.clone(),
+                        AcpAuthRunState {
+                            challenge_id: cid.to_string(),
+                            run_id: run_id.clone(),
+                            agent_id: agent_id.clone(),
+                            state: "failed".into(),
+                            error: Some(err_msg),
+                            reconnect_attempts: 0,
+                            version: ver,
+                        },
+                    );
+                }
+                self.emit("acpAuth.stateChanged", fail_status.clone());
+                return Ok(fail_status);
+            }
+        };
+
+        let child_stdin = child.stdin.take();
+        let child_stdout = child.stdout.take();
+        let child_stderr = child.stderr.take();
+        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
+        let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
+
+        let ver = self.next_auth_version();
+        if let Ok(mut g) = self.auth_runs.lock() {
+            g.insert(
+                run_id.clone(),
+                AcpAuthRunState {
+                    challenge_id: cid.to_string(),
+                    run_id: run_id.clone(),
+                    agent_id: agent_id.clone(),
+                    state: "running".into(),
+                    error: None,
+                    reconnect_attempts: 0,
+                    version: ver,
+                },
+            );
+        }
+        if let Ok(mut g) = self.active_auth_procs.lock() {
+            g.insert(
+                run_id.clone(),
+                ActiveAuthProcess {
+                    stdin_tx,
+                    cancel_tx: Some(cancel_tx),
+                },
+            );
+        }
+
+        let ctx_opt = self.ctx.get().cloned();
+        let runs_arc = Arc::clone(&self.auth_runs);
+        let procs_arc = Arc::clone(&self.active_auth_procs);
+        let clock_arc = Arc::clone(&self.auth_version_clock);
+        let cid_owned = cid.to_string();
+        let run_id_owned = run_id.clone();
+
+        if let Some(mut sin) = child_stdin {
+            tokio::spawn(async move {
+                while let Some(chunk) = stdin_rx.recv().await {
+                    if sin.write_all(chunk.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    let _ = sin.flush().await;
+                }
+            });
+        }
+        if let Some(mut sout) = child_stdout {
+            let ctx_c = ctx_opt.clone();
+            let cid_c = cid_owned.clone();
+            let rid_c = run_id_owned.clone();
+            let clk_c = Arc::clone(&clock_arc);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = sout.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    if let Some(ref ctx) = ctx_c {
+                        ctx.emit(
+                            "acpAuth.output",
+                            json!({
+                                "challengeId": cid_c,
+                                "runId": rid_c,
+                                "data": text,
+                                "version": next_monotonic_ms(&clk_c),
+                            }),
+                        );
+                    }
+                }
+            });
+        }
+        if let Some(mut serr) = child_stderr {
+            let ctx_c = ctx_opt.clone();
+            let cid_c = cid_owned.clone();
+            let rid_c = run_id_owned.clone();
+            let clk_c = Arc::clone(&clock_arc);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = serr.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    if let Some(ref ctx) = ctx_c {
+                        ctx.emit(
+                            "acpAuth.output",
+                            json!({
+                                "challengeId": cid_c,
+                                "runId": rid_c,
+                                "data": text,
+                                "version": next_monotonic_ms(&clk_c),
+                            }),
+                        );
+                    }
+                }
+            });
+        }
+
+        tokio::spawn(async move {
+            let (final_state, final_err) = tokio::select! {
+                _ = &mut cancel_rx => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    ("cancelled".to_string(), None)
+                }
+                status = child.wait() => {
+                    match status {
+                        Ok(s) if s.success() => ("succeeded".to_string(), None),
+                        Ok(s) => (
+                            "failed".to_string(),
+                            Some(format!("Authentication process exited with code {}", s.code().unwrap_or(-1))),
+                        ),
+                        Err(e) => ("failed".to_string(), Some(format!("Authentication process error: {e}"))),
+                    }
+                }
+            };
+            if let Ok(mut g) = procs_arc.lock() {
+                g.remove(&run_id_owned);
+            }
+            let next_ver = next_monotonic_ms(&clock_arc);
+            if let Ok(mut g) = runs_arc.lock() {
+                if let Some(r) = g.get_mut(&run_id_owned) {
+                    r.state = final_state.clone();
+                    r.error = final_err.clone();
+                    r.version = next_ver;
+                }
+            }
+            if let Some(ref ctx) = ctx_opt {
+                let mut ev = json!({
+                    "challengeId": cid_owned,
+                    "runId": run_id_owned,
+                    "state": final_state,
+                    "version": next_ver,
+                });
+                if let Some(err) = final_err {
+                    ev["error"] = json!(err);
+                }
+                ctx.emit("acpAuth.stateChanged", ev);
+            }
+        });
+
+        let start_status = json!({
+            "challengeId": cid,
+            "runId": run_id,
+            "state": "running",
+            "version": ver,
+        });
+        self.emit("acpAuth.stateChanged", start_status.clone());
+        Ok(start_status)
+    }
+
+    /// A17: Executes a controlled ACP debug action against an active session runtime (non-destructive)
+    /// or a short-lived debug connection, capturing real `AcpDebugEventEntry` events.
+    async fn handle_run_acp_debug_action(&self, input: &Value) -> Result<Value, String> {
+        let request_id = input
+            .get("requestId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("debug-req")
+            .to_string();
+        let agent_id = input
+            .get("agentId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let action = input
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let session_id = input
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let workdir_in = input
+            .get("workdir")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let payload = input.get("payload").cloned().unwrap_or_else(|| json!({}));
+        let method_name = input
+            .get("methodName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+
+        let mut events: Vec<Value> = Vec::new();
+        let push_event = |events: &mut Vec<Value>,
+                          kind: &str,
+                          act: &str,
+                          sid: Option<&str>,
+                          pl: Option<Value>,
+                          msg: Option<String>| {
+            let ts = now_ms();
+            let mut ev = json!({
+                "id": format!("acpdbg-{}", uuid::Uuid::new_v4().simple()),
+                "kind": kind,
+                "action": act,
+                "agentId": agent_id,
+                "timestamp": ts,
+            });
+            if let Some(s) = sid.filter(|s| !s.is_empty()) {
+                ev["sessionId"] = json!(s);
+            }
+            if let Some(p) = pl {
+                ev["payload"] = p;
+            }
+            if let Some(m) = msg {
+                ev["message"] = json!(m);
+            }
+            self.emit(
+                "providers.acp.debug.event",
+                json!({
+                    "requestId": request_id,
+                    "agentId": agent_id,
+                    "event": ev,
+                    "version": ts,
+                }),
+            );
+            events.push(ev);
+        };
+
+        if agent_id.is_empty() {
+            let err = "ACP debug action requires a non-empty agentId".to_string();
+            push_event(&mut events, "error", &action, None, None, Some(err.clone()));
+            return Ok(json!({
+                "result": { "status": "error", "error": err, "events": events }
+            }));
+        }
+
+        const KNOWN_ACTIONS: &[&str] = &[
+            "initialize",
+            "status",
+            "capabilities",
+            "configOptions",
+            "authenticate",
+            "newSession",
+            "loadSession",
+            "sessionList",
+            "sessionResume",
+            "sessionClose",
+            "sessionFork",
+            "prompt",
+            "cancel",
+            "setSessionMode",
+            "setSessionModel",
+            "extMethod",
+            "extNotification",
+        ];
+        if !KNOWN_ACTIONS.contains(&action.as_str()) {
+            let err = format!("Unsupported ACP debug action `{action}`");
+            push_event(
+                &mut events,
+                "error",
+                &action,
+                session_id.as_deref(),
+                None,
+                Some(err.clone()),
+            );
+            return Ok(json!({
+                "result": { "status": "error", "error": err, "events": events }
+            }));
+        }
+
+        // Case A: Targeted existing `sessionId` -> inspect / operate on live runtime non-destructively!
+        if let Some(ref local_sid) = session_id {
+            let live_opt = self
+                .live_sessions
+                .lock()
+                .ok()
+                .and_then(|g| g.get(local_sid).cloned());
+            let Some(sess_arc) = live_opt else {
+                let err = format!(
+                    "ACP session `{local_sid}` runtime is not connected (exited or closed)"
+                );
+                push_event(
+                    &mut events,
+                    "lifecycle",
+                    &action,
+                    Some(local_sid),
+                    Some(json!({ "connected": false })),
+                    Some(err.clone()),
+                );
+                return Ok(json!({
+                    "result": { "status": "error", "sessionId": local_sid, "error": err, "events": events }
+                }));
+            };
+
+            let mut sess = sess_arc.lock().await;
+            if !sess.is_alive() {
+                let remote_sid = sess.remote_session_id.clone();
+                sess.shutdown_child().await;
+                drop(sess);
+                self.evict_live_session_sync(local_sid, &agent_id);
+                let err = format!(
+                    "ACP session `{local_sid}` child process has exited"
+                );
+                push_event(
+                    &mut events,
+                    "lifecycle",
+                    &action,
+                    Some(&remote_sid),
+                    Some(json!({ "connected": false })),
+                    Some(err.clone()),
+                );
+                return Ok(json!({
+                    "result": { "status": "error", "sessionId": remote_sid, "error": err, "events": events }
+                }));
+            }
+
+            let remote_sid = sess.remote_session_id.clone();
+            let caps = sess.capabilities.clone();
+            let config_state = sess.config_state.clone();
+            let agent_name = sess.agent_name.clone();
+
+            match action.as_str() {
+                "initialize" | "status" | "capabilities" => {
+                    // Non-destructive inspection of live session's negotiated handshake!
+                    push_event(
+                        &mut events,
+                        "lifecycle",
+                        &action,
+                        Some(&remote_sid),
+                        Some(json!({
+                            "connected": true,
+                            "localSessionId": local_sid,
+                            "remoteSessionId": remote_sid,
+                            "workdir": sess.workdir,
+                        })),
+                        Some("Active ACP session runtime connected".into()),
+                    );
+                    push_event(
+                        &mut events,
+                        "response",
+                        "initialize",
+                        Some(&remote_sid),
+                        Some(json!({
+                            "protocolVersion": caps.protocol_version,
+                            "agentInfo": caps.agent_info,
+                            "agentCapabilities": caps.raw_agent_capabilities,
+                            "authMethods": caps.auth_methods,
+                        })),
+                        None,
+                    );
+                    return Ok(json!({
+                        "result": {
+                            "status": "ok",
+                            "sessionId": remote_sid,
+                            "events": events,
+                        }
+                    }));
+                }
+                "configOptions" => {
+                    push_event(
+                        &mut events,
+                        "response",
+                        "configOptions",
+                        Some(&remote_sid),
+                        Some(config_state.unwrap_or(Value::Null)),
+                        None,
+                    );
+                    return Ok(json!({
+                        "result": {
+                            "status": "ok",
+                            "sessionId": remote_sid,
+                            "events": events,
+                        }
+                    }));
+                }
+                "sessionList" => {
+                    if !caps.list_sessions {
+                        let err = format!(
+                            "ACP agent `{agent_id}` does not support `session/list`"
+                        );
+                        push_event(&mut events, "error", "session/list", Some(&remote_sid), None, Some(err.clone()));
+                        return Ok(json!({
+                            "result": { "status": "error", "sessionId": remote_sid, "error": err, "events": events }
+                        }));
+                    }
+                    let rpc_id = sess.next_id();
+                    let req_params = json!({ "cwd": sess.workdir });
+                    push_event(&mut events, "request", "session/list", Some(&remote_sid), Some(req_params.clone()), None);
+                    let req = json!({ "jsonrpc": "2.0", "id": rpc_id, "method": "session/list", "params": req_params });
+                    if let Err(e) = send_acp_line(&mut sess.stdin, &req).await {
+                        push_event(&mut events, "error", "session/list", Some(&remote_sid), None, Some(e.clone()));
+                        return Ok(json!({ "result": { "status": "error", "sessionId": remote_sid, "error": e, "events": events } }));
+                    }
+                    let LiveAcpSession { stdin, reader, .. } = &mut *sess;
+                    match exchange_acp_rpc(
+                        stdin, reader, rpc_id, DEFAULT_SESSION_TIMEOUT, None,
+                        local_sid, &remote_sid, &agent_id, &agent_name, None, None,
+                        DEFAULT_PERMISSION_TIMEOUT, Some(&self.mismatched_session_notifications),
+                        |_, _| {},
+                    ).await {
+                        Ok(res) => {
+                            push_event(&mut events, "response", "session/list", Some(&remote_sid), Some(res), None);
+                            return Ok(json!({ "result": { "status": "ok", "sessionId": remote_sid, "events": events } }));
+                        }
+                        Err(e) => {
+                            let em = e.message();
+                            push_event(&mut events, "error", "session/list", Some(&remote_sid), None, Some(em.clone()));
+                            return Ok(json!({ "result": { "status": "error", "sessionId": remote_sid, "error": em, "events": events } }));
+                        }
+                    }
+                }
+                "setSessionMode" => {
+                    let mode_id = payload
+                        .get("modeId")
+                        .or_else(|| payload.get("value"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if mode_id.is_empty() {
+                        let err = "setSessionMode requires payload.modeId".to_string();
+                        push_event(&mut events, "error", "session/set_mode", Some(&remote_sid), None, Some(err.clone()));
+                        return Ok(json!({ "result": { "status": "error", "sessionId": remote_sid, "error": err, "events": events } }));
+                    }
+                    let rpc_id = sess.next_id();
+                    let req_params = json!({ "sessionId": remote_sid, "modeId": mode_id });
+                    push_event(&mut events, "request", "session/set_mode", Some(&remote_sid), Some(req_params.clone()), None);
+                    let req = json!({ "jsonrpc": "2.0", "id": rpc_id, "method": "session/set_mode", "params": req_params });
+                    if let Err(e) = send_acp_line(&mut sess.stdin, &req).await {
+                        push_event(&mut events, "error", "session/set_mode", Some(&remote_sid), None, Some(e.clone()));
+                        return Ok(json!({ "result": { "status": "error", "sessionId": remote_sid, "error": e, "events": events } }));
+                    }
+                    let LiveAcpSession { stdin, reader, .. } = &mut *sess;
+                    match exchange_acp_rpc(
+                        stdin, reader, rpc_id, DEFAULT_SESSION_TIMEOUT, None,
+                        local_sid, &remote_sid, &agent_id, &agent_name, None, None,
+                        DEFAULT_PERMISSION_TIMEOUT, Some(&self.mismatched_session_notifications),
+                        |_, _| {},
+                    ).await {
+                        Ok(res) => {
+                            push_event(&mut events, "response", "session/set_mode", Some(&remote_sid), Some(res), None);
+                            return Ok(json!({ "result": { "status": "ok", "sessionId": remote_sid, "events": events } }));
+                        }
+                        Err(e) => {
+                            let em = e.message();
+                            push_event(&mut events, "error", "session/set_mode", Some(&remote_sid), None, Some(em.clone()));
+                            return Ok(json!({ "result": { "status": "error", "sessionId": remote_sid, "error": em, "events": events } }));
+                        }
+                    }
+                }
+                "extMethod" => {
+                    let raw_m = method_name.unwrap_or_default();
+                    if raw_m.is_empty() {
+                        let err = "extMethod requires methodName".to_string();
+                        push_event(&mut events, "error", "extMethod", Some(&remote_sid), None, Some(err.clone()));
+                        return Ok(json!({ "result": { "status": "error", "sessionId": remote_sid, "error": err, "events": events } }));
+                    }
+                    let rpc_method = if raw_m.starts_with('_') { raw_m } else { format!("_{raw_m}") };
+                    let rpc_id = sess.next_id();
+                    push_event(&mut events, "request", &rpc_method, Some(&remote_sid), Some(payload.clone()), None);
+                    let req = json!({ "jsonrpc": "2.0", "id": rpc_id, "method": rpc_method, "params": payload });
+                    if let Err(e) = send_acp_line(&mut sess.stdin, &req).await {
+                        push_event(&mut events, "error", &rpc_method, Some(&remote_sid), None, Some(e.clone()));
+                        return Ok(json!({ "result": { "status": "error", "sessionId": remote_sid, "error": e, "events": events } }));
+                    }
+                    let LiveAcpSession { stdin, reader, .. } = &mut *sess;
+                    match exchange_acp_rpc(
+                        stdin, reader, rpc_id, DEFAULT_EXTENSION_TIMEOUT, None,
+                        local_sid, &remote_sid, &agent_id, &agent_name, None, None,
+                        DEFAULT_PERMISSION_TIMEOUT, Some(&self.mismatched_session_notifications),
+                        |_, _| {},
+                    ).await {
+                        Ok(res) => {
+                            push_event(&mut events, "response", &rpc_method, Some(&remote_sid), Some(res), None);
+                            return Ok(json!({ "result": { "status": "ok", "sessionId": remote_sid, "events": events } }));
+                        }
+                        Err(e) => {
+                            let em = e.message();
+                            push_event(&mut events, "error", &rpc_method, Some(&remote_sid), None, Some(em.clone()));
+                            return Ok(json!({ "result": { "status": "error", "sessionId": remote_sid, "error": em, "events": events } }));
+                        }
+                    }
+                }
+                "extNotification" => {
+                    let raw_m = method_name.unwrap_or_default();
+                    if raw_m.is_empty() {
+                        let err = "extNotification requires methodName".to_string();
+                        push_event(&mut events, "error", "extNotification", Some(&remote_sid), None, Some(err.clone()));
+                        return Ok(json!({ "result": { "status": "error", "sessionId": remote_sid, "error": err, "events": events } }));
+                    }
+                    let rpc_method = if raw_m.starts_with('_') { raw_m } else { format!("_{raw_m}") };
+                    push_event(&mut events, "notification", &rpc_method, Some(&remote_sid), Some(payload.clone()), None);
+                    let notif = json!({ "jsonrpc": "2.0", "method": rpc_method, "params": payload });
+                    if let Err(e) = send_acp_line(&mut sess.stdin, &notif).await {
+                        push_event(&mut events, "error", &rpc_method, Some(&remote_sid), None, Some(e.clone()));
+                        return Ok(json!({ "result": { "status": "error", "sessionId": remote_sid, "error": e, "events": events } }));
+                    }
+                    return Ok(json!({ "result": { "status": "ok", "sessionId": remote_sid, "events": events } }));
+                }
+                "sessionFork" if !caps.fork_session => {
+                    let err = format!("ACP agent `{agent_id}` does not support `session/fork`");
+                    push_event(&mut events, "error", "session/fork", Some(&remote_sid), None, Some(err.clone()));
+                    return Ok(json!({ "result": { "status": "error", "sessionId": remote_sid, "error": err, "events": events } }));
+                }
+                "sessionResume" if !caps.resume_session => {
+                    let err = format!("ACP agent `{agent_id}` does not support `session/resume`");
+                    push_event(&mut events, "error", "session/resume", Some(&remote_sid), None, Some(err.clone()));
+                    return Ok(json!({ "result": { "status": "error", "sessionId": remote_sid, "error": err, "events": events } }));
+                }
+                "loadSession" if !caps.load_session => {
+                    let err = format!("ACP agent `{agent_id}` does not support `session/load`");
+                    push_event(&mut events, "error", "session/load", Some(&remote_sid), None, Some(err.clone()));
+                    return Ok(json!({ "result": { "status": "error", "sessionId": remote_sid, "error": err, "events": events } }));
+                }
+                "sessionClose" if !caps.close_session => {
+                    let err = format!("ACP agent `{agent_id}` does not support `session/close`");
+                    push_event(&mut events, "error", "session/close", Some(&remote_sid), None, Some(err.clone()));
+                    return Ok(json!({ "result": { "status": "error", "sessionId": remote_sid, "error": err, "events": events } }));
+                }
+                other => {
+                    let err = format!(
+                        "ACP debug action `{other}` is not supported on an active chat session without resetting it"
+                    );
+                    push_event(&mut events, "error", other, Some(&remote_sid), None, Some(err.clone()));
+                    return Ok(json!({
+                        "result": { "status": "error", "sessionId": remote_sid, "error": err, "events": events }
+                    }));
+                }
+            }
+        }
+
+        // Case B: No `sessionId` provided -> short-lived isolated debug probe (never touches active chats!)
+        let workdir = if !workdir_in.is_empty() && Path::new(&workdir_in).is_dir() {
+            workdir_in
+        } else {
+            self.storage.user_data_dir.display().to_string()
+        };
+        let probe_sid = format!("acp-debug-{}", uuid::Uuid::new_v4());
+        push_event(
+            &mut events,
+            "request",
+            "initialize",
+            None,
+            Some(json!({ "protocolVersion": 1, "workdir": workdir })),
+            None,
+        );
+        let spawned = self
+            .spawn_and_initialize(&probe_sid, &agent_id, &workdir, None)
+            .await;
+        let (mut child, mut stdin, mut reader, _stderr_buf, caps, agent_name, mut next_id) =
+            match spawned {
+                Ok(v) => v,
+                Err(err) => {
+                    let em = err.into_message();
+                    push_event(&mut events, "error", "initialize", None, None, Some(em.clone()));
+                    return Ok(json!({
+                        "result": { "status": "error", "error": em, "events": events }
+                    }));
+                }
+            };
+
+        push_event(
+            &mut events,
+            "response",
+            "initialize",
+            None,
+            Some(json!({
+                "protocolVersion": caps.protocol_version,
+                "agentInfo": caps.agent_info,
+                "agentCapabilities": caps.raw_agent_capabilities,
+                "authMethods": caps.auth_methods,
+            })),
+            None,
+        );
+
+        let mut out_sid: Option<String> = None;
+        let mut out_err: Option<String> = None;
+
+        match action.as_str() {
+            "initialize" | "status" | "capabilities" => {}
+            "newSession" | "configOptions" => {
+                let mcp_servers = self.resolve_shared_mcp_servers(&caps);
+                let rpc_id = next_id;
+                next_id += 1;
+                let _ = next_id;
+                push_event(
+                    &mut events,
+                    "request",
+                    "session/new",
+                    None,
+                    Some(json!({
+                        "cwd": workdir,
+                        "mcpServers": summarize_mcp_servers_for_log(&mcp_servers),
+                    })),
+                    None,
+                );
+                let req = json!({
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "method": "session/new",
+                    "params": { "cwd": workdir, "mcpServers": mcp_servers }
+                });
+                match send_acp_line(&mut stdin, &req).await {
+                    Ok(()) => {
+                        match exchange_acp_rpc(
+                            &mut stdin, &mut reader, rpc_id, DEFAULT_SESSION_TIMEOUT, None,
+                            &probe_sid, "", &agent_id, &agent_name, None, None,
+                            DEFAULT_PERMISSION_TIMEOUT, Some(&self.mismatched_session_notifications),
+                            |_, _| {},
+                        ).await {
+                            Ok(res) => {
+                                out_sid = res.get("sessionId").and_then(Value::as_str).map(String::from);
+                                if let Some(cs) = normalize_acp_config_state(&res) {
+                                    if let Ok(mut g) = self.process_config_states.lock() {
+                                        g.insert((agent_id.clone(), workdir.clone()), cs);
+                                    }
+                                }
+                                push_event(&mut events, "response", "session/new", out_sid.as_deref(), Some(res), None);
+                            }
+                            Err(e) => {
+                                let em = e.message();
+                                push_event(&mut events, "error", "session/new", None, None, Some(em.clone()));
+                                out_err = Some(em);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        push_event(&mut events, "error", "session/new", None, None, Some(e.clone()));
+                        out_err = Some(e);
+                    }
+                }
+            }
+            "sessionList" => {
+                if !caps.list_sessions {
+                    let err = format!("ACP agent `{agent_id}` does not support `session/list`");
+                    push_event(&mut events, "error", "session/list", None, None, Some(err.clone()));
+                    out_err = Some(err);
+                } else {
+                    let rpc_id = next_id;
+                    let req = json!({ "jsonrpc": "2.0", "id": rpc_id, "method": "session/list", "params": { "cwd": workdir } });
+                    push_event(&mut events, "request", "session/list", None, Some(json!({ "cwd": workdir })), None);
+                    match send_acp_line(&mut stdin, &req).await {
+                        Ok(()) => {
+                            match exchange_acp_rpc(
+                                &mut stdin, &mut reader, rpc_id, DEFAULT_SESSION_TIMEOUT, None,
+                                &probe_sid, "", &agent_id, &agent_name, None, None,
+                                DEFAULT_PERMISSION_TIMEOUT, Some(&self.mismatched_session_notifications),
+                                |_, _| {},
+                            ).await {
+                                Ok(res) => push_event(&mut events, "response", "session/list", None, Some(res), None),
+                                Err(e) => {
+                                    let em = e.message();
+                                    push_event(&mut events, "error", "session/list", None, None, Some(em.clone()));
+                                    out_err = Some(em);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            push_event(&mut events, "error", "session/list", None, None, Some(e.clone()));
+                            out_err = Some(e);
+                        }
+                    }
+                }
+            }
+            "loadSession" => {
+                if !caps.load_session {
+                    let err = format!("ACP agent `{agent_id}` does not support `session/load`");
+                    push_event(&mut events, "error", "session/load", None, None, Some(err.clone()));
+                    out_err = Some(err);
+                } else {
+                    let target_sid = payload.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                    if target_sid.is_empty() {
+                        let err = "loadSession requires payload.sessionId".to_string();
+                        push_event(&mut events, "error", "session/load", None, None, Some(err.clone()));
+                        out_err = Some(err);
+                    } else {
+                        let mcp_servers = self.resolve_shared_mcp_servers(&caps);
+                        let rpc_id = next_id;
+                        let req = json!({
+                            "jsonrpc": "2.0",
+                            "id": rpc_id,
+                            "method": "session/load",
+                            "params": { "sessionId": target_sid, "cwd": workdir, "mcpServers": mcp_servers }
+                        });
+                        push_event(&mut events, "request", "session/load", Some(target_sid), Some(json!({ "sessionId": target_sid, "cwd": workdir, "mcpServers": summarize_mcp_servers_for_log(&mcp_servers) })), None);
+                        match send_acp_line(&mut stdin, &req).await {
+                            Ok(()) => {
+                                match exchange_acp_rpc(
+                                    &mut stdin, &mut reader, rpc_id, DEFAULT_SESSION_TIMEOUT, None,
+                                    &probe_sid, target_sid, &agent_id, &agent_name, None, None,
+                                    DEFAULT_PERMISSION_TIMEOUT, Some(&self.mismatched_session_notifications),
+                                    |_, _| {},
+                                ).await {
+                                    Ok(res) => {
+                                        out_sid = Some(target_sid.to_string());
+                                        push_event(&mut events, "response", "session/load", Some(target_sid), Some(res), None);
+                                    }
+                                    Err(e) => {
+                                        let em = e.message();
+                                        push_event(&mut events, "error", "session/load", Some(target_sid), None, Some(em.clone()));
+                                        out_err = Some(em);
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                push_event(&mut events, "error", "session/load", Some(target_sid), None, Some(e.clone()));
+                                out_err = Some(e);
+                            }
+                        }
+                    }
+                }
+            }
+            other => {
+                let err = format!("ACP debug action `{other}` requires an active sessionId");
+                push_event(&mut events, "error", other, None, None, Some(err.clone()));
+                out_err = Some(err);
+            }
+        }
+
+        let _ = stdin.shutdown().await;
+        if tokio::time::timeout(Duration::from_millis(200), child.wait())
+            .await
+            .is_err()
+        {
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+        }
+
+        let mut res_obj = json!({
+            "status": if out_err.is_some() { "error" } else { "ok" },
+            "events": events,
+        });
+        if let Some(s) = out_sid {
+            res_obj["sessionId"] = json!(s);
+        }
+        if let Some(e) = out_err {
+            res_obj["error"] = json!(e);
+        }
+        Ok(json!({ "result": res_obj }))
+    }
+
+    async fn handle_warmup_acp_process(&self, input: &Value) -> Result<Value, String> {
+        let agent_id = input
+            .get("agentId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if agent_id.is_empty() {
+            return Ok(json!({ "warmedUp": false }));
+        }
+        let workdir = input
+            .get("workdir")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| self.storage.user_data_dir.display().to_string());
+        if !Path::new(&workdir).is_dir() {
+            return Ok(json!({ "warmedUp": false }));
+        }
+
+        // Reuse live session if already connected for (agent_id, workdir)
+        {
+            let candidates: Vec<Arc<AsyncMutex<LiveAcpSession>>> = self
+                .live_sessions
+                .lock()
+                .ok()
+                .map(|g| g.values().cloned().collect())
+                .unwrap_or_default();
+            for arc in candidates {
+                let mut guard = arc.lock().await;
+                if guard.agent_id == agent_id && guard.workdir == workdir && guard.is_alive() {
+                    if let Some(ref cs) = guard.config_state {
+                        if let Ok(mut g) = self.process_config_states.lock() {
+                            g.insert((agent_id.to_string(), workdir.clone()), cs.clone());
+                        }
+                    }
+                    return Ok(json!({ "warmedUp": true }));
+                }
+            }
+        }
+
+        // Probe via real `initialize` + `session/new` to warm runtime & cache `configState`
+        let probe_sid = format!("acp-warmup-{}", uuid::Uuid::new_v4());
+        let Ok((mut child, mut stdin, mut reader, _stderr, caps, agent_name, mut next_id)) = self
+            .spawn_and_initialize(&probe_sid, agent_id, &workdir, None)
+            .await
+        else {
+            return Ok(json!({ "warmedUp": false }));
+        };
+
+        let mcp_servers = self.resolve_shared_mcp_servers(&caps);
+        let new_id = next_id;
+        next_id += 1;
+        let new_req = json!({
+            "jsonrpc": "2.0",
+            "id": new_id,
+            "method": "session/new",
+            "params": { "cwd": workdir, "mcpServers": mcp_servers }
+        });
+        let mut probed_config: Option<Value> = None;
+        let new_res = match send_acp_line(&mut stdin, &new_req).await {
+            Ok(()) => {
+                exchange_acp_rpc(
+                    &mut stdin,
+                    &mut reader,
+                    new_id,
+                    DEFAULT_SESSION_TIMEOUT,
+                    None,
+                    &probe_sid,
+                    "",
+                    agent_id,
+                    &agent_name,
+                    None,
+                    None,
+                    DEFAULT_PERMISSION_TIMEOUT,
+                    Some(&self.mismatched_session_notifications),
+                    |method, params| {
+                        if method == "session/update" {
+                            let mut ignored_cmds = None;
+                            capture_session_metadata_update(
+                                params,
+                                &mut probed_config,
+                                &mut ignored_cmds,
+                            );
+                        }
+                    },
+                )
+                .await
+            }
+            Err(e) => Err(AcpRpcError::Io(e)),
+        };
+
+        let warmed = match new_res {
+            Ok(val) => {
+                if let Some(cs) = normalize_acp_config_state(&val) {
+                    probed_config = Some(cs);
+                }
+                if let Some(cs) = probed_config {
+                    if let Ok(mut g) = self.process_config_states.lock() {
+                        g.insert((agent_id.to_string(), workdir.clone()), cs);
+                    }
+                }
+                if caps.close_session {
+                    if let Some(rid) = val.get("sessionId").and_then(Value::as_str) {
+                        let _ = send_acp_line(
+                            &mut stdin,
+                            &json!({ "jsonrpc": "2.0", "id": next_id, "method": "session/close", "params": { "sessionId": rid } }),
+                        )
+                        .await;
+                    }
+                }
+                true
+            }
+            Err(_) => false,
+        };
+
+        let _ = stdin.shutdown().await;
+        if tokio::time::timeout(Duration::from_millis(200), child.wait())
+            .await
+            .is_err()
+        {
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+        }
+        Ok(json!({ "warmedUp": warmed }))
+    }
+
+    async fn handle_get_acp_process_config_options(&self, input: &Value) -> Result<Value, String> {
+        let agent_id = input
+            .get("agentId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if agent_id.is_empty() {
+            return Ok(json!({ "state": Value::Null }));
+        }
+        let workdir = input
+            .get("workdir")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| self.storage.user_data_dir.display().to_string());
+
+        // 1. Check live sessions first
+        {
+            let candidates: Vec<Arc<AsyncMutex<LiveAcpSession>>> = self
+                .live_sessions
+                .lock()
+                .ok()
+                .map(|g| g.values().cloned().collect())
+                .unwrap_or_default();
+            for arc in candidates {
+                let mut guard = arc.lock().await;
+                if guard.agent_id == agent_id && guard.workdir == workdir && guard.is_alive() {
+                    if let Some(ref cs) = guard.config_state {
+                        return Ok(json!({ "state": cs }));
+                    }
+                }
+            }
+        }
+        // 2. Check warmed process cache
+        if let Ok(g) = self.process_config_states.lock() {
+            if let Some(cs) = g.get(&(agent_id.to_string(), workdir.clone())) {
+                return Ok(json!({ "state": cs }));
+            }
+        }
+        // 3. Check persisted acp_sessions for matching (agent_id, workdir)
+        let persisted = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let raw: Option<String> = conn
+                .query_row(
+                    "SELECT config_json FROM acp_sessions
+                     WHERE agent_id = ?1 AND workdir = ?2
+                     ORDER BY updated_at DESC LIMIT 1",
+                    params![agent_id, workdir],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            Ok(raw
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .and_then(|v| v.get("configState").cloned())
+                .filter(Value::is_object))
+        })
+        .ok()
+        .flatten();
+        if let Some(cs) = persisted {
+            return Ok(json!({ "state": cs }));
+        }
+        // 4. Probe via warmup if agent is registered
+        if self.resolve_launch_spec(agent_id).is_ok() {
+            let _ = self
+                .handle_warmup_acp_process(&json!({ "agentId": agent_id, "workdir": workdir }))
+                .await;
+            if let Ok(g) = self.process_config_states.lock() {
+                if let Some(cs) = g.get(&(agent_id.to_string(), workdir)) {
+                    return Ok(json!({ "state": cs }));
+                }
+            }
+        }
+        Ok(json!({ "state": Value::Null }))
     }
     fn mark_rate_limits_stale(&self, session_id: &str, agent_id: &str, error: &str) {
         let should_emit = {
@@ -3943,7 +6711,11 @@ impl AcpService {
 
 #[derive(Debug)]
 enum AcpRpcError {
-    JsonRpc { code: i64, message: String },
+    JsonRpc {
+        code: i64,
+        message: String,
+        data: Option<Value>,
+    },
     Timeout(u64),
     Cancelled,
     Eof,
@@ -3953,7 +6725,7 @@ enum AcpRpcError {
 impl AcpRpcError {
     fn message(&self) -> String {
         match self {
-            Self::JsonRpc { code, message } => {
+            Self::JsonRpc { code, message, .. } => {
                 if *code != 0 {
                     format!("{message} (code {code})")
                 } else {
@@ -3966,6 +6738,185 @@ impl AcpRpcError {
             Self::Io(e) => e.clone(),
         }
     }
+}
+
+#[derive(Debug)]
+enum AcpConnectError {
+    AuthRequired {
+        message: String,
+        methods: Vec<Value>,
+    },
+    Cancelled,
+    Other(String),
+}
+
+impl AcpConnectError {
+    fn into_message(self) -> String {
+        match self {
+            Self::AuthRequired { message, .. } => {
+                format!("ACP authentication required: {message}")
+            }
+            Self::Cancelled => "ACP connection cancelled".into(),
+            Self::Other(e) => e,
+        }
+    }
+}
+
+fn is_auth_required_rpc_error(err: &AcpRpcError) -> bool {
+    match err {
+        AcpRpcError::JsonRpc {
+            code,
+            message,
+            data,
+        } => {
+            if *code == ACP_AUTH_REQUIRED_CODE {
+                return true;
+            }
+            let lower = message.to_ascii_lowercase();
+            if lower.contains("auth_required") || lower.contains("authentication required") {
+                return true;
+            }
+            if let Some(d) = data {
+                if d.get("code")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| c.eq_ignore_ascii_case("AUTH_REQUIRED"))
+                {
+                    return true;
+                }
+                if d.get("authMethods").is_some() {
+                    return true;
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn normalize_auth_method_entry(raw: &Value) -> Option<Value> {
+    let obj = raw.as_object()?;
+    let id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(id);
+    let has_terminal_meta = obj
+        .get("_meta")
+        .and_then(Value::as_object)
+        .is_some_and(|m| m.contains_key("terminal-auth") || m.contains_key("terminalAuth"));
+    let raw_type = obj.get("type").and_then(Value::as_str).map(str::trim);
+    let norm_type = match raw_type {
+        Some("terminal") => "terminal",
+        Some("agent") => "agent",
+        Some(_) => "unsupported",
+        None if has_terminal_meta => "terminal",
+        None => "agent",
+    };
+    let mut out = json!({
+        "id": id,
+        "name": name,
+        "type": norm_type,
+    });
+    if let Some(desc) = obj
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        out["description"] = json!(desc);
+    }
+    if let Some(meta) = obj.get("_meta").filter(|v| v.is_object()) {
+        out["_meta"] = meta.clone();
+    }
+    Some(out)
+}
+
+fn extract_auth_methods_from_array(arr: &[Value]) -> Vec<Value> {
+    arr.iter()
+        .filter_map(normalize_auth_method_entry)
+        .collect()
+}
+
+fn extract_auth_methods_from_error(err: &AcpRpcError) -> Vec<Value> {
+    if let AcpRpcError::JsonRpc { data: Some(d), .. } = err {
+        if let Some(arr) = d
+            .get("authMethods")
+            .or_else(|| d.get("methods"))
+            .and_then(Value::as_array)
+        {
+            return extract_auth_methods_from_array(arr);
+        }
+    }
+    Vec::new()
+}
+
+/// A23: Splits noisy multi-line JS/TS/Python stack traces from upstream ACP error messages
+/// so the user sees a concise, readable headline while full redacted diagnostics remain in
+/// metadata/trace.
+pub fn format_concise_acp_error(raw: &str) -> (String, Option<String>) {
+    let cleaned = sanitize_acp_diagnostic(raw, MAX_STDERR_RING_BYTES)
+        .unwrap_or_else(|| raw.trim().to_string());
+    if cleaned.is_empty() {
+        return (String::new(), None);
+    }
+
+    let mut headline_parts: Vec<String> = Vec::new();
+    let mut stripped_stack = false;
+    for line in cleaned.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let is_stack_line = trimmed.starts_with("at ")
+            && (trimmed.contains("file://")
+                || trimmed.contains("node:")
+                || trimmed.contains("(/")
+                || trimmed.contains("(\\")
+                || trimmed.contains(".mjs:")
+                || trimmed.contains(".js:")
+                || trimmed.contains(".ts:")
+                || trimmed.starts_with("at async ")
+                || trimmed.starts_with("at Object.")
+                || trimmed.starts_with("at Module.")
+                || trimmed.starts_with("at Function.")
+                || trimmed.starts_with("at new ")
+                || trimmed.starts_with("at process"));
+        let is_py_stack = trimmed == "Traceback (most recent call last):"
+            || (trimmed.starts_with("File \"") && trimmed.contains(", line "));
+        if is_stack_line || is_py_stack {
+            stripped_stack = true;
+            continue;
+        }
+        if !headline_parts.iter().any(|existing| existing == trimmed) {
+            headline_parts.push(trimmed.to_string());
+        }
+    }
+
+    if headline_parts.is_empty() {
+        let first = cleaned.lines().next().unwrap_or(&cleaned).trim();
+        let concise = truncate_utf8_prefix(first, 320).trim().to_string();
+        return (concise, if stripped_stack { Some(cleaned) } else { None });
+    }
+
+    let joined = headline_parts.join(" | ");
+    let concise = if joined.len() > 360 {
+        stripped_stack = true;
+        format!("{}…", truncate_utf8_prefix(&joined, 356).trim_end())
+    } else {
+        joined
+    };
+    let detail = if stripped_stack || cleaned != concise {
+        Some(cleaned)
+    } else {
+        None
+    };
+    (concise, detail)
 }
 
 fn compute_sha256_hex(input: &str) -> String {
@@ -4352,6 +7303,24 @@ fn parse_negotiated_capabilities(init_val: &Value) -> AcpNegotiatedCapabilities 
         }
     }
 
+    let mcp_caps = agent_caps
+        .get("mcpCapabilities")
+        .or_else(|| agent_caps.get("mcp"))
+        .unwrap_or(&Value::Null);
+    let mcp_http = mcp_caps
+        .get("http")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mcp_sse = mcp_caps
+        .get("sse")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let auth_methods = init_val
+        .get("authMethods")
+        .and_then(Value::as_array)
+        .map(|arr| extract_auth_methods_from_array(arr))
+        .unwrap_or_default();
+
     AcpNegotiatedCapabilities {
         protocol_version: init_val.get("protocolVersion").cloned(),
         agent_info: init_val.get("agentInfo").cloned(),
@@ -4363,6 +7332,10 @@ fn parse_negotiated_capabilities(init_val: &Value) -> AcpNegotiatedCapabilities 
         prompt_image,
         prompt_audio,
         prompt_embedded_context,
+        mcp_http,
+        mcp_sse,
+        auth_methods,
+        raw_initialize_result: init_val.clone(),
         raw_agent_capabilities: agent_caps,
         extensions: Value::Object(extensions_obj),
         history_method,
@@ -4375,6 +7348,50 @@ fn parse_negotiated_capabilities(init_val: &Value) -> AcpNegotiatedCapabilities 
     }
 }
 
+fn path_to_file_uri(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.starts_with("file://") {
+        return trimmed.to_string();
+    }
+    let normalized = trimmed.replace('\\', "/");
+    if normalized.starts_with('/') {
+        format!("file://{normalized}")
+    } else {
+        format!("file:///{normalized}")
+    }
+}
+
+fn is_text_mime_type(mime: &str) -> bool {
+    let lower = mime.to_ascii_lowercase();
+    lower.starts_with("text/")
+        || matches!(
+            lower.as_str(),
+            "application/json"
+                | "application/xml"
+                | "application/javascript"
+                | "application/x-javascript"
+                | "application/typescript"
+                | "application/x-yaml"
+                | "application/yaml"
+                | "application/toml"
+                | "application/markdown"
+                | "application/sql"
+                | "application/x-sh"
+                | "application/xhtml+xml"
+        )
+}
+
+fn strip_data_url_base64(raw: &str) -> (Option<&str>, &str) {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("data:") {
+        if let Some((header, body)) = rest.split_once(";base64,") {
+            let mime = header.trim();
+            return (if mime.contains('/') { Some(mime) } else { None }, body.trim());
+        }
+    }
+    (None, trimmed)
+}
+
 fn build_prompt_blocks(
     prompt: &str,
     raw_content: Option<&Value>,
@@ -4382,39 +7399,315 @@ fn build_prompt_blocks(
 ) -> Vec<Value> {
     let mut blocks = Vec::new();
     let mut text = prompt.to_string();
+    let mut fallback_text_sections: Vec<String> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
 
     if let Some(raw) = raw_content {
         if let Some(files) = raw.get("files").and_then(Value::as_array) {
             for f in files {
+                let path = f
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 let name = f
                     .get("name")
-                    .or_else(|| f.get("path"))
                     .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        path.and_then(|p| Path::new(p).file_name().and_then(|s| s.to_str()))
+                    })
                     .unwrap_or("attachment");
-                let mime = f
+                let explicit_mime = f
                     .get("mimeType")
                     .or_else(|| f.get("mime"))
+                    .or_else(|| f.get("type"))
                     .and_then(Value::as_str)
-                    .unwrap_or("application/octet-stream");
-                if mime.starts_with("image/") && caps.prompt_image {
-                    if let Some(data) = f.get("data").or_else(|| f.get("base64")).and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| s.contains('/'));
+                let inferred_mime = explicit_mime
+                    .map(String::from)
+                    .or_else(|| path.map(|p| crate::files::detect_mime_type(Path::new(p))))
+                    .unwrap_or_else(|| crate::files::detect_mime_type(Path::new(name)));
+                let mime = inferred_mime.as_str();
+
+                // === 1. Image attachments (A13 desktop MessageFile contract) ===
+                if mime.starts_with("image/") {
+                    if !caps.prompt_image {
+                        notes.push(format!(
+                            "[Attachment `{name}` ({mime}) omitted: ACP agent does not support image attachments]"
+                        ));
+                        continue;
+                    }
+                    // 1a. Inline `data` or `base64`
+                    if let Some(inline) = f
+                        .get("data")
+                        .or_else(|| f.get("base64"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
                     {
+                        let (data_mime, b64) = strip_data_url_base64(inline);
+                        let est_bytes = b64.len() * 3 / 4;
+                        if est_bytes > MAX_ACP_IMAGE_BYTES {
+                            notes.push(format!(
+                                "[Attachment `{name}` ({mime}) omitted: image size exceeds limit ({MAX_ACP_IMAGE_BYTES} bytes)]"
+                            ));
+                            continue;
+                        }
                         blocks.push(json!({
                             "type": "image",
-                            "mimeType": mime,
-                            "data": data,
+                            "mimeType": data_mime.unwrap_or(mime),
+                            "data": b64,
                         }));
                         continue;
                     }
+                    // 1b. Read real bytes from `path` (standard desktop MessageFile!)
+                    if let Some(file_path) = path {
+                        match std::fs::metadata(file_path) {
+                            Ok(meta) => {
+                                if meta.len() as usize > MAX_ACP_IMAGE_BYTES {
+                                    notes.push(format!(
+                                        "[Attachment `{name}` ({mime}) omitted: file size ({} bytes) exceeds limit ({MAX_ACP_IMAGE_BYTES} bytes)]",
+                                        meta.len()
+                                    ));
+                                    continue;
+                                }
+                                match std::fs::read(file_path) {
+                                    Ok(bytes) => {
+                                        let encoded = base64::Engine::encode(
+                                            &base64::engine::general_purpose::STANDARD,
+                                            &bytes,
+                                        );
+                                        blocks.push(json!({
+                                            "type": "image",
+                                            "mimeType": mime,
+                                            "data": encoded,
+                                        }));
+                                        continue;
+                                    }
+                                    Err(err) => {
+                                        notes.push(format!(
+                                            "[Attachment `{name}` ({mime}) omitted: failed to read file ({err})]"
+                                        ));
+                                        continue;
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                // Only fall back to thumbnail if path wasn't provided; if an explicit
+                                // path was deleted/missing, report file read failure honestly!
+                                notes.push(format!(
+                                    "[Attachment `{name}` ({mime}) omitted: failed to read file at `{file_path}` ({err})]"
+                                ));
+                                continue;
+                            }
+                        }
+                    }
+                    // 1c. Fallback to data-URL `thumbnail` when no path was supplied
+                    if let Some(thumb) = f
+                        .get("thumbnail")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| s.starts_with("data:") && s.contains(";base64,"))
+                    {
+                        let (data_mime, b64) = strip_data_url_base64(thumb);
+                        let est_bytes = b64.len() * 3 / 4;
+                        if est_bytes > MAX_ACP_IMAGE_BYTES {
+                            notes.push(format!(
+                                "[Attachment `{name}` ({mime}) omitted: thumbnail size exceeds limit ({MAX_ACP_IMAGE_BYTES} bytes)]"
+                            ));
+                            continue;
+                        }
+                        blocks.push(json!({
+                            "type": "image",
+                            "mimeType": data_mime.unwrap_or(mime),
+                            "data": b64,
+                        }));
+                        continue;
+                    }
+                    notes.push(format!(
+                        "[Attachment `{name}` ({mime}) omitted: no readable image file path or binary payload available]"
+                    ));
+                    continue;
                 }
-                notes.push(format!(
-                    "[Attachment `{name}` ({mime}) omitted: unsupported by ACP agent]"
-                ));
+
+                // === 2. Audio attachments ===
+                if mime.starts_with("audio/") {
+                    if !caps.prompt_audio {
+                        notes.push(format!(
+                            "[Attachment `{name}` ({mime}) omitted: ACP agent does not support audio attachments]"
+                        ));
+                        continue;
+                    }
+                    if let Some(inline) = f
+                        .get("data")
+                        .or_else(|| f.get("base64"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let (data_mime, b64) = strip_data_url_base64(inline);
+                        if b64.len() * 3 / 4 > MAX_ACP_IMAGE_BYTES {
+                            notes.push(format!(
+                                "[Attachment `{name}` ({mime}) omitted: audio size exceeds limit ({MAX_ACP_IMAGE_BYTES} bytes)]"
+                            ));
+                            continue;
+                        }
+                        blocks.push(json!({
+                            "type": "audio",
+                            "mimeType": data_mime.unwrap_or(mime),
+                            "data": b64,
+                        }));
+                        continue;
+                    }
+                    if let Some(file_path) = path {
+                        match std::fs::metadata(file_path) {
+                            Ok(meta) if meta.len() as usize > MAX_ACP_IMAGE_BYTES => {
+                                notes.push(format!(
+                                    "[Attachment `{name}` ({mime}) omitted: file size ({} bytes) exceeds limit ({MAX_ACP_IMAGE_BYTES} bytes)]",
+                                    meta.len()
+                                ));
+                                continue;
+                            }
+                            Ok(_) => match std::fs::read(file_path) {
+                                Ok(bytes) => {
+                                    let encoded = base64::Engine::encode(
+                                        &base64::engine::general_purpose::STANDARD,
+                                        &bytes,
+                                    );
+                                    blocks.push(json!({
+                                        "type": "audio",
+                                        "mimeType": mime,
+                                        "data": encoded,
+                                    }));
+                                    continue;
+                                }
+                                Err(err) => {
+                                    notes.push(format!(
+                                        "[Attachment `{name}` ({mime}) omitted: failed to read file ({err})]"
+                                    ));
+                                    continue;
+                                }
+                            },
+                            Err(err) => {
+                                notes.push(format!(
+                                    "[Attachment `{name}` ({mime}) omitted: failed to read file at `{file_path}` ({err})]"
+                                ));
+                                continue;
+                            }
+                        }
+                    }
+                    notes.push(format!(
+                        "[Attachment `{name}` ({mime}) omitted: no readable audio file path or binary payload available]"
+                    ));
+                    continue;
+                }
+
+                // === 3. Text / code / document / embedded context attachments ===
+                let inline_content = f.get("content").and_then(Value::as_str);
+                let resolved_text: Option<String> = if let Some(txt) = inline_content {
+                    if txt.len() > MAX_ACP_TEXT_RESOURCE_BYTES {
+                        notes.push(format!(
+                            "[Attachment `{name}` ({mime}) omitted: text content size ({} bytes) exceeds limit ({MAX_ACP_TEXT_RESOURCE_BYTES} bytes)]",
+                            txt.len()
+                        ));
+                        continue;
+                    }
+                    Some(txt.to_string())
+                } else if let Some(file_path) = path {
+                    match std::fs::metadata(file_path) {
+                        Ok(meta) => {
+                            if meta.len() as usize > MAX_ACP_TEXT_RESOURCE_BYTES {
+                                notes.push(format!(
+                                    "[Attachment `{name}` ({mime}) omitted: file size ({} bytes) exceeds limit ({MAX_ACP_TEXT_RESOURCE_BYTES} bytes)]",
+                                    meta.len()
+                                ));
+                                continue;
+                            }
+                            match std::fs::read(file_path) {
+                                Ok(bytes) => match String::from_utf8(bytes) {
+                                    Ok(s) => Some(s),
+                                    Err(_) => match crate::files::extract_document(Path::new(file_path)) {
+                                        Ok(extracted) if !extracted.text.trim().is_empty() => {
+                                            if extracted.text.len() > MAX_ACP_TEXT_RESOURCE_BYTES {
+                                                notes.push(format!(
+                                                    "[Attachment `{name}` ({mime}) omitted: extracted text exceeds limit ({MAX_ACP_TEXT_RESOURCE_BYTES} bytes)]"
+                                                ));
+                                                continue;
+                                            }
+                                            Some(extracted.text)
+                                        }
+                                        _ => {
+                                            notes.push(format!(
+                                                "[Attachment `{name}` ({mime}) omitted: binary file format is not supported as ACP text resource]"
+                                            ));
+                                            continue;
+                                        }
+                                    },
+                                },
+                                Err(err) => {
+                                    notes.push(format!(
+                                        "[Attachment `{name}` ({mime}) omitted: failed to read file ({err})]"
+                                    ));
+                                    continue;
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            notes.push(format!(
+                                "[Attachment `{name}` ({mime}) omitted: failed to read file at `{file_path}` ({err})]"
+                            ));
+                            continue;
+                        }
+                    }
+                } else if is_text_mime_type(mime) {
+                    notes.push(format!(
+                        "[Attachment `{name}` ({mime}) omitted: no readable file path or text content available]"
+                    ));
+                    continue;
+                } else {
+                    notes.push(format!(
+                        "[Attachment `{name}` ({mime}) omitted: unsupported binary attachment type]"
+                    ));
+                    continue;
+                };
+
+                if let Some(body) = resolved_text {
+                    let eff_mime = if mime == "application/octet-stream" {
+                        "text/plain"
+                    } else {
+                        mime
+                    };
+                    if caps.prompt_embedded_context {
+                        let uri = path
+                            .map(path_to_file_uri)
+                            .unwrap_or_else(|| path_to_file_uri(name));
+                        blocks.push(json!({
+                            "type": "resource",
+                            "resource": {
+                                "uri": uri,
+                                "mimeType": eff_mime,
+                                "text": body,
+                            }
+                        }));
+                    } else {
+                        fallback_text_sections.push(format!(
+                            "[Attached file `{name}` ({eff_mime})]\n{body}"
+                        ));
+                    }
+                }
             }
         }
     }
 
+    if !fallback_text_sections.is_empty() {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&fallback_text_sections.join("\n\n"));
+    }
     if !notes.is_empty() {
         if !text.is_empty() {
             text.push('\n');
@@ -4449,21 +7742,33 @@ fn extract_result_fallback_text(res: &Value) -> Option<String> {
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn classify_prompt_outcome(
     rpc_res: Result<Value, AcpRpcError>,
     mut accumulated: String,
     on_chunk: Option<&AcpChunkCallback>,
+    on_event: Option<&AcpEventCallback>,
     stderr_summary: Option<String>,
     remote_session_id: String,
     resumed: bool,
     resume_notice: Option<String>,
 ) -> AcpPromptOutcome {
+    let concise_stderr = stderr_summary
+        .as_deref()
+        .map(|s| format_concise_acp_error(s).0)
+        .filter(|s| !s.is_empty());
+
     match rpc_res {
         Ok(res) => {
             if accumulated.is_empty() {
                 if let Some(fallback) = extract_result_fallback_text(&res) {
                     if let Some(cb) = on_chunk {
                         cb(&fallback);
+                    }
+                    if let Some(ev_cb) = on_event {
+                        ev_cb(AcpSessionEvent::MessageChunk {
+                            text: fallback.clone(),
+                        });
                     }
                     accumulated.push_str(&fallback);
                 }
@@ -4480,7 +7785,8 @@ fn classify_prompt_outcome(
                 .or_else(|| res.get("message"))
                 .or_else(|| res.get("reason"))
                 .and_then(Value::as_str)
-                .and_then(|s| sanitize_acp_diagnostic(s, MAX_STDERR_SUMMARY_BYTES));
+                .map(|s| format_concise_acp_error(s).0)
+                .filter(|s| !s.is_empty());
 
             match raw_stop {
                 "end_turn" => AcpPromptOutcome {
@@ -4509,7 +7815,7 @@ fn classify_prompt_outcome(
                         let base = res_detail.unwrap_or_else(|| {
                             format!("ACP prompt stopped with `{raw_stop}` and produced no text")
                         });
-                        let err = format_error_with_stderr(&base, stderr_summary.as_deref());
+                        let err = format_error_with_stderr(&base, concise_stderr.as_deref());
                         AcpPromptOutcome {
                             text: accumulated,
                             stop_reason: raw_stop.into(),
@@ -4524,7 +7830,7 @@ fn classify_prompt_outcome(
                 }
                 "refusal" | "refused" => {
                     let base = res_detail.unwrap_or_else(|| "ACP agent refused the prompt".into());
-                    let err = format_error_with_stderr(&base, stderr_summary.as_deref());
+                    let err = format_error_with_stderr(&base, concise_stderr.as_deref());
                     AcpPromptOutcome {
                         text: accumulated,
                         stop_reason: "refusal".into(),
@@ -4538,7 +7844,7 @@ fn classify_prompt_outcome(
                 }
                 "cancelled" | "canceled" => {
                     let base = res_detail.unwrap_or_else(|| "ACP prompt was cancelled".into());
-                    let err = format_error_with_stderr(&base, stderr_summary.as_deref());
+                    let err = format_error_with_stderr(&base, concise_stderr.as_deref());
                     AcpPromptOutcome {
                         text: accumulated,
                         stop_reason: "cancelled".into(),
@@ -4554,7 +7860,7 @@ fn classify_prompt_outcome(
                     let base = res_detail.unwrap_or_else(|| {
                         format!("ACP prompt terminated with stopReason `{other}`")
                     });
-                    let err = format_error_with_stderr(&base, stderr_summary.as_deref());
+                    let err = format_error_with_stderr(&base, concise_stderr.as_deref());
                     AcpPromptOutcome {
                         text: accumulated,
                         stop_reason: other.into(),
@@ -4569,7 +7875,8 @@ fn classify_prompt_outcome(
             }
         }
         Err(AcpRpcError::Cancelled) => {
-            let err = format_error_with_stderr("ACP prompt was cancelled", stderr_summary.as_deref());
+            let err =
+                format_error_with_stderr("ACP prompt was cancelled", concise_stderr.as_deref());
             AcpPromptOutcome {
                 text: accumulated,
                 stop_reason: "cancelled".into(),
@@ -4584,7 +7891,7 @@ fn classify_prompt_outcome(
         Err(AcpRpcError::Timeout(id)) => {
             let err = format_error_with_stderr(
                 &format!("ACP JSON-RPC request {id} timed out"),
-                stderr_summary.as_deref(),
+                concise_stderr.as_deref(),
             );
             AcpPromptOutcome {
                 text: accumulated,
@@ -4600,7 +7907,7 @@ fn classify_prompt_outcome(
         Err(AcpRpcError::Eof) => {
             let err = format_error_with_stderr(
                 "ACP agent closed stdout unexpectedly",
-                stderr_summary.as_deref(),
+                concise_stderr.as_deref(),
             );
             AcpPromptOutcome {
                 text: accumulated,
@@ -4614,9 +7921,13 @@ fn classify_prompt_outcome(
             }
         }
         Err(rpc_err) => {
-            let sanitized_msg = sanitize_acp_diagnostic(&rpc_err.message(), MAX_STDERR_SUMMARY_BYTES)
-                .unwrap_or_else(|| "ACP JSON-RPC error".into());
-            let err = format_error_with_stderr(&sanitized_msg, stderr_summary.as_deref());
+            let (concise_msg, _) = format_concise_acp_error(&rpc_err.message());
+            let base = if concise_msg.is_empty() {
+                "ACP JSON-RPC error".to_string()
+            } else {
+                concise_msg
+            };
+            let err = format_error_with_stderr(&base, concise_stderr.as_deref());
             AcpPromptOutcome {
                 text: accumulated,
                 stop_reason: "error".into(),
@@ -5039,31 +8350,856 @@ fn next_monotonic_ms(clock: &AtomicI64) -> i64 {
     }
 }
 
-fn build_auth_command(
+/// A16: Resolves an explicit terminal login command from ACP `terminal-auth` metadata or
+/// known built-in CLI auth subcommands. NEVER reuses the normal stdio ACP agent launch command!
+fn build_terminal_auth_command(
     agent_id: &str,
     _method_id: &str,
-    spec: &AcpLaunchSpec,
+    method_obj: &Value,
     tools: &ToolsAndToolchainsService,
-) -> (String, Vec<String>) {
+) -> Option<(String, Vec<String>, HashMap<String, String>)> {
+    if let Some(ta) = method_obj
+        .pointer("/_meta/terminal-auth")
+        .or_else(|| method_obj.pointer("/_meta/terminalAuth"))
+        .and_then(Value::as_object)
+    {
+        if let Some(cmd) = ta
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let args: Vec<String> = ta
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut env = HashMap::new();
+            if let Some(em) = ta.get("env").and_then(Value::as_object) {
+                for (k, v) in em {
+                    if let Some(s) = v.as_str() {
+                        env.insert(k.clone(), s.to_string());
+                    }
+                }
+            }
+            return Some((tools.rewrite_command(cmd), args, env));
+        }
+    }
     match agent_id {
-        "claude-acp" => {
-            if let Some(bin) = tools.resolve_command_binary("claude") {
-                return (bin.display().to_string(), vec!["login".into()]);
+        "claude-acp" => tools
+            .resolve_command_binary("claude")
+            .map(|b| (b.display().to_string(), vec!["login".into()], HashMap::new())),
+        "codex-acp" => tools
+            .resolve_command_binary("codex")
+            .map(|b| (b.display().to_string(), vec!["login".into()], HashMap::new())),
+        "gemini" => tools.resolve_command_binary("gemini").map(|b| {
+            (
+                b.display().to_string(),
+                vec!["auth".into(), "login".into()],
+                HashMap::new(),
+            )
+        }),
+        "dim" | "dim-acp" => tools.resolve_command_binary("dim").map(|b| {
+            (
+                b.display().to_string(),
+                vec!["acp".into(), "--auth-setup".into()],
+                HashMap::new(),
+            )
+        }),
+        _ => None,
+    }
+}
+
+fn matches_remote_session_id(params: &Value, expected_remote_sid: &str) -> bool {
+    if expected_remote_sid.is_empty() {
+        return true;
+    }
+    let incoming = params
+        .get("sessionId")
+        .or_else(|| params.get("session_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match incoming {
+        Some(sid) => sid == expected_remote_sid,
+        None => true,
+    }
+}
+
+fn extract_update_text(update: &Value) -> Option<String> {
+    if let Some(txt) = update
+        .pointer("/content/text")
+        .or_else(|| update.get("text"))
+        .and_then(Value::as_str)
+    {
+        return Some(txt.to_string());
+    }
+    if let Some(arr) = update.get("content").and_then(Value::as_array) {
+        let joined: String = arr
+            .iter()
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect();
+        if !joined.is_empty() {
+            return Some(joined);
+        }
+    }
+    None
+}
+
+fn normalize_acp_available_commands(update: &Value) -> Vec<Value> {
+    let Some(arr) = update
+        .get("availableCommands")
+        .or_else(|| update.get("commands"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(name) = item
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let description = item
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let hint = item
+            .pointer("/input/hint")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let input_val = match hint {
+            Some(h) => json!({ "hint": h }),
+            None => Value::Null,
+        };
+        out.push(json!({
+            "name": name,
+            "description": description,
+            "input": input_val,
+        }));
+    }
+    out
+}
+
+fn normalize_select_options(raw_options: &Value) -> Vec<Value> {
+    let Some(arr) = raw_options.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in arr {
+        if let Some(group_id) = entry.get("group").and_then(Value::as_str) {
+            let group_label = entry
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(group_id);
+            if let Some(sub) = entry.get("options").and_then(Value::as_array) {
+                for opt in sub {
+                    let Some(val) = opt.get("value").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let label = opt.get("name").or_else(|| opt.get("label")).and_then(Value::as_str).unwrap_or(val);
+                    let desc = opt.get("description").and_then(Value::as_str);
+                    out.push(json!({
+                        "value": val,
+                        "label": label,
+                        "description": desc,
+                        "groupId": group_id,
+                        "groupLabel": group_label,
+                    }));
+                }
+            }
+        } else if let Some(val) = entry.get("value").and_then(Value::as_str) {
+            let label = entry
+                .get("name")
+                .or_else(|| entry.get("label"))
+                .and_then(Value::as_str)
+                .unwrap_or(val);
+            let desc = entry.get("description").and_then(Value::as_str);
+            out.push(json!({
+                "value": val,
+                "label": label,
+                "description": desc,
+                "groupId": Value::Null,
+                "groupLabel": Value::Null,
+            }));
+        }
+    }
+    out
+}
+
+fn normalize_acp_config_state(payload: &Value) -> Option<Value> {
+    if let Some(raw_opts) = payload.get("configOptions").and_then(Value::as_array) {
+        let mut normalized = Vec::with_capacity(raw_opts.len());
+        for opt in raw_opts {
+            let Some(id) = opt.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let label = opt
+                .get("name")
+                .or_else(|| opt.get("label"))
+                .and_then(Value::as_str)
+                .unwrap_or(id);
+            let desc = opt.get("description").and_then(Value::as_str);
+            let category = opt.get("category").and_then(Value::as_str);
+            let opt_type = opt.get("type").and_then(Value::as_str).unwrap_or("select");
+            if opt_type == "boolean" {
+                let current_val = opt
+                    .get("currentValue")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                normalized.push(json!({
+                    "id": id,
+                    "label": label,
+                    "description": desc,
+                    "type": "boolean",
+                    "category": category,
+                    "currentValue": current_val,
+                }));
+            } else {
+                let select_opts = opt
+                    .get("options")
+                    .map(normalize_select_options)
+                    .unwrap_or_default();
+                let current_val = opt
+                    .get("currentValue")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+                    .or_else(|| {
+                        select_opts
+                            .first()
+                            .and_then(|o| o.get("value").and_then(Value::as_str))
+                            .map(String::from)
+                    })
+                    .unwrap_or_default();
+                normalized.push(json!({
+                    "id": id,
+                    "label": label,
+                    "description": desc,
+                    "type": "select",
+                    "category": category,
+                    "currentValue": current_val,
+                    "options": select_opts,
+                }));
             }
         }
-        "codex-acp" => {
-            if let Some(bin) = tools.resolve_command_binary("codex") {
-                return (bin.display().to_string(), vec!["login".into()]);
+        return Some(json!({
+            "source": "configOptions",
+            "options": normalized,
+        }));
+    }
+
+    let mut legacy_options = Vec::new();
+    if let Some(models) = payload.get("models").and_then(Value::as_object) {
+        if let Some(avail) = models.get("availableModels").and_then(Value::as_array) {
+            if !avail.is_empty() {
+                let opts: Vec<Value> = avail
+                    .iter()
+                    .filter_map(|m| {
+                        let mid = m.get("modelId").or_else(|| m.get("id")).and_then(Value::as_str)?;
+                        let name = m.get("name").and_then(Value::as_str).unwrap_or(mid);
+                        let desc = m.get("description").and_then(Value::as_str);
+                        Some(json!({
+                            "value": mid,
+                            "label": name,
+                            "description": desc,
+                            "groupId": Value::Null,
+                            "groupLabel": Value::Null,
+                        }))
+                    })
+                    .collect();
+                let cur = models
+                    .get("currentModelId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| {
+                        opts.first()
+                            .and_then(|o| o.get("value").and_then(Value::as_str))
+                            .unwrap_or("")
+                    });
+                legacy_options.push(json!({
+                    "id": LEGACY_MODEL_CONFIG_ID,
+                    "label": "Model",
+                    "description": Value::Null,
+                    "type": "select",
+                    "category": "model",
+                    "currentValue": cur,
+                    "options": opts,
+                }));
             }
         }
-        "gemini" => {
-            if let Some(bin) = tools.resolve_command_binary("gemini") {
-                return (bin.display().to_string(), vec!["auth".into(), "login".into()]);
+    }
+    if let Some(modes) = payload.get("modes").and_then(Value::as_object) {
+        if let Some(avail) = modes.get("availableModes").and_then(Value::as_array) {
+            if !avail.is_empty() {
+                let opts: Vec<Value> = avail
+                    .iter()
+                    .filter_map(|m| {
+                        let mid = m.get("id").and_then(Value::as_str)?;
+                        let name = m.get("name").and_then(Value::as_str).unwrap_or(mid);
+                        let desc = m.get("description").and_then(Value::as_str);
+                        Some(json!({
+                            "value": mid,
+                            "label": name,
+                            "description": desc,
+                            "groupId": Value::Null,
+                            "groupLabel": Value::Null,
+                        }))
+                    })
+                    .collect();
+                let cur = modes
+                    .get("currentModeId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| {
+                        opts.first()
+                            .and_then(|o| o.get("value").and_then(Value::as_str))
+                            .unwrap_or("")
+                    });
+                legacy_options.push(json!({
+                    "id": LEGACY_MODE_CONFIG_ID,
+                    "label": "Mode",
+                    "description": Value::Null,
+                    "type": "select",
+                    "category": "mode",
+                    "currentValue": cur,
+                    "options": opts,
+                }));
+            }
+        }
+    }
+    if !legacy_options.is_empty() {
+        return Some(json!({
+            "source": "legacy",
+            "options": legacy_options,
+        }));
+    }
+    None
+}
+
+fn capture_session_metadata_update(
+    params: &Value,
+    config_state: &mut Option<Value>,
+    commands: &mut Option<Vec<Value>>,
+) {
+    let update = params.get("update").unwrap_or(&Value::Null);
+    let kind = update
+        .get("sessionUpdate")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    match kind {
+        "available_commands_update" => {
+            *commands = Some(normalize_acp_available_commands(update));
+        }
+        "config_option_update" => {
+            if let Some(cs) = normalize_acp_config_state(update) {
+                *config_state = Some(cs);
+            }
+        }
+        "current_mode_update" => {
+            if let Some(mid) = update
+                .get("currentModeId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if let Some(cur) = config_state.as_ref() {
+                    *config_state = Some(update_config_state_mode_value(cur, mid));
+                }
             }
         }
         _ => {}
     }
-    (spec.program.clone(), spec.args.clone())
+}
+
+fn config_option_category<'a>(state: &'a Value, config_id: &str) -> Option<&'a str> {
+    state
+        .get("options")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|o| o.get("id").and_then(Value::as_str) == Some(config_id))
+        .and_then(|o| o.get("category").and_then(Value::as_str))
+}
+
+fn update_config_state_option_value(state: &Value, config_id: &str, value: &Value) -> Value {
+    let mut next = state.clone();
+    if let Some(opts) = next.get_mut("options").and_then(Value::as_array_mut) {
+        for opt in opts {
+            if opt.get("id").and_then(Value::as_str) == Some(config_id) {
+                opt["currentValue"] = value.clone();
+            }
+        }
+    }
+    next
+}
+
+fn update_config_state_mode_value(state: &Value, mode_id: &str) -> Value {
+    let mut next = state.clone();
+    if let Some(opts) = next.get_mut("options").and_then(Value::as_array_mut) {
+        for opt in opts {
+            let is_mode = opt.get("id").and_then(Value::as_str) == Some(LEGACY_MODE_CONFIG_ID)
+                || opt.get("category").and_then(Value::as_str) == Some("mode")
+                || opt.get("id").and_then(Value::as_str) == Some("mode");
+            if is_mode {
+                opt["currentValue"] = json!(mode_id);
+            }
+        }
+    }
+    next
+}
+
+fn extract_mode_event_payload(config_state: &Value) -> Option<(String, Vec<Value>)> {
+    let opts = config_state.get("options").and_then(Value::as_array)?;
+    let mode_opt = opts.iter().find(|o| {
+        o.get("id").and_then(Value::as_str) == Some(LEGACY_MODE_CONFIG_ID)
+            || o.get("category").and_then(Value::as_str) == Some("mode")
+            || o.get("id").and_then(Value::as_str) == Some("mode")
+    })?;
+    let current = mode_opt
+        .get("currentValue")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let available: Vec<Value> = mode_opt
+        .get("options")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|entry| {
+                    let id = entry.get("value").and_then(Value::as_str)?;
+                    let name = entry.get("label").and_then(Value::as_str).unwrap_or(id);
+                    let desc = entry
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    Some(json!({ "id": id, "name": name, "description": desc }))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if current.is_empty() && available.is_empty() {
+        return None;
+    }
+    Some((current, available))
+}
+
+fn convert_mcp_config_to_acp(
+    server_name: &str,
+    cfg: &Value,
+    caps: &AcpNegotiatedCapabilities,
+) -> Option<Value> {
+    let stype = cfg.get("type").and_then(Value::as_str).unwrap_or("stdio");
+    match stype {
+        "inmemory" => None,
+        "stdio" => {
+            let cmd = cfg
+                .get("command")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let args: Vec<String> = cfg
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut env_arr = Vec::new();
+            if let Some(env_map) = cfg
+                .get("env")
+                .or_else(|| cfg.get("environment"))
+                .and_then(Value::as_object)
+            {
+                for (k, v) in env_map {
+                    let key = k.trim();
+                    if key.is_empty() {
+                        continue;
+                    }
+                    let val_str = v
+                        .as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| v.to_string());
+                    env_arr.push(json!({ "name": key, "value": val_str }));
+                }
+            }
+            Some(json!({
+                "name": server_name,
+                "command": cmd,
+                "args": args,
+                "env": env_arr,
+            }))
+        }
+        "http" | "sse" => {
+            if (stype == "http" && !caps.mcp_http) || (stype == "sse" && !caps.mcp_sse) {
+                return None;
+            }
+            let url = cfg
+                .get("baseUrl")
+                .or_else(|| cfg.get("url"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let mut headers_arr = Vec::new();
+            if let Some(hmap) = cfg
+                .get("customHeaders")
+                .or_else(|| cfg.get("headers"))
+                .and_then(Value::as_object)
+            {
+                for (k, v) in hmap {
+                    let key = k.trim();
+                    if key.is_empty() {
+                        continue;
+                    }
+                    let val_str = v
+                        .as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| v.to_string());
+                    headers_arr.push(json!({ "name": key, "value": val_str }));
+                }
+            }
+            Some(json!({
+                "type": stype,
+                "name": server_name,
+                "url": url,
+                "headers": headers_arr,
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// Safe log/debug summary for MCP servers that NEVER exposes raw `env` or `headers` values!
+fn summarize_mcp_servers_for_log(servers: &[Value]) -> Vec<Value> {
+    servers
+        .iter()
+        .map(|s| {
+            let name = s.get("name").and_then(Value::as_str).unwrap_or("");
+            let transport = s.get("type").and_then(Value::as_str).unwrap_or("stdio");
+            let env_keys: Vec<&str> = s
+                .get("env")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|e| e.get("name").and_then(Value::as_str))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let header_keys: Vec<&str> = s
+                .get("headers")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|e| e.get("name").and_then(Value::as_str))
+                        .collect()
+                })
+                .unwrap_or_default();
+            json!({
+                "name": name,
+                "type": transport,
+                "envKeys": env_keys,
+                "headerKeys": header_keys,
+            })
+        })
+        .collect()
+}
+
+struct ParsedElicitation {
+    request_id: String,
+    elicitation_id: Option<String>,
+    requested_schema: Option<Value>,
+    view: Value,
+}
+
+fn parse_elicitation_schema_fields(schema: &Value) -> Result<Vec<Value>, (i64, String)> {
+    let props = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .ok_or_else(|| (-32602, "Elicitation requestedSchema missing properties object".into()))?;
+    if props.len() > 64 {
+        return Err((-32602, "Too many elicitation fields".into()));
+    }
+    let required_set: HashSet<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+
+    let mut fields = Vec::with_capacity(props.len());
+    for (name, prop) in props {
+        let Some(pobj) = prop.as_object() else {
+            continue;
+        };
+        let raw_type = pobj
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("string");
+        let title = pobj
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or(name);
+        let desc = pobj.get("description").and_then(Value::as_str);
+        let required = required_set.contains(name.as_str());
+
+        let (field_type, options) = match raw_type {
+            "boolean" => ("boolean", None),
+            "number" => ("number", None),
+            "integer" => ("integer", None),
+            "array" => {
+                let items = pobj.get("items").unwrap_or(&Value::Null);
+                let opts = extract_schema_options(items);
+                ("multi-select", opts)
+            }
+            "string" => {
+                if let Some(opts) = extract_schema_options(prop) {
+                    ("single-select", Some(opts))
+                } else {
+                    ("string", None)
+                }
+            }
+            other => {
+                return Err((
+                    -32602,
+                    format!("Unsupported elicitation field type `{other}`"),
+                ));
+            }
+        };
+
+        let mut f = json!({
+            "name": name,
+            "title": title,
+            "type": field_type,
+            "required": required,
+        });
+        if let Some(d) = desc {
+            f["description"] = json!(d);
+        }
+        if let Some(opts) = options {
+            f["options"] = Value::Array(opts);
+        }
+        if let Some(def) = pobj.get("default") {
+            f["defaultValue"] = def.clone();
+        }
+        if let Some(fmt) = pobj
+            .get("format")
+            .and_then(Value::as_str)
+            .filter(|s| matches!(*s, "date" | "date-time" | "email" | "uri"))
+        {
+            f["format"] = json!(fmt);
+        }
+        for num_key in [
+            "minLength",
+            "maxLength",
+            "minimum",
+            "maximum",
+            "minItems",
+            "maxItems",
+        ] {
+            if let Some(v) = pobj.get(num_key).filter(|v| v.is_number()) {
+                f[num_key] = v.clone();
+            }
+        }
+        fields.push(f);
+    }
+    Ok(fields)
+}
+
+fn extract_schema_options(schema: &Value) -> Option<Vec<Value>> {
+    if let Some(arr) = schema
+        .get("oneOf")
+        .or_else(|| schema.get("anyOf"))
+        .and_then(Value::as_array)
+    {
+        let opts: Vec<Value> = arr
+            .iter()
+            .filter_map(|item| {
+                let val = item.get("const").and_then(Value::as_str)?;
+                let title = item.get("title").and_then(Value::as_str).unwrap_or(val);
+                let mut o = json!({ "value": val, "title": title });
+                if let Some(d) = item.get("description").and_then(Value::as_str) {
+                    o["description"] = json!(d);
+                }
+                Some(o)
+            })
+            .collect();
+        if !opts.is_empty() {
+            return Some(opts);
+        }
+    }
+    if let Some(arr) = schema.get("enum").and_then(Value::as_array) {
+        let names = schema.get("enumNames").and_then(Value::as_array);
+        let opts: Vec<Value> = arr
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| {
+                let val = item.as_str()?;
+                let title = names
+                    .and_then(|n| n.get(i))
+                    .and_then(Value::as_str)
+                    .unwrap_or(val);
+                Some(json!({ "value": val, "title": title }))
+            })
+            .collect();
+        if !opts.is_empty() {
+            return Some(opts);
+        }
+    }
+    None
+}
+
+fn parse_incoming_elicitation(
+    req: &AcpElicitationRequest,
+) -> Result<ParsedElicitation, (i64, String)> {
+    let params = &req.params;
+    let mode = params
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            if params.get("url").and_then(Value::as_str).is_some()
+                && params.get("requestedSchema").is_none()
+            {
+                "url"
+            } else {
+                "form"
+            }
+        });
+    if mode != "form" && mode != "url" {
+        return Err((-32602, format!("Unsupported elicitation mode `{mode}`")));
+    }
+
+    let message = params
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("Agent requested input")
+        .to_string();
+    let requested_schema = params.get("requestedSchema").cloned();
+    let fields = if mode == "form" {
+        let Some(ref schema) = requested_schema else {
+            return Err((-32602, "Form elicitation requires requestedSchema".into()));
+        };
+        parse_elicitation_schema_fields(schema)?
+    } else {
+        Vec::new()
+    };
+
+    let url = if mode == "url" {
+        let raw_url = params
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .ok_or_else(|| (-32602, "URL elicitation requires url".into()))?;
+        let parsed = url::Url::parse(raw_url)
+            .map_err(|_| (-32602, "Invalid elicitation URL".to_string()))?;
+        if !matches!(parsed.scheme(), "http" | "https")
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || raw_url.len() > 8192
+        {
+            return Err((-32602, "Invalid or unsafe elicitation URL".into()));
+        }
+        Some(parsed.to_string())
+    } else {
+        None
+    };
+
+    let request_id = format!("elicit-{}", uuid::Uuid::new_v4());
+    let elicitation_id = params
+        .get("elicitationId")
+        .and_then(Value::as_str)
+        .map(String::from);
+    let tool_call_id = params
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .map(String::from);
+
+    let mut view = json!({
+        "requestId": request_id,
+        "agentId": req.agent_id,
+        "agentName": req.agent_name,
+        "conversationId": req.local_session_id,
+        "mode": mode,
+        "message": message,
+        "fields": fields,
+        "status": "pending",
+    });
+    if let Some(ref tc) = tool_call_id {
+        view["toolCallId"] = json!(tc);
+    }
+    if let Some(ref u) = url {
+        view["url"] = json!(u);
+    }
+
+    Ok(ParsedElicitation {
+        request_id,
+        elicitation_id,
+        requested_schema,
+        view,
+    })
+}
+
+fn validate_elicitation_accept_content(
+    schema: &Value,
+    content: Option<&Value>,
+) -> Result<(), String> {
+    let empty_obj = json!({});
+    let content_obj = content
+        .unwrap_or(&empty_obj)
+        .as_object()
+        .ok_or_else(|| "Accepted elicitation content must be a JSON object".to_string())?;
+    let props = schema
+        .get("properties")
+        .and_then(Value::as_object);
+    if let Some(required) = schema.get("required").and_then(Value::as_array) {
+        for req_field in required.iter().filter_map(Value::as_str) {
+            let Some(val) = content_obj.get(req_field) else {
+                return Err(format!("Missing required elicitation field `{req_field}`"));
+            };
+            if val.is_null() {
+                return Err(format!("Required elicitation field `{req_field}` cannot be null"));
+            }
+            if let Some(s) = val.as_str() {
+                if s.trim().is_empty() {
+                    return Err(format!("Required elicitation field `{req_field}` cannot be empty"));
+                }
+            }
+        }
+    }
+    if let Some(props_map) = props {
+        for (k, v) in content_obj {
+            if let Some(prop_schema) = props_map.get(k) {
+                let expected_type = prop_schema.get("type").and_then(Value::as_str);
+                match expected_type {
+                    Some("string") if !v.is_string() => {
+                        return Err(format!("Field `{k}` must be a string"));
+                    }
+                    Some("boolean") if !v.is_boolean() => {
+                        return Err(format!("Field `{k}` must be a boolean"));
+                    }
+                    Some("number") if !v.is_number() => {
+                        return Err(format!("Field `{k}` must be a number"));
+                    }
+                    Some("integer") if !v.is_i64() && !v.is_u64() => {
+                        return Err(format!("Field `{k}` must be an integer"));
+                    }
+                    Some("array") if !v.is_array() => {
+                        return Err(format!("Field `{k}` must be an array"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn send_acp_line(stdin: &mut tokio::process::ChildStdin, msg: &Value) -> Result<(), String> {
@@ -5078,21 +9214,32 @@ async fn send_acp_line(stdin: &mut tokio::process::ChildStdin, msg: &Value) -> R
         .map_err(|e| format!("ACP stdio flush failed: {e}"))
 }
 
+/// Core single-RPC JSON-RPC exchange over ACP stdio.
+/// - A12: Uses per-turn `turn_handled_server_req_ids` so same-turn duplicate deliveries are
+///   deduplicated once, while subsequent turns on the same connection reusing the same request ID
+///   (e.g. `id=71`) are NEVER swallowed!
+/// - A15: Handles incoming `elicitation/create` / `elicitation/request` requests via `elicitation_handler`.
+/// - A19: Rejects/cancels mismatched-`sessionId` server requests without showing a UI dialog.
 #[allow(clippy::too_many_arguments)]
 async fn exchange_acp_rpc(
     stdin: &mut tokio::process::ChildStdin,
     reader: &mut BufReader<tokio::process::ChildStdout>,
-    replied_server_req_ids: &mut HashSet<String>,
     expected_id: u64,
     timeout: Duration,
     cancel: Option<&CancellationToken>,
     local_session_id: &str,
     remote_session_id: &str,
     agent_id: &str,
+    agent_name: &str,
     permission_handler: Option<&AcpPermissionCallback>,
+    elicitation_handler: Option<&AcpElicitationCallback>,
     permission_timeout: Duration,
+    mismatch_counter: Option<&Arc<AtomicU64>>,
     mut on_notification: impl FnMut(&str, &Value),
 ) -> Result<Value, AcpRpcError> {
+    // A12: Scoped strictly to THIS single RPC / turn exchange (reclaimed when turn ends,
+    // is cancelled, times out, or reconnects!).
+    let mut turn_handled_server_req_ids: HashSet<String> = HashSet::new();
     let mut deadline = tokio::time::Instant::now() + timeout;
     loop {
         let mut line = String::new();
@@ -5128,12 +9275,9 @@ async fn exchange_acp_rpc(
         if let Some(method) = msg.get("method").and_then(Value::as_str) {
             let params = msg.get("params").unwrap_or(&Value::Null);
             if let Some(req_id) = msg.get("id").filter(|v| !v.is_null()) {
-                // Server-to-client Request: guarantee AT MOST ONE reply per request id!
+                // Server-to-client Request: deduplicate within THIS turn only!
                 let id_key = req_id.to_string();
-                if replied_server_req_ids.len() > 4096 {
-                    replied_server_req_ids.clear();
-                }
-                if !replied_server_req_ids.insert(id_key) {
+                if !turn_handled_server_req_ids.insert(id_key) {
                     continue;
                 }
 
@@ -5141,33 +9285,100 @@ async fn exchange_acp_rpc(
                 let reply = if method == "session/request_permission"
                     || method == "request_permission"
                 {
-                    let prompt = parse_permission_prompt(
-                        local_session_id,
-                        remote_session_id,
-                        agent_id,
-                        req_id.clone(),
-                        params,
-                    );
-                    let decision = if let Some(cb) = permission_handler {
-                        let fut = cb(prompt.clone());
-                        if let Some(tok) = cancel {
+                    if !matches_remote_session_id(params, remote_session_id) {
+                        if let Some(c) = mismatch_counter {
+                            c.fetch_add(1, Ordering::SeqCst);
+                        }
+                        build_permission_rpc_response(req_id, &[], AcpPermissionDecision::Cancelled)
+                    } else {
+                        let prompt = parse_permission_prompt(
+                            local_session_id,
+                            remote_session_id,
+                            agent_id,
+                            req_id.clone(),
+                            params,
+                        );
+                        let decision = if let Some(cb) = permission_handler {
+                            let fut = cb(prompt.clone());
+                            if let Some(tok) = cancel {
+                                tokio::select! {
+                                    biased;
+                                    _ = tok.cancelled() => AcpPermissionDecision::Cancelled,
+                                    res = tokio::time::timeout(permission_timeout, fut) => {
+                                        res.unwrap_or(AcpPermissionDecision::Cancelled)
+                                    }
+                                }
+                            } else {
+                                tokio::time::timeout(permission_timeout, fut)
+                                    .await
+                                    .unwrap_or(AcpPermissionDecision::Cancelled)
+                            }
+                        } else {
+                            // NEVER silently allow when no permission handler is attached!
+                            AcpPermissionDecision::Cancelled
+                        };
+                        build_permission_rpc_response(req_id, &prompt.options, decision)
+                    }
+                } else if method == "elicitation/create" || method == "elicitation/request" {
+                    if !matches_remote_session_id(params, remote_session_id) {
+                        if let Some(c) = mismatch_counter {
+                            c.fetch_add(1, Ordering::SeqCst);
+                        }
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": { "action": "cancel" }
+                        })
+                    } else if let Some(cb) = elicitation_handler {
+                        let req_obj = AcpElicitationRequest {
+                            local_session_id: local_session_id.to_string(),
+                            remote_session_id: params
+                                .get("sessionId")
+                                .and_then(Value::as_str)
+                                .unwrap_or(remote_session_id)
+                                .to_string(),
+                            agent_id: agent_id.to_string(),
+                            agent_name: agent_name.to_string(),
+                            request_id: req_id.clone(),
+                            params: params.clone(),
+                        };
+                        let fut = cb(req_obj);
+                        let outcome = if let Some(tok) = cancel {
                             tokio::select! {
                                 biased;
-                                _ = tok.cancelled() => AcpPermissionDecision::Cancelled,
+                                _ = tok.cancelled() => Ok(json!({ "action": "cancel" })),
                                 res = tokio::time::timeout(permission_timeout, fut) => {
-                                    res.unwrap_or(AcpPermissionDecision::Cancelled)
+                                    res.unwrap_or_else(|_| Ok(json!({ "action": "cancel" })))
                                 }
                             }
                         } else {
                             tokio::time::timeout(permission_timeout, fut)
                                 .await
-                                .unwrap_or(AcpPermissionDecision::Cancelled)
+                                .unwrap_or_else(|_| Ok(json!({ "action": "cancel" })))
+                        };
+                        match outcome {
+                            Ok(result_val) => json!({
+                                "jsonrpc": "2.0",
+                                "id": req_id,
+                                "result": result_val,
+                            }),
+                            Err((code, message)) => json!({
+                                "jsonrpc": "2.0",
+                                "id": req_id,
+                                "error": {
+                                    "code": code,
+                                    "message": message,
+                                }
+                            }),
                         }
                     } else {
-                        // NEVER silently allow when no permission handler is attached!
-                        AcpPermissionDecision::Cancelled
-                    };
-                    build_permission_rpc_response(req_id, &prompt.options, decision)
+                        // During replay / non-interactive probes, cancel cleanly instead of -32601!
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": { "action": "cancel" }
+                        })
+                    }
                 } else {
                     json!({
                         "jsonrpc": "2.0",
@@ -5179,7 +9390,7 @@ async fn exchange_acp_rpc(
                     })
                 };
 
-                // Do not penalize prompt timeout for human permission decision time.
+                // Do not penalize prompt timeout for human permission/elicitation decision time.
                 deadline += wait_start.elapsed();
                 if let Err(e) = send_acp_line(stdin, &reply).await {
                     return Err(AcpRpcError::Io(e));
@@ -5199,9 +9410,11 @@ async fn exchange_acp_rpc(
                     .get("message")
                     .and_then(Value::as_str)
                     .unwrap_or("ACP JSON-RPC error");
+                let data = err.get("data").cloned();
                 return Err(AcpRpcError::JsonRpc {
                     code,
                     message: emsg.to_string(),
+                    data,
                 });
             }
             return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
@@ -6590,5 +10803,823 @@ rl.on('line', (line) => {
         assert!(methods.contains(&"_lody/session/goal"));
 
         h.acp.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a12_cross_turn_duplicate_permission_id_not_swallowed_and_same_turn_deduped() {
+        let h = TestAcpHarness::new();
+        let reply_log = h._tmp.path().join("a12_replies.jsonl");
+        let script = h.write_mock_agent(
+            "mock_a12.mjs",
+            r#"
+import fs from 'node:fs';
+import readline from 'node:readline';
+
+const replyLog = process.env.REPLY_LOG;
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+const waiters = new Map();
+let turn = 0;
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (!msg.method && msg.id !== undefined) {
+    fs.appendFileSync(replyLog, JSON.stringify({ turn, ...msg }) + '\n');
+    const cb = waiters.get(String(msg.id));
+    if (cb) {
+      waiters.delete(String(msg.id));
+      cb(msg);
+    }
+    return;
+  }
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'rem-a12' } });
+  } else if (msg.method === 'session/prompt') {
+    turn += 1;
+    const myTurn = turn;
+    const prompt = msg.params?.prompt?.[0]?.text ?? '';
+    const req71 = {
+      jsonrpc: '2.0',
+      id: 71,
+      method: 'session/request_permission',
+      params: {
+        sessionId: 'rem-a12',
+        toolCall: { toolCallId: `tc-${myTurn}`, title: `Action ${myTurn}`, kind: 'execute' },
+        options: [{ optionId: 'reject_once', kind: 'reject_once', name: 'Reject' }]
+      }
+    };
+    waiters.set('71', (reply) => {
+      const out = reply.result?.outcome?.outcome ?? 'err';
+      const opt = reply.result?.outcome?.optionId ?? '';
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 'rem-a12',
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `t${myTurn}:${out}:${opt}` } }
+        }
+      });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    });
+    send(req71);
+    if (prompt === 'WITH_SAME_TURN_DUP') {
+      send(req71);
+    }
+  }
+});
+"#,
+        );
+        h.register_manual_node_agent(
+            "qa-a12",
+            &script,
+            json!({ "REPLY_LOG": reply_log.display().to_string() }),
+        )
+        .await;
+        let wd = h.workdir.display().to_string();
+
+        let popup_calls = Arc::new(AtomicUsize::new(0));
+        for (i, prompt) in ["TURN1", "WITH_SAME_TURN_DUP", "TURN3"].iter().enumerate() {
+            let pc = Arc::clone(&popup_calls);
+            let mut req = AcpSessionPromptRequest::new("sess-a12", "qa-a12", &wd, *prompt);
+            req.on_permission_request = Some(Arc::new(move |p| {
+                pc.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(p.request_id, json!(71));
+                Box::pin(async { AcpPermissionDecision::RejectOnce })
+            }));
+            let out = h.acp.run_acp_session_prompt(req).await.expect("turn ok");
+            assert_eq!(out.status, AcpPromptStatus::Completed);
+            assert_eq!(out.text, format!("t{}:selected:reject_once", i + 1));
+        }
+
+        // Exactly 3 popups & 3 JSON-RPC replies across 3 turns (same-turn duplicate in turn 2 deduped!)
+        assert_eq!(popup_calls.load(Ordering::SeqCst), 3);
+        let replies = h.read_jsonl(&reply_log);
+        assert_eq!(replies.len(), 3, "expected 1 reply per turn for id=71: {replies:?}");
+        assert_eq!(replies[0]["turn"], 1);
+        assert_eq!(replies[1]["turn"], 2);
+        assert_eq!(replies[2]["turn"], 3);
+
+        h.acp.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a13_desktop_message_file_image_and_embedded_text_attachments_and_error_distinction() {
+        let h = TestAcpHarness::new();
+        let prompt_log = h._tmp.path().join("a13_prompts.jsonl");
+        let script_full = h.write_mock_agent(
+            "mock_a13_full.mjs",
+            r#"
+import fs from 'node:fs';
+import readline from 'node:readline';
+const logPath = process.env.PROMPT_LOG;
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { promptCapabilities: { image: true, embeddedContext: true } }
+      }
+    });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'rem-a13-full' } });
+  } else if (msg.method === 'session/prompt') {
+    fs.appendFileSync(logPath, JSON.stringify(msg.params.prompt) + '\n');
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } } }
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+"#,
+        );
+        let script_no_caps = h.write_mock_agent(
+            "mock_a13_nocaps.mjs",
+            r#"
+import fs from 'node:fs';
+import readline from 'node:readline';
+const logPath = process.env.PROMPT_LOG;
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: false, embeddedContext: false } } } });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'rem-a13-nocaps' } });
+  } else if (msg.method === 'session/prompt') {
+    fs.appendFileSync(logPath, JSON.stringify(msg.params.prompt) + '\n');
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok-nocaps' } } }
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+"#,
+        );
+        h.register_manual_node_agent(
+            "qa-a13-full",
+            &script_full,
+            json!({ "PROMPT_LOG": prompt_log.display().to_string() }),
+        )
+        .await;
+        h.register_manual_node_agent(
+            "qa-a13-nocaps",
+            &script_no_caps,
+            json!({ "PROMPT_LOG": prompt_log.display().to_string() }),
+        )
+        .await;
+
+        // Create a real tiny PNG file + real UTF-8 text file on disk
+        let png_bytes: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+        let png_path = h.workdir.join("tiny.png");
+        std::fs::write(&png_path, png_bytes).unwrap();
+        let expected_b64 =
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, png_bytes);
+
+        let txt_path = h.workdir.join("notes.txt");
+        std::fs::write(&txt_path, "path-only utf8 body 🚀").unwrap();
+
+        let missing_path = h.workdir.join("deleted.png");
+
+        let wd = h.workdir.display().to_string();
+
+        // 1. Capable agent receives real ACP `image` (from desktop `path`) + `resource` (both inline `content` and `path`-only)
+        let mut req1 = AcpSessionPromptRequest::new("sess-a13-1", "qa-a13-full", &wd, "photo");
+        req1.raw_content = Some(json!({
+            "text": "photo",
+            "files": [
+                { "name": "tiny.png", "path": png_path.display().to_string(), "mimeType": "image/png" },
+                { "name": "inline.md", "path": h.workdir.join("inline.md").display().to_string(), "mimeType": "text/markdown", "content": "# Hello ACP" },
+                { "name": "notes.txt", "path": txt_path.display().to_string(), "mimeType": "text/plain" },
+                { "name": "deleted.png", "path": missing_path.display().to_string(), "mimeType": "image/png" },
+            ]
+        }));
+        let out1 = h.acp.run_acp_session_prompt(req1).await.unwrap();
+        assert_eq!(out1.text, "ok");
+
+        // 2. Incapable agent gets capability-unsupported notice for image + text-block fallback for UTF-8 file
+        let mut req2 = AcpSessionPromptRequest::new("sess-a13-2", "qa-a13-nocaps", &wd, "fallback");
+        req2.raw_content = Some(json!({
+            "text": "fallback",
+            "files": [
+                { "name": "tiny.png", "path": png_path.display().to_string(), "mimeType": "image/png" },
+                { "name": "notes.txt", "path": txt_path.display().to_string(), "mimeType": "text/plain" },
+            ]
+        }));
+        let out2 = h.acp.run_acp_session_prompt(req2).await.unwrap();
+        assert_eq!(out2.text, "ok-nocaps");
+
+        let logged = h.read_jsonl(&prompt_log);
+        assert_eq!(logged.len(), 2);
+
+        let p1 = logged[0].as_array().unwrap();
+        let img_blk = p1.iter().find(|b| b["type"] == "image").expect("image block sent");
+        assert_eq!(img_blk["mimeType"], "image/png");
+        assert_eq!(img_blk["data"], expected_b64);
+
+        let res_blks: Vec<&Value> = p1.iter().filter(|b| b["type"] == "resource").collect();
+        assert_eq!(res_blks.len(), 2, "expected 2 embedded resource blocks: {p1:?}");
+        assert!(res_blks.iter().any(|r| {
+            r.pointer("/resource/text") == Some(&json!("# Hello ACP"))
+                && r.pointer("/resource/mimeType") == Some(&json!("text/markdown"))
+        }));
+        assert!(res_blks.iter().any(|r| {
+            r.pointer("/resource/text") == Some(&json!("path-only utf8 body 🚀"))
+                && r.pointer("/resource/uri")
+                    .and_then(Value::as_str)
+                    .is_some_and(|u| u.starts_with("file://"))
+        }));
+        let p1_text = p1[0]["text"].as_str().unwrap();
+        assert!(
+            p1_text.contains("failed to read file"),
+            "missing file must report read failure, not agent unsupport: {p1_text}"
+        );
+        assert!(
+            !p1_text.contains("unsupported by ACP agent"),
+            "must never blame ACP agent when host read failed: {p1_text}"
+        );
+
+        let p2 = logged[1].as_array().unwrap();
+        assert!(p2.iter().all(|b| b["type"] == "text"));
+        let p2_text = p2[0]["text"].as_str().unwrap();
+        assert!(p2_text.contains("does not support image attachments"));
+        assert!(p2_text.contains("path-only utf8 body 🚀"));
+
+        // 3. Oversized attachment check via direct `build_prompt_blocks`
+        let caps_full = AcpNegotiatedCapabilities {
+            prompt_image: true,
+            prompt_embedded_context: true,
+            ..Default::default()
+        };
+        let huge_text = "a".repeat(MAX_ACP_TEXT_RESOURCE_BYTES + 16);
+        let over_blocks = build_prompt_blocks(
+            "big",
+            Some(&json!({ "files": [{ "name": "huge.txt", "path": "", "mimeType": "text/plain", "content": huge_text }] })),
+            &caps_full,
+        );
+        assert!(over_blocks[0]["text"].as_str().unwrap().contains("exceeds limit"));
+
+        h.acp.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a14_shared_mcp_servers_passed_on_new_load_resume_and_extension_reconnect_without_secret_leaks() {
+        let h = TestAcpHarness::new();
+        let log_path = h._tmp.path().join("a14_mcp.jsonl");
+        let script = h.write_mock_agent(
+            "mock_a14.mjs",
+            r#"
+import fs from 'node:fs';
+import readline from 'node:readline';
+const logPath = process.env.MCP_LOG;
+const mode = process.env.MODE || 'load';
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    const caps = mode === 'resume'
+      ? { sessionCapabilities: { resume: {} }, mcpCapabilities: { http: false, sse: false } }
+      : { loadSession: true, mcpCapabilities: { http: true, sse: false }, _meta: { lody: { subagents: { list: true } } } };
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: caps } });
+  } else if (msg.method === 'session/new' || msg.method === 'session/load' || msg.method === 'session/resume') {
+    fs.appendFileSync(logPath, JSON.stringify({ method: msg.method, mcpServers: msg.params?.mcpServers }) + '\n');
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params?.sessionId || 'rem-a14-1' } });
+  } else if (msg.method === 'session/prompt') {
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } } } });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  } else if (msg.method === '_lody/subagents/list') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { tasks: [] } });
+  }
+});
+"#,
+        );
+        h.register_manual_node_agent(
+            "qa-a14-load",
+            &script,
+            json!({ "MCP_LOG": log_path.display().to_string(), "MODE": "load" }),
+        )
+        .await;
+        h.register_manual_node_agent(
+            "qa-a14-resume",
+            &script,
+            json!({ "MCP_LOG": log_path.display().to_string(), "MODE": "resume" }),
+        )
+        .await;
+
+        // Seed mcp_servers: selected enabled stdio, selected enabled http, selected enabled sse,
+        // unselected enabled stdio, selected disabled stdio!
+        let now = now_ms();
+        with_main_db(&h.storage, &h.db_handle, |conn| {
+            let entries = [
+                ("qa-stdio", json!({ "type": "stdio", "enabled": true, "command": "echo", "args": ["QA"], "env": { "SECRET_TOKEN": "top-secret-value-123" } })),
+                ("qa-http", json!({ "type": "http", "enabled": true, "baseUrl": "https://mcp.example.com/rpc", "customHeaders": { "Authorization": "Bearer hdr-secret-999" } })),
+                ("qa-sse", json!({ "type": "sse", "enabled": true, "baseUrl": "https://mcp.example.com/sse" })),
+                ("unselected-stdio", json!({ "type": "stdio", "enabled": true, "command": "echo", "args": ["NO"] })),
+                ("disabled-stdio", json!({ "type": "stdio", "enabled": false, "command": "echo", "args": ["OFF"] })),
+            ];
+            for (i, (name, cfg)) in entries.iter().enumerate() {
+                conn.execute(
+                    "INSERT INTO mcp_servers (name, config_json, sort_order, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?4)",
+                    params![name, cfg.to_string(), i as i64, now],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        // Select enabled stdio, enabled http, enabled sse, disabled stdio, and nonexistent/deleted server
+        h.acp
+            .handle_route(
+                "config.setAcpSharedMcpSelections",
+                &json!({ "selections": ["qa-stdio", "qa-http", "qa-sse", "disabled-stdio", "deleted-server"] }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        let wd = h.workdir.display().to_string();
+
+        // Path 1: session/new (http=true, sse=false -> receives qa-stdio + qa-http ONLY)
+        h.acp
+            .run_acp_session_prompt(AcpSessionPromptRequest::new("sess-a14-1", "qa-a14-load", &wd, "hi"))
+            .await
+            .unwrap();
+
+        // Path 2: session/load after disconnect
+        h.acp.disconnect_session("sess-a14-1").await;
+        h.acp
+            .run_acp_session_prompt(AcpSessionPromptRequest::new("sess-a14-1", "qa-a14-load", &wd, "hi2"))
+            .await
+            .unwrap();
+
+        // Path 3: extension reconnect (`acp.tasks.list` after disconnect)
+        h.acp.disconnect_session("sess-a14-1").await;
+        h.acp
+            .handle_route("acp.tasks.list", &json!({ "sessionId": "sess-a14-1" }))
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Path 4: session/resume (http=false, sse=false -> receives qa-stdio ONLY)
+        h.acp
+            .run_acp_session_prompt(AcpSessionPromptRequest::new("sess-a14-2", "qa-a14-resume", &wd, "r1"))
+            .await
+            .unwrap();
+        h.acp.disconnect_session("sess-a14-2").await;
+        h.acp
+            .run_acp_session_prompt(AcpSessionPromptRequest::new("sess-a14-2", "qa-a14-resume", &wd, "r2"))
+            .await
+            .unwrap();
+
+        let logs = h.read_jsonl(&log_path);
+        assert_eq!(logs.len(), 5, "expected new, load, ext-load, new(resume), resume: {logs:?}");
+        // Calls 0, 1, 2 (qa-a14-load with http=true, sse=false)
+        for idx in 0..3 {
+            let names: Vec<&str> = logs[idx]["mcpServers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|s| s["name"].as_str())
+                .collect();
+            assert_eq!(names, vec!["qa-stdio", "qa-http"], "call #{idx}: {logs:?}");
+        }
+        assert_eq!(logs[0]["method"], "session/new");
+        assert_eq!(logs[1]["method"], "session/load");
+        assert_eq!(logs[2]["method"], "session/load");
+        // Calls 3, 4 (qa-a14-resume with http=false, sse=false -> stdio ONLY!)
+        for idx in 3..5 {
+            let names: Vec<&str> = logs[idx]["mcpServers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|s| s["name"].as_str())
+                .collect();
+            assert_eq!(names, vec!["qa-stdio"], "call #{idx}: {logs:?}");
+        }
+        assert_eq!(logs[4]["method"], "session/resume");
+
+        // Verify safe log summary NEVER exposes raw env/header values!
+        let summary = serde_json::to_string(&summarize_mcp_servers_for_log(
+            logs[0]["mcpServers"].as_array().unwrap(),
+        ))
+        .unwrap();
+        assert!(summary.contains("SECRET_TOKEN"));
+        assert!(!summary.contains("top-secret-value-123"));
+        assert!(!summary.contains("hdr-secret-999"));
+
+        h.acp.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a15_elicitation_create_list_respond_accept_decline_cancel_and_disconnect_cleanup() {
+        let h = TestAcpHarness::new();
+        let script = h.write_mock_agent(
+            "mock_a15.mjs",
+            r#"
+import readline from 'node:readline';
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+const waiters = new Map();
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (!msg.method && msg.id !== undefined) {
+    const cb = waiters.get(String(msg.id));
+    if (cb) {
+      waiters.delete(String(msg.id));
+      cb(msg);
+    }
+    return;
+  }
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'rem-a15' } });
+  } else if (msg.method === 'session/prompt') {
+    const p = msg.params?.prompt?.[0]?.text ?? '';
+    if (p === 'ELICIT') {
+      waiters.set('81', (reply) => {
+        const res = reply.result ?? {};
+        const txt = `elicit:${res.action}:${res.content?.username ?? ''}`;
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'rem-a15', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: txt } } } });
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      });
+      send({
+        jsonrpc: '2.0',
+        id: 81,
+        method: 'elicitation/create',
+        params: {
+          sessionId: 'rem-a15',
+          mode: 'form',
+          message: 'Enter your username',
+          requestedSchema: {
+            type: 'object',
+            required: ['username'],
+            properties: {
+              username: { type: 'string', title: 'Username' }
+            }
+          }
+        }
+      });
+    } else if (p === 'PERM') {
+      waiters.set('82', (reply) => {
+        const out = reply.result?.outcome?.outcome ?? '';
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'rem-a15', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `perm:${out}` } } } });
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      });
+      send({
+        jsonrpc: '2.0',
+        id: 82,
+        method: 'session/request_permission',
+        params: {
+          sessionId: 'rem-a15',
+          toolCall: { toolCallId: 'p1', title: 'Run' },
+          options: [{ optionId: 'allow_once', kind: 'allow_once', name: 'Allow' }]
+        }
+      });
+    }
+  }
+});
+"#,
+        );
+        h.register_manual_node_agent("qa-a15", &script, json!({})).await;
+        let wd = h.workdir.display().to_string();
+
+        let acp_arc = Arc::new(h.acp);
+
+        // Helper to wait for pending elicitation and respond
+        for (action, content, expected) in [
+            ("accept", Some(json!({ "username": "alice" })), "elicit:accept:alice"),
+            ("decline", None, "elicit:decline:"),
+            ("cancel", None, "elicit:cancel:"),
+        ] {
+            let acp_prompt = Arc::clone(&acp_arc);
+            let wd_c = wd.clone();
+            let prompt_task = tokio::spawn(async move {
+                acp_prompt
+                    .run_acp_session_prompt(AcpSessionPromptRequest::new(
+                        "sess-a15", "qa-a15", &wd_c, "ELICIT",
+                    ))
+                    .await
+                    .unwrap()
+            });
+
+            // Poll `acp.elicitation.list` until the form appears
+            let mut req_id = String::new();
+            for _ in 0..80 {
+                let list = acp_arc
+                    .handle_route("acp.elicitation.list", &json!({}))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let reqs = list["requests"].as_array().unwrap();
+                if !reqs.is_empty() {
+                    assert_eq!(reqs.len(), 1);
+                    assert_eq!(reqs[0]["message"], "Enter your username");
+                    assert_eq!(reqs[0]["fields"][0]["name"], "username");
+                    assert_eq!(reqs[0]["fields"][0]["required"], true);
+                    req_id = reqs[0]["requestId"].as_str().unwrap().to_string();
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+            assert!(!req_id.is_empty(), "elicitation never arrived for action={action}");
+
+            let mut resp_payload = json!({ "requestId": req_id, "action": action });
+            if let Some(c) = content {
+                resp_payload["content"] = c;
+            }
+            let r = acp_arc
+                .handle_route("acp.elicitation.respond", &resp_payload)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(r["resolved"], true);
+
+            let out = prompt_task.await.unwrap();
+            assert_eq!(out.text, expected);
+        }
+
+        // Normal permission request continues working cleanly on the same connection
+        let mut perm_req = AcpSessionPromptRequest::new("sess-a15", "qa-a15", &wd, "PERM");
+        perm_req.on_permission_request =
+            Some(Arc::new(|_| Box::pin(async { AcpPermissionDecision::AllowOnce })));
+        let perm_out = acp_arc.run_acp_session_prompt(perm_req).await.unwrap();
+        assert_eq!(perm_out.text, "perm:selected");
+
+        // Cancel / disconnect cleans up any pending elicitation so zero stale dialogs remain!
+        let cancel_tok = CancellationToken::new();
+        let acp_prompt2 = Arc::clone(&acp_arc);
+        let wd_c2 = wd.clone();
+        let tok_c = cancel_tok.clone();
+        let task2 = tokio::spawn(async move {
+            let mut r = AcpSessionPromptRequest::new("sess-a15", "qa-a15", &wd_c2, "ELICIT");
+            r.cancel = Some(tok_c);
+            acp_prompt2.run_acp_session_prompt(r).await.unwrap()
+        });
+        let mut saw_pending = false;
+        for _ in 0..80 {
+            let list = acp_arc
+                .handle_route("acp.elicitation.list", &json!({}))
+                .await
+                .unwrap()
+                .unwrap();
+            if !list["requests"].as_array().unwrap().is_empty() {
+                saw_pending = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(saw_pending);
+        cancel_tok.cancel();
+        let _ = task2.await.unwrap();
+
+        let after_list = acp_arc
+            .handle_route("acp.elicitation.list", &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            after_list["requests"].as_array().unwrap().is_empty(),
+            "stale elicitation must be cleared on cancel"
+        );
+
+        acp_arc.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a16_auth_inspect_and_start_use_real_agent_auth_methods_not_hardcoded_terminal() {
+        let h = TestAcpHarness::new();
+        let auth_log = h._tmp.path().join("a16_auth.jsonl");
+        let script_custom = h.write_mock_agent(
+            "mock_a16_custom.mjs",
+            r#"
+import fs from 'node:fs';
+import readline from 'node:readline';
+const logPath = process.env.AUTH_LOG;
+const requireAuth = process.env.REQUIRE_AUTH === '1';
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  fs.appendFileSync(logPath, JSON.stringify(msg) + '\n');
+  if (msg.method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: {},
+        authMethods: [{ id: 'custom-login', name: 'QA Login', description: 'Protocol login' }]
+      }
+    });
+  } else if (msg.method === 'session/new') {
+    if (requireAuth) {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Authentication required' } });
+    } else {
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'rem-a16' } });
+    }
+  } else if (msg.method === 'authenticate') {
+    if (msg.params?.methodId === 'custom-login') {
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Invalid auth method' } });
+    }
+  }
+});
+"#,
+        );
+        let script_empty = h.write_mock_agent(
+            "mock_a16_empty.mjs",
+            r#"
+import readline from 'node:readline';
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'rem-a16-empty' } });
+  }
+});
+"#,
+        );
+        h.register_manual_node_agent(
+            "qa-a16-custom",
+            &script_custom,
+            json!({ "AUTH_LOG": auth_log.display().to_string(), "REQUIRE_AUTH": "1" }),
+        )
+        .await;
+        h.register_manual_node_agent("qa-a16-empty", &script_empty, json!({}))
+            .await;
+
+        let wd = h.workdir.display().to_string();
+
+        // 1. Agent declaring `custom-login` + requiring auth (-32000)
+        let insp1 = h
+            .acp
+            .handle_route(
+                "acpAuth.inspect",
+                &json!({ "agentId": "qa-a16-custom", "workdir": wd }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(insp1["status"], "auth_required");
+        let methods1 = insp1.pointer("/challenge/methods").unwrap().as_array().unwrap();
+        assert_eq!(methods1.len(), 1);
+        assert_eq!(methods1[0]["id"], "custom-login");
+        assert_eq!(methods1[0]["name"], "QA Login");
+        assert_eq!(methods1[0]["type"], "agent");
+        assert!(
+            !methods1.iter().any(|m| m["id"] == "terminal-login"),
+            "must NEVER hardcode terminal-login"
+        );
+
+        let cid1 = insp1.pointer("/challenge/id").unwrap().as_str().unwrap();
+
+        // 2. Starting undeclared `terminal-login` MUST fail, NOT run normal stdio command!
+        let bad_start = h
+            .acp
+            .handle_route(
+                "acpAuth.start",
+                &json!({ "challengeId": cid1, "methodId": "terminal-login" }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(bad_start["state"], "failed");
+
+        // 3. Starting real protocol method `custom-login` sends ACP `authenticate` JSON-RPC!
+        let ok_start = h
+            .acp
+            .handle_route(
+                "acpAuth.start",
+                &json!({ "challengeId": cid1, "methodId": "custom-login" }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ok_start["state"], "succeeded");
+        let logs = h.read_jsonl(&auth_log);
+        assert!(logs.iter().any(|e| {
+            e.get("method").and_then(Value::as_str) == Some("authenticate")
+                && e.pointer("/params/methodId").and_then(Value::as_str) == Some("custom-login")
+        }));
+
+        // 4. Agent declaring `authMethods: []` returns empty methods (NEVER `terminal-login`!)
+        let insp2 = h
+            .acp
+            .handle_route(
+                "acpAuth.inspect",
+                &json!({ "agentId": "qa-a16-empty", "workdir": wd }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(insp2["status"], "ready");
+        assert_eq!(
+            insp2.pointer("/challenge/methods").unwrap().as_array().unwrap().len(),
+            0
+        );
+
+        h.acp.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a19_mismatched_remote_session_notifications_are_dropped() {
+        let h = TestAcpHarness::new();
+        let script = h.write_mock_agent(
+            "mock_a19.mjs",
+            r#"
+import readline from 'node:readline';
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'rem-a19-real' } });
+  } else if (msg.method === 'session/prompt') {
+    // Foreign session text, tool_call, and command updates MUST all be dropped!
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: 'remote-else', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'UNRELATED' } } }
+    });
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: 'remote-else', update: { sessionUpdate: 'tool_call', toolCallId: 'foreign-tc', title: 'Foreign', status: 'completed' } }
+    });
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: 'remote-else', update: { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'foreign_cmd', description: 'No' }] } }
+    });
+    // Real active session chunk
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: 'rem-a19-real', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'answer-clean' } } }
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+"#,
+        );
+        h.register_manual_node_agent("qa-a19", &script, json!({})).await;
+        let wd = h.workdir.display().to_string();
+
+        let seen_tools = Arc::new(AtomicUsize::new(0));
+        let st = Arc::clone(&seen_tools);
+        let mut req = AcpSessionPromptRequest::new("sess-a19", "qa-a19", &wd, "check");
+        req.on_event = Some(Arc::new(move |ev| {
+            if matches!(ev, AcpSessionEvent::ToolCall { .. }) {
+                st.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
+        let out = h.acp.run_acp_session_prompt(req).await.unwrap();
+        assert_eq!(out.text, "answer-clean");
+        assert!(!out.text.contains("UNRELATED"));
+        assert_eq!(seen_tools.load(Ordering::SeqCst), 0);
+        assert!(h.acp.get_session_commands("sess-a19").is_empty());
+        assert_eq!(h.acp.mismatched_session_notification_count(), 3);
+
+        h.acp.shutdown().await;
+    }
+
+    #[test]
+    fn a23_concise_acp_error_strips_multiline_js_stack_trace_and_keeps_detail() {
+        let raw = "AI_APICallError: 请求参数 max_tokens 无效\n    at Object.doStream (file:///Users/dev/node_modules/@ai-sdk/openai/dist/index.mjs:123:45)\n    at async runTurn (file:///Users/dev/dimcode/dist/agent.mjs:88:12)\n    at node:internal/process/task_queues:95:5";
+        let (headline, detail) = format_concise_acp_error(raw);
+        assert!(headline.contains("请求参数 max_tokens 无效"), "headline: {headline}");
+        assert!(!headline.contains("file:///"), "stack trace leaked into headline: {headline}");
+        assert!(!headline.contains("at Object.doStream"), "stack frame leaked into headline: {headline}");
+        let detail_str = detail.expect("diagnostic detail preserved");
+        assert!(detail_str.contains("at Object.doStream"));
     }
 }

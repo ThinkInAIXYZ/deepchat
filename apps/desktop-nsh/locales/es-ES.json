@@ -358,7 +358,7 @@
       "toolMode": {
         "descriptions": {
           "agent": "Usa el conjunto de herramientas estándar del agente.",
-          "code": "Combina las herramientas activadas mediante código.",
+          "code": "Amplía el modo Agent con herramientas de delegación, ramificación, seguimiento de objetivos y aprobación de miembros cuando la sesión lo admite.",
           "minimal": "Simplifica las operaciones de archivos y conserva las demás herramientas habilitadas."
         },
         "locked": "Puedes cambiar de modo cuando termine esta respuesta.",
@@ -3440,6 +3440,11 @@
         "add": "Añadir",
         "addArg": "Agregar argumento",
         "addFolder": "Agregar carpeta",
+        "apiKeyEmptyError": "Introduce una clave API para %{field} antes de continuar.",
+        "apiKeyPlaceholderError": "Reemplaza el valor de marcador de posición por una clave API real para %{field}.",
+        "apiKeyRequiredHint": "Introduce una clave API válida para %{field} y guarda para activar este servicio.",
+        "apiKeyRequiredStatus": "Se requiere clave API",
+        "apiKeyWhitespaceError": "La clave API de %{field} no debe contener espacios.",
         "argPlaceholder": "Introduzca el valor del argumento",
         "args": "Argumentos",
         "argsPlaceholder": "Introduzca un argumento por línea",

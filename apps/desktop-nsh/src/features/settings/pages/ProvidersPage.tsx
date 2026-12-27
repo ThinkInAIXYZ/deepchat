@@ -1738,7 +1738,15 @@ export function ProvidersPage() {
                                 label={tr(
                                   `settings.data.providerImport.sourceStatus.${src().status}`
                                 )}
-                                variant={src().status === 'found' ? 'info' : 'outline'}
+                                variant={
+                                  src().status === 'found'
+                                    ? 'info'
+                                    : src().status === 'error'
+                                      ? 'destructive'
+                                      : src().status === 'unsupported_platform'
+                                        ? 'warning'
+                                        : 'outline'
+                                }
                               />
                               <Text class="text-xs text-muted-foreground">
                                 {tr('settings.data.providerImport.providersFound', {
@@ -1749,6 +1757,17 @@ export function ProvidersPage() {
                             <If when={Boolean(src().configPath)}>
                               <Text class="text-xs font-mono text-muted-foreground truncate">
                                 {src().configPath}
+                              </Text>
+                            </If>
+                            <If when={Boolean(src().message)}>
+                              <Text
+                                class={`text-xs ${
+                                  src().status === 'error'
+                                    ? 'text-destructive'
+                                    : 'text-muted-foreground'
+                                }`}
+                              >
+                                {src().message ?? ''}
                               </Text>
                             </If>
                           </View>
@@ -1762,6 +1781,16 @@ export function ProvidersPage() {
                     </Each>
                   </View>
                 </Scroll>
+                <If when={(importScanResult()?.sources ?? []).every((s) => !s.selectable)}>
+                  <View class="rounded-lg border border-border bg-muted/20 p-3 gap-1">
+                    <Text class="text-xs font-semibold text-foreground">
+                      {tr('settings.data.providerImport.noSourcesTitle')}
+                    </Text>
+                    <Text class="text-xs text-muted-foreground">
+                      {tr('settings.data.providerImport.noSourcesDescription')}
+                    </Text>
+                  </View>
+                </If>
               </View>
             </If>
           </If>
@@ -1817,6 +1846,16 @@ export function ProvidersPage() {
 
               <Scroll style={{ maxHeight: 320 }}>
                 <View class="gap-2 pr-1">
+                  <If when={currentImportProviders().length === 0}>
+                    <View class="rounded-lg border border-border bg-muted/20 p-4 gap-1">
+                      <Text class="text-xs font-semibold text-foreground">
+                        {tr('settings.data.providerImport.noProvidersTitle')}
+                      </Text>
+                      <Text class="text-xs text-muted-foreground">
+                        {tr('settings.data.providerImport.noProvidersDescription')}
+                      </Text>
+                    </View>
+                  </If>
                   <Each of={currentImportProviders()}>
                     {(cand) => {
                       const isChecked = () => {
@@ -1972,15 +2011,22 @@ export function ProvidersPage() {
                           <Text class="text-xs text-muted-foreground">
                             {`${item().sourceName} · ${tr('settings.data.providerImport.modelsImported', { count: item().modelCount })}`}
                           </Text>
+                          <If when={Boolean(item().message)}>
+                            <Text class="text-xs text-muted-foreground">
+                              {item().message ?? ''}
+                            </Text>
+                          </If>
                         </View>
                         <Badge
                           label={tr(`settings.data.providerImport.resultStatus.${item().status}`)}
                           variant={
                             item().status === 'created'
                               ? 'success'
-                              : item().status === 'skipped'
-                                ? 'outline'
-                                : 'info'
+                              : item().status === 'overwritten'
+                                ? 'warning'
+                                : item().status === 'skipped'
+                                  ? 'outline'
+                                  : 'info'
                           }
                         />
                       </View>

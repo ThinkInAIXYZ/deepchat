@@ -358,7 +358,7 @@
       "toolMode": {
         "descriptions": {
           "agent": "使用标准 Agent 工具集。",
-          "code": "通过 JavaScript 编排已启用的工具，每个工具仍需独立权限检查。",
+          "code": "在 Agent 模式基础上增加子任务委派、分支协作、目标跟踪和成员审批工具（需当前会话支持）。",
           "minimal": "精简文件操作，同时保留其他已启用工具。"
         },
         "locked": "本次回复结束后可切换模式。",
@@ -3440,6 +3440,11 @@
         "add": "添加",
         "addArg": "添加参数",
         "addFolder": "添加文件夹",
+        "apiKeyEmptyError": "请先输入 %{field} 的 API 密钥后再继续。",
+        "apiKeyPlaceholderError": "请将占位符替换为 %{field} 的真实 API 密钥。",
+        "apiKeyRequiredHint": "请输入 %{field} 的有效 API 密钥并保存，以启用此服务。",
+        "apiKeyRequiredStatus": "需要 API 密钥",
+        "apiKeyWhitespaceError": "%{field} 的 API 密钥不能包含空格。",
         "argPlaceholder": "输入参数值",
         "args": "参数",
         "argsPlaceholder": "每行一个参数",

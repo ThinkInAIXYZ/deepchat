@@ -358,7 +358,7 @@
       "toolMode": {
         "descriptions": {
           "agent": "표준 Agent 도구 모음을 사용합니다.",
-          "code": "JavaScript로 활성화된 도구를 조합합니다. 각 도구의 권한은 개별적으로 확인됩니다.",
+          "code": "세션에서 지원되는 경우 Agent 모드에 작업 위임, 분기, 목표 추적 및 멤버 승인 협업 도구를 추가합니다.",
           "minimal": "파일 작업은 간소화하고 활성화된 다른 도구는 유지합니다."
         },
         "locked": "이 응답이 끝나면 모드를 전환할 수 있습니다.",
@@ -3440,6 +3440,11 @@
         "add": "추가",
         "addArg": "매개변수 추가",
         "addFolder": "폴더 추가",
+        "apiKeyEmptyError": "계속하기 전에 %{field}의 API 키를 입력하세요.",
+        "apiKeyPlaceholderError": "자리 표시자 값을 %{field}의 실제 API 키로 바꾸세요.",
+        "apiKeyRequiredHint": "이 서비스를 사용하려면 %{field}에 유효한 API 키를 입력하고 저장하세요.",
+        "apiKeyRequiredStatus": "API 키 필요",
+        "apiKeyWhitespaceError": "%{field}의 API 키에는 공백을 포함할 수 없습니다.",
         "argPlaceholder": "매개변수 값을 입력",
         "args": "매개변수",
         "argsPlaceholder": "한 줄에 하나씩 매개변수를 입력하세요",

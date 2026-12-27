@@ -1462,7 +1462,12 @@
       "credentialConfigured": "자격 증명 구성됨",
       "credentialMemoryOnly": "이 자격 증명은 메모리에만 저장되며 DeepChat 종료 시 사라집니다.",
       "credentialRemoveError": "보호된 자격 증명을 삭제하지 못했습니다",
-      "credentialSaveError": "보호된 자격 증명을 저장하지 못했습니다"
+      "credentialSaveError": "보호된 자격 증명을 저장하지 못했습니다",
+      "apiKeyRequiredStatus": "API 키 필요",
+      "apiKeyRequiredHint": "이 서비스를 사용하려면 {field}에 유효한 API 키를 입력하고 저장하세요.",
+      "apiKeyEmptyError": "계속하기 전에 {field}의 API 키를 입력하세요.",
+      "apiKeyPlaceholderError": "자리 표시자 값을 {field}의 실제 API 키로 바꾸세요.",
+      "apiKeyWhitespaceError": "{field}의 API 키에는 공백을 포함할 수 없습니다."
     },
     "deleteServer": "서버 삭제",
     "editServer": "서버 편집",

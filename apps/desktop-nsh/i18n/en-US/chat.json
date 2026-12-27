@@ -87,7 +87,7 @@
       },
       "descriptions": {
         "agent": "Use the standard Agent tool set.",
-        "code": "Compose enabled tools through JavaScript. Each tool keeps its own permission checks.",
+        "code": "Extends Agent mode with multi-agent delegation, branching, goal tracking, and member approval tools when supported by the session.",
         "minimal": "Simplify file operations while keeping other enabled tools."
       },
       "useModelDefault": "Use model default",

@@ -96,10 +96,99 @@ export function selectProject(path: string | null): void {
   }
 }
 
+let agentsLoadSeq = 0
+let agentsEventsUnsub: (() => void) | null = null
+let agentsEventsRefCount = 0
+
+function applyLoadedAgents(
+  rawAgents: ReadonlyArray<{
+    id: string
+    name?: string | null
+    type?: string
+    agentType?: string
+    enabled?: boolean
+  }>
+): void {
+  const mapped: UIAgent[] = []
+  const seen = new Set<string>()
+  for (const raw of rawAgents) {
+    const id = raw?.id?.trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const isAcp = raw.type === 'acp' || raw.agentType === 'acp'
+    mapped.push({
+      id,
+      name: raw.name?.trim() || id,
+      type: isAcp ? 'acp' : 'deepchat',
+      enabled: raw.enabled !== false
+    })
+  }
+  if (mapped.length === 0) return
+  agents.set(mapped)
+  if (!mapped.some((a) => a.enabled && a.id === selectedAgentId())) {
+    selectedAgentId.set(mapped.find((a) => a.enabled)?.id ?? 'deepchat')
+  }
+}
+
+export async function refreshAgents(): Promise<void> {
+  if (coreStatus().state !== 'ready') {
+    return
+  }
+  const seq = ++agentsLoadSeq
+  try {
+    const rawAgents = await createSessionClient().getAgents()
+    if (seq !== agentsLoadSeq || !Array.isArray(rawAgents)) return
+    applyLoadedAgents(rawAgents)
+  } catch (error) {
+    console.warn('[ProjectStore] refreshAgents failed:', error)
+  }
+}
+
+function ensureAgentsChangedListener(): boolean {
+  if (agentsEventsUnsub) return true
+  try {
+    const configClient = createConfigClient()
+    if (typeof configClient.onAgentsChanged !== 'function') return false
+    agentsEventsUnsub = configClient.onAgentsChanged(() => {
+      if (coreStatus().state !== 'ready') return
+      void refreshAgents()
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Subscribes to `config.agents.changed` bridge events so enabling, adding, editing,
+ * or disabling ACP/DeepChat agents refreshes NewThreadView and Sidebar live without restart.
+ */
+export function subscribeAgentsChangedEvents(): () => void {
+  if (!ensureAgentsChangedListener()) {
+    return () => {}
+  }
+  agentsEventsRefCount += 1
+  let disposed = false
+  return () => {
+    if (disposed) return
+    disposed = true
+    agentsEventsRefCount = Math.max(0, agentsEventsRefCount - 1)
+    if (agentsEventsRefCount === 0 && agentsEventsUnsub) {
+      try {
+        agentsEventsUnsub()
+      } catch {
+        // ignore
+      }
+      agentsEventsUnsub = null
+    }
+  }
+}
+
 export async function loadProjectsAndAgents(): Promise<void> {
   if (coreStatus().state !== 'ready') {
     return
   }
+  const agentsSeq = ++agentsLoadSeq
   projectsLoading.set(true)
   try {
     const projectClient = createProjectClient()
@@ -166,19 +255,12 @@ export async function loadProjectsAndAgents(): Promise<void> {
       }
     }
 
-    if (agentsRes.status === 'fulfilled' && Array.isArray(agentsRes.value)) {
-      const mapped: UIAgent[] = agentsRes.value.map((a) => ({
-        id: a.id,
-        name: a.name || a.id,
-        type: a.type === 'acp' ? 'acp' : 'deepchat',
-        enabled: a.enabled !== false
-      }))
-      if (mapped.length > 0) {
-        agents.set(mapped)
-        if (!mapped.some((a) => a.enabled && a.id === selectedAgentId())) {
-          selectedAgentId.set(mapped.find((a) => a.enabled)?.id ?? 'deepchat')
-        }
-      }
+    if (
+      agentsSeq === agentsLoadSeq &&
+      agentsRes.status === 'fulfilled' &&
+      Array.isArray(agentsRes.value)
+    ) {
+      applyLoadedAgents(agentsRes.value)
     }
   } finally {
     projectsLoading.set(false)

@@ -1846,7 +1846,12 @@
       "credentialConfigured": "Kredensial dikonfigurasi",
       "credentialMemoryOnly": "Kredensial ini hanya disimpan di memori dan akan hilang saat DeepChat ditutup.",
       "credentialRemoveError": "Gagal menghapus kredensial terlindungi",
-      "credentialSaveError": "Gagal menyimpan kredensial terlindungi"
+      "credentialSaveError": "Gagal menyimpan kredensial terlindungi",
+      "apiKeyRequiredStatus": "Kunci API diperlukan",
+      "apiKeyRequiredHint": "Masukkan kunci API yang valid untuk {field} dan simpan untuk mengaktifkan layanan ini.",
+      "apiKeyEmptyError": "Masukkan kunci API untuk {field} sebelum melanjutkan.",
+      "apiKeyPlaceholderError": "Ganti nilai placeholder dengan kunci API asli untuk {field}.",
+      "apiKeyWhitespaceError": "Kunci API untuk {field} tidak boleh mengandung spasi."
     },
     "deleteServer": "Hapus server",
     "editServer": "Sunting server",

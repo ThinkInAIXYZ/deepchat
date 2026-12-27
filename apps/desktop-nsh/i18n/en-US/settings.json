@@ -1847,7 +1847,12 @@
       "credentialConfigured": "Credential configured",
       "credentialMemoryOnly": "This credential is stored in memory only and will be lost when DeepChat exits.",
       "credentialRemoveError": "Failed to remove the protected credential",
-      "credentialSaveError": "Failed to save the protected credential"
+      "credentialSaveError": "Failed to save the protected credential",
+      "apiKeyRequiredStatus": "API key required",
+      "apiKeyRequiredHint": "Enter a valid API key for {field} and save to enable this service.",
+      "apiKeyEmptyError": "Enter an API key for {field} before continuing.",
+      "apiKeyPlaceholderError": "Replace the placeholder value with a real API key for {field}.",
+      "apiKeyWhitespaceError": "The API key for {field} must not contain spaces."
     },
     "deleteServer": "Delete Server",
     "editServer": "Edit Server",

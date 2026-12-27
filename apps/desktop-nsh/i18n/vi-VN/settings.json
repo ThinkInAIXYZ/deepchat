@@ -1847,7 +1847,12 @@
       "credentialConfigured": "Đã cấu hình thông tin xác thực",
       "credentialMemoryOnly": "Thông tin xác thực này chỉ được lưu trong bộ nhớ và sẽ mất khi DeepChat thoát.",
       "credentialRemoveError": "Không thể xóa thông tin xác thực được bảo vệ",
-      "credentialSaveError": "Không thể lưu thông tin xác thực được bảo vệ"
+      "credentialSaveError": "Không thể lưu thông tin xác thực được bảo vệ",
+      "apiKeyRequiredStatus": "Cần khóa API",
+      "apiKeyRequiredHint": "Nhập khóa API hợp lệ cho {field} và lưu để bật dịch vụ này.",
+      "apiKeyEmptyError": "Nhập khóa API cho {field} trước khi tiếp tục.",
+      "apiKeyPlaceholderError": "Thay thế giá trị giữ chỗ bằng khóa API thực cho {field}.",
+      "apiKeyWhitespaceError": "Khóa API cho {field} không được chứa khoảng trắng."
     },
     "deleteServer": "Xóa máy chủ",
     "editServer": "Chỉnh sửa máy chủ",

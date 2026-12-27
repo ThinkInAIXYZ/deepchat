@@ -1,3 +1,4 @@
+use crate::acp::{AcpDraftPrepareResult, AcpService};
 use crate::files::{estimate_tokens, export_session, extract_message_display_text};
 use crate::llm::{ChatMessageInput, NativeLlmEngine};
 use crate::providers::{ModelCapabilities, ProviderCatalogService};
@@ -21,6 +22,7 @@ pub type ChatTurnTrigger =
     Arc<dyn Fn(String, Value) -> Result<Value, String> + Send + Sync>;
 pub type ChatSteerTrigger =
     Arc<dyn Fn(String, Value, Option<String>) -> Result<Value, String> + Send + Sync>;
+pub type ChatCanceller = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 const MAX_PENDING_INPUTS: usize = 10;
 
@@ -44,8 +46,10 @@ pub struct SessionService {
     infra: RwLock<Option<Arc<InfraServices>>>,
     chat_trigger: RwLock<Option<ChatTurnTrigger>>,
     steer_trigger: RwLock<Option<ChatSteerTrigger>>,
+    chat_canceller: RwLock<Option<ChatCanceller>>,
     llm: RwLock<Option<Arc<NativeLlmEngine>>>,
     providers: RwLock<Option<Arc<ProviderCatalogService>>>,
+    acp: RwLock<Option<Arc<AcpService>>>,
 }
 
 impl SessionService {
@@ -66,8 +70,10 @@ impl SessionService {
             infra: RwLock::new(None),
             chat_trigger: RwLock::new(None),
             steer_trigger: RwLock::new(None),
+            chat_canceller: RwLock::new(None),
             llm: RwLock::new(None),
             providers: RwLock::new(None),
+            acp: RwLock::new(None),
         }
     }
 
@@ -95,6 +101,12 @@ impl SessionService {
         }
     }
 
+    pub fn set_chat_canceller(&self, canceller: ChatCanceller) {
+        if let Ok(mut g) = self.chat_canceller.write() {
+            *g = Some(canceller);
+        }
+    }
+
     pub fn set_llm(&self, llm: Arc<NativeLlmEngine>) {
         if let Ok(mut g) = self.llm.write() {
             *g = Some(llm);
@@ -105,6 +117,33 @@ impl SessionService {
         if let Ok(mut g) = self.providers.write() {
             *g = Some(providers);
         }
+    }
+
+    pub fn set_acp(&self, acp: Arc<AcpService>) {
+        if let Ok(mut g) = self.acp.write() {
+            *g = Some(acp);
+        }
+    }
+
+    fn cancel_chat_turn(&self, session_id: &str) {
+        if let Ok(g) = self.chat_canceller.read() {
+            if let Some(canceller) = g.as_ref() {
+                let _ = canceller(session_id);
+            }
+        }
+    }
+
+    pub fn has_active_run(&self, session_id: &str) -> bool {
+        if let Ok(g) = self.active_runs.lock() {
+            if g.values().any(|s| s == session_id) {
+                return true;
+            }
+        }
+        self.session_statuses
+            .lock()
+            .ok()
+            .and_then(|g| g.get(session_id).cloned())
+            .is_some_and(|s| s == "generating")
     }
 
     fn emit(&self, event: &str, payload: Value) {
@@ -173,6 +212,13 @@ impl SessionService {
             g.insert(run_id.to_string(), session_id.to_string());
         }
         self.set_session_status(session_id, "generating");
+    }
+
+    pub fn is_session_run_active(&self, session_id: &str) -> bool {
+        self.active_runs
+            .lock()
+            .map(|g| g.values().any(|s| s == session_id))
+            .unwrap_or(false)
     }
 
     pub fn finish_active_run(&self, run_id: &str) {
@@ -259,6 +305,37 @@ impl SessionService {
     ) -> (String, String) {
         if !provider_id.is_empty() && !model_id.is_empty() {
             return (provider_id.to_string(), model_id.to_string());
+        }
+        // A07: ACP agents selected from `sessions.getAgents` automatically resolve to ("acp", agent_id)
+        if provider_id.is_empty() {
+            let is_acp = self
+                .acp
+                .read()
+                .ok()
+                .and_then(|g| g.clone())
+                .is_some_and(|acp| acp.is_known_acp_agent(agent_id))
+                || with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let atype: Option<String> = conn
+                        .query_row(
+                            "SELECT agent_type FROM agents WHERE id = ?1",
+                            params![agent_id],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(|e| e.to_string())?;
+                    Ok(atype.as_deref() == Some("acp"))
+                })
+                .unwrap_or(false);
+            if is_acp {
+                return (
+                    "acp".to_string(),
+                    if model_id.is_empty() {
+                        agent_id.to_string()
+                    } else {
+                        model_id.to_string()
+                    },
+                );
+            }
         }
         let found = with_main_db(&self.storage, &self.main_db_handle, |conn| {
             // 1. Agent config defaultModelPreset
@@ -576,6 +653,7 @@ impl SessionService {
         cursor_id: Option<&str>,
         limit: i64,
     ) -> Result<Value, String> {
+        let _ = self.reconcile_interrupted_pending_messages(Some(session_id));
         let clamped = limit.clamp(1, 500);
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let mut raw_rows: Vec<RawMessageRow> = if let Some(c_seq) = cursor_order_seq {
@@ -1015,6 +1093,116 @@ impl SessionService {
         Ok(true)
     }
 
+    /// A08 (P0): Atomically discards ONLY a genuine empty draft (`is_draft = 1`, 0 messages,
+    /// no active run). Promoted non-draft sessions, sessions with messages, or active runs are
+    /// NEVER modified or deleted (`Ok(false)` with zero side effects).
+    async fn discard_draft_internal_async(&self, session_id: &str) -> Result<bool, String> {
+        let sid = session_id.trim();
+        if sid.is_empty() || self.has_active_run(sid) {
+            return Ok(false);
+        }
+        let discarded = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            conn.execute_batch("SAVEPOINT discard_draft")
+                .map_err(|e| format!("Failed starting discard_draft savepoint: {e}"))?;
+            let tx_res: Result<bool, String> = (|| {
+                let is_draft: Option<i64> = conn
+                    .query_row(
+                        "SELECT is_draft FROM new_sessions WHERE id = ?1",
+                        params![sid],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                if is_draft != Some(1) {
+                    return Ok(false);
+                }
+                let msg_count: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM deepchat_messages WHERE session_id = ?1",
+                        params![sid],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if msg_count > 0 || self.has_active_run(sid) {
+                    return Ok(false);
+                }
+                let _ = conn.execute(
+                    "DELETE FROM deepchat_assistant_blocks WHERE message_id IN (SELECT id FROM deepchat_messages WHERE session_id = ?1)",
+                    params![sid],
+                );
+                let _ = conn.execute("DELETE FROM deepchat_message_traces WHERE session_id = ?1", params![sid]);
+                let _ = conn.execute("DELETE FROM deepchat_message_search_results WHERE session_id = ?1", params![sid]);
+                let _ = conn.execute("DELETE FROM deepchat_pending_inputs WHERE session_id = ?1", params![sid]);
+                let _ = conn.execute("DELETE FROM deepchat_messages WHERE session_id = ?1", params![sid]);
+                let _ = conn.execute("DELETE FROM deepchat_tape_entries WHERE session_id = ?1", params![sid]);
+                let _ = conn.execute("DELETE FROM deepchat_session_metadata WHERE session_id = ?1", params![sid]);
+                let _ = conn.execute("DELETE FROM deepchat_sessions WHERE id = ?1", params![sid]);
+                let _ = conn.execute("DELETE FROM acp_sessions WHERE id = ?1", params![sid]);
+                let changes = conn
+                    .execute(
+                        "DELETE FROM new_sessions WHERE id = ?1 AND is_draft = 1",
+                        params![sid],
+                    )
+                    .map_err(|e| e.to_string())?;
+                Ok(changes > 0)
+            })();
+            match tx_res {
+                Ok(true) => {
+                    conn.execute_batch("RELEASE SAVEPOINT discard_draft")
+                        .map_err(|e| format!("Failed committing discard_draft: {e}"))?;
+                    Ok(true)
+                }
+                Ok(false) => {
+                    let _ = conn.execute_batch(
+                        "ROLLBACK TO SAVEPOINT discard_draft; RELEASE SAVEPOINT discard_draft;",
+                    );
+                    Ok(false)
+                }
+                Err(err) => {
+                    let _ = conn.execute_batch(
+                        "ROLLBACK TO SAVEPOINT discard_draft; RELEASE SAVEPOINT discard_draft;",
+                    );
+                    Err(err)
+                }
+            }
+        })?;
+
+        if !discarded {
+            return Ok(false);
+        }
+
+        // Clean up terminal & ACP runtime / connection / binding so no orphan process or row remains!
+        self.dispose_session_terminal(sid);
+        if let Some(acp) = self.acp.read().ok().and_then(|g| g.clone()) {
+            acp.close_session_runtime(sid).await;
+        }
+        if let Ok(mut g) = self.active_session_by_window.lock() {
+            g.retain(|_, v| v != sid);
+        }
+        if let Ok(mut g) = self.session_statuses.lock() {
+            g.remove(sid);
+        }
+        self.emit(
+            "sessions.updated",
+            json!({ "sessionIds": [sid], "reason": "deleted" }),
+        );
+        Ok(true)
+    }
+
+    /// A22: Permanently deletes a session, cancelling active chat turns & pending interactions,
+    /// tearing down its ACP subprocess & runtime state, disposing terminals, and clearing SQLite.
+    async fn delete_session_internal_async(&self, session_id: &str) -> Result<bool, String> {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return Ok(false);
+        }
+        self.cancel_chat_turn(sid);
+        if let Some(acp) = self.acp.read().ok().and_then(|g| g.clone()) {
+            acp.close_session_runtime(sid).await;
+        }
+        self.delete_session_internal(sid)
+    }
+
     fn delete_session_internal(&self, session_id: &str) -> Result<bool, String> {
         self.dispose_session_terminal(session_id);
         let deleted = with_main_db(&self.storage, &self.main_db_handle, |conn| {
@@ -1072,7 +1260,8 @@ impl SessionService {
             "sessions.discardDraft" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 Some(
-                    self.delete_session_internal(sid)
+                    self.discard_draft_internal_async(sid)
+                        .await
                         .map(|discarded| json!({ "discarded": discarded })),
                 )
             }
@@ -1084,7 +1273,7 @@ impl SessionService {
                     .get("permissionMode")
                     .and_then(Value::as_str)
                     .unwrap_or("full_access");
-                Some((|| {
+                let res = async {
                     let sess = self.create_session(
                         agent_id,
                         "New Chat",
@@ -1093,7 +1282,7 @@ impl SessionService {
                         agent_id,
                         true,
                     )?;
-                    let sid = sess["id"].as_str().unwrap_or("");
+                    let sid = sess["id"].as_str().unwrap_or("").to_string();
                     let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
                         let _ = conn.execute(
                             "UPDATE deepchat_sessions SET permission_mode = ?1 WHERE id = ?2",
@@ -1107,9 +1296,32 @@ impl SessionService {
                         );
                         Ok(())
                     });
-                    let refreshed = self.get_session(sid)?.unwrap_or(sess);
-                    Ok(json!({ "status": "ready", "session": refreshed }))
-                })())
+                    if let Some(acp) = self.acp.read().ok().and_then(|g| g.clone()) {
+                        match acp.prepare_draft_session(&sid, agent_id, project_dir).await {
+                            Ok(AcpDraftPrepareResult::Ready) => {
+                                let refreshed = self.get_session(&sid)?.unwrap_or(sess);
+                                Ok(json!({ "status": "ready", "session": refreshed }))
+                            }
+                            Ok(AcpDraftPrepareResult::AuthRequired(challenge)) => {
+                                let refreshed = self.get_session(&sid)?.unwrap_or(sess);
+                                Ok(json!({
+                                    "status": "auth_required",
+                                    "session": refreshed,
+                                    "challenge": challenge,
+                                }))
+                            }
+                            Err(err) => {
+                                let _ = self.discard_draft_internal_async(&sid).await;
+                                Err(err)
+                            }
+                        }
+                    } else {
+                        let refreshed = self.get_session(&sid)?.unwrap_or(sess);
+                        Ok(json!({ "status": "ready", "session": refreshed }))
+                    }
+                }
+                .await;
+                Some(res)
             }
 
             // === Session listing, restore & activation ===
@@ -1186,6 +1398,7 @@ impl SessionService {
             "sessions.getMessages" | "sessions.listMessages" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(200);
+                let _ = self.reconcile_interrupted_pending_messages(Some(sid));
                 Some(self.list_messages(sid, limit).map(|msgs| {
                     json!({ "messages": msgs, "hasMore": false, "nextCursor": Value::Null })
                 }))
@@ -1467,11 +1680,21 @@ impl SessionService {
             // === Message mutations & retry & fork ===
             "sessions.delete" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                Some(self.delete_session_internal(sid).map(|_| json!({ "deleted": true })))
+                Some(
+                    self.delete_session_internal_async(sid)
+                        .await
+                        .map(|_| json!({ "deleted": true })),
+                )
             }
             "sessions.clearMessages" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                Some((|| {
+                let res = async {
+                    // A21: Cancel any active turn, close ACP connection & clear remote session binding
+                    // so the next turn starts a brand-new remote session from Turn 1!
+                    self.cancel_chat_turn(sid);
+                    if let Some(acp) = self.acp.read().ok().and_then(|g| g.clone()) {
+                        acp.reset_session_binding(sid).await;
+                    }
                     let removed: Vec<String> = with_main_db(&self.storage, &self.main_db_handle, |conn| {
                         let mut stmt = conn
                             .prepare("SELECT id FROM deepchat_messages WHERE session_id = ?1")
@@ -1504,7 +1727,9 @@ impl SessionService {
                         }),
                     );
                     Ok(json!({ "cleared": true }))
-                })())
+                }
+                .await;
+                Some(res)
             }
             "sessions.deleteMessage" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
@@ -1872,7 +2097,7 @@ impl SessionService {
             }
             "sessions.deleteAgentSessions" => {
                 let aid = input.get("agentId").and_then(Value::as_str).unwrap_or("");
-                Some(self.handle_delete_agent_sessions(aid))
+                Some(self.handle_delete_agent_sessions_async(aid).await)
             }
             "sessions.moveToAgent" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
@@ -1937,6 +2162,10 @@ impl SessionService {
             }
             "sessions.getAcpSessionCommands" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                if let Some(acp) = self.acp.read().ok().and_then(|g| g.clone()) {
+                    let commands = acp.get_session_commands(sid);
+                    return Some(Ok(json!({ "commands": commands })));
+                }
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     let cfg_raw: Option<String> = conn
                         .query_row(
@@ -1957,6 +2186,10 @@ impl SessionService {
             }
             "sessions.getAcpSessionConfigOptions" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                if let Some(acp) = self.acp.read().ok().and_then(|g| g.clone()) {
+                    let state = acp.get_session_config_state(sid);
+                    return Some(Ok(json!({ "state": state })));
+                }
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     let cfg_raw: Option<String> = conn
                         .query_row(
@@ -1979,6 +2212,13 @@ impl SessionService {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 let config_id = input.get("configId").and_then(Value::as_str).unwrap_or("");
                 let val = input.get("value").cloned().unwrap_or(Value::Null);
+                if let Some(acp) = self.acp.read().ok().and_then(|g| g.clone()) {
+                    return Some(
+                        acp.set_session_config_option(sid, config_id, val)
+                            .await
+                            .map(|state| json!({ "state": state })),
+                    );
+                }
                 Some((|| {
                     let (state, agent_id, workdir) =
                         with_main_db(&self.storage, &self.main_db_handle, |conn| {
@@ -3861,7 +4101,7 @@ impl SessionService {
     }
 
     fn handle_get_agents(&self) -> Result<Value, String> {
-        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+        let db_agents: Vec<Value> = with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let mut stmt = conn
                 .prepare(
                     "SELECT id, agent_type, source, name, enabled, protected, description, icon, avatar_json, config_json
@@ -3915,8 +4155,76 @@ impl SessionService {
                 .map_err(|e| e.to_string())?
                 .flatten()
                 .collect();
-            Ok(json!({ "agents": agents }))
-        })
+            Ok(agents)
+        })?;
+
+        // A07: Merge unified ACP agents (global acp.enabled + manual + registry) with SQLite `agents`
+        // table, deduplicating by `id`. Disabling an ACP agent hides it from the selectable list
+        // while keeping all historical sessions intact.
+        let acp_opt = self.acp.read().ok().and_then(|g| g.clone());
+        let Some(acp) = acp_opt else {
+            return Ok(json!({ "agents": db_agents }));
+        };
+
+        let (acp_enabled, configured_acp_agents, known_acp_ids) =
+            acp.list_configured_acp_agents();
+        let configured_map: HashMap<String, Value> = configured_acp_agents
+            .iter()
+            .filter_map(|a| {
+                a.get("id")
+                    .and_then(Value::as_str)
+                    .map(|id| (id.to_string(), a.clone()))
+            })
+            .collect();
+
+        let mut merged: Vec<Value> = Vec::with_capacity(db_agents.len() + configured_acp_agents.len());
+        let mut seen_ids: HashSet<String> = HashSet::new();
+
+        for entry in db_agents {
+            let id = entry
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if id.is_empty() {
+                continue;
+            }
+            let is_acp_row = entry.get("type").and_then(Value::as_str) == Some("acp");
+            if is_acp_row {
+                if !acp_enabled {
+                    continue;
+                }
+                if let Some(live_acp) = configured_map.get(&id) {
+                    if seen_ids.insert(id) {
+                        merged.push(live_acp.clone());
+                    }
+                } else if !known_acp_ids.contains(&id)
+                    && entry.get("enabled").and_then(Value::as_bool).unwrap_or(false)
+                {
+                    // Legacy standalone `agents` ACP row not managed in ACP settings
+                    if seen_ids.insert(id) {
+                        merged.push(entry);
+                    }
+                }
+            } else if seen_ids.insert(id) {
+                merged.push(entry);
+            }
+        }
+
+        if acp_enabled {
+            for acp_agent in configured_acp_agents {
+                let id = acp_agent
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if !id.is_empty() && seen_ids.insert(id) {
+                    merged.push(acp_agent);
+                }
+            }
+        }
+
+        Ok(json!({ "agents": merged }))
     }
 
     fn handle_agent_transfer_impact(&self, agent_id: &str) -> Result<Value, String> {
@@ -4040,7 +4348,7 @@ impl SessionService {
         }))
     }
 
-    fn handle_delete_agent_sessions(&self, agent_id: &str) -> Result<Value, String> {
+    async fn handle_delete_agent_sessions_async(&self, agent_id: &str) -> Result<Value, String> {
         let ids: Vec<String> = with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let mut stmt = conn
                 .prepare("SELECT id FROM new_sessions WHERE agent_id = ?1")
@@ -4054,7 +4362,7 @@ impl SessionService {
         })?;
         let mut deleted = Vec::new();
         for sid in ids {
-            if self.delete_session_internal(&sid).unwrap_or(false) {
+            if self.delete_session_internal_async(&sid).await.unwrap_or(false) {
                 deleted.push(sid);
             }
         }
@@ -5167,7 +5475,7 @@ impl SessionService {
             "tool_call"
         };
         let norm_status = match status {
-            "dispatched" | "success" | "error" | "denied" | "cancelled" => status,
+            "dispatched" | "success" | "error" | "denied" | "cancelled" | "interrupted" => status,
             _ => {
                 if norm_kind == "tool_call" {
                     "dispatched"
@@ -5176,7 +5484,10 @@ impl SessionService {
                 }
             }
         };
-        let is_error = matches!(norm_status, "error" | "denied" | "cancelled");
+        let is_error = matches!(
+            norm_status,
+            "error" | "denied" | "cancelled" | "interrupted"
+        );
         let prov_key = format!("tool:{session_id}:{run_id}:{tool_call_id}:{norm_kind}");
         let entry_name = format!("{norm_kind}.{tool_name}");
         let now = now_ms();
@@ -5515,6 +5826,689 @@ impl SessionService {
                 .map_err(|e| e.to_string())?;
             Ok(row)
         })
+    }
+
+    // === T11: Draft tool mode & orchestration capability resolution (parity with active sessions) ===
+    pub fn resolve_draft_tool_mode(
+        &self,
+        explicit_tool_mode: Option<&str>,
+        provider_id: Option<&str>,
+        model_id: Option<&str>,
+    ) -> (&'static str, &'static str) {
+        if let Some(m) = normalize_tool_mode_override(explicit_tool_mode) {
+            return (m, "draft");
+        }
+        let pid = provider_id.map(str::trim).unwrap_or("");
+        let mid = model_id.map(str::trim).unwrap_or("");
+        if !pid.is_empty() && !mid.is_empty() {
+            let db_mode = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                let mc_raw: Option<String> = conn
+                    .query_row(
+                        "SELECT config_json FROM model_configs WHERE provider_id = ?1 AND model_id = ?2 LIMIT 1",
+                        params![pid, mid],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten();
+                if let Some(m) = mc_raw
+                    .as_deref()
+                    .and_then(extract_default_tool_mode_from_json_str)
+                {
+                    return Ok(Some(m));
+                }
+                let pm_raw: Option<String> = conn
+                    .query_row(
+                        "SELECT model_json FROM provider_models WHERE provider_id = ?1 AND model_id = ?2 LIMIT 1",
+                        params![pid, mid],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten();
+                Ok(pm_raw
+                    .as_deref()
+                    .and_then(extract_default_tool_mode_from_json_str))
+            })
+            .ok()
+            .flatten();
+            if let Some(m) = db_mode {
+                return (m, "model-catalog");
+            }
+            if let Some(providers) = self.providers.read().ok().and_then(|g| g.clone()) {
+                let caps_json = providers.build_full_model_capabilities_json(pid, mid);
+                if let Some(m) = normalize_tool_mode_override(
+                    caps_json
+                        .get("defaultToolMode")
+                        .or_else(|| caps_json.get("default_tool_mode"))
+                        .and_then(Value::as_str),
+                ) {
+                    return (m, "model-catalog");
+                }
+            }
+        }
+        ("agent", "fallback")
+    }
+
+    pub fn is_orchestration_allowed_for_draft(
+        &self,
+        agent_id: Option<&str>,
+        effective_tool_mode: &str,
+        chat_mode: Option<&str>,
+    ) -> Result<(), String> {
+        if chat_mode == Some("acp agent") {
+            return Err("Orchestration is forbidden for ACP agent sessions".into());
+        }
+        let aid = agent_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("deepchat");
+        let cap = self.compute_orchestration_capability(None, Some(aid));
+        if !cap["available"].as_bool().unwrap_or(false) {
+            let reason = cap["reason"].as_str().unwrap_or("agent_unavailable");
+            if !(reason == "agent_unavailable" && aid == "deepchat") {
+                return Err(format!("Orchestration is forbidden for this agent ({reason})"));
+            }
+        }
+        if effective_tool_mode == "minimal" {
+            return Err("Orchestration tools are not available in minimal mode".into());
+        }
+        if effective_tool_mode == "code" {
+            return Ok(());
+        }
+        Err("Orchestration tools require Code mode or enabled subagent orchestration".into())
+    }
+
+    pub fn resolve_image_generation_target_for_draft(
+        &self,
+        agent_id: Option<&str>,
+        provider_id: Option<&str>,
+        model_id: Option<&str>,
+    ) -> Option<(String, String)> {
+        let providers = self.providers.read().ok().and_then(|g| g.clone());
+        let provider_ready = |pid: &str| -> bool {
+            if pid.is_empty() {
+                return false;
+            }
+            if let Some(ref p) = providers {
+                if let Ok(Some(rec)) = p.get_provider(pid) {
+                    return rec.enable && !rec.base_url.trim().is_empty();
+                }
+                return false;
+            }
+            true
+        };
+        let aid = agent_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("deepchat");
+        let agent_cfg: Option<String> = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            conn.query_row(
+                "SELECT config_json FROM agents WHERE id = ?1",
+                params![aid],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(|o| o.flatten())
+            .map_err(|e| e.to_string())
+        })
+        .ok()
+        .flatten();
+        if let Some((cfg_pid, cfg_mid)) = agent_cfg
+            .as_deref()
+            .and_then(extract_image_model_pair_from_json_str)
+        {
+            if provider_ready(&cfg_pid) {
+                return Some((cfg_pid, cfg_mid));
+            }
+        }
+        let pid = provider_id.map(str::trim).unwrap_or("");
+        let mid = model_id.map(str::trim).unwrap_or("");
+        if !pid.is_empty() && !mid.is_empty() && provider_ready(pid) {
+            if let Some(ref p) = providers {
+                let caps = p.resolve_model_capabilities(pid, mid);
+                let full = p.build_full_model_capabilities_json(pid, mid);
+                if caps.model_type == "imageGeneration"
+                    || full.pointer("/mediaSettings/image").and_then(Value::as_bool) == Some(true)
+                {
+                    return Some((pid.to_string(), mid.to_string()));
+                }
+            } else if looks_like_image_model_id(mid) {
+                return Some((pid.to_string(), mid.to_string()));
+            }
+        }
+        self.resolve_image_generation_target(None)
+    }
+
+    // === T13: Idempotent restart/reopen recovery for stale pending turns & ask_user prompts ===
+    pub fn reconcile_interrupted_pending_messages(
+        &self,
+        session_filter: Option<&str>,
+    ) -> Result<usize, String> {
+        if let Some(sid) = session_filter {
+            if sid.trim().is_empty() || self.is_session_run_active(sid) {
+                return Ok(0);
+            }
+        }
+
+        let active_sessions: HashSet<String> = self
+            .active_runs
+            .lock()
+            .map(|g| g.values().cloned().collect())
+            .unwrap_or_default();
+
+        let now = now_ms();
+        let (reconciled_count, touched_sessions) =
+            with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                let candidates: Vec<(String, String, String, String)> = if let Some(sid) =
+                    session_filter
+                {
+                    let mut stmt = conn
+                        .prepare(
+                            "SELECT id, session_id, content, metadata
+                             FROM deepchat_messages
+                             WHERE session_id = ?1 AND role = 'assistant' AND status = 'pending'",
+                        )
+                        .map_err(|e| e.to_string())?;
+                    stmt.query_map(params![sid], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?.unwrap_or_else(|| "[]".into()),
+                            r.get::<_, Option<String>>(3)?.unwrap_or_else(|| "{}".into()),
+                        ))
+                    })
+                    .map_err(|e| e.to_string())?
+                    .flatten()
+                    .collect()
+                } else {
+                    let mut stmt = conn
+                        .prepare(
+                            "SELECT id, session_id, content, metadata
+                             FROM deepchat_messages
+                             WHERE role = 'assistant' AND status = 'pending'",
+                        )
+                        .map_err(|e| e.to_string())?;
+                    stmt.query_map([], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?.unwrap_or_else(|| "[]".into()),
+                            r.get::<_, Option<String>>(3)?.unwrap_or_else(|| "{}".into()),
+                        ))
+                    })
+                    .map_err(|e| e.to_string())?
+                    .flatten()
+                    .collect()
+                };
+
+                let mut count = 0usize;
+                let mut touched: HashSet<String> = HashSet::new();
+
+                for (msg_id, sid, raw_content, raw_meta) in candidates {
+                    if active_sessions.contains(&sid) {
+                        continue;
+                    }
+
+                    let mut meta_val: Value =
+                        serde_json::from_str(&raw_meta).unwrap_or_else(|_| json!({}));
+                    let msg_run_id = meta_val
+                        .get("requestId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+
+                    let mut blocks: Vec<Value> = serde_json::from_str::<Value>(&raw_content)
+                        .ok()
+                        .and_then(|v| v.as_array().cloned())
+                        .unwrap_or_default();
+                    if blocks.is_empty() {
+                        blocks = load_assistant_blocks(conn, &msg_id);
+                    }
+
+                    let mut had_interrupted_ask_user = false;
+                    let mut had_interrupted_permission = false;
+                    let mut interrupted_tcs: Vec<(String, String, String)> = Vec::new();
+                    let mut seen_tc_ids: HashSet<String> = HashSet::new();
+
+                    let mut push_tc = |tc_id: String, tc_name: String, run_id: String| {
+                        if !tc_id.is_empty() && seen_tc_ids.insert(tc_id.clone()) {
+                            let eff_name = if tc_name.is_empty() {
+                                "tool".to_string()
+                            } else {
+                                tc_name
+                            };
+                            let eff_run = if run_id.is_empty() {
+                                msg_run_id.clone()
+                            } else {
+                                run_id
+                            };
+                            interrupted_tcs.push((tc_id, eff_name, eff_run));
+                        }
+                    };
+
+                    for blk in &mut blocks {
+                        let btype = blk
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let action_type = blk
+                            .get("action_type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let bstatus = blk
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let needs_user_action = blk
+                            .pointer("/extra/needsUserAction")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let interaction_status = blk
+                            .pointer("/extra/interactionStatus")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+
+                        if (btype == "action" && action_type == "question_request")
+                            || btype == "question"
+                        {
+                            let still_pending = bstatus == "pending"
+                                || needs_user_action
+                                || interaction_status == "pending";
+                            if still_pending {
+                                had_interrupted_ask_user = true;
+                                blk["status"] = json!("error");
+                                let tc_id = blk
+                                    .pointer("/tool_call/id")
+                                    .or_else(|| blk.pointer("/extra/toolCallId"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                let run_id = blk
+                                    .pointer("/extra/runId")
+                                    .or_else(|| blk.pointer("/extra/dimRequestId"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                if let Some(obj) = blk.as_object_mut() {
+                                    let ex = obj
+                                        .entry("extra".to_string())
+                                        .or_insert_with(|| json!({}));
+                                    if let Some(ex_map) = ex.as_object_mut() {
+                                        ex_map.insert("needsUserAction".into(), json!(false));
+                                        ex_map.insert(
+                                            "interactionStatus".into(),
+                                            json!("interrupted"),
+                                        );
+                                        ex_map.insert(
+                                            "questionResolution".into(),
+                                            json!("interrupted"),
+                                        );
+                                        ex_map.insert("interrupted".into(), json!(true));
+                                        ex_map.insert("recoverable".into(), json!(true));
+                                        ex_map.insert(
+                                            "interruptedReason".into(),
+                                            json!("app_restarted_while_waiting_for_answer"),
+                                        );
+                                        ex_map.insert(
+                                            "interruptedMessage".into(),
+                                            json!("The app closed while waiting for your answer. You can retry this turn."),
+                                        );
+                                    }
+                                }
+                                push_tc(tc_id, "ask_user".into(), run_id);
+                            }
+                        } else if btype == "action" && action_type == "tool_call_permission" {
+                            let still_pending = bstatus == "pending"
+                                || needs_user_action
+                                || interaction_status == "pending";
+                            if still_pending {
+                                had_interrupted_permission = true;
+                                blk["status"] = json!("error");
+                                let tc_id = blk
+                                    .pointer("/tool_call/id")
+                                    .or_else(|| blk.pointer("/extra/toolCallId"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                let tc_name = blk
+                                    .pointer("/tool_call/name")
+                                    .or_else(|| blk.pointer("/extra/toolName"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("tool")
+                                    .to_string();
+                                let run_id = blk
+                                    .pointer("/extra/runId")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                if let Some(obj) = blk.as_object_mut() {
+                                    let ex = obj
+                                        .entry("extra".to_string())
+                                        .or_insert_with(|| json!({}));
+                                    if let Some(ex_map) = ex.as_object_mut() {
+                                        ex_map.insert("needsUserAction".into(), json!(false));
+                                        ex_map.insert(
+                                            "interactionStatus".into(),
+                                            json!("interrupted"),
+                                        );
+                                        ex_map.insert(
+                                            "permissionResolution".into(),
+                                            json!("interrupted"),
+                                        );
+                                        ex_map.insert("interrupted".into(), json!(true));
+                                        ex_map.insert("recoverable".into(), json!(true));
+                                        ex_map.insert(
+                                            "interruptedReason".into(),
+                                            json!("app_restarted_while_waiting_for_approval"),
+                                        );
+                                        ex_map.insert(
+                                            "interruptedMessage".into(),
+                                            json!("The app closed while waiting for tool approval. You can retry this turn."),
+                                        );
+                                    }
+                                }
+                                push_tc(tc_id, tc_name, run_id);
+                            }
+                        } else if btype == "tool_call"
+                            && matches!(
+                                bstatus.as_str(),
+                                "loading" | "pending" | "running" | "streaming"
+                            )
+                        {
+                            blk["status"] = json!("error");
+                            let tc_id = blk
+                                .pointer("/tool_call/id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let tc_name = blk
+                                .pointer("/tool_call/name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("tool")
+                                .to_string();
+                            if tc_name == "ask_user" {
+                                had_interrupted_ask_user = true;
+                            }
+                            let interrupted_err = if tc_name == "ask_user" {
+                                "Interrupted before user answered"
+                            } else {
+                                "Interrupted when app closed before tool finished"
+                            };
+                            let has_resp = blk
+                                .pointer("/tool_call/response")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.trim().is_empty());
+                            if !has_resp {
+                                if let Some(tc_obj) =
+                                    blk.get_mut("tool_call").and_then(Value::as_object_mut)
+                                {
+                                    tc_obj.insert(
+                                        "response".into(),
+                                        json!(
+                                            json!({
+                                                "ok": false,
+                                                "isError": true,
+                                                "status": "interrupted",
+                                                "interrupted": true,
+                                                "recoverable": true,
+                                                "reason": if tc_name == "ask_user" {
+                                                    "app_restarted_while_waiting_for_answer"
+                                                } else {
+                                                    "app_restarted_while_waiting"
+                                                },
+                                                "error": interrupted_err,
+                                            })
+                                            .to_string()
+                                        ),
+                                    );
+                                }
+                            }
+                            if let Some(obj) = blk.as_object_mut() {
+                                let ex = obj
+                                    .entry("extra".to_string())
+                                    .or_insert_with(|| json!({}));
+                                if let Some(ex_map) = ex.as_object_mut() {
+                                    ex_map.insert("interrupted".into(), json!(true));
+                                    ex_map.insert("recoverable".into(), json!(true));
+                                    ex_map.insert("interactionStatus".into(), json!("interrupted"));
+                                }
+                            }
+                            push_tc(tc_id, tc_name, msg_run_id.clone());
+                        } else if matches!(btype.as_str(), "content" | "reasoning_content")
+                            && bstatus == "loading"
+                        {
+                            blk["status"] = json!("success");
+                        }
+                    }
+
+                    // Also discover any orphaned `tool_call` tape entries for this message/run that lack a `tool_result`.
+                    let tape_calls: Vec<(String, String, String, String)> = {
+                        let mut stmt = conn
+                            .prepare(
+                                "SELECT COALESCE(source_id, ''), COALESCE(name, ''), COALESCE(payload_json, '{}'), COALESCE(meta_json, '{}')
+                                 FROM deepchat_tape_entries
+                                 WHERE session_id = ?1 AND kind = 'tool_call'",
+                            )
+                            .map_err(|e| e.to_string())?;
+                        stmt.query_map(params![sid], |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                                r.get::<_, String>(3)?,
+                            ))
+                        })
+                        .map_err(|e| e.to_string())?
+                        .flatten()
+                        .collect()
+                    };
+
+                    for (src_id, entry_name, payload_raw, meta_raw_tape) in tape_calls {
+                        let p: Value =
+                            serde_json::from_str(&payload_raw).unwrap_or_else(|_| json!({}));
+                        let m: Value =
+                            serde_json::from_str(&meta_raw_tape).unwrap_or_else(|_| json!({}));
+                        let t_msg_id = p
+                            .get("messageId")
+                            .or_else(|| m.get("messageId"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let t_run_id = p
+                            .get("runId")
+                            .or_else(|| m.get("runId"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let belongs = t_msg_id == msg_id
+                            || (!msg_run_id.is_empty() && t_run_id == msg_run_id);
+                        if !belongs {
+                            continue;
+                        }
+                        let tc_id = p
+                            .get("toolCallId")
+                            .or_else(|| m.get("toolCallId"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&src_id)
+                            .to_string();
+                        if tc_id.is_empty() {
+                            continue;
+                        }
+                        let has_result: i64 = conn
+                            .query_row(
+                                "SELECT COUNT(*) FROM deepchat_tape_entries
+                                 WHERE session_id = ?1 AND kind = 'tool_result' AND source_id = ?2",
+                                params![sid, tc_id],
+                                |r| r.get(0),
+                            )
+                            .unwrap_or(0);
+                        if has_result > 0 {
+                            continue;
+                        }
+                        let tc_name = p
+                            .get("toolName")
+                            .or_else(|| m.get("toolName"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                            .unwrap_or_else(|| {
+                                entry_name
+                                    .strip_prefix("tool_call.")
+                                    .unwrap_or(&entry_name)
+                                    .to_string()
+                            });
+                        if tc_name == "ask_user" {
+                            had_interrupted_ask_user = true;
+                        }
+                        push_tc(tc_id, tc_name, t_run_id.to_string());
+                    }
+
+                    // Append idempotent terminal `tool_result` tape entry for each orphaned tool_call.
+                    let mut interrupted_tc_ids: Vec<String> = Vec::new();
+                    for (tc_id, tc_name, tc_run_id) in &interrupted_tcs {
+                        interrupted_tc_ids.push(tc_id.clone());
+                        let has_result: i64 = conn
+                            .query_row(
+                                "SELECT COUNT(*) FROM deepchat_tape_entries
+                                 WHERE session_id = ?1 AND kind = 'tool_result' AND source_id = ?2",
+                                params![sid, tc_id],
+                                |r| r.get(0),
+                            )
+                            .unwrap_or(0);
+                        if has_result > 0 {
+                            continue;
+                        }
+                        let prov_key =
+                            format!("tool:{sid}:{tc_run_id}:{tc_id}:tool_result");
+                        let existing_prov: Option<i64> = conn
+                            .query_row(
+                                "SELECT entry_id FROM deepchat_tape_entries
+                                 WHERE session_id = ?1 AND provenance_key = ?2 LIMIT 1",
+                                params![sid, prov_key],
+                                |r| r.get(0),
+                            )
+                            .optional()
+                            .map_err(|e| e.to_string())?;
+                        if existing_prov.is_some() {
+                            continue;
+                        }
+                        let summary_text = if tc_name == "ask_user" {
+                            "Interrupted before user answered"
+                        } else {
+                            "Interrupted before tool completed"
+                        };
+                        let next_tape_id: i64 = conn
+                            .query_row(
+                                "SELECT COALESCE(MAX(entry_id), 0) + 1 FROM deepchat_tape_entries WHERE session_id = ?1",
+                                params![sid],
+                                |r| r.get(0),
+                            )
+                            .unwrap_or(1);
+                        let payload = json!({
+                            "toolName": tc_name,
+                            "toolCallId": tc_id,
+                            "runId": tc_run_id,
+                            "messageId": msg_id,
+                            "status": "interrupted",
+                            "isError": true,
+                            "errorSummary": summary_text,
+                            "summary": summary_text,
+                        });
+                        let tape_meta = json!({
+                            "runId": tc_run_id,
+                            "messageId": msg_id,
+                            "toolCallId": tc_id,
+                            "toolName": tc_name,
+                        });
+                        let _ = conn.execute(
+                            "INSERT INTO deepchat_tape_entries
+                             (session_id, entry_id, kind, name, source_type, source_id, provenance_key, payload_json, meta_json, created_at)
+                             VALUES (?1, ?2, 'tool_result', ?3, 'tool_result', ?4, ?5, ?6, ?7, ?8)",
+                            params![
+                                sid,
+                                next_tape_id,
+                                format!("tool_result.{tc_name}"),
+                                tc_id,
+                                prov_key,
+                                payload.to_string(),
+                                tape_meta.to_string(),
+                                now,
+                            ],
+                        );
+                    }
+
+                    // Ensure one idempotent recovery error block is present so the UI displays a Retry affordance.
+                    let already_has_interrupted_err = blocks.iter().any(|b| {
+                        b.get("type").and_then(Value::as_str) == Some("error")
+                            && b.pointer("/extra/interrupted").and_then(Value::as_bool)
+                                == Some(true)
+                    });
+                    if !already_has_interrupted_err {
+                        let (reason_code, msg_text) = if had_interrupted_ask_user {
+                            (
+                                "ask_user_interrupted",
+                                "The app closed while waiting for your answer. You can retry this turn.",
+                            )
+                        } else if had_interrupted_permission {
+                            (
+                                "permission_interrupted",
+                                "The app closed while waiting for tool approval. You can retry this turn.",
+                            )
+                        } else {
+                            (
+                                "turn_interrupted",
+                                "The app closed before this response finished. You can retry this turn.",
+                            )
+                        };
+                        blocks.push(json!({
+                            "id": format!("{msg_id}-interrupted"),
+                            "type": "error",
+                            "content": msg_text,
+                            "status": "error",
+                            "timestamp": now,
+                            "extra": {
+                                "interrupted": true,
+                                "recoverable": true,
+                                "retryable": true,
+                                "reason": reason_code,
+                                "interruptedToolCallIds": interrupted_tc_ids,
+                            },
+                        }));
+                    }
+
+                    if let Some(m_obj) = meta_val.as_object_mut() {
+                        m_obj.insert("runOutcome".into(), json!("interrupted"));
+                        m_obj.insert("interrupted".into(), json!(true));
+                        m_obj.insert("recoverable".into(), json!(true));
+                    }
+                    let serialized =
+                        serde_json::to_string(&blocks).unwrap_or_else(|_| "[]".into());
+                    let changed = conn
+                        .execute(
+                            "UPDATE deepchat_messages
+                             SET content = ?1, status = 'error', metadata = ?2, updated_at = ?3
+                             WHERE id = ?4 AND status = 'pending'",
+                            params![serialized, meta_val.to_string(), now, msg_id],
+                        )
+                        .map_err(|e| e.to_string())?;
+                    if changed > 0 {
+                        sync_assistant_blocks(conn, &msg_id, &serialized, now);
+                        count += 1;
+                        touched.insert(sid);
+                    }
+                }
+
+                Ok((count, touched))
+            })?;
+
+        for sid in touched_sessions {
+            self.notify_tape_head_if_subscribed(&sid);
+        }
+        Ok(reconciled_count)
     }
 
     // === T07: Built-in Orchestration Policy & Live Delegation Execution ===
@@ -6158,11 +7152,29 @@ impl SessionService {
                 "Rejected by parent orchestrator"
             });
         let updated = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let current_status: Option<String> = conn
+                .query_row(
+                    "SELECT status FROM live_delegations
+                     WHERE delegation_id = ?1 AND parent_session_id = ?2",
+                    params![delegation_id, parent_session_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some(cur) = current_status else {
+                return Err(format!("Delegation not found: {delegation_id}"));
+            };
+            if !matches!(cur.as_str(), "waiting_permission" | "running" | "queued") {
+                return Err(format!(
+                    "Delegation `{delegation_id}` is `{cur}` and has no active pending approval"
+                ));
+            }
             let ch = conn
                 .execute(
                     "UPDATE live_delegations
                      SET status = ?1, last_error = ?2, revision = revision + 1, updated_at = ?3
-                     WHERE delegation_id = ?4 AND parent_session_id = ?5",
+                     WHERE delegation_id = ?4 AND parent_session_id = ?5
+                       AND status IN ('waiting_permission', 'running', 'queued')",
                     params![
                         next_status,
                         if approved { None } else { Some(note) },
@@ -6173,7 +7185,9 @@ impl SessionService {
                 )
                 .map_err(|e| e.to_string())?;
             if ch == 0 {
-                return Err(format!("Delegation not found: {delegation_id}"));
+                return Err(format!(
+                    "Delegation `{delegation_id}` is no longer awaiting approval"
+                ));
             }
             let _ = conn.execute(
                 "INSERT INTO live_delegation_events (delegation_id, parent_session_id, direction, kind, content, created_at)
@@ -7339,7 +8353,7 @@ fn build_tape_fact_record(
         if let Some(is_err) = payload.get("isError").and_then(Value::as_bool) {
             facts.insert("isError".into(), json!(is_err));
         } else if let Some(status) = payload.get("status").and_then(Value::as_str) {
-            if matches!(status, "error" | "denied" | "cancelled") {
+            if matches!(status, "error" | "denied" | "cancelled" | "interrupted") {
                 facts.insert("isError".into(), json!(true));
             }
         }

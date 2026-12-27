@@ -1846,7 +1846,12 @@
       "credentialConfigured": "凭据已配置",
       "credentialMemoryOnly": "此凭据仅保存在内存中，退出 DeepChat 后会丢失。",
       "credentialRemoveError": "移除受保护凭据失败",
-      "credentialSaveError": "保存受保护凭据失败"
+      "credentialSaveError": "保存受保护凭据失败",
+      "apiKeyRequiredStatus": "需要 API 密钥",
+      "apiKeyRequiredHint": "请输入 {field} 的有效 API 密钥并保存，以启用此服务。",
+      "apiKeyEmptyError": "请先输入 {field} 的 API 密钥后再继续。",
+      "apiKeyPlaceholderError": "请将占位符替换为 {field} 的真实 API 密钥。",
+      "apiKeyWhitespaceError": "{field} 的 API 密钥不能包含空格。"
     },
     "deleteServer": "删除服务器",
     "editServer": "编辑服务器",

@@ -1846,7 +1846,12 @@
       "credentialConfigured": "སྒྲིག་སྦྱོར་བྱས་པའི་དཔང་ཡིག་",
       "credentialMemoryOnly": "དཔང་ཡིག་འདི་དྲན་ཤེས་ནང་ཉར་ཚགས་བྱས་པས་DeepChat ཕྱིར་ཐོན་རྗེས་བོར་བརླག་ཏུ་འགྲོ་སྲིད།",
       "credentialRemoveError": "སྲུང་སྐྱོབ་བྱས་པའི་དཔང་ཡིག་བསུབ་མ་ཐུབ་པ།",
-      "credentialSaveError": "སྲུང་སྐྱོབ་བྱས་པའི་དཔང་ཡིག་ཉར་ཚགས་བྱེད་མ་ཐུབ་པ།"
+      "credentialSaveError": "སྲུང་སྐྱོབ་བྱས་པའི་དཔང་ཡིག་ཉར་ཚགས་བྱེད་མ་ཐུབ་པ།",
+      "apiKeyRequiredStatus": "API ལྡེ་མིག་དགོས།",
+      "apiKeyRequiredHint": "ཞབས་ཞུ་འདི་སྤྱོད་འགོ་འཛུགས་པར་ {field} ཡི་ API ལྡེ་མིག་ནང་འཇུག་བྱས་ནས་ཉར་ཚགས་བྱོས།",
+      "apiKeyEmptyError": "མུ་མཐུད་མ་བྱས་གོང་ {field} ཡི་ API ལྡེ་མིག་ནང་འཇུག་བྱོས།",
+      "apiKeyPlaceholderError": "ཚབ་གནས་ཡི་གེ་དེ་ {field} ཡི་ API ལྡེ་མིག་ངོ་མར་བརྗེ་བོ་རྒྱོབ།",
+      "apiKeyWhitespaceError": "{field} ཡི་ API ལྡེ་མིག་ནང་སྟོང་ཆ་ཡོད་མི་རུང་།"
     },
     "deleteServer": "ཞབས་འདེགས་པ་བསུབ་པ།",
     "editServer": "རྩོམ་སྒྲིག་ཞབས་ཞུའི་ཡོ་བྱད་",

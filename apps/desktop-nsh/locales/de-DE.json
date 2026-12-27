@@ -358,7 +358,7 @@
       "toolMode": {
         "descriptions": {
           "agent": "Den Standardwerkzeugsatz des Agenten verwenden.",
-          "code": "Aktivierte Werkzeuge über Code zusammenstellen.",
+          "code": "Erweitert den Agent-Modus um Werkzeuge für Delegierung, Verzweigung, Zielverfolgung und Mitgliedergenehmigungen, sofern von der Sitzung unterstützt.",
           "minimal": "Vereinfacht Dateioperationen und behält andere aktivierte Werkzeuge bei."
         },
         "locked": "Der Modus kann nach Abschluss dieser Antwort gewechselt werden.",
@@ -3440,6 +3440,11 @@
         "add": "Hinzufügen",
         "addArg": "Argument hinzufügen",
         "addFolder": "Ordner hinzufügen",
+        "apiKeyEmptyError": "Geben Sie einen API-Schlüssel für %{field} ein, bevor Sie fortfahren.",
+        "apiKeyPlaceholderError": "Ersetzen Sie den Platzhalter durch einen echten API-Schlüssel für %{field}.",
+        "apiKeyRequiredHint": "Geben Sie einen gültigen API-Schlüssel für %{field} ein und speichern Sie, um diesen Dienst zu aktivieren.",
+        "apiKeyRequiredStatus": "API-Schlüssel erforderlich",
+        "apiKeyWhitespaceError": "Der API-Schlüssel für %{field} darf keine Leerzeichen enthalten.",
         "argPlaceholder": "Argumentwert eingeben",
         "args": "Argumente",
         "argsPlaceholder": "Ein Argument pro Zeile",

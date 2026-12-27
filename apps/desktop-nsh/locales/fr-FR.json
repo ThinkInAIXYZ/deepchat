@@ -358,7 +358,7 @@
       "toolMode": {
         "descriptions": {
           "agent": "Utiliser l’ensemble d’outils standard de l’agent.",
-          "code": "Composer les outils activés par du code.",
+          "code": "Étend le mode Agent avec des outils de délégation, de branchement, de suivi des objectifs et d’approbation des membres lorsque la session le permet.",
           "minimal": "Simplifie les opérations sur les fichiers tout en conservant les autres outils activés."
         },
         "locked": "Vous pourrez changer de mode après cette réponse.",
@@ -3440,6 +3440,11 @@
         "add": "Ajouter",
         "addArg": "Ajouter un argument",
         "addFolder": "Ajouter un dossier",
+        "apiKeyEmptyError": "Saisissez une clé API pour %{field} avant de continuer.",
+        "apiKeyPlaceholderError": "Remplacez la valeur fictive par une vraie clé API pour %{field}.",
+        "apiKeyRequiredHint": "Saisissez une clé API valide pour %{field} et enregistrez pour activer ce service.",
+        "apiKeyRequiredStatus": "Clé API requise",
+        "apiKeyWhitespaceError": "La clé API pour %{field} ne doit pas contenir d’espaces.",
         "argPlaceholder": "Saisir la valeur de l'argument",
         "args": "Arguments",
         "argsPlaceholder": "Saisir un argument par ligne",

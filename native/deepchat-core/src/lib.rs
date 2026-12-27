@@ -226,6 +226,7 @@ impl DeepChatCore {
             Arc::clone(&tools),
         ));
         acp.set_ctx(Arc::clone(&ctx));
+        sessions.set_acp(Arc::clone(&acp));
 
         let browser = Arc::new(BrowserService::new(Arc::clone(&ctx)));
 
@@ -279,7 +280,7 @@ impl DeepChatCore {
         }
 
         // === Cross-domain wiring ===
-        // 1. Sessions -> Chat trigger & Steer trigger
+        // 1. Sessions -> Chat trigger, Steer trigger & Canceller
         {
             let chat_for_sessions = Arc::clone(&chat);
             sessions.set_chat_trigger(Arc::new(move |sid, payload| {
@@ -288,6 +289,12 @@ impl DeepChatCore {
             let chat_for_steer = Arc::clone(&chat);
             sessions.set_steer_trigger(Arc::new(move |sid, content, pending_item_id| {
                 chat_for_steer.steer_active_turn(&sid, &content, pending_item_id.as_deref())
+            }));
+            let chat_weak = Arc::downgrade(&chat);
+            sessions.set_chat_canceller(Arc::new(move |sid: &str| {
+                chat_weak
+                    .upgrade()
+                    .is_some_and(|ch| ch.cancel_session_stream(sid))
             }));
         }
 
@@ -437,32 +444,102 @@ impl DeepChatCore {
                         let remember =
                             approved && args.get("remember").and_then(Value::as_bool).unwrap_or(false);
                         let reason = args.get("reason").and_then(Value::as_str);
-                        let resumed = ch.respond_child_permission_interaction(
+                        // T10: ONLY mutate delegation state & revision when a real live pending
+                        // approval waiter is actually consumed!
+                        match ch.respond_child_permission_interaction(
                             &child_sid,
                             tc_id,
                             perm_id,
                             approved,
                             remember,
-                        );
-                        return Some(
-                            sess.record_member_approval_event(
-                                &session_id,
-                                &resolved_did,
-                                approved,
-                                reason,
-                            )
-                            .map(|delegation| {
-                                json!({
-                                    "ok": true,
+                        ) {
+                            chat::ChildApprovalOutcome::Resolved {
+                                tool_call_id,
+                                permission_request_id,
+                            } => {
+                                return Some(
+                                    sess.record_member_approval_event(
+                                        &session_id,
+                                        &resolved_did,
+                                        approved,
+                                        reason,
+                                    )
+                                    .map(|delegation| {
+                                        json!({
+                                            "ok": true,
+                                            "isError": false,
+                                            "delegationId": resolved_did,
+                                            "childSessionId": child_sid,
+                                            "toolCallId": tool_call_id,
+                                            "permissionRequestId": permission_request_id,
+                                            "approved": approved,
+                                            "rejected": !approved,
+                                            "resumed": true,
+                                            "delegation": delegation,
+                                        })
+                                    }),
+                                );
+                            }
+                            chat::ChildApprovalOutcome::NoPendingApproval => {
+                                let err_msg = format!(
+                                    "No pending permission approval exists for delegation `{resolved_did}`"
+                                );
+                                return Some(Ok(json!({
+                                    "ok": false,
+                                    "isError": true,
+                                    "resumed": false,
+                                    "approved": false,
+                                    "rejected": false,
                                     "delegationId": resolved_did,
                                     "childSessionId": child_sid,
-                                    "approved": approved,
-                                    "rejected": !approved,
-                                    "resumed": resumed,
-                                    "delegation": delegation,
-                                })
-                            }),
-                        );
+                                    "reason": "no_pending_approval",
+                                    "error": err_msg,
+                                    "summary": format!("{name} failed: no pending approval for delegation {resolved_did}"),
+                                })));
+                            }
+                            chat::ChildApprovalOutcome::NotFound {
+                                requested_tool_call_id,
+                                requested_permission_request_id,
+                            } => {
+                                let err_msg = format!(
+                                    "Pending permission approval not found for delegation `{resolved_did}` (toolCallId={requested_tool_call_id:?}, permissionRequestId={requested_permission_request_id:?})"
+                                );
+                                return Some(Ok(json!({
+                                    "ok": false,
+                                    "isError": true,
+                                    "resumed": false,
+                                    "approved": false,
+                                    "rejected": false,
+                                    "delegationId": resolved_did,
+                                    "childSessionId": child_sid,
+                                    "reason": "not_found",
+                                    "error": err_msg,
+                                    "summary": format!("{name} failed: approval request ID not found for delegation {resolved_did}"),
+                                })));
+                            }
+                            chat::ChildApprovalOutcome::AlreadyResolved {
+                                tool_call_id,
+                                permission_request_id,
+                            } => {
+                                let err_msg = format!(
+                                    "Permission approval `{tool_call_id}` for delegation `{resolved_did}` was already resolved"
+                                );
+                                return Some(Ok(json!({
+                                    "ok": false,
+                                    "isError": true,
+                                    "resumed": false,
+                                    "approved": false,
+                                    "rejected": false,
+                                    "delegationId": resolved_did,
+                                    "childSessionId": child_sid,
+                                    "toolCallId": tool_call_id,
+                                    "permissionRequestId": permission_request_id,
+                                    "reason": "already_resolved",
+                                    "error": err_msg,
+                                    "summary": format!("{name} failed: approval {tool_call_id} already resolved"),
+                                })));
+                            }
+                        }
                     }
                     // T08: image_generate
                     if name == "image_generate" {
@@ -659,6 +736,10 @@ impl DeepChatCore {
             }));
         }
 
+        // T13: Reconcile any orphaned pending assistant turns / ask_user prompts left behind
+        // by a previous process exit before serving UI restore or message list requests.
+        let _ = sessions.reconcile_interrupted_pending_messages(None);
+
         Ok(Self {
             storage,
             infra,
@@ -849,15 +930,67 @@ impl DeepChatCore {
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
+            let explicit_tool_mode = input
+                .get("toolMode")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let draft_agent_id = input
+                .get("agentId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let draft_provider_id = input
+                .get("providerId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let draft_model_id = input
+                .get("modelId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let chat_mode = input
+                .get("chatMode")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
             let (eff_mode, allow_orchestration, allow_image_generation) = if let Some(cid) = conv_id
             {
-                let (m, _) = self.sessions.resolve_effective_tool_mode(cid);
-                let orch = self.sessions.is_orchestration_allowed(cid, m).is_ok();
-                let img = self.sessions.resolve_image_generation_target(Some(cid)).is_some();
-                (m, orch, img)
+                let (session_mode, _) = self.sessions.resolve_effective_tool_mode(cid);
+                let eff_mode = match explicit_tool_mode {
+                    Some("agent") => "agent",
+                    Some("code") => "code",
+                    Some("minimal") => "minimal",
+                    _ => session_mode,
+                };
+                let orch = self.sessions.is_orchestration_allowed(cid, eff_mode).is_ok();
+                let img = self
+                    .sessions
+                    .resolve_image_generation_target(Some(cid))
+                    .is_some();
+                (eff_mode, orch, img)
             } else {
-                let img = self.sessions.resolve_image_generation_target(None).is_some();
-                ("agent", false, img)
+                // T11: Resolve draft context using the exact same mode & capability rules as active sessions.
+                let (eff_mode, _) = self.sessions.resolve_draft_tool_mode(
+                    explicit_tool_mode,
+                    draft_provider_id,
+                    draft_model_id,
+                );
+                let orch = self
+                    .sessions
+                    .is_orchestration_allowed_for_draft(draft_agent_id, eff_mode, chat_mode)
+                    .is_ok();
+                let img = self
+                    .sessions
+                    .resolve_image_generation_target_for_draft(
+                        draft_agent_id,
+                        draft_provider_id,
+                        draft_model_id,
+                    )
+                    .is_some();
+                (eff_mode, orch, img)
             };
             let raw_disabled: Vec<String> = input
                 .get("disabledAgentTools")
@@ -869,7 +1002,10 @@ impl DeepChatCore {
                         .collect()
                 })
                 .unwrap_or_default();
-            let disabled = tools::canonicalize_disabled_tool_names(&raw_disabled);
+            let disabled_set: std::collections::HashSet<String> =
+                tools::canonicalize_disabled_tool_names(&raw_disabled)
+                    .into_iter()
+                    .collect();
             let defs: Vec<Value> = self
                 .tools
                 .list_builtin_tool_definitions_for_context(
@@ -879,8 +1015,11 @@ impl DeepChatCore {
                 )
                 .into_iter()
                 .filter(|t| {
-                    let name = t.pointer("/function/name").and_then(Value::as_str).unwrap_or("");
-                    !disabled.iter().any(|d| d == name)
+                    let name = t
+                        .pointer("/function/name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    !tools::is_tool_disabled(name, &disabled_set)
                 })
                 .collect();
             return Some(Ok(json!({ "tools": defs })));
@@ -926,6 +1065,15 @@ impl DeepChatCore {
         // Explicit `models.invoke` directly uses our in-process Rust `NativeLlmEngine`!
         if route == "models.invoke" {
             return Some(self.handle_models_invoke(input).await);
+        }
+        // A17: Route ACP debug/warmup/process-configOptions directly to `AcpService` BEFORE `providers`!
+        if matches!(
+            route,
+            "providers.runAcpDebugAction"
+                | "providers.warmupAcpProcess"
+                | "providers.getAcpProcessConfigOptions"
+        ) {
+            return self.acp.handle_route(route, input).await;
         }
 
         if let Some(res) = files::handle_file_route_with_ctx(route, input, &self.ctx) {
@@ -1128,7 +1276,9 @@ impl DeepChatCore {
 mod tests {
     use super::*;
     use axum::routing::post;
+    use rusqlite::params;
     use std::io::Write;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn make_test_core(dir: &std::path::Path) -> (Arc<DeepChatCore>, Arc<std::sync::Mutex<Vec<(String, Value)>>>) {
@@ -2493,6 +2643,13 @@ rl.on('line', (line) => {
         });
 
         let fake_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+        core.chat.set_tool_lister(Arc::new(|_sid, _mode| {
+            vec![llm::ToolDefinition {
+                name: "mock_screenshot_tool".into(),
+                description: "Mock screenshot".into(),
+                parameters: json!({ "type": "object", "properties": {} }),
+            }]
+        }));
         core.chat.set_tool_executor(Arc::new(move |_sid, _cid, _name, _args| {
             Box::pin(async move {
                 Ok(json!({
@@ -2855,6 +3012,20 @@ rl.on('line', (line) => {
         });
 
         let chat_for_tool = Arc::clone(&core.chat);
+        core.chat.set_tool_lister(Arc::new(|_sid, _mode| {
+            vec![
+                llm::ToolDefinition {
+                    name: "probe_tool".into(),
+                    description: "Probe tool".into(),
+                    parameters: json!({ "type": "object", "properties": {} }),
+                },
+                llm::ToolDefinition {
+                    name: "steer_trigger_tool".into(),
+                    description: "Steer trigger tool".into(),
+                    parameters: json!({ "type": "object", "properties": {} }),
+                },
+            ]
+        }));
         core.chat.set_tool_executor(Arc::new(move |sid, _cid, name, _args| {
             let chat_c = Arc::clone(&chat_for_tool);
             Box::pin(async move {
@@ -4531,14 +4702,15 @@ rl.on('line', (line) => {
                     && p["messageId"] == allow_msg_id),
             "ACP turn must remain blocked until permission is answered"
         );
-        // Pure progress notification must NOT have produced a permission block
+        // Pure progress notification must NOT have produced a permission popup (`action` block)
         assert!(
             !events.lock().unwrap().iter().any(|(n, p)| {
                 n == "chat.stream.updated"
                     && p["blocks"].as_array().is_some_and(|blks| {
                         blks.iter().any(|b| {
-                            b.pointer("/tool_call/id").and_then(Value::as_str)
-                                == Some("progress-only")
+                            b.get("type").and_then(Value::as_str) == Some("action")
+                                && b.pointer("/tool_call/id").and_then(Value::as_str)
+                                    == Some("progress-only")
                         })
                     })
             }),
@@ -4685,5 +4857,2952 @@ rl.on('line', (line) => {
 
         // Verify clean shutdown terminates live ACP child processes
         core.shutdown_async().await;
+    }
+
+    async fn wait_for_chat_terminal(
+        events: &Arc<Mutex<Vec<(String, Value)>>>,
+        msg_id: &str,
+    ) -> (String, Value) {
+        for _ in 0..400 {
+            if let Some(hit) = events.lock().unwrap().iter().find(|(n, p)| {
+                (n == "chat.stream.completed" || n == "chat.stream.failed")
+                    && p.get("messageId").and_then(Value::as_str) == Some(msg_id)
+            }) {
+                return hit.clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        panic!("timed out waiting for chat terminal event for message {msg_id}");
+    }
+
+    #[tokio::test]
+    async fn acp_a07_a08_agents_picker_and_discard_draft_protection_with_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let workdir = tmp.path().join("work");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&workdir).unwrap();
+
+        let script = tmp.path().join("mock_a07_a08.mjs");
+        std::fs::write(
+            &script,
+            r#"
+import readline from 'node:readline';
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+let seq = 0;
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  } else if (msg.method === 'session/new') {
+    seq += 1;
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: `rem-0708-${seq}` } });
+  } else if (msg.method === 'session/load') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params.sessionId } });
+  } else if (msg.method === 'session/prompt') {
+    const p = msg.params?.prompt?.[0]?.text ?? '';
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `reply:${p}` } } }
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+"#,
+        )
+        .unwrap();
+
+        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_sink = Arc::clone(&events);
+        let storage = Arc::new(StorageRuntime::start_in_process(data_dir.clone()).unwrap());
+        let infra = Arc::new(InfraServices::new(
+            storage.user_data_dir.clone(),
+            None,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        ));
+        let core = DeepChatCore::new(
+            Arc::clone(&storage),
+            Arc::clone(&infra),
+            None,
+            None,
+            "1.2.1".into(),
+            Arc::new(move |name, payload| {
+                events_sink.lock().unwrap().push((name, payload));
+            }),
+        )
+        .unwrap();
+
+        // === A07: Fresh DB -> enable ACP + add manual agent -> immediately in sessions.getAgents ===
+        let before_agents = core
+            .handle_route("sessions.getAgents", &json!({}), 1)
+            .await
+            .unwrap();
+        assert!(
+            !before_agents["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["id"] == "qa-interop"),
+            "fresh DB should not yet list qa-interop"
+        );
+
+        core.handle_route("config.setAcpEnabled", &json!({ "enabled": true }), 1)
+            .await
+            .unwrap();
+        core.handle_route(
+            "config.addManualAcpAgent",
+            &json!({
+                "agent": {
+                    "id": "qa-interop",
+                    "name": "QA Interop",
+                    "command": "node",
+                    "args": [script.display().to_string()],
+                    "enabled": true,
+                }
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+
+        // Emitted `config.agents.changed`
+        assert!(events.lock().unwrap().iter().any(|(n, p)| {
+            n == "config.agents.changed"
+                && p["enabled"] == true
+                && p["agentIds"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|id| id == "qa-interop"))
+        }));
+
+        let after_add = core
+            .handle_route("sessions.getAgents", &json!({}), 1)
+            .await
+            .unwrap();
+        let qa_agent = after_add["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == "qa-interop")
+            .expect("manual ACP agent must immediately appear in sessions.getAgents");
+        assert_eq!(qa_agent["type"], "acp");
+        assert_eq!(qa_agent["name"], "QA Interop");
+        assert_eq!(qa_agent["enabled"], true);
+
+        // Edit manual agent name -> updates immediately
+        core.handle_route(
+            "config.updateManualAcpAgent",
+            &json!({ "agentId": "qa-interop", "updates": { "name": "QA Interop v2" } }),
+            1,
+        )
+        .await
+        .unwrap();
+        let after_edit = core
+            .handle_route("sessions.getAgents", &json!({}), 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            after_edit["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["id"] == "qa-interop")
+                .unwrap()["name"],
+            "QA Interop v2"
+        );
+
+        // === A08: Warm draft -> promote & send CHAT -> discardDraft MUST be a no-op! ===
+        let wd = workdir.display().to_string();
+        let draft = core
+            .handle_route(
+                "sessions.ensureAcpDraft",
+                &json!({ "agentId": "qa-interop", "projectDir": wd }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(draft["status"], "ready");
+        let draft_sid = draft["session"]["id"].as_str().unwrap().to_string();
+
+        // Send first message on warmed draft via `sessions.create({ draftSessionId })`
+        let promoted = core
+            .handle_route(
+                "sessions.create",
+                &json!({
+                    "agentId": "qa-interop",
+                    "draftSessionId": draft_sid,
+                    "projectDir": wd,
+                    "message": "CHAT",
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(promoted["session"]["id"], draft_sid);
+        let first_msg_id = promoted
+            .pointer("/initialTurn/messageId")
+            .and_then(Value::as_str)
+            .unwrap()
+            .to_string();
+
+        // IMMEDIATELY call `sessions.discardDraft` on the promoted session ID (exact A08 repro!)
+        let discard_promoted = core
+            .handle_route(
+                "sessions.discardDraft",
+                &json!({ "sessionId": draft_sid }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            discard_promoted["discarded"], false,
+            "discardDraft MUST NOT delete promoted/active session!"
+        );
+
+        let (ev1, _) = wait_for_chat_terminal(&events, &first_msg_id).await;
+        assert_eq!(ev1, "chat.stream.completed");
+
+        // Repeat discardDraft AFTER completion -> still MUST be a no-op!
+        let discard_again = core
+            .handle_route(
+                "sessions.discardDraft",
+                &json!({ "sessionId": draft_sid }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(discard_again["discarded"], false);
+
+        // Verify messages and session remain completely intact!
+        let msgs = core.sessions.list_messages(&draft_sid, 20).unwrap();
+        assert_eq!(msgs.len(), 2, "user + assistant messages must remain intact");
+        assert!(msgs[1]["content"].as_str().unwrap().contains("reply:CHAT"));
+
+        // Independent control: regular non-draft session with 0 messages -> discardDraft MUST return false!
+        let regular = core
+            .handle_route(
+                "sessions.create",
+                &json!({ "agentId": "deepchat", "message": "" }),
+                1,
+            )
+            .await
+            .unwrap();
+        let reg_sid = regular["session"]["id"].as_str().unwrap().to_string();
+        let discard_reg = core
+            .handle_route("sessions.discardDraft", &json!({ "sessionId": reg_sid }), 1)
+            .await
+            .unwrap();
+        assert_eq!(discard_reg["discarded"], false);
+        assert!(core.sessions.get_session(&reg_sid).unwrap().is_some());
+
+        // Genuine empty ACP draft IS cleanly discarded with ZERO orphan `acp_sessions` rows!
+        let empty_draft = core
+            .handle_route(
+                "sessions.ensureAcpDraft",
+                &json!({ "agentId": "qa-interop", "projectDir": wd }),
+                1,
+            )
+            .await
+            .unwrap();
+        let empty_sid = empty_draft["session"]["id"].as_str().unwrap().to_string();
+        let discard_empty = core
+            .handle_route("sessions.discardDraft", &json!({ "sessionId": empty_sid }), 1)
+            .await
+            .unwrap();
+        assert_eq!(discard_empty["discarded"], true);
+        assert!(core.sessions.get_session(&empty_sid).unwrap().is_none());
+
+        // Verify zero orphan `acp_sessions` rows in SQLite!
+        let orphan_count: i64 = crate::schema::with_main_db(
+            &core.storage,
+            &core.main_db_handle,
+            |conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM acp_sessions a LEFT JOIN new_sessions s ON s.id = a.id WHERE s.id IS NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())
+            },
+        )
+        .unwrap();
+        assert_eq!(orphan_count, 0, "must leave zero orphan acp_sessions rows");
+
+        // === A07: Disable agent -> hidden from getAgents, historical session still intact! ===
+        core.handle_route(
+            "config.setAcpAgentEnabled",
+            &json!({ "agentId": "qa-interop", "enabled": false }),
+            1,
+        )
+        .await
+        .unwrap();
+        let after_disable = core
+            .handle_route("sessions.getAgents", &json!({}), 1)
+            .await
+            .unwrap();
+        assert!(
+            !after_disable["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["id"] == "qa-interop"),
+            "disabled ACP agent must be hidden from picker"
+        );
+        // Historical session & messages are still intact and readable!
+        assert!(core.sessions.get_session(&draft_sid).unwrap().is_some());
+        assert_eq!(core.sessions.list_messages(&draft_sid, 20).unwrap().len(), 2);
+
+        // Re-enable and restart core -> persists across restart!
+        core.handle_route(
+            "config.setAcpAgentEnabled",
+            &json!({ "agentId": "qa-interop", "enabled": true }),
+            1,
+        )
+        .await
+        .unwrap();
+        core.shutdown_async().await;
+        drop(core);
+
+        let storage2 = Arc::new(StorageRuntime::start_in_process(data_dir).unwrap());
+        let infra2 = Arc::new(InfraServices::new(
+            storage2.user_data_dir.clone(),
+            None,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        ));
+        let core2 = DeepChatCore::new(
+            storage2,
+            infra2,
+            None,
+            None,
+            "1.2.1".into(),
+            Arc::new(|_, _| {}),
+        )
+        .unwrap();
+        let restarted_agents = core2
+            .handle_route("sessions.getAgents", &json!({}), 1)
+            .await
+            .unwrap();
+        assert!(restarted_agents["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["id"] == "qa-interop" && a["enabled"] == true));
+        assert_eq!(
+            core2.sessions.list_messages(&draft_sid, 20).unwrap().len(),
+            2
+        );
+        core2.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn acp_a09_a10_a11_a16_draft_rich_events_commands_config_options_and_auth_required() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let workdir = tmp.path().join("work");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&workdir).unwrap();
+
+        let rpc_log = tmp.path().join("a09_a11.jsonl");
+        let script = tmp.path().join("mock_a09_a11.mjs");
+        std::fs::write(
+            &script,
+            r#"
+import fs from 'node:fs';
+import readline from 'node:readline';
+const logPath = process.env.RPC_LOG;
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+let mode = 'normal';
+let seq = 0;
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  fs.appendFileSync(logPath, JSON.stringify(msg) + '\n');
+  if (msg.method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { protocolVersion: 1, agentCapabilities: { loadSession: true } }
+    });
+  } else if (msg.method === 'session/new') {
+    seq += 1;
+    const sid = `rem-rich-${seq}`;
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        sessionId: sid,
+        configOptions: [{
+          id: 'mode',
+          name: 'Mode',
+          type: 'select',
+          category: 'mode',
+          currentValue: mode,
+          options: [
+            { value: 'normal', name: 'Normal' },
+            { value: 'plan', name: 'Plan' }
+          ]
+        }]
+      }
+    });
+  } else if (msg.method === 'session/load') {
+    // Emit replay chunks that MUST NOT duplicate persisted messages or traces!
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'replay-tc', title: 'Replayed', status: 'completed' } }
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params.sessionId } });
+  } else if (msg.method === 'session/set_config_option') {
+    if (msg.params.value === 'invalid') {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Invalid mode value' } });
+    } else {
+      mode = msg.params.value;
+      const updated = [{
+        id: 'mode',
+        name: 'Mode',
+        type: 'select',
+        category: 'mode',
+        currentValue: mode,
+        options: [
+          { value: 'normal', name: 'Normal' },
+          { value: 'plan', name: 'Plan' }
+        ]
+      }];
+      send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: updated } });
+    }
+  } else if (msg.method === 'session/prompt') {
+    const sid = msg.params.sessionId;
+    const p = msg.params?.prompt?.[0]?.text ?? '';
+    if (p === 'RICH_TURN') {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Inspecting files...' } } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'plan', entries: [{ content: 'Read repo', status: 'in_progress' }, { content: 'Answer', status: 'pending' }] } } });
+      // Interleaved 2 tool calls: tc1 completes with TOOL_SAMPLE, tc2 fails!
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'read_file', status: 'in_progress', rawInput: { path: 'a.txt' } } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'tc2', title: 'run_cmd', status: 'in_progress', rawInput: { command: 'false' } } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc2', status: 'failed', content: [{ type: 'content', content: { type: 'text', text: 'exit code 1' } }] } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'TOOL_SAMPLE' } }] } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'plan', entries: [{ content: 'Read repo', status: 'completed' }, { content: 'Answer', status: 'completed' }] } } });
+      // A10: 1 command
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'demo', description: 'Demo command', input: { hint: 'arg' } }] } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'answer-rich' } } } });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    } else if (p === 'CMDS_TWO') {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: sid,
+          update: {
+            sessionUpdate: 'available_commands_update',
+            availableCommands: [
+              { name: 'one', description: 'First' },
+              { name: 'two', description: 'Second' }
+            ]
+          }
+        }
+      });
+      // Push remote config_option_update -> normal
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: sid,
+          update: {
+            sessionUpdate: 'config_option_update',
+            configOptions: [{
+              id: 'mode',
+              name: 'Mode',
+              type: 'select',
+              category: 'mode',
+              currentValue: 'normal',
+              options: [{ value: 'normal', name: 'Normal' }, { value: 'plan', name: 'Plan' }]
+            }]
+          }
+        }
+      });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'two-ok' } } } });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    } else if (p === 'CMDS_EMPTY') {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'available_commands_update', availableCommands: [] } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'empty-ok' } } } });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    }
+  }
+});
+"#,
+        )
+        .unwrap();
+
+        let auth_script = tmp.path().join("mock_a16_draft.mjs");
+        std::fs::write(
+            &auth_script,
+            r#"
+import readline from 'node:readline';
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [{ id: 'oauth-acp', name: 'ACP OAuth' }] } });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Please sign in' } });
+  }
+});
+"#,
+        )
+        .unwrap();
+
+        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_sink = Arc::clone(&events);
+        let storage = Arc::new(StorageRuntime::start_in_process(data_dir).unwrap());
+        let infra = Arc::new(InfraServices::new(
+            storage.user_data_dir.clone(),
+            None,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        ));
+        let core = DeepChatCore::new(
+            storage,
+            infra,
+            None,
+            None,
+            "1.2.1".into(),
+            Arc::new(move |name, payload| {
+                events_sink.lock().unwrap().push((name, payload));
+            }),
+        )
+        .unwrap();
+
+        core.handle_route("config.setAcpEnabled", &json!({ "enabled": true }), 1)
+            .await
+            .unwrap();
+        core.handle_route(
+            "config.addManualAcpAgent",
+            &json!({
+                "agent": {
+                    "id": "qa-rich",
+                    "name": "QA Rich",
+                    "command": "node",
+                    "args": [script.display().to_string()],
+                    "env": { "RPC_LOG": rpc_log.display().to_string() },
+                    "enabled": true,
+                }
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+        core.handle_route(
+            "config.addManualAcpAgent",
+            &json!({
+                "agent": {
+                    "id": "qa-needs-auth",
+                    "name": "QA Auth",
+                    "command": "node",
+                    "args": [auth_script.display().to_string()],
+                    "enabled": true,
+                }
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+
+        let wd = workdir.display().to_string();
+
+        // === A16 draft auth_required check ===
+        let auth_draft = core
+            .handle_route(
+                "sessions.ensureAcpDraft",
+                &json!({ "agentId": "qa-needs-auth", "projectDir": wd }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(auth_draft["status"], "auth_required");
+        assert_eq!(
+            auth_draft.pointer("/challenge/methods/0/id"),
+            Some(&json!("oauth-acp"))
+        );
+
+        // === A11: ensureAcpDraft warms up and immediately exposes `mode` configOption ===
+        let draft = core
+            .handle_route(
+                "sessions.ensureAcpDraft",
+                &json!({ "agentId": "qa-rich", "projectDir": wd }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(draft["status"], "ready");
+        let sid = draft["session"]["id"].as_str().unwrap().to_string();
+
+        let cfg1 = core
+            .handle_route("sessions.getAcpSessionConfigOptions", &json!({ "sessionId": sid }), 1)
+            .await
+            .unwrap();
+        assert_eq!(cfg1.pointer("/state/source"), Some(&json!("configOptions")));
+        assert_eq!(cfg1.pointer("/state/options/0/id"), Some(&json!("mode")));
+        assert_eq!(cfg1.pointer("/state/options/0/currentValue"), Some(&json!("normal")));
+
+        // Set valid mode -> sends `session/set_config_option` & updates state
+        let set_ok = core
+            .handle_route(
+                "sessions.setAcpSessionConfigOption",
+                &json!({ "sessionId": sid, "configId": "mode", "value": "plan" }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(set_ok.pointer("/state/options/0/currentValue"), Some(&json!("plan")));
+
+        // Set rejected mode -> returns error and rolls back (stays `plan`!)
+        let set_err = core
+            .handle_route(
+                "sessions.setAcpSessionConfigOption",
+                &json!({ "sessionId": sid, "configId": "mode", "value": "invalid" }),
+                1,
+            )
+            .await;
+        assert!(set_err.is_err(), "remote rejection must return error");
+        let cfg_after_reject = core
+            .handle_route("sessions.getAcpSessionConfigOptions", &json!({ "sessionId": sid }), 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            cfg_after_reject.pointer("/state/options/0/currentValue"),
+            Some(&json!("plan")),
+            "rejected config update must NOT corrupt local state"
+        );
+
+        // === A09 & A10: Send RICH_TURN -> verify reasoning, plan, 2 interleaved tools, trace, & 1 command ===
+        let sent1 = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "RICH_TURN" }),
+                1,
+            )
+            .await
+            .unwrap();
+        let mid1 = sent1["messageId"].as_str().unwrap().to_string();
+        let (ev1, _) = wait_for_chat_terminal(&events, &mid1).await;
+        assert_eq!(ev1, "chat.stream.completed");
+
+        let msg1 = core.sessions.get_message(&mid1).unwrap().unwrap();
+        let blks1: Vec<Value> = serde_json::from_str(msg1["content"].as_str().unwrap()).unwrap();
+        assert!(
+            blks1
+                .iter()
+                .any(|b| b["type"] == "reasoning_content" && b["content"] == "Inspecting files..."),
+            "missing reasoning_content block: {blks1:?}"
+        );
+        assert!(
+            blks1.iter().any(|b| {
+                b["type"] == "plan"
+                    && b["content"].as_str().unwrap_or("").contains("Read repo")
+                    && b["status"] == "success"
+            }),
+            "missing plan block: {blks1:?}"
+        );
+        let tc1 = blks1
+            .iter()
+            .find(|b| b["type"] == "tool_call" && b.pointer("/tool_call/id") == Some(&json!("tc1")))
+            .expect("missing tc1 block");
+        assert_eq!(tc1["status"], "success");
+        assert_eq!(tc1.pointer("/tool_call/response"), Some(&json!("TOOL_SAMPLE")));
+        let tc2 = blks1
+            .iter()
+            .find(|b| b["type"] == "tool_call" && b.pointer("/tool_call/id") == Some(&json!("tc2")))
+            .expect("missing tc2 block");
+        assert_eq!(tc2["status"], "error");
+        assert_eq!(tc2.pointer("/tool_call/response"), Some(&json!("exit code 1")));
+        assert!(blks1
+            .iter()
+            .any(|b| b["type"] == "content" && b["content"] == "answer-rich"));
+
+        // Verify Trace Inspector Tool filter matches both ACP tool calls & results with accurate isError!
+        let tape_calls = core
+            .handle_route(
+                "sessions.listTapeInspectorPage",
+                &json!({ "sessionId": sid, "mode": "tail", "filters": { "kinds": ["tool_call"] } }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(tape_calls["records"].as_array().unwrap().len(), 2);
+        let tape_results = core
+            .handle_route(
+                "sessions.listTapeInspectorPage",
+                &json!({ "sessionId": sid, "mode": "tail", "filters": { "kinds": ["tool_result"] } }),
+                1,
+            )
+            .await
+            .unwrap();
+        let res_records = tape_results["records"].as_array().unwrap();
+        assert_eq!(res_records.len(), 2);
+
+        // Verify A10 commands = 1 (`demo`)
+        let cmds1 = core
+            .handle_route("sessions.getAcpSessionCommands", &json!({ "sessionId": sid }), 1)
+            .await
+            .unwrap();
+        assert_eq!(cmds1["commands"].as_array().unwrap().len(), 1);
+        assert_eq!(cmds1["commands"][0]["name"], "demo");
+        assert_eq!(cmds1["commands"][0]["description"], "Demo command");
+
+        // Send CMDS_TWO -> 2 commands AND remote config_option_update flips mode back to `normal`
+        let sent2 = core
+            .handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "CMDS_TWO" }), 1)
+            .await
+            .unwrap();
+        let mid2 = sent2["messageId"].as_str().unwrap().to_string();
+        let (ev2, _) = wait_for_chat_terminal(&events, &mid2).await;
+        assert_eq!(ev2, "chat.stream.completed");
+        let cmds2 = core
+            .handle_route("sessions.getAcpSessionCommands", &json!({ "sessionId": sid }), 1)
+            .await
+            .unwrap();
+        let cmd_names2: Vec<&str> = cmds2["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["name"].as_str())
+            .collect();
+        assert_eq!(cmd_names2, vec!["one", "two"]);
+        let cfg_pushed = core
+            .handle_route("sessions.getAcpSessionConfigOptions", &json!({ "sessionId": sid }), 1)
+            .await
+            .unwrap();
+        assert_eq!(cfg_pushed.pointer("/state/options/0/currentValue"), Some(&json!("normal")));
+
+        // Send CMDS_EMPTY -> 0 commands (replaced cleanly!)
+        let sent3 = core
+            .handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "CMDS_EMPTY" }), 1)
+            .await
+            .unwrap();
+        let mid3 = sent3["messageId"].as_str().unwrap().to_string();
+        let (ev3, _) = wait_for_chat_terminal(&events, &mid3).await;
+        assert_eq!(ev3, "chat.stream.completed");
+        let cmds3 = core
+            .handle_route("sessions.getAcpSessionCommands", &json!({ "sessionId": sid }), 1)
+            .await
+            .unwrap();
+        assert!(cmds3["commands"].as_array().unwrap().is_empty());
+
+        // Disconnect & reconnect via session/load -> replay tool_call MUST NOT duplicate tape entries!
+        core.acp.disconnect_session(&sid).await;
+        let sent4 = core
+            .handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "CMDS_EMPTY" }), 1)
+            .await
+            .unwrap();
+        let mid4 = sent4["messageId"].as_str().unwrap().to_string();
+        let (ev4, _) = wait_for_chat_terminal(&events, &mid4).await;
+        assert_eq!(ev4, "chat.stream.completed");
+        let tape_after_replay = core
+            .handle_route(
+                "sessions.listTapeInspectorPage",
+                &json!({ "sessionId": sid, "mode": "tail", "filters": { "kinds": ["tool_call"] } }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            tape_after_replay["records"].as_array().unwrap().len(),
+            2,
+            "session/load replay must not duplicate tool_call trace entries"
+        );
+
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn acp_a17_debug_action_warmup_and_process_config_options() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let workdir = tmp.path().join("work");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&workdir).unwrap();
+
+        let script = tmp.path().join("mock_a17.mjs");
+        std::fs::write(
+            &script,
+            r#"
+import readline from 'node:readline';
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+let turn = 0;
+let sidSeq = 0;
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: 'DebugAgent', version: '1.0' },
+        agentCapabilities: { sessionCapabilities: { list: {} } }
+      }
+    });
+  } else if (msg.method === 'session/new') {
+    sidSeq += 1;
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        sessionId: `rem-a17-${sidSeq}`,
+        configOptions: [{
+          id: 'mode',
+          name: 'Mode',
+          type: 'select',
+          category: 'mode',
+          currentValue: 'normal',
+          options: [{ value: 'normal', name: 'Normal' }]
+        }]
+      }
+    });
+  } else if (msg.method === 'session/list') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessions: [{ sessionId: 'rem-a17-1' }] } });
+  } else if (msg.method === 'session/prompt') {
+    turn += 1;
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `${msg.params.sessionId}:turn${turn}` } } }
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+"#,
+        )
+        .unwrap();
+
+        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_sink = Arc::clone(&events);
+        let storage = Arc::new(StorageRuntime::start_in_process(data_dir).unwrap());
+        let infra = Arc::new(InfraServices::new(
+            storage.user_data_dir.clone(),
+            None,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        ));
+        let core = DeepChatCore::new(
+            storage,
+            infra,
+            None,
+            None,
+            "1.2.1".into(),
+            Arc::new(move |name, payload| {
+                events_sink.lock().unwrap().push((name, payload));
+            }),
+        )
+        .unwrap();
+
+        core.handle_route("config.setAcpEnabled", &json!({ "enabled": true }), 1)
+            .await
+            .unwrap();
+        core.handle_route(
+            "config.addManualAcpAgent",
+            &json!({
+                "agent": {
+                    "id": "qa-a17",
+                    "name": "QA A17",
+                    "command": "node",
+                    "args": [script.display().to_string()],
+                    "enabled": true,
+                }
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+
+        let wd = workdir.display().to_string();
+
+        // Warmup & getAcpProcessConfigOptions hit real AcpService!
+        let warm = core
+            .handle_route(
+                "providers.warmupAcpProcess",
+                &json!({ "agentId": "qa-a17", "workdir": wd }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(warm["warmedUp"], true);
+
+        let proc_cfg = core
+            .handle_route(
+                "providers.getAcpProcessConfigOptions",
+                &json!({ "agentId": "qa-a17", "workdir": wd }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(proc_cfg.pointer("/state/options/0/id"), Some(&json!("mode")));
+
+        // Start a real chat session and run turn 1
+        let created = core
+            .handle_route(
+                "sessions.create",
+                &json!({ "agentId": "qa-a17", "projectDir": wd, "message": "t1" }),
+                1,
+            )
+            .await
+            .unwrap();
+        let sid = created["session"]["id"].as_str().unwrap().to_string();
+        let m1 = created.pointer("/initialTurn/messageId").unwrap().as_str().unwrap().to_string();
+        let (e1, _) = wait_for_chat_terminal(&events, &m1).await;
+        assert_eq!(e1, "chat.stream.completed");
+
+        // Run debug action `initialize` on active session -> status=ok with real events, non-destructive!
+        let dbg_init = core
+            .handle_route(
+                "providers.runAcpDebugAction",
+                &json!({
+                    "requestId": "dbg-1",
+                    "agentId": "qa-a17",
+                    "sessionId": sid,
+                    "action": "initialize",
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(dbg_init.pointer("/result/status"), Some(&json!("ok")));
+        assert!(!dbg_init.pointer("/result/events").unwrap().as_array().unwrap().is_empty());
+
+        // Run debug action `sessionList` on active session -> status=ok
+        let dbg_list = core
+            .handle_route(
+                "providers.runAcpDebugAction",
+                &json!({
+                    "requestId": "dbg-2",
+                    "agentId": "qa-a17",
+                    "sessionId": sid,
+                    "action": "sessionList",
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(dbg_list.pointer("/result/status"), Some(&json!("ok")));
+
+        // Unsupported capability (`sessionFork`) -> explicit status=error
+        let dbg_fork = core
+            .handle_route(
+                "providers.runAcpDebugAction",
+                &json!({
+                    "requestId": "dbg-3",
+                    "agentId": "qa-a17",
+                    "sessionId": sid,
+                    "action": "sessionFork",
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(dbg_fork.pointer("/result/status"), Some(&json!("error")));
+        assert!(dbg_fork
+            .pointer("/result/error")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .contains("does not support"));
+
+        // Verify active chat was NOT reset (turn 2 continues on the SAME remote session!)
+        let sent2 = core
+            .handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "t2" }), 1)
+            .await
+            .unwrap();
+        let m2 = sent2["messageId"].as_str().unwrap().to_string();
+        let (e2, _) = wait_for_chat_terminal(&events, &m2).await;
+        assert_eq!(e2, "chat.stream.completed");
+        let msg2 = core.sessions.get_message(&m2).unwrap().unwrap();
+        assert!(msg2["content"].as_str().unwrap().contains("rem-a17-1:turn2"));
+
+        // Disconnect session -> debug action targeting disconnected session returns status=error!
+        core.acp.disconnect_session(&sid).await;
+        let dbg_disc = core
+            .handle_route(
+                "providers.runAcpDebugAction",
+                &json!({
+                    "requestId": "dbg-4",
+                    "agentId": "qa-a17",
+                    "sessionId": sid,
+                    "action": "initialize",
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(dbg_disc.pointer("/result/status"), Some(&json!("error")));
+
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn acp_a18_single_flight_connection_lock_and_pre_send_cancellation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let workdir = tmp.path().join("work");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&workdir).unwrap();
+
+        let rpc_log = tmp.path().join("a18.jsonl");
+        let script = tmp.path().join("mock_a18.mjs");
+        std::fs::write(
+            &script,
+            r#"
+import fs from 'node:fs';
+import readline from 'node:readline';
+const logPath = process.env.RPC_LOG;
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+let sidSeq = 0;
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  fs.appendFileSync(logPath, JSON.stringify({ pid: process.pid, method: msg.method, prompt: msg.params?.prompt?.[0]?.text, sessionId: msg.params?.sessionId }) + '\n');
+  if (msg.method === 'initialize') {
+    setTimeout(() => {
+      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    }, 160);
+  } else if (msg.method === 'session/new') {
+    sidSeq += 1;
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: `rem-a18-${process.pid}-${sidSeq}` } });
+  } else if (msg.method === 'session/prompt') {
+    const p = msg.params?.prompt?.[0]?.text ?? '';
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `${msg.params.sessionId}:${p}` } } }
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+"#,
+        )
+        .unwrap();
+
+        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_sink = Arc::clone(&events);
+        let storage = Arc::new(StorageRuntime::start_in_process(data_dir).unwrap());
+        let infra = Arc::new(InfraServices::new(
+            storage.user_data_dir.clone(),
+            None,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        ));
+        let core = DeepChatCore::new(
+            storage,
+            infra,
+            None,
+            None,
+            "1.2.1".into(),
+            Arc::new(move |name, payload| {
+                events_sink.lock().unwrap().push((name, payload));
+            }),
+        )
+        .unwrap();
+
+        core.handle_route("config.setAcpEnabled", &json!({ "enabled": true }), 1)
+            .await
+            .unwrap();
+        core.handle_route(
+            "config.addManualAcpAgent",
+            &json!({
+                "agent": {
+                    "id": "qa-a18",
+                    "name": "QA A18",
+                    "command": "node",
+                    "args": [script.display().to_string()],
+                    "env": { "RPC_LOG": rpc_log.display().to_string() },
+                    "enabled": true,
+                }
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+
+        let wd = workdir.display().to_string();
+
+        // Create session with FIRST (initialize takes 160ms), then send SECOND at 28ms!
+        let created = core
+            .handle_route(
+                "sessions.create",
+                &json!({ "agentId": "qa-a18", "projectDir": wd, "message": "FIRST" }),
+                1,
+            )
+            .await
+            .unwrap();
+        let sid = created["session"]["id"].as_str().unwrap().to_string();
+        let m1 = created.pointer("/initialTurn/messageId").unwrap().as_str().unwrap().to_string();
+
+        tokio::time::sleep(std::time::Duration::from_millis(28)).await;
+        let sent2 = core
+            .handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "SECOND" }), 1)
+            .await
+            .unwrap();
+        let m2 = sent2["messageId"].as_str().unwrap().to_string();
+
+        let (e1, _) = wait_for_chat_terminal(&events, &m1).await;
+        assert_eq!(e1, "chat.stream.failed", "FIRST should be cancelled");
+        let (e2, _) = wait_for_chat_terminal(&events, &m2).await;
+        assert_eq!(e2, "chat.stream.completed");
+
+        // Send THIRD -> must follow the exact same single remote session!
+        let sent3 = core
+            .handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "THIRD" }), 1)
+            .await
+            .unwrap();
+        let m3 = sent3["messageId"].as_str().unwrap().to_string();
+        let (e3, _) = wait_for_chat_terminal(&events, &m3).await;
+        assert_eq!(e3, "chat.stream.completed");
+
+        let log_entries: Vec<Value> = std::fs::read_to_string(&rpc_log)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let new_calls: Vec<&Value> = log_entries
+            .iter()
+            .filter(|e| e["method"] == "session/new")
+            .collect();
+        assert_eq!(
+            new_calls.len(),
+            1,
+            "overlapping sendMessage MUST create strictly ONE session/new: {log_entries:?}"
+        );
+        let prompts: Vec<String> = log_entries
+            .iter()
+            .filter(|e| e["method"] == "session/prompt")
+            .filter_map(|e| e["prompt"].as_str().map(String::from))
+            .collect();
+        assert_eq!(
+            prompts,
+            vec!["SECOND".to_string(), "THIRD".to_string()],
+            "cancelled FIRST prompt MUST NOT be sent over stdio: {log_entries:?}"
+        );
+        let prompt_sids: Vec<&str> = log_entries
+            .iter()
+            .filter(|e| e["method"] == "session/prompt")
+            .filter_map(|e| e["sessionId"].as_str())
+            .collect();
+        assert_eq!(prompt_sids.len(), 2);
+        assert_eq!(prompt_sids[0], prompt_sids[1]);
+
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn acp_a20_a23_empty_end_turn_tool_only_and_concise_refusal_formatting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let workdir = tmp.path().join("work");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&workdir).unwrap();
+
+        let script = tmp.path().join("mock_a20_a23.mjs");
+        std::fs::write(
+            &script,
+            r#"
+import readline from 'node:readline';
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'rem-a20' } });
+  } else if (msg.method === 'session/prompt') {
+    const p = msg.params?.prompt?.[0]?.text ?? '';
+    if (p === 'EMPTY_END') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    } else if (p === 'WHITESPACE_END') {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'rem-a20', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '   \n\t  ' } } } });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    } else if (p === 'TOOL_ONLY_END') {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'rem-a20', update: { sessionUpdate: 'tool_call', toolCallId: 'tc-only', title: 'write_file', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'written' } }] } } });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    } else if (p === 'TEXT_END') {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'rem-a20', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '35' } } } });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    } else if (p === 'REFUSAL_STACK') {
+      process.stderr.write('AI_APICallError: 请求参数 max_tokens 无效\n    at Object.doStream (file:///Users/dev/node_modules/@ai-sdk/openai/dist/index.mjs:123:45)\n    at async runTurn (file:///Users/dev/dimcode/dist/agent.mjs:88:12)\n');
+      setTimeout(() => send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'refusal' } }), 25);
+    }
+  }
+});
+"#,
+        )
+        .unwrap();
+
+        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_sink = Arc::clone(&events);
+        let storage = Arc::new(StorageRuntime::start_in_process(data_dir).unwrap());
+        let infra = Arc::new(InfraServices::new(
+            storage.user_data_dir.clone(),
+            None,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        ));
+        let core = DeepChatCore::new(
+            storage,
+            infra,
+            None,
+            None,
+            "1.2.1".into(),
+            Arc::new(move |name, payload| {
+                events_sink.lock().unwrap().push((name, payload));
+            }),
+        )
+        .unwrap();
+
+        core.handle_route("config.setAcpEnabled", &json!({ "enabled": true }), 1)
+            .await
+            .unwrap();
+        core.handle_route(
+            "config.addManualAcpAgent",
+            &json!({
+                "agent": {
+                    "id": "qa-a20",
+                    "name": "QA A20",
+                    "command": "node",
+                    "args": [script.display().to_string()],
+                    "enabled": true,
+                }
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+
+        let wd = workdir.display().to_string();
+        let created = core
+            .handle_route(
+                "sessions.create",
+                &json!({ "agentId": "qa-a20", "projectDir": wd, "message": "" }),
+                1,
+            )
+            .await
+            .unwrap();
+        let sid = created["session"]["id"].as_str().unwrap().to_string();
+
+        // 1. Empty end_turn -> explicit error/emptyOutput (NOT blank success!)
+        let s1 = core.handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "EMPTY_END" }), 1).await.unwrap();
+        let m1 = s1["messageId"].as_str().unwrap().to_string();
+        let (e1, _) = wait_for_chat_terminal(&events, &m1).await;
+        assert_eq!(e1, "chat.stream.failed");
+        let msg1 = core.sessions.get_message(&m1).unwrap().unwrap();
+        assert_eq!(msg1["status"], "error");
+        let blks1: Vec<Value> = serde_json::from_str(msg1["content"].as_str().unwrap()).unwrap();
+        assert_eq!(blks1[0]["type"], "error");
+        assert_eq!(blks1[0].pointer("/extra/emptyOutput"), Some(&json!(true)));
+
+        // 2. Whitespace-only end_turn -> explicit error/emptyOutput
+        let s2 = core.handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "WHITESPACE_END" }), 1).await.unwrap();
+        let m2 = s2["messageId"].as_str().unwrap().to_string();
+        let (e2, _) = wait_for_chat_terminal(&events, &m2).await;
+        assert_eq!(e2, "chat.stream.failed");
+        let msg2 = core.sessions.get_message(&m2).unwrap().unwrap();
+        assert_eq!(msg2["status"], "error");
+        let blks2: Vec<Value> = serde_json::from_str(msg2["content"].as_str().unwrap()).unwrap();
+        assert_eq!(blks2.len(), 1);
+        assert_eq!(blks2[0]["type"], "error");
+
+        // 3. Tool-only end_turn -> stays `sent` with tool_call preserved!
+        let s3 = core.handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "TOOL_ONLY_END" }), 1).await.unwrap();
+        let m3 = s3["messageId"].as_str().unwrap().to_string();
+        let (e3, _) = wait_for_chat_terminal(&events, &m3).await;
+        assert_eq!(e3, "chat.stream.completed");
+        let msg3 = core.sessions.get_message(&m3).unwrap().unwrap();
+        assert_eq!(msg3["status"], "sent");
+        let blks3: Vec<Value> = serde_json::from_str(msg3["content"].as_str().unwrap()).unwrap();
+        assert!(blks3.iter().any(|b| b["type"] == "tool_call" && b["status"] == "success"));
+
+        // 4. Normal text end_turn -> `sent`
+        let s4 = core.handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "TEXT_END" }), 1).await.unwrap();
+        let m4 = s4["messageId"].as_str().unwrap().to_string();
+        let (e4, _) = wait_for_chat_terminal(&events, &m4).await;
+        assert_eq!(e4, "chat.stream.completed");
+        let msg4 = core.sessions.get_message(&m4).unwrap().unwrap();
+        assert_eq!(msg4["status"], "sent");
+
+        // 5. A23: Refusal with multi-line JS stack trace -> concise error without stack spam!
+        let s5 = core.handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "REFUSAL_STACK" }), 1).await.unwrap();
+        let m5 = s5["messageId"].as_str().unwrap().to_string();
+        let (e5, _) = wait_for_chat_terminal(&events, &m5).await;
+        assert_eq!(e5, "chat.stream.failed");
+        let msg5 = core.sessions.get_message(&m5).unwrap().unwrap();
+        assert_eq!(msg5["status"], "error");
+        let blks5: Vec<Value> = serde_json::from_str(msg5["content"].as_str().unwrap()).unwrap();
+        let err_content = blks5[0]["content"].as_str().unwrap();
+        assert!(err_content.contains("请求参数 max_tokens 无效"));
+        assert!(!err_content.contains("file:///"), "raw stack frame must be stripped: {err_content}");
+        assert!(
+            blks5[0]
+                .pointer("/extra/diagnosticDetail")
+                .and_then(Value::as_str)
+                .is_some_and(|d| d.contains("at Object.doStream")),
+            "full diagnostic detail must be preserved in extra: {:?}",
+            blks5[0]
+        );
+
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn acp_a21_clear_messages_resets_remote_binding_and_a22_delete_reaps_process() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let workdir = tmp.path().join("work");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&workdir).unwrap();
+
+        let pid_log = tmp.path().join("a21_a22_pids.jsonl");
+        let script = tmp.path().join("mock_a21_a22.mjs");
+        std::fs::write(
+            &script,
+            r#"
+import fs from 'node:fs';
+import readline from 'node:readline';
+const pidLog = process.env.PID_LOG;
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+const counts = new Map();
+let seq = 0;
+
+fs.appendFileSync(pidLog, JSON.stringify({ event: 'spawn', pid: process.pid }) + '\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  } else if (msg.method === 'session/new') {
+    seq += 1;
+    const sid = `remote-${process.pid}-${seq}`;
+    counts.set(sid, 0);
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: sid } });
+  } else if (msg.method === 'session/load') {
+    const sid = msg.params.sessionId;
+    if (!counts.has(sid)) counts.set(sid, 1);
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: sid } });
+  } else if (msg.method === 'session/prompt') {
+    const sid = msg.params.sessionId;
+    const p = msg.params?.prompt?.[0]?.text ?? '';
+    if (p === 'WAIT_PERM') {
+      send({
+        jsonrpc: '2.0',
+        id: 91,
+        method: 'session/request_permission',
+        params: {
+          sessionId: sid,
+          toolCall: { toolCallId: 'wait-del', title: 'Wait' },
+          options: [{ optionId: 'allow_once', kind: 'allow_once', name: 'Allow' }]
+        }
+      });
+      return;
+    }
+    const next = (counts.get(sid) || 0) + 1;
+    counts.set(sid, next);
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `turn-${next}-${sid}` } } }
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+"#,
+        )
+        .unwrap();
+
+        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_sink = Arc::clone(&events);
+        let storage = Arc::new(StorageRuntime::start_in_process(data_dir.clone()).unwrap());
+        let infra = Arc::new(InfraServices::new(
+            storage.user_data_dir.clone(),
+            None,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        ));
+        let core = DeepChatCore::new(
+            storage,
+            infra,
+            None,
+            None,
+            "1.2.1".into(),
+            Arc::new(move |name, payload| {
+                events_sink.lock().unwrap().push((name, payload));
+            }),
+        )
+        .unwrap();
+
+        core.handle_route("config.setAcpEnabled", &json!({ "enabled": true }), 1)
+            .await
+            .unwrap();
+        core.handle_route(
+            "config.addManualAcpAgent",
+            &json!({
+                "agent": {
+                    "id": "qa-stateful",
+                    "name": "QA Stateful",
+                    "command": "node",
+                    "args": [script.display().to_string()],
+                    "env": { "PID_LOG": pid_log.display().to_string() },
+                    "enabled": true,
+                }
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+
+        let wd = workdir.display().to_string();
+
+        // Create TWO sessions (s1 to clear & delete, s2 to stay unaffected)
+        let c1 = core
+            .handle_route("sessions.create", &json!({ "agentId": "qa-stateful", "projectDir": wd, "message": "q1" }), 1)
+            .await
+            .unwrap();
+        let s1 = c1["session"]["id"].as_str().unwrap().to_string();
+        let m1 = c1.pointer("/initialTurn/messageId").unwrap().as_str().unwrap().to_string();
+        assert_eq!(wait_for_chat_terminal(&events, &m1).await.0, "chat.stream.completed");
+        let reply1 = core.sessions.get_message(&m1).unwrap().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(reply1.contains("turn-1-remote-"), "unexpected turn-1 reply: {reply1}");
+
+        let c2 = core
+            .handle_route("sessions.create", &json!({ "agentId": "qa-stateful", "projectDir": wd, "message": "other1" }), 1)
+            .await
+            .unwrap();
+        let s2 = c2["session"]["id"].as_str().unwrap().to_string();
+        let m2 = c2.pointer("/initialTurn/messageId").unwrap().as_str().unwrap().to_string();
+        assert_eq!(wait_for_chat_terminal(&events, &m2).await.0, "chat.stream.completed");
+
+        // Extract old remote_session_id for s1
+        let old_remote_s1: String = crate::schema::with_main_db(&core.storage, &core.main_db_handle, |conn| {
+            conn.query_row("SELECT remote_session_id FROM acp_sessions WHERE id = ?1", params![s1], |r| r.get(0))
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+
+        // === A21: clearMessages on s1 resets remote connection & binding! ===
+        let cleared = core
+            .handle_route("sessions.clearMessages", &json!({ "sessionId": s1 }), 1)
+            .await
+            .unwrap();
+        assert_eq!(cleared["cleared"], true);
+
+        let cleared_remote: Option<String> =
+            crate::schema::with_main_db(&core.storage, &core.main_db_handle, |conn| {
+                conn.query_row(
+                    "SELECT remote_session_id FROM acp_sessions WHERE id = ?1",
+                    params![s1],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        assert!(
+            cleared_remote.is_none(),
+            "clearMessages must clear persisted remote_session_id so restart cannot resume old ID"
+        );
+
+        // Next prompt on s1 MUST get `turn-1-` on a BRAND NEW remote session ID!
+        let s1_after = core
+            .handle_route("chat.sendMessage", &json!({ "sessionId": s1, "content": "fresh" }), 1)
+            .await
+            .unwrap();
+        let m1_after = s1_after["messageId"].as_str().unwrap().to_string();
+        assert_eq!(wait_for_chat_terminal(&events, &m1_after).await.0, "chat.stream.completed");
+        let reply_after = core.sessions.get_message(&m1_after).unwrap().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(reply_after.contains("turn-1-remote-"), "must restart at turn-1: {reply_after}");
+        assert!(
+            !reply_after.contains(&old_remote_s1),
+            "must NOT reuse cleared remote session id {old_remote_s1}: {reply_after}"
+        );
+
+        // s2 is completely unaffected (continues to turn-2!)
+        let s2_t2 = core
+            .handle_route("chat.sendMessage", &json!({ "sessionId": s2, "content": "other2" }), 1)
+            .await
+            .unwrap();
+        let m2_t2 = s2_t2["messageId"].as_str().unwrap().to_string();
+        assert_eq!(wait_for_chat_terminal(&events, &m2_t2).await.0, "chat.stream.completed");
+        let reply_s2 = core.sessions.get_message(&m2_t2).unwrap().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(reply_s2.contains("turn-2-remote-"), "other session must stay unaffected: {reply_s2}");
+
+        // === A22: sessions.delete on idle AND permission-waiting sessions tears down child process ===
+        let inspect_before = core
+            .handle_route(
+                "acp.extensions.inspect",
+                &json!({ "sessionId": s1, "agentId": "qa-stateful" }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(inspect_before.pointer("/state/connected"), Some(&json!(true)));
+
+        // Start a permission-waiting turn on s1, then delete s1 while blocked on permission!
+        let _ = core
+            .handle_route("chat.sendMessage", &json!({ "sessionId": s1, "content": "WAIT_PERM" }), 1)
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+
+        let del_res = core
+            .handle_route("sessions.delete", &json!({ "sessionId": s1 }), 1)
+            .await
+            .unwrap();
+        assert_eq!(del_res["deleted"], true);
+
+        // Immediately after delete, `acp.extensions.inspect` MUST report `connected: false`!
+        let inspect_after = core
+            .handle_route(
+                "acp.extensions.inspect",
+                &json!({ "sessionId": s1, "agentId": "qa-stateful" }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            inspect_after.pointer("/state/connected"),
+            Some(&json!(false)),
+            "deleted session must immediately report connected=false"
+        );
+
+        // Zero orphan `acp_sessions` row for s1!
+        let s1_acp_rows: i64 = crate::schema::with_main_db(&core.storage, &core.main_db_handle, |conn| {
+            conn.query_row("SELECT COUNT(*) FROM acp_sessions WHERE id = ?1", params![s1], |r| r.get(0))
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert_eq!(s1_acp_rows, 0);
+
+        // Verify the deleted session's child process actually exited on unix!
+        #[cfg(unix)]
+        {
+            let pids: Vec<i32> = std::fs::read_to_string(&pid_log)
+                .unwrap()
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .filter_map(|v| v["pid"].as_i64().map(|p| p as i32))
+                .collect();
+            // Spawn 0 = s1 initial (killed on clearMessages), Spawn 1 = s2 (still alive!), Spawn 2 = s1 after clear (killed on delete!)
+            assert!(pids.len() >= 3, "expected >=3 spawns: {pids:?}");
+            let s1_new_pid = pids[2];
+            let mut exited = false;
+            for _ in 0..30 {
+                let alive = std::process::Command::new("kill")
+                    .args(["-0", &s1_new_pid.to_string()])
+                    .status()
+                    .map(|st| st.success())
+                    .unwrap_or(false);
+                if !alive {
+                    exited = true;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            assert!(exited, "deleted ACP child pid {s1_new_pid} must exit promptly");
+        }
+
+        // Other session s2 STILL works cleanly!
+        let s2_t3 = core
+            .handle_route("chat.sendMessage", &json!({ "sessionId": s2, "content": "other3" }), 1)
+            .await
+            .unwrap();
+        let m2_t3 = s2_t3["messageId"].as_str().unwrap().to_string();
+        assert_eq!(wait_for_chat_terminal(&events, &m2_t3).await.0, "chat.stream.completed");
+
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn t09_execution_time_tool_allowlist_blocks_disabled_mode_and_alias_calls() {
+        use axum::routing::post;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ws_dir = tmp.path().join("workspace");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::write(ws_dir.join("sample.txt"), "QA_FILE_3197\n").unwrap();
+
+        let (core, events) = make_test_core(tmp.path());
+
+        // Wrap real tool executor with an invocation counter to prove blocked tools invoke it ZERO times!
+        let exec_calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        {
+            let exec_calls_c = Arc::clone(&exec_calls);
+            let tools_c = Arc::clone(&core.tools);
+            let sessions_c = Arc::clone(&core.sessions);
+            core.chat.set_tool_executor(Arc::new(move |session_id, _call_id, tool_name, args| {
+                let log = Arc::clone(&exec_calls_c);
+                let tools_r = Arc::clone(&tools_c);
+                let sessions_r = Arc::clone(&sessions_c);
+                Box::pin(async move {
+                    log.lock().unwrap().push(tool_name.clone());
+                    let project_dir = sessions_r
+                        .get_session(&session_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|s| s.get("projectDir").and_then(Value::as_str).map(String::from));
+                    let out = tools_r
+                        .execute_builtin_tool(&session_id, project_dir.as_deref(), &tool_name, &args)
+                        .await?;
+                    Ok(if let Some(s) = out.as_str() {
+                        s.to_string()
+                    } else {
+                        serde_json::to_string(&out).unwrap_or_else(|_| out.to_string())
+                    })
+                })
+            }));
+        }
+
+        // Scripted OpenAI mock server driven by scenario marker in user message
+        let req_log = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let req_log_c = Arc::clone(&req_log);
+        let mock_app = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(move |body: String| {
+                let log = Arc::clone(&req_log_c);
+                async move {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
+                    log.lock().unwrap().push(parsed.clone());
+                    let msgs = parsed["messages"].as_array().cloned().unwrap_or_default();
+                    let last_msg = msgs.last().cloned().unwrap_or(Value::Null);
+                    if last_msg["role"] == "tool" {
+                        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                        return ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse.to_string());
+                    }
+                    let user_txt = last_msg["content"].as_str().unwrap_or("");
+                    let tool_calls = match user_txt {
+                        "SCENARIO_CODE_DISABLED" => json!([
+                            { "index": 0, "id": "tc_proc_1", "type": "function", "function": { "name": "process", "arguments": "{\"action\":\"list\"}" } },
+                            { "index": 1, "id": "tc_proc_alias", "type": "function", "function": { "name": "processes", "arguments": "{\"action\":\"list\"}" } },
+                            { "index": 2, "id": "tc_read_1", "type": "function", "function": { "name": "read_file", "arguments": "{\"path\":\"sample.txt\"}" } }
+                        ]),
+                        "SCENARIO_AGENT_DISABLED" => json!([
+                            { "index": 0, "id": "tc_read_2", "type": "function", "function": { "name": "read_file", "arguments": "{\"path\":\"sample.txt\"}" } },
+                            { "index": 1, "id": "tc_ask_alias", "type": "function", "function": { "name": "question", "arguments": "{\"questions\":[{\"question\":\"Pick?\",\"options\":[{\"label\":\"A\"}]}]}" } },
+                            { "index": 2, "id": "tc_orch_alias", "type": "function", "function": { "name": "subagent_orchestrator", "arguments": "{\"action\":\"list\"}" } }
+                        ]),
+                        "SCENARIO_MINIMAL_MIXED" => json!([
+                            { "index": 0, "id": "tc_list_ok", "type": "function", "function": { "name": "list_dir", "arguments": "{\"path\":\".\"}" } },
+                            { "index": 1, "id": "tc_proc_min", "type": "function", "function": { "name": "process", "arguments": "{\"action\":\"list\"}" } },
+                            { "index": 2, "id": "tc_shell_min", "type": "function", "function": { "name": "shell", "arguments": "{\"command\":\"echo hi\"}" } },
+                            { "index": 3, "id": "tc_read_ok", "type": "function", "function": { "name": "read_file", "arguments": "{\"path\":\"sample.txt\"}" } }
+                        ]),
+                        "SCENARIO_REENABLED" => json!([
+                            { "index": 0, "id": "tc_proc_ok", "type": "function", "function": { "name": "process", "arguments": "{\"action\":\"list\"}" } },
+                            { "index": 1, "id": "tc_read_ok_2", "type": "function", "function": { "name": "read_file", "arguments": "{\"path\":\"sample.txt\"}" } }
+                        ]),
+                        _ => json!([
+                            { "index": 0, "id": "tc_model_min_proc", "type": "function", "function": { "name": "exec_stop", "arguments": "{\"action\":\"list\"}" } }
+                        ]),
+                    };
+                    let chunk = json!({
+                        "choices": [{
+                            "delta": { "tool_calls": tool_calls },
+                            "finish_reason": "tool_calls"
+                        }]
+                    });
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        core.providers
+            .upsert_provider(
+                &json!({
+                    "id": "openai",
+                    "name": "OpenAI",
+                    "apiType": "openai",
+                    "apiKey": "sk-test-t09",
+                    "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+                    "enable": true,
+                    "custom": false,
+                }),
+                None,
+            )
+            .unwrap();
+
+        let extract_tool_messages = |req: &Value| -> Vec<(String, Value)> {
+            req["messages"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|m| m["role"] == "tool")
+                .map(|m| {
+                    let id = m["tool_call_id"].as_str().unwrap_or("").to_string();
+                    let content_str = m["content"].as_str().unwrap_or("");
+                    let val: Value =
+                        serde_json::from_str(content_str).unwrap_or_else(|_| json!(content_str));
+                    (id, val)
+                })
+                .collect()
+        };
+
+        // Scenario (a): Code mode with `process` & `read_file` disabled
+        let s_code = core
+            .handle_route(
+                "sessions.create",
+                &json!({
+                    "title": "T09 Code",
+                    "projectDir": ws_dir.to_string_lossy(),
+                    "providerId": "openai",
+                    "modelId": "gpt-4o",
+                    "toolModeOverride": "code",
+                    "disabledAgentTools": ["process", "read_file"],
+                }),
+                1,
+            )
+            .await
+            .unwrap()["session"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let r1 = core
+            .handle_route("chat.sendMessage", &json!({ "sessionId": s_code, "content": "SCENARIO_CODE_DISABLED" }), 1)
+            .await
+            .unwrap();
+        let m1 = r1["messageId"].as_str().unwrap().to_string();
+        assert_eq!(wait_for_chat_terminal(&events, &m1).await.0, "chat.stream.completed");
+        assert_eq!(
+            exec_calls.lock().unwrap().len(),
+            0,
+            "Code mode disabled process/read_file must invoke executor ZERO times"
+        );
+        {
+            let reqs = req_log.lock().unwrap();
+            let tool_msgs = extract_tool_messages(reqs.last().unwrap());
+            assert_eq!(tool_msgs.len(), 3);
+            for (_, v) in &tool_msgs {
+                assert_eq!(v["ok"], json!(false));
+                assert_eq!(v["isError"], json!(true));
+                assert_eq!(v["reason"], json!("tool_disabled_or_unavailable"));
+                let serialized = v.to_string();
+                assert!(!serialized.contains("QA_FILE_3197"));
+                assert!(!serialized.contains("\"processes\":"));
+            }
+        }
+        let msg1 = core.sessions.get_message(&m1).unwrap().unwrap();
+        let blks1: Vec<Value> = serde_json::from_str(msg1["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            blks1.iter().filter(|b| b["type"] == "tool_call" && b["status"] == "error").count(),
+            3
+        );
+        let tape1 = core
+            .handle_route(
+                "sessions.listTapeInspectorPage",
+                &json!({ "sessionId": s_code, "mode": "tail", "filters": { "kinds": ["tool_result"], "errorsOnly": true } }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(tape1["records"].as_array().unwrap().len(), 3);
+
+        // Scenario (b): Agent mode with `read_file` & `ask_user` disabled (+ `subagent_orchestrator` disallowed in Agent mode)
+        let s_agent = core
+            .handle_route(
+                "sessions.create",
+                &json!({
+                    "title": "T09 Agent",
+                    "projectDir": ws_dir.to_string_lossy(),
+                    "providerId": "openai",
+                    "modelId": "gpt-4o",
+                    "disabledAgentTools": ["read_file", "ask_user"],
+                }),
+                1,
+            )
+            .await
+            .unwrap()["session"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let r2 = core
+            .handle_route("chat.sendMessage", &json!({ "sessionId": s_agent, "content": "SCENARIO_AGENT_DISABLED" }), 1)
+            .await
+            .unwrap();
+        let m2 = r2["messageId"].as_str().unwrap().to_string();
+        assert_eq!(wait_for_chat_terminal(&events, &m2).await.0, "chat.stream.completed");
+        assert_eq!(
+            exec_calls.lock().unwrap().len(),
+            0,
+            "Agent mode disabled read_file/question/subagent_orchestrator must invoke executor ZERO times and NOT pause for ask_user"
+        );
+        {
+            let reqs = req_log.lock().unwrap();
+            let tool_msgs = extract_tool_messages(reqs.last().unwrap());
+            assert_eq!(tool_msgs.len(), 3);
+            assert_eq!(tool_msgs[0].1["tool"], json!("read_file"));
+            assert_eq!(tool_msgs[1].1["tool"], json!("ask_user"));
+            assert_eq!(tool_msgs[2].1["tool"], json!("agent"));
+            for (_, v) in &tool_msgs {
+                assert_eq!(v["ok"], json!(false));
+                assert_eq!(v["isError"], json!(true));
+                assert!(!v.to_string().contains("QA_FILE_3197"));
+            }
+        }
+
+        // Scenario (c): Minimal mode multi-tool round (`list_dir` + `read_file` allowed; `process` + `shell` blocked)
+        let s_min = core
+            .handle_route(
+                "sessions.create",
+                &json!({
+                    "title": "T09 Minimal",
+                    "projectDir": ws_dir.to_string_lossy(),
+                    "providerId": "openai",
+                    "modelId": "gpt-4o",
+                    "toolModeOverride": "minimal",
+                }),
+                1,
+            )
+            .await
+            .unwrap()["session"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let r3 = core
+            .handle_route("chat.sendMessage", &json!({ "sessionId": s_min, "content": "SCENARIO_MINIMAL_MIXED" }), 1)
+            .await
+            .unwrap();
+        let m3 = r3["messageId"].as_str().unwrap().to_string();
+        assert_eq!(wait_for_chat_terminal(&events, &m3).await.0, "chat.stream.completed");
+        assert_eq!(
+            exec_calls.lock().unwrap().clone(),
+            vec!["list_dir".to_string(), "read_file".to_string()],
+            "Minimal mode must execute ONLY allowed tools (list_dir, read_file) and NEVER process/shell"
+        );
+        {
+            let reqs = req_log.lock().unwrap();
+            let tool_msgs = extract_tool_messages(reqs.last().unwrap());
+            assert_eq!(tool_msgs.len(), 4);
+            assert!(tool_msgs[0].1["entries"].is_array());
+            assert_eq!(tool_msgs[1].1["ok"], json!(false));
+            assert_eq!(tool_msgs[1].1["tool"], json!("process"));
+            assert_eq!(tool_msgs[1].1["toolMode"], json!("minimal"));
+            assert_eq!(tool_msgs[2].1["ok"], json!(false));
+            assert_eq!(tool_msgs[2].1["tool"], json!("exec"));
+            assert!(tool_msgs[3].1["content"].as_str().unwrap().contains("QA_FILE_3197"));
+        }
+
+        // Re-enabling tools on `s_code` restores normal execution cleanly!
+        exec_calls.lock().unwrap().clear();
+        core.handle_route(
+            "sessions.updateDisabledAgentTools",
+            &json!({ "sessionId": s_code, "disabledAgentTools": [] }),
+            1,
+        )
+        .await
+        .unwrap();
+        let r4 = core
+            .handle_route("chat.sendMessage", &json!({ "sessionId": s_code, "content": "SCENARIO_REENABLED" }), 1)
+            .await
+            .unwrap();
+        let m4 = r4["messageId"].as_str().unwrap().to_string();
+        assert_eq!(wait_for_chat_terminal(&events, &m4).await.0, "chat.stream.completed");
+        assert_eq!(
+            exec_calls.lock().unwrap().clone(),
+            vec!["process".to_string(), "read_file".to_string()]
+        );
+
+        // Scenario (d): Switching model to one whose catalog `defaultToolMode` is `"minimal"` gates `exec_stop`!
+        exec_calls.lock().unwrap().clear();
+        schema::with_main_db(&core.storage, &core.main_db_handle, |conn| {
+            let now = schema::now_ms();
+            conn.execute(
+                "INSERT OR REPLACE INTO model_configs (cache_key, provider_id, model_id, source, config_json, created_at, updated_at) VALUES (?1, ?2, ?3, 'custom', ?4, ?5, ?5)",
+                rusqlite::params!["openai:gpt-mini-only", "openai", "gpt-mini-only", r#"{"defaultToolMode":"minimal"}"#, now],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let s_mod = core
+            .handle_route(
+                "sessions.create",
+                &json!({
+                    "title": "T09 Model Switch",
+                    "projectDir": ws_dir.to_string_lossy(),
+                    "providerId": "openai",
+                    "modelId": "gpt-mini-only",
+                }),
+                1,
+            )
+            .await
+            .unwrap()["session"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let r5 = core
+            .handle_route("chat.sendMessage", &json!({ "sessionId": s_mod, "content": "SCENARIO_MODEL_MINIMAL" }), 1)
+            .await
+            .unwrap();
+        let m5 = r5["messageId"].as_str().unwrap().to_string();
+        assert_eq!(wait_for_chat_terminal(&events, &m5).await.0, "chat.stream.completed");
+        assert_eq!(exec_calls.lock().unwrap().len(), 0);
+
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn t10_member_approval_requires_live_pending_waiter_and_never_mutates_idle_branch() {
+        use axum::routing::post;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ws_dir = tmp.path().join("workspace");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let (core, events) = make_test_core(tmp.path());
+
+        let child_steps = Arc::new(AtomicUsize::new(0));
+        let cs_c = Arc::clone(&child_steps);
+        let mock_app = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(move |body: String| {
+                let c = Arc::clone(&cs_c);
+                async move {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
+                    let msgs = parsed["messages"].as_array().cloned().unwrap_or_default();
+                    let last = msgs.last().cloned().unwrap_or(Value::Null);
+                    if last["role"] == "tool" {
+                        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"child wrote file\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                        return ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse.to_string());
+                    }
+                    let _ = c.fetch_add(1, Ordering::SeqCst);
+                    let args = serde_json::to_string(&json!({ "path": "approved.txt", "content": "ok-t10" })).unwrap();
+                    let chunk = json!({
+                        "choices": [{
+                            "delta": {
+                                "tool_calls": [{
+                                    "index": 0,
+                                    "id": "tc_child_write_1",
+                                    "type": "function",
+                                    "function": { "name": "write_file", "arguments": args }
+                                }]
+                            },
+                            "finish_reason": "tool_calls"
+                        }]
+                    });
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        core.providers
+            .upsert_provider(
+                &json!({
+                    "id": "openai",
+                    "name": "OpenAI",
+                    "apiType": "openai",
+                    "apiKey": "sk-test-t10",
+                    "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+                    "enable": true,
+                    "custom": false,
+                }),
+                None,
+            )
+            .unwrap();
+
+        // Parent in Code mode with `default` permission mode so spawned child prompts for write_file approval!
+        let parent_sid = core
+            .handle_route(
+                "sessions.create",
+                &json!({
+                    "title": "T10 Parent",
+                    "projectDir": ws_dir.to_string_lossy(),
+                    "providerId": "openai",
+                    "modelId": "gpt-4o",
+                    "toolModeOverride": "code",
+                    "permissionMode": "default",
+                }),
+                1,
+            )
+            .await
+            .unwrap()["session"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 1. Create idle branch WITHOUT prompt (name=demo -> status=idle, lastTurnSeq=0)
+        let branch = core
+            .tools
+            .execute_builtin_tool(&parent_sid, None, "branch", &json!({ "action": "create", "name": "demo" }))
+            .await
+            .unwrap();
+        let idle_did = branch["delegationId"].as_str().unwrap().to_string();
+        assert_eq!(branch["status"], "idle");
+        let before_idle = core
+            .handle_route(
+                "orchestration.liveDelegation.inspect",
+                &json!({ "parentSessionId": parent_sid, "delegationId": idle_did }),
+                1,
+            )
+            .await
+            .unwrap();
+        let initial_rev = before_idle.pointer("/delegation/delegation/revision").unwrap().as_i64().unwrap();
+        assert_eq!(before_idle.pointer("/delegation/delegation/status"), Some(&json!("idle")));
+        assert_eq!(before_idle.pointer("/delegation/delegation/lastTurnSeq"), Some(&json!(0)));
+
+        // Calling member_approval_allow and member_approval_reject on idle branch with missing toolCallId
+        // MUST return ok=false, isError=true, resumed=false AND leave status=idle & revision UNCHANGED!
+        let allow_idle = core
+            .tools
+            .execute_builtin_tool(
+                &parent_sid,
+                None,
+                "member_approval_allow",
+                &json!({ "delegationId": idle_did, "toolCallId": "missing" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(allow_idle["ok"], json!(false));
+        assert_eq!(allow_idle["isError"], json!(true));
+        assert_eq!(allow_idle["resumed"], json!(false));
+        assert_eq!(allow_idle["approved"], json!(false));
+        assert_eq!(allow_idle["rejected"], json!(false));
+        assert_eq!(allow_idle["reason"], json!("no_pending_approval"));
+
+        let reject_idle = core
+            .tools
+            .execute_builtin_tool(
+                &parent_sid,
+                None,
+                "member_approval_reject",
+                &json!({ "delegationId": idle_did, "toolCallId": "missing" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reject_idle["ok"], json!(false));
+        assert_eq!(reject_idle["isError"], json!(true));
+        assert_eq!(reject_idle["resumed"], json!(false));
+        assert_eq!(reject_idle["approved"], json!(false));
+        assert_eq!(reject_idle["rejected"], json!(false));
+        assert_eq!(reject_idle["reason"], json!("no_pending_approval"));
+
+        let after_idle = core
+            .handle_route(
+                "orchestration.liveDelegation.inspect",
+                &json!({ "parentSessionId": parent_sid, "delegationId": idle_did }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(after_idle.pointer("/delegation/delegation/status"), Some(&json!("idle")));
+        assert_eq!(
+            after_idle.pointer("/delegation/delegation/revision").unwrap().as_i64().unwrap(),
+            initial_rev,
+            "idle branch revision MUST NOT change on rejected/unmatched approval calls"
+        );
+
+        // Direct guard check on SessionService::record_member_approval_event for idle branch
+        assert!(
+            core.sessions
+                .record_member_approval_event(&parent_sid, &idle_did, true, None)
+                .is_err(),
+            "record_member_approval_event must refuse mutating an idle delegation"
+        );
+
+        // 2. Spawn a REAL child delegation that pauses awaiting write_file permission!
+        let spawned = core
+            .tools
+            .execute_builtin_tool(
+                &parent_sid,
+                None,
+                "agent",
+                &json!({ "action": "spawn", "title": "Writer", "prompt": "Write approved.txt" }),
+            )
+            .await
+            .unwrap();
+        let active_did = spawned["delegationId"].as_str().unwrap().to_string();
+        let child_sid = spawned["childSessionId"].as_str().unwrap().to_string();
+
+        // Wait until child enters pending permission wait for `tc_child_write_1`
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut perm_ready = false;
+        while std::time::Instant::now() < deadline {
+            if events.lock().unwrap().iter().any(|(n, p)| {
+                n == "chat.stream.updated"
+                    && p["sessionId"] == child_sid
+                    && p["blocks"].as_array().is_some_and(|blks| {
+                        blks.iter().any(|b| {
+                            b.get("action_type").and_then(Value::as_str)
+                                == Some("tool_call_permission")
+                                && b.pointer("/tool_call/id").and_then(Value::as_str)
+                                    == Some("tc_child_write_1")
+                        })
+                    })
+            }) {
+                perm_ready = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(perm_ready, "child delegation must pause on pending write_file permission");
+
+        let rev_before_real = core
+            .handle_route(
+                "orchestration.liveDelegation.inspect",
+                &json!({ "parentSessionId": parent_sid, "delegationId": active_did }),
+                1,
+            )
+            .await
+            .unwrap()
+            .pointer("/delegation/delegation/revision")
+            .unwrap()
+            .as_i64()
+            .unwrap();
+
+        // Wrong toolCallId while a DIFFERENT approval is pending -> `not_found`, revision untouched!
+        let wrong_id = core
+            .tools
+            .execute_builtin_tool(
+                &parent_sid,
+                None,
+                "member_approval_allow",
+                &json!({ "delegationId": active_did, "toolCallId": "wrong-id" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(wrong_id["ok"], json!(false));
+        assert_eq!(wrong_id["isError"], json!(true));
+        assert_eq!(wrong_id["resumed"], json!(false));
+        assert_eq!(wrong_id["reason"], json!("not_found"));
+        let rev_after_wrong = core
+            .handle_route(
+                "orchestration.liveDelegation.inspect",
+                &json!({ "parentSessionId": parent_sid, "delegationId": active_did }),
+                1,
+            )
+            .await
+            .unwrap()
+            .pointer("/delegation/delegation/revision")
+            .unwrap()
+            .as_i64()
+            .unwrap();
+        assert_eq!(rev_after_wrong, rev_before_real);
+
+        // Real toolCallId -> resolves EXACTLY ONCE, resumes child, writes file, bumps revision by 1!
+        let resolved = core
+            .tools
+            .execute_builtin_tool(
+                &parent_sid,
+                None,
+                "member_approval_allow",
+                &json!({ "delegationId": active_did, "toolCallId": "tc_child_write_1" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resolved["ok"], json!(true));
+        assert_eq!(resolved["isError"], json!(false));
+        assert_eq!(resolved["resumed"], json!(true));
+        assert_eq!(resolved["approved"], json!(true));
+        let rev_after_resolved = resolved
+            .pointer("/delegation/revision")
+            .unwrap()
+            .as_i64()
+            .unwrap();
+        assert_eq!(rev_after_resolved, rev_before_real + 1);
+
+        // Duplicate decision on the SAME toolCallId -> `already_resolved`, revision unchanged!
+        let dup = core
+            .tools
+            .execute_builtin_tool(
+                &parent_sid,
+                None,
+                "member_approval_reject",
+                &json!({ "delegationId": active_did, "toolCallId": "tc_child_write_1" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dup["ok"], json!(false));
+        assert_eq!(dup["isError"], json!(true));
+        assert_eq!(dup["resumed"], json!(false));
+        assert_eq!(dup["reason"], json!("already_resolved"));
+        let rev_after_dup = core
+            .handle_route(
+                "orchestration.liveDelegation.inspect",
+                &json!({ "parentSessionId": parent_sid, "delegationId": active_did }),
+                1,
+            )
+            .await
+            .unwrap()
+            .pointer("/delegation/delegation/revision")
+            .unwrap()
+            .as_i64()
+            .unwrap();
+        assert_eq!(rev_after_dup, rev_after_resolved);
+
+        // Confirm child actually completed and wrote the approved file!
+        let done_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < done_deadline {
+            if events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(n, p)| n == "chat.stream.completed" && p["sessionId"] == child_sid)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            std::fs::read_to_string(ws_dir.join("approved.txt")).unwrap(),
+            "ok-t10"
+        );
+
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn b05_structured_tool_failure_propagates_to_message_blocks_and_trace_without_secret_leak() {
+        use axum::routing::post;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, events) = make_test_core(tmp.path());
+
+        let tool_invocations = Arc::new(AtomicUsize::new(0));
+        let ti_c = Arc::clone(&tool_invocations);
+        core.chat.set_tool_executor(Arc::new(move |_sid, call_id, _name, _args| {
+            let calls = Arc::clone(&ti_c);
+            Box::pin(async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                match call_id.as_str() {
+                    "tc_type_partial" => Ok(json!({
+                        "ok": false,
+                        "isError": true,
+                        "status": "partial",
+                        "typed": 2,
+                        "requestedLength": 5,
+                        "actualLength": 2,
+                        "expectedLength": 5,
+                        "actual": "12",
+                        "expected": "12345",
+                        "reason": "maxlength_or_truncated",
+                        "summary": "yo_browser_type failed [partial] (maxlength_or_truncated): typed 2/5 chars into input (actualLength=2, expectedLength=5)",
+                        "error": "yo_browser_type failed [partial] (maxlength_or_truncated)",
+                    })
+                    .to_string()),
+                    "tc_type_password_fail" => Ok(json!({
+                        "ok": false,
+                        "isError": true,
+                        "status": "not_written",
+                        "typed": 0,
+                        "requestedLength": 14,
+                        "actualLength": 0,
+                        "expectedLength": 14,
+                        "actual": Value::Null,
+                        "expected": Value::Null,
+                        "sensitive": true,
+                        "redacted": true,
+                        "reason": "readonly_or_disabled",
+                        "summary": "yo_browser_type failed [not_written] (readonly_or_disabled): typed 0/14 chars into input (actualLength=0, expectedLength=14)",
+                        "error": "yo_browser_type failed [not_written] (readonly_or_disabled)",
+                    })
+                    .to_string()),
+                    _ => Ok(json!({
+                        "ok": true,
+                        "isError": false,
+                        "status": "written",
+                        "typed": 3,
+                        "requestedLength": 3,
+                        "actualLength": 3,
+                        "expectedLength": 3,
+                        "summary": "yo_browser_type wrote 3/3 chars into input (actualLength=3, expectedLength=3)",
+                    })
+                    .to_string()),
+                }
+            })
+        }));
+
+        let captured_reqs = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let cr_c = Arc::clone(&captured_reqs);
+        let mock_app = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(move |body: String| {
+                let reqs = Arc::clone(&cr_c);
+                async move {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
+                    reqs.lock().unwrap().push(parsed.clone());
+                    let msgs = parsed["messages"].as_array().cloned().unwrap_or_default();
+                    let last = msgs.last().cloned().unwrap_or(Value::Null);
+                    if last["role"] == "tool" {
+                        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Observed failure\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                        return ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse.to_string());
+                    }
+                    let chunk = json!({
+                        "choices": [{
+                            "delta": {
+                                "tool_calls": [
+                                    { "index": 0, "id": "tc_type_partial", "type": "function", "function": { "name": "yo_browser_type", "arguments": "{\"text\":\"12345\"}" } },
+                                    { "index": 1, "id": "tc_type_password_fail", "type": "function", "function": { "name": "yo_browser_type", "arguments": "{\"text\":\"SuperSecret!99\"}" } },
+                                    { "index": 2, "id": "tc_type_ok", "type": "function", "function": { "name": "yo_browser_type", "arguments": "{\"text\":\"abc\"}" } }
+                                ]
+                            },
+                            "finish_reason": "tool_calls"
+                        }]
+                    });
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        core.providers
+            .upsert_provider(
+                &json!({
+                    "id": "openai",
+                    "name": "OpenAI",
+                    "apiType": "openai",
+                    "apiKey": "sk-test-b05",
+                    "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+                    "enable": true,
+                    "custom": false,
+                }),
+                None,
+            )
+            .unwrap();
+
+        let sid = core
+            .handle_route(
+                "sessions.create",
+                &json!({ "title": "B05 Test", "providerId": "openai", "modelId": "gpt-4o" }),
+                1,
+            )
+            .await
+            .unwrap()["session"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let sent = core
+            .handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "Type into inputs" }), 1)
+            .await
+            .unwrap();
+        let msg_id = sent["messageId"].as_str().unwrap().to_string();
+        assert_eq!(wait_for_chat_terminal(&events, &msg_id).await.0, "chat.stream.completed");
+
+        // Never auto-retry failed yo_browser_type: exactly 3 tool invocations for 3 tool calls!
+        assert_eq!(tool_invocations.load(Ordering::SeqCst), 3);
+
+        // 1. Model follow-up request receives full structured JSON (`partial`, lengths, reason) without raw password!
+        {
+            let reqs = captured_reqs.lock().unwrap();
+            assert_eq!(reqs.len(), 2);
+            let tool_msgs: Vec<Value> = reqs[1]["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] == "tool")
+                .cloned()
+                .collect();
+            assert_eq!(tool_msgs.len(), 3);
+            let partial_payload: Value =
+                serde_json::from_str(tool_msgs[0]["content"].as_str().unwrap()).unwrap();
+            assert_eq!(partial_payload["ok"], json!(false));
+            assert_eq!(partial_payload["isError"], json!(true));
+            assert_eq!(partial_payload["status"], json!("partial"));
+            assert_eq!(partial_payload["actualLength"], json!(2));
+            assert_eq!(partial_payload["expectedLength"], json!(5));
+            assert_eq!(partial_payload["reason"], json!("maxlength_or_truncated"));
+
+            let pw_raw = tool_msgs[1]["content"].as_str().unwrap();
+            assert!(!pw_raw.contains("SuperSecret!99"));
+            let pw_payload: Value = serde_json::from_str(pw_raw).unwrap();
+            assert_eq!(pw_payload["redacted"], json!(true));
+            assert_eq!(pw_payload["status"], json!("not_written"));
+        }
+
+        // 2. Persisted `deepchat_messages` blocks mark BOTH failures as `"error"` and the good one as `"success"`!
+        let msg = core.sessions.get_message(&msg_id).unwrap().unwrap();
+        let blks: Vec<Value> = serde_json::from_str(msg["content"].as_str().unwrap()).unwrap();
+        let find_blk = |id: &str| {
+            blks.iter()
+                .find(|b| b.pointer("/tool_call/id").and_then(Value::as_str) == Some(id))
+                .unwrap()
+        };
+        assert_eq!(find_blk("tc_type_partial")["status"], json!("error"));
+        assert_eq!(find_blk("tc_type_password_fail")["status"], json!("error"));
+        assert_eq!(find_blk("tc_type_ok")["status"], json!("success"));
+
+        // 3. `deepchat_tape_entries` Error filter finds BOTH failures, marks `isError=true`, `status=error`,
+        //    NEVER says `"succeeded"`, and NEVER leaks the password!
+        let err_tape = core
+            .handle_route(
+                "sessions.listTapeInspectorPage",
+                &json!({ "sessionId": sid, "mode": "tail", "filters": { "kinds": ["tool_result"], "errorsOnly": true } }),
+                1,
+            )
+            .await
+            .unwrap();
+        let err_records = err_tape["records"].as_array().unwrap();
+        assert_eq!(err_records.len(), 2, "Trace Inspector Error filter must find both failed yo_browser_type calls");
+        for rec in err_records {
+            assert_eq!(rec.pointer("/facts/isError"), Some(&json!(true)));
+            assert_eq!(rec.pointer("/facts/status"), Some(&json!("error")));
+            let preview = rec.pointer("/facts/contentPreview").and_then(Value::as_str).unwrap_or("");
+            assert!(
+                !preview.contains("succeeded"),
+                "failed trace preview must NOT say succeeded: {preview}"
+            );
+            assert!(
+                !preview.contains("SuperSecret!99"),
+                "trace preview must NEVER leak raw password: {preview}"
+            );
+        }
+
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn t11_tools_list_definitions_resolves_draft_mode_agent_and_model_context() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = make_test_core(tmp.path());
+
+        let extract_names = |res: &Value| -> Vec<String> {
+            res["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str).map(String::from))
+                .collect()
+        };
+
+        // 1. Draft Code mode (no conversationId) -> exposes all 5 orchestration tools + exec + process
+        let code_res = core
+            .handle_route("tools.listDefinitions", &json!({ "toolMode": "code" }), 1)
+            .await
+            .unwrap();
+        let code_names = extract_names(&code_res);
+        for expected in [
+            "agent",
+            "branch",
+            "goal_update",
+            "member_approval_allow",
+            "member_approval_reject",
+            "exec",
+            "process",
+            "write_file",
+            "read_file",
+        ] {
+            assert!(
+                code_names.contains(&expected.to_string()),
+                "draft code mode missing `{expected}` in {code_names:?}"
+            );
+        }
+
+        // 2. Draft Agent mode -> includes exec/process, excludes orchestration tools
+        let agent_res = core
+            .handle_route("tools.listDefinitions", &json!({ "toolMode": "agent" }), 1)
+            .await
+            .unwrap();
+        let agent_names = extract_names(&agent_res);
+        assert!(agent_names.contains(&"exec".to_string()));
+        assert!(agent_names.contains(&"process".to_string()));
+        assert!(!agent_names.contains(&"agent".to_string()));
+        assert!(!agent_names.contains(&"branch".to_string()));
+        assert!(!agent_names.contains(&"goal_update".to_string()));
+        assert!(!agent_names.contains(&"member_approval_allow".to_string()));
+        assert!(!agent_names.contains(&"member_approval_reject".to_string()));
+
+        // 3. Draft Minimal mode -> excludes exec, process, write_file, edit_text, and orchestration tools
+        let minimal_res = core
+            .handle_route("tools.listDefinitions", &json!({ "toolMode": "minimal" }), 1)
+            .await
+            .unwrap();
+        let minimal_names = extract_names(&minimal_res);
+        assert!(minimal_names.contains(&"read_file".to_string()));
+        assert!(minimal_names.contains(&"ask_user".to_string()));
+        for disallowed in [
+            "exec",
+            "process",
+            "write_file",
+            "edit_text",
+            "agent",
+            "branch",
+            "goal_update",
+            "member_approval_allow",
+            "member_approval_reject",
+        ] {
+            assert!(
+                !minimal_names.contains(&disallowed.to_string()),
+                "draft minimal mode must exclude `{disallowed}`"
+            );
+        }
+
+        // 4. Draft Code mode with ACP chatMode -> excludes orchestration tools
+        let acp_res = core
+            .handle_route(
+                "tools.listDefinitions",
+                &json!({ "toolMode": "code", "chatMode": "acp agent" }),
+                1,
+            )
+            .await
+            .unwrap();
+        let acp_names = extract_names(&acp_res);
+        assert!(!acp_names.contains(&"agent".to_string()));
+        assert!(!acp_names.contains(&"branch".to_string()));
+
+        // 5. Draft without explicit toolMode falls back to model_configs `defaultToolMode`
+        schema::with_main_db(&core.storage, &core.main_db_handle, |conn| {
+            let now = schema::now_ms();
+            conn.execute(
+                "INSERT OR REPLACE INTO model_configs (cache_key, provider_id, model_id, source, config_json, created_at, updated_at) VALUES (?1, ?2, ?3, 'custom', ?4, ?5, ?5)",
+                rusqlite::params!["openai:gpt-coder", "openai", "gpt-coder", r#"{"defaultToolMode":"code"}"#, now],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let model_default_res = core
+            .handle_route(
+                "tools.listDefinitions",
+                &json!({ "providerId": "openai", "modelId": "gpt-coder" }),
+                1,
+            )
+            .await
+            .unwrap();
+        let model_default_names = extract_names(&model_default_res);
+        assert!(model_default_names.contains(&"agent".to_string()));
+        assert!(model_default_names.contains(&"branch".to_string()));
+
+        // 6. Draft disabledAgentTools canonical filtering (`exec_stop` -> `process`)
+        let filtered_res = core
+            .handle_route(
+                "tools.listDefinitions",
+                &json!({ "toolMode": "code", "disabledAgentTools": ["exec_stop", "read_file"] }),
+                1,
+            )
+            .await
+            .unwrap();
+        let filtered_names = extract_names(&filtered_res);
+        assert!(!filtered_names.contains(&"process".to_string()));
+        assert!(!filtered_names.contains(&"read_file".to_string()));
+        assert!(filtered_names.contains(&"agent".to_string()));
+
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn t13_pending_ask_user_persists_and_recovers_idempotently_across_restart() {
+        use axum::routing::post;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let step_counter = Arc::new(AtomicUsize::new(0));
+        let sc_c = Arc::clone(&step_counter);
+        let mock_app = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(move |body: String| {
+                let c = Arc::clone(&sc_c);
+                async move {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
+                    let msgs = parsed["messages"].as_array().cloned().unwrap_or_default();
+                    let last = msgs.last().cloned().unwrap_or(Value::Null);
+                    let user_first = msgs
+                        .iter()
+                        .find(|m| m["role"] == "user")
+                        .and_then(|m| m["content"].as_str())
+                        .unwrap_or("");
+                    if last["role"] == "tool" {
+                        if user_first == "HANG_AFTER_SUBMIT" {
+                            // Hold stream open indefinitely to simulate crash AFTER user submits answer!
+                            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                        }
+                        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Got your choice\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                        return ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse.to_string());
+                    }
+                    let _ = c.fetch_add(1, Ordering::SeqCst);
+                    let args = serde_json::to_string(&json!({
+                        "questions": [{
+                            "id": "fruit",
+                            "header": "Fruit Choice",
+                            "question": "Pick Plum or Lime",
+                            "options": [{ "label": "Plum" }, { "label": "Lime" }],
+                            "multiSelect": false,
+                            "allowCustom": true
+                        }]
+                    }))
+                    .unwrap();
+                    let chunk = json!({
+                        "choices": [{
+                            "delta": {
+                                "tool_calls": [{
+                                    "index": 0,
+                                    "id": "tc_ask_fruit",
+                                    "type": "function",
+                                    "function": { "name": "ask_user", "arguments": args }
+                                }]
+                            },
+                            "finish_reason": "tool_calls"
+                        }]
+                    });
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let boot_core = |dir: &std::path::Path| {
+            let events: Arc<std::sync::Mutex<Vec<(String, Value)>>> =
+                Arc::new(std::sync::Mutex::new(Vec::new()));
+            let ev_sink = Arc::clone(&events);
+            let storage = Arc::new(StorageRuntime::start_in_process(dir.to_path_buf()).unwrap());
+            let infra = Arc::new(InfraServices::new(
+                storage.user_data_dir.clone(),
+                None,
+                Arc::new(|_| {}),
+                Arc::new(|_| {}),
+            ));
+            let core = Arc::new(
+                DeepChatCore::new(
+                    storage,
+                    infra,
+                    None,
+                    None,
+                    "1.2.1".into(),
+                    Arc::new(move |name, payload| {
+                        ev_sink.lock().unwrap().push((name, payload));
+                    }),
+                )
+                .unwrap(),
+            );
+            (core, events)
+        };
+
+        fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) {
+            std::fs::create_dir_all(dst).unwrap();
+            for entry in std::fs::read_dir(src).unwrap().flatten() {
+                let path = entry.path();
+                let target = dst.join(entry.file_name());
+                if path.is_dir() {
+                    copy_dir_recursive(&path, &target);
+                } else if path.is_file() {
+                    let _ = std::fs::copy(&path, &target);
+                }
+            }
+        }
+        let snapshot_db_dir = |src_core: &DeepChatCore, src_dir: &std::path::Path, dst_dir: &std::path::Path| {
+            let _ = schema::with_main_db(&src_core.storage, &src_core.main_db_handle, |conn| {
+                let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+                Ok(())
+            });
+            copy_dir_recursive(src_dir, dst_dir);
+        };
+
+        // === Boot 1: Ask Plum or Lime, verify durable persistence on disk, then snapshot crash state ===
+        let (core1, events1) = boot_core(&data_dir);
+        core1
+            .providers
+            .upsert_provider(
+                &json!({
+                    "id": "openai",
+                    "name": "OpenAI",
+                    "apiType": "openai",
+                    "apiKey": "sk-test-t13",
+                    "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+                    "enable": true,
+                    "custom": false,
+                }),
+                None,
+            )
+            .unwrap();
+
+        let sid_waiting = core1
+            .handle_route(
+                "sessions.create",
+                &json!({ "title": "T13 Waiting", "providerId": "openai", "modelId": "gpt-4o" }),
+                1,
+            )
+            .await
+            .unwrap()["session"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let sent = core1
+            .handle_route("chat.sendMessage", &json!({ "sessionId": sid_waiting, "content": "Ask me fruit" }), 1)
+            .await
+            .unwrap();
+        let msg_waiting = sent["messageId"].as_str().unwrap().to_string();
+
+        // Wait until `question_request` is emitted and persisted on disk while turn is awaiting input
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut saw_q = false;
+        while std::time::Instant::now() < deadline {
+            if events1.lock().unwrap().iter().any(|(n, p)| {
+                n == "chat.stream.updated"
+                    && p["sessionId"] == sid_waiting
+                    && p["blocks"].as_array().is_some_and(|blks| {
+                        blks.iter().any(|b| {
+                            b.get("action_type").and_then(Value::as_str)
+                                == Some("question_request")
+                                && b["status"] == "pending"
+                        })
+                    })
+            }) {
+                saw_q = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(saw_q, "ask_user must emit pending question_request");
+
+        // Verify BEFORE restart: pending question snapshot is ALREADY durably written in SQLite!
+        let persisted_live = core1.sessions.get_message(&msg_waiting).unwrap().unwrap();
+        assert_eq!(persisted_live["status"], json!("pending"));
+        let live_blks: Vec<Value> =
+            serde_json::from_str(persisted_live["content"].as_str().unwrap()).unwrap();
+        assert!(
+            live_blks.iter().any(|b| {
+                b["action_type"] == "question_request"
+                    && b["status"] == "pending"
+                    && b["content"].as_str().is_some_and(|s| s.contains("Plum"))
+                    && b.pointer("/extra/needsUserAction") == Some(&json!(true))
+                    && b.pointer("/extra/interactionStatus") == Some(&json!("pending"))
+            }),
+            "pending ask_user snapshot must be persisted to SQLite BEFORE restart: {live_blks:?}"
+        );
+
+        // Snapshot exact on-disk crash state while `core1` is still paused waiting for user input!
+        let crash_dir_1 = tmp.path().join("data-crash-waiting");
+        snapshot_db_dir(&core1, &data_dir, &crash_dir_1);
+        core1.chat.cancel_session_stream(&sid_waiting);
+        core1.shutdown_async().await;
+
+        // === Boot 2: Fresh DeepChatCore on crash snapshot -> reconciles interrupted ask_user cleanly & idempotently ===
+        let calls_before_restart = step_counter.load(Ordering::SeqCst);
+        let (core2, _events2) = boot_core(&crash_dir_1);
+        // Reopen twice to prove strict idempotency!
+        let restored1 = core2
+            .handle_route("sessions.restore", &json!({ "sessionId": sid_waiting }), 1)
+            .await
+            .unwrap();
+        let restored2 = core2
+            .handle_route("sessions.listMessagesPage", &json!({ "sessionId": sid_waiting }), 1)
+            .await
+            .unwrap();
+        assert_eq!(restored1["messages"], restored2["messages"]);
+
+        // Zero automatic replay of prior model/tool turns!
+        assert_eq!(step_counter.load(Ordering::SeqCst), calls_before_restart);
+
+        let msgs = restored2["messages"].as_array().unwrap();
+        let assistant = msgs.iter().find(|m| m["id"] == msg_waiting).unwrap();
+        assert_eq!(
+            assistant["status"],
+            json!("error"),
+            "stale pending ask_user assistant row must converge to `error`"
+        );
+        let meta: Value = serde_json::from_str(assistant["metadata"].as_str().unwrap()).unwrap();
+        assert_eq!(meta["runOutcome"], json!("interrupted"));
+        assert_eq!(meta["recoverable"], json!(true));
+
+        let blks: Vec<Value> =
+            serde_json::from_str(assistant["content"].as_str().unwrap()).unwrap();
+        let q_blk = blks
+            .iter()
+            .find(|b| b["action_type"] == "question_request")
+            .expect("question snapshot must be preserved after restart");
+        assert_eq!(q_blk["status"], json!("error"));
+        assert!(q_blk["content"].as_str().unwrap().contains("Plum"));
+        assert_eq!(q_blk.pointer("/extra/needsUserAction"), Some(&json!(false)));
+        assert_eq!(q_blk.pointer("/extra/interrupted"), Some(&json!(true)));
+        assert_eq!(q_blk.pointer("/extra/recoverable"), Some(&json!(true)));
+        assert_eq!(q_blk.pointer("/extra/questionResolution"), Some(&json!("interrupted")));
+
+        // Exactly 1 idempotent recovery error block (for UI Retry button)
+        let err_blks: Vec<&Value> = blks
+            .iter()
+            .filter(|b| b["type"] == "error" && b.pointer("/extra/interrupted") == Some(&json!(true)))
+            .collect();
+        assert_eq!(err_blks.len(), 1);
+        assert_eq!(err_blks[0].pointer("/extra/retryable"), Some(&json!(true)));
+
+        // Exactly 1 `tool_call` and 1 terminal interrupted `tool_result` in trace (idempotent!)
+        let tape_calls = core2
+            .handle_route(
+                "sessions.listTapeInspectorPage",
+                &json!({ "sessionId": sid_waiting, "mode": "tail", "filters": { "kinds": ["tool_call"] } }),
+                1,
+            )
+            .await
+            .unwrap();
+        let tape_results = core2
+            .handle_route(
+                "sessions.listTapeInspectorPage",
+                &json!({ "sessionId": sid_waiting, "mode": "tail", "filters": { "kinds": ["tool_result"] } }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(tape_calls["records"].as_array().unwrap().len(), 1);
+        let res_recs = tape_results["records"].as_array().unwrap();
+        assert_eq!(res_recs.len(), 1);
+        assert_eq!(res_recs[0].pointer("/facts/isError"), Some(&json!(true)));
+        assert_eq!(res_recs[0].pointer("/facts/status"), Some(&json!("interrupted")));
+        assert!(
+            res_recs[0]
+                .pointer("/facts/contentPreview")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .contains("Interrupted before user answered")
+        );
+
+        // === Boot 2b: Crash AFTER user submits answer -> preserves answer & does NOT duplicate tool_result! ===
+        let sid_post = core2
+            .handle_route(
+                "sessions.create",
+                &json!({ "title": "T13 Post Submit", "providerId": "openai", "modelId": "gpt-4o" }),
+                1,
+            )
+            .await
+            .unwrap()["session"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let sent_post = core2
+            .handle_route("chat.sendMessage", &json!({ "sessionId": sid_post, "content": "HANG_AFTER_SUBMIT" }), 1)
+            .await
+            .unwrap();
+        let mid_post = sent_post["messageId"].as_str().unwrap().to_string();
+
+        // Wait until ask_user is pending, then submit "Plum"!
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < dl {
+            let cur = core2.sessions.get_message(&mid_post).unwrap().unwrap();
+            if cur["content"].as_str().unwrap_or("").contains("question_request") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let ans = core2
+            .handle_route(
+                "chat.respondToolInteraction",
+                &json!({
+                    "sessionId": sid_post,
+                    "messageId": mid_post,
+                    "toolCallId": "tc_ask_fruit",
+                    "response": { "kind": "question_option", "optionLabel": "Plum" }
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(ans["resumed"], json!(true));
+
+        // Wait until answered snapshot is persisted on disk while model hangs on follow-up
+        let dl2 = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < dl2 {
+            let cur = core2.sessions.get_message(&mid_post).unwrap().unwrap();
+            if cur["content"].as_str().unwrap_or("").contains("replied") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let crash_dir_2 = tmp.path().join("data-crash-post-submit");
+        snapshot_db_dir(&core2, &crash_dir_1, &crash_dir_2);
+        core2.chat.cancel_session_stream(&sid_post);
+        core2.shutdown_async().await;
+
+        // === Boot 3: Restart after submission -> answer preserved, 1 tool_result (success), turn error/retryable ===
+        let (core3, _events3) = boot_core(&crash_dir_2);
+        let restored_post = core3
+            .handle_route("sessions.restore", &json!({ "sessionId": sid_post }), 1)
+            .await
+            .unwrap();
+        let post_msg = restored_post["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == mid_post)
+            .unwrap();
+        assert_eq!(post_msg["status"], json!("error"));
+        let post_blks: Vec<Value> =
+            serde_json::from_str(post_msg["content"].as_str().unwrap()).unwrap();
+        let post_q = post_blks
+            .iter()
+            .find(|b| b["action_type"] == "question_request")
+            .unwrap();
+        assert_eq!(post_q.pointer("/extra/questionResolution"), Some(&json!("replied")));
+        assert_eq!(post_q.pointer("/extra/answerText"), Some(&json!("Plum")));
+
+        let post_tape_results = core3
+            .handle_route(
+                "sessions.listTapeInspectorPage",
+                &json!({ "sessionId": sid_post, "mode": "tail", "filters": { "kinds": ["tool_result"] } }),
+                1,
+            )
+            .await
+            .unwrap();
+        let post_recs = post_tape_results["records"].as_array().unwrap();
+        assert_eq!(
+            post_recs.len(),
+            1,
+            "post-submit restart MUST NOT duplicate ask_user tool_result"
+        );
+        assert_eq!(post_recs[0].pointer("/facts/status"), Some(&json!("success")));
+
+        core3.shutdown_async().await;
     }
 }

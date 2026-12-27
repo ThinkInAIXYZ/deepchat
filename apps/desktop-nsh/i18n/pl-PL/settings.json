@@ -1847,7 +1847,12 @@
       "credentialConfigured": "Dane uwierzytelniające skonfigurowane",
       "credentialMemoryOnly": "Te dane uwierzytelniające są przechowywane tylko w pamięci i zostaną utracone po zamknięciu DeepChat.",
       "credentialRemoveError": "Nie udało się usunąć chronionych danych uwierzytelniających",
-      "credentialSaveError": "Nie udało się zapisać chronionych danych uwierzytelniających"
+      "credentialSaveError": "Nie udało się zapisać chronionych danych uwierzytelniających",
+      "apiKeyRequiredStatus": "Wymagany klucz API",
+      "apiKeyRequiredHint": "Wprowadź prawidłowy klucz API dla {field} i zapisz, aby włączyć tę usługę.",
+      "apiKeyEmptyError": "Wprowadź klucz API dla {field}, aby kontynuować.",
+      "apiKeyPlaceholderError": "Zastąp wartość zastępczą prawdziwym kluczem API dla {field}.",
+      "apiKeyWhitespaceError": "Klucz API dla {field} nie może zawierać spacji."
     },
     "deleteServer": "Usuń serwer",
     "editServer": "Edytuj serwer",

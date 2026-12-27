@@ -358,7 +358,7 @@
       "toolMode": {
         "descriptions": {
           "agent": "Sử dụng bộ công cụ Agent tiêu chuẩn.",
-          "code": "Kết hợp các công cụ đã bật bằng mã.",
+          "code": "Mở rộng chế độ Agent với các công cụ ủy quyền, phân nhánh, theo dõi mục tiêu và phê duyệt thành viên khi phiên hỗ trợ.",
           "minimal": "Đơn giản hóa thao tác tệp và giữ các công cụ đã bật khác."
         },
         "locked": "Bạn có thể đổi chế độ sau khi phản hồi này hoàn tất.",
@@ -3440,6 +3440,11 @@
         "add": "Thêm",
         "addArg": "Thêm đối số",
         "addFolder": "Thêm thư mục",
+        "apiKeyEmptyError": "Nhập khóa API cho %{field} trước khi tiếp tục.",
+        "apiKeyPlaceholderError": "Thay thế giá trị giữ chỗ bằng khóa API thực cho %{field}.",
+        "apiKeyRequiredHint": "Nhập khóa API hợp lệ cho %{field} và lưu để bật dịch vụ này.",
+        "apiKeyRequiredStatus": "Cần khóa API",
+        "apiKeyWhitespaceError": "Khóa API cho %{field} không được chứa khoảng trắng.",
         "argPlaceholder": "Nhập giá trị đối số",
         "args": "Đối số",
         "argsPlaceholder": "Nhập một đối số trên mỗi dòng",

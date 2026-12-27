@@ -87,7 +87,7 @@
       },
       "descriptions": {
         "agent": "使用標準 Agent 工具集。",
-        "code": "透過 JavaScript 編排已啟用的工具，每個工具仍需獨立權限檢查。",
+        "code": "在 Agent 模式基礎上增加子任務委派、分支協作、目標追蹤與成員審批工具（需目前工作階段支援）。",
         "minimal": "精簡檔案操作，同時保留其他已啟用工具。"
       },
       "useModelDefault": "使用模型預設",

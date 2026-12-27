@@ -1846,7 +1846,12 @@
       "credentialConfigured": "Anmeldedaten konfiguriert",
       "credentialMemoryOnly": "Diese Anmeldedaten werden nur im Arbeitsspeicher gespeichert und gehen beim Beenden von DeepChat verloren.",
       "credentialRemoveError": "Geschützte Anmeldedaten konnten nicht entfernt werden",
-      "credentialSaveError": "Geschützte Anmeldedaten konnten nicht gespeichert werden"
+      "credentialSaveError": "Geschützte Anmeldedaten konnten nicht gespeichert werden",
+      "apiKeyRequiredStatus": "API-Schlüssel erforderlich",
+      "apiKeyRequiredHint": "Geben Sie einen gültigen API-Schlüssel für {field} ein und speichern Sie, um diesen Dienst zu aktivieren.",
+      "apiKeyEmptyError": "Geben Sie einen API-Schlüssel für {field} ein, bevor Sie fortfahren.",
+      "apiKeyPlaceholderError": "Ersetzen Sie den Platzhalter durch einen echten API-Schlüssel für {field}.",
+      "apiKeyWhitespaceError": "Der API-Schlüssel für {field} darf keine Leerzeichen enthalten."
     },
     "deleteServer": "Server löschen",
     "editServer": "Server bearbeiten",

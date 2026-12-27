@@ -87,7 +87,7 @@
       },
       "descriptions": {
         "agent": "Utiliser l’ensemble d’outils standard de l’agent.",
-        "code": "Composer les outils activés par du code.",
+        "code": "Étend le mode Agent avec des outils de délégation, de branchement, de suivi des objectifs et d’approbation des membres lorsque la session le permet.",
         "minimal": "Simplifie les opérations sur les fichiers tout en conservant les autres outils activés."
       },
       "useModelDefault": "Utiliser la valeur par défaut du modèle",

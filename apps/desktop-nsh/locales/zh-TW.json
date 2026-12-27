@@ -358,7 +358,7 @@
       "toolMode": {
         "descriptions": {
           "agent": "使用標準 Agent 工具集。",
-          "code": "透過 JavaScript 編排已啟用的工具，每個工具仍需獨立權限檢查。",
+          "code": "在 Agent 模式基礎上增加子任務委派、分支協作、目標追蹤與成員審批工具（需目前工作階段支援）。",
           "minimal": "精簡檔案操作，同時保留其他已啟用工具。"
         },
         "locked": "本次回覆結束後可切換模式。",
@@ -3440,6 +3440,11 @@
         "add": "新增",
         "addArg": "新增參數",
         "addFolder": "添加文件夾",
+        "apiKeyEmptyError": "請先輸入 %{field} 的 API 金鑰後再繼續。",
+        "apiKeyPlaceholderError": "請將預留位置替換為 %{field} 的真實 API 金鑰。",
+        "apiKeyRequiredHint": "請輸入 %{field} 的有效 API 金鑰並儲存，以啟用此服務。",
+        "apiKeyRequiredStatus": "需要 API 金鑰",
+        "apiKeyWhitespaceError": "%{field} 的 API 金鑰不可包含空白。",
         "argPlaceholder": "輸入參數值",
         "args": "參數",
         "argsPlaceholder": "每行一個參數",

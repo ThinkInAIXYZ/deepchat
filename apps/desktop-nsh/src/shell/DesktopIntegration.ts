@@ -68,6 +68,20 @@ export function installDesktopIntegration(options: DesktopIntegrationOptions = {
     }
   }
 
+  // Single-flight graceful quit so repeated Cmd+Q / Tray Quit / quitRequest events
+  // always await the same in-flight shutdownNshCore() before terminating the app.
+  let quitInFlight: Promise<void> | null = null
+  const quitGracefully = (): Promise<void> => {
+    if (!quitInFlight) {
+      quitInFlight = shutdownNshCore()
+        .catch(() => {})
+        .finally(() => {
+          Application.quit()
+        })
+    }
+    return quitInFlight
+  }
+
   // System Tray (NO floating button or floating chat window in NSH v1!)
   // Omit `onClick` so primary (left) click opens the same native tray menu as secondary (right) click.
   try {
@@ -97,7 +111,7 @@ export function installDesktopIntegration(options: DesktopIntegrationOptions = {
             {
               label: labels.quit,
               onSelect: () => {
-                void shutdownNshCore().finally(() => Application.quit())
+                void quitGracefully()
               }
             }
           ]
@@ -254,8 +268,7 @@ export function installDesktopIntegration(options: DesktopIntegrationOptions = {
     )
     cleanups.push(
       Application.on('quitRequest', async () => {
-        await shutdownNshCore().catch(() => {})
-        Application.quit()
+        await quitGracefully()
       })
     )
   } catch {

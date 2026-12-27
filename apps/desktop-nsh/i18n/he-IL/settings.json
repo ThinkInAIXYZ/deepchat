@@ -1473,7 +1473,12 @@
       "credentialConfigured": "פרטי הכניסה הוגדרו",
       "credentialMemoryOnly": "פרטי כניסה אלה נשמרים בזיכרון בלבד ויאבדו ביציאה מ-DeepChat.",
       "credentialRemoveError": "הסרת פרטי הכניסה המוגנים נכשלה",
-      "credentialSaveError": "שמירת פרטי הכניסה המוגנים נכשלה"
+      "credentialSaveError": "שמירת פרטי הכניסה המוגנים נכשלה",
+      "apiKeyRequiredStatus": "נדרש מפתח API",
+      "apiKeyRequiredHint": "הזן מפתח API תקף עבור {field} ושמור כדי להפעיל שירות זה.",
+      "apiKeyEmptyError": "הזן מפתח API עבור {field} לפני שתמשיך.",
+      "apiKeyPlaceholderError": "החלף את ערך ממלא המקום במפתח API אמיתי עבור {field}.",
+      "apiKeyWhitespaceError": "מפתח ה-API עבור {field} אינו יכול להכיל רווחים."
     },
     "deleteServer": "מחק שרת",
     "editServer": "ערוך שרת",

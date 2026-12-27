@@ -23,6 +23,114 @@ const DESTROYED_TARGET_TTL_SECS: u64 = 60;
 const RECENT_WINDOW_OPEN_TTL_MS: u64 = 4_000;
 const REDACTED_VALUE: &str = "[redacted]";
 
+fn owned_chrome_pids() -> &'static Mutex<HashSet<u32>> {
+    static PIDS: std::sync::OnceLock<Mutex<HashSet<u32>>> = std::sync::OnceLock::new();
+    PIDS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+#[cfg(unix)]
+mod unix_proc {
+    use std::ffi::c_int;
+    use std::sync::Once;
+    use std::time::{Duration, Instant};
+
+    pub const SIGTERM: c_int = 15;
+    pub const SIGKILL: c_int = 9;
+    const WNOHANG: c_int = 1;
+
+    unsafe extern "C" {
+        fn atexit(cb: extern "C" fn()) -> c_int;
+        fn kill(pid: i32, sig: c_int) -> c_int;
+        fn waitpid(pid: i32, status: *mut c_int, options: c_int) -> i32;
+    }
+
+    pub fn signal_process_group_and_pid(pid: u32, sig: c_int) {
+        if pid == 0 || pid > i32::MAX as u32 {
+            return;
+        }
+        let pid_i32 = pid as i32;
+        unsafe {
+            // Signal ONLY the dedicated Chrome process group (spawned with process_group(0))
+            // and its exact child PID — never by process name and never user Chrome.
+            let _ = kill(-pid_i32, sig);
+            let _ = kill(pid_i32, sig);
+        }
+    }
+
+    pub fn ensure_atexit_cleanup_registered() {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| unsafe {
+            let _ = atexit(cleanup_owned_chrome_on_exit);
+        });
+    }
+
+    extern "C" fn cleanup_owned_chrome_on_exit() {
+        let pids: Vec<u32> = match super::owned_chrome_pids().try_lock() {
+            Ok(mut guard) => guard.drain().collect(),
+            Err(_) => return,
+        };
+        if pids.is_empty() {
+            return;
+        }
+        for &pid in &pids {
+            signal_process_group_and_pid(pid, SIGTERM);
+        }
+        let deadline = Instant::now() + Duration::from_millis(150);
+        let mut alive = pids;
+        while !alive.is_empty() && Instant::now() < deadline {
+            alive.retain(|&pid| {
+                let mut status: c_int = 0;
+                let ret = unsafe { waitpid(pid as i32, &mut status, WNOHANG) };
+                ret == 0
+            });
+            if !alive.is_empty() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        for &pid in &alive {
+            signal_process_group_and_pid(pid, SIGKILL);
+            let mut status: c_int = 0;
+            let _ = unsafe { waitpid(pid as i32, &mut status, 0) };
+        }
+    }
+}
+
+fn terminate_and_reap_child(mut child: Child) {
+    let pid = child.id();
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        if let Ok(mut pids) = owned_chrome_pids().lock() {
+            pids.remove(&pid);
+        }
+        return;
+    }
+    #[cfg(unix)]
+    {
+        unix_proc::signal_process_group_and_pid(pid, unix_proc::SIGTERM);
+        let deadline = Instant::now() + Duration::from_millis(300);
+        let mut exited = false;
+        while Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !exited {
+            unix_proc::signal_process_group_and_pid(pid, unix_proc::SIGKILL);
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    if let Ok(mut pids) = owned_chrome_pids().lock() {
+        pids.remove(&pid);
+    }
+}
+
 #[derive(Debug, Clone)]
 struct BrowserRuntime {
     debug_port: u16,
@@ -140,6 +248,8 @@ struct TypeClassification {
     status: &'static str, // "written" | "not_written" | "partial" | "rewritten" | "unverifiable"
     typed: usize,
     requested_length: usize,
+    expected_length: usize,
+    actual_length: Option<usize>,
     expected: Option<String>,
     actual: Option<String>,
     value_changed: bool,
@@ -151,12 +261,51 @@ struct TypeClassification {
 }
 
 impl TypeClassification {
+    /// Builds a concise summary that NEVER includes raw expected/actual field text
+    /// (safe for password and other sensitive inputs).
+    fn safe_summary(&self) -> String {
+        let reason_part = self
+            .reason
+            .as_deref()
+            .map(|r| format!(" ({r})"))
+            .unwrap_or_default();
+        let len_part = match self.actual_length {
+            Some(act_len) => format!(
+                "actualLength={act_len}, expectedLength={}",
+                self.expected_length
+            ),
+            None => format!(
+                "actualLength=unknown, expectedLength={}",
+                self.expected_length
+            ),
+        };
+        if self.ok {
+            format!(
+                "yo_browser_type wrote {}/{} chars into {} ({len_part})",
+                self.typed, self.requested_length, self.target_tag
+            )
+        } else {
+            format!(
+                "yo_browser_type failed [{}]{reason_part}: typed {}/{} chars into {} ({len_part})",
+                self.status, self.typed, self.requested_length, self.target_tag
+            )
+        }
+    }
+
     fn to_json(&self) -> Value {
+        let summary = self.safe_summary();
         let mut obj = serde_json::Map::new();
         obj.insert("ok".into(), json!(self.ok));
+        obj.insert("isError".into(), json!(!self.ok));
         obj.insert("status".into(), json!(self.status));
         obj.insert("typed".into(), json!(self.typed));
         obj.insert("requestedLength".into(), json!(self.requested_length));
+        obj.insert("expectedLength".into(), json!(self.expected_length));
+        if let Some(act_len) = self.actual_length {
+            obj.insert("actualLength".into(), json!(act_len));
+        } else {
+            obj.insert("actualLength".into(), Value::Null);
+        }
         if let Some(ref exp) = self.expected {
             obj.insert("expected".into(), json!(exp));
         } else {
@@ -178,6 +327,10 @@ impl TypeClassification {
         }
         if let Some(ref reason) = self.reason {
             obj.insert("reason".into(), json!(reason));
+        }
+        obj.insert("summary".into(), json!(summary));
+        if !self.ok {
+            obj.insert("error".into(), json!(summary));
         }
         obj.insert("targetTag".into(), json!(self.target_tag));
         Value::Object(obj)
@@ -314,6 +467,7 @@ fn classify_type_outcome(
     } else {
         expected_text.clone()
     };
+    let expected_full_len = expected_full_raw.chars().count();
 
     let redact_opt = |val: Option<&str>| -> Option<String> {
         if is_sensitive {
@@ -336,6 +490,8 @@ fn classify_type_outcome(
             status,
             typed,
             requested_length: requested_len,
+            expected_length: expected_full_len,
+            actual_length: actual_raw.map(|s| s.chars().count()),
             expected: redact_opt(Some(&expected_full_raw)),
             actual: redact_opt(actual_raw),
             value_changed,
@@ -2802,10 +2958,16 @@ impl DiscoveredProfile {
 struct StagedImport {
     created_at: i64,
     profile: DiscoveredProfile,
-    cookie_count: usize,
+    skipped_empty: usize,
     skipped_expired: usize,
     skipped_partitioned: usize,
     cookies: Vec<Value>,
+}
+
+struct ImportCdpLease {
+    cdp: CdpConnection,
+    close_ws_on_release: bool,
+    close_target_id: Option<String>,
 }
 
 /// Pure-Rust External Chromium CDP Browser Service (zero bundled Chromium / zero Node daemon).
@@ -2818,6 +2980,8 @@ pub struct BrowserService {
     launch_lock: AsyncMutex<()>,
     child: Mutex<Option<Child>>,
     staged_imports: Mutex<HashMap<String, StagedImport>>,
+    #[cfg(test)]
+    import_home_override: Mutex<Option<PathBuf>>,
 }
 
 impl Drop for BrowserService {
@@ -2841,7 +3005,21 @@ impl BrowserService {
             launch_lock: AsyncMutex::new(()),
             child: Mutex::new(None),
             staged_imports: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            import_home_override: Mutex::new(None),
         }
+    }
+
+    #[cfg(test)]
+    fn set_import_home_override(&self, home: Option<PathBuf>) {
+        if let Ok(mut guard) = self.import_home_override.lock() {
+            *guard = home;
+        }
+    }
+
+    #[cfg(test)]
+    fn owned_child_pid(&self) -> Option<u32> {
+        self.child.lock().ok().and_then(|g| g.as_ref().map(Child::id))
     }
 
     /// Cleanly terminates any spawned external browser process and preview capture loops.
@@ -2872,20 +3050,21 @@ impl BrowserService {
     }
 
     fn kill_child_process(&self) {
-        let should_kill = self
+        // `self.child` ONLY ever stores the dedicated Chrome process that THIS
+        // `BrowserService` spawned (never an external user Chrome attached via CDP endpoint).
+        let owned_child = self.child.lock().ok().and_then(|mut guard| guard.take());
+        let had_owned_child = owned_child.is_some();
+        if let Some(child) = owned_child {
+            terminate_and_reap_child(child);
+        }
+        let runtime_owned = self
             .shared
             .runtime
             .lock()
             .ok()
             .and_then(|r| r.as_ref().map(|x| x.owned_child))
-            .unwrap_or(true);
-        if should_kill {
-            if let Ok(mut guard) = self.child.lock() {
-                if let Some(mut child) = guard.take() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-            }
+            .unwrap_or(false);
+        if had_owned_child || runtime_owned {
             if let Ok(mut bcdp) = self.shared.browser_cdp.try_lock() {
                 if let Some((_, conn)) = bcdp.take() {
                     conn.close();
@@ -3009,12 +3188,25 @@ impl BrowserService {
             cmd.arg("--headless=new");
         }
         cmd.arg("about:blank");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
 
         let child = cmd
             .spawn()
             .map_err(|e| format!("failed spawning external browser {}: {e}", binary.display()))?;
+        let child_pid = child.id();
+        #[cfg(unix)]
+        unix_proc::ensure_atexit_cleanup_registered();
+        if let Ok(mut pids) = owned_chrome_pids().lock() {
+            pids.insert(child_pid);
+        }
         if let Ok(mut guard) = self.child.lock() {
-            *guard = Some(child);
+            if let Some(prev) = guard.replace(child) {
+                terminate_and_reap_child(prev);
+            }
         }
 
         // Wait up to 10s for DevToolsActivePort to appear and /json/version to respond
@@ -4261,12 +4453,19 @@ impl BrowserService {
                     .and_then(|reg| reg.sessions.get(session_id).cloned())
                     .and_then(|s| s.state.lock().ok().map(|st| (st.viewport_width, st.viewport_height)))
                     .unwrap_or((1280, 800));
+                let page_is_error =
+                    status.pointer("/page/status").and_then(Value::as_str) == Some("error");
                 let mut out = json!({
+                    "ok": !page_is_error,
+                    "isError": page_is_error,
                     "status": status,
                     "snapshotAt": now_ms(),
                     "viewport": { "width": vw, "height": vh },
                     "titleState": if has_title { "populated" } else { "empty_at_load_snapshot" },
                 });
+                if page_is_error {
+                    out["error"] = json!("Browser navigation ended on an error page");
+                }
                 if !has_title {
                     out["note"] = json!(
                         "document.title was empty at the initial load snapshot. Client-side scripts may set it asynchronously; re-check with yo_browser_get_content or yo_browser_evaluate(\"document.title\") before concluding the page is untitled."
@@ -4328,6 +4527,7 @@ impl BrowserService {
                             None,
                         );
                         Ok(json!({
+                            "ok": true,
                             "mimeType": mime,
                             "width": w,
                             "height": h,
@@ -4404,6 +4604,7 @@ impl BrowserService {
                             None,
                         );
                         Ok(json!({
+                            "ok": true,
                             "value": v.pointer("/result/value").cloned().unwrap_or(Value::Null),
                             "type": v.pointer("/result/type").and_then(Value::as_str).unwrap_or("undefined"),
                         }))
@@ -4596,6 +4797,7 @@ impl BrowserService {
                     Some(json!({ "point": { "x": x, "y": y } })),
                 );
                 Ok(json!({
+                    "ok": true,
                     "clicked": true,
                     "openedNewPage": opened_new_page,
                     "x": x,
@@ -4716,8 +4918,16 @@ impl BrowserService {
                 Ok(outcome.to_json())
             }
             "scroll" | "yo_browser_scroll" => {
-                let dx = args.get("deltaX").and_then(Value::as_f64).unwrap_or(0.0);
-                let dy = args.get("deltaY").and_then(Value::as_f64).unwrap_or(400.0);
+                let raw_dx = args.get("deltaX").and_then(Value::as_f64).filter(|v| v.is_finite());
+                let raw_dy = args.get("deltaY").and_then(Value::as_f64).filter(|v| v.is_finite());
+                let (dx, dy) = match (raw_dx, raw_dy) {
+                    (Some(x), Some(y)) => (x, y),
+                    (Some(x), None) => (x, 0.0),
+                    (None, Some(y)) => (0.0, y),
+                    (None, None) => (0.0, 400.0),
+                };
+                let requested_x = args.get("x").and_then(Value::as_f64).filter(|v| v.is_finite());
+                let requested_y = args.get("y").and_then(Value::as_f64).filter(|v| v.is_finite());
                 let (sess, cdp) = self
                     .require_active_session_cdp(session_id, action)
                     .await?;
@@ -4739,18 +4949,24 @@ impl BrowserService {
                     "started",
                     Some(json!({ "direction": dir })),
                 );
-                cdp.send_command(
-                    "Input.dispatchMouseEvent",
-                    json!({ "type": "mouseWheel", "x": 400, "y": 300, "deltaX": dx, "deltaY": dy }),
-                    5_000,
-                )
-                .await?;
-                tokio::time::sleep(Duration::from_millis(120)).await;
-                let scroll_pos = cdp
+
+                // B06: Capture both window scroll metrics and all scrollable containers hit at (x, y)
+                // BEFORE dispatching the wheel event. Default (x, y) to viewport center.
+                let scroll_token = format!("dcscroll-{}", uuid::Uuid::new_v4());
+                let before_expr = build_scroll_before_probe_js(&scroll_token, requested_x, requested_y);
+                let (fallback_vw, fallback_vh) = sess
+                    .state
+                    .lock()
+                    .map(|s| (s.viewport_width as f64, s.viewport_height as f64))
+                    .unwrap_or((1280.0, 800.0));
+                let default_x = requested_x.unwrap_or((fallback_vw / 2.0).floor().max(1.0));
+                let default_y = requested_y.unwrap_or((fallback_vh / 2.0).floor().max(1.0));
+
+                let before_point = cdp
                     .send_command(
                         "Runtime.evaluate",
                         json!({
-                            "expression": "JSON.stringify({ scrollX: Math.round(window.scrollX), scrollY: Math.round(window.scrollY), scrollHeight: document.documentElement?.scrollHeight || 0, innerHeight: window.innerHeight || 0 })",
+                            "expression": before_expr,
                             "returnByValue": true,
                         }),
                         3_000,
@@ -4759,6 +4975,68 @@ impl BrowserService {
                     .ok()
                     .and_then(|v| v.pointer("/result/value").and_then(Value::as_str).map(String::from))
                     .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+                let target_x = before_point
+                    .as_ref()
+                    .and_then(|v| v.get("targetX").and_then(Value::as_f64))
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(default_x);
+                let target_y = before_point
+                    .as_ref()
+                    .and_then(|v| v.get("targetY").and_then(Value::as_f64))
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(default_y);
+
+                let wheel_res = cdp
+                    .send_command(
+                        "Input.dispatchMouseEvent",
+                        json!({
+                            "type": "mouseWheel",
+                            "x": target_x,
+                            "y": target_y,
+                            "deltaX": dx,
+                            "deltaY": dy
+                        }),
+                        5_000,
+                    )
+                    .await;
+                if let Err(err) = wheel_res {
+                    let _ = cdp
+                        .send_command(
+                            "Runtime.evaluate",
+                            json!({
+                                "expression": "try { delete globalThis.__dcScrollProbe; } catch (_) {}",
+                                "returnByValue": true,
+                            }),
+                            1_000,
+                        )
+                        .await;
+                    self.shared.emit_activity(
+                        session_id,
+                        page_id.as_deref(),
+                        "scroll",
+                        "mouse_wheel",
+                        "failed",
+                        Some(json!({ "direction": dir })),
+                    );
+                    return Err(err);
+                }
+
+                // Wait for scroll position to settle across consecutive frames rather than a blind sleep.
+                let after_expr = build_scroll_after_probe_js(&scroll_token);
+                let after_probe = cdp
+                    .send_command(
+                        "Runtime.evaluate",
+                        json!({
+                            "expression": after_expr,
+                            "returnByValue": true,
+                            "awaitPromise": true,
+                        }),
+                        5_000,
+                    )
+                    .await
+                    .ok()
+                    .and_then(|v| parse_scroll_after_probe(&v));
+
                 self.shared.emit_activity(
                     session_id,
                     page_id.as_deref(),
@@ -4767,12 +5045,14 @@ impl BrowserService {
                     "completed",
                     Some(json!({ "direction": dir })),
                 );
-                Ok(json!({
-                    "scrolled": true,
-                    "deltaX": dx,
-                    "deltaY": dy,
-                    "position": scroll_pos,
-                }))
+
+                Ok(classify_scroll_outcome(
+                    dx,
+                    dy,
+                    target_x,
+                    target_y,
+                    after_probe.as_ref(),
+                ))
             }
             "getStatus" => Ok(json!({ "status": self.get_status(session_id).await })),
             "goBack" => {
@@ -4856,11 +5136,14 @@ impl BrowserService {
                             None,
                         );
                         if let Some(raw) = v.pointer("/result/value").and_then(Value::as_str) {
-                            if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+                            if let Ok(mut parsed) = serde_json::from_str::<Value>(raw) {
+                                if let Some(obj) = parsed.as_object_mut() {
+                                    obj.entry("ok").or_insert_with(|| json!(true));
+                                }
                                 return Ok(parsed);
                             }
                         }
-                        Ok(json!({ "value": v.pointer("/result/value").cloned().unwrap_or(Value::Null) }))
+                        Ok(json!({ "ok": true, "value": v.pointer("/result/value").cloned().unwrap_or(Value::Null) }))
                     }
                     Err(err) => {
                         self.shared.emit_activity(
@@ -4888,7 +5171,13 @@ impl BrowserService {
         }
         #[cfg(target_os = "macos")]
         {
-            let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+            #[cfg(test)]
+            let home_override = self.import_home_override.lock().ok().and_then(|g| g.clone());
+            #[cfg(not(test))]
+            let home_override: Option<PathBuf> = None;
+
+            let Some(home) = home_override.or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            else {
                 return Vec::new();
             };
             let sources: [(&'static str, &'static str, PathBuf); 2] = [
@@ -4993,19 +5282,23 @@ impl BrowserService {
         ));
         std::fs::copy(&profile.cookie_path, &tmp_path)
             .map_err(|e| format!("failed snapshotting browser cookie DB: {e}"))?;
-        let scan = inspect_cookie_snapshot(&tmp_path);
+        let scan_res = inspect_cookie_snapshot(&tmp_path);
         let _ = std::fs::remove_file(&tmp_path);
-        let (cookies, skipped_expired, skipped_partitioned) = scan?;
+        let scan = scan_res?;
 
         let token = format!("bimp-{}", uuid::Uuid::new_v4());
-        let cookie_count = cookies.len();
+        let cookie_count = scan.cookies.len();
+        let skipped_empty = scan.skipped_empty;
+        let skipped_expired = scan.skipped_expired;
+        let skipped_partitioned = scan.skipped_partitioned;
+        let skipped_count = skipped_empty + skipped_expired + skipped_partitioned;
         let staged = StagedImport {
             created_at: now_ms(),
             profile: profile.clone(),
-            cookie_count,
+            skipped_empty,
             skipped_expired,
             skipped_partitioned,
-            cookies,
+            cookies: scan.cookies,
         };
         if let Ok(mut guard) = self.staged_imports.lock() {
             guard.insert(token.clone(), staged);
@@ -5015,9 +5308,225 @@ impl BrowserService {
             "token": token,
             "profile": profile.to_public_json(),
             "cookieCount": cookie_count,
+            "skippedEmpty": skipped_empty,
             "skippedExpired": skipped_expired,
             "skippedPartitioned": skipped_partitioned,
+            "skippedCount": skipped_count,
         }))
+    }
+
+    async fn connect_raw_cdp_ws(&self, ws_url: &str) -> Result<CdpConnection, String> {
+        let (ws_stream, _) = tokio_tungstenite::connect_async(ws_url)
+            .await
+            .map_err(|e| format!("failed connecting raw CDP WebSocket {ws_url}: {e}"))?;
+        let (mut write, mut read) = ws_stream.split();
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let alive = Arc::new(AtomicBool::new(true));
+
+        let alive_writer = Arc::clone(&alive);
+        tokio::spawn(async move {
+            while let Some(msg) = rx.recv().await {
+                if write.send(Message::Text(msg.into())).await.is_err() {
+                    break;
+                }
+            }
+            alive_writer.store(false, Ordering::SeqCst);
+        });
+
+        let pending_reader = Arc::clone(&pending);
+        let alive_reader = Arc::clone(&alive);
+        tokio::spawn(async move {
+            while let Some(frame) = read.next().await {
+                let text = match frame {
+                    Ok(Message::Text(t)) => t.to_string(),
+                    Ok(Message::Binary(b)) => match String::from_utf8(b.to_vec()) {
+                        Ok(s) => s,
+                        Err(_) => continue,
+                    },
+                    Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => continue,
+                    Ok(Message::Close(_)) | Err(_) => break,
+                    _ => continue,
+                };
+                let Ok(val) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                if let Some(id) = val.get("id").and_then(Value::as_u64) {
+                    let tx_opt = pending_reader.lock().ok().and_then(|mut g| g.remove(&id));
+                    if let Some(resp_tx) = tx_opt {
+                        if let Some(err) = val.get("error") {
+                            let msg = err
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or("CDP protocol error")
+                                .to_string();
+                            let _ = resp_tx.send(Err(msg));
+                        } else {
+                            let _ = resp_tx.send(Ok(val.get("result").cloned().unwrap_or(json!({}))));
+                        }
+                    }
+                }
+            }
+            alive_reader.store(false, Ordering::SeqCst);
+            if let Ok(mut map) = pending_reader.lock() {
+                for (_, resp_tx) in map.drain() {
+                    let _ = resp_tx.send(Err("CDP connection closed".into()));
+                }
+            }
+        });
+
+        Ok(CdpConnection {
+            tx,
+            pending,
+            next_id: Arc::new(AtomicU64::new(1)),
+            alive,
+        })
+    }
+
+    async fn open_import_cdp_lease(&self, port: u16) -> Result<ImportCdpLease, String> {
+        // Reuse ONE live session CDP connection when available so cookies are written ONCE
+        // into the shared isolated browser cookie store (never double-counted across sessions).
+        let existing_cdp = self.shared.registry.lock().ok().and_then(|reg| {
+            reg.sessions
+                .values()
+                .find_map(|s| s.current_cdp())
+        });
+        if let Some(cdp) = existing_cdp {
+            return Ok(ImportCdpLease {
+                cdp,
+                close_ws_on_release: false,
+                close_target_id: None,
+            });
+        }
+
+        // Cold start (no active sessions yet): open a temporary isolated target on the running
+        // DeepChat Chrome process, write & verify cookies, then close ONLY our temporary target.
+        if let Ok(mut reg) = self.shared.registry.lock() {
+            reg.creating_isolated_target_count += 1;
+        }
+        let _creating_guard = CreatingTargetGuard {
+            shared: Arc::clone(&self.shared),
+        };
+
+        let mut created_new = false;
+        let mut target_pair: Option<(String, String)> = None;
+
+        let browser_conn = {
+            let guard = self.shared.browser_cdp.lock().await;
+            guard
+                .as_ref()
+                .filter(|(p, c)| *p == port && c.alive.load(Ordering::SeqCst))
+                .map(|(_, c)| c.clone())
+        };
+        if let Some(conn) = browser_conn {
+            if let Ok(res) = conn
+                .send_command("Target.createTarget", json!({ "url": "about:blank" }), 5_000)
+                .await
+            {
+                if let Some(tid) = res
+                    .get("targetId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    let ws_url = self.shared.resolve_target_ws_url(port, tid).await;
+                    target_pair = Some((tid.to_string(), ws_url));
+                    created_new = true;
+                }
+            }
+        }
+
+        if target_pair.is_none() {
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap_or_default();
+            let new_url = format!("http://127.0.0.1:{port}/json/new?about:blank");
+            let resp = match client.put(&new_url).send().await {
+                Ok(r) if r.status().is_success() => Some(r),
+                _ => match client.get(&new_url).send().await {
+                    Ok(r) if r.status().is_success() => Some(r),
+                    _ => None,
+                },
+            };
+            if let Some(r) = resp {
+                if let Ok(v) = r.json::<Value>().await {
+                    let tid = v.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                    let ws_url = v
+                        .get("webSocketDebuggerUrl")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if !tid.is_empty() && !ws_url.is_empty() {
+                        target_pair = Some((tid, ws_url));
+                        created_new = true;
+                    }
+                }
+            }
+        }
+
+        if target_pair.is_none() {
+            let owned_child = self
+                .shared
+                .runtime
+                .lock()
+                .ok()
+                .and_then(|r| r.as_ref().map(|x| x.owned_child))
+                .unwrap_or(false);
+            if owned_child {
+                let client = reqwest::Client::builder()
+                    .no_proxy()
+                    .timeout(Duration::from_secs(5))
+                    .build()
+                    .unwrap_or_default();
+                if let Ok(resp) = client
+                    .get(format!("http://127.0.0.1:{port}/json/list"))
+                    .send()
+                    .await
+                {
+                    if let Ok(list) = resp.json::<Vec<Value>>().await {
+                        for item in list {
+                            if item.get("type").and_then(Value::as_str) == Some("page") {
+                                let tid = item
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                let ws_url = item
+                                    .get("webSocketDebuggerUrl")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                if !tid.is_empty() && !ws_url.is_empty() {
+                                    target_pair = Some((tid, ws_url));
+                                    created_new = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let Some((target_id, ws_url)) = target_pair else {
+            return Err("No usable CDP target available for cookie import".into());
+        };
+        let cdp = match self.connect_raw_cdp_ws(&ws_url).await {
+            Ok(c) => c,
+            Err(e) => {
+                if created_new {
+                    self.shared.close_target_best_effort(&target_id).await;
+                }
+                return Err(e);
+            }
+        };
+        Ok(ImportCdpLease {
+            cdp,
+            close_ws_on_release: true,
+            close_target_id: if created_new { Some(target_id) } else { None },
+        })
     }
 
     async fn apply_import(&self, token: &str) -> Result<Value, String> {
@@ -5029,50 +5538,124 @@ impl BrowserService {
             .and_then(|mut g| g.remove(token))
             .ok_or_else(|| "browser_import_preview_expired".to_string())?;
 
-        // Persist non-empty unencrypted cookies into sandbox metadata & inject into live CDP targets
-        let _ = std::fs::create_dir_all(&self.profile_dir);
+        // Defensively re-filter & deduplicate staged cookies by unique (domain, path, name) key.
+        let now_secs = now_ms() / 1000;
+        let mut skipped_empty = staged.skipped_empty;
+        let mut skipped_expired = staged.skipped_expired;
+        let skipped_partitioned = staged.skipped_partitioned;
+
+        let mut unique_cookies: Vec<((String, String, String), Value)> = Vec::new();
+        let mut seen_idx: HashMap<(String, String, String), usize> = HashMap::new();
+        for cookie in staged.cookies {
+            let name = cookie.get("name").and_then(Value::as_str).unwrap_or("");
+            let value = cookie.get("value").and_then(Value::as_str).unwrap_or("");
+            let domain = cookie.get("domain").and_then(Value::as_str).unwrap_or("");
+            let path = cookie
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|p| !p.is_empty())
+                .unwrap_or("/");
+            if value.is_empty() || name.trim().is_empty() || domain.trim().is_empty() {
+                skipped_empty += 1;
+                continue;
+            }
+            if let Some(exp) = cookie.get("expires").and_then(Value::as_f64) {
+                if exp <= now_secs as f64 {
+                    skipped_expired += 1;
+                    continue;
+                }
+            }
+            let key = (
+                domain.to_ascii_lowercase(),
+                path.to_string(),
+                name.to_string(),
+            );
+            if let Some(&idx) = seen_idx.get(&key) {
+                unique_cookies[idx] = (key, cookie);
+            } else {
+                let idx = unique_cookies.len();
+                seen_idx.insert(key.clone(), idx);
+                unique_cookies.push((key, cookie));
+            }
+        }
+
+        let mut verified_keys: HashSet<(String, String, String)> = HashSet::new();
+        let mut failed_count = 0usize;
+        let mut failure_reasons: Vec<String> = Vec::new();
+
+        if !unique_cookies.is_empty() {
+            // B07: Ensure isolated DeepChat Chrome context/CDP is launched BEFORE writing cookies
+            // (so cold-start apply actually persists cookies instead of faking success!).
+            let port = self.ensure_browser_running().await.map_err(|e| {
+                format!("browser_import_context_unavailable: failed initializing isolated browser context: {e}")
+            })?;
+            let lease = self.open_import_cdp_lease(port).await.map_err(|e| {
+                format!("browser_import_context_unavailable: failed acquiring CDP target: {e}")
+            })?;
+
+            // Write each unique cookie via a single target CDP connection and verify every result.
+            for (key, cookie_val) in unique_cookies {
+                match lease
+                    .cdp
+                    .send_command("Network.setCookie", cookie_val, 5_000)
+                    .await
+                {
+                    Ok(res) => {
+                        if res.get("success").and_then(Value::as_bool) == Some(true) {
+                            verified_keys.insert(key);
+                        } else {
+                            failed_count += 1;
+                            push_unique_reason(&mut failure_reasons, "cookie_rejected_by_browser");
+                        }
+                    }
+                    Err(err) => {
+                        failed_count += 1;
+                        let safe_reason = sanitize_cookie_import_error(&err);
+                        push_unique_reason(&mut failure_reasons, safe_reason);
+                    }
+                }
+            }
+
+            if lease.close_ws_on_release {
+                lease.cdp.close();
+            }
+            if let Some(tid) = lease.close_target_id {
+                self.shared.close_target_best_effort(&tid).await;
+            }
+        }
+
+        let imported_cookies = verified_keys.len();
+        let skipped_count = skipped_empty + skipped_expired + skipped_partitioned;
         let synced_at = now_ms();
+
+        // Update persisted metadata ONLY AFTER verified writes complete, using the actual
+        // verified imported count (NEVER cookie values and NEVER the staged preview count!).
+        let _ = std::fs::create_dir_all(&self.profile_dir);
         let meta_path = self.profile_dir.join("imported-cookies-meta.json");
         let _ = std::fs::write(
             &meta_path,
             serde_json::to_string_pretty(&json!({
                 "profileId": staged.profile.id,
-                "importedCookies": staged.cookie_count,
+                "importedCookies": imported_cookies,
+                "skippedEmpty": skipped_empty,
+                "skippedExpired": skipped_expired,
+                "skippedPartitioned": skipped_partitioned,
+                "skippedCount": skipped_count,
+                "failedCount": failed_count,
+                "failureReasons": failure_reasons,
                 "syncedAt": synced_at,
             }))
             .unwrap_or_default(),
         );
 
-        let cdp_cookies: Vec<Value> = staged
-            .cookies
-            .iter()
-            .filter(|c| !c.get("value").and_then(Value::as_str).unwrap_or("").is_empty())
-            .cloned()
-            .collect();
-        if !cdp_cookies.is_empty() {
-            let active_conns: Vec<CdpConnection> = self
-                .shared
-                .registry
-                .lock()
-                .ok()
-                .map(|reg| {
-                    reg.sessions
-                        .values()
-                        .filter_map(|s| s.current_cdp())
-                        .collect()
-                })
-                .unwrap_or_default();
-            for cdp in active_conns {
-                let _ = cdp
-                    .send_command("Network.setCookies", json!({ "cookies": cdp_cookies }), 5_000)
-                    .await;
-            }
-        }
-
         Ok(json!({
-            "importedCookies": staged.cookie_count,
-            "skippedExpired": staged.skipped_expired,
-            "skippedPartitioned": staged.skipped_partitioned,
+            "importedCookies": imported_cookies,
+            "skippedEmpty": skipped_empty,
+            "skippedExpired": skipped_expired,
+            "skippedPartitioned": skipped_partitioned,
+            "skippedCount": skipped_count,
+            "failedCount": failed_count,
+            "failureReasons": failure_reasons,
             "syncedAt": synced_at,
         }))
     }
@@ -5926,7 +6509,637 @@ fn read_chromium_profile_names(user_data_dir: &Path) -> HashMap<String, String> 
     out
 }
 
-fn inspect_cookie_snapshot(db_path: &Path) -> Result<(Vec<Value>, usize, usize), String> {
+// === B06: Real movement, boundary, and nested container scroll probe ===
+
+#[derive(Debug, Clone)]
+struct ScrollWindowMetrics {
+    scroll_x: f64,
+    scroll_y: f64,
+    inner_width: f64,
+    inner_height: f64,
+    scroll_width: f64,
+    scroll_height: f64,
+    max_scroll_x: f64,
+    max_scroll_y: f64,
+    at_top: bool,
+    at_bottom: bool,
+    at_left: bool,
+    at_right: bool,
+}
+
+#[derive(Debug, Clone)]
+struct ScrollContainerMetrics {
+    tag: String,
+    id: Option<String>,
+    scroll_left: f64,
+    scroll_top: f64,
+    client_width: f64,
+    client_height: f64,
+    scroll_width: f64,
+    scroll_height: f64,
+    max_scroll_left: f64,
+    max_scroll_top: f64,
+    at_top: bool,
+    at_bottom: bool,
+    at_left: bool,
+    at_right: bool,
+}
+
+impl ScrollContainerMetrics {
+    fn to_json(&self) -> Value {
+        json!({
+            "tag": self.tag,
+            "id": self.id,
+            "scrollLeft": round_scroll_metric(self.scroll_left),
+            "scrollTop": round_scroll_metric(self.scroll_top),
+            "clientWidth": round_scroll_metric(self.client_width),
+            "clientHeight": round_scroll_metric(self.client_height),
+            "scrollWidth": round_scroll_metric(self.scroll_width),
+            "scrollHeight": round_scroll_metric(self.scroll_height),
+            "maxScrollLeft": round_scroll_metric(self.max_scroll_left),
+            "maxScrollTop": round_scroll_metric(self.max_scroll_top),
+            "atTop": self.at_top,
+            "atBottom": self.at_bottom,
+            "atLeft": self.at_left,
+            "atRight": self.at_right,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ScrollTrackedContainer {
+    can_scroll_x: bool,
+    can_scroll_y: bool,
+    connected: bool,
+    before: ScrollContainerMetrics,
+    after: Option<ScrollContainerMetrics>,
+}
+
+#[derive(Debug, Clone)]
+struct ScrollAfterProbe {
+    token_matched: bool,
+    settled: bool,
+    before_window: ScrollWindowMetrics,
+    after_window: ScrollWindowMetrics,
+    containers: Vec<ScrollTrackedContainer>,
+}
+
+fn round_scroll_metric(v: f64) -> Value {
+    if !v.is_finite() || v.abs() <= 0.01 {
+        return json!(0);
+    }
+    if (v - v.round()).abs() < 0.01 {
+        json!(v.round() as i64)
+    } else {
+        json!((v * 100.0).round() / 100.0)
+    }
+}
+
+fn build_scroll_before_probe_js(
+    token: &str,
+    requested_x: Option<f64>,
+    requested_y: Option<f64>,
+) -> String {
+    let token_json = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".to_string());
+    let req_x = requested_x
+        .map(|v| format!("{v}"))
+        .unwrap_or_else(|| "null".to_string());
+    let req_y = requested_y
+        .map(|v| format!("{v}"))
+        .unwrap_or_else(|| "null".to_string());
+    format!(
+        r#"(() => {{
+  const TOKEN = {token_json};
+  const REQ_X = {req_x};
+  const REQ_Y = {req_y};
+  try {{ delete globalThis.__dcScrollProbe; }} catch (_) {{}}
+
+  const se = document.scrollingElement || document.documentElement || document.body;
+  const vw = window.innerWidth || (se ? se.clientWidth : 0) || 800;
+  const vh = window.innerHeight || (se ? se.clientHeight : 0) || 600;
+  const targetX = typeof REQ_X === 'number' && Number.isFinite(REQ_X)
+    ? REQ_X
+    : Math.max(1, Math.floor(vw / 2));
+  const targetY = typeof REQ_Y === 'number' && Number.isFinite(REQ_Y)
+    ? REQ_Y
+    : Math.max(1, Math.floor(vh / 2));
+
+  function readWindowMetrics() {{
+    const el = document.scrollingElement || document.documentElement || document.body;
+    const scrollX = typeof window.scrollX === 'number' ? window.scrollX : (el ? el.scrollLeft : 0);
+    const scrollY = typeof window.scrollY === 'number' ? window.scrollY : (el ? el.scrollTop : 0);
+    const innerWidth = window.innerWidth || (el ? el.clientWidth : 0) || 0;
+    const innerHeight = window.innerHeight || (el ? el.clientHeight : 0) || 0;
+    const clientWidth = (el && el.clientWidth) ? el.clientWidth : innerWidth;
+    const clientHeight = (el && el.clientHeight) ? el.clientHeight : innerHeight;
+    const scrollWidth = (el && el.scrollWidth) ? el.scrollWidth : innerWidth;
+    const scrollHeight = (el && el.scrollHeight) ? el.scrollHeight : innerHeight;
+    const maxScrollX = Math.max(0, scrollWidth - clientWidth);
+    const maxScrollY = Math.max(0, scrollHeight - clientHeight);
+    return {{
+      scrollX,
+      scrollY,
+      innerWidth,
+      innerHeight,
+      scrollWidth,
+      scrollHeight,
+      maxScrollX,
+      maxScrollY,
+      atTop: scrollY <= 0.5,
+      atBottom: maxScrollY <= 0.5 || scrollY >= maxScrollY - 1,
+      atLeft: scrollX <= 0.5,
+      atRight: maxScrollX <= 0.5 || scrollX >= maxScrollX - 1
+    }};
+  }}
+
+  function readContainerMetrics(el) {{
+    const scrollLeft = el.scrollLeft || 0;
+    const scrollTop = el.scrollTop || 0;
+    const clientWidth = el.clientWidth || 0;
+    const clientHeight = el.clientHeight || 0;
+    const scrollWidth = el.scrollWidth || 0;
+    const scrollHeight = el.scrollHeight || 0;
+    const maxScrollLeft = Math.max(0, scrollWidth - clientWidth);
+    const maxScrollTop = Math.max(0, scrollHeight - clientHeight);
+    return {{
+      tag: (el.tagName || '').toUpperCase(),
+      id: typeof el.id === 'string' && el.id ? el.id : null,
+      scrollLeft,
+      scrollTop,
+      clientWidth,
+      clientHeight,
+      scrollWidth,
+      scrollHeight,
+      maxScrollLeft,
+      maxScrollTop,
+      atTop: scrollTop <= 0.5,
+      atBottom: maxScrollTop <= 0.5 || scrollTop >= maxScrollTop - 1,
+      atLeft: scrollLeft <= 0.5,
+      atRight: maxScrollLeft <= 0.5 || scrollLeft >= maxScrollLeft - 1
+    }};
+  }}
+
+  function deepElementFromPoint(x, y) {{
+    let el = document.elementFromPoint ? document.elementFromPoint(x, y) : null;
+    let depth = 0;
+    while (el && el.shadowRoot && typeof el.shadowRoot.elementFromPoint === 'function' && depth < 16) {{
+      const inner = el.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === el) break;
+      el = inner;
+      depth += 1;
+    }}
+    return el;
+  }}
+
+  const containers = [];
+  const seen = new Set();
+  let cur = deepElementFromPoint(targetX, targetY);
+  while (cur && containers.length < 16) {{
+    if (cur !== se && !seen.has(cur) && cur.nodeType === 1) {{
+      seen.add(cur);
+      try {{
+        const style = window.getComputedStyle(cur);
+        const oy = style ? style.overflowY : '';
+        const ox = style ? style.overflowX : '';
+        const allowsY = oy === 'auto' || oy === 'scroll' || oy === 'overlay';
+        const allowsX = ox === 'auto' || ox === 'scroll' || ox === 'overlay';
+        const canScrollY = allowsY && (cur.scrollHeight - cur.clientHeight > 0);
+        const canScrollX = allowsX && (cur.scrollWidth - cur.clientWidth > 0);
+        if (canScrollY || canScrollX) {{
+          containers.push({{
+            el: cur,
+            canScrollX,
+            canScrollY,
+            before: readContainerMetrics(cur)
+          }});
+        }}
+      }} catch (_) {{}}
+    }}
+    if (cur.parentElement) {{
+      cur = cur.parentElement;
+    }} else if (typeof cur.getRootNode === 'function') {{
+      const root = cur.getRootNode();
+      cur = root && root.host ? root.host : null;
+    }} else {{
+      break;
+    }}
+  }}
+
+  const beforeWindow = readWindowMetrics();
+  globalThis.__dcScrollProbe = {{
+    token: TOKEN,
+    beforeWindow,
+    containers,
+    readWindowMetrics,
+    readContainerMetrics
+  }};
+
+  return JSON.stringify({{
+    targetX,
+    targetY,
+    containerCount: containers.length
+  }});
+}})()"#
+    )
+}
+
+fn build_scroll_after_probe_js(token: &str) -> String {
+    let token_json = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r#"(async () => {{
+  const TOKEN = {token_json};
+  const probe = globalThis.__dcScrollProbe;
+  if (!probe || probe.token !== TOKEN) {{
+    return JSON.stringify({{ tokenMatched: false }});
+  }}
+
+  const nextStep = async (ms) => {{
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    await Promise.race([
+      new Promise((resolve) => {{
+        if (typeof requestAnimationFrame === 'function') {{
+          requestAnimationFrame(() => resolve());
+        }} else {{
+          setTimeout(resolve, 16);
+        }}
+      }}),
+      new Promise((resolve) => setTimeout(resolve, 40))
+    ]);
+  }};
+
+  const t0 = performance.now();
+  await nextStep(45);
+
+  let prevKey = null;
+  let stableSamples = 0;
+  let settled = false;
+  let afterWindow = probe.readWindowMetrics();
+  let containerSnaps = [];
+
+  for (let i = 0; i < 8; i += 1) {{
+    afterWindow = probe.readWindowMetrics();
+    containerSnaps = probe.containers.map((entry) => {{
+      const connected = Boolean(entry.el && entry.el.isConnected);
+      const after = connected ? probe.readContainerMetrics(entry.el) : null;
+      return {{
+        canScrollX: Boolean(entry.canScrollX),
+        canScrollY: Boolean(entry.canScrollY),
+        connected,
+        before: entry.before,
+        after
+      }};
+    }});
+
+    const keyParts = [
+      Math.round(afterWindow.scrollX * 100),
+      Math.round(afterWindow.scrollY * 100)
+    ];
+    let anyMoved =
+      Math.abs(afterWindow.scrollX - probe.beforeWindow.scrollX) > 0.01 ||
+      Math.abs(afterWindow.scrollY - probe.beforeWindow.scrollY) > 0.01;
+    for (const c of containerSnaps) {{
+      if (c.after) {{
+        keyParts.push(Math.round(c.after.scrollLeft * 100), Math.round(c.after.scrollTop * 100));
+        if (
+          Math.abs(c.after.scrollLeft - c.before.scrollLeft) > 0.01 ||
+          Math.abs(c.after.scrollTop - c.before.scrollTop) > 0.01
+        ) {{
+          anyMoved = true;
+        }}
+      }}
+    }}
+    const curKey = keyParts.join(',');
+    if (curKey === prevKey) {{
+      stableSamples += 1;
+    }} else {{
+      stableSamples = 0;
+      prevKey = curKey;
+    }}
+
+    const elapsed = performance.now() - t0;
+    if (stableSamples >= 1 && (anyMoved || elapsed >= 140)) {{
+      settled = true;
+      break;
+    }}
+    if (elapsed >= 400) {{
+      break;
+    }}
+    await nextStep(45);
+  }}
+
+  try {{ delete globalThis.__dcScrollProbe; }} catch (_) {{}}
+
+  return JSON.stringify({{
+    tokenMatched: true,
+    settled,
+    beforeWindow: probe.beforeWindow,
+    afterWindow,
+    containers: containerSnaps
+  }});
+}})()"#
+    )
+}
+
+fn parse_scroll_window_metrics(v: &Value) -> Option<ScrollWindowMetrics> {
+    Some(ScrollWindowMetrics {
+        scroll_x: v.get("scrollX").and_then(Value::as_f64)?,
+        scroll_y: v.get("scrollY").and_then(Value::as_f64)?,
+        inner_width: v.get("innerWidth").and_then(Value::as_f64).unwrap_or(0.0),
+        inner_height: v.get("innerHeight").and_then(Value::as_f64).unwrap_or(0.0),
+        scroll_width: v.get("scrollWidth").and_then(Value::as_f64).unwrap_or(0.0),
+        scroll_height: v.get("scrollHeight").and_then(Value::as_f64).unwrap_or(0.0),
+        max_scroll_x: v.get("maxScrollX").and_then(Value::as_f64).unwrap_or(0.0),
+        max_scroll_y: v.get("maxScrollY").and_then(Value::as_f64).unwrap_or(0.0),
+        at_top: v.get("atTop").and_then(Value::as_bool).unwrap_or(false),
+        at_bottom: v.get("atBottom").and_then(Value::as_bool).unwrap_or(false),
+        at_left: v.get("atLeft").and_then(Value::as_bool).unwrap_or(false),
+        at_right: v.get("atRight").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+fn parse_scroll_container_metrics(v: &Value) -> Option<ScrollContainerMetrics> {
+    Some(ScrollContainerMetrics {
+        tag: v
+            .get("tag")
+            .and_then(Value::as_str)
+            .unwrap_or("DIV")
+            .to_string(),
+        id: v.get("id").and_then(Value::as_str).map(String::from),
+        scroll_left: v.get("scrollLeft").and_then(Value::as_f64)?,
+        scroll_top: v.get("scrollTop").and_then(Value::as_f64)?,
+        client_width: v.get("clientWidth").and_then(Value::as_f64).unwrap_or(0.0),
+        client_height: v.get("clientHeight").and_then(Value::as_f64).unwrap_or(0.0),
+        scroll_width: v.get("scrollWidth").and_then(Value::as_f64).unwrap_or(0.0),
+        scroll_height: v.get("scrollHeight").and_then(Value::as_f64).unwrap_or(0.0),
+        max_scroll_left: v.get("maxScrollLeft").and_then(Value::as_f64).unwrap_or(0.0),
+        max_scroll_top: v.get("maxScrollTop").and_then(Value::as_f64).unwrap_or(0.0),
+        at_top: v.get("atTop").and_then(Value::as_bool).unwrap_or(false),
+        at_bottom: v.get("atBottom").and_then(Value::as_bool).unwrap_or(false),
+        at_left: v.get("atLeft").and_then(Value::as_bool).unwrap_or(false),
+        at_right: v.get("atRight").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+fn parse_scroll_after_probe(eval_res: &Value) -> Option<ScrollAfterProbe> {
+    let raw = eval_res.pointer("/result/value").and_then(Value::as_str)?;
+    let val: Value = serde_json::from_str(raw).ok()?;
+    let token_matched = val
+        .get("tokenMatched")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !token_matched {
+        return None;
+    }
+    let before_window = parse_scroll_window_metrics(val.get("beforeWindow")?)?;
+    let after_window = parse_scroll_window_metrics(val.get("afterWindow")?)?;
+    let containers = val
+        .get("containers")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let before = parse_scroll_container_metrics(item.get("before")?)?;
+                    let after = item.get("after").and_then(parse_scroll_container_metrics);
+                    Some(ScrollTrackedContainer {
+                        can_scroll_x: item
+                            .get("canScrollX")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        can_scroll_y: item
+                            .get("canScrollY")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        connected: item
+                            .get("connected")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        before,
+                        after,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Some(ScrollAfterProbe {
+        token_matched,
+        settled: val.get("settled").and_then(Value::as_bool).unwrap_or(false),
+        before_window,
+        after_window,
+        containers,
+    })
+}
+
+fn classify_scroll_outcome(
+    dx: f64,
+    dy: f64,
+    target_x: f64,
+    target_y: f64,
+    probe: Option<&ScrollAfterProbe>,
+) -> Value {
+    let Some(probe) = probe.filter(|p| p.token_matched) else {
+        return json!({
+            "ok": true,
+            "dispatched": true,
+            "moved": false,
+            "scrolled": false,
+            "state": "unknown",
+            "settled": false,
+            "target": "unknown",
+            "point": { "x": round_scroll_metric(target_x), "y": round_scroll_metric(target_y) },
+            "deltaX": dx,
+            "deltaY": dy,
+            "deltaAppliedX": 0,
+            "deltaAppliedY": 0,
+            "atTop": Value::Null,
+            "atBottom": Value::Null,
+            "atLeft": Value::Null,
+            "atRight": Value::Null,
+            "position": Value::Null,
+            "container": Value::Null,
+        });
+    };
+
+    // 1. Check whether any hit scrollable container actually moved (innermost first).
+    let moved_container = probe.containers.iter().find_map(|entry| {
+        if !entry.connected {
+            return None;
+        }
+        let after = entry.after.as_ref()?;
+        let cdx = after.scroll_left - entry.before.scroll_left;
+        let cdy = after.scroll_top - entry.before.scroll_top;
+        if cdx.abs() > 0.01 || cdy.abs() > 0.01 {
+            Some((after, cdx, cdy))
+        } else {
+            None
+        }
+    });
+
+    let win_dx = probe.after_window.scroll_x - probe.before_window.scroll_x;
+    let win_dy = probe.after_window.scroll_y - probe.before_window.scroll_y;
+    let win_moved = win_dx.abs() > 0.01 || win_dy.abs() > 0.01;
+
+    let (
+        target,
+        delta_applied_x,
+        delta_applied_y,
+        moved,
+        at_top,
+        at_bottom,
+        at_left,
+        at_right,
+        container_json,
+    ) = if let Some((c_after, cdx, cdy)) = moved_container {
+        (
+            "container",
+            cdx,
+            cdy,
+            true,
+            c_after.at_top,
+            c_after.at_bottom,
+            c_after.at_left,
+            c_after.at_right,
+            c_after.to_json(),
+        )
+    } else if win_moved {
+        let innermost_json = probe
+            .containers
+            .iter()
+            .find_map(|c| if c.connected { c.after.as_ref().map(ScrollContainerMetrics::to_json) } else { None })
+            .unwrap_or(Value::Null);
+        (
+            "window",
+            win_dx,
+            win_dy,
+            true,
+            probe.after_window.at_top,
+            probe.after_window.at_bottom,
+            probe.after_window.at_left,
+            probe.after_window.at_right,
+            innermost_json,
+        )
+    } else {
+        // Zero movement: report boundary state for the innermost hit container matching the
+        // requested scroll axis if present, otherwise for the window/document scroller.
+        let axis_container = probe.containers.iter().find_map(|entry| {
+            if !entry.connected {
+                return None;
+            }
+            let matches_axis =
+                (dy.abs() > 0.0 && entry.can_scroll_y) || (dx.abs() > 0.0 && entry.can_scroll_x);
+            if matches_axis {
+                entry.after.as_ref()
+            } else {
+                None
+            }
+        });
+        if let Some(c_after) = axis_container {
+            (
+                "container",
+                0.0,
+                0.0,
+                false,
+                c_after.at_top,
+                c_after.at_bottom,
+                c_after.at_left,
+                c_after.at_right,
+                c_after.to_json(),
+            )
+        } else {
+            let innermost_json = probe
+                .containers
+                .iter()
+                .find_map(|c| {
+                    if c.connected {
+                        c.after.as_ref().map(ScrollContainerMetrics::to_json)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(Value::Null);
+            (
+                "window",
+                0.0,
+                0.0,
+                false,
+                probe.after_window.at_top,
+                probe.after_window.at_bottom,
+                probe.after_window.at_left,
+                probe.after_window.at_right,
+                innermost_json,
+            )
+        }
+    };
+
+    let win = &probe.after_window;
+    let position = json!({
+        "scrollX": round_scroll_metric(win.scroll_x),
+        "scrollY": round_scroll_metric(win.scroll_y),
+        "scrollWidth": round_scroll_metric(win.scroll_width),
+        "scrollHeight": round_scroll_metric(win.scroll_height),
+        "innerWidth": round_scroll_metric(win.inner_width),
+        "innerHeight": round_scroll_metric(win.inner_height),
+        "maxScrollX": round_scroll_metric(win.max_scroll_x),
+        "maxScrollY": round_scroll_metric(win.max_scroll_y),
+    });
+
+    json!({
+        "ok": true,
+        "dispatched": true,
+        "moved": moved,
+        "scrolled": moved,
+        "state": if moved { "moved" } else { "unchanged" },
+        "settled": probe.settled,
+        "target": target,
+        "point": { "x": round_scroll_metric(target_x), "y": round_scroll_metric(target_y) },
+        "deltaX": dx,
+        "deltaY": dy,
+        "deltaAppliedX": round_scroll_metric(delta_applied_x),
+        "deltaAppliedY": round_scroll_metric(delta_applied_y),
+        "atTop": at_top,
+        "atBottom": at_bottom,
+        "atLeft": at_left,
+        "atRight": at_right,
+        "scrollX": round_scroll_metric(win.scroll_x),
+        "scrollY": round_scroll_metric(win.scroll_y),
+        "innerWidth": round_scroll_metric(win.inner_width),
+        "innerHeight": round_scroll_metric(win.inner_height),
+        "scrollWidth": round_scroll_metric(win.scroll_width),
+        "scrollHeight": round_scroll_metric(win.scroll_height),
+        "maxScrollX": round_scroll_metric(win.max_scroll_x),
+        "maxScrollY": round_scroll_metric(win.max_scroll_y),
+        "position": position,
+        "container": container_json,
+    })
+}
+
+fn push_unique_reason(reasons: &mut Vec<String>, reason: &str) {
+    if reasons.len() < 16 && !reasons.iter().any(|r| r == reason) {
+        reasons.push(reason.to_string());
+    }
+}
+
+fn sanitize_cookie_import_error(err: &str) -> &'static str {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("timed out") {
+        "cdp_timeout"
+    } else if lower.contains("closed") || lower.contains("cancelled") {
+        "cdp_connection_closed"
+    } else if lower.contains("invalid") || lower.contains("param") || lower.contains("cookie") {
+        "invalid_cookie_parameters"
+    } else {
+        "cdp_protocol_error"
+    }
+}
+
+struct CookieSnapshotScan {
+    cookies: Vec<Value>,
+    skipped_empty: usize,
+    skipped_expired: usize,
+    skipped_partitioned: usize,
+}
+
+fn inspect_cookie_snapshot(db_path: &Path) -> Result<CookieSnapshotScan, String> {
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| format!("failed opening cookie snapshot: {e}"))?;
 
@@ -5951,7 +7164,9 @@ fn inspect_cookie_snapshot(db_path: &Path) -> Result<(Vec<Value>, usize, usize),
         .prepare(sql)
         .map_err(|e| format!("failed reading cookies table: {e}"))?;
     let now_secs = now_ms() / 1000;
-    let mut cookies = Vec::new();
+    let mut cookies: Vec<Value> = Vec::new();
+    let mut seen_idx: HashMap<(String, String, String), usize> = HashMap::new();
+    let mut skipped_empty = 0usize;
     let mut skipped_expired = 0usize;
     let mut skipped_partitioned = 0usize;
 
@@ -5976,24 +7191,55 @@ fn inspect_cookie_snapshot(db_path: &Path) -> Result<(Vec<Value>, usize, usize),
             skipped_partitioned += 1;
             continue;
         }
+        let mut unix_expires: Option<i64> = None;
         if expires_utc > 0 {
             let unix_secs = (expires_utc / 1_000_000) - CHROME_EPOCH_OFFSET_SECS;
             if unix_secs <= now_secs {
                 skipped_expired += 1;
                 continue;
             }
+            unix_expires = Some(unix_secs);
         }
-        cookies.push(json!({
+        if value.is_empty() || name.trim().is_empty() || host_key.trim().is_empty() {
+            skipped_empty += 1;
+            continue;
+        }
+        let norm_path = if path.is_empty() {
+            "/".to_string()
+        } else {
+            path
+        };
+        let mut cookie = json!({
             "name": name,
             "value": value,
             "domain": host_key,
-            "path": path,
+            "path": norm_path,
             "secure": is_secure != 0,
             "httpOnly": is_httponly != 0,
-        }));
+        });
+        if let Some(exp) = unix_expires {
+            cookie["expires"] = json!(exp as f64);
+        }
+        let key = (
+            host_key.to_ascii_lowercase(),
+            norm_path,
+            name,
+        );
+        if let Some(&idx) = seen_idx.get(&key) {
+            cookies[idx] = cookie;
+        } else {
+            let idx = cookies.len();
+            seen_idx.insert(key, idx);
+            cookies.push(cookie);
+        }
     }
 
-    Ok((cookies, skipped_expired, skipped_partitioned))
+    Ok(CookieSnapshotScan {
+        cookies,
+        skipped_empty,
+        skipped_expired,
+        skipped_partitioned,
+    })
 }
 
 #[cfg(test)]
@@ -7029,5 +8275,804 @@ mod tests {
         assert_eq!(browser.get_status(sid).await["page"]["title"], "DONE");
 
         browser.destroy_session(sid).await;
+    }
+
+    // === B05 Unit Tests ===
+
+    #[test]
+    fn b05_type_failure_payload_fields_and_password_redaction() {
+        // 1. Success payload has ok=true, isError=false, expectedLength/actualLength, safe summary
+        let before = make_text_before("", Some((0, 0)));
+        let after_ok = make_after("hello", true, false, Some("hello"));
+        let ok_json = classify_type_outcome("hello", &before, Some(&after_ok)).to_json();
+        assert_eq!(ok_json["ok"], true);
+        assert_eq!(ok_json["isError"], false);
+        assert_eq!(ok_json["status"], "written");
+        assert_eq!(ok_json["expectedLength"], 5);
+        assert_eq!(ok_json["actualLength"], 5);
+        assert!(ok_json["summary"].as_str().unwrap_or("").contains("wrote 5/5"));
+        assert!(ok_json.get("error").is_none());
+
+        // 2. Partial truncation (maxlength=2): ok=false, isError=true, lengths + reason + error + summary
+        let mut before_max = make_text_before("", Some((0, 0)));
+        before_max.max_length = Some(2);
+        let after_max = make_after("12", true, false, Some("12"));
+        let partial_json = classify_type_outcome("12345", &before_max, Some(&after_max)).to_json();
+        assert_eq!(partial_json["ok"], false);
+        assert_eq!(partial_json["isError"], true);
+        assert_eq!(partial_json["status"], "partial");
+        assert_eq!(partial_json["reason"], "maxlength_or_truncated");
+        assert_eq!(partial_json["typed"], 2);
+        assert_eq!(partial_json["requestedLength"], 5);
+        assert_eq!(partial_json["expectedLength"], 5);
+        assert_eq!(partial_json["actualLength"], 2);
+        assert!(partial_json["summary"].as_str().unwrap_or("").contains("partial"));
+        assert!(partial_json["error"].as_str().unwrap_or("").contains("maxlength_or_truncated"));
+
+        // 3. Readonly / disabled / beforeinput_prevented / rewritten / unverifiable all report ok=false & isError=true
+        let mut before_ro = make_text_before("keep", Some((0, 0)));
+        before_ro.read_only = true;
+        let ro_json = classify_type_outcome("abc", &before_ro, None).to_json();
+        assert_eq!(ro_json["ok"], false);
+        assert_eq!(ro_json["isError"], true);
+        assert_eq!(ro_json["status"], "not_written");
+        assert_eq!(ro_json["reason"], "readonly");
+        assert_eq!(ro_json["actualLength"], 4);
+        assert_eq!(ro_json["expectedLength"], 7);
+
+        let mut after_det = make_after("", false, false, None);
+        after_det.connected = false;
+        let det_json = classify_type_outcome("abc", &before, Some(&after_det)).to_json();
+        assert_eq!(det_json["ok"], false);
+        assert_eq!(det_json["isError"], true);
+        assert_eq!(det_json["status"], "unverifiable");
+        assert!(det_json["actualLength"].is_null());
+
+        // 4. Password input NEVER leaks plaintext in expected, actual, summary, or error!
+        let mut before_pw = make_text_before("", Some((0, 0)));
+        before_pw.input_type = "password".into();
+        before_pw.is_sensitive = true;
+        before_pw.max_length = Some(4);
+        let after_pw_partial = make_after("TopS", true, false, Some("TopS"));
+        let pw_json =
+            classify_type_outcome("TopSecret99!", &before_pw, Some(&after_pw_partial)).to_json();
+        assert_eq!(pw_json["ok"], false);
+        assert_eq!(pw_json["isError"], true);
+        assert_eq!(pw_json["status"], "partial");
+        assert_eq!(pw_json["sensitive"], true);
+        assert_eq!(pw_json["redacted"], true);
+        assert_eq!(pw_json["expected"], REDACTED_VALUE);
+        assert_eq!(pw_json["actual"], REDACTED_VALUE);
+        assert_eq!(pw_json["actualLength"], 4);
+        assert_eq!(pw_json["expectedLength"], 12);
+        let raw_serialized = pw_json.to_string();
+        assert!(!raw_serialized.contains("TopSecret"));
+        assert!(!raw_serialized.contains("TopS"));
+    }
+
+    // === B06 Unit & Live Chrome Tests ===
+
+    #[test]
+    fn b06_scroll_classification_boundaries_nested_and_unknown() {
+        let make_win = |sx: f64, sy: f64, max_x: f64, max_y: f64| ScrollWindowMetrics {
+            scroll_x: sx,
+            scroll_y: sy,
+            inner_width: 1280.0,
+            inner_height: 713.0,
+            scroll_width: 1280.0 + max_x,
+            scroll_height: 713.0 + max_y,
+            max_scroll_x: max_x,
+            max_scroll_y: max_y,
+            at_top: sy <= 0.5,
+            at_bottom: max_y <= 0.5 || sy >= max_y - 1.0,
+            at_left: sx <= 0.5,
+            at_right: max_x <= 0.5 || sx >= max_x - 1.0,
+        };
+
+        // 1. At top with deltaY=-240 -> moved=false, scrolled=false, atTop=true
+        let top_probe = ScrollAfterProbe {
+            token_matched: true,
+            settled: true,
+            before_window: make_win(0.0, 0.0, 0.0, 2237.0),
+            after_window: make_win(0.0, 0.0, 0.0, 2237.0),
+            containers: vec![],
+        };
+        let top_res = classify_scroll_outcome(0.0, -240.0, 640.0, 356.0, Some(&top_probe));
+        assert_eq!(top_res["dispatched"], true);
+        assert_eq!(top_res["moved"], false);
+        assert_eq!(top_res["scrolled"], false);
+        assert_eq!(top_res["atTop"], true);
+        assert_eq!(top_res["deltaAppliedY"], 0);
+        assert_eq!(top_res["target"], "window");
+
+        // 2. Nested container moved while window stayed at scrollY=0 -> target="container", moved=true
+        let c_before = ScrollContainerMetrics {
+            tag: "DIV".into(),
+            id: Some("panel".into()),
+            scroll_left: 0.0,
+            scroll_top: 0.0,
+            client_width: 300.0,
+            client_height: 200.0,
+            scroll_width: 300.0,
+            scroll_height: 1000.0,
+            max_scroll_left: 0.0,
+            max_scroll_top: 800.0,
+            at_top: true,
+            at_bottom: false,
+            at_left: true,
+            at_right: true,
+        };
+        let mut c_after = c_before.clone();
+        c_after.scroll_top = 180.0;
+        c_after.at_top = false;
+        let nested_probe = ScrollAfterProbe {
+            token_matched: true,
+            settled: true,
+            before_window: make_win(0.0, 0.0, 0.0, 0.0),
+            after_window: make_win(0.0, 0.0, 0.0, 0.0),
+            containers: vec![ScrollTrackedContainer {
+                can_scroll_x: false,
+                can_scroll_y: true,
+                connected: true,
+                before: c_before,
+                after: Some(c_after),
+            }],
+        };
+        let nested_res = classify_scroll_outcome(0.0, 180.0, 150.0, 100.0, Some(&nested_probe));
+        assert_eq!(nested_res["dispatched"], true);
+        assert_eq!(nested_res["moved"], true);
+        assert_eq!(nested_res["scrolled"], true);
+        assert_eq!(nested_res["target"], "container");
+        assert_eq!(nested_res["deltaAppliedY"], 180);
+        assert_eq!(nested_res["scrollY"], 0);
+        assert_eq!(nested_res["container"]["id"], "panel");
+        assert_eq!(nested_res["container"]["scrollTop"], 180);
+
+        // 3. Unknown probe (e.g. page navigated mid-scroll)
+        let unk = classify_scroll_outcome(0.0, 400.0, 640.0, 400.0, None);
+        assert_eq!(unk["dispatched"], true);
+        assert_eq!(unk["moved"], false);
+        assert_eq!(unk["scrolled"], false);
+        assert_eq!(unk["state"], "unknown");
+        assert_eq!(unk["target"], "unknown");
+    }
+
+    #[tokio::test]
+    async fn live_chrome_b06_scroll_boundaries_horizontal_and_nested_container() {
+        if BrowserService::detect_chromium_binary().is_none() {
+            return;
+        }
+        use axum::routing::get;
+
+        let app = axum::Router::new()
+            .route(
+                "/tall",
+                get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        "<!doctype html><html><head><title>Tall</title></head><body style='margin:0;height:2950px;background:linear-gradient(#eee,#ccc)'>Top</body></html>",
+                    )
+                }),
+            )
+            .route(
+                "/short",
+                get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        "<!doctype html><html><head><title>Short</title></head><body style='margin:0;height:200px'>Non-scrollable</body></html>",
+                    )
+                }),
+            )
+            .route(
+                "/wide",
+                get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        "<!doctype html><html><head><title>Wide</title></head><body style='margin:0;height:200px'><div style='width:3000px;height:150px;background:linear-gradient(90deg,#eef,#99f)'>Wide</div></body></html>",
+                    )
+                }),
+            )
+            .route(
+                "/nested",
+                get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        "<!doctype html><html><head><title>Nested</title></head><body style='margin:0;overflow:hidden;height:100vh'><div id='inner-box' style='margin:40px;width:360px;height:220px;overflow-y:auto;border:1px solid #333'><div style='height:1400px;background:linear-gradient(#efe,#9c9)'>Inner scrollable</div></div></body></html>",
+                    )
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://127.0.0.1:{port}");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (browser, _) = make_test_browser(tmp.path());
+        let sid = "b06-live";
+
+        // 1. Tall page: top boundary, normal scroll, bottom boundary
+        browser
+            .evaluate_or_action(
+                "yo_browser_navigate",
+                &json!({ "sessionId": sid, "url": format!("{base}/tall") }),
+            )
+            .await
+            .unwrap();
+
+        let top_up = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "deltaY": -240 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(top_up["dispatched"], true);
+        assert_eq!(top_up["moved"], false);
+        assert_eq!(top_up["scrolled"], false);
+        assert_eq!(top_up["atTop"], true);
+        assert_eq!(top_up["deltaAppliedY"], 0);
+        assert_eq!(top_up["scrollY"], 0);
+
+        let down_400 = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "deltaY": 400 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(down_400["dispatched"], true);
+        assert_eq!(down_400["moved"], true);
+        assert_eq!(down_400["scrolled"], true);
+        assert_eq!(down_400["target"], "window");
+        assert!(down_400["deltaAppliedY"].as_f64().unwrap_or(0.0) > 0.0);
+        assert!(down_400["scrollY"].as_f64().unwrap_or(0.0) > 0.0);
+        assert_eq!(down_400["atTop"], false);
+
+        let to_bottom = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "deltaY": 5000 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(to_bottom["moved"], true);
+        assert_eq!(to_bottom["scrolled"], true);
+        assert_eq!(to_bottom["atBottom"], true);
+
+        let past_bottom = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "deltaY": 150 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(past_bottom["dispatched"], true);
+        assert_eq!(past_bottom["moved"], false);
+        assert_eq!(past_bottom["scrolled"], false);
+        assert_eq!(past_bottom["atBottom"], true);
+        assert_eq!(past_bottom["deltaAppliedY"], 0);
+
+        // 2. Non-scrollable page
+        browser
+            .evaluate_or_action(
+                "yo_browser_navigate",
+                &json!({ "sessionId": sid, "url": format!("{base}/short") }),
+            )
+            .await
+            .unwrap();
+        let short_down = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "deltaY": 400 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(short_down["dispatched"], true);
+        assert_eq!(short_down["moved"], false);
+        assert_eq!(short_down["scrolled"], false);
+        assert_eq!(short_down["atTop"], true);
+        assert_eq!(short_down["atBottom"], true);
+        assert_eq!(short_down["deltaAppliedY"], 0);
+
+        // 3. Horizontal scroll (left boundary, scroll right, right boundary)
+        browser
+            .evaluate_or_action(
+                "yo_browser_navigate",
+                &json!({ "sessionId": sid, "url": format!("{base}/wide") }),
+            )
+            .await
+            .unwrap();
+        let left_bound = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "deltaX": -200 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(left_bound["moved"], false);
+        assert_eq!(left_bound["scrolled"], false);
+        assert_eq!(left_bound["atLeft"], true);
+        assert_eq!(left_bound["deltaAppliedX"], 0);
+
+        let right_move = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "deltaX": 350 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(right_move["moved"], true);
+        assert_eq!(right_move["scrolled"], true);
+        assert_eq!(right_move["target"], "window");
+        assert!(right_move["deltaAppliedX"].as_f64().unwrap_or(0.0) > 0.0);
+        assert!(right_move["scrollX"].as_f64().unwrap_or(0.0) > 0.0);
+        assert_eq!(right_move["atLeft"], false);
+
+        let to_right_end = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "deltaX": 5000 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(to_right_end["moved"], true);
+        assert_eq!(to_right_end["atRight"], true);
+
+        let past_right = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "deltaX": 200 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(past_right["moved"], false);
+        assert_eq!(past_right["scrolled"], false);
+        assert_eq!(past_right["atRight"], true);
+        assert_eq!(past_right["deltaAppliedX"], 0);
+
+        // 4. Nested scrollable div container (window.scrollY stays 0!)
+        browser
+            .evaluate_or_action(
+                "yo_browser_navigate",
+                &json!({ "sessionId": sid, "url": format!("{base}/nested") }),
+            )
+            .await
+            .unwrap();
+        let box_center = browser
+            .evaluate_or_action(
+                "yo_browser_evaluate",
+                &json!({
+                    "sessionId": sid,
+                    "expression": "(() => { const r = document.getElementById('inner-box').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()"
+                }),
+            )
+            .await
+            .unwrap();
+        let bx = box_center["value"]["x"].as_f64().unwrap();
+        let by = box_center["value"]["y"].as_f64().unwrap();
+
+        let nested_top = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "x": bx, "y": by, "deltaY": -150 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(nested_top["moved"], false);
+        assert_eq!(nested_top["scrolled"], false);
+        assert_eq!(nested_top["target"], "container");
+        assert_eq!(nested_top["atTop"], true);
+
+        let nested_down = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "x": bx, "y": by, "deltaY": 240 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(nested_down["dispatched"], true);
+        assert_eq!(nested_down["moved"], true);
+        assert_eq!(nested_down["scrolled"], true);
+        assert_eq!(nested_down["target"], "container");
+        assert_eq!(nested_down["scrollY"], 0);
+        assert!(nested_down["deltaAppliedY"].as_f64().unwrap_or(0.0) > 0.0);
+        assert_eq!(nested_down["container"]["id"], "inner-box");
+        assert!(nested_down["container"]["scrollTop"].as_f64().unwrap_or(0.0) > 0.0);
+
+        let nested_to_bottom = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "x": bx, "y": by, "deltaY": 3000 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(nested_to_bottom["moved"], true);
+        assert_eq!(nested_to_bottom["target"], "container");
+        assert_eq!(nested_to_bottom["atBottom"], true);
+
+        let nested_past_bottom = browser
+            .evaluate_or_action(
+                "yo_browser_scroll",
+                &json!({ "sessionId": sid, "x": bx, "y": by, "deltaY": 200 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(nested_past_bottom["moved"], false);
+        assert_eq!(nested_past_bottom["scrolled"], false);
+        assert_eq!(nested_past_bottom["target"], "container");
+        assert_eq!(nested_past_bottom["atBottom"], true);
+        assert_eq!(nested_past_bottom["deltaAppliedY"], 0);
+
+        browser.destroy_session(sid).await;
+    }
+
+    // === B07 Unit & Live Chrome Tests ===
+
+    fn write_synthetic_chrome_cookies_db(
+        db_path: &Path,
+        rows: &[(&str, &str, &str, &str, &str, i64, i64, i64)],
+    ) {
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let _ = std::fs::remove_file(db_path);
+        let conn = Connection::open(db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE cookies (
+                host_key TEXT NOT NULL,
+                top_frame_site_key TEXT NOT NULL DEFAULT '',
+                name TEXT NOT NULL,
+                value TEXT NOT NULL DEFAULT '',
+                path TEXT NOT NULL DEFAULT '/',
+                expires_utc INTEGER NOT NULL DEFAULT 0,
+                is_secure INTEGER NOT NULL DEFAULT 0,
+                is_httponly INTEGER NOT NULL DEFAULT 0
+            );",
+        )
+        .unwrap();
+        for &(host, top_frame, name, val, path, expires_utc, secure, httponly) in rows {
+            conn.execute(
+                "INSERT INTO cookies (host_key, top_frame_site_key, name, value, path, expires_utc, is_secure, is_httponly)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                rusqlite::params![host, top_frame, name, val, path, expires_utc, secure, httponly],
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn b07_inspect_cookie_snapshot_filters_empty_expired_partitioned_and_deduplicates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("Cookies");
+        let now_secs = now_ms() / 1000;
+        let future_utc = (now_secs + 3600 + CHROME_EPOCH_OFFSET_SECS) * 1_000_000;
+        let past_utc = (now_secs - 3600 + CHROME_EPOCH_OFFSET_SECS) * 1_000_000;
+
+        write_synthetic_chrome_cookies_db(
+            &db_path,
+            &[
+                ("127.0.0.1", "", "dc_norm", "first", "/", future_utc, 0, 0),
+                ("127.0.0.1", "", "dc_norm", "updated", "/", future_utc, 0, 0),
+                ("127.0.0.1", "", "dc_empty", "", "/", future_utc, 0, 0),
+                ("127.0.0.1", "", "dc_expired", "old", "/", past_utc, 0, 0),
+                ("127.0.0.1", "https://site.test", "dc_part", "pval", "/", future_utc, 0, 0),
+            ],
+        );
+
+        let scan = inspect_cookie_snapshot(&db_path).unwrap();
+        assert_eq!(scan.cookies.len(), 1);
+        assert_eq!(scan.cookies[0]["name"], "dc_norm");
+        assert_eq!(scan.cookies[0]["value"], "updated");
+        assert!(scan.cookies[0]["expires"].as_f64().unwrap_or(0.0) > now_secs as f64);
+        assert_eq!(scan.skipped_empty, 1);
+        assert_eq!(scan.skipped_expired, 1);
+        assert_eq!(scan.skipped_partitioned, 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn live_chrome_b07_cookie_import_cold_start_warm_multisession_replay_and_failure() {
+        if BrowserService::detect_chromium_binary().is_none() {
+            return;
+        }
+        use axum::routing::get;
+
+        let app = axum::Router::new().route(
+            "/",
+            get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                    "<!doctype html><html><head><title>Cookie Check</title></head><body>ok</body></html>",
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let page_url = format!("http://127.0.0.1:{port}/");
+
+        let fake_home = tempfile::tempdir().unwrap();
+        let cookies_db = fake_home
+            .path()
+            .join("Library/Application Support/Google/Chrome/Default/Network/Cookies");
+        let now_secs = now_ms() / 1000;
+        let future_utc = (now_secs + 7200 + CHROME_EPOCH_OFFSET_SECS) * 1_000_000;
+        let past_utc = (now_secs - 7200 + CHROME_EPOCH_OFFSET_SECS) * 1_000_000;
+
+        // 1 normal + 1 empty + 1 expired + 1 partitioned (exact B07 acceptance fixture!)
+        write_synthetic_chrome_cookies_db(
+            &cookies_db,
+            &[
+                ("127.0.0.1", "", "dc_cold", "alpha123", "/", future_utc, 0, 0),
+                ("127.0.0.1", "", "dc_empty", "", "/", future_utc, 0, 0),
+                ("127.0.0.1", "", "dc_expired", "stale", "/", past_utc, 0, 0),
+                ("127.0.0.1", "https://example.test", "dc_part", "partval", "/", future_utc, 0, 0),
+            ],
+        );
+
+        let user_data = tempfile::tempdir().unwrap();
+        let (browser, _) = make_test_browser(user_data.path());
+        browser.set_import_home_override(Some(fake_home.path().to_path_buf()));
+
+        // Verify cold start: Chrome is NOT running yet!
+        assert!(browser.shared.debug_port().is_none());
+
+        let scan = browser
+            .handle_route("browser.import.scan", &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(scan["platformSupported"], true);
+        let profiles = scan["profiles"].as_array().unwrap();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0]["id"], "chrome:Default");
+
+        // Preview MUST filter empty cookies before counting: cookieCount == 1 (NOT 2!)
+        let preview = browser
+            .handle_route(
+                "browser.import.preview",
+                &json!({ "profileId": "chrome:Default" }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(preview["cookieCount"], 1);
+        assert_eq!(preview["skippedEmpty"], 1);
+        assert_eq!(preview["skippedExpired"], 1);
+        assert_eq!(preview["skippedPartitioned"], 1);
+        assert_eq!(preview["skippedCount"], 3);
+        let token = preview["token"].as_str().unwrap().to_string();
+
+        // Cold-start apply launches isolated Chrome context, writes & verifies 1 cookie
+        let applied = browser
+            .handle_route("browser.import.apply", &json!({ "token": token }))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(applied["importedCookies"], 1);
+        assert_eq!(applied["failedCount"], 0);
+        assert_eq!(applied["skippedEmpty"], 1);
+        assert_eq!(applied["skippedExpired"], 1);
+        assert_eq!(applied["skippedPartitioned"], 1);
+        assert_eq!(applied["skippedCount"], 3);
+
+        // Duplicate token replay MUST be rejected
+        let replay_err = browser
+            .handle_route("browser.import.apply", &json!({ "token": token }))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(replay_err, "browser_import_preview_expired");
+
+        // Persisted metadata reflects verified count and NEVER contains raw cookie values
+        let meta_raw = std::fs::read_to_string(
+            user_data
+                .path()
+                .join("external-cdp-profile/imported-cookies-meta.json"),
+        )
+        .unwrap();
+        assert!(!meta_raw.contains("alpha123"));
+        let meta: Value = serde_json::from_str(&meta_raw).unwrap();
+        assert_eq!(meta["importedCookies"], 1);
+
+        // Open a real page in session 1 and verify document.cookie actually received dc_cold=alpha123!
+        browser
+            .evaluate_or_action(
+                "yo_browser_navigate",
+                &json!({ "sessionId": "b07-s1", "url": page_url }),
+            )
+            .await
+            .unwrap();
+        let c1 = browser
+            .evaluate_or_action(
+                "yo_browser_evaluate",
+                &json!({ "sessionId": "b07-s1", "expression": "document.cookie" }),
+            )
+            .await
+            .unwrap();
+        let cookie_str_1 = c1["value"].as_str().unwrap_or("");
+        assert!(
+            cookie_str_1.contains("dc_cold=alpha123"),
+            "Expected cold-start imported cookie in page, got: {cookie_str_1}"
+        );
+        assert!(!cookie_str_1.contains("dc_empty"));
+        assert!(!cookie_str_1.contains("dc_expired"));
+        assert!(!cookie_str_1.contains("dc_part"));
+
+        // Open a second session to verify warm multi-session apply does NOT double-count cookies
+        // AND accurately counts rejected/failed cookies!
+        browser
+            .evaluate_or_action(
+                "yo_browser_navigate",
+                &json!({ "sessionId": "b07-s2", "url": page_url }),
+            )
+            .await
+            .unwrap();
+
+        write_synthetic_chrome_cookies_db(
+            &cookies_db,
+            &[
+                ("127.0.0.1", "", "dc_cold", "alpha123", "/", future_utc, 0, 0),
+                ("127.0.0.1", "", "dc_warm", "beta456", "/", future_utc, 0, 0),
+                // Invalid __Host- cookie (secure=0 and non-root path) rejected by Chromium Network.setCookie
+                ("127.0.0.1", "", "__Host-invalid", "secret_fail_val", "/sub", future_utc, 0, 0),
+                ("127.0.0.1", "", "dc_empty2", "", "/", future_utc, 0, 0),
+            ],
+        );
+
+        let preview2 = browser
+            .handle_route(
+                "browser.import.preview",
+                &json!({ "profileId": "chrome:Default" }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(preview2["cookieCount"], 3);
+        assert_eq!(preview2["skippedEmpty"], 1);
+        let token2 = preview2["token"].as_str().unwrap().to_string();
+
+        let applied2 = browser
+            .handle_route("browser.import.apply", &json!({ "token": token2 }))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(applied2["importedCookies"], 2);
+        assert_eq!(applied2["failedCount"], 1);
+        assert!(!applied2["failureReasons"].as_array().unwrap().is_empty());
+        assert!(!applied2.to_string().contains("secret_fail_val"));
+        assert!(!applied2.to_string().contains("beta456"));
+
+        let meta2: Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                user_data
+                    .path()
+                    .join("external-cdp-profile/imported-cookies-meta.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(meta2["importedCookies"], 2);
+        assert_eq!(meta2["failedCount"], 1);
+
+        // Both active sessions see BOTH valid imported cookies
+        for sid in ["b07-s1", "b07-s2"] {
+            let ev = browser
+                .evaluate_or_action(
+                    "yo_browser_evaluate",
+                    &json!({ "sessionId": sid, "expression": "document.cookie" }),
+                )
+                .await
+                .unwrap();
+            let s = ev["value"].as_str().unwrap_or("");
+            assert!(s.contains("dc_cold=alpha123"), "{sid}: {s}");
+            assert!(s.contains("dc_warm=beta456"), "{sid}: {s}");
+            assert!(!s.contains("__Host-invalid"), "{sid}: {s}");
+        }
+
+        browser.destroy_session("b07-s1").await;
+        browser.destroy_session("b07-s2").await;
+    }
+
+    // === B08 Live Chrome Cleanup Tests ===
+
+    #[cfg(unix)]
+    fn is_pid_alive(pid: u32) -> bool {
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        if pid == 0 || pid > i32::MAX as u32 {
+            return false;
+        }
+        unsafe { kill(pid as i32, 0) == 0 }
+    }
+
+    #[tokio::test]
+    async fn live_chrome_b08_drop_and_shutdown_reap_owned_chrome_process() {
+        if BrowserService::detect_chromium_binary().is_none() {
+            return;
+        }
+        use axum::routing::get;
+
+        let app = axum::Router::new().route(
+            "/",
+            get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                    "<!doctype html><html><head><title>B08</title></head><body>ok</body></html>",
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let url = format!("http://127.0.0.1:{port}/");
+
+        // 1. Dropping BrowserService WITHOUT calling shutdown() or destroy_session() MUST reap Chrome
+        let tmp1 = tempfile::tempdir().unwrap();
+        let pid1 = {
+            let (browser1, _) = make_test_browser(tmp1.path());
+            browser1
+                .evaluate_or_action(
+                    "yo_browser_navigate",
+                    &json!({ "sessionId": "b08-drop", "url": url }),
+                )
+                .await
+                .unwrap();
+            let pid = browser1.owned_child_pid().expect("expected owned Chrome pid");
+            assert!(owned_chrome_pids().lock().unwrap().contains(&pid));
+            #[cfg(unix)]
+            assert!(is_pid_alive(pid), "Chrome pid {pid} should be alive before Drop");
+            pid
+        };
+        assert!(
+            !owned_chrome_pids().lock().unwrap().contains(&pid1),
+            "owned_chrome_pids must remove pid {pid1} after Drop"
+        );
+        #[cfg(unix)]
+        {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while is_pid_alive(pid1) && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(
+                !is_pid_alive(pid1),
+                "Dedicated Chrome pid {pid1} leaked after BrowserService Drop"
+            );
+        }
+
+        // 2. Explicit shutdown() MUST reap owned Chrome cleanly
+        let tmp2 = tempfile::tempdir().unwrap();
+        let (browser2, _) = make_test_browser(tmp2.path());
+        browser2
+            .evaluate_or_action(
+                "yo_browser_navigate",
+                &json!({ "sessionId": "b08-shutdown", "url": url }),
+            )
+            .await
+            .unwrap();
+        let pid2 = browser2.owned_child_pid().expect("expected owned Chrome pid");
+        assert!(owned_chrome_pids().lock().unwrap().contains(&pid2));
+        browser2.shutdown();
+        assert!(browser2.owned_child_pid().is_none());
+        assert!(!owned_chrome_pids().lock().unwrap().contains(&pid2));
+        #[cfg(unix)]
+        {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while is_pid_alive(pid2) && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(
+                !is_pid_alive(pid2),
+                "Dedicated Chrome pid {pid2} leaked after BrowserService::shutdown()"
+            );
+        }
     }
 }

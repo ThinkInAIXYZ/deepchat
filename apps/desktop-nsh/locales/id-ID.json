@@ -358,7 +358,7 @@
       "toolMode": {
         "descriptions": {
           "agent": "Gunakan perangkat alat standar Agent.",
-          "code": "Rangkai alat yang aktif melalui kode.",
+          "code": "Memperluas mode Agent dengan alat delegasi, percabangan, pelacakan tujuan, dan persetujuan anggota jika didukung oleh sesi.",
           "minimal": "Sederhanakan operasi file sambil mempertahankan alat lain yang diaktifkan."
         },
         "locked": "Anda dapat mengganti mode setelah respons ini selesai.",
@@ -3440,6 +3440,11 @@
         "add": "tambahkan",
         "addArg": "Tambahkan parameter",
         "addFolder": "Tambahkan map",
+        "apiKeyEmptyError": "Masukkan kunci API untuk %{field} sebelum melanjutkan.",
+        "apiKeyPlaceholderError": "Ganti nilai placeholder dengan kunci API asli untuk %{field}.",
+        "apiKeyRequiredHint": "Masukkan kunci API yang valid untuk %{field} dan simpan untuk mengaktifkan layanan ini.",
+        "apiKeyRequiredStatus": "Kunci API diperlukan",
+        "apiKeyWhitespaceError": "Kunci API untuk %{field} tidak boleh mengandung spasi.",
         "argPlaceholder": "Masukkan nilai parameter",
         "args": "parameter",
         "argsPlaceholder": "Satu parameter per baris",

@@ -463,6 +463,28 @@ struct RunningServerState {
     started_at: i64,
 }
 
+impl RunningServerState {
+    fn credential_availability(&self) -> BuiltinCredentialAvailability {
+        check_builtin_server_credential(&self.name, &self.env)
+    }
+
+    fn missing_required_config(&self) -> bool {
+        self.credential_availability().is_missing()
+    }
+
+    fn is_model_callable(&self) -> bool {
+        !self.missing_required_config()
+    }
+
+    fn callable_tools(&self) -> &[Value] {
+        if self.is_model_callable() {
+            &self.tools
+        } else {
+            &[]
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PendingInteraction {
     pub request_id: String,
@@ -644,6 +666,28 @@ impl McpService {
         reason: Option<&str>,
         message: Option<&str>,
     ) {
+        self.emit_server_status_with_availability(
+            server_name,
+            lifecycle_status,
+            is_running,
+            phase,
+            reason,
+            message,
+            None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_server_status_with_availability(
+        &self,
+        server_name: &str,
+        lifecycle_status: &str,
+        is_running: bool,
+        phase: Option<&str>,
+        reason: Option<&str>,
+        message: Option<&str>,
+        availability: Option<(bool, bool)>,
+    ) {
         let mut payload = json!({
             "serverName": server_name,
             "name": server_name,
@@ -660,6 +704,10 @@ impl McpService {
         }
         if let Some(m) = message {
             payload["message"] = json!(redact_sensitive_text(m));
+        }
+        if let Some((missing_required_config, model_callable)) = availability {
+            payload["missingRequiredConfig"] = json!(missing_required_config);
+            payload["modelCallable"] = json!(model_callable);
         }
         self.emit("mcp.server.status.changed", payload);
     }
@@ -1176,6 +1224,20 @@ impl McpService {
             .map_err(|e| e.to_string())?;
             Ok(())
         })?;
+        if is_builtin_inmemory_server(&cfg) {
+            let refreshed = self.running.try_lock().ok().and_then(|mut running| {
+                running
+                    .get_mut(name)
+                    .map(|state| Self::apply_builtin_config_to_running_state(state, name, &cfg))
+            });
+            if let Some((_, _, missing_err)) = refreshed {
+                self.record_diag(name, |d| {
+                    d.connection_state = "running".into();
+                    d.lifecycle_status = "connected".into();
+                    d.last_error = missing_err;
+                });
+            }
+        }
         Ok(cfg)
     }
 
@@ -1319,7 +1381,15 @@ impl McpService {
             }
         };
 
-        let tool_count = state.tools.len();
+        let missing_required_config = state.missing_required_config();
+        let model_callable = state.is_model_callable();
+        let declared_tool_count = state.tools.len();
+        let tool_count = state.callable_tools().len();
+        let missing_err = if missing_required_config {
+            Some(missing_api_key_error(&effective_name))
+        } else {
+            None
+        };
         let era = state.era.clone();
         let era_diag = match era {
             NegotiatedProtocolEra::StreamableHttp => "modern",
@@ -1336,12 +1406,20 @@ impl McpService {
         self.record_diag(&effective_name, |d| {
             d.connection_state = "running".into();
             d.lifecycle_status = "connected".into();
-            d.last_error = None;
+            d.last_error = missing_err.clone();
             d.era = era_diag.into();
             d.protocol_version = proto;
             d.server_impl = impl_info;
         });
-        self.emit_server_status(&effective_name, "connected", true, Some("manual"), None, None);
+        self.emit_server_status_with_availability(
+            &effective_name,
+            "connected",
+            true,
+            Some("manual"),
+            None,
+            missing_err.as_deref(),
+            Some((missing_required_config, model_callable)),
+        );
         self.emit(
             "mcp.server.started",
             json!({
@@ -1355,28 +1433,75 @@ impl McpService {
             "name": effective_name,
             "protocolEra": era,
             "toolCount": tool_count,
+            "declaredToolCount": declared_tool_count,
+            "missingRequiredConfig": missing_required_config,
+            "modelCallable": model_callable,
         }))
     }
 
-    fn start_inmemory_server(
-        &self,
+    fn apply_builtin_config_to_running_state(
+        state: &mut RunningServerState,
         name: &str,
-        cfg: &Value,
-        identity: McpServerIdentity,
-    ) -> RunningServerState {
-        let icons = cfg
-            .get("icons")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let descriptions = cfg
-            .get("descriptions")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let env = cfg.get("env").cloned().unwrap_or_else(|| json!({}));
+        saved: &Value,
+    ) -> (bool, bool, Option<String>) {
+        state.env = saved.get("env").cloned().unwrap_or_else(|| json!({}));
+        if let Some(desc) = saved.get("descriptions").and_then(Value::as_str) {
+            state.descriptions = desc.to_string();
+        }
+        if let Some(icon) = saved.get("icons").and_then(Value::as_str) {
+            state.icons = icon.to_string();
+        }
+        if let Some(config_gen) = saved.get("configGeneration").and_then(Value::as_u64) {
+            state.identity.config_generation = config_gen;
+        }
+        if let Some(hash) = saved.get("bindingHash").and_then(Value::as_str) {
+            state.identity.binding_hash = hash.to_string();
+        }
+        state.tools = Self::inmemory_declared_tools(name);
+        let missing_required_config = state.missing_required_config();
+        let model_callable = state.is_model_callable();
+        let missing_err = if missing_required_config {
+            Some(missing_api_key_error(name))
+        } else {
+            None
+        };
+        (missing_required_config, model_callable, missing_err)
+    }
 
-        let tools = match name {
+    async fn refresh_running_builtin_server(&self, name: &str, saved: &Value) -> bool {
+        let refresh_info = {
+            let mut running = self.running.lock().await;
+            if is_builtin_inmemory_server(saved) {
+                running
+                    .get_mut(name)
+                    .map(|state| Self::apply_builtin_config_to_running_state(state, name, saved))
+            } else {
+                None
+            }
+        };
+        if let Some((missing_required_config, model_callable, missing_err)) = refresh_info {
+            self.record_diag(name, |d| {
+                d.connection_state = "running".into();
+                d.lifecycle_status = "connected".into();
+                d.last_error = missing_err.clone();
+            });
+            self.emit_server_status_with_availability(
+                name,
+                "connected",
+                true,
+                Some("manual"),
+                None,
+                missing_err.as_deref(),
+                Some((missing_required_config, model_callable)),
+            );
+            true
+        } else {
+            self.running.lock().await.contains_key(name)
+        }
+    }
+
+    fn inmemory_declared_tools(name: &str) -> Vec<Value> {
+        match name {
             "builtinKnowledge" => vec![json!({
                 "name": "query_knowledge",
                 "description": "Search indexed documents in DeepChat local knowledge bases",
@@ -1506,7 +1631,27 @@ impl McpService {
                 "inputSchema": { "type": "object", "properties": {} }
             })],
             _ => Vec::new(),
-        };
+        }
+    }
+
+    fn start_inmemory_server(
+        &self,
+        name: &str,
+        cfg: &Value,
+        identity: McpServerIdentity,
+    ) -> RunningServerState {
+        let icons = cfg
+            .get("icons")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let descriptions = cfg
+            .get("descriptions")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let env = cfg.get("env").cloned().unwrap_or_else(|| json!({}));
+        let tools = Self::inmemory_declared_tools(name);
 
         RunningServerState {
             name: name.into(),
@@ -2141,7 +2286,7 @@ impl McpService {
         let status = resp.status();
         if status.as_u16() == 401 || status.as_u16() == 403 {
             let primary_key = builtin_required_api_key_spec(server_name)
-                .map(|(k, _, _)| k)
+                .map(|spec| spec.primary_env_key)
                 .unwrap_or("apiKey");
             return Err(format!(
                 "Bocha Search API authentication failed (HTTP {}): verify env.{primary_key} in Settings > MCP > {server_name}.",
@@ -4002,7 +4147,10 @@ impl McpService {
                 if managed.contains_key(sname) {
                     continue;
                 }
-                for t in &state.tools {
+                if !state.is_model_callable() {
+                    continue;
+                }
+                for t in state.callable_tools() {
                     let name = t.get("name").and_then(Value::as_str).unwrap_or("");
                     if name.is_empty() {
                         continue;
@@ -4163,9 +4311,18 @@ impl McpService {
             running
                 .iter()
                 .find(|(_, st)| {
-                    st.tools
-                        .iter()
-                        .any(|t| t.get("name").and_then(Value::as_str) == Some(tool_name))
+                    st.is_model_callable()
+                        && st
+                            .tools
+                            .iter()
+                            .any(|t| t.get("name").and_then(Value::as_str) == Some(tool_name))
+                })
+                .or_else(|| {
+                    running.iter().find(|(_, st)| {
+                        st.tools
+                            .iter()
+                            .any(|t| t.get("name").and_then(Value::as_str) == Some(tool_name))
+                    })
                 })
                 .map(|(sname, _)| sname.clone())
                 .ok_or_else(|| format!("No running MCP server exposes tool `{tool_name}`"))?
@@ -4327,8 +4484,7 @@ impl McpService {
             ("bochaSearch", _) => {
                 let q = args.get("query").and_then(Value::as_str).unwrap_or("");
                 let count = args.get("count").and_then(Value::as_u64).unwrap_or(8);
-                let api_key = resolve_configured_api_key(&env, &["apiKey", "BOCHA_API_KEY"])
-                    .ok_or_else(|| missing_api_key_error("bochaSearch"))?;
+                let api_key = resolve_builtin_server_api_key("bochaSearch", &env)?;
                 let api_base = self.resolve_search_base_url(
                     "bochaSearch",
                     "https://api.bochaai.com",
@@ -4340,8 +4496,8 @@ impl McpService {
             ("deepchat-inmemory/deep-research-server", _) => {
                 let q = args.get("query").and_then(Value::as_str).unwrap_or("");
                 let count = args.get("count").and_then(Value::as_u64).unwrap_or(8);
-                let api_key = resolve_configured_api_key(&env, &["BOCHA_API_KEY", "apiKey"])
-                    .ok_or_else(|| missing_api_key_error("deepchat-inmemory/deep-research-server"))?;
+                let api_key =
+                    resolve_builtin_server_api_key("deepchat-inmemory/deep-research-server", &env)?;
                 let api_base = self.resolve_search_base_url(
                     "deepchat-inmemory/deep-research-server",
                     "https://api.bochaai.com",
@@ -4359,8 +4515,7 @@ impl McpService {
             ("braveSearch", "brave_local_search") => {
                 let q = args.get("query").and_then(Value::as_str).unwrap_or("");
                 let count = args.get("count").and_then(Value::as_u64).unwrap_or(5);
-                let api_key = resolve_configured_api_key(&env, &["apiKey", "BRAVE_API_KEY"])
-                    .ok_or_else(|| missing_api_key_error("braveSearch"))?;
+                let api_key = resolve_builtin_server_api_key("braveSearch", &env)?;
                 let api_base = self.resolve_search_base_url(
                     "braveSearch",
                     "https://api.search.brave.com",
@@ -4397,8 +4552,7 @@ impl McpService {
                 let q = args.get("query").and_then(Value::as_str).unwrap_or("");
                 let count = args.get("count").and_then(Value::as_u64).unwrap_or(10);
                 let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
-                let api_key = resolve_configured_api_key(&env, &["apiKey", "BRAVE_API_KEY"])
-                    .ok_or_else(|| missing_api_key_error("braveSearch"))?;
+                let api_key = resolve_builtin_server_api_key("braveSearch", &env)?;
                 let api_base = self.resolve_search_base_url(
                     "braveSearch",
                     "https://api.search.brave.com",
@@ -4426,8 +4580,7 @@ impl McpService {
             }
             ("contextSearch", _) => {
                 let q = args.get("query").and_then(Value::as_str).unwrap_or("");
-                let api_key = resolve_configured_api_key(&env, &["apiKey", "CONTEXT_API_KEY"])
-                    .ok_or_else(|| missing_api_key_error("contextSearch"))?;
+                let api_key = resolve_builtin_server_api_key("contextSearch", &env)?;
                 let api_base = self.resolve_search_base_url(
                     "contextSearch",
                     "https://api.context.dev",
@@ -4592,16 +4745,27 @@ impl McpService {
             .unwrap_or("none");
         let running = self.running.lock().await;
         let active = running.get(server_name);
+        let env_ref = active
+            .map(|a| &a.env)
+            .or_else(|| cfg.get("env"))
+            .unwrap_or(&Value::Null);
+        let cred_availability = check_builtin_server_credential(server_name, env_ref);
+        let missing_required_config = cred_availability.is_missing();
+        let model_callable = active.is_some() && !missing_required_config;
         Ok(json!({
             "serverName": server_name,
             "serverId": server_id,
             "configGeneration": config_gen,
             "running": active.is_some(),
+            "missingRequiredConfig": missing_required_config,
+            "modelCallable": model_callable,
+            "credentialStatus": cred_availability.status_code(),
             "protocolEra": active.map(|a| json!(a.era)).unwrap_or(Value::Null),
             "authMode": auth_mode,
             "authStatus": if self.load_server_token(server_id).is_some() { "authenticated" } else { "unauthenticated" },
             "storageMode": if self.master_key.is_some() { "safeStorage" } else { "memoryOnly" },
-            "cachedToolCount": active.map(|a| a.tools.len()).unwrap_or(0),
+            "cachedToolCount": active.map(|a| a.callable_tools().len()).unwrap_or(0),
+            "declaredToolCount": active.map(|a| a.tools.len()).unwrap_or(0),
             "cachedPromptCount": active.map(|a| a.prompts.len()).unwrap_or(0),
             "cachedResourceCount": active.map(|a| a.resources.len()).unwrap_or(0),
             "redacted": true,
@@ -4630,6 +4794,13 @@ impl McpService {
         let auth_state = self.compute_auth_state(server_id, &cfg);
         let running = self.running.lock().await;
         let active = running.get(&server_name);
+        let env_ref = active
+            .map(|a| &a.env)
+            .or_else(|| cfg.get("env"))
+            .unwrap_or(&Value::Null);
+        let cred_availability = check_builtin_server_credential(&server_name, env_ref);
+        let missing_required_config = cred_availability.is_missing();
+        let model_callable = active.is_some() && !missing_required_config;
         let rec = self
             .diagnostics
             .lock()
@@ -4668,6 +4839,9 @@ impl McpService {
             "transport": transport,
             "connectionState": connection_state,
             "lifecycleStatus": lifecycle_status,
+            "missingRequiredConfig": missing_required_config,
+            "modelCallable": model_callable,
+            "credentialStatus": cred_availability.status_code(),
             "era": era,
             "probe": probe,
             "extensions": [],
@@ -4683,6 +4857,8 @@ impl McpService {
         });
         if let Some(err) = &rec.last_error {
             diag["lastError"] = json!(redact_sensitive_text(err));
+        } else if active.is_some() && missing_required_config {
+            diag["lastError"] = json!(missing_api_key_error(&server_name));
         }
         if let Some(pv) = active
             .and_then(|a| a.protocol_version.as_ref())
@@ -5501,8 +5677,10 @@ impl McpService {
                         !managed_names.contains(&s.name) && !plugin_db_names.contains(&s.name)
                     })
                     .map(|s| {
+                        let missing_required_config = s.missing_required_config();
+                        let model_callable = s.is_model_callable();
                         let tools: Vec<Value> = s
-                            .tools
+                            .callable_tools()
                             .iter()
                             .map(|t| self.build_tool_definition(s, t))
                             .collect();
@@ -5520,6 +5698,8 @@ impl McpService {
                             "name": s.name,
                             "icon": s.icons,
                             "isRunning": true,
+                            "missingRequiredConfig": missing_required_config,
+                            "modelCallable": model_callable,
                             "tools": tools,
                             "prompts": prompts,
                             "resources": resources,
@@ -5573,6 +5753,7 @@ impl McpService {
                     .ok()
                     .and_then(|mut m| m.remove(name))
                     .unwrap_or_else(|| json!({}));
+                let prev_enabled = cur.get("enabled").and_then(Value::as_bool).unwrap_or(false);
                 if is_builtin_inmemory_server(&cur) {
                     if let Err(err) = apply_builtin_server_update(name, &mut cur, &patch) {
                         return Some(Err(err));
@@ -5585,15 +5766,13 @@ impl McpService {
                 match self.save_server_config(name, cur) {
                     Ok(saved) => {
                         if is_builtin_inmemory_server(&saved) {
-                            let mut running = self.running.lock().await;
-                            if let Some(state) = running.get_mut(name) {
-                                state.env = saved.get("env").cloned().unwrap_or_else(|| json!({}));
-                                if let Some(desc) = saved.get("descriptions").and_then(Value::as_str) {
-                                    state.descriptions = desc.to_string();
-                                }
-                                if let Some(icon) = saved.get("icons").and_then(Value::as_str) {
-                                    state.icons = icon.to_string();
-                                }
+                            let toggled = patch.get("enabled").and_then(Value::as_bool);
+                            if toggled == Some(false) && prev_enabled {
+                                let _ = self.stop_server(name).await;
+                            } else if toggled == Some(true) && !prev_enabled {
+                                let _ = self.start_server(name).await;
+                            } else {
+                                let _ = self.refresh_running_builtin_server(name, &saved).await;
                             }
                         }
                         self.emit_config_changed();
@@ -5792,24 +5971,7 @@ impl McpService {
                 }
                 match self.save_server_config(name, cur) {
                     Ok(saved) => {
-                        let is_running = {
-                            let mut running = self.running.lock().await;
-                            if is_builtin_inmemory_server(&saved) {
-                                if let Some(state) = running.get_mut(name) {
-                                    state.env =
-                                        saved.get("env").cloned().unwrap_or_else(|| json!({}));
-                                    if let Some(desc) =
-                                        saved.get("descriptions").and_then(Value::as_str)
-                                    {
-                                        state.descriptions = desc.to_string();
-                                    }
-                                    if let Some(icon) = saved.get("icons").and_then(Value::as_str) {
-                                        state.icons = icon.to_string();
-                                    }
-                                }
-                            }
-                            running.contains_key(name)
-                        };
+                        let is_running = self.refresh_running_builtin_server(name, &saved).await;
                         self.emit_config_changed();
                         let server = self.build_public_server(name, &saved, is_running);
                         Some(Ok(json!({ "server": server })))
@@ -5954,7 +6116,10 @@ impl McpService {
                     if filter_server.is_some_and(|f| f != sname) {
                         continue;
                     }
-                    for t in &state.tools {
+                    if !state.is_model_callable() {
+                        continue;
+                    }
+                    for t in state.callable_tools() {
                         let tname = t.get("name").and_then(Value::as_str).unwrap_or("");
                         if let Some(ref allowed) = filter_tools {
                             if !allowed.contains(tname) && !allowed.contains(sname) {
@@ -6877,7 +7042,7 @@ impl McpService {
                     .lock()
                     .await
                     .get(&sname)
-                    .map(|s| s.tools.clone())
+                    .map(|s| s.callable_tools().to_vec())
                     .unwrap_or_default();
                 Some(Ok(json!({ "tools": tools })))
             }
@@ -7642,16 +7807,59 @@ fn is_builtin_inmemory_server(cfg: &Value) -> bool {
         || cfg.get("source").and_then(Value::as_str) == Some("builtin")
 }
 
-fn builtin_required_api_key_spec(
-    server_name: &str,
-) -> Option<(&'static str, &'static [&'static str], &'static str)> {
-    match server_name {
-        "braveSearch" => Some(("apiKey", &["apiKey", "BRAVE_API_KEY"], "Brave Search")),
-        "bochaSearch" => Some(("apiKey", &["apiKey", "BOCHA_API_KEY"], "Bocha Search")),
-        "contextSearch" => Some(("apiKey", &["apiKey", "CONTEXT_API_KEY"], "Context Search")),
-        "deepchat-inmemory/deep-research-server" => {
-            Some(("BOCHA_API_KEY", &["BOCHA_API_KEY", "apiKey"], "Deep Research"))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BuiltinRequiredCredentialSpec {
+    primary_env_key: &'static str,
+    accepted_env_keys: &'static [&'static str],
+    label: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BuiltinCredentialAvailability {
+    /// Built-in server does not require an API key credential to be model-callable.
+    NotRequired,
+    /// Required API key credential is present, non-placeholder, and well-formed.
+    Configured(String),
+    /// Required API key credential is empty, whitespace-only, placeholder, or malformed.
+    Missing { reason: &'static str },
+}
+
+impl BuiltinCredentialAvailability {
+    fn is_missing(&self) -> bool {
+        matches!(self, Self::Missing { .. })
+    }
+
+    fn status_code(&self) -> &'static str {
+        match self {
+            Self::NotRequired => "not_required",
+            Self::Configured(_) => "configured",
+            Self::Missing { reason } => reason,
         }
+    }
+}
+
+fn builtin_required_api_key_spec(server_name: &str) -> Option<BuiltinRequiredCredentialSpec> {
+    match server_name {
+        "braveSearch" => Some(BuiltinRequiredCredentialSpec {
+            primary_env_key: "apiKey",
+            accepted_env_keys: &["apiKey", "BRAVE_API_KEY"],
+            label: "Brave Search",
+        }),
+        "bochaSearch" => Some(BuiltinRequiredCredentialSpec {
+            primary_env_key: "apiKey",
+            accepted_env_keys: &["apiKey", "BOCHA_API_KEY"],
+            label: "Bocha Search",
+        }),
+        "contextSearch" => Some(BuiltinRequiredCredentialSpec {
+            primary_env_key: "apiKey",
+            accepted_env_keys: &["apiKey", "CONTEXT_API_KEY"],
+            label: "Context Search",
+        }),
+        "deepchat-inmemory/deep-research-server" => Some(BuiltinRequiredCredentialSpec {
+            primary_env_key: "BOCHA_API_KEY",
+            accepted_env_keys: &["BOCHA_API_KEY", "apiKey"],
+            label: "Deep Research",
+        }),
         _ => None,
     }
 }
@@ -7661,22 +7869,61 @@ fn is_placeholder_api_key(raw: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
+    if (trimmed.starts_with('<') && trimmed.ends_with('>') && trimmed.len() >= 3)
+        || (trimmed.starts_with("${") && trimmed.ends_with('}') && trimmed.len() >= 4)
+        || (trimmed.starts_with("{{") && trimmed.ends_with("}}") && trimmed.len() >= 5)
+        || trimmed.ends_with("...")
+    {
+        return true;
+    }
     let lower = trimmed.to_ascii_lowercase();
-    lower.starts_with("your_")
+    if lower.starts_with("your_")
         || lower.starts_with("your-")
-        || matches!(
-            lower.as_str(),
-            "placeholder"
-                | "changeme"
-                | "change-me"
-                | "replace_me"
-                | "replace-me"
-                | "xxx"
-                | "api_key"
-                | "apikey"
-                | "<api_key>"
-                | "<your_api_key>"
-        )
+        || lower.starts_with("your ")
+        || lower.starts_with("todo_")
+        || lower.starts_with("todo-")
+        || lower.starts_with("todo:")
+        || lower.starts_with("todo ")
+        || lower.contains("your_api_key")
+        || lower.contains("your-api-key")
+        || lower.contains("placeholder")
+        || lower.contains("changeme")
+        || lower.contains("change-me")
+        || lower.contains("change_me")
+        || lower.contains("replace-me")
+        || lower.contains("replace_me")
+        || lower.contains("replaceme")
+    {
+        return true;
+    }
+    if lower.len() >= 3 && lower.bytes().all(|b| b == b'x') {
+        return true;
+    }
+    if let Some((_, suffix)) = lower.rsplit_once(['-', '_']) {
+        if suffix.len() >= 3 && suffix.bytes().all(|b| b == b'x') {
+            return true;
+        }
+    }
+    matches!(
+        lower.as_str(),
+        "todo"
+            | "tbd"
+            | "none"
+            | "null"
+            | "undefined"
+            | "empty"
+            | "api_key"
+            | "api-key"
+            | "apikey"
+            | "secret"
+            | "my_api_key"
+            | "my-api-key"
+            | "insert_api_key"
+            | "insert-api-key"
+            | "enter_api_key"
+            | "enter-api-key"
+            | "put_your_key_here"
+    )
 }
 
 fn has_invalid_api_key_chars(raw: &str) -> bool {
@@ -7685,25 +7932,58 @@ fn has_invalid_api_key_chars(raw: &str) -> bool {
         .any(|c| c.is_control() || c.is_whitespace())
 }
 
-fn resolve_configured_api_key(env: &Value, keys: &[&str]) -> Option<String> {
-    for key in keys {
+/// Single shared credential availability check used by BOTH server/tool enumeration
+/// (`list_active_tool_definitions_for_chat*`, `mcp.listToolDefinitions`, `mcp.getClients`,
+/// diagnostics) AND runtime `call_tool` execution.
+fn check_builtin_server_credential(
+    server_name: &str,
+    env: &Value,
+) -> BuiltinCredentialAvailability {
+    let Some(spec) = builtin_required_api_key_spec(server_name) else {
+        return BuiltinCredentialAvailability::NotRequired;
+    };
+    let mut saw_placeholder = false;
+    let mut saw_invalid = false;
+    for key in spec.accepted_env_keys {
         if let Some(raw) = env.get(*key).and_then(Value::as_str) {
             let trimmed = raw.trim();
-            if !trimmed.is_empty()
-                && !is_placeholder_api_key(trimmed)
-                && !has_invalid_api_key_chars(trimmed)
-            {
-                return Some(trimmed.to_string());
+            if trimmed.is_empty() {
+                continue;
             }
+            if has_invalid_api_key_chars(trimmed) {
+                saw_invalid = true;
+                continue;
+            }
+            if is_placeholder_api_key(trimmed) {
+                saw_placeholder = true;
+                continue;
+            }
+            return BuiltinCredentialAvailability::Configured(trimmed.to_string());
         }
     }
-    None
+    let reason = if saw_invalid {
+        "invalid"
+    } else if saw_placeholder {
+        "placeholder"
+    } else {
+        "missing"
+    };
+    BuiltinCredentialAvailability::Missing { reason }
+}
+
+fn resolve_builtin_server_api_key(server_name: &str, env: &Value) -> Result<String, String> {
+    match check_builtin_server_credential(server_name, env) {
+        BuiltinCredentialAvailability::Configured(key) => Ok(key),
+        BuiltinCredentialAvailability::Missing { .. }
+        | BuiltinCredentialAvailability::NotRequired => Err(missing_api_key_error(server_name)),
+    }
 }
 
 fn missing_api_key_error(server_name: &str) -> String {
-    if let Some((primary_key, _, label)) = builtin_required_api_key_spec(server_name) {
+    if let Some(spec) = builtin_required_api_key_spec(server_name) {
         format!(
-            "{label} API key is not configured (missing env.{primary_key}). Configure it in Settings > MCP > {server_name}."
+            "{} API key is not configured (missing env.{}). Configure it in Settings > MCP > {server_name}.",
+            spec.label, spec.primary_env_key
         )
     } else {
         format!(
@@ -7787,8 +8067,10 @@ fn apply_builtin_server_update(name: &str, cur: &mut Value, patch: &Value) -> Re
             return Err("Invalid `env`: expected a JSON object".into());
         };
         let mut sanitized_env = env_obj.clone();
-        if let Some((primary_key, accepted_keys, label)) = builtin_required_api_key_spec(name) {
-            for key in accepted_keys {
+        if let Some(spec) = builtin_required_api_key_spec(name) {
+            let primary_key = spec.primary_env_key;
+            let label = spec.label;
+            for key in spec.accepted_env_keys {
                 if let Some(val) = sanitized_env.get(*key).cloned() {
                     match val {
                         Value::Null => {
@@ -7963,6 +8245,68 @@ mod tests {
             Some([9u8; 32]),
         );
         (storage, handle, mcp)
+    }
+
+    fn build_test_mcp_with_events(
+        dir: &std::path::Path,
+    ) -> (
+        Arc<StorageRuntime>,
+        String,
+        McpService,
+        Arc<Mutex<Vec<(String, Value)>>>,
+    ) {
+        let storage = Arc::new(StorageRuntime::start(dir.to_path_buf()).unwrap());
+        let handle = open_main_db_handle(&storage, None, Some(&[9u8; 32])).unwrap();
+        let captured = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let captured_ref = Arc::clone(&captured);
+        let events: crate::CoreEventSink = Arc::new(move |name, payload| {
+            captured_ref
+                .lock()
+                .unwrap()
+                .push((name.to_string(), payload));
+        });
+        let ctx = Arc::new(CoreRuntimeContext::new(
+            dir.to_path_buf(),
+            dir.to_path_buf(),
+            dir.to_path_buf(),
+            "1.2.1-test".into(),
+            Some([9u8; 32]),
+            Arc::clone(&events),
+            Arc::new(crate::runtime_ctx::StandaloneHostBridge),
+        ));
+        let oauth = Arc::new(crate::oauth::OAuthManager::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            Arc::clone(&ctx),
+        ));
+        let providers = Arc::new(crate::providers::ProviderCatalogService::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            Arc::clone(&ctx),
+            oauth,
+        ));
+        let llm = Arc::new(crate::llm::NativeLlmEngine::new(providers));
+        let knowledge = Arc::new(KnowledgeService::new(Arc::clone(&storage), Arc::clone(&llm)));
+        let sessions = Arc::new(SessionService::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            events,
+        ));
+        let tools = Arc::new(ToolsAndToolchainsService::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            dir.to_path_buf(),
+        ));
+        let mcp = McpService::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            tools,
+            knowledge,
+            sessions,
+            Some([9u8; 32]),
+        );
+        mcp.set_ctx(ctx);
+        (storage, handle, mcp, captured)
     }
 
     #[test]
@@ -9205,6 +9549,655 @@ done
                 "Bearer wrong-secret-token-999".to_string(),
             ]
         );
+
+        server_task.abort();
+    }
+
+    #[test]
+    fn builtin_credential_availability_rejects_empty_and_placeholder_values() {
+        for empty_or_ws in ["", "   ", "\t\n"] {
+            assert_eq!(
+                check_builtin_server_credential("braveSearch", &json!({ "apiKey": empty_or_ws })),
+                BuiltinCredentialAvailability::Missing { reason: "missing" },
+                "empty/whitespace value `{empty_or_ws:?}` must be reported missing"
+            );
+        }
+
+        let placeholders = [
+            "YOUR_API_KEY",
+            "your_api_key",
+            "YOUR_BRAVE_API_KEY",
+            "YOUR_BOCHA_API_KEY",
+            "your-api-key",
+            "<api_key>",
+            "<YOUR_API_KEY>",
+            "${BRAVE_API_KEY}",
+            "{{API_KEY}}",
+            "sk-xxx",
+            "sk-xxxx",
+            "sk-...",
+            "BSA...",
+            "ctx_...",
+            "xxx",
+            "replace-me",
+            "replace_me",
+            "CHANGEME",
+            "change-me",
+            "placeholder",
+            "sk-placeholder",
+            "TODO",
+            "TODO_API_KEY",
+            "todo-key",
+            "TBD",
+            "api_key",
+            "apikey",
+        ];
+        for bad in placeholders {
+            assert!(
+                is_placeholder_api_key(bad),
+                "expected `{bad}` to be classified as placeholder"
+            );
+            assert_eq!(
+                check_builtin_server_credential("braveSearch", &json!({ "apiKey": bad })),
+                BuiltinCredentialAvailability::Missing {
+                    reason: "placeholder"
+                },
+                "braveSearch must reject placeholder `{bad}`"
+            );
+            assert_eq!(
+                check_builtin_server_credential("bochaSearch", &json!({ "apiKey": bad })),
+                BuiltinCredentialAvailability::Missing {
+                    reason: "placeholder"
+                },
+                "bochaSearch must reject placeholder `{bad}`"
+            );
+        }
+
+        assert_eq!(
+            check_builtin_server_credential("braveSearch", &json!({ "apiKey": "bad key\nsecret" })),
+            BuiltinCredentialAvailability::Missing { reason: "invalid" }
+        );
+
+        // Valid mock / realistic keys pass through primary or alias keys
+        for good in [
+            "brave-real-secret-123",
+            "bocha-real-secret-456",
+            "BSA1234567890abcdef",
+            "sk-live-9876543210",
+            "sk-abc123xxx",
+        ] {
+            assert!(
+                !is_placeholder_api_key(good),
+                "valid key `{good}` must not be misclassified as placeholder"
+            );
+            assert_eq!(
+                check_builtin_server_credential("braveSearch", &json!({ "apiKey": good })),
+                BuiltinCredentialAvailability::Configured(good.to_string())
+            );
+        }
+        assert_eq!(
+            check_builtin_server_credential(
+                "braveSearch",
+                &json!({ "apiKey": "YOUR_BRAVE_API_KEY", "BRAVE_API_KEY": "BSA-alias-valid-1" })
+            ),
+            BuiltinCredentialAvailability::Configured("BSA-alias-valid-1".to_string())
+        );
+        assert_eq!(
+            check_builtin_server_credential(
+                "bochaSearch",
+                &json!({ "BOCHA_API_KEY": "sk-bocha-alias-1" })
+            ),
+            BuiltinCredentialAvailability::Configured("sk-bocha-alias-1".to_string())
+        );
+        assert_eq!(
+            check_builtin_server_credential("contextSearch", &json!({ "apiKey": "" })),
+            BuiltinCredentialAvailability::Missing { reason: "missing" }
+        );
+        assert_eq!(
+            check_builtin_server_credential(
+                "deepchat-inmemory/deep-research-server",
+                &json!({ "BOCHA_API_KEY": "YOUR_BOCHA_API_KEY" })
+            ),
+            BuiltinCredentialAvailability::Missing {
+                reason: "placeholder"
+            }
+        );
+
+        // Non-credential built-in servers remain immediately callable
+        assert_eq!(
+            check_builtin_server_credential("conversationSearch", &json!({})),
+            BuiltinCredentialAvailability::NotRequired
+        );
+        assert_eq!(
+            check_builtin_server_credential("builtinKnowledge", &json!({})),
+            BuiltinCredentialAvailability::NotRequired
+        );
+    }
+
+    #[tokio::test]
+    async fn builtin_search_tool_availability_covers_empty_placeholder_valid_and_cleared_states() {
+        use axum::{
+            Router,
+            http::{HeaderMap, StatusCode, Uri},
+            routing::{get, post},
+        };
+
+        let brave_hits = Arc::new(Mutex::new(Vec::<String>::new()));
+        let brave_hits_ref = Arc::clone(&brave_hits);
+        let bocha_hits = Arc::new(Mutex::new(Vec::<String>::new()));
+        let bocha_hits_ref = Arc::clone(&bocha_hits);
+
+        let app = Router::new()
+            .route(
+                "/res/v1/web/search",
+                get(move |headers: HeaderMap, uri: Uri| {
+                    let brave_hits_ref = Arc::clone(&brave_hits_ref);
+                    async move {
+                        let token = headers
+                            .get("x-subscription-token")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_string();
+                        brave_hits_ref.lock().unwrap().push(token.clone());
+                        if token != "BSA-mock-valid-key-001" {
+                            return (
+                                StatusCode::UNAUTHORIZED,
+                                axum::Json(json!({ "error": "unauthorized" })),
+                            );
+                        }
+                        let params: HashMap<String, String> =
+                            url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+                                .into_owned()
+                                .collect();
+                        let q = params.get("q").cloned().unwrap_or_default();
+                        (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "web": {
+                                    "results": [
+                                        {
+                                            "title": format!("Brave mock result for {q}"),
+                                            "description": "Local mock HTTP search snippet",
+                                            "url": "https://example.com/brave-mock-1"
+                                        }
+                                    ]
+                                }
+                            })),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/v1/web-search",
+                post(move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| {
+                    let bocha_hits_ref = Arc::clone(&bocha_hits_ref);
+                    async move {
+                        let auth = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_string();
+                        bocha_hits_ref.lock().unwrap().push(auth.clone());
+                        if auth != "Bearer sk-bocha-mock-valid-002" {
+                            return (
+                                StatusCode::UNAUTHORIZED,
+                                axum::Json(json!({ "error": "unauthorized" })),
+                            );
+                        }
+                        let q = body.get("query").and_then(Value::as_str).unwrap_or("");
+                        (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "code": 200,
+                                "data": {
+                                    "webPages": {
+                                        "value": [
+                                            {
+                                                "name": format!("Bocha mock result for {q}"),
+                                                "url": "https://example.com/bocha-mock-1"
+                                            }
+                                        ]
+                                    }
+                                }
+                            })),
+                        )
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (_storage, _handle, mcp, events) = build_test_mcp_with_events(tmp.path());
+        mcp.set_search_base_override("braveSearch", &base_url);
+        mcp.set_search_base_override("bochaSearch", &base_url);
+
+        let sync_tool_names = |svc: &McpService| -> Vec<String> {
+            svc.list_active_tool_definitions_for_chat_sync()
+                .into_iter()
+                .map(|t| t.name)
+                .collect()
+        };
+
+        // Start a non-credential built-in server alongside search servers as a positive control
+        mcp.start_server("conversationSearch").await.unwrap();
+
+        // === STATE 1: Empty API keys ===
+        for server_name in ["braveSearch", "bochaSearch"] {
+            mcp.handle_route(
+                "mcp.updateServer",
+                &json!({ "serverName": server_name, "config": { "env": { "apiKey": "" } } }),
+            )
+            .await
+            .unwrap()
+            .expect("clearing to empty key must succeed");
+        }
+        let brave_empty_start = mcp.start_server("braveSearch").await.unwrap();
+        let bocha_empty_start = mcp.start_server("bochaSearch").await.unwrap();
+        assert_eq!(brave_empty_start["started"], true);
+        assert_eq!(brave_empty_start["missingRequiredConfig"], true);
+        assert_eq!(brave_empty_start["modelCallable"], false);
+        assert_eq!(brave_empty_start["toolCount"], 0);
+        assert_eq!(brave_empty_start["declaredToolCount"], 2);
+        assert_eq!(bocha_empty_start["started"], true);
+        assert_eq!(bocha_empty_start["missingRequiredConfig"], true);
+        assert_eq!(bocha_empty_start["modelCallable"], false);
+        assert_eq!(bocha_empty_start["toolCount"], 0);
+        assert_eq!(bocha_empty_start["declaredToolCount"], 1);
+
+        // Servers stay visible & configurable in Settings UI (mcp.getServers + mcp.getClients)
+        let servers_res = mcp
+            .handle_route("mcp.getServers", &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(servers_res["servers"]["braveSearch"].is_object());
+        assert!(servers_res["servers"]["bochaSearch"].is_object());
+
+        let clients_empty = mcp
+            .handle_route("mcp.getClients", &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        let client_list = clients_empty["clients"].as_array().unwrap();
+        for sname in ["braveSearch", "bochaSearch"] {
+            let entry = client_list
+                .iter()
+                .find(|c| c["name"] == sname)
+                .expect("started server must stay visible in mcp.getClients");
+            assert_eq!(entry["isRunning"], true);
+            assert_eq!(entry["missingRequiredConfig"], true);
+            assert_eq!(entry["modelCallable"], false);
+            assert_eq!(entry["tools"].as_array().unwrap().len(), 0);
+        }
+
+        // Model tool catalog MUST NOT include unconfigured search tools
+        let names_empty_sync = sync_tool_names(&mcp);
+        assert!(names_empty_sync.contains(&"search_conversations".to_string()));
+        for forbidden in ["brave_web_search", "brave_local_search", "bocha_web_search"] {
+            assert!(
+                !names_empty_sync.contains(&forbidden.to_string()),
+                "empty key state must not publish `{forbidden}` to sync chat catalog: {names_empty_sync:?}"
+            );
+        }
+        let names_empty_async: Vec<String> = mcp
+            .list_active_tool_definitions_for_chat()
+            .await
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        for forbidden in ["brave_web_search", "brave_local_search", "bocha_web_search"] {
+            assert!(!names_empty_async.contains(&forbidden.to_string()));
+        }
+        let route_tools_empty = mcp
+            .handle_route("mcp.listToolDefinitions", &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        let route_tool_names_empty: Vec<&str> = route_tools_empty["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
+            .collect();
+        assert!(route_tool_names_empty.contains(&"search_conversations"));
+        for forbidden in ["brave_web_search", "brave_local_search", "bocha_web_search"] {
+            assert!(!route_tool_names_empty.contains(&forbidden));
+        }
+
+        // Diagnostics accurately reflect missing config without leaking secrets
+        let brave_diag_empty = mcp.get_redacted_diagnostics("braveSearch").await.unwrap();
+        assert_eq!(brave_diag_empty["running"], true);
+        assert_eq!(brave_diag_empty["missingRequiredConfig"], true);
+        assert_eq!(brave_diag_empty["modelCallable"], false);
+        assert_eq!(brave_diag_empty["credentialStatus"], "missing");
+        assert_eq!(brave_diag_empty["cachedToolCount"], 0);
+        assert_eq!(brave_diag_empty["declaredToolCount"], 2);
+        let brave_server_id = brave_diag_empty["serverId"].as_str().unwrap().to_string();
+        let brave_contract_diag_empty = mcp
+            .handle_route("mcp.getServerDiagnostics", &json!({ "serverId": brave_server_id }))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(brave_contract_diag_empty["diagnostics"]["connectionState"], "running");
+        assert_eq!(brave_contract_diag_empty["diagnostics"]["missingRequiredConfig"], true);
+        assert_eq!(brave_contract_diag_empty["diagnostics"]["modelCallable"], false);
+        assert!(
+            brave_contract_diag_empty["diagnostics"]["lastError"]
+                .as_str()
+                .unwrap_or("")
+                .contains("API key is not configured")
+        );
+
+        // Direct calls (both explicit server and tool-name chat route) fail clearly and hit 0 HTTP
+        for (server, tool) in [
+            ("braveSearch", "brave_web_search"),
+            ("braveSearch", "brave_local_search"),
+            ("bochaSearch", "bocha_web_search"),
+        ] {
+            let direct_err = mcp
+                .call_tool(server, tool, json!({ "query": "rust" }))
+                .await
+                .expect_err("direct call with empty key must fail");
+            assert!(direct_err.contains("API key is not configured"));
+            let chat_err = mcp
+                .call_tool_for_chat(None, tool, &json!({ "query": "rust" }))
+                .await
+                .expect_err("chat tool call with empty key must fail");
+            assert!(chat_err.contains("API key is not configured"));
+        }
+        assert!(brave_hits.lock().unwrap().is_empty());
+        assert!(bocha_hits.lock().unwrap().is_empty());
+
+        // === STATE 2: Placeholder API keys ===
+        // Saving placeholder keys via mcp.updateServer is rejected
+        for placeholder in ["YOUR_API_KEY", "<api_key>", "sk-xxx", "replace-me", "CHANGEME", "TODO"]
+        {
+            let err = mcp
+                .handle_route(
+                    "mcp.updateServer",
+                    &json!({ "serverName": "braveSearch", "config": { "env": { "apiKey": placeholder } } }),
+                )
+                .await
+                .unwrap()
+                .expect_err("placeholder key save must be rejected");
+            assert!(err.contains("placeholder"));
+        }
+
+        // Even if persisted config carries placeholders (e.g., seeded/migrated YOUR_API_KEY),
+        // tools MUST NOT be published to the model and direct calls MUST be rejected!
+        for (server_name, placeholder) in [
+            ("braveSearch", "YOUR_API_KEY"),
+            ("bochaSearch", "sk-xxx"),
+            ("contextSearch", "<api_key>"),
+            ("deepchat-inmemory/deep-research-server", "CHANGEME"),
+        ] {
+            let mut cfg = mcp
+                .list_server_configs()
+                .unwrap()
+                .remove(server_name)
+                .unwrap();
+            let env_key = if server_name == "deepchat-inmemory/deep-research-server" {
+                "BOCHA_API_KEY"
+            } else {
+                "apiKey"
+            };
+            cfg["env"] = json!({ env_key: placeholder });
+            mcp.save_server_config(server_name, cfg).unwrap();
+            let st = mcp.start_server(server_name).await.unwrap();
+            assert_eq!(st["started"], true);
+            assert_eq!(st["missingRequiredConfig"], true);
+            assert_eq!(st["modelCallable"], false);
+            assert_eq!(st["toolCount"], 0);
+        }
+
+        let names_placeholder = sync_tool_names(&mcp);
+        for forbidden in [
+            "brave_web_search",
+            "brave_local_search",
+            "bocha_web_search",
+            "context_web_search",
+            "deep_research",
+        ] {
+            assert!(
+                !names_placeholder.contains(&forbidden.to_string()),
+                "placeholder key must not publish `{forbidden}` to model: {names_placeholder:?}"
+            );
+        }
+        let brave_diag_placeholder = mcp.get_redacted_diagnostics("braveSearch").await.unwrap();
+        assert_eq!(brave_diag_placeholder["missingRequiredConfig"], true);
+        assert_eq!(brave_diag_placeholder["modelCallable"], false);
+        assert_eq!(brave_diag_placeholder["credentialStatus"], "placeholder");
+
+        for (server, tool) in [
+            ("braveSearch", "brave_web_search"),
+            ("bochaSearch", "bocha_web_search"),
+            ("contextSearch", "context_web_search"),
+            ("deepchat-inmemory/deep-research-server", "deep_research"),
+        ] {
+            let err = mcp
+                .call_tool(server, tool, json!({ "query": "deepchat" }))
+                .await
+                .expect_err("placeholder key call must fail");
+            assert!(err.contains("API key is not configured"));
+        }
+        assert!(brave_hits.lock().unwrap().is_empty());
+        assert!(bocha_hits.lock().unwrap().is_empty());
+
+        // === STATE 3: Valid mock API keys ===
+        events.lock().unwrap().clear();
+        mcp.handle_route(
+            "mcp.updateServer",
+            &json!({
+                "serverName": "braveSearch",
+                "config": { "env": { "apiKey": "BSA-mock-valid-key-001" } }
+            }),
+        )
+        .await
+        .unwrap()
+        .expect("saving valid brave mock key must succeed");
+
+        mcp.handle_route(
+            "mcp.updateServer",
+            &json!({
+                "serverName": "bochaSearch",
+                "config": { "env": { "apiKey": "sk-bocha-mock-valid-002" } }
+            }),
+        )
+        .await
+        .unwrap()
+        .expect("saving valid bocha mock key must succeed");
+
+        // Saving keys immediately emits refresh events and exposes search tools WITHOUT restart
+        {
+            let evs = events.lock().unwrap();
+            assert!(
+                evs.iter().any(|(n, _)| n == "mcp.config.changed"),
+                "saving keys must emit mcp.config.changed"
+            );
+            assert!(
+                evs.iter().any(|(n, p)| {
+                    n == "mcp.server.status.changed"
+                        && p["serverName"] == "braveSearch"
+                        && p["modelCallable"] == true
+                        && p["missingRequiredConfig"] == false
+                }),
+                "saving brave key must emit callable status refresh: {evs:?}"
+            );
+            assert!(
+                evs.iter().any(|(n, p)| {
+                    n == "mcp.server.status.changed"
+                        && p["serverName"] == "bochaSearch"
+                        && p["modelCallable"] == true
+                        && p["missingRequiredConfig"] == false
+                }),
+                "saving bocha key must emit callable status refresh: {evs:?}"
+            );
+        }
+
+        let names_valid_sync = sync_tool_names(&mcp);
+        assert!(names_valid_sync.contains(&"brave_web_search".to_string()));
+        assert!(names_valid_sync.contains(&"brave_local_search".to_string()));
+        assert!(names_valid_sync.contains(&"bocha_web_search".to_string()));
+        // Still-unconfigured servers stay hidden!
+        assert!(!names_valid_sync.contains(&"context_web_search".to_string()));
+        assert!(!names_valid_sync.contains(&"deep_research".to_string()));
+
+        let route_tools_valid = mcp
+            .handle_route("mcp.listToolDefinitions", &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        let route_names_valid: Vec<&str> = route_tools_valid["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
+            .collect();
+        assert!(route_names_valid.contains(&"brave_web_search"));
+        assert!(route_names_valid.contains(&"brave_local_search"));
+        assert!(route_names_valid.contains(&"bocha_web_search"));
+
+        let brave_diag_valid = mcp.get_redacted_diagnostics("braveSearch").await.unwrap();
+        assert_eq!(brave_diag_valid["running"], true);
+        assert_eq!(brave_diag_valid["missingRequiredConfig"], false);
+        assert_eq!(brave_diag_valid["modelCallable"], true);
+        assert_eq!(brave_diag_valid["credentialStatus"], "configured");
+        assert_eq!(brave_diag_valid["cachedToolCount"], 2);
+        let brave_contract_diag_valid = mcp
+            .handle_route("mcp.getServerDiagnostics", &json!({ "serverId": brave_server_id }))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(brave_contract_diag_valid["diagnostics"]["connectionState"], "running");
+        assert_eq!(brave_contract_diag_valid["diagnostics"]["missingRequiredConfig"], false);
+        assert_eq!(brave_contract_diag_valid["diagnostics"]["modelCallable"], true);
+        assert!(brave_contract_diag_valid["diagnostics"].get("lastError").is_none());
+
+        // End-to-end tool calls through chat tool router against local mock HTTP server succeed!
+        let brave_res = mcp
+            .call_tool_for_chat(None, "brave_web_search", &json!({ "query": "t12-verify", "count": 1 }))
+            .await
+            .expect("valid brave_web_search must succeed against mock HTTP");
+        assert_eq!(brave_res["isError"], false);
+        assert_eq!(
+            brave_res["structuredContent"]["results"][0]["resource"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Brave mock result for t12-verify"),
+            true
+        );
+
+        let bocha_res = mcp
+            .call_tool_for_chat(None, "bocha_web_search", &json!({ "query": "t12-verify", "count": 3 }))
+            .await
+            .expect("valid bocha_web_search must succeed against mock HTTP");
+        assert_eq!(bocha_res["isError"], false);
+        assert_eq!(
+            bocha_res["structuredContent"]["data"]["webPages"]["value"][0]["name"],
+            "Bocha mock result for t12-verify"
+        );
+
+        assert_eq!(
+            *brave_hits.lock().unwrap(),
+            vec!["BSA-mock-valid-key-001".to_string()]
+        );
+        assert_eq!(
+            *bocha_hits.lock().unwrap(),
+            vec!["Bearer sk-bocha-mock-valid-002".to_string()]
+        );
+
+        // Toggling server off hides tools immediately; toggling back on restores them immediately
+        mcp.handle_route(
+            "mcp.setServerEnabled",
+            &json!({ "serverName": "bochaSearch", "enabled": false }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!sync_tool_names(&mcp).contains(&"bocha_web_search".to_string()));
+        mcp.handle_route(
+            "mcp.setServerEnabled",
+            &json!({ "serverName": "bochaSearch", "enabled": true }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(sync_tool_names(&mcp).contains(&"bocha_web_search".to_string()));
+
+        // === STATE 4: Cleared API keys ===
+        events.lock().unwrap().clear();
+        for server_name in ["braveSearch", "bochaSearch"] {
+            mcp.handle_route(
+                "mcp.updateServer",
+                &json!({ "serverName": server_name, "config": { "env": { "apiKey": "" } } }),
+            )
+            .await
+            .unwrap()
+            .expect("clearing key must succeed");
+        }
+
+        // Clearing keys immediately hides tools from model catalog AND emits refresh events
+        {
+            let evs = events.lock().unwrap();
+            assert!(evs.iter().any(|(n, _)| n == "mcp.config.changed"));
+            assert!(evs.iter().any(|(n, p)| {
+                n == "mcp.server.status.changed"
+                    && p["serverName"] == "braveSearch"
+                    && p["modelCallable"] == false
+                    && p["missingRequiredConfig"] == true
+            }));
+            assert!(evs.iter().any(|(n, p)| {
+                n == "mcp.server.status.changed"
+                    && p["serverName"] == "bochaSearch"
+                    && p["modelCallable"] == false
+                    && p["missingRequiredConfig"] == true
+            }));
+        }
+
+        let names_cleared_sync = sync_tool_names(&mcp);
+        assert!(names_cleared_sync.contains(&"search_conversations".to_string()));
+        for hidden in ["brave_web_search", "brave_local_search", "bocha_web_search"] {
+            assert!(
+                !names_cleared_sync.contains(&hidden.to_string()),
+                "cleared key must immediately remove `{hidden}` from model catalog: {names_cleared_sync:?}"
+            );
+        }
+        let route_tools_cleared = mcp
+            .handle_route("mcp.listToolDefinitions", &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        let route_names_cleared: Vec<&str> = route_tools_cleared["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
+            .collect();
+        for hidden in ["brave_web_search", "brave_local_search", "bocha_web_search"] {
+            assert!(!route_names_cleared.contains(&hidden));
+        }
+
+        // Direct calls after clearing immediately fail again and send 0 new HTTP requests
+        let prev_brave_count = brave_hits.lock().unwrap().len();
+        let prev_bocha_count = bocha_hits.lock().unwrap().len();
+        for (server, tool) in [
+            ("braveSearch", "brave_web_search"),
+            ("bochaSearch", "bocha_web_search"),
+        ] {
+            let err = mcp
+                .call_tool(server, tool, json!({ "query": "after-clear" }))
+                .await
+                .expect_err("call after clearing key must fail");
+            assert!(err.contains("API key is not configured"));
+        }
+        assert_eq!(brave_hits.lock().unwrap().len(), prev_brave_count);
+        assert_eq!(bocha_hits.lock().unwrap().len(), prev_bocha_count);
 
         server_task.abort();
     }

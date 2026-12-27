@@ -358,7 +358,7 @@
       "toolMode": {
         "descriptions": {
           "agent": "Użyj standardowego zestawu narzędzi agenta.",
-          "code": "Łącz włączone narzędzia za pomocą kodu.",
+          "code": "Rozszerza tryb Agent o narzędzia delegowania, rozgałęziania, śledzenia celów i zatwierdzania członków, gdy sesja to obsługuje.",
           "minimal": "Upraszcza operacje na plikach, zachowując pozostałe włączone narzędzia."
         },
         "locked": "Tryb można zmienić po zakończeniu tej odpowiedzi.",
@@ -3440,6 +3440,11 @@
         "add": "Dodaj",
         "addArg": "Dodaj argument",
         "addFolder": "Dodaj folder",
+        "apiKeyEmptyError": "Wprowadź klucz API dla %{field}, aby kontynuować.",
+        "apiKeyPlaceholderError": "Zastąp wartość zastępczą prawdziwym kluczem API dla %{field}.",
+        "apiKeyRequiredHint": "Wprowadź prawidłowy klucz API dla %{field} i zapisz, aby włączyć tę usługę.",
+        "apiKeyRequiredStatus": "Wymagany klucz API",
+        "apiKeyWhitespaceError": "Klucz API dla %{field} nie może zawierać spacji.",
         "argPlaceholder": "Wprowadź wartość argumentu",
         "args": "Argumenty",
         "argsPlaceholder": "Wprowadź jeden argument w każdym wierszu",

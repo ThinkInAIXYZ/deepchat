@@ -8,7 +8,19 @@ import {
   createConfigClient,
   createSessionClient
 } from '../../../api'
-import { loadProjectsAndAgents } from '../../../stores/projectStore'
+import {
+  clearAcpAuthChallengeForAgent,
+  ensureAcpComposerState
+} from '../../../stores/modelCatalogStore'
+import {
+  defaultChatWorkspacePath,
+  defaultProjectPath,
+  loadProjectsAndAgents,
+  refreshAgents,
+  selectedAgent as selectedComposerAgent,
+  selectedProjectPath
+} from '../../../stores/projectStore'
+import { activeSession, activeSessionId } from '../../../stores/sessionStore'
 import {
   Badge,
   Button,
@@ -95,17 +107,24 @@ function sameStringSet(a: string[], b: string[]): boolean {
   return sortedA.every((v, i) => v === sortedB[i])
 }
 
+type InspectAcpAuthChallenge = AcpAuthChallenge & {
+  status?: 'ready' | 'auth_required' | 'unsupported'
+  message?: string | null
+}
+
 interface AcpAuthModalProps {
-  challenge: AcpAuthChallenge
+  challenge: InspectAcpAuthChallenge
   onClose: () => void
   onSucceeded: () => void
 }
 
 function AcpAuthModal(props: AcpAuthModalProps) {
+  const initialStatus = props.challenge.status
   const supported = props.challenge.methods.filter((m) => m.type !== 'unsupported')
   const selectedMethodId = signal(supported.length === 1 ? supported[0].id : '')
-  const runState = signal<AcpAuthRunState>('required')
+  const runState = signal<AcpAuthRunState>(initialStatus === 'ready' ? 'succeeded' : 'required')
   const runId = signal<string | null>(null)
+  const activeMethodType = signal<'agent' | 'terminal' | null>(null)
   const errorMsg = signal<string | null>(null)
 
   let terminalRef: TerminalRef | null = null
@@ -113,12 +132,16 @@ function AcpAuthModal(props: AcpAuthModalProps) {
   let pendingInputBuf = ''
   let inputTimer: ReturnType<typeof setTimeout> | null = null
   let attemptCounter = 0
-  let latestVersion = 0
+  let latestVersion = -1
+  let userStartedAuth = false
   let emittedSuccess = false
 
   const selectedMethod = () =>
     props.challenge.methods.find((m) => m.id === selectedMethodId()) ?? null
   const authPending = () => runState() === 'running' || runState() === 'reconnecting'
+  const showStartAction = () =>
+    !authPending() && supported.length > 0 && (!userStartedAuth || runState() !== 'succeeded')
+  const showTerminalView = () => activeMethodType() === 'terminal' && Boolean(runId())
 
   const clearPendingInput = () => {
     if (inputTimer) {
@@ -139,6 +162,7 @@ function AcpAuthModal(props: AcpAuthModalProps) {
     attemptCounter += 1
     const activeRun = authPending() ? runId() : null
     runId.set(null)
+    activeMethodType.set(null)
     clearPendingInput()
     if (activeRun) {
       cancelRunQuietly(activeRun)
@@ -155,7 +179,7 @@ function AcpAuthModal(props: AcpAuthModalProps) {
   }
 
   const notifySucceeded = () => {
-    if (runState() !== 'succeeded' || emittedSuccess) return
+    if (!userStartedAuth || runState() !== 'succeeded' || emittedSuccess) return
     emittedSuccess = true
     props.onSucceeded()
   }
@@ -171,7 +195,8 @@ function AcpAuthModal(props: AcpAuthModalProps) {
     const offState = client.onStateChanged((payload) => {
       if (payload.challengeId !== props.challenge.id) return
       if (runId() && payload.runId && payload.runId !== runId()) return
-      if (payload.version <= latestVersion) return
+      if (payload.version < latestVersion) return
+      if (payload.version === latestVersion && payload.state === runState()) return
       latestVersion = payload.version
       if (payload.runId) runId.set(payload.runId)
       runState.set(payload.state)
@@ -196,9 +221,15 @@ function AcpAuthModal(props: AcpAuthModalProps) {
     if (!method || method.type === 'unsupported' || coreStatus().state !== 'ready') return
     const attempt = ++attemptCounter
     const versionAtStart = latestVersion
+    userStartedAuth = true
+    emittedSuccess = false
+    runId.set(null)
+    activeMethodType.set(method.type)
     errorMsg.set(null)
     pendingTerminalOutput = ''
-    terminalRef?.reset()
+    if (method.type === 'terminal') {
+      terminalRef?.reset()
+    }
     runState.set('running')
     try {
       const res = await createAcpAuthClient().start(props.challenge.id, method.id)
@@ -206,7 +237,8 @@ function AcpAuthModal(props: AcpAuthModalProps) {
         if (res.runId) cancelRunQuietly(res.runId)
         return
       }
-      if (res.version <= latestVersion) return
+      if (res.version < latestVersion) return
+      if (res.version === latestVersion && res.state === runState()) return
       latestVersion = res.version
       runState.set(res.state)
       runId.set(res.runId ?? null)
@@ -285,7 +317,7 @@ function AcpAuthModal(props: AcpAuthModalProps) {
               onPress={handleClose}
             />
           </If>
-          <If when={!authPending() && runState() !== 'succeeded'}>
+          <If when={showStartAction()}>
             <Button
               testID="acp-auth-start-btn"
               variant="primary"
@@ -298,9 +330,17 @@ function AcpAuthModal(props: AcpAuthModalProps) {
       }
     >
       <View class="gap-3">
-        <If when={props.challenge.methods.length === 0}>
+        <If when={props.challenge.methods.length === 0 && initialStatus !== 'ready'}>
           <View class="rounded-lg border border-border bg-muted/30 p-3">
-            <Text class="text-xs text-muted-foreground">{tr('settings.acp.auth.noMethods')}</Text>
+            <Text class="text-xs text-muted-foreground">
+              {props.challenge.message || tr('settings.acp.auth.noMethods')}
+            </Text>
+          </View>
+        </If>
+
+        <If when={props.challenge.methods.length > 0 && Boolean(props.challenge.message)}>
+          <View class="rounded-lg border border-border bg-muted/30 p-3">
+            <Text class="text-xs text-muted-foreground">{props.challenge.message}</Text>
           </View>
         </If>
 
@@ -325,7 +365,7 @@ function AcpAuthModal(props: AcpAuthModalProps) {
           />
         </If>
 
-        <If when={Boolean(runId())}>
+        <If when={showTerminalView()}>
           <View class="rounded-lg border border-border bg-background overflow-hidden">
             <View class="px-3 py-1.5 border-b border-border bg-muted/40">
               <Text class="text-xs text-muted-foreground">
@@ -408,7 +448,7 @@ export function AcpAndAgentsPage() {
 
   // E03: Real ACP auth inspect/challenge dialog
   const authInspectingId = signal<string | null>(null)
-  const activeAuthChallenge = signal<AcpAuthChallenge | null>(null)
+  const activeAuthChallenge = signal<InspectAcpAuthChallenge | null>(null)
 
   // E05: Manual agent delete / registry agent uninstall dialog with session transfer check
   const pendingDeleteAgent = signal<AcpAgentItem | null>(null)
@@ -576,6 +616,20 @@ export function AcpAndAgentsPage() {
     }
   })
 
+  try {
+    const configClient = createConfigClient()
+    if (typeof configClient.onAgentsChanged === 'function') {
+      const offAgents = configClient.onAgentsChanged(() => {
+        if (coreStatus().state === 'ready') {
+          void refresh()
+        }
+      })
+      cleanup(offAgents)
+    }
+  } catch {
+    // standalone preview/test mode
+  }
+
   const openDetail = (agent: AcpAgentItem) => {
     sharedMcpOpen.set(false)
     selectedAgentId.set(agent.id)
@@ -632,6 +686,7 @@ export function AcpAndAgentsPage() {
       try {
         await createConfigClient().setAcpEnabled(enabled)
         await refresh()
+        void refreshAgents()
         void loadProjectsAndAgents()
       } catch (error) {
         acpEnabled.set(!enabled)
@@ -659,6 +714,7 @@ export function AcpAndAgentsPage() {
         } else {
           await cfg.setAcpAgentEnabled(agent.id, nextEnabled)
         }
+        void refreshAgents()
         void loadProjectsAndAgents()
       } catch (error) {
         agents.update((list) =>
@@ -684,6 +740,7 @@ export function AcpAndAgentsPage() {
         } else {
           await cfg.setAcpAgentEnvOverride(agent.id, parsed)
         }
+        void refreshAgents()
         void loadProjectsAndAgents()
       }
       const normalizedText = formatEnvMap(parsed)
@@ -715,6 +772,7 @@ export function AcpAndAgentsPage() {
           await cfg.ensureAcpAgentInstalled(agent.id)
         }
         await refresh()
+        void refreshAgents()
         void loadProjectsAndAgents()
       }
       pushToast({ title: tr('settings.acp.saveSuccess'), tone: 'success', durationMs: 1800 })
@@ -733,8 +791,15 @@ export function AcpAndAgentsPage() {
     if (authInspectingId() || coreStatus().state !== 'ready') return
     authInspectingId.set(agent.id)
     try {
-      const result = await createAcpAuthClient().inspect(agent.id)
-      activeAuthChallenge.set(result.challenge)
+      const result = (await createAcpAuthClient().inspect(agent.id)) as {
+        challenge: InspectAcpAuthChallenge
+        status?: 'ready' | 'auth_required' | 'unsupported'
+      }
+      const challengeStatus = result.status ?? result.challenge.status
+      activeAuthChallenge.set({
+        ...result.challenge,
+        ...(challengeStatus ? { status: challengeStatus } : {})
+      })
     } catch (error) {
       pushToast({
         title: tr('common.error.operationFailed'),
@@ -803,6 +868,7 @@ export function AcpAndAgentsPage() {
         if (targetId && selectedAgentId() === targetId) {
           envDraft.set(formatEnvMap(env))
         }
+        void refreshAgents()
         void loadProjectsAndAgents()
       }
       manualDialogOpen.set(false)
@@ -867,6 +933,7 @@ export function AcpAndAgentsPage() {
           selectedAgentId.set(null)
         }
         await refresh()
+        void refreshAgents()
         void loadProjectsAndAgents()
       }
       pendingDeleteAgent.set(null)
@@ -923,7 +990,10 @@ export function AcpAndAgentsPage() {
                 if (coreStatus().state === 'ready') {
                   void createConfigClient()
                     .refreshAcpRegistry(true)
-                    .finally(() => void refresh())
+                    .finally(() => {
+                      void refresh()
+                      void refreshAgents()
+                    })
                 }
               }}
             />
@@ -1353,9 +1423,31 @@ export function AcpAndAgentsPage() {
             challenge={challenge()}
             onClose={() => activeAuthChallenge.set(null)}
             onSucceeded={() => {
+              const authenticatedAgentId = challenge().agentId
               activeAuthChallenge.set(null)
+              clearAcpAuthChallengeForAgent(authenticatedAgentId)
               void refresh()
+              void refreshAgents()
               void loadProjectsAndAgents()
+              const currentSid = activeSessionId()
+              const currentSess = activeSession()
+              if (currentSid && currentSess?.agentId === authenticatedAgentId) {
+                void ensureAcpComposerState({
+                  agentId: authenticatedAgentId,
+                  projectDir: currentSess.projectDir ?? null,
+                  sessionId: currentSid
+                })
+              } else if (!currentSid && selectedComposerAgent().id === authenticatedAgentId) {
+                void ensureAcpComposerState({
+                  agentId: authenticatedAgentId,
+                  projectDir:
+                    selectedProjectPath() ||
+                    defaultChatWorkspacePath() ||
+                    defaultProjectPath() ||
+                    null,
+                  sessionId: null
+                })
+              }
               pushToast({
                 title: tr('settings.acp.auth.status.succeeded'),
                 tone: 'success',

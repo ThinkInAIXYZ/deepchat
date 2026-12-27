@@ -1,4 +1,16 @@
-import { expect, open, test } from 'nsh/test'
+import { afterAll, expect, open, test } from 'nsh/test'
+
+// B08: ensure any live Rust Core / dedicated browser started during headless tests is shut down cleanly.
+afterAll(async () => {
+  try {
+    const bridge = await import('./src/api/bridge')
+    if (bridge.coreStatus().state !== 'stopped') {
+      await bridge.shutdownNshCore()
+    }
+  } catch {
+    // Portable/offline test runner without a booted live core
+  }
+})
 
 test('creates a chat session, preserves per-session drafts, and sends a message with IME guard', async () => {
   await using app = await open('./src/TestApp.tsx', { platform: 'macos', width: 1200, height: 800 })
@@ -437,10 +449,11 @@ test('localizes BrowserPanel toolbar and empty states in zh-CN across CDP and Qu
   await app.press('id:settings-nav-common')
   await app.waitUntil(() => app.shows('id:settings-locale-select'))
   await app.press('id:settings-locale-select')
-  await app.waitUntil(() => app.texts().some((line) => line.includes('Deutsch (de-DE)')))
-  await app.scroll('text:Deutsch (de-DE)', 600)
+  await app.waitUntil(() => app.shows('id:settings-locale-select-list'))
+  await app.scroll('id:settings-locale-select-list', 600)
+  await app.waitUntil(() => app.shows('id:settings-locale-select-list'))
   await app.waitUntil(() => app.texts().some((line) => line.includes('简体中文 (zh-CN)')))
-  await app.press('text:简体中文 (zh-CN)')
+  await app.press('id:settings-locale-select-option-zh-CN')
   await app.waitUntil(() => app.texts().some((line) => line.includes('语言')))
   await app.press('text:返回对话')
   await app.waitUntil(() => !app.windowIds().includes('settings'))
@@ -655,8 +668,16 @@ test('keeps composer config popover inside viewport bounds across window sizes a
 
   await app.press('id:composer-model-select')
   await app.waitUntil(() => {
-    const box = app.layout('id:composer-model-search')
-    return Boolean(box && box.width > 100 && box.height > 10)
+    const popover = app.layout('id:composer-model-popover')
+    const search = app.layout('id:composer-model-search')
+    return Boolean(
+      popover &&
+      popover.width > 200 &&
+      popover.height > 120 &&
+      search &&
+      search.width > 100 &&
+      search.height > 10
+    )
   })
 
   await app.clear('id:composer-model-search')
@@ -676,6 +697,63 @@ test('keeps composer config popover inside viewport bounds across window sizes a
   await app.waitUntil(() => app.value('id:composer-model-search') === 'GPT')
   await app.waitUntil(() => app.shows('id:model-option-openai-gpt-5'))
   expect(app.shows('id:model-option-anthropic-claude-sonnet-4-5')).toBe(false)
+
+  // U05: repeated open/close + model search across default, narrow, and restored widths
+  // with native vibrancy & glass both ON and OFF.
+  await app.keyboard.press('Escape')
+  await app.waitUntil(() => !app.shows('id:composer-model-popover'))
+
+  for (const [materialLabel, expectedChecked] of [
+    ['glass-on', 'true'],
+    ['glass-off', 'false']
+  ] as const) {
+    if (materialLabel === 'glass-off') {
+      await app.keyboard.press('Meta+,')
+      await app.waitUntil(() => app.shows('id:native-material-switch'))
+      await app.press('id:native-material-switch')
+      await app.waitUntil(
+        () => app.accessibility('id:native-material-switch')?.checked === expectedChecked
+      )
+      await app.press('text:Back to chat')
+      await app.waitUntil(() => !app.windowIds().includes('settings'))
+      // Retarget pointer to main window after closing the secondary Settings window before setViewport
+      await app.hover('id:composer-config-btn')
+    }
+
+    for (const [w, h, query] of [
+      [1200, 800, 'Claude'],
+      [880, 600, 'GPT'],
+      [1200, 800, 'NotFound']
+    ] as const) {
+      await app.setViewport(w, h)
+      await app.press('id:composer-config-btn')
+      await app.waitUntil(() => {
+        const box = app.layout('id:composer-config-popover')
+        return Boolean(
+          box && box.width > 200 && box.height > 80 && box.y >= 0 && box.y + box.height <= h + 1
+        )
+      })
+      await app.press('id:composer-config-btn')
+      await app.waitUntil(() => !app.shows('id:composer-config-popover'))
+
+      await app.press('id:composer-model-select')
+      await app.waitUntil(() => {
+        const box = app.layout('id:composer-model-search')
+        return Boolean(box && box.width > 100 && box.height > 10)
+      })
+      await app.type('id:composer-model-search', query)
+      await app.waitUntil(() => app.value('id:composer-model-search') === query)
+      if (query === 'Claude') {
+        await app.waitUntil(() => app.shows('id:model-option-anthropic-claude-sonnet-4-5'))
+      } else if (query === 'GPT') {
+        await app.waitUntil(() => app.shows('id:model-option-openai-gpt-5'))
+      } else {
+        await app.waitUntil(() => !app.shows('id:model-option-openai-gpt-5'))
+      }
+      await app.keyboard.press('Escape')
+      await app.waitUntil(() => !app.shows('id:composer-model-popover'))
+    }
+  }
 })
 
 test('keeps sidepanel tabs, controls, and browser URL bar usable at narrow widths and normalizes bare domains (R24 / W23 / W24)', async () => {
@@ -831,10 +909,11 @@ test('localizes terminal, subagents, and git diff controls in zh-CN and keeps di
     return Boolean(box && box.width > 50 && box.height > 10)
   })
   await app.press('id:settings-locale-select')
-  await app.waitUntil(() => app.texts().some((line) => line.includes('Deutsch (de-DE)')))
-  await app.scroll('text:Deutsch (de-DE)', 600)
+  await app.waitUntil(() => app.shows('id:settings-locale-select-list'))
+  await app.scroll('id:settings-locale-select-list', 600)
+  await app.waitUntil(() => app.shows('id:settings-locale-select-list'))
   await app.waitUntil(() => app.texts().some((line) => line.includes('简体中文 (zh-CN)')))
-  await app.press('text:简体中文 (zh-CN)')
+  await app.press('id:settings-locale-select-option-zh-CN')
   await app.waitUntil(() => app.texts().some((line) => line.includes('语言')))
   await app.press('text:返回对话')
   await app.waitUntil(() => !app.windowIds().includes('settings'))
@@ -1073,10 +1152,11 @@ test('localizes Trace Inspector controls in zh-CN and preserves active filter ac
   await app.waitUntil(() => app.shows('id:settings-window-root'))
   await app.waitUntil(() => app.shows('id:settings-locale-select'))
   await app.press('id:settings-locale-select')
-  await app.waitUntil(() => app.texts().some((line) => line.includes('Deutsch (de-DE)')))
-  await app.scroll('text:Deutsch (de-DE)', 600)
+  await app.waitUntil(() => app.shows('id:settings-locale-select-list'))
+  await app.scroll('id:settings-locale-select-list', 600)
+  await app.waitUntil(() => app.shows('id:settings-locale-select-list'))
   await app.waitUntil(() => app.texts().some((line) => line.includes('简体中文 (zh-CN)')))
-  await app.press('text:简体中文 (zh-CN)')
+  await app.press('id:settings-locale-select-option-zh-CN')
   await app.waitUntil(() => app.texts().some((line) => line.includes('语言')))
   await app.press('text:返回对话')
   await app.waitUntil(() => !app.windowIds().includes('settings'))
@@ -1096,42 +1176,90 @@ test('localizes Trace Inspector controls in zh-CN and preserves active filter ac
   expect(app.shows('id:tape-entry-1')).toBe(false)
   expect(app.shows('id:tape-entry-2')).toBe(true)
   expect(zhTexts.some((line) => line.includes('context.assembly'))).toBe(true)
+
+  // U06: switch back to English via Settings language dropdown scroll and verify filter still holds
+  await app.keyboard.press('Meta+,')
+  await app.waitUntil(() => app.windowIds().includes('settings'))
+  await app.waitUntil(() => app.shows('id:settings-locale-select'))
+  await app.press('id:settings-locale-select')
+  await app.waitUntil(() => app.shows('id:settings-locale-select-list'))
+  await app.scroll('id:settings-locale-select-list', 200)
+  await app.waitUntil(() => app.shows('id:settings-locale-select-list'))
+  await app.scroll('id:settings-locale-select-list', -200)
+  await app.waitUntil(() => app.shows('id:settings-locale-select-list'))
+  await app.waitUntil(() => app.shows('id:settings-locale-select-option-en-US'))
+  await app.press('id:settings-locale-select-option-en-US')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('Language')))
+  await app.press('text:Back to chat')
+  await app.waitUntil(() => !app.windowIds().includes('settings'))
+  await app.waitUntil(() => app.texts().some((line) => line.includes('Export Trace')))
+  expect(app.shows('id:tape-entry-1')).toBe(false)
+  expect(app.shows('id:tape-entry-2')).toBe(true)
 })
 
-test('preserves mixed text and image file bytes in both orders with original filenames and accompanying text (R06)', async () => {
+test('preserves URI-based multi-file paste in both orders with exact count, filenames, and accompanying text (R06 URI)', async () => {
   await using app = await open('./src/TestApp.tsx', {
     platform: 'macos',
     width: 1200,
     height: 800
   })
 
-  // Real Finder multi-file copy delivers file:// URIs on macOS AppKit & portable hosts:
-  // verify text-first and image-first URI ordering plus accompanying caption text.
+  // Text-first URI paste without accompanying text
   await app.paste('id:chat-composer-input', {
     uris: ['file:///tmp/sample.txt', 'file:///tmp/init.png']
   })
   await app.waitUntil(() => app.shows('id:composer-attachment-shelf'))
-  await app.waitUntil(() => app.texts().some((line) => line.includes('sample.txt')))
-  await app.waitUntil(() => app.texts().some((line) => line.includes('init.png')))
+  await app.waitUntil(() => app.shows('label:Remove sample.txt'))
+  await app.waitUntil(() => app.shows('label:Remove init.png'))
+  expect(app.count('label:Remove sample.txt')).toBe(1)
+  expect(app.count('label:Remove init.png')).toBe(1)
+  expect(app.texts().some((line) => line.includes('sample.txt'))).toBe(true)
+  expect(app.texts().some((line) => line.includes('init.png'))).toBe(true)
   expect(app.value('id:chat-composer-input')).toBe('')
 
   await app.press('label:Remove sample.txt')
   await app.press('label:Remove init.png')
   await app.waitUntil(() => !app.shows('id:composer-attachment-shelf'))
 
+  // Text-first URI paste WITH accompanying text
   await app.paste('id:chat-composer-input', {
-    text: 'Check both URI files',
+    text: 'Text-first caption',
+    uris: ['file:///tmp/sample.txt', 'file:///tmp/init.png']
+  })
+  await app.waitUntil(() => app.shows('id:composer-attachment-shelf'))
+  await app.waitUntil(() => app.shows('label:Remove sample.txt'))
+  await app.waitUntil(() => app.shows('label:Remove init.png'))
+  expect(app.value('id:chat-composer-input')).toBe('Text-first caption')
+
+  await app.clear('id:chat-composer-input')
+  await app.press('label:Remove sample.txt')
+  await app.press('label:Remove init.png')
+  await app.waitUntil(() => !app.shows('id:composer-attachment-shelf'))
+
+  // Image-first URI paste WITH accompanying text
+  await app.paste('id:chat-composer-input', {
+    text: 'Image-first caption',
     uris: ['file:///tmp/init.png', 'file:///tmp/sample.txt']
   })
   await app.waitUntil(() => app.shows('id:composer-attachment-shelf'))
-  await app.waitUntil(() => app.texts().some((line) => line.includes('init.png')))
-  await app.waitUntil(() => app.texts().some((line) => line.includes('sample.txt')))
-  expect(app.value('id:chat-composer-input')).toBe('Check both URI files')
+  await app.waitUntil(() => app.shows('label:Remove init.png'))
+  await app.waitUntil(() => app.shows('label:Remove sample.txt'))
+  expect(app.count('label:Remove init.png')).toBe(1)
+  expect(app.count('label:Remove sample.txt')).toBe(1)
+  expect(app.value('id:chat-composer-input')).toBe('Image-first caption')
 
   await app.clear('id:chat-composer-input')
   await app.press('label:Remove init.png')
   await app.press('label:Remove sample.txt')
   await app.waitUntil(() => !app.shows('id:composer-attachment-shelf'))
+})
+
+test('documents and verifies raw file-bytes paste host delivery boundary without masking missing URI files (R06 bytes)', async () => {
+  await using app = await open('./src/TestApp.tsx', {
+    platform: 'macos',
+    width: 1200,
+    height: 800
+  })
 
   const pasteFilesWithFallback = async (
     relativeFromAppDir: string[],
@@ -1150,19 +1278,23 @@ test('preserves mixed text and image file bytes in both orders with original fil
     }
   }
 
-  // Raw file-bytes paste: on portable runner delivers all files with original filenames;
-  // on macOS AppKit NSPasteboard host, raw `files` delivers only an anonymous bitmap `image.png`.
+  // Raw file-bytes paste boundary:
+  // - Portable NSH headless runner delivers every raw `File` blob with its original filename.
+  // - macOS AppKit NSPasteboard host (`test_paste`) only places the image bitmap on NSPasteboard,
+  //   so mixed raw `files` delivers a single anonymous `image.png` (real Finder multi-file copy uses `uris`).
   await pasteFilesWithFallback(['nsh.json', 'assets/logo-dark.png'])
   await app.waitUntil(() => app.shows('id:composer-attachment-shelf'))
-  await app.waitUntil(() =>
-    app.texts().some((line) => line.includes('nsh.json') || line.includes('image.png'))
+  await app.waitUntil(
+    () => app.shows('label:Remove nsh.json') || app.shows('label:Remove image.png')
   )
-  const macosNspasteboardImageOnly =
-    app.texts().some((line) => line.includes('image.png')) &&
-    !app.texts().some((line) => line.includes('nsh.json'))
+  const appkitBitmapOnlyHost =
+    app.shows('label:Remove image.png') && !app.shows('label:Remove nsh.json')
 
-  if (!macosNspasteboardImageOnly) {
-    await app.waitUntil(() => app.texts().some((line) => line.includes('logo-dark.png')))
+  if (!appkitBitmapOnlyHost) {
+    // Portable runner: strictly assert both files, exact filenames, both orders, caption, and duplicate handling
+    await app.waitUntil(() => app.shows('label:Remove logo-dark.png'))
+    expect(app.count('label:Remove nsh.json')).toBe(1)
+    expect(app.count('label:Remove logo-dark.png')).toBe(1)
     expect(app.value('id:chat-composer-input')).toBe('')
 
     await app.press('label:Remove nsh.json')
@@ -1173,8 +1305,8 @@ test('preserves mixed text and image file bytes in both orders with original fil
       text: 'Check both pasted files'
     })
     await app.waitUntil(() => app.shows('id:composer-attachment-shelf'))
-    await app.waitUntil(() => app.texts().some((line) => line.includes('logo-dark.png')))
-    await app.waitUntil(() => app.texts().some((line) => line.includes('nsh.json')))
+    await app.waitUntil(() => app.shows('label:Remove logo-dark.png'))
+    await app.waitUntil(() => app.shows('label:Remove nsh.json'))
     expect(app.value('id:chat-composer-input')).toBe('Check both pasted files')
 
     // Duplicate filename pasted again keeps distinct attachment chips without dropping either
@@ -1182,9 +1314,117 @@ test('preserves mixed text and image file bytes in both orders with original fil
     await app.waitUntil(() => app.texts().filter((line) => line === 'nsh.json').length >= 2)
     expect(app.texts().filter((line) => line === 'nsh.json').length).toBe(2)
   } else {
-    // macOS AppKit host delivered anonymous image.png; removing it restores clean shelf
+    // macOS AppKit NSPasteboard host boundary: assert exact single anonymous bitmap delivery
+    // without fabricating missing non-image files, plus clean removal and preserved accompanying text.
+    expect(app.count('label:Remove image.png')).toBe(1)
+    expect(app.shows('label:Remove nsh.json')).toBe(false)
+    expect(app.shows('label:Remove logo-dark.png')).toBe(false)
+    expect(app.value('id:chat-composer-input')).toBe('')
+
     await app.press('label:Remove image.png')
     await app.waitUntil(() => !app.shows('id:composer-attachment-shelf'))
+
+    await pasteFilesWithFallback(['assets/logo-dark.png', 'nsh.json'], {
+      text: 'AppKit bitmap caption'
+    })
+    await app.waitUntil(() => app.shows('id:composer-attachment-shelf'))
+    expect(app.shows('label:Remove image.png')).toBe(true)
+    expect(app.value('id:chat-composer-input')).toBe('AppKit bitmap caption')
+    await app.press('label:Remove image.png')
+    await app.waitUntil(() => !app.shows('id:composer-attachment-shelf'))
+  }
+})
+
+test('localizes and deduplicates MCP builtin API key warnings and updates Code mode copy across zh-CN and en-US (U07 / T14)', async () => {
+  for (const spec of [
+    {
+      locale: 'zh-CN',
+      statusRequired: '需要 API 密钥',
+      statusConfigured: '凭据已配置',
+      hintFragment: 'env.apiKey',
+      emptyErrFragment: '请先输入 env.apiKey',
+      placeholderErrFragment: '占位符',
+      codeDescFragment: '子任务委派',
+      forbiddenCodeDesc: 'JavaScript'
+    },
+    {
+      locale: 'en-US',
+      statusRequired: 'API key required',
+      statusConfigured: 'Credential configured',
+      hintFragment: 'Enter a valid API key for env.apiKey',
+      emptyErrFragment: 'Enter an API key for env.apiKey',
+      placeholderErrFragment: 'placeholder',
+      codeDescFragment: 'multi-agent delegation',
+      forbiddenCodeDesc: 'JavaScript'
+    }
+  ] as const) {
+    await using app = await open('./src/TestApp.tsx', {
+      platform: 'macos',
+      width: 1200,
+      height: 820,
+      locale: spec.locale,
+      storage: { 'deepchat.nsh.test.locale': spec.locale }
+    })
+
+    // T14: Code mode accurately describes multi-agent delegation, branching, goal tracking, and approvals
+    await app.press('id:composer-config-btn')
+    await app.waitUntil(() => app.shows('id:tool-mode-option-code'))
+    await app.press('id:tool-mode-option-code')
+    await app.waitUntil(() => app.texts().some((line) => line.includes(spec.codeDescFragment)))
+    expect(app.texts().some((line) => line.includes(spec.forbiddenCodeDesc))).toBe(false)
+    await app.keyboard.press('Escape')
+    await app.waitUntil(() => !app.shows('id:composer-config-popover'))
+
+    // U07: Open MCP Settings -> Bocha Search and verify initial, validation failure, save, and clear states
+    await app.press('id:sidebar-settings-btn')
+    await app.waitUntil(() => app.windowIds().includes('settings'))
+    await app.waitUntil(() => app.shows('id:settings-nav-mcp'))
+    await app.press('id:settings-nav-mcp')
+    await app.waitUntil(() => app.shows('id:mcp-server-row-bochaSearch'))
+    await app.press('id:mcp-server-row-bochaSearch')
+    await app.waitUntil(() => app.shows('id:mcp-builtin-apikey-status-badge'))
+    await app.waitUntil(() => app.shows('id:mcp-builtin-apikey-missing-hint'))
+
+    // 1. Initial unconfigured state: concise status pill + single actionable hint, never repeated twice
+    const initTexts = app.texts()
+    expect(initTexts.filter((line) => line.includes('API key required (env.apiKey)')).length).toBe(
+      0
+    )
+    expect(initTexts.some((line) => line === spec.statusRequired)).toBe(true)
+    expect(initTexts.some((line) => line.includes(spec.hintFragment))).toBe(true)
+    expect(app.shows('id:mcp-builtin-apikey-verify-result')).toBe(false)
+
+    // 2. Empty save validation: localized feedback appears once and supersedes generic missing hint
+    await app.press('id:mcp-builtin-apikey-save-btn')
+    await app.waitUntil(() => app.shows('id:mcp-builtin-apikey-verify-result'))
+    expect(app.shows('id:mcp-builtin-apikey-missing-hint')).toBe(false)
+    expect(app.texts().some((line) => line.includes(spec.emptyErrFragment))).toBe(true)
+    expect(app.texts().some((line) => line.includes('API key required (env.apiKey)'))).toBe(false)
+
+    // Placeholder validation: localized placeholder error appears once
+    await app.type('id:mcp-builtin-apikey-input', 'your_api_key')
+    await app.press('id:mcp-builtin-apikey-save-btn')
+    await app.waitUntil(() =>
+      app.texts().some((line) => line.includes(spec.placeholderErrFragment))
+    )
+    expect(app.shows('id:mcp-builtin-apikey-missing-hint')).toBe(false)
+
+    // 3. Save valid key: configured badge shown, hint & validation error both cleared
+    await app.clear('id:mcp-builtin-apikey-input')
+    await app.type('id:mcp-builtin-apikey-input', 'sk-qa-valid-1234')
+    await app.press('id:mcp-builtin-apikey-save-btn')
+    await app.waitUntil(() => app.texts().some((line) => line === spec.statusConfigured))
+    expect(app.shows('id:mcp-builtin-apikey-missing-hint')).toBe(false)
+    expect(app.shows('id:mcp-builtin-apikey-verify-result')).toBe(false)
+
+    // 4. Clear key: returns cleanly to initial empty state with single hint and no stale validation feedback
+    await app.press('id:mcp-builtin-apikey-clear-btn')
+    await app.waitUntil(() => app.texts().some((line) => line === spec.statusRequired))
+    await app.waitUntil(() => app.shows('id:mcp-builtin-apikey-missing-hint'))
+    expect(app.shows('id:mcp-builtin-apikey-verify-result')).toBe(false)
+    expect(
+      app.texts().filter((line) => line.includes('API key required (env.apiKey)')).length
+    ).toBe(0)
   }
 })
 

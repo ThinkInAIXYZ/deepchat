@@ -87,7 +87,7 @@
       },
       "descriptions": {
         "agent": "Den Standardwerkzeugsatz des Agenten verwenden.",
-        "code": "Aktivierte Werkzeuge über Code zusammenstellen.",
+        "code": "Erweitert den Agent-Modus um Werkzeuge für Delegierung, Verzweigung, Zielverfolgung und Mitgliedergenehmigungen, sofern von der Sitzung unterstützt.",
         "minimal": "Vereinfacht Dateioperationen und behält andere aktivierte Werkzeuge bei."
       },
       "useModelDefault": "Modellstandard verwenden",

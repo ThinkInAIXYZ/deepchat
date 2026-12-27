@@ -41,9 +41,9 @@ import {
 } from './sessionStore'
 import { chatSearchOpen } from './uiLayoutStore'
 import {
-  acpConfigOptions,
-  acpDraftSessionId,
-  acpSessionCommands,
+  applyAcpCommandsReady,
+  applyAcpConfigOptionsReady,
+  applyAcpModesReady,
   cancelAcpWarmup,
   clearAcpDraftSession,
   draftDisabledAgentTools,
@@ -68,15 +68,14 @@ import {
   selectedModelId,
   selectedProviderId,
   selectModel,
-  waitPendingSessionConfigUpdates,
-  type AcpConfigOptionItem
+  waitPendingSessionConfigUpdates
 } from './modelCatalogStore'
 import {
   agents,
   defaultChatWorkspacePath,
-  selectedAgent,
   selectedAgentId,
-  selectedProjectPath
+  selectedProjectPath,
+  subscribeAgentsChangedEvents
 } from './projectStore'
 
 export type { PendingAttachment }
@@ -225,6 +224,16 @@ export const selectedVariantByMessageId = signal<Record<string, number>>({})
 const acknowledgedInteractionKeys = signal<Record<string, string>>({})
 const staleInteractionKeys = signal<Record<string, string>>({})
 const inFlightInteractionKeys = signal<Record<string, string>>({})
+const dismissedInterruptedQuestionKeys = signal<Record<string, string>>({})
+
+export interface InterruptedQuestionInteraction {
+  key: string
+  sessionId: string
+  messageId: string
+  toolCallId: string
+  content: string
+  interaction: ToolInteractionBlockExtra
+}
 
 export interface PendingChatInteraction {
   key: string
@@ -292,6 +301,11 @@ function pruneInteractionKeysForSession(sessionId: string): void {
   acknowledgedInteractionKeys.update(prune)
   staleInteractionKeys.update(prune)
   inFlightInteractionKeys.update(prune)
+  dismissedInterruptedQuestionKeys.update(prune)
+}
+
+export function dismissInterruptedQuestion(key: string, sessionId: string): void {
+  dismissedInterruptedQuestionKeys.update((map) => ({ ...map, [key]: sessionId }))
 }
 
 export interface ChatSearchMatch {
@@ -660,7 +674,13 @@ export const activePendingInteractions = computed<PendingChatInteraction[]>(() =
       const isQuestion =
         blk.type === 'question' || (blk.type === 'action' && blk.actionType === 'question_request')
       if (!isPermission && !isQuestion) continue
-      if (blk.status !== 'pending' || blk.interaction?.needsUserAction === false) continue
+      if (
+        blk.status !== 'pending' ||
+        blk.interaction?.needsUserAction === false ||
+        blk.interaction?.interrupted === true
+      ) {
+        continue
+      }
 
       const actionType: 'tool_call_permission' | 'question_request' = isQuestion
         ? 'question_request'
@@ -724,6 +744,13 @@ export const activePendingInteractions = computed<PendingChatInteraction[]>(() =
           type: 'action',
           action_type: actionType
         })
+        if (
+          (typeof rawBlock.status === 'string' && rawBlock.status !== 'pending') ||
+          interaction.needsUserAction === false ||
+          interaction.interrupted === true
+        ) {
+          continue
+        }
         const key = buildPendingInteractionKey({
           sessionId: task.sessionId,
           messageId: waiting.messageId,
@@ -762,6 +789,66 @@ export const activePendingInteractions = computed<PendingChatInteraction[]>(() =
 export const activePendingInteraction = computed<PendingChatInteraction | null>(
   () => activePendingInteractions()[0] ?? null
 )
+
+export const activeInterruptedQuestion = computed<InterruptedQuestionInteraction | null>(() => {
+  const sid = activeSessionId()
+  if (!sid) return null
+  if (isActiveStreaming()) return null
+  if (activePendingInteractions().length > 0) return null
+  const msgs = activeMessages()
+  if (msgs.length === 0) return null
+  const lastMsg = msgs[msgs.length - 1]
+  if (!lastMsg || lastMsg.role !== 'assistant' || lastMsg.isStreaming) return null
+  const selectedVariants = selectedVariantByMessageId()
+  const variants = lastMsg.variants
+  const variantIdx = variants
+    ? typeof selectedVariants[lastMsg.id] === 'number' &&
+      selectedVariants[lastMsg.id] >= 0 &&
+      selectedVariants[lastMsg.id] < variants.length
+      ? selectedVariants[lastMsg.id]
+      : variants.length - 1
+    : 0
+  const msg = variants ? (variants[variantIdx] ?? lastMsg) : lastMsg
+  if (msg.isStreaming) return null
+  const dismissed = dismissedInterruptedQuestionKeys()
+
+  for (let i = msg.blocks.length - 1; i >= 0; i -= 1) {
+    const blk = msg.blocks[i]
+    const isQuestion =
+      blk.type === 'question' || (blk.type === 'action' && blk.actionType === 'question_request')
+    if (!isQuestion) continue
+    if (blk.interaction?.answerText) continue
+    const isInterrupted =
+      blk.interaction?.interrupted === true ||
+      blk.interaction?.recoverable === true ||
+      (blk.status === 'error' && blk.interaction?.needsUserAction === false)
+    if (!isInterrupted) continue
+    const toolCallId = blk.questionId ?? blk.toolId ?? blk.id
+    if (!toolCallId) continue
+    const key = buildPendingInteractionKey({
+      sessionId: msg.sessionId,
+      messageId: msg.id,
+      toolCallId,
+      requestIdentity: blk.interaction?.dimRequestId
+    })
+    if (dismissed[key]) continue
+    return {
+      key,
+      sessionId: msg.sessionId,
+      messageId: msg.id,
+      toolCallId,
+      content: blk.content,
+      interaction: {
+        ...blk.interaction,
+        actionType: 'question_request',
+        needsUserAction: false,
+        interrupted: true,
+        recoverable: blk.interaction?.recoverable !== false
+      }
+    }
+  }
+  return null
+})
 
 export const isHandlingPendingInteraction = computed<boolean>(() => {
   const sid = activeSessionId()
@@ -1142,12 +1229,23 @@ function settleTerminalBlocks(blocks: ChatMessageBlock[], isError: boolean): Cha
   const next = blocks.map((blk) => {
     if (blk.status !== 'streaming' && blk.status !== 'pending') return blk
     changed = true
-    const isInteractive =
+    const isQuestion =
+      blk.type === 'question' || (blk.type === 'action' && blk.actionType === 'question_request')
+    const isPermission =
       blk.type === 'approval' ||
-      blk.type === 'question' ||
-      (blk.type === 'action' &&
-        (blk.actionType === 'tool_call_permission' || blk.actionType === 'question_request'))
-    if (isInteractive) {
+      (blk.type === 'action' && blk.actionType === 'tool_call_permission')
+    if (isQuestion) {
+      return {
+        ...blk,
+        status: isError ? ('error' as const) : ('rejected' as const),
+        interaction: {
+          ...blk.interaction,
+          needsUserAction: false,
+          ...(isError ? { interrupted: true, recoverable: true } : {})
+        }
+      }
+    }
+    if (isPermission) {
       return {
         ...blk,
         status: 'rejected' as const,
@@ -1538,7 +1636,18 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
         const renderKey = prevRenderKeys.get(mappedMsg.id)
         const withRenderKey = renderKey ? { ...mappedMsg, renderKey } : mappedMsg
         if (restoredSession && !isGeneratingSession && withRenderKey.isStreaming) {
-          const nextStatus = restoredSession.status === 'error' ? 'error' : withRenderKey.status
+          const hasPendingQuestion = withRenderKey.blocks.some(
+            (b) =>
+              (b.type === 'question' ||
+                (b.type === 'action' && b.actionType === 'question_request')) &&
+              b.status === 'pending'
+          )
+          const nextStatus =
+            restoredSession.status === 'error' ||
+            hasPendingQuestion ||
+            withRenderKey.status === 'pending'
+              ? 'error'
+              : withRenderKey.status
           return {
             ...withRenderKey,
             isStreaming: false,
@@ -1572,7 +1681,7 @@ export async function loadSessionMessages(sessionId: string): Promise<void> {
           sessionId
         })
       } else {
-        cancelAcpWarmup()
+        cancelAcpWarmup({ discardRemote: true })
         void hydrateSessionGenerationSettings(sessionId)
         void hydrateSessionToolMode(sessionId, {
           knownOverride:
@@ -1655,39 +1764,100 @@ export async function loadOlderMessages(sessionId: string): Promise<number> {
   }
 }
 
+function normalizeLocalAttachmentPath(rawPath?: string | null): string {
+  const trimmed = rawPath?.trim() ?? ''
+  if (!trimmed) return ''
+  if (!trimmed.startsWith('file://')) return trimmed
+  try {
+    const url = new URL(trimmed)
+    const decoded = decodeURIComponent(url.pathname)
+    return /^\/[A-Za-z]:\//.test(decoded) ? decoded.slice(1) : decoded
+  } catch {
+    return trimmed
+  }
+}
+
+function normalizePreparedMessageFile(
+  file: Partial<MessageFile> & Record<string, unknown>,
+  fallback: PendingAttachment,
+  normalizedPath: string
+): MessageFile {
+  const next: MessageFile = {
+    name: typeof file.name === 'string' && file.name.trim() ? file.name : fallback.name,
+    path:
+      typeof file.path === 'string' && file.path.trim()
+        ? normalizeLocalAttachmentPath(file.path)
+        : normalizedPath
+  }
+  const mimeType =
+    typeof file.mimeType === 'string' && file.mimeType.trim()
+      ? file.mimeType
+      : fallback.mimeType || undefined
+  if (mimeType) next.mimeType = mimeType
+  if (typeof file.type === 'string' && file.type.trim()) next.type = file.type
+  if (typeof file.size === 'number' && Number.isFinite(file.size)) {
+    next.size = file.size
+  } else if (typeof fallback.size === 'number' && Number.isFinite(fallback.size)) {
+    next.size = fallback.size
+  }
+  if (typeof file.content === 'string') next.content = file.content
+  if (typeof file.token === 'number' && Number.isFinite(file.token)) next.token = file.token
+  const thumbnail =
+    typeof file.thumbnail === 'string' && file.thumbnail.trim()
+      ? file.thumbnail
+      : fallback.previewUri || undefined
+  if (thumbnail) next.thumbnail = thumbnail
+  if (file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)) {
+    next.metadata = file.metadata as MessageFile['metadata']
+  }
+  if (file.pdfTextCoverage && typeof file.pdfTextCoverage === 'object') {
+    next.pdfTextCoverage = file.pdfTextCoverage as MessageFile['pdfTextCoverage']
+  }
+  if (typeof file.requestedRepresentation === 'string') {
+    next.requestedRepresentation =
+      file.requestedRepresentation as MessageFile['requestedRepresentation']
+  }
+  return next
+}
+
 async function prepareOutgoingFiles(attachments: PendingAttachment[]): Promise<MessageFile[]> {
   if (attachments.length === 0) return []
   const fileClient = coreStatus().state === 'ready' ? createFileClient() : null
   const prepared: MessageFile[] = []
   for (const att of attachments) {
+    const normalizedPath = normalizeLocalAttachmentPath(att.path)
     if (att.preparedFile) {
-      prepared.push(att.preparedFile)
+      prepared.push(
+        normalizePreparedMessageFile(
+          att.preparedFile as Partial<MessageFile> & Record<string, unknown>,
+          att,
+          normalizedPath
+        )
+      )
       continue
     }
-    if (fileClient && att.path && (att.path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(att.path))) {
+    if (
+      fileClient &&
+      normalizedPath &&
+      (normalizedPath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(normalizedPath))
+    ) {
       try {
-        const ready = await fileClient.prepareFile(att.path, att.mimeType)
+        const ready = await fileClient.prepareFile(normalizedPath, att.mimeType)
         if (ready) {
-          prepared.push({
-            ...ready,
-            name: ready.name || att.name,
-            path: ready.path || att.path,
-            mimeType: ready.mimeType || att.mimeType,
-            thumbnail: ready.thumbnail || att.previewUri
-          })
+          prepared.push(
+            normalizePreparedMessageFile(
+              ready as Partial<MessageFile> & Record<string, unknown>,
+              att,
+              normalizedPath
+            )
+          )
           continue
         }
       } catch {
-        // fall through to minimal descriptor
+        // fall through to minimal descriptor preserving path/mimeType/thumbnail
       }
     }
-    prepared.push({
-      name: att.name,
-      path: att.path,
-      mimeType: att.mimeType,
-      size: att.size,
-      thumbnail: att.previewUri
-    })
+    prepared.push(normalizePreparedMessageFile({}, att, normalizedPath))
   }
   return prepared
 }
@@ -1904,7 +2074,6 @@ export async function sendChatMessage(
   const chosenModelId = isAcpAgent ? activeAgentId : selectedModelId() || undefined
 
   let createdViaSessionsCreate = false
-  let promotedAcpDraftSessionId: string | null = null
 
   try {
     const preparedFiles = attachments.length > 0 ? await prepareOutgoingFiles(attachments) : []
@@ -1923,6 +2092,9 @@ export async function sendChatMessage(
                 await sessionClient.setPermissionMode(targetAcpSessionId, chosenPermissionMode)
               }
               await sessionClient.activate(targetAcpSessionId)
+              // A08: Clear ONLY the local draft reference when promoting the warmed-up ACP draft;
+              // NEVER call sessions.discardDraft on the promoted session ID!
+              clearAcpDraftSession(targetAcpSessionId)
               const existing = sessions().find((s) => s.id === targetAcpSessionId)
               const promoted: SessionSummary = {
                 id: targetAcpSessionId,
@@ -1940,9 +2112,10 @@ export async function sendChatMessage(
               activeSessionId.set(targetAcpSessionId)
               syncChatSearchSession(targetAcpSessionId)
               sessionId = targetAcpSessionId
-              promotedAcpDraftSessionId = targetAcpSessionId
-              clearAcpDraftSession(targetAcpSessionId)
-              if (newThreadDraftSessionId()) {
+              const currentNewThreadDraft = newThreadDraftSessionId()
+              if (currentNewThreadDraft === targetAcpSessionId) {
+                consumeNewThreadDraftSession(targetAcpSessionId)
+              } else if (currentNewThreadDraft) {
                 void discardNewThreadDraftSession()
               }
               resetDraftGenerationOverrides()
@@ -1959,7 +2132,7 @@ export async function sendChatMessage(
             }
           } else {
             try {
-              cancelAcpWarmup()
+              cancelAcpWarmup({ discardRemote: true })
               const res = await sessionClient.create({
                 agentId: activeAgentId,
                 message: trimmed,
@@ -2238,11 +2411,6 @@ export async function sendChatMessage(
           return true
         }
         await createChatClient().sendMessage(sessionId, payload)
-        if (promotedAcpDraftSessionId) {
-          void createSessionClient()
-            .discardDraftSession(promotedAcpDraftSessionId)
-            .catch(() => {})
-        }
         return true
       } catch (error) {
         if (!wasAlreadyStreaming) {
@@ -2981,37 +3149,25 @@ export function subscribeChatStreamEvents(): () => void {
       })
     )
 
+    unsubs.push(subscribeAgentsChangedEvents())
+
     unsubs.push(
       sessionClient.onAcpConfigOptionsReady((payload) => {
-        const activeSid = activeSessionId()
-        const draftSid = acpDraftSessionId()
-        const currentAgent = selectedAgent()
-        const targetMatches =
-          (activeSid !== null && payload.conversationId === activeSid) ||
-          (!activeSid &&
-            currentAgent.type === 'acp' &&
-            ((draftSid !== null && payload.conversationId === draftSid) ||
-              payload.agentId === currentAgent.id))
-        if (targetMatches && payload.configState?.options) {
-          acpConfigOptions.set(payload.configState.options as AcpConfigOptionItem[])
-        }
+        applyAcpConfigOptionsReady(payload)
       })
     )
 
+    if (typeof sessionClient.onAcpModesReady === 'function') {
+      unsubs.push(
+        sessionClient.onAcpModesReady((payload) => {
+          applyAcpModesReady(payload)
+        })
+      )
+    }
+
     unsubs.push(
       sessionClient.onAcpCommandsReady((payload) => {
-        const activeSid = activeSessionId()
-        const draftSid = acpDraftSessionId()
-        const currentAgent = selectedAgent()
-        const targetMatches =
-          (activeSid !== null && payload.conversationId === activeSid) ||
-          (!activeSid &&
-            currentAgent.type === 'acp' &&
-            ((draftSid !== null && payload.conversationId === draftSid) ||
-              payload.agentId === currentAgent.id))
-        if (targetMatches) {
-          acpSessionCommands.set(payload.commands ?? [])
-        }
+        applyAcpCommandsReady(payload)
       })
     )
 

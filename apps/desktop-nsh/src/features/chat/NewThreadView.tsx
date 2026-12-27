@@ -11,6 +11,7 @@ import {
 } from '../../stores/modelCatalogStore'
 import {
   defaultChatWorkspacePath,
+  defaultProjectPath,
   enabledAgents,
   isSelectedProjectUnavailable,
   pickWorkspaceFolder,
@@ -20,7 +21,8 @@ import {
   selectedAgentId,
   selectedProject,
   selectedProjectPath,
-  selectProject
+  selectProject,
+  subscribeAgentsChangedEvents
 } from '../../stores/projectStore'
 import { sidePanelOpen, toggleSidePanel } from '../../stores/uiLayoutStore'
 import { DropdownMenu, Icon, Skeleton, tr, type DropdownItem, type IconName } from '../../ui'
@@ -37,24 +39,27 @@ export function NewThreadView() {
 
   let lastWarmupKey = ''
   let warmupScheduleSeq = 0
+  const stopAgentsChanged = subscribeAgentsChangedEvents()
   cleanup(() => {
     warmupScheduleSeq += 1
+    stopAgentsChanged()
   })
   effect(() => {
     const agent = selectedAgent()
-    const proj = selectedProjectPath() || defaultChatWorkspacePath() || null
+    const proj = selectedProjectPath() || defaultChatWorkspacePath() || defaultProjectPath() || null
     const ready = coreStatus().state === 'ready'
     if (agent.type === 'acp') {
       if (!ready) return
       const key = `${agent.id}:${proj ?? ''}`
       if (key === lastWarmupKey) return
       lastWarmupKey = key
-      cancelAcpWarmup({ deferSignals: true })
+      cancelAcpWarmup({ deferSignals: true, discardRemote: true })
       const scheduleSeq = ++warmupScheduleSeq
       queueMicrotask(() => {
         if (scheduleSeq !== warmupScheduleSeq) return
         if (selectedAgent().id !== agent.id || selectedAgent().type !== 'acp') return
-        const liveProj = selectedProjectPath() || defaultChatWorkspacePath() || null
+        const liveProj =
+          selectedProjectPath() || defaultChatWorkspacePath() || defaultProjectPath() || null
         if ((liveProj ?? '') !== (proj ?? '')) return
         void ensureAcpComposerState({
           agentId: agent.id,
@@ -65,7 +70,7 @@ export function NewThreadView() {
     } else {
       lastWarmupKey = ''
       warmupScheduleSeq += 1
-      cancelAcpWarmup({ deferSignals: true })
+      cancelAcpWarmup({ deferSignals: true, discardRemote: true })
     }
   })
 

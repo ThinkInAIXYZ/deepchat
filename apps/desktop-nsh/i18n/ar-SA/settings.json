@@ -1847,7 +1847,12 @@
       "credentialConfigured": "تم تهيئة بيانات الاعتماد",
       "credentialMemoryOnly": "تُحفظ بيانات الاعتماد هذه في الذاكرة فقط، وستُفقد عند إغلاق DeepChat.",
       "credentialRemoveError": "تعذّر إزالة بيانات الاعتماد المحمية",
-      "credentialSaveError": "تعذّر حفظ بيانات الاعتماد المحمية"
+      "credentialSaveError": "تعذّر حفظ بيانات الاعتماد المحمية",
+      "apiKeyRequiredStatus": "مفتاح API مطلوب",
+      "apiKeyRequiredHint": "أدخل مفتاح API صالحًا لـ {field} واحفظه لتفعيل هذه الخدمة.",
+      "apiKeyEmptyError": "أدخل مفتاح API لـ {field} قبل المتابعة.",
+      "apiKeyPlaceholderError": "استبدل القيمة النائبة بمفتاح API حقيقي لـ {field}.",
+      "apiKeyWhitespaceError": "يجب ألا يحتوي مفتاح API لـ {field} على مسافات."
     },
     "deleteServer": "حذف الخادم",
     "editServer": "تعديل الخادم",

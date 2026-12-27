@@ -1406,7 +1406,12 @@
       "credentialConfigured": "Legitimationsoplysning konfigureret",
       "credentialMemoryOnly": "Denne legitimationsoplysning gemmes kun i hukommelsen og går tabt, når DeepChat afsluttes.",
       "credentialRemoveError": "Den beskyttede legitimationsoplysning kunne ikke fjernes",
-      "credentialSaveError": "Den beskyttede legitimationsoplysning kunne ikke gemmes"
+      "credentialSaveError": "Den beskyttede legitimationsoplysning kunne ikke gemmes",
+      "apiKeyRequiredStatus": "API-nøgle påkrævet",
+      "apiKeyRequiredHint": "Indtast en gyldig API-nøgle for {field}, og gem for at aktivere denne tjeneste.",
+      "apiKeyEmptyError": "Indtast en API-nøgle for {field}, før du fortsætter.",
+      "apiKeyPlaceholderError": "Erstat pladsholderværdien med en rigtig API-nøgle for {field}.",
+      "apiKeyWhitespaceError": "API-nøglen for {field} må ikke indeholde mellemrum."
     },
     "deleteServer": "Slet server",
     "editServer": "Rediger server",

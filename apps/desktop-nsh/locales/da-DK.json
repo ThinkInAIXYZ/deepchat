@@ -358,7 +358,7 @@
       "toolMode": {
         "descriptions": {
           "agent": "Brug Agents standardværktøjssæt.",
-          "code": "Sammensæt aktiverede værktøjer via kode.",
+          "code": "Udvider Agent-tilstand med værktøjer til delegering, forgrening, målsporing og medlemsgodkendelse, når sessionen understøtter det.",
           "minimal": "Forenkler filhandlinger og bevarer andre aktiverede værktøjer."
         },
         "locked": "Du kan skifte tilstand, når dette svar er færdigt.",
@@ -3440,6 +3440,11 @@
         "add": "Tilføj",
         "addArg": "Tilføj argument",
         "addFolder": "Tilføj mappe",
+        "apiKeyEmptyError": "Indtast en API-nøgle for %{field}, før du fortsætter.",
+        "apiKeyPlaceholderError": "Erstat pladsholderværdien med en rigtig API-nøgle for %{field}.",
+        "apiKeyRequiredHint": "Indtast en gyldig API-nøgle for %{field}, og gem for at aktivere denne tjeneste.",
+        "apiKeyRequiredStatus": "API-nøgle påkrævet",
+        "apiKeyWhitespaceError": "API-nøglen for %{field} må ikke indeholde mellemrum.",
         "argPlaceholder": "Indtast argumentværdi",
         "args": "Argumenter",
         "argsPlaceholder": "Indtast ét argument pr. linje",

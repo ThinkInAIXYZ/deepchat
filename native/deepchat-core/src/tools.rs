@@ -312,7 +312,8 @@ struct BuiltinToolSpec {
 pub(crate) fn canonicalize_tool_name(raw: &str) -> String {
     let trimmed = raw.trim();
     match trimmed {
-        "exec_stop" => "process".into(),
+        "exec_stop" | "processes" => "process".into(),
+        "exec_command" | "run_command" | "shell" | "bash" => "exec".into(),
         "question" | "deepchat_question" => "ask_user".into(),
         "cronjob" => "schedule".into(),
         "deepchat_subagents" | "subagent_orchestrator" => "agent".into(),
@@ -323,6 +324,23 @@ pub(crate) fn canonicalize_tool_name(raw: &str) -> String {
                 other.to_string()
             }
         }
+    }
+}
+
+pub(crate) fn is_tool_disabled(raw_name: &str, disabled: &HashSet<String>) -> bool {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let canon = canonicalize_tool_name(trimmed);
+    if disabled.contains(trimmed) || disabled.contains(&canon) {
+        return true;
+    }
+    match canon.as_str() {
+        "read_file" => disabled.contains("read"),
+        "write_file" => disabled.contains("write"),
+        "edit_text" => disabled.contains("edit"),
+        _ => false,
     }
 }
 
@@ -367,14 +385,15 @@ pub(crate) fn is_builtin_tool_allowed_for_mode(
     allow_orchestration: bool,
     allow_image_generation: bool,
 ) -> bool {
-    if is_orchestration_tool(name) {
+    let canon = canonicalize_tool_name(name);
+    if is_orchestration_tool(&canon) {
         return allow_orchestration && tool_mode != "minimal";
     }
-    if name == "image_generate" {
+    if canon == "image_generate" {
         return allow_image_generation;
     }
     if matches!(
-        name,
+        canon.as_str(),
         "write_file" | "edit_text" | "exec" | "exec_command" | "process"
     ) {
         return tool_mode != "minimal";
@@ -2872,6 +2891,8 @@ impl ToolsAndToolchainsService {
         name: &str,
         args: &Value,
     ) -> Result<Value, String> {
+        let canonical = canonicalize_tool_name(name);
+        let name = canonical.as_str();
         if name == "ask_user" {
             return Err("ask_user requires an active interactive chat turn".into());
         }

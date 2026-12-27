@@ -358,7 +358,7 @@
       "toolMode": {
         "descriptions": {
           "agent": "Use the standard Agent tool set.",
-          "code": "Compose enabled tools through JavaScript. Each tool keeps its own permission checks.",
+          "code": "Extends Agent mode with multi-agent delegation, branching, goal tracking, and member approval tools when supported by the session.",
           "minimal": "Simplify file operations while keeping other enabled tools."
         },
         "locked": "You can switch modes after this response finishes.",
@@ -3440,6 +3440,11 @@
         "add": "Add",
         "addArg": "Add Argument",
         "addFolder": "Add Folder",
+        "apiKeyEmptyError": "Enter an API key for %{field} before continuing.",
+        "apiKeyPlaceholderError": "Replace the placeholder value with a real API key for %{field}.",
+        "apiKeyRequiredHint": "Enter a valid API key for %{field} and save to enable this service.",
+        "apiKeyRequiredStatus": "API key required",
+        "apiKeyWhitespaceError": "The API key for %{field} must not contain spaces.",
         "argPlaceholder": "Enter argument value",
         "args": "Arguments",
         "argsPlaceholder": "Enter one argument per line",

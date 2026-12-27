@@ -358,7 +358,7 @@
       "toolMode": {
         "descriptions": {
           "agent": "Usa il set di strumenti standard dell’agente.",
-          "code": "Combina gli strumenti abilitati tramite codice.",
+          "code": "Estende la modalità Agent con strumenti di delega, ramificazione, monitoraggio degli obiettivi e approvazione dei membri quando supportato dalla sessione.",
           "minimal": "Semplifica le operazioni sui file mantenendo gli altri strumenti abilitati."
         },
         "locked": "Puoi cambiare modalità al termine di questa risposta.",
@@ -3440,6 +3440,11 @@
         "add": "Aggiungi",
         "addArg": "Aggiungi argomento",
         "addFolder": "Aggiungi cartella",
+        "apiKeyEmptyError": "Inserisci una chiave API per %{field} prima di continuare.",
+        "apiKeyPlaceholderError": "Sostituisci il valore segnaposto con una chiave API reale per %{field}.",
+        "apiKeyRequiredHint": "Inserisci una chiave API valida per %{field} e salva per abilitare questo servizio.",
+        "apiKeyRequiredStatus": "Chiave API richiesta",
+        "apiKeyWhitespaceError": "La chiave API per %{field} non deve contenere spazi.",
         "argPlaceholder": "Inserisci valore argomento",
         "args": "Argomenti",
         "argsPlaceholder": "Un argomento per riga",

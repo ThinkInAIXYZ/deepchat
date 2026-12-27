@@ -143,7 +143,7 @@ const CONFIG_POPOVER_MIN_SCROLL = 100
 const CONFIG_POPOVER_MAX_SCROLL = 420
 const CONFIG_POPOVER_CHROME = 64
 const MODEL_POPOVER_MIN_SCROLL = 100
-const MODEL_POPOVER_MAX_SCROLL = 280
+const MODEL_POPOVER_MAX_SCROLL = 240
 const MODEL_POPOVER_CHROME = 64
 
 export function ComposerToolbar(props: ComposerToolbarProps) {
@@ -187,6 +187,10 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
     current: number,
     opts: { min: number; max: number; chrome: number }
   ): number => {
+    // Ignore degenerate initial pre-layout frames so popovers do not overshoot before children lay out.
+    if (ev.bounds.size.width < 40 || ev.bounds.size.height < 40) {
+      return current
+    }
     const availH =
       typeof ev.available?.height === 'number' &&
       Number.isFinite(ev.available.height) &&
@@ -690,12 +694,11 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                 inputRef={(r) => {
                   modelSearchRef = r
                 }}
-                autoFocus
                 value={modelSearch()}
                 placeholder={tr('model.search.placeholder')}
                 onChange={(v) => modelSearch.set(v)}
               />
-              <Scroll style={{ maxHeight: modelScrollMaxHeight() }}>
+              <Scroll testID="composer-model-list" style={{ height: modelScrollMaxHeight() }}>
                 <If when={!catalogLoaded()}>
                   <View class="py-2 px-2 gap-2">
                     <Skeleton width="42%" height={11} class="rounded-full" />
@@ -974,7 +977,10 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                 </BaseButton>
               </View>
 
-              <Scroll style={{ maxHeight: configScrollMaxHeight() }}>
+              <Scroll
+                testID="composer-config-scroll"
+                style={{ maxHeight: configScrollMaxHeight() }}
+              >
                 <View class="gap-3 pr-1">
                   <If when={activeModelCapabilities().temperatureMode !== 'unsupported'}>
                     <View class="gap-1">

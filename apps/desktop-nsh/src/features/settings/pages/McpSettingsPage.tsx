@@ -168,6 +168,21 @@ const FALLBACK_SERVERS: McpServerItem[] = [
     running: false,
     isBuiltIn: false,
     isManaged: false
+  },
+  {
+    name: 'bochaSearch',
+    config: {
+      type: 'inmemory',
+      command: '',
+      args: [],
+      env: { apiKey: '' },
+      descriptions: 'DeepChat built-in Bocha Search service',
+      icons: '🔍',
+      enabled: false
+    },
+    running: false,
+    isBuiltIn: true,
+    isManaged: false
   }
 ]
 
@@ -608,7 +623,27 @@ export function McpSettingsPage() {
     }
   }
 
-  const handleSaveServer = async (): Promise<boolean> => {
+  const validateBuiltinApiKeyDraft = (
+    draftKey: string,
+    credSpec: BuiltinCredentialSpec,
+    requireNonEmpty: boolean
+  ): string | null => {
+    const field = `env.${credSpec.envKey}`
+    if (!draftKey) {
+      return requireNonEmpty ? tr('settings.mcp.serverForm.apiKeyEmptyError', { field }) : null
+    }
+    if (isPlaceholderApiKey(draftKey)) {
+      return tr('settings.mcp.serverForm.apiKeyPlaceholderError', { field })
+    }
+    if (/\s/.test(draftKey)) {
+      return tr('settings.mcp.serverForm.apiKeyWhitespaceError', { field })
+    }
+    return null
+  }
+
+  const handleSaveServer = async (options?: {
+    requireBuiltinApiKey?: boolean
+  }): Promise<boolean> => {
     const item = selectedItem()
     if (!item || item.isManaged) return false
     formError.set(null)
@@ -618,16 +653,16 @@ export function McpSettingsPage() {
       let nextEnv: Record<string, unknown>
       if (credSpec) {
         const draftKey = formBuiltinApiKey().trim()
-        if (draftKey && isPlaceholderApiKey(draftKey)) {
-          formError.set(
-            `Invalid API key: replace placeholder value with a real key for env.${credSpec.envKey}.`
-          )
+        const validationMessage = validateBuiltinApiKeyDraft(
+          draftKey,
+          credSpec,
+          Boolean(options?.requireBuiltinApiKey)
+        )
+        if (validationMessage) {
+          builtinVerifyResult.set({ ok: false, message: validationMessage })
           return false
         }
-        if (draftKey && /\s/.test(draftKey)) {
-          formError.set(`Invalid API key: env.${credSpec.envKey} must not contain whitespace.`)
-          return false
-        }
+        builtinVerifyResult.set(null)
         const existingEnv =
           item.config.env && typeof item.config.env === 'object' ? { ...item.config.env } : {}
         for (const aliasKey of credSpec.aliasKeys ?? []) {
@@ -815,20 +850,30 @@ export function McpSettingsPage() {
     builtinVerifyResult.set(null)
 
     const draftKey = formBuiltinApiKey().trim()
+    const validationMessage = validateBuiltinApiKeyDraft(draftKey, spec, true)
+    if (validationMessage) {
+      builtinVerifyResult.set({
+        ok: false,
+        message: validationMessage
+      })
+      return
+    }
+
     const savedKey = readConfiguredBuiltinKey(
       item.config.env as Record<string, unknown> | undefined,
       spec
     )
     if (draftKey !== savedKey) {
-      const savedOk = await handleSaveServer()
+      const savedOk = await handleSaveServer({ requireBuiltinApiKey: true })
       if (!savedOk) return
     }
 
     const activeKey = formBuiltinApiKey().trim()
-    if (!activeKey || isPlaceholderApiKey(activeKey)) {
+    const activeValidationMessage = validateBuiltinApiKeyDraft(activeKey, spec, true)
+    if (activeValidationMessage) {
       builtinVerifyResult.set({
         ok: false,
-        message: `API key required (env.${spec.envKey})`
+        message: activeValidationMessage
       })
       return
     }
@@ -1647,17 +1692,23 @@ export function McpSettingsPage() {
                                   <SettingsSectionCard
                                     title={tr('settings.knowledgeBase.apiKey')}
                                     action={
-                                      <Badge
-                                        label={
-                                          formBuiltinKeyConfigured()
-                                            ? tr('settings.mcp.serverForm.credentialConfigured')
-                                            : `API key required (env.${spec().envKey})`
-                                        }
-                                        variant={formBuiltinKeyConfigured() ? 'success' : 'warning'}
-                                      />
+                                      <View testID="mcp-builtin-apikey-status-badge">
+                                        <Badge
+                                          label={
+                                            formBuiltinKeyConfigured()
+                                              ? tr('settings.mcp.serverForm.credentialConfigured')
+                                              : tr('settings.mcp.serverForm.apiKeyRequiredStatus')
+                                          }
+                                          variant={
+                                            formBuiltinKeyConfigured() ? 'success' : 'warning'
+                                          }
+                                        />
+                                      </View>
                                     }
                                   >
-                                    <If when={!formBuiltinKeyConfigured()}>
+                                    <If
+                                      when={!formBuiltinKeyConfigured() && !builtinVerifyResult()}
+                                    >
                                       <View
                                         testID="mcp-builtin-apikey-missing-hint"
                                         class="rounded-md border border-warning bg-muted/40 px-3 py-2 flex-row items-center gap-2"
@@ -1668,7 +1719,9 @@ export function McpSettingsPage() {
                                           color={token('warning')}
                                         />
                                         <Text class="text-xs text-foreground flex-1">
-                                          {`API key required (env.${spec().envKey})`}
+                                          {tr('settings.mcp.serverForm.apiKeyRequiredHint', {
+                                            field: `env.${spec().envKey}`
+                                          })}
                                         </Text>
                                       </View>
                                     </If>
@@ -1694,7 +1747,9 @@ export function McpSettingsPage() {
                                         icon="save"
                                         label={tr('common.save')}
                                         loading={saving()}
-                                        onPress={() => void handleSaveServer()}
+                                        onPress={() =>
+                                          void handleSaveServer({ requireBuiltinApiKey: true })
+                                        }
                                       />
                                       <Button
                                         testID="mcp-builtin-apikey-test-btn"

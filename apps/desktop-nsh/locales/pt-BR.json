@@ -358,7 +358,7 @@
       "toolMode": {
         "descriptions": {
           "agent": "Use o conjunto de ferramentas padrão do agente.",
-          "code": "Combine as ferramentas ativadas por código.",
+          "code": "Estende o modo Agent com ferramentas de delegação, ramificação, acompanhamento de metas e aprovação de membros quando suportado pela sessão.",
           "minimal": "Simplifica as operações de arquivo e mantém as outras ferramentas ativadas."
         },
         "locked": "Você poderá trocar de modo após o fim desta resposta.",
@@ -3440,6 +3440,11 @@
         "add": "Adicionar",
         "addArg": "Adicionar argumento",
         "addFolder": "Adicionar Pasta",
+        "apiKeyEmptyError": "Insira uma chave de API para %{field} antes de continuar.",
+        "apiKeyPlaceholderError": "Substitua o valor de exemplo por uma chave de API real para %{field}.",
+        "apiKeyRequiredHint": "Insira uma chave de API válida para %{field} e salve para ativar este serviço.",
+        "apiKeyRequiredStatus": "Chave de API obrigatória",
+        "apiKeyWhitespaceError": "A chave de API para %{field} não pode conter espaços.",
         "argPlaceholder": "Digite o valor do argumento",
         "args": "Argumentos",
         "argsPlaceholder": "Digite um argumento por linha",

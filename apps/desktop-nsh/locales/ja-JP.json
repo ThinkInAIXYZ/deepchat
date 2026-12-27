@@ -358,7 +358,7 @@
       "toolMode": {
         "descriptions": {
           "agent": "標準の Agent ツールセットを使用します。",
-          "code": "JavaScript で有効なツールを組み合わせます。各ツールの権限は個別に確認されます。",
+          "code": "Agent モードに加え、セッションで対応している場合に委任・ブランチ・目標追跡・メンバー承認のマルチエージェント協調ツールを追加します。",
           "minimal": "ファイル操作を簡素化し、その他の有効なツールは保持します。"
         },
         "locked": "この応答の完了後にモードを切り替えられます。",
@@ -3440,6 +3440,11 @@
         "add": "追加",
         "addArg": "パラメータを追加",
         "addFolder": "フォルダーを追加します",
+        "apiKeyEmptyError": "続行する前に %{field} の API キーを入力してください。",
+        "apiKeyPlaceholderError": "プレースホルダーではなく、%{field} の実際の API キーを入力してください。",
+        "apiKeyRequiredHint": "このサービスを有効にするには、%{field} の有効な API キーを入力して保存してください。",
+        "apiKeyRequiredStatus": "API キーが必要",
+        "apiKeyWhitespaceError": "%{field} の API キーに空白を含めることはできません。",
         "argPlaceholder": "パラメータ値を入力",
         "args": "パラメータ",
         "argsPlaceholder": "1行に1つのパラメータを入力",

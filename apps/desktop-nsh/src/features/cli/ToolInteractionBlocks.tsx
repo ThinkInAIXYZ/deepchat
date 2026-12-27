@@ -6,7 +6,7 @@ import {
   type DimQuestionAnswer
 } from '@shared/dimQuestions'
 import type { ToolInteractionResponse } from '@shared/types/agent-interface'
-import { coreStatus, createChatClient } from '../../api'
+import { coreStatus, createChatClient, createSessionClient } from '../../api'
 import { Badge, Button, Checkbox, Icon, InlineError, Input, RadioGroup, tr } from '../../ui'
 
 export function isStaleDimInteractionError(error: unknown): boolean {
@@ -25,6 +25,10 @@ export interface NormalizedQuestionOption {
 export interface ToolInteractionBlockExtra {
   actionType?: 'tool_call_permission' | 'question_request'
   needsUserAction?: boolean
+  interrupted?: boolean
+  recoverable?: boolean
+  interruptedReason?: string
+  questionResolution?: string
   permissionRequestId?: string
   permissionRequestRaw?: string
   canRememberCommand?: boolean
@@ -123,10 +127,30 @@ export function extractToolInteractionFields(
     typeof extra.questionHeader === 'string' ? extra.questionHeader.trim() : ''
   const rawAnswerText = typeof extra.answerText === 'string' ? extra.answerText : undefined
   const toolName = typeof toolCall?.name === 'string' ? toolCall.name : ''
+  const rawStatus = typeof rawBlock.status === 'string' ? rawBlock.status : ''
+  const rawQuestionResolution =
+    typeof extra.questionResolution === 'string' && extra.questionResolution.trim()
+      ? extra.questionResolution.trim()
+      : undefined
+  const interrupted =
+    extra.interrupted === true ||
+    rawQuestionResolution === 'interrupted' ||
+    (actionType === 'question_request' && rawStatus === 'error' && extra.needsUserAction === false)
+  const recoverable = extra.recoverable === true || (interrupted && extra.recoverable !== false)
+  const rawInterruptedReason =
+    typeof extra.interruptedReason === 'string' && extra.interruptedReason.trim()
+      ? extra.interruptedReason.trim()
+      : typeof extra.reason === 'string' && extra.reason.trim()
+        ? extra.reason.trim()
+        : undefined
 
   return {
     actionType,
-    needsUserAction: extra.needsUserAction !== false,
+    needsUserAction: extra.needsUserAction !== false && !interrupted && rawStatus !== 'error',
+    ...(interrupted ? { interrupted: true } : {}),
+    ...(recoverable ? { recoverable: true } : {}),
+    ...(rawInterruptedReason ? { interruptedReason: rawInterruptedReason } : {}),
+    ...(rawQuestionResolution ? { questionResolution: rawQuestionResolution } : {}),
     permissionRequestId:
       typeof extra.permissionRequestId === 'string' && extra.permissionRequestId
         ? extra.permissionRequestId
@@ -455,6 +479,9 @@ export interface NativeQuestionRequestCardProps {
   content: string
   status?: 'streaming' | 'pending' | 'success' | 'error' | 'rejected'
   needsUserAction?: boolean
+  interrupted?: boolean
+  recoverable?: boolean
+  interruptedReason?: string
   questionHeader?: string
   questionText?: string
   questionOptions?: NormalizedQuestionOption[]
@@ -468,6 +495,7 @@ export interface NativeQuestionRequestCardProps {
   processing?: boolean
   onRespond?: (response: Exclude<ToolInteractionResponse, { kind: 'permission' }>) => Promise<void>
   onDismiss?: () => Promise<void>
+  onRetry?: () => Promise<void> | void
   onStale?: () => void
   onSettled?: (answerSummary: string | null) => void
 }
@@ -509,9 +537,16 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
   const batchList = () => props.dimQuestionsList ?? []
   const hasBatch = () => batchList().length > 0
   const options = () => props.questionOptions ?? []
+  const resolvedAnswer = () => localAnswer() ?? props.answerText ?? null
+  const isInterrupted = () =>
+    !resolvedAnswer() &&
+    !localDismissed() &&
+    (Boolean(props.interrupted) ||
+      (props.needsUserAction === false && (props.status === 'error' || Boolean(props.recoverable))))
   const isPending = () =>
     localAnswer() === null &&
     !localDismissed() &&
+    !isInterrupted() &&
     props.needsUserAction !== false &&
     (props.status === 'pending' || !props.status)
 
@@ -638,7 +673,22 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
     }
   }
 
-  const resolvedAnswer = () => localAnswer() ?? props.answerText ?? null
+  const handleRetry = async () => {
+    if (isBusy()) return
+    submitting.set(true)
+    errorMsg.set(null)
+    try {
+      if (props.onRetry) {
+        await props.onRetry()
+      } else if (coreStatus().state === 'ready') {
+        await createSessionClient().retryMessage(props.sessionId, props.messageId)
+      }
+    } catch (error) {
+      errorMsg.set(error instanceof Error ? error.message : String(error))
+    } finally {
+      submitting.set(false)
+    }
+  }
 
   return (
     <View
@@ -660,6 +710,14 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
 
       <If when={!hasBatch()}>
         <Text class="text-sm text-foreground">{props.questionText || props.content}</Text>
+      </If>
+
+      <If when={hasBatch() && isInterrupted()}>
+        <View class="gap-1">
+          <Each of={batchList()}>
+            {(q) => <Text class="text-sm text-foreground">{q().question}</Text>}
+          </Each>
+        </View>
       </If>
 
       <If when={Boolean(props.isSkillDraft && props.skillDraftPreview)}>
@@ -840,7 +898,34 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
         </View>
       </If>
 
-      <If when={!isPending() && !resolvedAnswer()}>
+      <If when={isInterrupted()}>
+        <View
+          testID={`native-question-interrupted-${props.toolCallId}`}
+          class="gap-2.5 pt-1 border-t border-border"
+        >
+          <View class="flex-row items-center gap-2">
+            <Badge label={tr('chat.workspace.terminal.status.aborted')} variant="destructive" />
+            <Text class="text-xs text-muted-foreground flex-1">
+              {props.interruptedReason || tr('common.error.sessionInterrupted')}
+            </Text>
+          </View>
+          <If when={props.recoverable !== false}>
+            <View class="flex-row items-center gap-2">
+              <Button
+                testID={`native-question-retry-${props.toolCallId}`}
+                variant="primary"
+                size="sm"
+                icon="refresh-cw"
+                label={tr('common.retry')}
+                loading={isBusy()}
+                onPress={() => void handleRetry()}
+              />
+            </View>
+          </If>
+        </View>
+      </If>
+
+      <If when={!isPending() && !isInterrupted() && !resolvedAnswer()}>
         <Badge label={tr('components.messageBlockQuestionRequest.rejected')} variant="outline" />
       </If>
     </View>

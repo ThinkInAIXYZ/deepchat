@@ -87,7 +87,7 @@
       },
       "descriptions": {
         "agent": "Standart Agent araç setini kullanır.",
-        "code": "Etkin araçları kod aracılığıyla birleştirir.",
+        "code": "Oturum desteklediğinde Agent modunu görev devri, dallanma, hedef takibi ve üye onayı araçlarıyla genişletir.",
         "minimal": "Dosya işlemlerini sadeleştirir ve diğer etkin araçları korur."
       },
       "useModelDefault": "Model varsayılanını kullan",

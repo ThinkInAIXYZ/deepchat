@@ -358,7 +358,7 @@
       "toolMode": {
         "descriptions": {
           "agent": "Standart Agent araç setini kullanır.",
-          "code": "Etkin araçları kod aracılığıyla birleştirir.",
+          "code": "Oturum desteklediğinde Agent modunu görev devri, dallanma, hedef takibi ve üye onayı araçlarıyla genişletir.",
           "minimal": "Dosya işlemlerini sadeleştirir ve diğer etkin araçları korur."
         },
         "locked": "Bu yanıt bittikten sonra mod değiştirebilirsiniz.",
@@ -3440,6 +3440,11 @@
         "add": "Eklemek",
         "addArg": "Bağımsız Değişken Ekle",
         "addFolder": "Klasör Ekle",
+        "apiKeyEmptyError": "Devam etmeden önce %{field} için bir API anahtarı girin.",
+        "apiKeyPlaceholderError": "Yer tutucu değeri %{field} için gerçek bir API anahtarıyla değiştirin.",
+        "apiKeyRequiredHint": "Bu hizmeti etkinleştirmek için %{field} için geçerli bir API anahtarı girip kaydedin.",
+        "apiKeyRequiredStatus": "API anahtarı gerekli",
+        "apiKeyWhitespaceError": "%{field} API anahtarı boşluk içeremez.",
         "argPlaceholder": "Bağımsız değişken değerini girin",
         "args": "Argümanlar",
         "argsPlaceholder": "Her satıra bir argüman girin",
