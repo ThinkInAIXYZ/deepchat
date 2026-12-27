@@ -349,13 +349,37 @@ export function toCronJobRun(row: CronJobRunRow): CronJobRun {
   }
 }
 
+function parseDeliveryTarget(value: string | null | undefined): CronJobDeliveryReceipt['target'] {
+  try {
+    const parsed = value ? (JSON.parse(value) as Partial<CronJobDeliveryReceipt['target']>) : null
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      parsed.type === 'remote' &&
+      typeof parsed.remoteId === 'string' &&
+      typeof parsed.channelId === 'string' &&
+      (parsed.mode === 'summary' || parsed.mode === 'full')
+    ) {
+      return parsed as CronJobDeliveryReceipt['target']
+    }
+  } catch {
+    // Fall back to an empty remote target when persisted target_json is malformed.
+  }
+  return {
+    type: 'remote',
+    remoteId: '',
+    channelId: '',
+    mode: 'summary'
+  }
+}
+
 export function toCronJobDeliveryReceipt(row: CronJobDeliveryRow): CronJobDeliveryReceipt {
   return {
     id: row.id,
     jobId: row.job_id,
     runId: row.run_id,
     targetType: row.target_type,
-    target: JSON.parse(row.target_json) as CronJobDeliveryReceipt['target'],
+    target: parseDeliveryTarget(row.target_json),
     status: row.status,
     remoteMessageId: row.remote_message_id ?? null,
     error: row.error,
