@@ -2,7 +2,6 @@ use dim_agent_capabilities::{
     agent_loop::AgentLoop,
     input_queue::{InputQueue, Withdrawal},
     methods::{Interruption, MethodDecl, RpcError, SessionMethods, params, reply},
-    model_provider::ModelProvider,
     timeline_tree::TreeCommands,
 };
 use dim_agent_runtime::{
@@ -33,22 +32,17 @@ pub fn install(builder: &mut AgentBuilder) {
     );
 }
 
-// A stop orders pending inputs by input/applied, not input/message. During
-// a cut retry, let InputQueue commit its decision before acknowledging a
-// steer. Delivery of that decision can still lag behind the receipt.
-pub(crate) async fn order_steer_receipt(
+async fn stop_turn(
     branch: &dim_agent_runtime::Branch,
-    event: &dim_agent_types::AgentEvent,
-) -> Result<(), RpcError> {
-    if matches!(&event.kind, EventKind::InputMessage(input) if input.effective_mode() == InputMode::Steer)
-        && branch.service::<ModelProvider>()?.recovering_cut()
-    {
-        branch
-            .service::<AgentLoop>()?
-            .wait_dispatched(event.sequence)
-            .await?;
-    }
-    Ok(())
+    turn_id: &str,
+    reason: String,
+) -> Result<Option<u64>, RpcError> {
+    let metadata = branch.service::<DeepChatInputMetadata>()?;
+    let _order = metadata
+        .timeline
+        .order_stop(branch.dispatch_watch())
+        .await?;
+    Ok(branch.service::<AgentLoop>()?.stop_turn(turn_id, reason)?)
 }
 
 pub(crate) struct DeepChatInputMetadata {
@@ -355,7 +349,7 @@ impl DynPlugin for Inputs {
                                 _ => None,
                             });
                         let stopped = match target_turn_id {
-                            Some(turn_id) => agent_loop.stop_turn(&turn_id, reason)?.is_some(),
+                            Some(turn_id) => stop_turn(&branch, &turn_id, reason).await?.is_some(),
                             None => false,
                         };
                         return reply(json!({ "cancelled": stopped }));
@@ -370,9 +364,7 @@ impl DynPlugin for Inputs {
                             .reason
                             .filter(|r| !r.trim().is_empty())
                             .unwrap_or_else(|| "Stopped by turn cancel".to_owned());
-                        let sequence = branch
-                            .service::<AgentLoop>()?
-                            .stop_turn(&value.turn_id, reason)?;
+                        let sequence = stop_turn(&branch, &value.turn_id, reason).await?;
                         return reply(json!({
                             "stopped": sequence.is_some(),
                             "sequence": sequence.map(|seq| seq.to_string())
@@ -420,7 +412,6 @@ impl DynPlugin for Inputs {
                     let metadata = branch.service::<DeepChatInputMetadata>()?;
                     let _lane = metadata.lane.lock().await;
                     if let Some(event) = branch.lookup(&submission).await? {
-                        order_steer_receipt(&branch, &event).await?;
                         return reply(json!({"inputId": event.id, "sequence": event.sequence}));
                     }
                     ensure_active(&metadata).await?;
@@ -456,7 +447,6 @@ impl DynPlugin for Inputs {
                     if let Some(reuse) = value.reuse_user_message {
                         crate::facts::append(&metadata.timeline, "context-restored", json!({"messageId":reuse.message_id}))?;
                     }
-                    order_steer_receipt(&branch, &event).await?;
                     reply(json!({"inputId": event.id, "sequence": event.sequence}))
                 })
             }))?;

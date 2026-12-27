@@ -14,19 +14,27 @@
   "sourcePatches": [
     {
       "path": "native/dim-patches/stream-retry.patch",
-      "sha256": "487af7422e4e5f11d8023689ede3086e15b2782962292befe35b500a83745955",
+      "sha256": "50a82a97236c84641cf829b66431de1c0839f8b29db720025d643d4d2c847397",
       "files": [
         {
           "path": "crates/dim-agent-capabilities/src/model_provider.rs",
-          "sha256": "c36c0b6af04e191243a6db90a7cabcd9defae890153cc6c2c52bce3100ff11fd"
+          "sha256": "96e1591fbd012c31085f8ff9c3ccdd8781d34cbe5a31b5347350d73493993810"
         },
         {
           "path": "crates/dim-agent-capabilities/src/model_provider/recovery.rs",
-          "sha256": "b204e4692be9fc5bfa151fb854cbd537cf008793afec1ad794f2e3f3bf6376c7"
+          "sha256": "42c1970a1f488c6d058c2b46b227a7b00e79aea7cf2baa7e3c61a5d76f16e937"
         },
         {
           "path": "crates/dim-agent-capabilities/src/output.rs",
-          "sha256": "cb35fb8b4572680e96faa20cbacd3c5066ede3a247d30cea39a86e622d90b45f"
+          "sha256": "746534b720008a85598e3e648ea28ad7e4737e005ff81bbd73baab5d55f3ca87"
+        },
+        {
+          "path": "crates/dim-agent-runtime/src/core/timeline.rs",
+          "sha256": "e2dbc4ebfe1f9612621f71b9ccf2259b2db456c2783350cd3a7eeba2a13758fe"
+        },
+        {
+          "path": "crates/dim-agent-runtime/src/timeline_context.rs",
+          "sha256": "8a56205e7b79904f7406a4b85e90a3c03cf64901c12be07797da6f83b2658cb4"
         }
       ]
     }

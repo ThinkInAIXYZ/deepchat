@@ -335,11 +335,6 @@ async fn finish(
     } else {
         branch.inputs(inputs).await?
     };
-    if plan.steer
-        && let Some(event) = receipts.first()
-    {
-        crate::inputs::order_steer_receipt(&branch, event).await?;
-    }
     let result = json!({"operationId":plan.operation_id,"conflicted":conflicted,
         "receipts":order.iter().zip(receipts.iter()).map(|(old,event)|json!({"previousId":old,"inputId":event.id,"sequence":event.sequence.to_string()})).collect::<Vec<_>>()});
     append(&metadata.timeline, "queue-settled", result.clone())?;
