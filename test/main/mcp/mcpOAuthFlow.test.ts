@@ -486,4 +486,111 @@ describe('MCP interactive OAuth', () => {
     expect(tokenRequests[1].get('grant_type')).toBe('refresh_token')
     expect(manager.getStatus('example', completeConfig).authenticated).toBe(true)
   })
+
+  it('forces a coalesced refresh after an auth error and isolates in-flight calls across logout', async () => {
+    setup('https://auth.example')
+    let issuedCount = 0
+    let pauseRefresh = false
+    let releaseRefresh!: () => void
+    let refreshStarted!: () => void
+    let refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve
+    })
+    let refreshObserved = new Promise<void>((resolve) => {
+      refreshStarted = resolve
+    })
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL, init?: RequestInit) => {
+        const url = new URL(String(input))
+        if (url.pathname.includes('oauth-protected-resource')) {
+          return Response.json(discovery.resourceMetadata)
+        }
+        if (url.pathname.includes('oauth-authorization-server')) {
+          return Response.json(discovery.authorizationServerMetadata)
+        }
+        if (url.pathname === '/register') {
+          const metadata = JSON.parse(String(init?.body)) as OAuthClientMetadata
+          registrations.push(metadata)
+          return Response.json(
+            { ...metadata, client_id: `client-${registrations.length}` },
+            { status: 201 }
+          )
+        }
+        if (url.pathname === '/token') {
+          const body = new URLSearchParams(String(init?.body))
+          tokenRequests.push(body)
+          if (body.get('grant_type') === 'refresh_token' && pauseRefresh) {
+            refreshStarted()
+            await refreshGate
+          }
+          issuedCount += 1
+          return Response.json({
+            access_token: `access-${issuedCount}`,
+            refresh_token: `refresh-${issuedCount}`,
+            token_type: 'bearer',
+            expires_in: 3600
+          })
+        }
+        throw new Error(`Unexpected OAuth request: ${url}`)
+      })
+    )
+
+    expect((await manager.startAuth('example', config)).state).toBe('authenticating')
+    expect((await completeAuthorization()).state).toBe('authenticated')
+
+    const completeConfig = {
+      command: '',
+      args: [],
+      env: {},
+      descriptions: '',
+      icons: '',
+      enabled: true,
+      ...config
+    } as MCPServerConfig
+
+    await expect(manager.nativeAuthorization('example', completeConfig)).resolves.toBe(
+      'Bearer access-1'
+    )
+    expect(tokenRequests).toHaveLength(1)
+
+    expect(
+      manager.handleConnectionError('example', completeConfig, new Error('401 unauthorized'))
+    ).toBe(true)
+
+    const recovered = await Promise.all([
+      manager.nativeAuthorization('example', completeConfig),
+      manager.nativeAuthorization('example', completeConfig)
+    ])
+    expect(recovered).toEqual(['Bearer access-2', 'Bearer access-2'])
+    expect(tokenRequests).toHaveLength(2)
+    expect(tokenRequests[1].get('grant_type')).toBe('refresh_token')
+
+    await expect(manager.nativeAuthorization('example', completeConfig)).resolves.toBe(
+      'Bearer access-2'
+    )
+    expect(tokenRequests).toHaveLength(2)
+
+    const stored = store.findInteractiveCredential({
+      ...identity,
+      endpoint
+    })!
+    store.saveEntry(stored.key, { tokenExpiresAt: Date.now() + 30_000 })
+    pauseRefresh = true
+    refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve
+    })
+    refreshObserved = new Promise<void>((resolve) => {
+      refreshStarted = resolve
+    })
+
+    const preLogout = manager.nativeAuthorization('example', completeConfig)
+    await refreshObserved
+    manager.logout('example', completeConfig)
+
+    await expect(manager.nativeAuthorization('example', completeConfig)).resolves.toBeUndefined()
+    releaseRefresh()
+    await preLogout
+  })
 })
