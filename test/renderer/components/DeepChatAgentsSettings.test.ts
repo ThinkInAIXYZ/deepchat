@@ -604,6 +604,15 @@ describe('DeepChatAgentsSettings', () => {
     expect(wrapper.text().indexOf('settings.deepchatAgents.visionModel')).toBeLessThan(
       wrapper.text().indexOf('settings.deepchatAgents.imageGenerationModel')
     )
+    expect(wrapper.find('[data-testid="auto-compaction-retain-recent-pairs-input"]').exists()).toBe(
+      false
+    )
+    expect(
+      (
+        wrapper.get('[data-testid="auto-compaction-trigger-threshold-input"]')
+          .element as HTMLInputElement
+      ).value
+    ).toBe('72')
 
     const modelSelects = wrapper.findAllComponents({ name: 'ModelSelect' })
     expect(modelSelects).toHaveLength(5)
@@ -670,27 +679,24 @@ describe('DeepChatAgentsSettings', () => {
     await wrapper.get('[data-testid="deepchat-agent-add-button"]').trigger('click')
     await flushPromises()
 
-    const compactionSwitch = wrapper
-      .findAll('button')
-      .find(
-        (button) => button.attributes('aria-label') === 'settings.deepchatAgents.compactionEnabled'
-      )
-    expect(compactionSwitch?.attributes('data-model-value')).toBe('false')
-    await compactionSwitch!.trigger('click')
-    await flushPromises()
-
+    expect(
+      wrapper
+        .findAll('button')
+        .some(
+          (button) =>
+            button.attributes('aria-label') === 'settings.deepchatAgents.compactionEnabled'
+        )
+    ).toBe(false)
+    expect(wrapper.find('[data-testid="auto-compaction-retain-recent-pairs-input"]').exists()).toBe(
+      false
+    )
+    expect(wrapper.text()).toContain('settings.deepchatAgents.compactionDescription')
     expect(
       (
         wrapper.get('[data-testid="auto-compaction-trigger-threshold-input"]')
           .element as HTMLInputElement
       ).value
     ).toBe('65')
-    expect(
-      (
-        wrapper.get('[data-testid="auto-compaction-retain-recent-pairs-input"]')
-          .element as HTMLInputElement
-      ).value
-    ).toBe('4')
 
     await wrapper.get('[data-testid="deepchat-agent-name-input"]').setValue('Snapshot Agent')
     await wrapper.get('[data-testid="auto-compaction-trigger-threshold-input"]').setValue('90')
@@ -699,7 +705,7 @@ describe('DeepChatAgentsSettings', () => {
 
     expect(configService.createDeepChatAgent).toHaveBeenCalledOnce()
     expect(configService.createDeepChatAgent.mock.calls[0][0].config).toMatchObject({
-      autoCompactionEnabled: true,
+      autoCompactionEnabled: false,
       autoCompactionTriggerThreshold: 90,
       autoCompactionRetainRecentPairs: 4
     })

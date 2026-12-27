@@ -781,18 +781,11 @@
         </section>
 
         <section class="space-y-4 rounded-2xl border border-border p-5">
-          <div class="flex items-center justify-between gap-3">
-            <div class="text-sm font-semibold">
-              {{ t('settings.deepchatAgents.compactionTitle') }}
-            </div>
-            <Switch
-              :model-value="form.autoCompactionEnabled"
-              :aria-label="t('settings.deepchatAgents.compactionEnabled')"
-              @update:model-value="form.autoCompactionEnabled = $event"
-            />
+          <div class="text-sm font-semibold">
+            {{ t('settings.deepchatAgents.compactionTitle') }}
           </div>
 
-          <div v-if="form.autoCompactionEnabled" class="grid gap-4 md:grid-cols-2">
+          <div class="grid gap-4 md:grid-cols-2">
             <label class="space-y-2">
               <div class="text-sm font-medium">
                 {{ `${t('settings.deepchatAgents.compactionThreshold')} (%)` }}
@@ -803,19 +796,14 @@
                 type="number"
                 min="5"
                 max="95"
+                aria-describedby="auto-compaction-trigger-threshold-hint"
               />
-            </label>
-            <label class="space-y-2">
-              <div class="text-sm font-medium">
-                {{ t('settings.deepchatAgents.compactionRetainPairs') }}
-              </div>
-              <Input
-                v-model="form.autoCompactionRetainRecentPairs"
-                data-testid="auto-compaction-retain-recent-pairs-input"
-                type="number"
-                min="1"
-                max="10"
-              />
+              <span
+                id="auto-compaction-trigger-threshold-hint"
+                class="block text-[11px] text-muted-foreground"
+              >
+                {{ t('settings.deepchatAgents.compactionDescription') }}
+              </span>
             </label>
           </div>
         </section>

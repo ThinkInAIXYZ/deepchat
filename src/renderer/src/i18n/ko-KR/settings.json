@@ -2817,7 +2817,7 @@
     "outputLimitsCommandHint": "exec 및 스킬 스크립트의 포그라운드 미리보기입니다.",
     "compactionTitle": "자동 압축",
     "compactionEnabled": "자동 압축 사용",
-    "compactionDescription": "이 기본값은 앞으로 만드는 DeepChat 세션에만 적용됩니다.",
+    "compactionDescription": "80은 시스템 기본값입니다. 다른 값은 유효 입력 예산(컨텍스트 창에서 출력 예약을 뺀 값)의 해당 비율에서 실행됩니다. 시스템이 더 일찍 압축할 수 있습니다. 변경 내용은 열린 대화의 다음 메시지 전에 적용됩니다.",
     "compactionThreshold": "트리거 임계값",
     "compactionRetainPairs": "최근 페어 유지",
     "deleteConfirm": "에이전트 \"{name}\"을(를) 삭제할까요? 기록은 내장 DeepChat 에이전트로 이동합니다.",
