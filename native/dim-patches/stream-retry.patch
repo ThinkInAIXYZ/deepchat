@@ -9,8 +9,9 @@
 # ported. Remove this patch after upgrading to a Dim release that contains
 # #2121, keeping the retry regression tests.
 #
-# DeepChat adaptation: a steer received during temporary thinking takes
-# precedence if the attempt is discarded. Keep the original event schema.
+# DeepChat adaptation: a live steer during temporary thinking or backoff
+# preserves the original failure and runs in the next turn. Withdrawn
+# inputs do not block retry. Keep the original event schema.
 # Apply from the pinned source root with git apply.
 #
 # MIT License
@@ -34,91 +35,192 @@
 # LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
+diff --git a/crates/dim-agent-capabilities/src/model_provider.rs b/crates/dim-agent-capabilities/src/model_provider.rs
+index d7737a1..c149ac1 100644
+--- a/crates/dim-agent-capabilities/src/model_provider.rs
++++ b/crates/dim-agent-capabilities/src/model_provider.rs
+@@ -666,6 +666,7 @@ impl DynPlugin for ModelProviderPlugin {
+                         "stop/interrupt",
+                         "step/model-start",
+                         "input/applied",
++                        "input/deleted",
+                         "turn/start",
+                         "turn/end",
+                     ]
+@@ -693,16 +694,28 @@ impl DynPlugin for ModelProviderPlugin {
+                             }
+                             if matches!(
+                                 event.kind,
+-                                EventKind::ModelStart(_) | EventKind::InputApplied(_)
++                                EventKind::ModelStart(_)
++                                    | EventKind::InputApplied(_)
++                                    | EventKind::InputDeleted(_)
+                             ) {
+                                 let mut state = owner.state.lock().unwrap();
+                                 state.steer.apply(&event);
+-                                if let Some(current) = state.current.as_ref().filter(|current| {
+-                                    state.interrupted.is_none()
+-                                        && state.steer.steered(&current.request_id)
+-                                }) && current.gate.replace()
+-                                {
+-                                    current.cancel.cancel();
++                                if let Some(current) = &state.current {
++                                    match &event.kind {
++                                        EventKind::InputDeleted(input) => {
++                                            current.gate.withdraw(&input.input_id)
++                                        }
++                                        EventKind::InputApplied(input)
++                                            if input.mode.unwrap_or_default()
++                                                != InputMode::Append
++                                                && state.interrupted.is_none()
++                                                && state.steer.steered(&current.request_id)
++                                                && current.gate.replace(&input.input_id) =>
++                                        {
++                                            current.cancel.cancel();
++                                        }
++                                        _ => {}
++                                    }
+                                 }
+                                 return Ok(());
+                             }
 diff --git a/crates/dim-agent-capabilities/src/model_provider/recovery.rs b/crates/dim-agent-capabilities/src/model_provider/recovery.rs
-index 146fc4d..0722f5d 100644
+index 146fc4d..3a9b1e2 100644
 --- a/crates/dim-agent-capabilities/src/model_provider/recovery.rs
 +++ b/crates/dim-agent-capabilities/src/model_provider/recovery.rs
-@@ -31,6 +31,12 @@ pub trait RetryObserver {
+@@ -31,6 +31,13 @@ pub trait RetryObserver {
      /// failure `retry.kind` with `retry.reason`; `None` clears the retry when
      /// the attempt starts or the wait is cancelled.
      fn waiting(&mut self, _retry: Option<RetryWaiting<'_>>) {}
-+    /// The policy starts another attempt: what the failed one showed may be
-+    /// cleared and the request becomes replaceable again. No other outcome
-+    /// calls it.
-+    fn retrying(&mut self) -> Result<(), HostError> {
-+        Ok(())
++    /// Discard the failed attempt's temporary output before waiting.
++    fn retrying(&mut self) {}
++    /// Recheck pending input at the end of backoff, before resending.
++    /// False leaves the original failure and its turn boundary intact.
++    fn resume_retry(&mut self) -> bool {
++        true
 +    }
  }
 
  /// One retry about to sleep, as the progress display shows it.
-@@ -137,7 +143,15 @@ pub async fn invoke<S: Send + RetryObserver, T>(
+@@ -137,7 +144,12 @@ pub async fn invoke<S: Send + RetryObserver, T>(
                      }
                      break result;
                  }
 -                FailureAction::Retry(delay) | FailureAction::RecoverCredentials(delay) => delay,
 +                FailureAction::Retry(delay) => {
-+                    // A retry replaces what the failed attempt showed; only
-+                    // here may its output be cleared and the request become
-+                    // replaceable, before the backoff wait starts.
 +                    check_cancel(cancel)?;
-+                    state.retrying()?;
++                    state.retrying();
 +                    delay
 +                }
 +                FailureAction::RecoverCredentials(delay) => delay,
              };
              if !delay.is_zero() {
                  let (kind, reason) = failure.unwrap_or((ModelFailureKind::Unknown, None));
+@@ -161,6 +173,12 @@ pub async fn invoke<S: Send + RetryObserver, T>(
+                 recovery_state.waited += waiting.elapsed();
+                 state.waiting(None);
+             }
++            if let FailureAction::Retry(_) = action {
++                check_cancel(cancel)?;
++                if !state.resume_retry() {
++                    break result;
++                }
++            }
+             if let FailureAction::RecoverCredentials(_) = action {
+                 check_cancel(cancel)?;
+                 let recovered = match recovery
 diff --git a/crates/dim-agent-capabilities/src/output.rs b/crates/dim-agent-capabilities/src/output.rs
-index fc9a9f0..079b893 100644
+index fc9a9f0..f1af4fb 100644
 --- a/crates/dim-agent-capabilities/src/output.rs
 +++ b/crates/dim-agent-capabilities/src/output.rs
-@@ -31,32 +31,33 @@ enum Handoff {
+@@ -5,11 +5,8 @@ use dim_agent_runtime::{
+ use dim_agent_types::*;
+ use futures_util::StreamExt;
+ use std::{
+-    collections::{HashMap, VecDeque},
+-    sync::{
+-        Arc,
+-        atomic::{AtomicU8, Ordering},
+-    },
++    collections::{HashMap, HashSet, VecDeque},
++    sync::{Arc, Mutex},
+     time::Duration,
+ };
+ use tokio::time::Instant;
+@@ -31,32 +28,53 @@ enum Handoff {
      Tool(String),
  }
 
 -/// Whether a request received visible model output or was replaced by a
 -/// steer first; whichever comes first holds (ADR agent-029 decision 5).
-+/// A steer waits while the current attempt has visible output. Remember
-+/// both facts in one word so discarding that output cannot lose a steer.
++/// A steer can replace an unanswered request. After visible output it
++/// waits for the next step, and can still be withdrawn until consumed.
  #[derive(Default)]
- pub(crate) struct OutputGate(AtomicU8);
- const WAITING: u8 = 0;
- const RECEIVED: u8 = 1;
+-pub(crate) struct OutputGate(AtomicU8);
+-const WAITING: u8 = 0;
+-const RECEIVED: u8 = 1;
 -const REPLACED: u8 = 2;
-+const STEERED: u8 = 2;
++enum GateState {
++    #[default]
++    Waiting,
++    Received(HashSet<String>),
++    Replaced,
++}
++
++#[derive(Default)]
++pub(crate) struct OutputGate(Mutex<GateState>);
  impl OutputGate {
 -    /// Replaces the request unless it already received visible output.
-+    /// Replaces immediately only if no output arrived first.
-     pub fn replace(&self) -> bool {
+-    pub fn replace(&self) -> bool {
 -        matches!(
 -            self.0
 -                .compare_exchange(WAITING, REPLACED, Ordering::AcqRel, Ordering::Acquire),
 -            Ok(_) | Err(REPLACED)
 -        )
-+        self.0.fetch_or(STEERED, Ordering::AcqRel) & RECEIVED == 0
++    pub fn replace(&self, input_id: &str) -> bool {
++        let mut state = self.0.lock().unwrap();
++        if let GateState::Received(pending) = &mut *state {
++            pending.insert(input_id.to_owned());
++            return false;
++        }
++        *state = GateState::Replaced;
++        true
++    }
++    pub fn withdraw(&self, input_id: &str) {
++        if let GateState::Received(pending) = &mut *self.0.lock().unwrap() {
++            pending.remove(input_id);
++        }
      }
 -    /// Marks visible output received; false once the request was replaced.
-+    /// A pending steer must not interrupt an attempt already producing output.
      fn receive(&self) -> bool {
-         !matches!(
-             self.0
-                 .compare_exchange(WAITING, RECEIVED, Ordering::AcqRel, Ordering::Acquire),
+-        !matches!(
+-            self.0
+-                .compare_exchange(WAITING, RECEIVED, Ordering::AcqRel, Ordering::Acquire),
 -            Err(REPLACED)
-+            Err(STEERED)
-         )
+-        )
++        let mut state = self.0.lock().unwrap();
++        if matches!(*state, GateState::Waiting) {
++            *state = GateState::Received(HashSet::new());
++        }
++        !matches!(*state, GateState::Replaced)
      }
      pub fn replaced(&self) -> bool {
 -        self.0.load(Ordering::Acquire) == REPLACED
-+        self.0.load(Ordering::Acquire) == STEERED
++        matches!(*self.0.lock().unwrap(), GateState::Replaced)
 +    }
-+    /// A steer before this transition wins here. One after it sees a
-+    /// replaceable request and cancels the backoff through ModelProvider.
-+    fn restart(&self) {
-+        self.0.fetch_and(!RECEIVED, Ordering::AcqRel);
++    /// Keep the original failure if an input still drives the loop. A
++    /// replacement would consume it in the failed request's limited turn.
++    fn restart(&self) -> bool {
++        let mut state = self.0.lock().unwrap();
++        match &*state {
++            GateState::Received(pending) if pending.is_empty() => *state = GateState::Waiting,
++            GateState::Waiting => (),
++            _ => return false,
++        }
++        true
      }
  }
 
-@@ -112,6 +113,8 @@ pub(crate) struct Output {
+@@ -112,6 +130,8 @@ pub(crate) struct Output {
      /// Unix milliseconds at which the current thinking block started.
      thinking_started_at: Option<u64>,
      text_since: Option<Instant>,
@@ -127,7 +229,7 @@ index fc9a9f0..079b893 100644
      pub started: Vec<StartedCall>,
      committed_text: String,
      committed_thinking: String,
-@@ -143,6 +146,7 @@ impl Output {
+@@ -143,6 +163,7 @@ impl Output {
              thinking_part_committed: false,
              thinking_started_at: None,
              text_since: None,
@@ -135,14 +237,13 @@ index fc9a9f0..079b893 100644
              started: Vec::new(),
              committed_text: String::new(),
              committed_thinking: String::new(),
-@@ -242,6 +246,29 @@ impl Output {
+@@ -242,6 +263,28 @@ impl Output {
              }
          });
      }
 +    /// Forgets the failed attempt's output. None of it was committed, so the
 +    /// retry replaces it and the Timeline keeps nothing of it.
 +    fn forget_attempt(&mut self) {
-+        self.gate.restart();
 +        self.committed = false;
 +        self.text.clear();
 +        self.text_part_id = None;
@@ -165,7 +266,7 @@ index fc9a9f0..079b893 100644
      /// Visible output arrived; a request replaced by a steer stops here.
      fn receive(&self) -> Result<(), HostError> {
          if self.gate.receive() {
-@@ -267,6 +294,7 @@ impl Output {
+@@ -267,6 +310,7 @@ impl Output {
              None => self.timeline.append(draft),
          }
          .map_err(|error| HostError::failed(error.to_string()))?;
@@ -173,21 +274,20 @@ index fc9a9f0..079b893 100644
          let (turn_id, request_id) = match &event.kind {
              EventKind::Text(d) | EventKind::Thinking(d) => (&d.turn_id, &d.request_id),
              EventKind::ToolUseStart(d) => (&d.turn_id, &d.request_id),
-@@ -536,6 +564,13 @@ impl crate::model_provider::RetryObserver for Output {
+@@ -536,6 +580,12 @@ impl crate::model_provider::RetryObserver for Output {
              });
          });
      }
-+    fn retrying(&mut self) -> Result<(), HostError> {
++    fn retrying(&mut self) {
 +        self.forget_attempt();
-+        if self.gate.replaced() {
-+            return Err(HostError::Cancelled(REPLACED_BY_STEER.into()));
-+        }
-+        Ok(())
++    }
++    fn resume_retry(&mut self) -> bool {
++        self.gate.restart()
 +    }
  }
 
  pub(crate) async fn consume_output(
-@@ -546,12 +581,29 @@ pub(crate) async fn consume_output(
+@@ -546,12 +596,29 @@ pub(crate) async fn consume_output(
  ) -> Result<FinishReason, HostError> {
      let mut stream = stream.fuse();
      let result = parse_output(&mut stream, output, cancel.clone(), replay_safe).await;
@@ -222,7 +322,7 @@ index fc9a9f0..079b893 100644
  }
 
  async fn parse_output(
-@@ -601,17 +653,15 @@ async fn parse_output(
+@@ -601,17 +668,15 @@ async fn parse_output(
              *replay_safe = false;
          }
          if let ModelChunk::Usage(usage) = chunk {
@@ -249,7 +349,7 @@ index fc9a9f0..079b893 100644
              continue;
          }
          if finish.is_some() {
-@@ -774,3 +824,330 @@ async fn parse_output(
+@@ -774,3 +839,336 @@ async fn parse_output(
          "Provider stream ended without message_stop",
      ))
  }
@@ -363,29 +463,32 @@ index fc9a9f0..079b893 100644
 +            "a cut with no committed fact leaves the request replaceable"
 +        );
 +        assert_eq!(progress.get().thinking, "replaced");
-+        <Output as crate::model_provider::RetryObserver>::retrying(&mut output).unwrap();
++        crate::model_provider::RetryObserver::retrying(&mut output);
++        assert!(crate::model_provider::RetryObserver::resume_retry(
++            &mut output
++        ));
 +        assert!(
 +            progress.get().thinking.is_empty(),
 +            "the retry drops the replaced attempt's thought"
 +        );
 +        assert!(
-+            gate.replace(),
++            gate.replace("next"),
 +            "the retried request can be replaced by a steer"
 +        );
 +    }
 +
-+    #[tokio::test]
-+    async fn steering_during_output_waits_unless_the_attempt_is_discarded() {
-+        let (mut output, gate, progress) = output("main").await;
-+        output.receive().unwrap();
-+        output.thinking_delta("partial".into()).unwrap();
-+        assert!(!gate.replace());
++    #[test]
++    fn only_live_steers_prevent_a_retry_after_output() {
++        let gate = OutputGate::default();
++        assert!(gate.receive());
++        assert!(!gate.replace("first"));
++        assert!(!gate.replace("second"));
++        gate.withdraw("first");
++        assert!(!gate.restart());
 +        assert!(!gate.replaced());
-+        output.receive().unwrap();
-+        let result = <Output as crate::model_provider::RetryObserver>::retrying(&mut output);
-+        assert!(matches!(result, Err(HostError::Cancelled(reason)) if reason == REPLACED_BY_STEER));
-+        assert!(gate.replaced());
-+        assert!(progress.get().thinking.is_empty());
++        gate.withdraw("second");
++        assert!(gate.restart());
++        assert!(gate.replace("next"));
 +    }
 +
 +    #[tokio::test]
@@ -443,7 +546,10 @@ index fc9a9f0..079b893 100644
 +        )
 +        .await;
 +        assert!(result.is_err() && replay_safe);
-+        <Output as crate::model_provider::RetryObserver>::retrying(&mut output).unwrap();
++        crate::model_provider::RetryObserver::retrying(&mut output);
++        assert!(crate::model_provider::RetryObserver::resume_retry(
++            &mut output
++        ));
 +        let result = consume_output(
 +            chunks(vec![
 +                start(),

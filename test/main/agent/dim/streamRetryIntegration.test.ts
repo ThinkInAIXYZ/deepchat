@@ -4,6 +4,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
+import { DimContent } from '@/agent/dim/content'
+import { DimProductContext } from '@/agent/dim/productContext'
+import { DimScopes } from '@/agent/dim/scopes'
+import type { SessionDatabase } from '@/session/data/database'
 import { DimRuntimeSupervisor } from '@/agent/dim/runtimeSupervisor'
 import { DimModelBridge } from '@/agent/dim/modelBridge'
 import { DimProductGateway } from '@/agent/dim/productGateway'
@@ -160,9 +164,13 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         return
       }
 
-      if (marker === 'STEER_THINK' && attempt === 1) {
+      if ((marker === 'STEER_THINK' || marker === 'WITHDRAW_THINK') && attempt === 1) {
         steeringStream = response
         response.write(chunk({ role: 'assistant', reasoning_content: 'discard this' }, null))
+        return
+      }
+      if (marker === 'WITHDRAW_THINK') {
+        response.end(chunk({ role: 'assistant', content: 'resumed' }, 'stop') + 'data: [DONE]\n\n')
         return
       }
       if (marker === 'CORRECTION') {
@@ -232,7 +240,21 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const profile = await mkdtemp(path.join(os.tmpdir(), 'dc-stream-retry-'))
+    let binding: DimSessionBinding
+    const database = {
+      dimSessionBindingsTable: { get: () => binding, getByNative: () => binding },
+      dimScopeChangesTable: { get: () => undefined },
+      dimSessionScopesTable: { list: () => [binding] }
+    } as unknown as SessionDatabase
+    const context = new DimProductContext({
+      database,
+      content: { latest: (...args) => new DimContent(host).latest(...args) },
+      resolve: (request, signal) => new DimScopes({ database, host }).context(request, signal),
+      authorize: () => {},
+      prepare: async () => ({ messages: [] })
+    })
     const gateway = new DimProductGateway({
+      context: context.prepare,
       resolve: async () => ({
         version: 'stream-retry/v1',
         tools: [
@@ -258,6 +280,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         ...(process.platform === 'win32' ? ['node.exe'] : ['bin', 'node'])
       ),
       nativePlugins: true,
+      contextBridge: true,
       gateway
     })
     try {
@@ -303,15 +326,32 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       })
       await client.call('session.deepchat_tools.refresh', ref)
 
+      binding = project([], ref.sessionId).binding
+      const submit = async (
+        mode: 'queue' | 'steer',
+        marker: string,
+        maxProviderRounds?: number
+      ) => {
+        const submissionId = randomUUID()
+        const text = `RUN ${marker}`
+        const { inputId } = await client.call<{ inputId: string }>(
+          'session.deepchat_inputs.submit',
+          {
+            ...ref,
+            input: {
+              submission_id: submissionId,
+              mode,
+              user: { content: [{ type: 'text', text }] }
+            },
+            representation: { text, files: [], links: [], search: false, think: false },
+            maxProviderRounds
+          }
+        )
+        return { inputId, submissionId }
+      }
       let previousCount = 0
-      const send = async (marker: string, expectedSteps = 1) => {
-        await client.call('deepchat.host.input', {
-          ...ref,
-          mode: 'queue',
-          submissionId: randomUUID(),
-          rawBlocks: [],
-          content: [{ type: 'text', text: `RUN ${marker}` }]
-        })
+      const send = async (marker: string, expectedSteps = 1, maxProviderRounds?: number) => {
+        await submit('queue', marker, maxProviderRounds)
         await client.call('deepchat.host.idle', ref)
         const events = await readHistory(client, ref)
         const added = events.slice(previousCount)
@@ -400,27 +440,42 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       expect(cancelled.runOutcome).toBe('aborted')
       expect(cancelled.blocks).toEqual([])
 
-      const steered = send('STEER_THINK', 2)
-      await expect.poll(() => thinking, { timeout: 10_000 }).toBe(true)
-      const { inputId } = await client.call<{ inputId: string }>('deepchat.host.input', {
-        ...ref,
-        mode: 'steer',
-        submissionId: randomUUID(),
-        rawBlocks: [],
-        content: [{ type: 'text', text: 'RUN CORRECTION' }]
-      })
-      await expect
-        .poll(
-          async () =>
-            (await readHistory(client, ref)).find(
-              (event) =>
-                event.type === 'input' &&
-                event.name === 'applied' &&
-                event.data.input_id === inputId
-            ),
-          { timeout: 10_000 }
-        )
-        .toMatchObject({ data: { mode: 'steer' } })
+      const interruptThinking = async () => {
+        await expect.poll(() => thinking, { timeout: 10_000 }).toBe(true)
+        const { inputId, submissionId } = await submit('steer', 'CORRECTION')
+        await expect
+          .poll(
+            async () =>
+              (await readHistory(client, ref)).some(
+                (event) =>
+                  event.type === 'input' &&
+                  event.name === 'applied' &&
+                  event.data.input_id === inputId
+              ),
+            { timeout: 10_000 }
+          )
+          .toBe(true)
+        return submissionId
+      }
+
+      const resumed = send('WITHDRAW_THINK')
+      const submissionId = await interruptThinking()
+      expect(
+        await client.call('session.deepchat_inputs.cancel_submission', {
+          ...ref,
+          submissionId
+        })
+      ).toMatchObject({ cancelled: true })
+      steeringStream!.end()
+      expect((await resumed).blocks).toEqual([
+        expect.objectContaining({ type: 'content', content: 'resumed' })
+      ])
+      expect(attempts.get('WITHDRAW_THINK')).toBe(2)
+
+      // The correction needs its own turn. A second step in this turn would exceed its limit.
+      thinking = false
+      const steered = send('STEER_THINK', 2, 1)
+      await interruptThinking()
       steeringStream!.end()
       const corrected = await steered
       observer.close()
