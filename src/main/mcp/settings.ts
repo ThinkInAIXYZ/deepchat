@@ -608,7 +608,7 @@ const DEFAULT_MCP_SERVERS = {
       args: [],
       env: {},
       descriptions:
-        'loopling MCP: make AI video clips, or order a finished short film. Sign in with your loopling account in the browser (OAuth); no API key needed. A clip is quoted first and charged to your prepaid clip balance; clip_make is the only tool that spends. Films are paid for on a page in your own browser. Docs: https://github.com/loopling-ai/loopling-plugins/tree/main/mcp',
+        'loopling MCP: make AI video clips, or order a finished short film. Sign in with your loopling account in the browser (OAuth); no API key needed. Making a clip or a film costs money: the exact price comes first, and it never costs more than that. Docs: https://github.com/loopling-ai/loopling-plugins/tree/main/mcp',
       icons: '🎥',
       disable: false,
       type: 'http' as MCPServerType,
@@ -642,6 +642,9 @@ const DEFAULT_MCP_SERVERS = {
 const BUILT_IN_SERVER_NAMES = new Set<string>(Object.keys(DEFAULT_MCP_SERVERS.mcpServers))
 // MakersMCP versions that have been the stock preset; an upgrade replaces them.
 const SUPERSEDED_MAKERSMCP_PINS = ['makersmcp@0.2.8', 'makersmcp@0.2.9', 'makersmcp@0.2.10']
+// loopling's stock description in v1.2.1-beta.8. It names clip_make as the only tool that spends.
+const SUPERSEDED_LOOPLING_DESCRIPTION =
+  'loopling MCP: make AI video clips, or order a finished short film. Sign in with your loopling account in the browser (OAuth); no API key needed. A clip is quoted first and charged to your prepaid clip balance; clip_make is the only tool that spends. Films are paid for on a page in your own browser. Docs: https://github.com/loopling-ai/loopling-plugins/tree/main/mcp'
 export const SYSTEM_INMEM_MCP_SERVERS: Record<string, MCPServerConfig> = {}
 
 export class McpSettings {
@@ -846,6 +849,20 @@ export class McpSettings {
     this.mcpStore.set('mcpServers', servers)
   }
 
+  private refreshStockLooplingDescription(servers: Record<string, MCPServerConfig>): boolean {
+    const preset = DEFAULT_MCP_SERVERS.mcpServers.loopling
+    const current = servers.loopling
+    if (
+      current?.type !== preset.type ||
+      current.baseUrl !== preset.baseUrl ||
+      current.descriptions !== SUPERSEDED_LOOPLING_DESCRIPTION
+    ) {
+      return false
+    }
+    servers.loopling = { ...current, descriptions: preset.descriptions }
+    return true
+  }
+
   private getRemovedBuiltInServers(): string[] {
     return this.mcpStore.get('removedBuiltInServers') || []
   }
@@ -1045,17 +1062,25 @@ export class McpSettings {
       hasChanges = true
     }
 
-    if (
+    const mustSave =
       hasChanges ||
       Object.keys(updatedServers).length !== Object.keys(storedServers).length ||
       Object.entries(updatedServers).some(
         ([serverName, config]) =>
           JSON.stringify(storedServers[serverName]) !== JSON.stringify(config)
       )
-    ) {
+    const descriptionRefreshed = this.refreshStockLooplingDescription(updatedServers)
+    if (mustSave) {
       this.mcpStore.set('mcpServers', updatedServers)
       this.mcpStore.delete('defaultServer')
       this.mcpStore.delete('defaultServers')
+    } else if (descriptionRefreshed) {
+      try {
+        this.mcpStore.set('mcpServers', updatedServers)
+      } catch (error) {
+        // A text must not keep the servers from starting; the next read tries to save it again.
+        console.warn('Failed to save the refreshed loopling description:', error)
+      }
     }
 
     return Promise.resolve(updatedServers)
