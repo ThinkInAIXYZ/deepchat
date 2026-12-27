@@ -3,14 +3,18 @@
 use crate::{
     facts::{and, equal, events, one_of},
     inputs::DeepChatInputMetadata,
-    media_history::{VisionContext, active_user_message_index, count_message_images},
+    media_history::{
+        SYNTHETIC_USER_INDICES_EXT, VisionContext, active_user_message_index, count_message_images,
+        synthetic_user_indices,
+    },
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use dim_agent_capabilities::{context_model::ProductContextModel, host::*};
 use dim_agent_runtime::{QueryOutput, Timeline};
 use dim_agent_types::{
     ContentBlock, ContextCompactionResult, EventKind, ImageSourceType, InputBlock,
-    InputMessageData, Message, MessageContent, MessagePart, ModelRequest, Role,
+    InputMessageData, Message, MessageContent, MessagePart, ModelRequest,
+    ProviderOutputBudgetFacts, Role,
 };
 use dim_app_server::AgentIndex;
 use rutis::Ctx;
@@ -116,11 +120,25 @@ pub(crate) async fn restore(
                 .resolve(request.clone(), cancel.clone())
                 .await?,
         );
-        if model.count_tokens(&request) > model.context_window() - model.output_tokens() {
-            return Err(HostError::classified(
-                HostErrorKind::InvalidRequest,
-                "The compacted history and full image message exceed the model's input budget. Shorten the message or start a new chat.",
-            ));
+        let input_tokens = model.count_tokens(&request);
+        let context_window = model.context_window();
+        let requested_max_tokens = model.output_tokens();
+        if input_tokens > context_window - requested_max_tokens {
+            // Preparation counted the excerpt. Give the native loop the actual size so
+            // it can compact once more on this step without repeating completed tools.
+            return Err(HostError::Failed {
+                kind: HostErrorKind::InvalidRequest,
+                message: "The compacted history and full image message exceed the model's input budget. Shorten the message or start a new chat.".into(),
+                budget: Some(ProviderOutputBudgetFacts {
+                    input_tokens,
+                    context_window,
+                    requested_max_tokens,
+                    allowed_max_tokens: (context_window - input_tokens).max(0.0),
+                    ratio: 1.0,
+                }),
+                model: None,
+                presentation: None,
+            });
         }
     }
     Ok(request)
@@ -160,6 +178,7 @@ async fn restore_pins(
         replacement,
         replacement_parts: Some(parts),
         pinned_inputs: Some(ids),
+        context_baseline,
         ..
     } = &data.outcome
     else {
@@ -205,6 +224,7 @@ async fn restore_pins(
     .await
     .map_err(|_| unavailable())?;
     let mut restored = false;
+    let mut baseline_start = replacement.len();
     for (index, id) in pins.into_iter().rev() {
         let event = inputs
             .iter()
@@ -219,10 +239,28 @@ async fn restore_pins(
         if request.messages.get(index).map(Arc::as_ref) != Some(&replacement[index]) {
             return Err(unavailable());
         }
+        baseline_start += messages.len() - 1;
         Arc::make_mut(request)
             .messages
             .splice(index..=index, messages);
         restored = true;
+    }
+    if restored && !context_baseline.is_empty() {
+        // Dim replays keyed state immediately after the replacement. These user-role
+        // messages must not displace the restored input during image pruning or retry.
+        let mut synthetic = synthetic_user_indices(request);
+        for (i, entry) in context_baseline.iter().enumerate() {
+            let position = baseline_start + i;
+            if request.messages.get(position) != Some(&entry.message) {
+                return Err(unavailable());
+            }
+            synthetic.push(position);
+        }
+        Arc::make_mut(request)
+            .metadata
+            .get_or_insert_with(Default::default)
+            .extensions
+            .insert(SYNTHETIC_USER_INDICES_EXT.into(), json!(synthetic));
     }
     Ok(restored)
 }

@@ -89,15 +89,27 @@ function titleRequest(text: string): boolean {
 
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+const screenshot =
+  'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR42mP4zwAE/xkgFAAb8gP9PpddpAAAAABJRU5ErkJggg=='
+
+function imageBlock(data: string) {
+  return { type: 'image', source: { type: 'base64', mediaType: 'image/png', data } }
+}
+
 it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
   ['text', 50],
   ['text', 80],
   ['vision', 50],
-  ['vision', 80]
+  ['vision', 80],
+  ['screenshot', 50],
+  ['budget', 80]
 ] as const)(
   'applies the %s compaction trigger and respects the next setting of %i',
   async (mode, nextPercent) => {
-    const vision = mode === 'vision'
+    const vision = mode !== 'text'
+    const toolLimit = mode === 'screenshot' ? 1 : mode === 'budget' ? 3 : 0
+    const executed: unknown[] = []
+    let issued = 0
     const mainBodies: ProviderMessage[][] = []
     const requests: Array<{ kind: string; status: number; usage: number; max: number }> = []
     const server = createServer(async (request, response) => {
@@ -112,25 +124,48 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
       const text = JSON.stringify(body.messages ?? [])
       const summary = summarises(text)
       const title = titleRequest(text)
-      if (vision && !summary && !title) mainBodies.push(body.messages ?? [])
+      const main = !summary && !title
+      if (vision && main) mainBodies.push(body.messages ?? [])
       const max = body.max_tokens ?? body.max_completion_tokens ?? 0
       const bytes = Buffer.byteLength(raw, 'utf8')
       const usage = Math.max(1, Math.ceil(bytes / 4))
       requests.push({ kind: summary ? 'summary' : title ? 'title' : 'main', status: 0, usage, max })
-      if (usage + max > 70_000) {
+      const tooManyImages =
+        mode === 'screenshot' &&
+        main &&
+        (body.messages ?? [])
+          .flatMap(({ content }) => (Array.isArray(content) ? content : []))
+          .filter((part) => part.type === 'image_url').length > 1
+      if (tooManyImages || usage + max > 70_000) {
         requests.at(-1)!.status = 400
         response.writeHead(400, { 'Content-Type': 'application/json' })
         response.end(
           JSON.stringify({
             error: {
               type: 'invalid_request_error',
-              code: 'context_length_exceeded',
-              message: `over ${usage}+${max}`
+              ...(tooManyImages
+                ? { message: 'At most 1 image(s) may be provided in one prompt.' }
+                : { code: 'context_length_exceeded', message: `over ${usage}+${max}` })
             }
           })
         )
         return
       }
+      const callTool = main && mainBodies.length > 1 && issued < toolLimit
+      if (callTool) issued++
+      const delta = callTool
+        ? {
+            role: 'assistant',
+            tool_calls: [
+              {
+                index: 0,
+                id: 'call-' + issued,
+                type: 'function',
+                function: { name: 'probe_echo', arguments: JSON.stringify({ step: issued }) }
+              }
+            ]
+          }
+        : { role: 'assistant', content: summary ? 'summary' : title ? 'title' : 'ok' }
       requests.at(-1)!.status = 200
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       response.end(
@@ -141,8 +176,8 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
           choices: [
             {
               index: 0,
-              delta: { role: 'assistant', content: summary ? 'summary' : title ? 'title' : 'ok' },
-              finish_reason: 'stop'
+              delta,
+              finish_reason: callTool ? 'tool_calls' : 'stop'
             }
           ],
           usage: { prompt_tokens: usage, completion_tokens: 1, total_tokens: usage + 1 }
@@ -176,8 +211,30 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
     const gateway = new DimProductGateway({
       resolve: async () => ({
         version: 'fixture',
-        tools: [],
-        execute: async () => ({ content: '' })
+        tools: toolLimit
+          ? [
+              {
+                name: 'probe_echo',
+                description: 'Return a fixture.',
+                inputSchema: {
+                  type: 'object',
+                  properties: { step: { type: 'integer' } },
+                  required: ['step']
+                },
+                source: 'extension',
+                risk: 'session'
+              }
+            ]
+          : [],
+        execute: async (call) => {
+          executed.push(call.arguments.step)
+          return {
+            content:
+              mode === 'screenshot'
+                ? [imageBlock(screenshot)]
+                : 'result' + call.arguments.step + 'R'.repeat(28_000)
+          }
+        }
       }),
       context: product.prepare,
       compaction: readTrigger
@@ -207,7 +264,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
           status: 'active',
           capabilities: {
             modalities: vision ? ['text', 'image'] : ['text'],
-            toolCalling: false,
+            toolCalling: toolLimit > 0,
             streaming: true,
             structuredOutput: false,
             vision,
@@ -221,7 +278,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
       const launched = await client.call<{ sessionId: string }>('deepchat.host.launch', {
         model: { ...model },
         cwd: profile,
-        tools: []
+        ...(toolLimit ? {} : { tools: [] })
       })
       const ref = { sessionId: launched.sessionId, branchId: 'main' }
       database.data.newSessionsTable.create('desktop', 'agent', 'Compaction', profile)
@@ -243,12 +300,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
           mode: 'queue',
           submissionId: randomUUID(),
           rawBlocks: [],
-          content: [
-            { type: 'text', text },
-            ...(image
-              ? [{ type: 'image', source: { type: 'base64', mediaType: 'image/png', data: image } }]
-              : [])
-          ]
+          content: [{ type: 'text', text }, ...(image ? [imageBlock(image)] : [])]
         })
         await client.call('deepchat.host.idle', ref)
       }
@@ -262,20 +314,43 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
       })
 
       if (vision) {
+        if (toolLimit) await client.call('session.deepchat_tools.refresh', ref)
         percent = nextPercent
         await send('x'.repeat(60_000))
-        const text = 'y'.repeat(70_000)
+        const text = 'y'.repeat(mode === 'budget' ? 138_000 : 70_000)
         await send(text, png)
         const turns = await readEvents(client, ref)
         const lastTurn = (events: HistoryEvent[]) =>
           events.filter((event) => event.type === 'turn' && event.name === 'end').at(-1)?.data
         expect(lastTurn(turns)?.status).toBe('completed')
-        expectCompactions(turns, percent === 50)
-        expect(mainBodies).toHaveLength(2)
-        const imageMessages = mainBodies[1].filter(
-          ({ content }) =>
-            Array.isArray(content) && content.some((part) => part.type === 'image_url')
-        )
+        if (mode === 'budget') {
+          expect(
+            turns
+              .filter((event) => event.name === 'compaction-start')
+              .map((event) => event.data?.trigger)
+          ).toEqual(['threshold', 'provider_output_budget_exhausted'])
+          expect(executed).toEqual([1, 2, 3])
+          expect(JSON.stringify(mainBodies.at(-1)).match(/result[1-3]/g)).toEqual([
+            'result2',
+            'result3'
+          ])
+        } else {
+          expectCompactions(turns, percent === 50)
+        }
+        if (mode === 'screenshot') {
+          expect(executed).toEqual([1])
+          const rejected = JSON.stringify(mainBodies[2])
+          expect(rejected.includes(png) && rejected.includes(screenshot)).toBe(true)
+        }
+        expect(
+          requests.filter((request) => request.kind === 'main').map((request) => request.status)
+        ).toEqual(mode === 'screenshot' ? [200, 200, 400, 200] : Array(2 + toolLimit).fill(200))
+        const imageMessages = mainBodies
+          .at(-1)!
+          .filter(
+            ({ content }) =>
+              Array.isArray(content) && content.some((part) => part.type === 'image_url')
+          )
         expect(imageMessages).toMatchObject([
           {
             role: 'user',
@@ -285,6 +360,8 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
             ]
           }
         ])
+
+        if (toolLimit) return
 
         // The current input alone exceeds the 66k budget. Never send an excerpt.
         await send('z'.repeat(280_000), png)
