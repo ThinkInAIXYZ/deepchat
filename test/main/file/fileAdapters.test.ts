@@ -14,6 +14,7 @@ import { OpenDocumentFileAdapter } from '../../../src/main/file/adapters/OpenDoc
 import { PptFileAdapter } from '../../../src/main/file/adapters/PptFileAdapter'
 import { RtfFileAdapter } from '../../../src/main/file/adapters/RtfFileAdapter'
 import { TextFileAdapter } from '../../../src/main/file/adapters/TextFileAdapter'
+import { getMarkdownCodeFence } from '../../../src/main/file/adapters/markdownFence'
 
 describe('file adapters', () => {
   const tempDirs: string[] = []
@@ -579,6 +580,157 @@ describe('file adapters', () => {
       expect(pages[0]).toContain('Details')
       expect(pages[1]).toContain('## Next')
       expect(pages[1]).toContain('More details')
+    })
+  })
+
+  describe('code fence wrapping', () => {
+    const fence = (length: number) => '`'.repeat(length)
+    // Backtick runs that open or close a fence, with an optional info string such as ```js
+    const fenceRuns = (output: string | undefined) =>
+      (output ?? '')
+        .split('\n')
+        .map((line) => line.trim().match(/^(`{3,})[^`]*$/)?.[1])
+        .filter((run): run is string => run !== undefined)
+    // The outer fence is the first and last fence line; everything between is file content
+    const outerFences = (output: string | undefined) => {
+      const runs = fenceRuns(output)
+      return [runs[0], runs[runs.length - 1]]
+    }
+
+    const plain = 'const a = 1\n'
+    const withTriple = '# Title\n\n```js\nconsole.log(1)\n```\n'
+    const withQuad = 'outer\n````\n```js\nconsole.log(1)\n```\n````\n'
+    const rtf = (lines: string[]) => `{\\rtf1\\ansi ${lines.join('\\par ')}}`
+
+    it('sizes the fence from the longest backtick run in the content', () => {
+      expect(getMarkdownCodeFence(undefined)).toBe('```')
+      expect(getMarkdownCodeFence('')).toBe('```')
+      expect(getMarkdownCodeFence('plain `text` with ``runs``')).toBe('```')
+      expect(getMarkdownCodeFence(withTriple)).toBe('````')
+      expect(getMarkdownCodeFence(withQuad)).toBe('`````')
+      expect(getMarkdownCodeFence('``````')).toBe('```````')
+    })
+
+    const textCases = [
+      ['plain', plain, 3],
+      ['triple backticks', withTriple, 4],
+      ['longer backtick runs', withQuad, 5]
+    ] as const
+
+    describe.each([
+      ['notes.txt', TextFileAdapter, (content: string) => content],
+      ['readme.md', CodeFileAdapter, (content: string) => content],
+      ['note.rtf', RtfFileAdapter, (content: string) => rtf(content.trimEnd().split('\n'))]
+    ] as const)('%s', (name, Adapter, encode) => {
+      it.each(textCases)(
+        'wraps content with %s in a matching fence',
+        async (_case, content, length) => {
+          const adapter = new Adapter(await createTempFile(name, encode(content)), 1024 * 1024)
+          const output = await adapter.getLLMContent()
+
+          expect(outerFences(output)).toEqual([fence(length), fence(length)])
+          expect(output).toContain(content.trimEnd().split('\n')[0])
+        }
+      )
+    })
+
+    it('keeps the exact text and code output for plain content', async () => {
+      const text = new TextFileAdapter(await createTempFile('notes.txt', plain), 1024 * 1024)
+      const code = new CodeFileAdapter(await createTempFile('script.ts', plain), 1024 * 1024)
+
+      expect(await text.getLLMContent()).toBe(
+        '\n    ## File Content\n      ```\n      const a = 1\n\n      ```\n  '
+      )
+      expect(await code.getLLMContent()).toBe('\n  ```typescript\n  const a = 1\n\n  ```')
+    })
+
+    it('keeps the language tag on a longer code fence', async () => {
+      const code = new CodeFileAdapter(await createTempFile('readme.md', withTriple), 1024 * 1024)
+
+      expect(await code.getLLMContent()).toBe(
+        '\n  ````markdown\n  # Title\n\n```js\nconsole.log(1)\n```\n\n  ````'
+      )
+    })
+
+    const makeOdt = async (lines: string[]) => {
+      const archive = Buffer.from(
+        zipSync({
+          'content.xml': strToU8(`<?xml version="1.0" encoding="UTF-8"?>
+            <office:document-content
+              xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+              xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+              <office:body><office:text>
+                ${lines.map((line) => `<text:p>${line}</text:p>`).join('')}
+              </office:text></office:body>
+            </office:document-content>`)
+        })
+      )
+      return new OpenDocumentFileAdapter(await createTempFile('notes.odt', archive), 1024 * 1024)
+    }
+
+    const makeDocx = async (lines: string[]) => {
+      const body = lines.map((line) => `<w:p><w:r><w:t>${line}</w:t></w:r></w:p>`).join('')
+      const archive = Buffer.from(
+        zipSync({
+          'word/document.xml': strToU8(
+            `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`
+          )
+        })
+      )
+      return new DocFileAdapter(await createTempFile('sample.docx', archive), 1024 * 1024)
+    }
+
+    const makePptx = async (lines: string[]) => {
+      const paragraphs = lines.map((line) => `<a:p><a:r><a:t>${line}</a:t></a:r></a:p>`).join('')
+      const archive = Buffer.from(
+        zipSync({
+          'ppt/slides/slide1.xml': strToU8(
+            `<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:a="a" xmlns:p="p"><p:cSld><p:spTree><p:sp><p:txBody>${paragraphs}</p:txBody></p:sp></p:spTree></p:cSld></p:sld>`
+          )
+        })
+      )
+      return new PptFileAdapter(await createTempFile('deck.pptx', archive), 1024 * 1024)
+    }
+
+    const makeXlsx = async (lines: string[]) => {
+      const workbook = XLSX.utils.book_new()
+      XLSX.utils.book_append_sheet(
+        workbook,
+        XLSX.utils.aoa_to_sheet([['Snippet'], ...lines.map((line) => [line])]),
+        'Sheet1'
+      )
+      const bytes = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer
+      return new ExcelFileAdapter(await createTempFile('sheet.xlsx', bytes), 1024 * 1024)
+    }
+
+    const documentCases = [
+      ['plain', ['Hello', 'World'], 3],
+      ['triple backticks', ['Hello', fence(3), 'World', fence(3)], 4],
+      ['longer backtick runs', ['Hello', fence(4), fence(3), fence(4)], 5]
+    ] as const
+
+    describe.each([
+      ['OpenDocument', makeOdt],
+      ['PowerPoint', makePptx],
+      ['Excel', makeXlsx]
+    ] as const)('%s documents', (_kind, make) => {
+      it.each(documentCases)(
+        'wraps content with %s in a matching fence',
+        async (_name, lines, length) => {
+          const adapter = await make([...lines])
+
+          expect(outerFences(await adapter.getLLMContent())).toEqual([fence(length), fence(length)])
+        }
+      )
+    })
+
+    // Turndown escapes backticks in Word text, so the escaped runs cannot close the fence
+    it('keeps the three-backtick fence for Word documents whose backticks are escaped', async () => {
+      const adapter = await makeDocx(['Hello', fence(4), fence(3), fence(4)])
+      const output = await adapter.getLLMContent()
+
+      expect(output).toContain('\\`')
+      expect(outerFences(output)).toEqual(['```', '```'])
     })
   })
 })

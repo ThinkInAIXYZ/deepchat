@@ -42,4 +42,30 @@ describe('PdfFileAdapter embedded-text coverage', () => {
 
     expect(error).toHaveBeenCalledTimes(1)
   })
+
+  describe('code fence wrapping of preformatted paragraphs', () => {
+    const fence = (length: number) => '`'.repeat(length)
+    const convert = (text: string) =>
+      (
+        new PdfFileAdapter('/missing/deepchat-pdf-adapter-test.pdf', 1024) as unknown as {
+          convertTextToMarkdown(text: string): string
+        }
+      ).convertTextToMarkdown(text)
+
+    it('keeps the three-backtick fence for paragraphs without triple backticks', () => {
+      expect(convert('name    value')).toBe('```\nname    value\n```')
+    })
+
+    it('wraps a paragraph that contains triple backticks in a longer fence', () => {
+      const paragraph = 'code    ' + fence(3) + ' here'
+
+      expect(convert(paragraph)).toBe(fence(4) + '\n' + paragraph + '\n' + fence(4))
+    })
+
+    it('wraps a paragraph that contains longer backtick runs in an even longer fence', () => {
+      const paragraph = 'code\t' + fence(4) + ' here'
+
+      expect(convert(paragraph)).toBe(fence(5) + '\n' + paragraph + '\n' + fence(5))
+    })
+  })
 })
