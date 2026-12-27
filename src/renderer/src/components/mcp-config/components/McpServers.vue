@@ -82,7 +82,13 @@ const selectedDetailServerName = ref('')
 const selectedServerForAuth = ref('')
 const authCallbackUrl = ref('')
 const authCallbackError = ref<string | null>(null)
-const isSubmittingAuthCallback = ref(false)
+const authCallbackDialogGeneration = ref(0)
+const submittingAuthCallbackGeneration = ref<number | null>(null)
+const isSubmittingAuthCallback = computed(
+  () =>
+    submittingAuthCallbackGeneration.value !== null &&
+    submittingAuthCallbackGeneration.value === authCallbackDialogGeneration.value
+)
 const searchQuery = ref('')
 const activeFilter = ref<'all' | 'running' | 'stopped'>('all')
 const MCP_FILTERS = ['all', 'running', 'stopped'] as const
@@ -262,6 +268,7 @@ const handleAddDialogOpenChange = (open: boolean) => {
 }
 
 const closeAuthCallbackDialog = () => {
+  authCallbackDialogGeneration.value += 1
   isAuthCallbackDialogOpen.value = false
   selectedServerForAuth.value = ''
   authCallbackUrl.value = ''
@@ -274,13 +281,36 @@ const refreshSelectedServerAuthStatus = async () => {
     return
   }
 
+  const dialogGeneration = authCallbackDialogGeneration.value
   const status = await mcpStore.updateServerAuthStatus(serverName, true)
+  if (dialogGeneration !== authCallbackDialogGeneration.value || !isAuthCallbackDialogOpen.value) {
+    return
+  }
   if (status?.authenticated) {
     closeAuthCallbackDialog()
   }
 }
 
 useEventListener(window, 'focus', refreshSelectedServerAuthStatus)
+
+watch(
+  () =>
+    selectedServerForAuth.value
+      ? mcpStore.serverAuthStatuses[selectedServerForAuth.value]
+      : undefined,
+  (status) => {
+    if (!isAuthCallbackDialogOpen.value || !status) {
+      return
+    }
+    if (status.authenticated) {
+      closeAuthCallbackDialog()
+      return
+    }
+    if (status.state === 'error' && status.error) {
+      authCallbackError.value = status.error
+    }
+  }
+)
 
 const handleEditServer = async (
   serverName: string,
@@ -412,13 +442,16 @@ const handleAuthenticateServer = async (serverName: string) => {
   }
 
   if (status.authenticated) {
-    closeAuthCallbackDialog()
+    if (selectedServerForAuth.value === serverName) {
+      closeAuthCallbackDialog()
+    }
     return
   }
 
+  authCallbackDialogGeneration.value += 1
   selectedServerForAuth.value = serverName
   authCallbackUrl.value = ''
-  authCallbackError.value = null
+  authCallbackError.value = status.state === 'error' ? status.error || null : null
   isAuthCallbackDialogOpen.value = true
 }
 
@@ -433,9 +466,16 @@ const submitAuthCallbackUrl = async () => {
     return
   }
 
-  isSubmittingAuthCallback.value = true
+  const dialogGeneration = authCallbackDialogGeneration.value
+  submittingAuthCallbackGeneration.value = dialogGeneration
   try {
     const status = await mcpStore.completeServerAuthFromCallbackUrl(serverName, callbackUrl)
+    if (
+      dialogGeneration !== authCallbackDialogGeneration.value ||
+      !isAuthCallbackDialogOpen.value
+    ) {
+      return
+    }
     if (status?.authenticated) {
       closeAuthCallbackDialog()
       return
@@ -443,7 +483,9 @@ const submitAuthCallbackUrl = async () => {
 
     authCallbackError.value = status?.error || t('common.error.requestFailed')
   } finally {
-    isSubmittingAuthCallback.value = false
+    if (submittingAuthCallbackGeneration.value === dialogGeneration) {
+      submittingAuthCallbackGeneration.value = null
+    }
   }
 }
 

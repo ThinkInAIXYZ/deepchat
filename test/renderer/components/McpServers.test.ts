@@ -169,6 +169,7 @@ const setup = async (options: SetupOptions = {}) => {
     resources: [],
     visibleResources: [],
     serverLoadingStates: {},
+    serverAuthStatuses: {} as Record<string, any>,
     addServer: vi.fn().mockResolvedValue({ status: 'added' }),
     updateServer: vi.fn().mockResolvedValue(true),
     removeServer: vi.fn().mockResolvedValue(true),
@@ -522,5 +523,92 @@ describe('McpServers', () => {
 
     expect(wrapper.get('#mcp-auth-callback-error').text()).toBe('common.error.requestFailed')
     expect(notifyRenderer).not.toHaveBeenCalled()
+  })
+
+  it('syncs auth status changes into the open callback dialog', async () => {
+    const { wrapper, mcpStore } = await setup({ withServers: true })
+
+    await wrapper.find('[data-testid="authenticate-server"]').trigger('click')
+    await flushPromises()
+
+    mcpStore.serverAuthStatuses['running-server'] = {
+      serverName: 'running-server',
+      state: 'error',
+      authenticated: false,
+      error: 'invalid_grant'
+    }
+    await flushPromises()
+    expect(wrapper.get('#mcp-auth-callback-error').text()).toBe('invalid_grant')
+
+    mcpStore.serverAuthStatuses['running-server'] = {
+      serverName: 'running-server',
+      state: 'authenticated',
+      authenticated: true
+    }
+    await flushPromises()
+    expect(wrapper.find('#mcp-auth-callback-error').exists()).toBe(false)
+    expect(
+      (wrapper.vm as unknown as { isAuthCallbackDialogOpen: boolean }).isAuthCallbackDialogOpen
+    ).toBe(false)
+  })
+
+  it('keeps late callback completions scoped to their original dialog', async () => {
+    const { wrapper, mcpStore } = await setup({ withServers: true })
+    let resolveFirstSubmission!: (value: {
+      serverName: string
+      state: string
+      authenticated: boolean
+    }) => void
+    mcpStore.startServerAuth
+      .mockResolvedValueOnce({
+        serverName: 'running-server',
+        state: 'authenticating',
+        authenticated: false
+      })
+      .mockResolvedValueOnce({
+        serverName: 'stopped-server',
+        state: 'authenticating',
+        authenticated: false
+      })
+    mcpStore.completeServerAuthFromCallbackUrl.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirstSubmission = resolve
+        })
+    )
+
+    const authButtons = wrapper.findAll('[data-testid="authenticate-server"]')
+    await authButtons[0].trigger('click')
+    await flushPromises()
+
+    const authCallbackInput = wrapper.findAll('input').at(-1)!
+    await authCallbackInput.setValue('http://localhost:3333/callback?code=first')
+    await authCallbackInput.trigger('keydown.enter')
+
+    mcpStore.serverAuthStatuses['running-server'] = {
+      serverName: 'running-server',
+      state: 'authenticated',
+      authenticated: true
+    }
+    await flushPromises()
+
+    await authButtons[1].trigger('click')
+    await flushPromises()
+    expect(authCallbackInput.attributes('disabled')).toBeUndefined()
+    await authCallbackInput.setValue('http://localhost:3333/callback?code=second')
+
+    resolveFirstSubmission({
+      serverName: 'running-server',
+      state: 'authenticated',
+      authenticated: true
+    })
+    await flushPromises()
+
+    expect(
+      (wrapper.vm as unknown as { isAuthCallbackDialogOpen: boolean }).isAuthCallbackDialogOpen
+    ).toBe(true)
+    expect((authCallbackInput.element as HTMLInputElement).value).toBe(
+      'http://localhost:3333/callback?code=second'
+    )
   })
 })

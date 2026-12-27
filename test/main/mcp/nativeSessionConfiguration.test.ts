@@ -63,6 +63,18 @@ it('exports selected native transports and keeps product-owned services in the p
     expect(denied).toEqual({ servers: {}, bridgeServerNames: [] })
   }
   expect(authorization).toHaveBeenCalledTimes(1)
+  const bridgeOnly = await nativeMcpSessionConfiguration({
+    selectedServerIds: Object.keys(servers).filter((name) => name !== 'unselected'),
+    enabled: true,
+    servers,
+    pluginOwns: () => false,
+    authorization,
+    stdio,
+    includeRemote: false
+  })
+  expect(Object.keys(bridgeOnly.servers)).toEqual(['local'])
+  expect(bridgeOnly.bridgeServerNames).toEqual(['plugin', 'desktop'])
+  expect(authorization).toHaveBeenCalledTimes(1)
 })
 
 it('rejects ambiguous authorization and credential-bearing endpoints before native attachment', async () => {

@@ -9,7 +9,11 @@ import type {
 } from '@modelcontextprotocol/client'
 import { validateClientMetadataUrl } from '@modelcontextprotocol/client'
 import type { McpCredentialBinding } from '@shared/types/mcp'
-import { normalizeMcpOAuthIssuer, type McpOAuthCredentialStore } from './oauthCredentialStore'
+import {
+  normalizeMcpOAuthIssuer,
+  type McpOAuthCredentialEntry,
+  type McpOAuthCredentialStore
+} from './oauthCredentialStore'
 
 export type DeepChatMcpOAuthProviderOptions = {
   store: McpOAuthCredentialStore
@@ -21,6 +25,7 @@ export type DeepChatMcpOAuthProviderOptions = {
   interactive?: boolean
   clientMetadataUrl?: string
   scopes?: string[]
+  canPersist?: () => boolean
 }
 
 const discoveryIssuer = (state: OAuthDiscoveryState): string =>
@@ -82,6 +87,9 @@ export class DeepChatMcpOAuthProvider implements OAuthClientProvider {
     clientInformation: StoredOAuthClientInformation,
     context?: OAuthClientInformationContext
   ): void {
+    if (!this.canPersist()) {
+      return
+    }
     this.activateContext(context)
     this.moveActiveEntry({
       ...this.activeBinding,
@@ -98,9 +106,19 @@ export class DeepChatMcpOAuthProvider implements OAuthClientProvider {
   }
 
   saveTokens(tokens: StoredOAuthTokens, context?: OAuthClientInformationContext): void {
+    if (!this.canPersist()) {
+      return
+    }
     this.activateContext(context)
+    const tokenExpiresAt =
+      typeof tokens.expires_in === 'number' &&
+      Number.isFinite(tokens.expires_in) &&
+      tokens.expires_in > 0
+        ? Date.now() + Math.floor(tokens.expires_in * 1000)
+        : undefined
     this.store.saveEntry(this.activeCredentialKey, {
       tokens,
+      tokenExpiresAt,
       binding: this.activeBinding
     })
   }
@@ -120,6 +138,9 @@ export class DeepChatMcpOAuthProvider implements OAuthClientProvider {
   }
 
   saveCodeVerifier(codeVerifier: string): void {
+    if (!this.canPersist()) {
+      return
+    }
     this.store.saveEntry(this.activeCredentialKey, {
       codeVerifier,
       binding: this.activeBinding
@@ -135,10 +156,16 @@ export class DeepChatMcpOAuthProvider implements OAuthClientProvider {
   }
 
   invalidateCredentials(scope: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery'): void {
+    if (!this.canPersist()) {
+      return
+    }
     this.store.clearEntryScope(this.activeCredentialKey, scope)
   }
 
   saveDiscoveryState(state: OAuthDiscoveryState): void {
+    if (!this.canPersist()) {
+      return
+    }
     const nextBinding: McpCredentialBinding = {
       ...this.activeBinding,
       authorizationServerIssuer: discoveryIssuer(state),
@@ -157,6 +184,14 @@ export class DeepChatMcpOAuthProvider implements OAuthClientProvider {
 
   getBinding(): McpCredentialBinding {
     return { ...this.activeBinding }
+  }
+
+  getCredentialEntry(): McpOAuthCredentialEntry | undefined {
+    return this.store.load(this.activeCredentialKey) || undefined
+  }
+
+  getCredentialKey(): string {
+    return this.activeCredentialKey
   }
 
   rebind(binding: McpCredentialBinding): void {
@@ -210,10 +245,17 @@ export class DeepChatMcpOAuthProvider implements OAuthClientProvider {
     })
   }
 
+  private canPersist(): boolean {
+    return this.options.canPersist ? this.options.canPersist() : true
+  }
+
   private moveActiveEntry(nextBinding: McpCredentialBinding): void {
     const nextKey = this.options.credentialKey(nextBinding)
     if (nextKey === this.activeCredentialKey) {
       this.activeBinding = nextBinding
+      return
+    }
+    if (!this.canPersist()) {
       return
     }
 
