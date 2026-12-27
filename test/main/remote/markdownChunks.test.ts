@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { chunkFeishuText } from '@/remote/channels/feishu/feishuClient'
-import { withoutPartialClosingFence } from '@/remote/channels/markdownChunks'
+import { deferPartialClosingFence } from '@/remote/channels/markdownChunks'
 import { convertMarkdownToTelegramHtml } from '@/remote/channels/telegram/telegramMarkdown'
 import { chunkTelegramText } from '@/remote/channels/telegram/telegramOutbound'
 
@@ -37,7 +37,10 @@ describe.each([
   it('does not change earlier messages while a reply is streamed', () => {
     let previous: string[] = []
     for (let length = 1; length <= reply.length; length += 1) {
-      const chunks = chunkText(withoutPartialClosingFence(reply.slice(0, length)), 150)
+      const chunks = deferPartialClosingFence(
+        chunkText(reply.slice(0, length), 150),
+        previous.length
+      )
       expect(chunks.length).toBeGreaterThanOrEqual(previous.length)
       expect(chunks.slice(0, previous.length - 1)).toEqual(previous.slice(0, -1))
       previous = chunks
@@ -62,10 +65,11 @@ it('renders every part of a split code block as code in Telegram', () => {
   expect(messages.at(-1)).toMatch(/<\/code><\/pre>\nThat is <b>all<\/b>\.$/)
 })
 
-it('leaves out only a last line that can still become the closing fence', () => {
-  const code = '````\ncode'
+it('defers only an unsent message that a complete closing fence would remove', () => {
+  const block = '````\ncode\n````'
 
-  expect(withoutPartialClosingFence(`${code}\n\n  \`\`\``)).toBe(code)
-  const complete = [`${code}\n\`\`\`\``, `${code}\n\`\`\`js`, `${code}\n\`\`\`\`\n\``, '``']
-  expect(complete.map(withoutPartialClosingFence)).toEqual(complete)
+  expect(deferPartialClosingFence([block, '````\n\n```'], 1)).toEqual([block])
+  expect(deferPartialClosingFence([block, '````\n\n```'], 2)).toHaveLength(2)
+  expect(deferPartialClosingFence([block, '````\n```js'], 1)).toHaveLength(2)
+  expect(deferPartialClosingFence(['````\ncode\n```'], 0)).toHaveLength(1)
 })

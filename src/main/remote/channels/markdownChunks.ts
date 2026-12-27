@@ -92,17 +92,6 @@ const splitOnce = (text: string, limit: number, splitAtSpaces: boolean): [string
   return [chunk, text.slice(fence.start, fence.bodyStart) + tail.replace(/^\n/, '')]
 }
 
-// While a reply is streamed, its closing fence can arrive one backtick at a time. Leaves out such
-// an unfinished last line, because it can still turn out to be the fence or a line of code.
-export const withoutPartialClosingFence = (text: string): string => {
-  const trimmed = text.trimEnd()
-  const lineStart = trimmed.lastIndexOf('\n') + 1
-  const line = trimmed.slice(lineStart).trim()
-  if (!/^`+$/.test(line)) return text
-  const open = findOpenFence(trimmed.slice(0, lineStart))
-  return open && line.length < open.marker.length ? trimmed.slice(0, lineStart).trimEnd() : text
-}
-
 // For messages that are not rendered as Markdown: cuts at line breaks and adds nothing.
 export const chunkPlainText = (text: string, limit: number): string[] => {
   const chunks: string[] = []
@@ -132,4 +121,18 @@ export const chunkMarkdownText = (
   }
   if (remaining) chunks.push(remaining)
   return chunks
+}
+
+// While a reply is streamed, its closing fence can arrive one backtick at a time. If only such a
+// part goes to a new message, that message is no longer needed once the fence is complete, so it
+// waits for the next update or the end of the reply. Messages that were already sent stay.
+export const deferPartialClosingFence = (chunks: string[], sentCount: number): string[] => {
+  if (chunks.length < 2 || chunks.length <= sentCount) return chunks
+  const [opening, ...body] = chunks[chunks.length - 1].split('\n')
+  const fence = parseBacktickFence(opening)
+  const isPartialClosing =
+    fence !== null &&
+    fence.marker.startsWith(body.join('\n').trim()) &&
+    chunks[chunks.length - 2].endsWith(`\n${fence.indent}${fence.marker}`)
+  return isPartialClosing ? chunks.slice(0, -1) : chunks
 }

@@ -2,7 +2,6 @@ import {
   getSnapshotDeliverySegments,
   getFinalDeliveryText,
   appendTerminalDeliverySegment,
-  holdBackPartialFence,
   isDeliveryStateCompatible,
   prepareDeliveryStateForSource,
   createDeliveryState
@@ -29,6 +28,7 @@ import {
 } from '../../conversation/commandRouter'
 import type { RemoteConversationExecution } from '../../conversation/runner'
 import { chunkTelegramText } from './telegramOutbound'
+import { deferPartialClosingFence } from '../markdownChunks'
 import { convertMarkdownToTelegramHtml } from './telegramMarkdown'
 import { buildTelegramPendingInteractionPrompt } from './telegramInteractionPrompt'
 import { TelegramApiRequestError, TelegramClient, type TelegramRawUpdate } from './telegramClient'
@@ -430,7 +430,8 @@ export class TelegramPoller {
           target,
           endpointKey,
           deliveryState,
-          holdBackPartialFence(deliverySegments, deliveryState)
+          deliverySegments,
+          true
         )
       }
 
@@ -495,7 +496,8 @@ export class TelegramPoller {
     target: TelegramTransportTarget,
     endpointKey: string,
     state: TelegramRemoteDeliveryState,
-    segments: RemoteDeliverySegment[]
+    segments: RemoteDeliverySegment[],
+    isStreaming = false
   ): Promise<TelegramRemoteDeliveryState> {
     if (segments.length === 0) {
       return state
@@ -513,7 +515,8 @@ export class TelegramPoller {
       const syncedSegment = await this.syncDeliverySegment(
         target,
         nextState.segments[index] ?? null,
-        segment
+        segment,
+        isStreaming && index === segments.length - 1
       )
       syncedSegments.push(syncedSegment)
     }
@@ -527,10 +530,14 @@ export class TelegramPoller {
   private async syncDeliverySegment(
     target: TelegramTransportTarget,
     existing: TelegramRemoteDeliveryState['segments'][number] | null,
-    segment: RemoteDeliverySegment
+    segment: RemoteDeliverySegment,
+    canGrow: boolean
   ): Promise<TelegramRemoteDeliveryState['segments'][number]> {
     const normalized = segment.text.trim()
-    const nextChunks = chunkTelegramText(normalized)
+    const chunks = chunkTelegramText(normalized)
+    const nextChunks = canGrow
+      ? deferPartialClosingFence(chunks, existing?.messageIds.length ?? 0)
+      : chunks
 
     if (!existing) {
       const messageIds: number[] = []

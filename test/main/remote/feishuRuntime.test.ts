@@ -612,6 +612,59 @@ describe('FeishuRuntime', () => {
     }
   })
 
+  it.each([
+    ['of a long reply once', `# comment\n${'a'.repeat(8_100)}`, 'om_bot_1', 2],
+    ['of a short reply without a message ID', 'code', null, 1]
+  ])('sends literal backticks at the end %s', async (_name, code, messageId, sendCount) => {
+    vi.useFakeTimers()
+
+    try {
+      const harness = await createHarness()
+      harness.client.sendMarkdown.mockResolvedValue(messageId)
+      const text = `\`\`\`\`\n${code}\n\`\`\``
+      const createSnapshot = (completed: boolean) => ({
+        messageId: 'msg-1',
+        text,
+        traceText: '',
+        deliverySegments: [
+          { key: 'msg-1:0:answer', kind: 'answer', text, sourceMessageId: 'msg-1' }
+        ],
+        statusText: 'Running: writing...',
+        finalText: completed ? text : '',
+        completed,
+        pendingInteraction: null
+      })
+      const getSnapshot = vi
+        .fn()
+        .mockResolvedValueOnce(createSnapshot(false))
+        .mockResolvedValue(createSnapshot(true))
+      harness.router.handleMessage.mockResolvedValue({
+        replies: [],
+        conversation: { sessionId: 'session-1', eventId: 'msg-1', getSnapshot }
+      })
+
+      await harness.onMessage({
+        parsed: createParsedMessage({
+          messageId: 'om_literal_backticks'
+        })
+      })
+      await vi.advanceTimersByTimeAsync(TELEGRAM_STREAM_POLL_INTERVAL_MS)
+      await vi.waitFor(() => {
+        expect(harness.bindingStore.clearRemoteDeliveryState).toHaveBeenCalled()
+      })
+
+      const sent = harness.client.sendMarkdown.mock.calls.map(([, chunk]) => chunk as string)
+      expect(sent).toHaveLength(sendCount)
+      expect(sent.join('').match(/a|comment|code/g)).toEqual(text.match(/a|comment|code/g))
+      expect(sent.at(-1)).toMatch(/\n```$/)
+      expect(harness.client.updateMarkdown).not.toHaveBeenCalled()
+
+      await harness.runtime.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('preserves null messageId holes so later updates do not target the wrong chunk', async () => {
     vi.useFakeTimers()
 

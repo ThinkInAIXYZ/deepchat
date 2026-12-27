@@ -2,7 +2,6 @@ import {
   getSnapshotDeliverySegments,
   getFinalDeliveryText,
   appendTerminalDeliverySegment,
-  holdBackPartialFence,
   isDeliveryStateCompatible,
   prepareDeliveryStateForSource,
   createDeliveryState
@@ -18,7 +17,7 @@ import {
   type RemoteDeliverySegment
 } from '../../types'
 import { EndpointOperationQueue } from '../endpointOperationQueue'
-import { chunkMarkdownText } from '../markdownChunks'
+import { chunkMarkdownText, deferPartialClosingFence } from '../markdownChunks'
 import { RemoteBindingStore, type RemoteDeliveryState } from '../../binding/store'
 import type { DiscordCommandRouteResult } from './commandRouter'
 import { DiscordCommandRouter } from './commandRouter'
@@ -463,7 +462,8 @@ export class DiscordRuntime {
           target,
           endpointKey,
           deliveryState,
-          holdBackPartialFence(deliverySegments, deliveryState)
+          deliverySegments,
+          true
         )
       }
 
@@ -523,7 +523,8 @@ export class DiscordRuntime {
     target: DiscordTransportTarget,
     endpointKey: string,
     state: DiscordRemoteDeliveryState,
-    segments: RemoteDeliverySegment[]
+    segments: RemoteDeliverySegment[],
+    isStreaming = false
   ): Promise<DiscordRemoteDeliveryState> {
     if (segments.length === 0) {
       return state
@@ -540,7 +541,8 @@ export class DiscordRuntime {
       const syncedSegment = await this.syncDeliverySegment(
         target,
         nextState.segments[index] ?? null,
-        segment
+        segment,
+        isStreaming && index === segments.length - 1
       )
       syncedSegments.push(syncedSegment)
     }
@@ -554,10 +556,14 @@ export class DiscordRuntime {
   private async syncDeliverySegment(
     target: DiscordTransportTarget,
     existing: DiscordRemoteDeliveryState['segments'][number] | null,
-    segment: RemoteDeliverySegment
+    segment: RemoteDeliverySegment,
+    canGrow: boolean
   ): Promise<DiscordRemoteDeliveryState['segments'][number]> {
     const normalized = segment.text.trim()
-    const nextChunks = chunkDiscordText(normalized)
+    const chunks = chunkDiscordText(normalized)
+    const nextChunks = canGrow
+      ? deferPartialClosingFence(chunks, existing?.messageIds.length ?? 0)
+      : chunks
 
     if (!existing) {
       const messageIds: string[] = []
