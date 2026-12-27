@@ -2303,6 +2303,48 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('resolves DropRouter with chat-only model discovery and a text-generation check', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'droprouter')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      checkStrategy: 'generate-text',
+      credentialStrategy: 'api-key',
+      routeStrategy: 'none',
+      embeddingStrategy: 'none',
+      checkModelId: 'deepseek-v4.1-flash'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          { id: 'deepseek-v4.1-flash', object: 'model', type: 'chat' },
+          { id: 'kimi-k3.1-pro', object: 'model', type: 'chat' },
+          { id: 'glm-5.4', object: 'model', type: 'chat' },
+          { id: 'example-image', object: 'model', type: 'image' },
+          { id: 'example-embedding', object: 'model', kind: 'embedding' }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'deepseek-v4.1-flash', providerId: 'droprouter' }),
+      expect.objectContaining({ id: 'kimi-k3.1-pro', providerId: 'droprouter' }),
+      expect.objectContaining({ id: 'glm-5.4', providerId: 'droprouter' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://droprouter.com/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer test-key' })
+      })
+    )
+  })
+
   it('resolves bf16.ai with OpenAI-compatible discovery and a text-generation check', async () => {
     const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'bf16')!
     expect(defaults).toBeDefined()

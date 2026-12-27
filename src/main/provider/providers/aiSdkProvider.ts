@@ -751,6 +751,11 @@ export class AiSdkProvider extends BaseLLMProvider {
         continue
       }
 
+      // DropRouter marks chat models with `type`; its catalog also has image, video and embedding models.
+      if (this.provider.id.trim().toLowerCase() === 'droprouter' && model.type !== 'chat') {
+        continue
+      }
+
       // Hopscotch lists each model's endpoints in `uniblock.endpoint_families`; the catalog also
       // has embedding, image, video and speech models.
       if (this.provider.id.trim().toLowerCase() === 'hopscotch') {

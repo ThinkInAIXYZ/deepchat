@@ -614,6 +614,17 @@ const DEFAULT_MCP_SERVERS = {
       type: 'http' as MCPServerType,
       baseUrl: 'https://loopling.ai/mcp'
     },
+    hypepaper: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        "HypePaper MCP: search machine learning papers, look up which method leads a benchmark, read results from papers' tables, find code and follow citations. Sign in with your HypePaper account in the browser (OAuth); no API key needed. The free plan includes monthly credits, and tool calls use them. Docs: https://hypepaper.app/docs/mcp",
+      icons: '📄',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://api.hypepaper.app/api/v1/mcp/oauth'
+    },
     mcpemails: {
       command: '',
       args: [],
