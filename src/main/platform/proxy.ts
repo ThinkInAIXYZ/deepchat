@@ -1,4 +1,5 @@
 import logger from '@shared/logger'
+import { isValidProxyUrl } from '@shared/proxyUrl'
 import { session } from 'electron'
 import { Agent, EnvHttpProxyAgent, setGlobalDispatcher } from 'undici'
 
@@ -163,27 +164,7 @@ export class ProxyConfig {
   }
 
   isValidProxyUrl(url: string): boolean {
-    if (!url || url.trim() === '') {
-      return false
-    }
-
-    try {
-      const urlPattern =
-        /^(http|https):\/\/(?:([^:@/]+)(?::([^@/]*))?@)?([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(:[0-9]+)?(\/[^\s]*)?$/
-      if (!urlPattern.test(url)) {
-        return false
-      }
-
-      const parsedUrl = new URL(url)
-      if (parsedUrl.port && isNaN(parseInt(parsedUrl.port))) {
-        return false
-      }
-
-      return true
-    } catch (error) {
-      console.error('Invalid proxy URL:', error)
-      return false
-    }
+    return isValidProxyUrl(url)
   }
 
   getProxyUrl(): string | null {
