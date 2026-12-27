@@ -99,10 +99,10 @@ export class DocFileAdapter extends BaseFileAdapter {
       .map((page, index) => {
         const fence = getMarkdownCodeFence(page)
         return `### Page ${index + 1}
-      ${fence}
-      ${page}
-      ${fence}
-      `
+${fence}
+${page}
+${fence}
+`
       })
       .join('\n')
 

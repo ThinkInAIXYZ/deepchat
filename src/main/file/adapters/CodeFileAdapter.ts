@@ -191,9 +191,9 @@ export class CodeFileAdapter extends BaseFileAdapter {
     const language = getLanguageFromFilename(this.filePath)
     const fence = getMarkdownCodeFence(content)
     return `
-  ${fence}${language}
-  ${content}
-  ${fence}`
+${fence}${language}
+${content}
+${fence}`
   }
 
   async getThumbnail(): Promise<string | undefined> {

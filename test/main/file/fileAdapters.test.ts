@@ -585,16 +585,18 @@ describe('file adapters', () => {
 
   describe('code fence wrapping', () => {
     const fence = (length: number) => '`'.repeat(length)
-    // Backtick runs that open or close a fence, with an optional info string such as ```js
+    // Backtick runs that open or close a fence at column zero, with an optional info string
+    // such as ```js. Indented lines are ignored so that leading spaces on a fence are caught.
     const fenceRuns = (output: string | undefined) =>
       (output ?? '')
         .split('\n')
-        .map((line) => line.trim().match(/^(`{3,})[^`]*$/)?.[1])
+        .map((line) => line.match(/^(`{3,})[^`]*$/)?.[1])
         .filter((run): run is string => run !== undefined)
-    // The outer fence is the first and last fence line; everything between is file content
+    // The outer fence is the first and last fence line; everything between is file content.
+    // With fewer than two fence lines the runs are returned as they are, so the assertion fails.
     const outerFences = (output: string | undefined) => {
       const runs = fenceRuns(output)
-      return [runs[0], runs[runs.length - 1]]
+      return runs.length < 2 ? runs : [runs[0], runs[runs.length - 1]]
     }
 
     const plain = 'const a = 1\n'
@@ -638,18 +640,39 @@ describe('file adapters', () => {
       const text = new TextFileAdapter(await createTempFile('notes.txt', plain), 1024 * 1024)
       const code = new CodeFileAdapter(await createTempFile('script.ts', plain), 1024 * 1024)
 
-      expect(await text.getLLMContent()).toBe(
-        '\n    ## File Content\n      ```\n      const a = 1\n\n      ```\n  '
-      )
-      expect(await code.getLLMContent()).toBe('\n  ```typescript\n  const a = 1\n\n  ```')
+      expect(await text.getLLMContent()).toBe('\n    ## File Content\n```\nconst a = 1\n\n```\n')
+      expect(await code.getLLMContent()).toBe('\n```typescript\nconst a = 1\n\n```')
     })
 
     it('keeps the language tag on a longer code fence', async () => {
       const code = new CodeFileAdapter(await createTempFile('readme.md', withTriple), 1024 * 1024)
 
       expect(await code.getLLMContent()).toBe(
-        '\n  ````markdown\n  # Title\n\n```js\nconsole.log(1)\n```\n\n  ````'
+        '\n````markdown\n# Title\n\n```js\nconsole.log(1)\n```\n\n````'
       )
+    })
+
+    describe('multiline attachment with a nested code block and a trailing heading', () => {
+      const content = 'Intro\n\n```js\nlet x = 1\n```\n\n# Still file text'
+      const wrapped = '````\n' + content + '\n````'
+
+      it.each([
+        ['notes.txt', TextFileAdapter, (text: string) => text],
+        ['readme.md', CodeFileAdapter, (text: string) => text],
+        ['note.rtf', RtfFileAdapter, (text: string) => rtf(text.split('\n'))]
+      ] as const)('keeps all of %s inside one code block', async (name, Adapter, encode) => {
+        const adapter = new Adapter(await createTempFile(name, encode(content)), 1024 * 1024)
+        const output = (await adapter.getLLMContent())!
+        const lines = output.split('\n')
+        const start = lines.findIndex((line) => /^`{4}[^`]*$/.test(line))
+
+        // The outer fences sit at column zero and enclose the attachment verbatim
+        expect(start).toBeGreaterThanOrEqual(0)
+        const block = lines.slice(start, start + wrapped.split('\n').length)
+        block[0] = block[0].replace(/[a-z]+$/, '')
+        expect(block.join('\n')).toBe(wrapped)
+        expect(outerFences(output)).toEqual(['````', '````'])
+      })
     })
 
     const makeOdt = async (lines: string[]) => {

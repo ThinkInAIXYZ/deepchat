@@ -11,10 +11,10 @@ export class TextFileAdapter extends BaseFileAdapter {
 
     return `
     ## File Content
-      ${fence}
-      ${content}
-      ${fence}
-  `
+${fence}
+${content}
+${fence}
+`
   }
   private maxFileSize: number
   private fileContent: string | undefined

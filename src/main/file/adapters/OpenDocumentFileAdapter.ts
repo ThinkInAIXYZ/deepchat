@@ -137,10 +137,10 @@ export class OpenDocumentFileAdapter extends BaseFileAdapter {
     # OpenDocument File Description
 
     ## Document Content
-    ${fence}
-    ${content}
-    ${fence}
-    `
+${fence}
+${content}
+${fence}
+`
   }
 
   async getThumbnail(): Promise<string | undefined> {

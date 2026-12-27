@@ -109,10 +109,10 @@ export class ExcelFileAdapter extends BaseFileAdapter {
         * **Total Columns:** ${totalCols}
 
         #### Data Preview (First 10 Rows)
-        ${fence}
-        ${preview}
-        ${fence}
-      `
+${fence}
+${preview}
+${fence}
+`
     }).join('\n')
 
     return fileDescription + sheetsContent
