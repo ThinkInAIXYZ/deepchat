@@ -1,6 +1,7 @@
 import type { TelegramCommandPayload } from '../../types'
 import type { FeishuRawMessageEvent } from './feishuClient'
 import type { FeishuInboundMessage } from '../../types'
+import { parseFeishuPost } from './feishuPost'
 
 const FEISHU_COMMAND_REGEX = /^\/([a-zA-Z0-9_]+)(?:\s+([\s\S]*))?$/
 const FEISHU_LEADING_AT_TAG_REGEX = /^(?:\s*<at\b[^>]*>.*?<\/at>\s*)+/i
@@ -45,17 +46,24 @@ export class FeishuParser {
   parseEvent(event: FeishuRawMessageEvent, botOpenId?: string): FeishuInboundMessage | null {
     const messageType = event.message?.message_type?.trim() || 'text'
     const content = parseMessageContent(event.message?.content ?? '')
-    const rawText = messageType === 'text' ? parseTextContent(event.message?.content ?? '') : ''
-    const attachments =
+    const post = messageType === 'post' ? parseFeishuPost(content) : null
+    const rawText = post
+      ? [post.title, stripLeadingMentions(post.text)].filter(Boolean).join('\n')
+      : messageType === 'text'
+        ? parseTextContent(event.message?.content ?? '')
+        : ''
+    const imageKeys =
       messageType === 'image' && typeof content.image_key === 'string'
-        ? [
-            {
-              id: content.image_key,
-              filename: content.image_key,
-              resourceKey: content.image_key,
-              resourceType: 'image' as const
-            }
-          ]
+        ? [content.image_key]
+        : (post?.imageKeys ?? [])
+    const attachments =
+      imageKeys.length > 0
+        ? imageKeys.map((imageKey) => ({
+            id: imageKey,
+            filename: imageKey,
+            resourceKey: imageKey,
+            resourceType: 'image' as const
+          }))
         : messageType === 'file' && typeof content.file_key === 'string'
           ? [
               {
