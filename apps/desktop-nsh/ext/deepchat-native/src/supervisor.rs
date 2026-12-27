@@ -2,7 +2,8 @@ use crate::host_callbacks::try_handle_native_host_callback;
 use crate::media_cache::default_user_data_dir;
 use crate::sandbox_http::SandboxHttpServer;
 use crate::secret_store::{
-    load_or_create_master_key, run_atomic_migration, unwrap_database_security_password,
+    has_unmigrated_legacy_db_security_blob, is_migration_deferred, load_or_create_master_key,
+    record_migration_deferred, run_atomic_migration, unwrap_database_security_password,
 };
 use crate::stream_coalescer::{COALESCE_WINDOW, StreamCoalescer};
 use deepchat_core::DeepChatCore;
@@ -402,13 +403,32 @@ impl CoreSupervisor {
         };
 
         // 1. Atomic Electron 1.2.x safeStorage migration + native master key load.
-        //    Abort startup on migration failure so unmigrated Electron ciphertexts are never
-        //    imported into SQLite as plaintext and marked complete.
-        if let Err(err) = run_atomic_migration(&user_data, None) {
-            return fail_startup(format!(
-                "Legacy Electron credential migration failed and rolled back safely; \
-                 unlock your OS keychain or supply the legacy passphrase and retry startup: {err}"
-            ));
+        //    When `agent.db` has not completed `nsh_legacy_json_v1` yet or `database-security.json`
+        //    still wraps the DB password in a legacy Electron blob, abort startup on migration
+        //    failure so undecryptable ciphertexts are never imported into SQLite as plaintext.
+        //    When `agent.db` has already completed legacy JSON import and does not require a legacy
+        //    DB password, attempt migration once (unless previously deferred) without bricking Core
+        //    startup over stale leftover legacy JSON files.
+        let db_needs_legacy_secret = has_unmigrated_legacy_db_security_blob(&user_data);
+        let legacy_import_done = !db_needs_legacy_secret
+            && deepchat_core::schema::is_legacy_json_migration_completed(&user_data);
+        let skip_deferred_migration = legacy_import_done && is_migration_deferred(&user_data);
+
+        if !skip_deferred_migration {
+            if let Err(err) = run_atomic_migration(&user_data, None) {
+                if legacy_import_done {
+                    record_migration_deferred(&user_data);
+                    eprintln!(
+                        "[deepchat-native] Deferred leftover legacy Electron secret migration \
+                         (agent.db already migrated): {err}"
+                    );
+                } else {
+                    return fail_startup(format!(
+                        "Legacy Electron credential migration failed and rolled back safely; \
+                         unlock your OS keychain or supply the legacy passphrase and retry startup: {err}"
+                    ));
+                }
+            }
         }
         let (master_key, _secret_backend) = match load_or_create_master_key(&user_data) {
             Ok(pair) => pair,
@@ -1169,5 +1189,92 @@ rl.on('line', (line) => {
         assert_eq!(record.api_key, "sk-legacy-electron-secret");
 
         sup.shutdown_async().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn continues_startup_when_db_already_migrated_and_leftover_legacy_blob_fails_migration() {
+        unsafe { std::env::set_var("DEEPCHAT_DISABLE_OS_KEYCHAIN", "1") };
+        let tmp = tempfile::tempdir().unwrap();
+
+        // 1. Initial boot initializes agent.db and records `nsh_legacy_json_v1`.
+        let sup = CoreSupervisor::new();
+        let started = sup
+            .start_blocking(CoreStartOptions {
+                user_data_path: Some(tmp.path().display().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(started["state"], "ready");
+        assert!(deepchat_core::schema::is_legacy_json_migration_completed(
+            tmp.path()
+        ));
+        sup.shutdown_async().await.unwrap();
+
+        // 2. Leftover unmigrated legacy OAuth file + disabled database-security.json must NOT
+        //    brick DeepChatCore once agent.db has already completed legacy import.
+        let iters = if cfg!(target_os = "macos") { 1003 } else { 1 };
+        let legacy_oauth = crate::secret_store::make_test_electron_v10_blob(
+            r#"{"accessToken":"stale-oauth-token"}"#,
+            "other-machine-keychain-pw",
+            iters,
+        );
+        std::fs::create_dir_all(tmp.path().join("chatgpt-auth")).unwrap();
+        let oauth_path = tmp.path().join("chatgpt-auth/credentials.json");
+        let oauth_doc = json!({
+            "version": 1,
+            "storage": "safeStorage",
+            "wrapped": legacy_oauth
+        });
+        std::fs::write(&oauth_path, serde_json::to_string_pretty(&oauth_doc).unwrap()).unwrap();
+        std::fs::write(
+            tmp.path().join("database-security.json"),
+            json!({ "metadata": { "enabled": false, "passwordStorage": "none" } }).to_string(),
+        )
+        .unwrap();
+
+        let restarted = sup
+            .start_blocking(CoreStartOptions {
+                user_data_path: Some(tmp.path().display().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(restarted["state"], "ready");
+        assert!(is_migration_deferred(tmp.path()));
+        // Leftover file must remain untouched (rolled back cleanly).
+        let intact_oauth: Value =
+            serde_json::from_str(&std::fs::read_to_string(&oauth_path).unwrap()).unwrap();
+        assert_eq!(intact_oauth, oauth_doc);
+        sup.shutdown_async().await.unwrap();
+
+        // 3. If database-security.json itself requires decrypting a legacy blob, startup must
+        //    NOT defer and must still fail cleanly.
+        let legacy_db_pw = crate::secret_store::make_test_electron_v10_blob(
+            "secret-db-password",
+            "other-machine-keychain-pw",
+            iters,
+        );
+        std::fs::write(
+            tmp.path().join("database-security.json"),
+            json!({
+                "metadata": {
+                    "enabled": true,
+                    "passwordStorage": "safeStorage",
+                    "wrappedPassword": legacy_db_pw
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let err = sup
+            .start_blocking(CoreStartOptions {
+                user_data_path: Some(tmp.path().display().to_string()),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(
+            err.contains("migration failed") && err.contains("rolled back"),
+            "expected migration failure for encrypted DB security, got: {err}"
+        );
     }
 }

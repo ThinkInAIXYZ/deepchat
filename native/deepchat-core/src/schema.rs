@@ -369,6 +369,31 @@ pub fn ensure_schema_column_migrations(conn: &Connection) -> Result<(), String> 
     Ok(())
 }
 
+/// Read-only check reporting whether `app_db/agent.db` already exists, can be opened without a
+/// password, and already recorded the `nsh_legacy_json_v1` migration marker.
+/// Returns `false` (fail-closed) when the database does not exist, is encrypted/locked, or has
+/// not completed legacy JSON import yet.
+pub fn is_legacy_json_migration_completed(user_data_dir: &Path) -> bool {
+    let db_path = main_db_path(user_data_dir);
+    if !db_path.is_file() {
+        return false;
+    }
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Ok(conn) = Connection::open_with_flags(&db_path, flags) else {
+        return false;
+    };
+    conn.query_row(
+        "SELECT 1 FROM config_migrations WHERE id = 'nsh_legacy_json_v1'",
+        [],
+        |_| Ok(true),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
 /// Idempotently imports legacy Electron 1.2.x JSON config files (`app-settings.json`, `config.json`,
 /// `mcp-settings.json`, `model-config.json`, `custom_prompts.json`, `system_prompts.json`,
 /// `knowledge-configs.json`, `acp_agents.json`, `plugin-settings.json`, `provider_models/*.json`,

@@ -31,7 +31,12 @@ const KEYCHAIN_ACCOUNT: &str = "master-key-v1";
 #[cfg(target_os = "macos")]
 const ELECTRON_KEYCHAIN_SERVICE: &str = "DeepChat Safe Storage";
 #[cfg(target_os = "macos")]
-const ELECTRON_KEYCHAIN_ACCOUNT: &str = "DeepChat";
+const ELECTRON_KEYCHAIN_ACCOUNTS: &[Option<&str>] = &[
+    // Chromium / Electron os_crypt on macOS stores the key under "<AppName> Key".
+    Some("DeepChat Key"),
+    Some("DeepChat"),
+    None,
+];
 /// Standard Windows DPAPI CryptProtectData blob header (`dwVersion=1` + DPAPI provider GUID).
 const WINDOWS_DPAPI_HEADER: [u8; 8] = [0x01, 0x00, 0x00, 0x00, 0xD0, 0x8C, 0x9D, 0xDF];
 
@@ -633,31 +638,104 @@ fn write_macos_keychain_master_key_if_absent(key: &[u8; 32]) -> Result<(), Maste
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+enum LegacyKeychainLookup {
+    Found(String),
+    NotFound,
+    AccessDenied(String),
+}
+
+#[cfg(any(target_os = "macos", test))]
+trait LegacyKeychainProbe {
+    fn exists(&self, service: &str, account: Option<&str>) -> bool;
+    fn read_password(&self, service: &str, account: Option<&str>) -> Result<String, String>;
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn lookup_macos_legacy_keychain_with<P: LegacyKeychainProbe>(
+    probe: &P,
+    service: &str,
+    accounts: &[Option<&str>],
+) -> LegacyKeychainLookup {
+    for &account in accounts {
+        if !probe.exists(service, account) {
+            continue;
+        }
+        return match probe.read_password(service, account) {
+            Ok(raw) => {
+                let trimmed = raw.trim_end_matches(&['\r', '\n'][..]).to_string();
+                if trimmed.is_empty() {
+                    LegacyKeychainLookup::AccessDenied(format!(
+                        "macOS Keychain item '{service}' returned an empty passphrase"
+                    ))
+                } else {
+                    LegacyKeychainLookup::Found(trimmed)
+                }
+            }
+            Err(err) => {
+                let acct_label = account.unwrap_or("<default>");
+                LegacyKeychainLookup::AccessDenied(format!(
+                    "macOS Keychain access to '{service}' (account '{acct_label}') failed: {err}"
+                ))
+            }
+        };
+    }
+    LegacyKeychainLookup::NotFound
+}
+
+#[cfg(target_os = "macos")]
+struct MacOsLegacyKeychainProbe;
+
+#[cfg(target_os = "macos")]
+impl LegacyKeychainProbe for MacOsLegacyKeychainProbe {
+    fn exists(&self, service: &str, account: Option<&str>) -> bool {
+        // Metadata lookup without `-w` never triggers a Keychain password prompt.
+        let mut cmd = std::process::Command::new("/usr/bin/security");
+        cmd.args(["find-generic-password", "-s", service]);
+        if let Some(acct) = account {
+            cmd.args(["-a", acct]);
+        }
+        cmd.output().map(|o| o.status.success()).unwrap_or(false)
+    }
+
+    fn read_password(&self, service: &str, account: Option<&str>) -> Result<String, String> {
+        let mut cmd = std::process::Command::new("/usr/bin/security");
+        cmd.args(["find-generic-password", "-s", service]);
+        if let Some(acct) = account {
+            cmd.args(["-a", acct]);
+        }
+        cmd.arg("-w");
+        let output = cmd.output().map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            let code = output.status.code();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "security find-generic-password failed ({code:?}): {}",
+                stderr.trim()
+            ));
+        }
+        String::from_utf8(output.stdout).map_err(|e| format!("invalid UTF-8 keychain secret: {e}"))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn lookup_electron_legacy_keychain_password() -> LegacyKeychainLookup {
+    if os_keychain_disabled() {
+        return LegacyKeychainLookup::NotFound;
+    }
+    lookup_macos_legacy_keychain_with(
+        &MacOsLegacyKeychainProbe,
+        ELECTRON_KEYCHAIN_SERVICE,
+        ELECTRON_KEYCHAIN_ACCOUNTS,
+    )
+}
+
 #[cfg(target_os = "macos")]
 fn read_electron_legacy_keychain_password() -> Option<String> {
-    if os_keychain_disabled() {
-        return None;
-    }
-    let output = std::process::Command::new("/usr/bin/security")
-        .args([
-            "find-generic-password",
-            "-s",
-            ELECTRON_KEYCHAIN_SERVICE,
-            "-a",
-            ELECTRON_KEYCHAIN_ACCOUNT,
-            "-w",
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let pass = String::from_utf8(output.stdout).ok()?;
-    let trimmed = pass.trim().to_string();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed)
+    match lookup_electron_legacy_keychain_password() {
+        LegacyKeychainLookup::Found(pass) => Some(pass),
+        LegacyKeychainLookup::NotFound | LegacyKeychainLookup::AccessDenied(_) => None,
     }
 }
 
@@ -767,9 +845,22 @@ fn read_electron_legacy_keychain_password() -> Option<String> {
     None
 }
 
+#[cfg(target_os = "linux")]
+fn lookup_electron_legacy_keychain_password() -> LegacyKeychainLookup {
+    match read_electron_legacy_keychain_password() {
+        Some(pass) => LegacyKeychainLookup::Found(pass),
+        None => LegacyKeychainLookup::NotFound,
+    }
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn read_electron_legacy_keychain_password() -> Option<String> {
     None
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn lookup_electron_legacy_keychain_password() -> LegacyKeychainLookup {
+    LegacyKeychainLookup::NotFound
 }
 
 fn candidate_secret_files(user_data: &Path) -> Vec<PathBuf> {
@@ -807,6 +898,71 @@ fn scan_value_blobs(val: &Value, legacy: &mut usize, migrated: &mut usize) {
             }
         }
         _ => {}
+    }
+}
+
+fn value_has_oscrypt_legacy_blob(val: &Value) -> bool {
+    match val {
+        Value::String(s) => BASE64.decode(s.trim()).is_ok_and(|bytes| {
+            bytes.len() >= 19 && (&bytes[0..3] == b"v10" || &bytes[0..3] == b"v11")
+        }),
+        Value::Array(items) => items.iter().any(value_has_oscrypt_legacy_blob),
+        Value::Object(map) => map.values().any(value_has_oscrypt_legacy_blob),
+        _ => false,
+    }
+}
+
+/// Returns `true` when `database-security.json` enables database encryption AND still wraps the
+/// SQLCipher password in an unmigrated legacy Electron `safeStorage` blob.
+pub fn has_unmigrated_legacy_db_security_blob(user_data: &Path) -> bool {
+    let sec_path = user_data.join("database-security.json");
+    let Ok(raw) = fs::read_to_string(&sec_path) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    let meta = val.get("metadata").unwrap_or(&val);
+    if !meta.get("enabled").and_then(Value::as_bool).unwrap_or(false) {
+        return false;
+    }
+    let Some(wrapped) = meta
+        .get("wrappedPassword")
+        .or_else(|| meta.get("encryptedPassword"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    BASE64
+        .decode(wrapped)
+        .is_ok_and(|bytes| is_legacy_electron_blob(&bytes))
+}
+
+pub fn is_migration_deferred(user_data: &Path) -> bool {
+    let journal_path = user_data.join(JOURNAL_FILE);
+    fs::read_to_string(&journal_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<MigrationJournal>(&s).ok())
+        .is_some_and(|j| j.state == "deferred")
+}
+
+pub fn record_migration_deferred(user_data: &Path) {
+    let journal_path = user_data.join(JOURNAL_FILE);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let deferred = MigrationJournal {
+        version: "nsh-v1".into(),
+        state: "deferred".into(),
+        migrated_files: Vec::new(),
+        backend: current_backend_name().to_string(),
+        updated_at_ms: now_ms,
+    };
+    if let Ok(serialized) = serde_json::to_string_pretty(&deferred) {
+        let _ = fs::write(&journal_path, serialized);
     }
 }
 
@@ -1014,9 +1170,25 @@ pub fn run_atomic_migration(
         }));
     }
 
-    let legacy_passphrase = explicit_legacy_passphrase
-        .or_else(read_electron_legacy_keychain_password)
-        .unwrap_or_else(|| "peanuts".to_string());
+    let needs_oscrypt_passphrase = candidate_files.iter().any(|file| {
+        fs::read_to_string(file)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .is_some_and(|val| value_has_oscrypt_legacy_blob(&val))
+    });
+    let legacy_passphrase = if let Some(explicit) = explicit_legacy_passphrase {
+        explicit
+    } else if needs_oscrypt_passphrase {
+        match lookup_electron_legacy_keychain_password() {
+            LegacyKeychainLookup::Found(pass) => pass,
+            LegacyKeychainLookup::NotFound => "peanuts".to_string(),
+            LegacyKeychainLookup::AccessDenied(reason) => {
+                return Err(format!("secret migration rolled back safely: {reason}"));
+            }
+        }
+    } else {
+        String::new()
+    };
     let default_iterations = if cfg!(target_os = "macos") { 1003 } else { 1 };
     let (master_key, backend) = load_or_create_master_key(user_data)?;
 
@@ -1037,7 +1209,12 @@ pub fn run_atomic_migration(
         state: "in_progress".into(),
         migrated_files: backed_up
             .iter()
-            .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(String::from))
+            .map(|p| {
+                p.strip_prefix(user_data)
+                    .unwrap_or(p)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
             .collect(),
         backend: backend.clone(),
         updated_at_ms: now_ms,
@@ -1355,5 +1532,126 @@ mod tests {
         let status = inspect_migration_status(dir.path()).unwrap();
         assert!(status.has_legacy_blobs);
         assert_eq!(status.legacy_blob_count, 1);
+    }
+
+    #[test]
+    fn macos_legacy_keychain_lookup_prefers_deepchat_key_and_stops_on_denial() {
+        struct MockProbe {
+            existing: Vec<Option<&'static str>>,
+            response: Result<&'static str, &'static str>,
+            read_calls: Mutex<Vec<Option<String>>>,
+        }
+
+        impl LegacyKeychainProbe for MockProbe {
+            fn exists(&self, _service: &str, account: Option<&str>) -> bool {
+                self.existing.iter().any(|&a| a == account)
+            }
+
+            fn read_password(
+                &self,
+                _service: &str,
+                account: Option<&str>,
+            ) -> Result<String, String> {
+                self.read_calls
+                    .lock()
+                    .unwrap()
+                    .push(account.map(String::from));
+                self.response.map(String::from).map_err(String::from)
+            }
+        }
+
+        let accounts: &[Option<&str>] = &[Some("DeepChat Key"), Some("DeepChat"), None];
+
+        // 1. Standard Electron macOS account ("DeepChat Key") wins first and trims trailing LF.
+        let found_probe = MockProbe {
+            existing: vec![Some("DeepChat Key"), Some("DeepChat"), None],
+            response: Ok("electron-secret-pass\n"),
+            read_calls: Mutex::new(Vec::new()),
+        };
+        assert_eq!(
+            lookup_macos_legacy_keychain_with(&found_probe, "DeepChat Safe Storage", accounts),
+            LegacyKeychainLookup::Found("electron-secret-pass".into())
+        );
+        assert_eq!(
+            *found_probe.read_calls.lock().unwrap(),
+            vec![Some("DeepChat Key".into())]
+        );
+
+        // 2. Access denial on existing "DeepChat Key" stops immediately without spamming prompts.
+        let denied_probe = MockProbe {
+            existing: vec![Some("DeepChat Key"), Some("DeepChat"), None],
+            response: Err("User interaction is not allowed"),
+            read_calls: Mutex::new(Vec::new()),
+        };
+        assert!(matches!(
+            lookup_macos_legacy_keychain_with(&denied_probe, "DeepChat Safe Storage", accounts),
+            LegacyKeychainLookup::AccessDenied(msg) if msg.contains("DeepChat Key")
+        ));
+        assert_eq!(
+            *denied_probe.read_calls.lock().unwrap(),
+            vec![Some("DeepChat Key".into())]
+        );
+
+        // 3. Falls back to "DeepChat" if "DeepChat Key" is absent.
+        let compat_probe = MockProbe {
+            existing: vec![Some("DeepChat")],
+            response: Ok("compat-pass\n"),
+            read_calls: Mutex::new(Vec::new()),
+        };
+        assert_eq!(
+            lookup_macos_legacy_keychain_with(&compat_probe, "DeepChat Safe Storage", accounts),
+            LegacyKeychainLookup::Found("compat-pass".into())
+        );
+        assert_eq!(
+            *compat_probe.read_calls.lock().unwrap(),
+            vec![Some("DeepChat".into())]
+        );
+
+        // 4. Returns NotFound when no entry exists.
+        let empty_probe = MockProbe {
+            existing: vec![],
+            response: Ok("unused"),
+            read_calls: Mutex::new(Vec::new()),
+        };
+        assert_eq!(
+            lookup_macos_legacy_keychain_with(&empty_probe, "DeepChat Safe Storage", accounts),
+            LegacyKeychainLookup::NotFound
+        );
+        assert!(empty_probe.read_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn has_unmigrated_legacy_db_security_blob_checks_enabled_and_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!has_unmigrated_legacy_db_security_blob(dir.path()));
+
+        let iters = if cfg!(target_os = "macos") { 1003 } else { 1 };
+        let legacy_blob = make_electron_v10_blob("db-pass", "pw", iters);
+        let sec_path = dir.path().join("database-security.json");
+
+        // Disabled DB security -> false even if wrappedPassword still exists.
+        fs::write(
+            &sec_path,
+            json!({ "metadata": { "enabled": false, "wrappedPassword": legacy_blob } }).to_string(),
+        )
+        .unwrap();
+        assert!(!has_unmigrated_legacy_db_security_blob(dir.path()));
+
+        // Enabled DB security with legacy v10 blob -> true.
+        fs::write(
+            &sec_path,
+            json!({ "metadata": { "enabled": true, "wrappedPassword": legacy_blob } }).to_string(),
+        )
+        .unwrap();
+        assert!(has_unmigrated_legacy_db_security_blob(dir.path()));
+
+        // Enabled DB security with migrated dcn1 blob -> false.
+        let dcn1_blob = BASE64.encode(encrypt_dcn1(&[0x33u8; 32], "db-pass").unwrap());
+        fs::write(
+            &sec_path,
+            json!({ "metadata": { "enabled": true, "wrappedPassword": dcn1_blob } }).to_string(),
+        )
+        .unwrap();
+        assert!(!has_unmigrated_legacy_db_security_blob(dir.path()));
     }
 }
