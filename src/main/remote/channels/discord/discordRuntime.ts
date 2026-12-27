@@ -17,6 +17,7 @@ import {
   type RemoteDeliverySegment
 } from '../../types'
 import { EndpointOperationQueue } from '../endpointOperationQueue'
+import { chunkMarkdownText } from '../markdownChunks'
 import { RemoteBindingStore, type RemoteDeliveryState } from '../../binding/store'
 import type { DiscordCommandRouteResult } from './commandRouter'
 import { DiscordCommandRouter } from './commandRouter'
@@ -58,29 +59,8 @@ type DiscordProcessedInboundEntry = {
 
 type DiscordRemoteDeliveryState = RemoteDeliveryState<string>
 
-const chunkDiscordText = (text: string, limit: number = DISCORD_OUTBOUND_TEXT_LIMIT): string[] => {
-  const normalized = text.trim() || '(No text output)'
-  if (normalized.length <= limit) {
-    return [normalized]
-  }
-
-  const chunks: string[] = []
-  let remaining = normalized
-
-  while (remaining.length > limit) {
-    const window = remaining.slice(0, limit)
-    const splitIndex = Math.max(window.lastIndexOf('\n\n'), window.lastIndexOf('\n'))
-    const nextIndex = splitIndex > Math.floor(limit * 0.55) ? splitIndex : limit
-    chunks.push(remaining.slice(0, nextIndex).trim())
-    remaining = remaining.slice(nextIndex).trim()
-  }
-
-  if (remaining) {
-    chunks.push(remaining)
-  }
-
-  return chunks
-}
+const chunkDiscordText = (text: string, limit: number = DISCORD_OUTBOUND_TEXT_LIMIT): string[] =>
+  chunkMarkdownText(text.trim() || '(No text output)', limit)
 
 const discordSlashCommands = (): DiscordSlashCommandDefinition[] => {
   const commandsWithArgs = new Set(['pair', 'new', 'use', 'model'])
