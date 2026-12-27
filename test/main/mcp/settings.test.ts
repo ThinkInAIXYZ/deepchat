@@ -354,6 +354,23 @@ describe('McpSettings', () => {
     expect(servers.loopling.customHeaders).toBeUndefined()
   })
 
+  it('adds the disabled HypePaper preset with browser sign-in for existing users', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const helper = new McpSettings()
+    const mcpStore = (helper as any).mcpStore
+
+    mcpStore.set('mcpServers', {})
+
+    const servers = await helper.getMcpServers()
+
+    expect(servers.hypepaper).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://api.hypepaper.app/api/v1/mcp/oauth',
+      enabled: false
+    })
+    expect(servers.hypepaper.customHeaders).toBeUndefined()
+  })
+
   it('adds the disabled Claude-Mem preset with pinned npx stdio arguments', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()
