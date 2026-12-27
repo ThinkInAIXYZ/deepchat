@@ -6,8 +6,10 @@ use crate::schema::{
 };
 use crate::sessions::SessionService;
 use crate::tools::ToolsAndToolchainsService;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use deepchat_storage::StorageRuntime;
 use futures_util::StreamExt;
+use rand::RngCore;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -51,8 +53,12 @@ const EXTERNAL_PRESET_NAMES: &[&str] = &[
     "roam-virtual-office",
     "postey",
     "loopling",
+    "hypepaper",
 ];
 const MAX_MCP_LIST_PAGES: usize = 1000;
+const DEFAULT_MCP_OAUTH_REDIRECT_PORT: u16 = 1456;
+const MCP_OAUTH_REDIRECT_PATH: &str = "/mcp/oauth/callback";
+const MANAGED_PLUGIN_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(6);
 
 struct BraveRateLimiterState {
     monthly_count: u64,
@@ -100,12 +106,20 @@ impl BraveRateLimiter {
     }
 }
 
-/// Returns `true` if the MCP server config belongs to a plugin (either explicitly tagged via
-/// `ownerPluginId` / `source == "plugin"` / `managedByPlugin`, or a known retired/official
-/// DeepChat plugin server name).
-pub fn is_plugin_owned_mcp_config(name: &str, cfg: &Value) -> bool {
+/// Returns `true` if the MCP server config explicitly belongs to a DeepChat plugin via
+/// ownership metadata (`ownerPluginId`, `pluginId`, `source == "plugin"`, `managedByPlugin`,
+/// `env.DEEPCHAT_PLUGIN_ID`) or a verified DeepChat plugin runtime fingerprint in `command`/`args`.
+/// NEVER classifies a server as plugin-owned based solely on its name.
+pub fn is_plugin_owned_mcp_config(_name: &str, cfg: &Value) -> bool {
     if cfg
         .get("ownerPluginId")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return true;
+    }
+    if cfg
+        .get("pluginId")
         .and_then(Value::as_str)
         .is_some_and(|s| !s.trim().is_empty())
     {
@@ -125,23 +139,136 @@ pub fn is_plugin_owned_mcp_config(name: &str, cfg: &Value) -> bool {
     {
         return true;
     }
-    if matches!(name, "cua-driver" | "deepchat/computer-use") {
+    if cfg
+        .pointer("/env/DEEPCHAT_PLUGIN_ID")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+    {
         return true;
     }
-    if matches!(
-        name,
-        "freefall" | "feishu-tools" | "nowledge-mem-connection" | "memcode-connection"
-    ) {
-        let source = cfg.get("source").and_then(Value::as_str).unwrap_or("");
-        if source.is_empty()
-            || source.eq_ignore_ascii_case("plugin")
-            || source.eq_ignore_ascii_case("deepchat")
-            || source.eq_ignore_ascii_case("builtin")
+    has_deepchat_plugin_runtime_fingerprint(cfg)
+}
+
+fn has_deepchat_plugin_runtime_fingerprint(cfg: &Value) -> bool {
+    let mut tokens: Vec<&str> = Vec::new();
+    if let Some(cmd) = cfg.get("command").and_then(Value::as_str) {
+        if !cmd.trim().is_empty() {
+            tokens.push(cmd);
+        }
+    }
+    if let Some(args) = cfg.get("args").and_then(Value::as_array) {
+        for arg in args {
+            if let Some(s) = arg.as_str() {
+                if !s.trim().is_empty() {
+                    tokens.push(s);
+                }
+            }
+        }
+    }
+
+    for raw in tokens {
+        let norm = raw.replace('\\', "/").to_ascii_lowercase();
+        if norm.contains("deepchat freefall.app")
+            || norm.contains("deepchat-freefall")
+            || norm.contains("deepchat-cua")
+        {
+            return true;
+        }
+        if norm.contains("/deepchat/plugins/")
+            || norm.contains("/resources/plugins/")
+            || norm.contains("/core/plugins/")
+            || norm.contains("/plugins/com.deepchat.plugins.")
+            || norm.starts_with("deepchat/plugins/")
+            || norm.starts_with("resources/plugins/")
+            || norm.starts_with("core/plugins/")
+            || norm.starts_with("plugins/com.deepchat.plugins.")
         {
             return true;
         }
     }
     false
+}
+
+fn is_allowed_oauth_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    match parsed.scheme() {
+        "https" => parsed.host_str().is_some(),
+        "http" => parsed.host_str().is_some_and(|h| {
+            let lower = h.to_ascii_lowercase();
+            matches!(lower.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]")
+        }),
+        _ => false,
+    }
+}
+
+fn mcp_oauth_redirect_uri() -> String {
+    let port = std::env::var("DEEPCHAT_MCP_OAUTH_REDIRECT_PORT")
+        .ok()
+        .and_then(|v| v.parse::<u16>().ok())
+        .filter(|&p| p >= 1)
+        .unwrap_or(DEFAULT_MCP_OAUTH_REDIRECT_PORT);
+    format!("http://127.0.0.1:{port}{MCP_OAUTH_REDIRECT_PATH}")
+}
+
+fn generate_oauth_state() -> String {
+    let mut buf = [0u8; 24];
+    rand::thread_rng().fill_bytes(&mut buf);
+    URL_SAFE_NO_PAD.encode(buf)
+}
+
+fn parse_www_authenticate_param(header: &str, target_key: &str) -> Option<String> {
+    let bytes = header.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
+            i += 1;
+        }
+        let key_start = i;
+        while i < bytes.len() && bytes[i] != b'=' && !bytes[i].is_ascii_whitespace() && bytes[i] != b',' {
+            i += 1;
+        }
+        let key = &header[key_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1; // skip '='
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let val = if i < bytes.len() && bytes[i] == b'"' {
+            i += 1;
+            let mut out = String::new();
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    out.push(bytes[i + 1] as char);
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                out.push(bytes[i] as char);
+                i += 1;
+            }
+            out
+        } else {
+            let val_start = i;
+            while i < bytes.len() && bytes[i] != b',' && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            header[val_start..i].to_string()
+        };
+        if key.eq_ignore_ascii_case(target_key) && !val.trim().is_empty() {
+            return Some(val.trim().to_string());
+        }
+    }
+    None
 }
 
 /// Callback injected by `ext/deepchat-native` so `McpAppHost` registers interactive app HTML
@@ -358,6 +485,35 @@ pub struct ManagedPluginMcpServer {
     pub start_mode: String,
 }
 
+#[derive(Debug, Clone)]
+struct PendingMcpOAuthFlow {
+    state: String,
+    code_verifier: String,
+    redirect_uri: String,
+    client_id: String,
+    client_secret: Option<String>,
+    token_endpoint: String,
+    #[allow(dead_code)]
+    authorization_endpoint: String,
+    #[allow(dead_code)]
+    issuer: Option<String>,
+    resource: Option<String>,
+    #[allow(dead_code)]
+    auth_url: String,
+    #[allow(dead_code)]
+    started_at: i64,
+}
+
+#[derive(Debug, Clone)]
+struct DiscoveredOAuthMetadata {
+    issuer: Option<String>,
+    resource: Option<String>,
+    authorization_endpoint: String,
+    token_endpoint: String,
+    registration_endpoint: Option<String>,
+    scopes_supported: Vec<String>,
+}
+
 /// Unified Rust MCP Client & App Host (Phase 4 Wave 5 + Electron 1.2.x Full Parity).
 pub struct McpService {
     storage: Arc<StorageRuntime>,
@@ -371,6 +527,8 @@ pub struct McpService {
     http: reqwest::Client,
     running: AsyncMutex<HashMap<String, RunningServerState>>,
     managed_plugin_servers: Mutex<HashMap<String, ManagedPluginMcpServer>>,
+    discovered_plugin_tools: Mutex<HashMap<String, Vec<Value>>>,
+    plugin_discovery_attempted: Mutex<HashMap<String, String>>,
     app_bindings: Mutex<HashMap<String, McpAppBinding>>,
     app_views: Mutex<HashMap<String, McpAppViewSession>>,
     diagnostics: Mutex<HashMap<String, ServerDiagRecord>>,
@@ -378,6 +536,8 @@ pub struct McpService {
     memory_tokens: Mutex<HashMap<String, String>>,
     memory_credentials: Mutex<HashMap<String, String>>,
     auth_states: Mutex<HashMap<String, String>>,
+    auth_errors: Mutex<HashMap<String, String>>,
+    pending_oauth_flows: Mutex<HashMap<String, PendingMcpOAuthFlow>>,
     enterprise_auth_states: Mutex<HashMap<String, Value>>,
     brave_rate_limiter: Arc<BraveRateLimiter>,
     next_rpc_id: AtomicU64,
@@ -410,6 +570,8 @@ impl McpService {
             http,
             running: AsyncMutex::new(HashMap::new()),
             managed_plugin_servers: Mutex::new(HashMap::new()),
+            discovered_plugin_tools: Mutex::new(HashMap::new()),
+            plugin_discovery_attempted: Mutex::new(HashMap::new()),
             app_bindings: Mutex::new(HashMap::new()),
             app_views: Mutex::new(HashMap::new()),
             diagnostics: Mutex::new(HashMap::new()),
@@ -417,6 +579,8 @@ impl McpService {
             memory_tokens: Mutex::new(HashMap::new()),
             memory_credentials: Mutex::new(HashMap::new()),
             auth_states: Mutex::new(HashMap::new()),
+            auth_errors: Mutex::new(HashMap::new()),
+            pending_oauth_flows: Mutex::new(HashMap::new()),
             enterprise_auth_states: Mutex::new(HashMap::new()),
             brave_rate_limiter: Arc::new(BraveRateLimiter::new()),
             next_rpc_id: AtomicU64::new(1),
@@ -562,7 +726,7 @@ impl McpService {
             .into_iter()
             .collect();
 
-        let mut builtins: Vec<(&str, &str, &str, Value)> = vec![
+        let builtins: Vec<(&str, &str, &str, Value)> = vec![
             (
                 "bochaSearch",
                 "DeepChat内置博查搜索服务",
@@ -623,14 +787,14 @@ impl McpService {
                 "🔍",
                 json!({}),
             ),
+            #[cfg(target_os = "macos")]
+            (
+                "deepchat/apple-server",
+                "DeepChat内置Apple系统集成服务 (仅macOS)",
+                "🍎",
+                json!({}),
+            ),
         ];
-        #[cfg(target_os = "macos")]
-        builtins.push((
-            "deepchat/apple-server",
-            "DeepChat内置Apple系统集成服务 (仅macOS)",
-            "🍎",
-            json!({}),
-        ));
 
         let now = now_ms();
         let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
@@ -809,6 +973,20 @@ impl McpService {
                     "baseUrl": "https://loopling.ai/mcp",
                 }),
             ),
+            (
+                "hypepaper",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "HypePaper MCP: search machine learning papers, look up which method leads a benchmark, read results from papers' tables, find code and follow citations. Sign in with your HypePaper account in the browser (OAuth); no API key needed. The free plan includes monthly credits, and tool calls use them. Docs: https://hypepaper.app/docs/mcp",
+                    "icons": "📄",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://api.hypepaper.app/api/v1/mcp/oauth",
+                }),
+            ),
         ];
 
         let now = now_ms();
@@ -938,9 +1116,6 @@ impl McpService {
             .ok()
             .is_some_and(|g| g.contains_key(name))
         {
-            return true;
-        }
-        if matches!(name, "cua-driver" | "deepchat/computer-use") {
             return true;
         }
         if let Ok(configs) = self.list_server_configs() {
@@ -2268,9 +2443,83 @@ impl McpService {
             .count()
     }
 
+    fn plugin_tools_cache_key(plugin_id: &str, server_id: &str) -> String {
+        format!("plugin_tools:{plugin_id}:{server_id}")
+    }
+
+    fn load_cached_plugin_tools(
+        &self,
+        plugin_id: &str,
+        server_id: &str,
+        expected_binding_hash: &str,
+    ) -> Vec<Value> {
+        let Some(cached) = self.get_mcp_setting(&Self::plugin_tools_cache_key(plugin_id, server_id))
+        else {
+            return Vec::new();
+        };
+        if cached.get("bindingHash").and_then(Value::as_str) != Some(expected_binding_hash) {
+            return Vec::new();
+        }
+        cached
+            .get("tools")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn save_cached_plugin_tools(
+        &self,
+        plugin_id: &str,
+        server_id: &str,
+        binding_hash: &str,
+        tools: &[Value],
+    ) {
+        let _ = self.set_mcp_setting(
+            &Self::plugin_tools_cache_key(plugin_id, server_id),
+            &json!({
+                "bindingHash": binding_hash,
+                "tools": tools,
+                "updatedAt": now_ms(),
+            }),
+        );
+    }
+
+    fn managed_discovery_fingerprint(&self, spec: &ManagedPluginMcpServer) -> String {
+        let binding_hash = Self::compute_binding_hash(&spec.config);
+        let auth_key = format!("plugin:{}:{}", spec.plugin_id, spec.server_id);
+        let has_token = self.load_server_token(&auth_key).is_some();
+        format!("{binding_hash}:auth={has_token}")
+    }
+
     pub fn register_plugin_mcp_server(&self, spec: ManagedPluginMcpServer) {
+        let binding_hash = Self::compute_binding_hash(&spec.config);
+        let server_id = spec.server_id.clone();
+        let prev_hash = self
+            .managed_plugin_servers
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&server_id).map(|s| Self::compute_binding_hash(&s.config)));
+
+        if prev_hash.as_deref() != Some(binding_hash.as_str()) {
+            if let Ok(mut g) = self.plugin_discovery_attempted.lock() {
+                g.remove(&server_id);
+            }
+            if let Ok(mut g) = self.discovered_plugin_tools.lock() {
+                g.remove(&server_id);
+            }
+        }
+
+        if spec.catalog_tools.is_empty() {
+            let cached = self.load_cached_plugin_tools(&spec.plugin_id, &server_id, &binding_hash);
+            if !cached.is_empty() {
+                if let Ok(mut g) = self.discovered_plugin_tools.lock() {
+                    g.insert(server_id.clone(), cached);
+                }
+            }
+        }
+
         if let Ok(mut g) = self.managed_plugin_servers.lock() {
-            g.insert(spec.server_id.clone(), spec);
+            g.insert(server_id, spec);
         }
     }
 
@@ -2286,17 +2535,38 @@ impl McpService {
                 }
             });
         }
+        if !removed.is_empty() {
+            if let Ok(mut g) = self.discovered_plugin_tools.lock() {
+                for sid in &removed {
+                    g.remove(sid);
+                }
+            }
+            if let Ok(mut g) = self.plugin_discovery_attempted.lock() {
+                for sid in &removed {
+                    g.remove(sid);
+                }
+            }
+        }
         removed
     }
 
     pub fn unregister_plugin_mcp_server_by_id(&self, plugin_id: &str, server_id: &str) -> bool {
+        let mut removed = false;
         if let Ok(mut g) = self.managed_plugin_servers.lock() {
             if g.get(server_id).is_some_and(|s| s.plugin_id == plugin_id) {
                 g.remove(server_id);
-                return true;
+                removed = true;
             }
         }
-        false
+        if removed {
+            if let Ok(mut g) = self.discovered_plugin_tools.lock() {
+                g.remove(server_id);
+            }
+            if let Ok(mut g) = self.plugin_discovery_attempted.lock() {
+                g.remove(server_id);
+            }
+        }
+        removed
     }
 
     pub fn get_managed_server_auth_status(&self, plugin_id: &str, server_id: &str) -> Value {
@@ -2310,82 +2580,792 @@ impl McpService {
         self.build_server_auth_status(server_id, &auth_key, &cfg, None)
     }
 
-    pub fn start_managed_server_auth(
+    fn set_auth_error_state(&self, auth_key: &str, err_msg: &str) {
+        if let Ok(mut g) = self.auth_states.lock() {
+            g.insert(auth_key.to_string(), "error".into());
+        }
+        if let Ok(mut g) = self.auth_errors.lock() {
+            g.insert(auth_key.to_string(), err_msg.to_string());
+        }
+    }
+
+    async fn fetch_json_if_ok(&self, url: &str, timeout_secs: u64) -> Option<Value> {
+        if !is_allowed_oauth_url(url) {
+            return None;
+        }
+        let resp = self
+            .http_client(timeout_secs)
+            .get(url)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.json::<Value>().await.ok()
+    }
+
+    async fn discover_mcp_oauth_metadata(
+        &self,
+        base_url: &str,
+        cfg: &Value,
+    ) -> Result<DiscoveredOAuthMetadata, String> {
+        let explicit_auth_ep = cfg
+            .pointer("/authorization/authorizationEndpoint")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|u| is_allowed_oauth_url(u))
+            .map(String::from);
+        let explicit_token_ep = cfg
+            .pointer("/authorization/tokenEndpoint")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|u| is_allowed_oauth_url(u))
+            .map(String::from);
+        let configured_issuer = cfg
+            .pointer("/authorization/authorizationServerIssuer")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let configured_resource = cfg
+            .pointer("/authorization/protectedResourceUrl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+
+        if let (Some(auth_ep), Some(token_ep)) = (explicit_auth_ep, explicit_token_ep) {
+            return Ok(DiscoveredOAuthMetadata {
+                issuer: configured_issuer,
+                resource: configured_resource,
+                authorization_endpoint: auth_ep,
+                token_endpoint: token_ep,
+                registration_endpoint: cfg
+                    .pointer("/authorization/registrationEndpoint")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|u| is_allowed_oauth_url(u))
+                    .map(String::from),
+                scopes_supported: Vec::new(),
+            });
+        }
+
+        let parsed_base = url::Url::parse(base_url)
+            .map_err(|e| format!("Invalid MCP server baseUrl `{base_url}`: {e}"))?;
+        let base_origin = parsed_base.origin().ascii_serialization();
+
+        // Step 1: RFC 9728 Protected Resource Metadata discovery when issuer is not explicitly configured
+        let mut discovered_issuer = configured_issuer.clone();
+        let mut discovered_resource = configured_resource.clone();
+        let mut prm_scopes: Vec<String> = Vec::new();
+
+        if discovered_issuer.is_none() {
+            let resource_probe_url = configured_resource.as_deref().unwrap_or(base_url);
+            let parsed_res = url::Url::parse(resource_probe_url).unwrap_or_else(|_| parsed_base.clone());
+            let res_origin = parsed_res.origin().ascii_serialization();
+            let res_path = parsed_res.path().trim_end_matches('/');
+
+            let mut prm_candidates: Vec<String> = Vec::new();
+            if !res_path.is_empty() && res_path != "/" {
+                prm_candidates.push(format!(
+                    "{res_origin}/.well-known/oauth-protected-resource{res_path}"
+                ));
+            }
+            prm_candidates.push(format!("{res_origin}/.well-known/oauth-protected-resource"));
+
+            let mut prm_json: Option<Value> = None;
+            for cand in &prm_candidates {
+                if let Some(doc) = self.fetch_json_if_ok(cand, 8).await {
+                    if doc
+                        .get("authorization_servers")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty())
+                    {
+                        prm_json = Some(doc);
+                        break;
+                    }
+                }
+            }
+
+            // Fallback: inspect WWW-Authenticate resource_metadata header from a lightweight probe
+            if prm_json.is_none() {
+                if let Ok(resp) = self
+                    .http_client(5)
+                    .get(base_url)
+                    .header("Accept", "application/json")
+                    .send()
+                    .await
+                {
+                    let www_auth = resp
+                        .headers()
+                        .get("www-authenticate")
+                        .and_then(|v| v.to_str().ok())
+                        .map(String::from);
+                    drop(resp);
+                    if let Some(hdr) = www_auth {
+                        if let Some(scope_hdr) = parse_www_authenticate_param(&hdr, "scope") {
+                            prm_scopes = scope_hdr
+                                .split_whitespace()
+                                .map(String::from)
+                                .collect();
+                        }
+                        if let Some(rm_url) = parse_www_authenticate_param(&hdr, "resource_metadata") {
+                            if let Some(doc) = self.fetch_json_if_ok(&rm_url, 8).await {
+                                prm_json = Some(doc);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(doc) = prm_json {
+                if let Some(first_as) = doc
+                    .get("authorization_servers")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.iter().find_map(Value::as_str))
+                    .map(str::trim)
+                    .filter(|u| is_allowed_oauth_url(u))
+                {
+                    discovered_issuer = Some(first_as.to_string());
+                }
+                if discovered_resource.is_none() {
+                    discovered_resource = doc
+                        .get("resource")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
+                }
+                if prm_scopes.is_empty() {
+                    if let Some(arr) = doc.get("scopes_supported").and_then(Value::as_array) {
+                        prm_scopes = arr
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect();
+                    }
+                }
+            }
+        }
+
+        // Step 2: RFC 8414 / OIDC Authorization Server Metadata discovery
+        let mut as_candidates: Vec<String> = Vec::new();
+        let mut push_as_candidates = |issuer_url: &str| {
+            let Ok(u) = url::Url::parse(issuer_url) else {
+                return;
+            };
+            let origin = u.origin().ascii_serialization();
+            let path = u.path().trim_end_matches('/');
+            let list = if !path.is_empty() && path != "/" {
+                vec![
+                    format!("{origin}/.well-known/oauth-authorization-server{path}"),
+                    format!("{origin}/.well-known/openid-configuration{path}"),
+                    format!("{origin}{path}/.well-known/openid-configuration"),
+                    format!("{origin}/.well-known/oauth-authorization-server"),
+                    format!("{origin}/.well-known/openid-configuration"),
+                ]
+            } else {
+                vec![
+                    format!("{origin}/.well-known/oauth-authorization-server"),
+                    format!("{origin}/.well-known/openid-configuration"),
+                ]
+            };
+            for c in list {
+                if !as_candidates.contains(&c) {
+                    as_candidates.push(c);
+                }
+            }
+        };
+
+        if let Some(ref iss) = discovered_issuer {
+            push_as_candidates(iss);
+        }
+        push_as_candidates(&base_origin);
+
+        for cand in &as_candidates {
+            let Some(doc) = self.fetch_json_if_ok(cand, 8).await else {
+                continue;
+            };
+            let Some(auth_ep) = doc
+                .get("authorization_endpoint")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|u| is_allowed_oauth_url(u))
+            else {
+                continue;
+            };
+            let Some(token_ep) = doc
+                .get("token_endpoint")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|u| is_allowed_oauth_url(u))
+            else {
+                continue;
+            };
+            let reg_ep = doc
+                .get("registration_endpoint")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|u| is_allowed_oauth_url(u))
+                .map(String::from);
+            let issuer = doc
+                .get("issuer")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .or(discovered_issuer.clone());
+
+            return Ok(DiscoveredOAuthMetadata {
+                issuer,
+                resource: discovered_resource,
+                authorization_endpoint: auth_ep.to_string(),
+                token_endpoint: token_ep.to_string(),
+                registration_endpoint: reg_ep,
+                scopes_supported: prm_scopes,
+            });
+        }
+
+        Err(format!(
+            "Failed to discover OAuth metadata for `{base_url}`: authorization and token endpoints were not found. Configure OAuth issuer/client settings or use an API key header instead."
+        ))
+    }
+
+    async fn resolve_or_register_oauth_client(
+        &self,
+        auth_key: &str,
+        cfg: &Value,
+        meta: &DiscoveredOAuthMetadata,
+        redirect_uri: &str,
+    ) -> Result<(String, Option<String>), String> {
+        if let Some(cid) = cfg
+            .pointer("/authorization/clientId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let secret = self.load_machine_credential(auth_key, "client_secret");
+            return Ok((cid.to_string(), secret));
+        }
+
+        // Check previously registered dynamic client bound to the same registration endpoint + redirect URI
+        let cache_key = format!("oauth_client:{auth_key}");
+        if let Some(cached) = self.get_mcp_setting(&cache_key) {
+            let same_reg = cached.get("registrationEndpoint").and_then(Value::as_str)
+                == meta.registration_endpoint.as_deref();
+            let same_redir = cached.get("redirectUri").and_then(Value::as_str) == Some(redirect_uri);
+            if same_reg && same_redir {
+                if let Some(cid) = cached
+                    .get("clientId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    let sec = cached
+                        .get("encryptedClientSecret")
+                        .and_then(Value::as_str)
+                        .map(|enc| decrypt_secret(self.master_key.as_ref(), enc))
+                        .filter(|s| !s.is_empty());
+                    return Ok((cid.to_string(), sec));
+                }
+            }
+        }
+
+        // RFC 7591 Dynamic Client Registration
+        if let Some(ref reg_ep) = meta.registration_endpoint {
+            let resp = self
+                .http_client(15)
+                .post(reg_ep)
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/json")
+                .json(&json!({
+                    "client_name": "DeepChat",
+                    "redirect_uris": [redirect_uri],
+                    "grant_types": ["authorization_code", "refresh_token"],
+                    "response_types": ["code"],
+                    "token_endpoint_auth_method": "none",
+                }))
+                .send()
+                .await
+                .map_err(|e| format!("OAuth dynamic client registration failed: {e}"))?;
+            let status = resp.status();
+            let body_text = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                let detail = serde_json::from_str::<Value>(&body_text)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("error_description")
+                            .or_else(|| v.get("error"))
+                            .and_then(Value::as_str)
+                            .map(String::from)
+                    })
+                    .unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
+                return Err(format!("OAuth dynamic client registration rejected: {detail}"));
+            }
+            let body: Value = serde_json::from_str(&body_text)
+                .map_err(|e| format!("Invalid OAuth dynamic client registration JSON: {e}"))?;
+            let client_id = body
+                .get("client_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    "OAuth dynamic client registration response missing client_id".to_string()
+                })?
+                .to_string();
+            let client_secret = body
+                .get("client_secret")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+
+            let mut cache_val = json!({
+                "clientId": client_id,
+                "registrationEndpoint": reg_ep,
+                "redirectUri": redirect_uri,
+                "updatedAt": now_ms(),
+            });
+            if let Some(ref sec) = client_secret {
+                if self.master_key.is_some() {
+                    cache_val["encryptedClientSecret"] =
+                        json!(encrypt_secret(self.master_key.as_ref(), sec));
+                }
+            }
+            let _ = self.set_mcp_setting(&cache_key, &cache_val);
+            return Ok((client_id, client_secret));
+        }
+
+        if let Some(meta_url) = cfg
+            .pointer("/authorization/clientMetadataUrl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|u| is_allowed_oauth_url(u))
+        {
+            return Ok((meta_url.to_string(), None));
+        }
+
+        Err(
+            "OAuth server does not advertise dynamic client registration and no Client ID is configured. Configure a Client ID or provide an API key header instead."
+                .into(),
+        )
+    }
+
+    fn load_machine_credential(&self, server_id: &str, kind: &str) -> Option<String> {
+        let key = Self::credential_key(server_id, kind);
+        if let Ok(g) = self.memory_credentials.lock() {
+            if let Some(v) = g.get(&key) {
+                if !v.is_empty() {
+                    return Some(v.clone());
+                }
+            }
+        }
+        let enc = self
+            .get_mcp_setting(&key)
+            .and_then(|v| v.as_str().map(String::from))?;
+        let plain = decrypt_secret(self.master_key.as_ref(), &enc);
+        if plain.is_empty() { None } else { Some(plain) }
+    }
+
+    async fn start_oauth_flow(
+        &self,
+        auth_key: &str,
+        server_name: &str,
+        cfg: &Value,
+    ) -> Result<Value, String> {
+        let server_type = cfg.get("type").and_then(Value::as_str).unwrap_or("stdio");
+        if server_type != "http" && server_type != "sse" {
+            let msg = format!(
+                "OAuth authentication is only supported for HTTP/SSE MCP servers (`{server_name}` is `{server_type}`)"
+            );
+            self.set_auth_error_state(auth_key, &msg);
+            return Err(msg);
+        }
+        if cfg
+            .pointer("/authorization/mode")
+            .and_then(Value::as_str)
+            .is_some_and(|m| m.eq_ignore_ascii_case("none"))
+        {
+            let msg = "OAuth authentication is disabled for this server (authorization mode is none)."
+                .to_string();
+            self.set_auth_error_state(auth_key, &msg);
+            return Err(msg);
+        }
+        let Some(base_url) = cfg
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|u| is_allowed_oauth_url(u))
+        else {
+            let msg = format!(
+                "MCP server `{server_name}` requires an HTTPS (or loopback HTTP) baseUrl for OAuth sign-in."
+            );
+            self.set_auth_error_state(auth_key, &msg);
+            return Err(msg);
+        };
+
+        let meta = match self.discover_mcp_oauth_metadata(base_url, cfg).await {
+            Ok(m) => m,
+            Err(err) => {
+                if let Ok(mut g) = self.pending_oauth_flows.lock() {
+                    g.remove(auth_key);
+                }
+                self.set_auth_error_state(auth_key, &err);
+                return Err(err);
+            }
+        };
+
+        let redirect_uri = mcp_oauth_redirect_uri();
+        let (client_id, client_secret) = match self
+            .resolve_or_register_oauth_client(auth_key, cfg, &meta, &redirect_uri)
+            .await
+        {
+            Ok(pair) => pair,
+            Err(err) => {
+                if let Ok(mut g) = self.pending_oauth_flows.lock() {
+                    g.remove(auth_key);
+                }
+                self.set_auth_error_state(auth_key, &err);
+                return Err(err);
+            }
+        };
+
+        let (code_verifier, code_challenge) = crate::oauth::generate_pkce_pair();
+        let state = generate_oauth_state();
+
+        let mut auth_url_parsed = url::Url::parse(&meta.authorization_endpoint)
+            .map_err(|e| format!("Invalid OAuth authorization endpoint: {e}"))?;
+        let configured_scopes: Vec<String> = cfg
+            .pointer("/authorization/scopes")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let scopes_str = if !configured_scopes.is_empty() {
+            Some(configured_scopes.join(" "))
+        } else if !meta.scopes_supported.is_empty() {
+            Some(meta.scopes_supported.join(" "))
+        } else {
+            None
+        };
+        {
+            let mut pairs = auth_url_parsed.query_pairs_mut();
+            pairs.append_pair("response_type", "code");
+            pairs.append_pair("client_id", &client_id);
+            pairs.append_pair("redirect_uri", &redirect_uri);
+            pairs.append_pair("code_challenge", &code_challenge);
+            pairs.append_pair("code_challenge_method", "S256");
+            pairs.append_pair("state", &state);
+            if let Some(ref sc) = scopes_str {
+                pairs.append_pair("scope", sc);
+            }
+            if let Some(ref res) = meta.resource {
+                pairs.append_pair("resource", res);
+            }
+        }
+        let auth_url = auth_url_parsed.to_string();
+
+        if let Some(ctx) = self.ctx.get() {
+            if let Err(e) = ctx.host.open_external(&auth_url) {
+                let msg = format!("Failed to open browser for OAuth sign-in: {e}");
+                if let Ok(mut g) = self.pending_oauth_flows.lock() {
+                    g.remove(auth_key);
+                }
+                self.set_auth_error_state(auth_key, &msg);
+                return Err(msg);
+            }
+        }
+
+        let flow = PendingMcpOAuthFlow {
+            state,
+            code_verifier,
+            redirect_uri,
+            client_id,
+            client_secret,
+            token_endpoint: meta.token_endpoint,
+            authorization_endpoint: meta.authorization_endpoint,
+            issuer: meta.issuer,
+            resource: meta.resource,
+            auth_url: auth_url.clone(),
+            started_at: now_ms(),
+        };
+        if let Ok(mut g) = self.pending_oauth_flows.lock() {
+            g.insert(auth_key.to_string(), flow);
+        }
+        if let Ok(mut g) = self.auth_states.lock() {
+            g.insert(auth_key.to_string(), "authenticating".into());
+        }
+        if let Ok(mut g) = self.auth_errors.lock() {
+            g.remove(auth_key);
+        }
+
+        let mut status = self.build_server_auth_status(server_name, auth_key, cfg, None);
+        status["authUrl"] = json!(auth_url);
+        status["started"] = json!(true);
+        Ok(status)
+    }
+
+    async fn complete_oauth_flow(
+        &self,
+        auth_key: &str,
+        server_name: &str,
+        cfg: &Value,
+        callback_url: &str,
+    ) -> Result<Value, String> {
+        let parsed = url::Url::parse(callback_url.trim())
+            .map_err(|e| format!("Invalid callback URL: {e}"))?;
+        let params_map: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
+
+        let pending_opt = self
+            .pending_oauth_flows
+            .lock()
+            .ok()
+            .and_then(|g| g.get(auth_key).cloned());
+        let Some(flow) = pending_opt else {
+            let msg = if let Some(oauth_err) = params_map.get("error") {
+                if let Some(desc) = params_map
+                    .get("error_description")
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    format!("OAuth authorization failed ({oauth_err}): {desc}")
+                } else {
+                    format!("OAuth authorization failed: {oauth_err}")
+                }
+            } else {
+                "No active OAuth authorization session. Start sign-in before submitting a callback URL."
+                    .to_string()
+            };
+            self.set_auth_error_state(auth_key, &msg);
+            return Err(msg);
+        };
+
+        // Handle provider error callback (e.g. access_denied) — clear pending state, never store token!
+        if let Some(oauth_err) = params_map.get("error").filter(|s| !s.trim().is_empty()) {
+            if let Ok(mut g) = self.pending_oauth_flows.lock() {
+                g.remove(auth_key);
+            }
+            let msg = if let Some(desc) = params_map
+                .get("error_description")
+                .filter(|s| !s.trim().is_empty())
+            {
+                format!("OAuth authorization failed ({oauth_err}): {desc}")
+            } else {
+                format!("OAuth authorization failed: {oauth_err}")
+            };
+            self.set_auth_error_state(auth_key, &msg);
+            return Err(msg);
+        }
+
+        // Strictly validate pending state before consuming flow or exchanging code
+        let callback_state = params_map
+            .get("state")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+        match callback_state {
+            None => {
+                let msg = "OAuth callback missing required state parameter".to_string();
+                self.set_auth_error_state(auth_key, &msg);
+                return Err(msg);
+            }
+            Some(s) if s != flow.state => {
+                let msg = "OAuth callback state mismatch".to_string();
+                self.set_auth_error_state(auth_key, &msg);
+                return Err(msg);
+            }
+            Some(_) => {}
+        }
+
+        let Some(code) = params_map
+            .get("code")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        else {
+            let msg = "Callback URL missing authorization code".to_string();
+            self.set_auth_error_state(auth_key, &msg);
+            return Err(msg);
+        };
+
+        if !is_allowed_oauth_url(&flow.token_endpoint) {
+            if let Ok(mut g) = self.pending_oauth_flows.lock() {
+                g.remove(auth_key);
+            }
+            let msg = "OAuth token endpoint is missing or invalid".to_string();
+            self.set_auth_error_state(auth_key, &msg);
+            return Err(msg);
+        }
+
+        // Consume pending flow now so authorization code / state cannot be replayed
+        if let Ok(mut g) = self.pending_oauth_flows.lock() {
+            g.remove(auth_key);
+        }
+
+        // Exchange authorization code for a real access token using PKCE code_verifier
+        let form_body = {
+            let mut form_ser = url::form_urlencoded::Serializer::new(String::new());
+            form_ser.append_pair("grant_type", "authorization_code");
+            form_ser.append_pair("code", code);
+            form_ser.append_pair("redirect_uri", &flow.redirect_uri);
+            form_ser.append_pair("client_id", &flow.client_id);
+            form_ser.append_pair("code_verifier", &flow.code_verifier);
+            if let Some(ref secret) = flow.client_secret {
+                form_ser.append_pair("client_secret", secret);
+            }
+            if let Some(ref res) = flow.resource {
+                form_ser.append_pair("resource", res);
+            }
+            form_ser.finish()
+        };
+
+        let resp = match self
+            .http_client(20)
+            .post(&flow.token_endpoint)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(form_body)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = format!("OAuth token exchange request failed: {e}");
+                self.set_auth_error_state(auth_key, &msg);
+                return Err(msg);
+            }
+        };
+
+        let status_code = resp.status();
+        let body_text = resp.text().await.unwrap_or_default();
+        if !status_code.is_success() {
+            let detail = serde_json::from_str::<Value>(&body_text)
+                .ok()
+                .and_then(|v| {
+                    let err = v.get("error").and_then(Value::as_str);
+                    let desc = v.get("error_description").and_then(Value::as_str);
+                    match (err, desc) {
+                        (Some(e), Some(d)) if !d.is_empty() => Some(format!("{e}: {d}")),
+                        (Some(e), _) => Some(e.to_string()),
+                        (None, Some(d)) if !d.is_empty() => Some(d.to_string()),
+                        _ => None,
+                    }
+                })
+                .unwrap_or_else(|| format!("HTTP {}", status_code.as_u16()));
+            let msg = format!("OAuth token exchange failed: {detail}");
+            self.set_auth_error_state(auth_key, &msg);
+            return Err(msg);
+        }
+
+        let token_body: Value = match serde_json::from_str(&body_text) {
+            Ok(v) => v,
+            Err(e) => {
+                let msg = format!("OAuth token exchange returned invalid JSON: {e}");
+                self.set_auth_error_state(auth_key, &msg);
+                return Err(msg);
+            }
+        };
+        let Some(access_token) = token_body
+            .get("access_token")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            let msg = "OAuth token exchange response missing usable access_token".to_string();
+            self.set_auth_error_state(auth_key, &msg);
+            return Err(msg);
+        };
+
+        let expires_at = token_body
+            .get("expires_in")
+            .and_then(Value::as_i64)
+            .filter(|&secs| secs > 0)
+            .map(|secs| now_ms() + secs * 1000);
+        let mut stored_payload = json!({
+            "accessToken": access_token,
+            "tokenType": token_body
+                .get("token_type")
+                .and_then(Value::as_str)
+                .unwrap_or("Bearer"),
+            "updatedAt": now_ms(),
+        });
+        if let Some(rt) = token_body
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            stored_payload["refreshToken"] = json!(rt);
+        }
+        if let Some(exp) = expires_at {
+            stored_payload["expiresAt"] = json!(exp);
+        }
+        if let Some(sc) = token_body
+            .get("scope")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            stored_payload["scope"] = json!(sc);
+        }
+
+        if let Err(e) = self.save_server_oauth_tokens(auth_key, &stored_payload) {
+            let msg = format!("Failed to persist OAuth token: {e}");
+            self.set_auth_error_state(auth_key, &msg);
+            return Err(msg);
+        }
+
+        if let Ok(mut g) = self.auth_states.lock() {
+            g.remove(auth_key);
+        }
+        if let Ok(mut g) = self.auth_errors.lock() {
+            g.remove(auth_key);
+        }
+
+        Ok(self.build_server_auth_status(server_name, auth_key, cfg, None))
+    }
+
+    pub async fn start_managed_server_auth(
         &self,
         plugin_id: &str,
         server_id: &str,
-        auth_url: Option<&str>,
-    ) -> Value {
+    ) -> Result<Value, String> {
         let auth_key = format!("plugin:{plugin_id}:{server_id}");
-        if let Ok(mut g) = self.auth_states.lock() {
-            g.insert(auth_key.clone(), "authenticating".into());
-        }
         let cfg = self
             .managed_plugin_servers
             .lock()
             .ok()
             .and_then(|g| g.get(server_id).map(|s| s.config.clone()))
-            .unwrap_or_else(|| json!({ "type": "http", "authorization": { "mode": "interactive" } }));
-        let target_url = auth_url
-            .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-            .or_else(|| {
-                cfg.pointer("/authorization/authorizationServerIssuer")
-                    .and_then(Value::as_str)
-                    .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-            })
-            .or_else(|| {
-                cfg.get("baseUrl")
-                    .and_then(Value::as_str)
-                    .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-            });
-        if let (Some(ctx), Some(url)) = (self.ctx.get(), target_url) {
-            let _ = ctx.host.open_external(url);
-        }
-        self.build_server_auth_status(server_id, &auth_key, &cfg, None)
+            .ok_or_else(|| {
+                format!("Managed plugin MCP server `{server_id}` is not registered or enabled")
+            })?;
+        self.start_oauth_flow(&auth_key, server_id, &cfg).await
     }
 
-    pub fn complete_managed_server_auth(
+    pub async fn complete_managed_server_auth(
         &self,
         plugin_id: &str,
         server_id: &str,
         callback_url: &str,
     ) -> Result<Value, String> {
         let auth_key = format!("plugin:{plugin_id}:{server_id}");
-        let parsed =
-            url::Url::parse(callback_url).map_err(|e| format!("Invalid callback URL: {e}"))?;
-        let params_map: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
         let cfg = self
             .managed_plugin_servers
             .lock()
             .ok()
             .and_then(|g| g.get(server_id).map(|s| s.config.clone()))
             .unwrap_or_else(|| json!({ "type": "http", "authorization": { "mode": "interactive" } }));
-        let mut err_opt: Option<String> = None;
-        if let Some(err) = params_map.get("error") {
-            err_opt = Some(
-                params_map
-                    .get("error_description")
-                    .cloned()
-                    .unwrap_or_else(|| err.clone()),
-            );
-            if let Ok(mut g) = self.auth_states.lock() {
-                g.insert(auth_key.clone(), "error".into());
-            }
-        } else if let Some(tok) = params_map
-            .get("access_token")
-            .or_else(|| params_map.get("code"))
-        {
-            let _ = self.save_server_token(&auth_key, tok);
-            if let Ok(mut g) = self.auth_states.lock() {
-                g.remove(&auth_key);
-            }
-        } else {
-            err_opt = Some("Callback URL missing authorization code".into());
-            if let Ok(mut g) = self.auth_states.lock() {
-                g.insert(auth_key.clone(), "error".into());
-            }
+        let status = self
+            .complete_oauth_flow(&auth_key, server_id, &cfg, callback_url)
+            .await?;
+        // Reset previous unauthenticated discovery state so tools can be discovered with the new token
+        if let Ok(mut g) = self.plugin_discovery_attempted.lock() {
+            g.remove(server_id);
         }
-        Ok(self.build_server_auth_status(server_id, &auth_key, &cfg, err_opt))
+        let _ = self.stop_server(server_id).await;
+        Ok(status)
     }
 
     pub async fn logout_managed_server_auth(&self, plugin_id: &str, server_id: &str) -> Value {
@@ -2396,7 +3376,20 @@ impl McpService {
         if let Ok(mut g) = self.auth_states.lock() {
             g.remove(&auth_key);
         }
+        if let Ok(mut g) = self.auth_errors.lock() {
+            g.remove(&auth_key);
+        }
+        if let Ok(mut g) = self.pending_oauth_flows.lock() {
+            g.remove(&auth_key);
+        }
+        if let Ok(mut g) = self.discovered_plugin_tools.lock() {
+            g.remove(server_id);
+        }
+        if let Ok(mut g) = self.plugin_discovery_attempted.lock() {
+            g.remove(server_id);
+        }
         let _ = self.delete_mcp_setting(&format!("oauth:{auth_key}"));
+        let _ = self.delete_mcp_setting(&Self::plugin_tools_cache_key(plugin_id, server_id));
         let _ = self.stop_server(server_id).await;
         let cfg = self
             .managed_plugin_servers
@@ -2455,10 +3448,11 @@ impl McpService {
             .and_then(|g| g.get(server_id).cloned())
             .ok_or_else(|| format!("Managed plugin MCP server `{server_id}` is not registered"))?;
 
+        let binding_hash = Self::compute_binding_hash(&spec.config);
         let identity = McpServerIdentity {
             server_id: format!("plugin:{}:{}", spec.plugin_id, spec.server_id),
             config_generation: 1,
-            binding_hash: Self::compute_binding_hash(&spec.config),
+            binding_hash: binding_hash.clone(),
         };
         let server_type = spec
             .config
@@ -2475,15 +3469,40 @@ impl McpService {
                     .await?
             }
         };
-        let tool_count = state.tools.len();
+        let discovered = state.tools.clone();
+        let tool_count = discovered.len();
         let era_diag = match state.era {
             NegotiatedProtocolEra::LegacySse => "legacy",
             _ => "modern",
         };
-        self.running
-            .lock()
-            .await
-            .insert(spec.server_id.clone(), state);
+        {
+            let mut guard = self.running.lock().await;
+            if let Some(existing) = guard.get(&spec.server_id) {
+                let existing_count = existing.tools.len();
+                drop(guard);
+                if let Some(stdio_arc) = state.stdio {
+                    let mut handle = stdio_arc.lock().await;
+                    handle.terminate().await;
+                }
+                return Ok(existing_count);
+            }
+            guard.insert(spec.server_id.clone(), state);
+        }
+        if !discovered.is_empty() {
+            if let Ok(mut g) = self.discovered_plugin_tools.lock() {
+                g.insert(spec.server_id.clone(), discovered.clone());
+            }
+            self.save_cached_plugin_tools(
+                &spec.plugin_id,
+                &spec.server_id,
+                &binding_hash,
+                &discovered,
+            );
+        }
+        let fp = self.managed_discovery_fingerprint(&spec);
+        if let Ok(mut g) = self.plugin_discovery_attempted.lock() {
+            g.insert(spec.server_id.clone(), fp);
+        }
         self.record_diag(&spec.server_id, |d| {
             d.connection_state = "running".into();
             d.lifecycle_status = "connected".into();
@@ -2492,6 +3511,298 @@ impl McpService {
         });
         self.emit_server_status(&spec.server_id, "connected", true, Some("on-demand"), None, None);
         Ok(tool_count)
+    }
+
+    fn managed_servers_needing_discovery(&self) -> Vec<ManagedPluginMcpServer> {
+        let managed_snapshot = self
+            .managed_plugin_servers
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let discovered_snapshot = self
+            .discovered_plugin_tools
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let attempted_snapshot = self
+            .plugin_discovery_attempted
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let running_with_tools: HashSet<String> = self
+            .running
+            .try_lock()
+            .map(|g| {
+                g.iter()
+                    .filter(|(_, st)| !st.tools.is_empty())
+                    .map(|(k, _)| k.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut out = Vec::new();
+        for (sid, spec) in managed_snapshot {
+            if !spec.catalog_tools.is_empty() {
+                continue;
+            }
+            if running_with_tools.contains(&sid) {
+                continue;
+            }
+            if discovered_snapshot
+                .get(&sid)
+                .is_some_and(|v| !v.is_empty())
+            {
+                continue;
+            }
+            let fp = self.managed_discovery_fingerprint(&spec);
+            if attempted_snapshot.get(&sid).map(String::as_str) == Some(fp.as_str()) {
+                continue;
+            }
+            out.push(spec);
+        }
+        out.sort_by(|a, b| a.server_id.cmp(&b.server_id));
+        out
+    }
+
+    /// Discovers tools for a registered managed plugin server that lacks a static catalog,
+    /// caching and persisting the result for subsequent chat turns and restarts.
+    pub async fn discover_managed_server_tools_if_needed(
+        &self,
+        server_id: &str,
+    ) -> Result<usize, String> {
+        let Some(spec) = self
+            .managed_plugin_servers
+            .lock()
+            .ok()
+            .and_then(|g| g.get(server_id).cloned())
+        else {
+            return Err(format!("Managed plugin MCP server `{server_id}` is not registered"));
+        };
+        if !spec.catalog_tools.is_empty() {
+            return Ok(spec.catalog_tools.len());
+        }
+        let fp = self.managed_discovery_fingerprint(&spec);
+        let res = match tokio::time::timeout(
+            MANAGED_PLUGIN_DISCOVERY_TIMEOUT,
+            self.ensure_managed_server_started(server_id),
+        )
+        .await
+        {
+            Ok(inner) => inner,
+            Err(_) => Err(format!(
+                "Timed out discovering tools for plugin MCP server `{server_id}`"
+            )),
+        };
+        if let Ok(mut g) = self.plugin_discovery_attempted.lock() {
+            g.insert(server_id.to_string(), fp);
+        }
+        if let Err(ref err) = res {
+            self.record_diag(server_id, |d| {
+                d.last_error = Some(redact_sensitive_text(err));
+            });
+        }
+        res
+    }
+
+    /// Forces a fresh tool discovery pass (e.g., after OAuth authentication or config update).
+    pub async fn refresh_managed_server_tools(&self, server_id: &str) -> Result<usize, String> {
+        if let Ok(mut g) = self.plugin_discovery_attempted.lock() {
+            g.remove(server_id);
+        }
+        let _ = self.stop_server(server_id).await;
+        self.discover_managed_server_tools_if_needed(server_id).await
+    }
+
+    pub async fn discover_missing_managed_plugin_tools(&self) {
+        let candidates = self.managed_servers_needing_discovery();
+        for spec in candidates {
+            let _ = self
+                .discover_managed_server_tools_if_needed(&spec.server_id)
+                .await;
+        }
+    }
+
+    /// Ephemeral probe used only when `list_active_tool_definitions_for_chat_sync` runs inside a
+    /// `current_thread` Tokio runtime (where `block_in_place` is unsupported). Terminates any
+    /// temporary stdio child before returning so no I/O handle outlives the temporary runtime.
+    async fn probe_missing_managed_plugin_tools_ephemeral(&self) {
+        let candidates = self.managed_servers_needing_discovery();
+        for spec in candidates {
+            let binding_hash = Self::compute_binding_hash(&spec.config);
+            let fp = self.managed_discovery_fingerprint(&spec);
+            let identity = McpServerIdentity {
+                server_id: format!("plugin:{}:{}", spec.plugin_id, spec.server_id),
+                config_generation: 1,
+                binding_hash: binding_hash.clone(),
+            };
+            let server_type = spec
+                .config
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("stdio");
+            let probe_res: Result<Vec<Value>, String> = match tokio::time::timeout(
+                MANAGED_PLUGIN_DISCOVERY_TIMEOUT,
+                async {
+                    if server_type == "http" || server_type == "sse" {
+                        self.probe_remote_tools_ephemeral(&spec.server_id, &spec.config, &identity)
+                            .await
+                    } else {
+                        let state = self
+                            .start_stdio_server(&spec.server_id, &spec.config, identity.clone())
+                            .await?;
+                        let tools = state.tools;
+                        if let Some(stdio_arc) = state.stdio {
+                            let mut handle = stdio_arc.lock().await;
+                            handle.terminate().await;
+                        }
+                        Ok(tools)
+                    }
+                },
+            )
+            .await
+            {
+                Ok(inner) => inner,
+                Err(_) => Err(format!(
+                    "Timed out discovering tools for plugin MCP server `{}`",
+                    spec.server_id
+                )),
+            };
+            if let Ok(mut g) = self.plugin_discovery_attempted.lock() {
+                g.insert(spec.server_id.clone(), fp);
+            }
+            match probe_res {
+                Ok(tools) if !tools.is_empty() => {
+                    if let Ok(mut g) = self.discovered_plugin_tools.lock() {
+                        g.insert(spec.server_id.clone(), tools.clone());
+                    }
+                    self.save_cached_plugin_tools(
+                        &spec.plugin_id,
+                        &spec.server_id,
+                        &binding_hash,
+                        &tools,
+                    );
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    self.record_diag(&spec.server_id, |d| {
+                        d.last_error = Some(redact_sensitive_text(&err));
+                    });
+                }
+            }
+        }
+    }
+
+    async fn probe_remote_tools_ephemeral(
+        &self,
+        name: &str,
+        cfg: &Value,
+        identity: &McpServerIdentity,
+    ) -> Result<Vec<Value>, String> {
+        let base_url = cfg
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+            .ok_or_else(|| format!("Remote MCP server `{name}` has invalid baseUrl"))?;
+        let mut headers: HashMap<String, String> = HashMap::new();
+        if let Some(hmap) = cfg.get("customHeaders").and_then(Value::as_object) {
+            for (k, v) in hmap {
+                if let Some(s) = v.as_str() {
+                    headers.insert(k.clone(), s.to_string());
+                }
+            }
+        }
+        if !headers.keys().any(|k| k.eq_ignore_ascii_case("authorization")) {
+            if let Some(token) = self.load_server_token(&identity.server_id) {
+                headers.insert("Authorization".into(), format!("Bearer {token}"));
+            }
+        }
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|e| format!("Failed building probe HTTP client: {e}"))?;
+
+        let init_body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "DeepChat", "version": "1.2.1" }
+            }
+        });
+        let mut init_req = client
+            .post(base_url)
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json");
+        for (k, v) in &headers {
+            init_req = init_req.header(k, v);
+        }
+        let init_resp = init_req
+            .json(&init_body)
+            .send()
+            .await
+            .map_err(|e| format!("Remote MCP probe init failed: {e}"))?;
+        if !init_resp.status().is_success() {
+            return Err(format!(
+                "Remote MCP probe init HTTP {}",
+                init_resp.status().as_u16()
+            ));
+        }
+        let session_id = init_resp
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+            .map(String::from);
+        let _ = read_rpc_http_response(init_resp, 1).await;
+
+        let mut all_tools = Vec::new();
+        let mut seen_cursors = HashSet::new();
+        let mut cursor: Option<String> = None;
+        let mut rpc_id = 2u64;
+        for _ in 0..MAX_MCP_LIST_PAGES {
+            let params = match &cursor {
+                Some(c) => json!({ "cursor": c }),
+                None => json!({}),
+            };
+            let mut req = client
+                .post(base_url)
+                .header("Accept", "application/json, text/event-stream")
+                .header("Content-Type", "application/json");
+            if let Some(ref sid) = session_id {
+                req = req.header("Mcp-Session-Id", sid);
+            }
+            for (k, v) in &headers {
+                req = req.header(k, v);
+            }
+            let resp = req
+                .json(&json!({ "jsonrpc": "2.0", "id": rpc_id, "method": "tools/list", "params": params }))
+                .send()
+                .await
+                .map_err(|e| format!("Remote MCP probe tools/list failed: {e}"))?;
+            if !resp.status().is_success() {
+                break;
+            }
+            let Ok(res) = read_rpc_http_response(resp, rpc_id).await else {
+                break;
+            };
+            rpc_id += 1;
+            if let Some(arr) = res.get("tools").and_then(Value::as_array) {
+                all_tools.extend(arr.iter().cloned());
+            }
+            let next_cursor = res
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            match next_cursor {
+                Some(nc) if seen_cursors.insert(nc.clone()) => cursor = Some(nc),
+                _ => break,
+            }
+        }
+        Ok(extract_validated_tools(&json!({ "tools": all_tools })))
     }
 
     /// Invokes a tool on a registered plugin-managed MCP server, starting it on demand if needed.
@@ -2534,6 +3845,7 @@ impl McpService {
 
     /// Lists all active MCP tools formatted for `NativeLlmEngine` chat completions.
     pub async fn list_active_tool_definitions_for_chat(&self) -> Vec<ToolDefinition> {
+        self.discover_missing_managed_plugin_tools().await;
         let mcp_enabled = self.get_mcp_enabled_sync();
         let running = self.running.lock().await;
         let managed_snapshot = self
@@ -2541,10 +3853,40 @@ impl McpService {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default();
-        Self::collect_chat_tools(&running, &managed_snapshot, mcp_enabled)
+        let discovered_snapshot = self
+            .discovered_plugin_tools
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        Self::collect_chat_tools(&running, &managed_snapshot, &discovered_snapshot, mcp_enabled)
     }
 
     pub fn list_active_tool_definitions_for_chat_sync(&self) -> Vec<ToolDefinition> {
+        if !self.managed_servers_needing_discovery().is_empty() {
+            match tokio::runtime::Handle::try_current() {
+                Ok(handle)
+                    if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
+                {
+                    tokio::task::block_in_place(|| {
+                        handle.block_on(self.discover_missing_managed_plugin_tools());
+                    });
+                }
+                _ => {
+                    std::thread::scope(|scope| {
+                        let _ = scope
+                            .spawn(|| {
+                                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                                    .enable_all()
+                                    .build()
+                                {
+                                    rt.block_on(self.probe_missing_managed_plugin_tools_ephemeral());
+                                }
+                            })
+                            .join();
+                    });
+                }
+            }
+        }
         let mcp_enabled = self.get_mcp_enabled_sync();
         let running_opt = self.running.try_lock().ok();
         let managed_snapshot = self
@@ -2552,15 +3894,26 @@ impl McpService {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default();
+        let discovered_snapshot = self
+            .discovered_plugin_tools
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
         match running_opt {
-            Some(running) => Self::collect_chat_tools(&running, &managed_snapshot, mcp_enabled),
-            None => Self::collect_managed_chat_tools(None, &managed_snapshot),
+            Some(running) => Self::collect_chat_tools(
+                &running,
+                &managed_snapshot,
+                &discovered_snapshot,
+                mcp_enabled,
+            ),
+            None => Self::collect_managed_chat_tools(None, &managed_snapshot, &discovered_snapshot),
         }
     }
 
     fn collect_chat_tools(
         running: &HashMap<String, RunningServerState>,
         managed: &HashMap<String, ManagedPluginMcpServer>,
+        discovered: &HashMap<String, Vec<Value>>,
         mcp_enabled: bool,
     ) -> Vec<ToolDefinition> {
         let mut out = Vec::new();
@@ -2591,13 +3944,18 @@ impl McpService {
                 }
             }
         }
-        out.extend(Self::collect_managed_chat_tools(Some(running), managed));
+        out.extend(Self::collect_managed_chat_tools(
+            Some(running),
+            managed,
+            discovered,
+        ));
         out
     }
 
     fn collect_managed_chat_tools(
         running: Option<&HashMap<String, RunningServerState>>,
         managed: &HashMap<String, ManagedPluginMcpServer>,
+        discovered: &HashMap<String, Vec<Value>>,
     ) -> Vec<ToolDefinition> {
         let mut out = Vec::new();
         let mut server_ids: Vec<&String> = managed.keys().collect();
@@ -2610,7 +3968,10 @@ impl McpService {
                 .and_then(|r| r.get(sid))
                 .map(|st| &st.tools)
                 .filter(|v| !v.is_empty());
-            let source_tools = live_tools.unwrap_or(&spec.catalog_tools);
+            let cached_tools = discovered.get(sid).filter(|v| !v.is_empty());
+            let source_tools = live_tools
+                .or(cached_tools)
+                .unwrap_or(&spec.catalog_tools);
             for t in source_tools {
                 let orig_name = t.get("name").and_then(Value::as_str).unwrap_or("");
                 if orig_name.is_empty() {
@@ -2647,43 +4008,67 @@ impl McpService {
         out
     }
 
+    fn find_managed_tool_route(
+        &self,
+        server_name: Option<&str>,
+        tool_name: &str,
+    ) -> Option<(String, String)> {
+        let managed = self.managed_plugin_servers.lock().ok()?;
+        let discovered = self
+            .discovered_plugin_tools
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        if let Some(sname) = server_name.filter(|s| !s.is_empty()) {
+            if let Some(spec) = managed.get(sname) {
+                let orig = spec
+                    .tool_prefix
+                    .as_deref()
+                    .and_then(|p| tool_name.strip_prefix(p))
+                    .unwrap_or(tool_name);
+                return Some((spec.server_id.clone(), orig.to_string()));
+            }
+        }
+        for spec in managed.values() {
+            if let Some(prefix) = &spec.tool_prefix {
+                if let Some(orig) = tool_name.strip_prefix(prefix.as_str()) {
+                    return Some((spec.server_id.clone(), orig.to_string()));
+                }
+            } else {
+                let in_catalog = spec
+                    .catalog_tools
+                    .iter()
+                    .any(|t| t.get("name").and_then(Value::as_str) == Some(tool_name));
+                let in_discovered = discovered.get(&spec.server_id).is_some_and(|tools| {
+                    tools
+                        .iter()
+                        .any(|t| t.get("name").and_then(Value::as_str) == Some(tool_name))
+                });
+                if in_catalog || in_discovered {
+                    return Some((spec.server_id.clone(), tool_name.to_string()));
+                }
+            }
+        }
+        None
+    }
+
     /// Invokes an MCP tool from the chat agent loop; checks plugin-managed `onDemand` servers
-    /// first, then searches running servers when `server_name` is `None`.
+    /// first (lazily discovering uncataloged plugin servers if needed), then searches running
+    /// servers when `server_name` is `None`.
     pub async fn call_tool_for_chat(
         &self,
         server_name: Option<&str>,
         tool_name: &str,
         args: &Value,
     ) -> Result<Value, String> {
-        let managed_match: Option<(String, String)> = {
-            let managed = self.managed_plugin_servers.lock().ok();
-            managed.and_then(|g| {
-                if let Some(sname) = server_name.filter(|s| !s.is_empty()) {
-                    if let Some(spec) = g.get(sname) {
-                        let orig = spec
-                            .tool_prefix
-                            .as_deref()
-                            .and_then(|p| tool_name.strip_prefix(p))
-                            .unwrap_or(tool_name);
-                        return Some((spec.server_id.clone(), orig.to_string()));
-                    }
-                }
-                for spec in g.values() {
-                    if let Some(prefix) = &spec.tool_prefix {
-                        if let Some(orig) = tool_name.strip_prefix(prefix.as_str()) {
-                            return Some((spec.server_id.clone(), orig.to_string()));
-                        }
-                    } else if spec
-                        .catalog_tools
-                        .iter()
-                        .any(|t| t.get("name").and_then(Value::as_str) == Some(tool_name))
-                    {
-                        return Some((spec.server_id.clone(), tool_name.to_string()));
-                    }
-                }
-                None
-            })
-        };
+        let mut managed_match = self.find_managed_tool_route(server_name, tool_name);
+        if managed_match.is_none()
+            && server_name.is_none()
+            && !self.managed_servers_needing_discovery().is_empty()
+        {
+            self.discover_missing_managed_plugin_tools().await;
+            managed_match = self.find_managed_tool_route(None, tool_name);
+        }
 
         if let Some((sid, orig_name)) = managed_match {
             return self
@@ -3354,20 +4739,43 @@ impl McpService {
         self.set_mcp_setting(&format!("oauth:{server_id}"), &json!(enc))
     }
 
+    fn save_server_oauth_tokens(&self, server_id: &str, payload: &Value) -> Result<(), String> {
+        let serialized = payload.to_string();
+        self.save_server_token(server_id, &serialized)
+    }
+
     pub fn load_server_token(&self, server_id: &str) -> Option<String> {
         if server_id.is_empty() {
             return None;
         }
-        if let Ok(g) = self.memory_tokens.lock() {
-            if let Some(t) = g.get(server_id) {
-                return Some(t.clone());
+        let raw = if let Ok(g) = self.memory_tokens.lock() {
+            g.get(server_id).cloned()
+        } else {
+            None
+        }
+        .or_else(|| {
+            let val: String = self
+                .get_mcp_setting(&format!("oauth:{server_id}"))
+                .and_then(|v| v.as_str().map(String::from))?;
+            let plain = decrypt_secret(self.master_key.as_ref(), &val);
+            if plain.is_empty() { None } else { Some(plain) }
+        })?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.starts_with('{') {
+            if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+                return parsed
+                    .get("accessToken")
+                    .or_else(|| parsed.get("access_token"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
             }
         }
-        let val: String = self
-            .get_mcp_setting(&format!("oauth:{server_id}"))
-            .and_then(|v| v.as_str().map(String::from))?;
-        let plain = decrypt_secret(self.master_key.as_ref(), &val);
-        if plain.is_empty() { None } else { Some(plain) }
+        Some(trimmed.to_string())
     }
 
     fn compute_auth_state(&self, server_id: &str, cfg: &Value) -> &'static str {
@@ -3421,6 +4829,16 @@ impl McpService {
         } else {
             "none"
         };
+        let effective_error = error.or_else(|| {
+            if state == "error" {
+                self.auth_errors
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.get(server_id).cloned())
+            } else {
+                None
+            }
+        });
         let mut status = json!({
             "serverName": server_name,
             "serverId": server_id,
@@ -3431,7 +4849,7 @@ impl McpService {
             "persistent": self.master_key.is_some(),
             "mode": mode,
         });
-        if let Some(err) = error {
+        if let Some(err) = effective_error {
             status["error"] = json!(err);
         }
         status
@@ -3953,12 +5371,20 @@ impl McpService {
                     .lock()
                     .map(|g| g.keys().cloned().collect())
                     .unwrap_or_default();
+                let plugin_db_names: HashSet<String> = self
+                    .list_server_configs()
+                    .map(|cfgs| {
+                        cfgs.into_iter()
+                            .filter(|(n, c)| is_plugin_owned_mcp_config(n, c))
+                            .map(|(n, _)| n)
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let running = self.running.lock().await;
                 let clients: Vec<Value> = running
                     .values()
                     .filter(|s| {
-                        !managed_names.contains(&s.name)
-                            && !matches!(s.name.as_str(), "cua-driver" | "deepchat/computer-use")
+                        !managed_names.contains(&s.name) && !plugin_db_names.contains(&s.name)
                     })
                     .map(|s| {
                         let tools: Vec<Value> = s
@@ -4579,29 +6005,31 @@ impl McpService {
                     Ok(None) => return Some(Err(format!("MCP server not found: {sid}"))),
                     Err(e) => return Some(Err(e)),
                 };
-                if let Ok(mut g) = self.auth_states.lock() {
-                    g.insert(sid.to_string(), "authenticating".into());
-                }
-                // Best-effort open authorization URL if issuer is configured
-                if let Some(issuer) = cfg
-                    .pointer("/authorization/authorizationServerIssuer")
-                    .and_then(Value::as_str)
-                    .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
-                {
-                    if let Some(ctx) = self.ctx.get() {
-                        let _ = ctx.host.open_external(issuer);
+                match self.start_oauth_flow(sid, &sname, &cfg).await {
+                    Ok(status) => {
+                        self.emit(
+                            "mcp.server.auth.changed",
+                            json!({
+                                "serverName": sname,
+                                "status": status,
+                                "version": self.next_version(),
+                            }),
+                        );
+                        Some(Ok(json!({ "status": status })))
+                    }
+                    Err(e) => {
+                        let status = self.build_server_auth_status(&sname, sid, &cfg, Some(e.clone()));
+                        self.emit(
+                            "mcp.server.auth.changed",
+                            json!({
+                                "serverName": sname,
+                                "status": status,
+                                "version": self.next_version(),
+                            }),
+                        );
+                        Some(Err(e))
                     }
                 }
-                let status = self.build_server_auth_status(&sname, sid, &cfg, None);
-                self.emit(
-                    "mcp.server.auth.changed",
-                    json!({
-                        "serverName": sname,
-                        "status": status,
-                        "version": self.next_version(),
-                    }),
-                );
-                Some(Ok(json!({ "status": status })))
             }
             "mcp.completeServerAuthFromCallbackUrl" => {
                 let sid = input.get("serverId").and_then(Value::as_str).unwrap_or("");
@@ -4614,48 +6042,31 @@ impl McpService {
                     Ok(None) => return Some(Err(format!("MCP server not found: {sid}"))),
                     Err(e) => return Some(Err(e)),
                 };
-                let parsed = url::Url::parse(callback_url)
-                    .map_err(|e| format!("Invalid callback URL: {e}"));
-                let parsed = match parsed {
-                    Ok(u) => u,
-                    Err(e) => return Some(Err(e)),
-                };
-                let params_map: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
-                let mut err_opt: Option<String> = None;
-                if let Some(err) = params_map.get("error") {
-                    err_opt = Some(
-                        params_map
-                            .get("error_description")
-                            .cloned()
-                            .unwrap_or_else(|| err.clone()),
-                    );
-                    if let Ok(mut g) = self.auth_states.lock() {
-                        g.insert(sid.to_string(), "error".into());
+                match self.complete_oauth_flow(sid, &sname, &cfg, callback_url).await {
+                    Ok(status) => {
+                        self.emit(
+                            "mcp.server.auth.changed",
+                            json!({
+                                "serverName": sname,
+                                "status": status,
+                                "version": self.next_version(),
+                            }),
+                        );
+                        Some(Ok(json!({ "status": status })))
                     }
-                } else if let Some(tok) = params_map
-                    .get("access_token")
-                    .or_else(|| params_map.get("code"))
-                {
-                    let _ = self.save_server_token(sid, tok);
-                    if let Ok(mut g) = self.auth_states.lock() {
-                        g.remove(sid);
-                    }
-                } else {
-                    err_opt = Some("Callback URL missing authorization code".into());
-                    if let Ok(mut g) = self.auth_states.lock() {
-                        g.insert(sid.to_string(), "error".into());
+                    Err(e) => {
+                        let status = self.build_server_auth_status(&sname, sid, &cfg, Some(e.clone()));
+                        self.emit(
+                            "mcp.server.auth.changed",
+                            json!({
+                                "serverName": sname,
+                                "status": status,
+                                "version": self.next_version(),
+                            }),
+                        );
+                        Some(Err(e))
                     }
                 }
-                let status = self.build_server_auth_status(&sname, sid, &cfg, err_opt);
-                self.emit(
-                    "mcp.server.auth.changed",
-                    json!({
-                        "serverName": sname,
-                        "status": status,
-                        "version": self.next_version(),
-                    }),
-                );
-                Some(Ok(json!({ "status": status })))
             }
             "mcp.logoutServerAuth" => {
                 let sid = input.get("serverId").and_then(Value::as_str).unwrap_or("");
@@ -4668,6 +6079,12 @@ impl McpService {
                     g.remove(sid);
                 }
                 if let Ok(mut g) = self.auth_states.lock() {
+                    g.remove(sid);
+                }
+                if let Ok(mut g) = self.auth_errors.lock() {
+                    g.remove(sid);
+                }
+                if let Ok(mut g) = self.pending_oauth_flows.lock() {
                     g.remove(sid);
                 }
                 let _ = self.delete_mcp_setting(&format!("oauth:{sid}"));
@@ -6194,25 +7611,70 @@ mod tests {
 
     #[test]
     fn is_plugin_owned_mcp_config_detects_plugin_and_legacy_entries() {
+        // Explicit plugin ownership metadata
         assert!(is_plugin_owned_mcp_config(
             "custom-name",
             &json!({ "ownerPluginId": "com.example.plugin", "type": "stdio" })
+        ));
+        assert!(is_plugin_owned_mcp_config(
+            "custom-name",
+            &json!({ "pluginId": "com.deepchat.plugins.feishu", "type": "stdio" })
         ));
         assert!(is_plugin_owned_mcp_config(
             "another-name",
             &json!({ "source": "plugin", "type": "http" })
         ));
         assert!(is_plugin_owned_mcp_config(
-            "cua-driver",
-            &json!({ "type": "stdio", "command": "/path/cua-driver" })
+            "another-name",
+            &json!({ "source": "PLUGIN", "type": "http" })
         ));
         assert!(is_plugin_owned_mcp_config(
-            "deepchat/computer-use",
-            &json!({ "type": "inmemory" })
+            "flag-managed",
+            &json!({ "managedByPlugin": true, "type": "stdio" })
+        ));
+        assert!(is_plugin_owned_mcp_config(
+            "env-tagged",
+            &json!({ "type": "stdio", "command": "node", "env": { "DEEPCHAT_PLUGIN_ID": "com.deepchat.plugins.feishu" } })
+        ));
+
+        // Verified DeepChat plugin runtime fingerprints in command/args
+        assert!(is_plugin_owned_mcp_config(
+            "cua-driver",
+            &json!({ "type": "stdio", "command": "/Applications/DeepChat.app/Contents/Resources/plugins/cua/cua-driver" })
+        ));
+        assert!(is_plugin_owned_mcp_config(
+            "freefall",
+            &json!({ "type": "stdio", "command": "/Applications/DeepChat.app/Contents/Helpers/DeepChat Freefall.app/Contents/MacOS/deepchat-freefall" })
         ));
         assert!(is_plugin_owned_mcp_config(
             "feishu-tools",
-            &json!({ "type": "stdio", "command": "node" })
+            &json!({ "type": "stdio", "command": "node", "args": ["/Users/me/Library/Application Support/DeepChat/plugins/com.deepchat.plugins.feishu/mcp/serve.mjs"] })
+        ));
+
+        // Custom user servers MUST NEVER be classified as plugin-owned by name alone!
+        assert!(!is_plugin_owned_mcp_config(
+            "feishu-tools",
+            &json!({ "type": "stdio", "command": "/usr/local/bin/my-feishu-tools", "args": [] })
+        ));
+        assert!(!is_plugin_owned_mcp_config(
+            "feishu-tools",
+            &json!({ "type": "stdio", "command": "npx", "args": ["-y", "some-feishu-mcp"] })
+        ));
+        assert!(!is_plugin_owned_mcp_config(
+            "cua-driver",
+            &json!({ "type": "stdio", "command": "/usr/local/bin/cua-driver" })
+        ));
+        assert!(!is_plugin_owned_mcp_config(
+            "deepchat/computer-use",
+            &json!({ "type": "inmemory" })
+        ));
+        assert!(!is_plugin_owned_mcp_config(
+            "freefall",
+            &json!({ "type": "stdio", "command": "node", "args": ["my-freefall.js"] })
+        ));
+        assert!(!is_plugin_owned_mcp_config(
+            "memcode-connection",
+            &json!({ "type": "http", "baseUrl": "https://example.com/mcp" })
         ));
         assert!(!is_plugin_owned_mcp_config(
             "bochaSearch",
@@ -6227,13 +7689,15 @@ mod tests {
     #[tokio::test]
     async fn plugin_owned_servers_are_isolated_from_listing_and_mutation_routes() {
         let tmp = tempfile::tempdir().unwrap();
-        // Seed legacy mcp-settings.json with both a user server and legacy plugin servers
+        // Seed legacy mcp-settings.json with genuine plugin entries, a regular user server,
+        // AND a custom user stdio server that happens to be named `feishu-tools`.
         std::fs::write(
             tmp.path().join("mcp-settings.json"),
             serde_json::to_string(&json!({
                 "mcpServers": {
-                    "cua-driver": { "type": "stdio", "command": "/old/cua-driver", "enabled": true },
+                    "cua-driver": { "type": "stdio", "command": "/Applications/DeepChat.app/Contents/Resources/plugins/cua/cua-driver", "enabled": true },
                     "plugin-tagged": { "type": "http", "baseUrl": "https://p.example/mcp", "ownerPluginId": "com.deepchat.plugins.memcode" },
+                    "feishu-tools": { "type": "stdio", "command": "/usr/local/bin/my-feishu-tools", "args": [], "enabled": false },
                     "user-fs": { "type": "stdio", "command": "npx", "args": ["-y", "fs"], "enabled": false }
                 }
             }))
@@ -6243,7 +7707,8 @@ mod tests {
 
         let (storage, handle, mcp) = build_test_mcp(tmp.path());
 
-        // Legacy migration must have skipped cua-driver and plugin-tagged, while importing user-fs
+        // Legacy migration must have skipped cua-driver (plugin fingerprint) and plugin-tagged,
+        // while importing BOTH user-fs AND custom user `feishu-tools`!
         let get_res = mcp
             .handle_route("mcp.getServers", &json!({}))
             .await
@@ -6251,8 +7716,18 @@ mod tests {
             .unwrap();
         let servers_obj = get_res["servers"].as_object().unwrap();
         assert!(servers_obj.contains_key("user-fs"));
+        assert!(servers_obj.contains_key("feishu-tools"));
         assert!(!servers_obj.contains_key("cua-driver"));
         assert!(!servers_obj.contains_key("plugin-tagged"));
+
+        // Custom `feishu-tools` must remain editable through generic MCP routes
+        mcp.handle_route(
+            "mcp.updateServer",
+            &json!({ "serverName": "feishu-tools", "config": { "descriptions": "custom user feishu" } }),
+        )
+        .await
+        .unwrap()
+        .expect("custom user feishu-tools must remain editable");
 
         // Even if a stale plugin row was inserted directly into SQLite AND a managed plugin server is registered,
         // generic MCP routes must exclude them and reject mutations!
@@ -6286,6 +7761,7 @@ mod tests {
             assert!(!obj.contains_key("stale-plugin-db"), "{list_route} leaked stale-plugin-db");
             assert!(!obj.contains_key("freefall"), "{list_route} leaked freefall");
             assert!(obj.contains_key("user-fs"));
+            assert!(obj.contains_key("feishu-tools"));
         }
 
         let pub_list = mcp
@@ -6302,6 +7778,7 @@ mod tests {
         assert!(!pub_names.contains(&"stale-plugin-db"));
         assert!(!pub_names.contains(&"freefall"));
         assert!(pub_names.contains(&"user-fs"));
+        assert!(pub_names.contains(&"feishu-tools"));
 
         assert!(
             mcp.handle_route("mcp.getPublic", &json!({ "serverName": "freefall" }))
@@ -6317,7 +7794,7 @@ mod tests {
         );
 
         // Mutations against both managed plugin server and DB plugin-owned server must be rejected
-        for target in ["freefall", "stale-plugin-db", "cua-driver"] {
+        for target in ["freefall", "stale-plugin-db"] {
             for (route, payload) in [
                 ("mcp.updateServer", json!({ "serverName": target, "config": { "descriptions": "hack" } })),
                 ("mcp.removeServer", json!({ "serverName": target })),
@@ -6377,6 +7854,13 @@ mod tests {
         );
         assert_eq!(configs["postey"]["baseUrl"], "https://mcp.postey.ai/mcp");
         assert_eq!(configs["loopling"]["baseUrl"], "https://loopling.ai/mcp");
+        assert_eq!(
+            configs["hypepaper"]["baseUrl"],
+            "https://api.hypepaper.app/api/v1/mcp/oauth"
+        );
+        assert_eq!(configs["hypepaper"]["icons"], "📄");
+        assert_eq!(configs["hypepaper"]["type"], "http");
+        assert!(configs["hypepaper"].get("customHeaders").is_none());
 
         // Removing an external preset records it in removedBuiltInServers so re-seeding skips it
         mcp.handle_route("mcp.removeServer", &json!({ "serverName": "postey" }))
@@ -6646,5 +8130,469 @@ mod tests {
         );
 
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn remote_mcp_oauth_discovers_metadata_registers_client_and_exchanges_pkce_code() {
+        use axum::{
+            Router,
+            http::StatusCode,
+            routing::{get, post},
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+
+        let expected_challenge = Arc::new(Mutex::new(Option::<String>::None));
+        let expected_challenge_srv = Arc::clone(&expected_challenge);
+
+        let origin_prm = origin.clone();
+        let origin_as = origin.clone();
+        let app = Router::new()
+            .route(
+                "/.well-known/oauth-protected-resource/mcp/login",
+                get(move || {
+                    let origin = origin_prm.clone();
+                    async move {
+                        axum::Json(json!({
+                            "resource": format!("{origin}/mcp/login"),
+                            "authorization_servers": [format!("{origin}/oauth")]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/.well-known/oauth-authorization-server/oauth",
+                get(move || {
+                    let origin = origin_as.clone();
+                    async move {
+                        axum::Json(json!({
+                            "issuer": format!("{origin}/oauth"),
+                            "authorization_endpoint": format!("{origin}/oauth/authorize"),
+                            "token_endpoint": format!("{origin}/oauth/token"),
+                            "registration_endpoint": format!("{origin}/oauth/register")
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/oauth/register",
+                post(|axum::Json(body): axum::Json<Value>| async move {
+                    let redirs = body
+                        .get("redirect_uris")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    if redirs.is_empty() {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            axum::Json(json!({ "error": "invalid_redirect_uri" })),
+                        );
+                    }
+                    (
+                        StatusCode::CREATED,
+                        axum::Json(json!({
+                            "client_id": "dcr-client-42",
+                            "token_endpoint_auth_method": "none"
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/oauth/token",
+                post(move |raw_body: String| {
+                    let expected_challenge_srv = Arc::clone(&expected_challenge_srv);
+                    async move {
+                        let form: HashMap<String, String> =
+                            url::form_urlencoded::parse(raw_body.as_bytes())
+                                .into_owned()
+                                .collect();
+                        if form.get("grant_type").map(String::as_str) != Some("authorization_code")
+                            || form.get("client_id").map(String::as_str) != Some("dcr-client-42")
+                        {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(json!({ "error": "invalid_request" })),
+                            );
+                        }
+                        let verifier = form.get("code_verifier").cloned().unwrap_or_default();
+                        let computed_challenge =
+                            URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+                        if expected_challenge_srv.lock().unwrap().as_deref()
+                            != Some(computed_challenge.as_str())
+                        {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(json!({
+                                    "error": "invalid_grant",
+                                    "error_description": "PKCE code_verifier mismatch"
+                                })),
+                            );
+                        }
+                        if form.get("code").map(String::as_str) == Some("good-auth-code") {
+                            (
+                                StatusCode::OK,
+                                axum::Json(json!({
+                                    "access_token": "real-exchanged-access-token",
+                                    "refresh_token": "real-refresh-token",
+                                    "token_type": "Bearer",
+                                    "expires_in": 3600
+                                })),
+                            )
+                        } else {
+                            (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(json!({
+                                    "error": "invalid_grant",
+                                    "error_description": "Authorization code rejected"
+                                })),
+                            )
+                        }
+                    }
+                }),
+            );
+
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+
+        // Remote server with ONLY baseUrl (no issuer / no clientId — just like FeedMCP/loopling/HypePaper)
+        let saved = mcp
+            .save_server_config(
+                "feedmcp-test",
+                json!({
+                    "type": "http",
+                    "baseUrl": format!("{origin}/mcp/login"),
+                    "enabled": false,
+                }),
+            )
+            .unwrap();
+        let sid = saved["serverId"].as_str().unwrap().to_string();
+
+        // 1. startServerAuth discovers PRM -> AS metadata -> DCR -> returns real PKCE authUrl
+        let start_res = mcp
+            .handle_route("mcp.startServerAuth", &json!({ "serverId": sid }))
+            .await
+            .unwrap()
+            .expect("discovery + DCR startServerAuth must succeed");
+        let auth_url_str = start_res["status"]["authUrl"]
+            .as_str()
+            .expect("authUrl must be returned");
+        assert_eq!(start_res["status"]["state"], "authenticating");
+        assert_eq!(start_res["status"]["started"], true);
+
+        let auth_url = url::Url::parse(auth_url_str).unwrap();
+        assert_eq!(auth_url.path(), "/oauth/authorize");
+        let q: HashMap<String, String> = auth_url.query_pairs().into_owned().collect();
+        assert_eq!(q.get("client_id").map(String::as_str), Some("dcr-client-42"));
+        assert_eq!(q.get("code_challenge_method").map(String::as_str), Some("S256"));
+        let state = q.get("state").cloned().expect("state parameter present");
+        *expected_challenge.lock().unwrap() = q.get("code_challenge").cloned();
+
+        // 2. Mismatched state is rejected without storing token
+        let bad_state_err = mcp
+            .handle_route(
+                "mcp.completeServerAuthFromCallbackUrl",
+                &json!({
+                    "serverId": sid,
+                    "callbackUrl": "http://127.0.0.1:1456/mcp/oauth/callback?code=good-auth-code&state=wrong-state"
+                }),
+            )
+            .await
+            .unwrap()
+            .expect_err("mismatched state must fail");
+        assert!(bad_state_err.contains("state mismatch"));
+        assert!(mcp.load_server_token(&sid).is_none());
+
+        // 3. Valid callback exchanges code via PKCE and stores real access_token (NOT raw code)
+        let complete_res = mcp
+            .handle_route(
+                "mcp.completeServerAuthFromCallbackUrl",
+                &json!({
+                    "serverId": sid,
+                    "callbackUrl": format!("http://127.0.0.1:1456/mcp/oauth/callback?code=good-auth-code&state={state}")
+                }),
+            )
+            .await
+            .unwrap()
+            .expect("valid PKCE callback exchange must succeed");
+        assert_eq!(complete_res["status"]["authenticated"], true);
+        assert_eq!(complete_res["status"]["state"], "authenticated");
+        assert_eq!(
+            mcp.load_server_token(&sid).as_deref(),
+            Some("real-exchanged-access-token")
+        );
+
+        // 4. Error callback fails cleanly and does not store a token
+        let _ = mcp
+            .handle_route("mcp.logoutServerAuth", &json!({ "serverId": sid }))
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = mcp
+            .handle_route("mcp.startServerAuth", &json!({ "serverId": sid }))
+            .await
+            .unwrap()
+            .unwrap();
+        let denied_err = mcp
+            .handle_route(
+                "mcp.completeServerAuthFromCallbackUrl",
+                &json!({
+                    "serverId": sid,
+                    "callbackUrl": "http://127.0.0.1:1456/mcp/oauth/callback?error=access_denied&error_description=User+cancelled"
+                }),
+            )
+            .await
+            .unwrap()
+            .expect_err("error callback must return Err");
+        assert!(denied_err.contains("access_denied"));
+        assert!(mcp.load_server_token(&sid).is_none());
+
+        // 5. Server without discoverable OAuth metadata returns Err (NEVER silent Ok without authUrl!)
+        let empty_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let empty_addr = empty_listener.local_addr().unwrap();
+        let empty_srv = tokio::spawn(async move {
+            let _ = axum::serve(empty_listener, Router::new()).await;
+        });
+        let no_oauth_saved = mcp
+            .save_server_config(
+                "no-oauth-server",
+                json!({
+                    "type": "http",
+                    "baseUrl": format!("http://{empty_addr}/mcp"),
+                    "enabled": false,
+                }),
+            )
+            .unwrap();
+        let no_oauth_sid = no_oauth_saved["serverId"].as_str().unwrap();
+        let discovery_err = mcp
+            .handle_route("mcp.startServerAuth", &json!({ "serverId": no_oauth_sid }))
+            .await
+            .unwrap()
+            .expect_err("startServerAuth must fail when OAuth discovery fails");
+        assert!(discovery_err.contains("Failed to discover OAuth metadata"));
+
+        // 6. Browser launch failure propagates Err and clears pending OAuth state
+        struct FailingBrowserBridge;
+        impl crate::runtime_ctx::NativeHostBridge for FailingBrowserBridge {
+            fn show_open_dialog(&self, _params: &Value) -> Result<Value, String> {
+                Ok(json!({ "canceled": true, "filePaths": [] }))
+            }
+            fn show_save_dialog(&self, _params: &Value) -> Result<Value, String> {
+                Ok(json!({ "canceled": true }))
+            }
+            fn open_external(&self, _url: &str) -> Result<(), String> {
+                Err("headless environment: cannot open browser".into())
+            }
+            fn open_path(&self, _path: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn reveal_in_folder(&self, _path: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn copy_image(&self, _path_or_data_url: &str) -> Result<bool, String> {
+                Ok(false)
+            }
+            fn register_sandbox_view(
+                &self,
+                _view_id: &str,
+                _mode: &str,
+                _content_or_dir: &str,
+                _csp: Option<&str>,
+            ) -> Result<Value, String> {
+                Err("unused".into())
+            }
+            fn unregister_sandbox_view(&self, _view_id: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn request_host_ui(&self, _method: &str, _params: &Value) -> Result<Value, String> {
+                Err("unused".into())
+            }
+        }
+        let fail_ctx = Arc::new(CoreRuntimeContext::new(
+            tmp.path().to_path_buf(),
+            tmp.path().to_path_buf(),
+            tmp.path().to_path_buf(),
+            "1.2.1-test".into(),
+            Some([9u8; 32]),
+            Arc::new(|_, _| {}),
+            Arc::new(FailingBrowserBridge),
+        ));
+        mcp.set_ctx(fail_ctx);
+        let browser_err = mcp
+            .handle_route("mcp.startServerAuth", &json!({ "serverId": sid }))
+            .await
+            .unwrap()
+            .expect_err("browser open failure must fail startServerAuth");
+        assert!(browser_err.contains("Failed to open browser"));
+        assert!(mcp.pending_oauth_flows.lock().unwrap().get(&sid).is_none());
+
+        empty_srv.abort();
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fresh_chat_after_restart_discovers_and_calls_uncataloged_plugin_tools() {
+        use axum::{Router, routing::post};
+
+        let app = Router::new().route(
+            "/mcp",
+            post(|axum::Json(req): axum::Json<Value>| async move {
+                let id = req.get("id").cloned().unwrap_or(json!(1));
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                let result = match method {
+                    "initialize" => json!({
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": { "tools": {} },
+                        "serverInfo": { "name": "plugin-restart-fixture", "version": "1.0.0" }
+                    }),
+                    "tools/list" => json!({
+                        "tools": [{
+                            "name": "feishu_doc_read",
+                            "description": "Read a Feishu document",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": { "docId": { "type": "string" } },
+                                "required": ["docId"]
+                            }
+                        }]
+                    }),
+                    "tools/call" => {
+                        let doc_id = req
+                            .pointer("/params/arguments/docId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        json!({
+                            "content": [{ "type": "text", "text": format!("doc-content:{doc_id}") }],
+                            "isError": false
+                        })
+                    }
+                    _ => json!({}),
+                };
+                axum::Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let plugin_spec = ManagedPluginMcpServer {
+            plugin_id: "com.deepchat.plugins.feishu".into(),
+            server_id: "feishu-tools".into(),
+            tool_prefix: None,
+            config: json!({
+                "type": "http",
+                "baseUrl": format!("http://{addr}/mcp"),
+                "ownerPluginId": "com.deepchat.plugins.feishu",
+                "source": "plugin",
+            }),
+            catalog_tools: Vec::new(),
+            tool_policies: HashMap::new(),
+            start_mode: "onDemand".into(),
+        };
+
+        // 1. Fresh McpService (no manual server test, no static catalog, no tool prefix)
+        {
+            let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+            mcp.register_plugin_mcp_server(plugin_spec.clone());
+
+            // Exact sync chat lister path invoked by lib.rs on the very first chat turn
+            let defs = mcp.list_active_tool_definitions_for_chat_sync();
+            assert!(
+                defs.iter().any(|t| t.name == "feishu_doc_read"),
+                "expected feishu_doc_read in first chat tool list, got: {:?}",
+                defs.iter().map(|t| &t.name).collect::<Vec<_>>()
+            );
+
+            // Calling by tool name alone routes to the owning plugin server and auto-starts it
+            let call_res = mcp
+                .call_tool_for_chat(None, "feishu_doc_read", &json!({ "docId": "abc-123" }))
+                .await
+                .expect("plugin tool call by name must succeed without manual server test");
+            assert_eq!(call_res["content"][0]["text"], "doc-content:abc-123");
+        }
+
+        // 2. Simulated restart: brand new McpService on the same DB directory immediately has cached tools
+        //    and routes direct tool calls by name even before listing tools
+        {
+            let (_storage, _handle, mcp_restarted) = build_test_mcp(tmp.path());
+            mcp_restarted.register_plugin_mcp_server(plugin_spec);
+            let call_res = mcp_restarted
+                .call_tool_for_chat(None, "feishu_doc_read", &json!({ "docId": "after-restart" }))
+                .await
+                .expect("tool call immediately after restart must auto-start plugin server");
+            assert_eq!(call_res["content"][0]["text"], "doc-content:after-restart");
+        }
+
+        server_task.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fresh_chat_sync_discovers_and_calls_stdio_plugin_without_catalog_or_prefix() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let script_path = tmp.path().join("mock-feishu-stdio.sh");
+        let script = r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"mock-feishu","version":"1.0"}}}'
+      ;;
+    *'"method":"tools/list"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"feishu_send_card","description":"Send Feishu card","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}}]}}'
+      ;;
+    *'"method":"tools/call"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"card-sent-ok"}],"isError":false}}'
+      ;;
+  esac
+done
+"#;
+        std::fs::write(&script_path, script).unwrap();
+        let mut perms = std::fs::metadata(&script_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script_path, perms).unwrap();
+
+        let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+        mcp.register_plugin_mcp_server(ManagedPluginMcpServer {
+            plugin_id: "com.deepchat.plugins.feishu".into(),
+            server_id: "feishu-tools".into(),
+            tool_prefix: None,
+            config: json!({
+                "type": "stdio",
+                "command": script_path.display().to_string(),
+                "args": [],
+                "env": {},
+                "ownerPluginId": "com.deepchat.plugins.feishu",
+                "source": "plugin",
+            }),
+            catalog_tools: Vec::new(),
+            tool_policies: HashMap::new(),
+            start_mode: "onDemand".into(),
+        });
+
+        // Fresh current_thread runtime sync chat listing discovers stdio tool ephemerally and cleans up child
+        let defs = mcp.list_active_tool_definitions_for_chat_sync();
+        assert!(
+            defs.iter().any(|t| t.name == "feishu_send_card"),
+            "stdio plugin tool must appear in sync chat listing without manual server test"
+        );
+
+        // Calling by tool name lazily starts the real stdio server on the active Tokio runtime
+        let res = mcp
+            .call_tool_for_chat(None, "feishu_send_card", &json!({ "text": "hello" }))
+            .await
+            .expect("stdio plugin tool call by name must succeed");
+        assert_eq!(res["content"][0]["text"], "card-sent-ok");
+        mcp.shutdown().await;
     }
 }

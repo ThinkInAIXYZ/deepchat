@@ -1,6 +1,6 @@
 use crate::files::{estimate_tokens, export_session, extract_message_display_text};
 use crate::llm::{ChatMessageInput, NativeLlmEngine};
-use crate::providers::ProviderCatalogService;
+use crate::providers::{ModelCapabilities, ProviderCatalogService};
 use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::{get_app_setting, now_ms, set_app_setting, with_main_db};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -313,8 +313,9 @@ impl SessionService {
 
     pub fn get_session(&self, session_id: &str) -> Result<Option<Value>, String> {
         let status = self.get_session_status(session_id);
+        let providers = self.providers.read().ok().and_then(|g| g.clone());
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            load_session_row(conn, session_id, &status)
+            load_session_row(conn, session_id, &status, providers.as_deref())
         })
     }
 
@@ -1362,17 +1363,19 @@ impl SessionService {
             }
             "sessions.getGenerationSettings" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let providers = self.providers.read().ok().and_then(|g| g.clone());
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                    let gs = load_generation_settings(conn, sid)?;
+                    let gs = load_generation_settings(conn, sid, providers.as_deref())?;
                     Ok(json!({ "settings": gs }))
                 }))
             }
             "sessions.updateGenerationSettings" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
                 let patch = input.get("settings").unwrap_or(input);
+                let providers = self.providers.read().ok().and_then(|g| g.clone());
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     apply_generation_settings_patch(conn, sid, patch)?;
-                    let gs = load_generation_settings(conn, sid)?
+                    let gs = load_generation_settings(conn, sid, providers.as_deref())?
                         .unwrap_or_else(default_generation_settings);
                     Ok(json!({ "settings": gs }))
                 }))
@@ -2573,9 +2576,24 @@ impl SessionService {
                  WHERE id = ?2",
                 params![src_id, new_id],
             );
-            if let Some(gs) = load_generation_settings(conn, src_id)? {
-                let _ = apply_generation_settings_patch(conn, new_id, &gs);
-            }
+            let _ = conn.execute(
+                "UPDATE deepchat_sessions
+                 SET system_prompt = (SELECT system_prompt FROM deepchat_sessions WHERE id = ?1),
+                     temperature = (SELECT temperature FROM deepchat_sessions WHERE id = ?1),
+                     top_p = (SELECT top_p FROM deepchat_sessions WHERE id = ?1),
+                     context_length = (SELECT context_length FROM deepchat_sessions WHERE id = ?1),
+                     max_tokens = (SELECT max_tokens FROM deepchat_sessions WHERE id = ?1),
+                     timeout_ms = (SELECT timeout_ms FROM deepchat_sessions WHERE id = ?1),
+                     thinking_budget = (SELECT thinking_budget FROM deepchat_sessions WHERE id = ?1),
+                     reasoning_effort = (SELECT reasoning_effort FROM deepchat_sessions WHERE id = ?1),
+                     reasoning_visibility = (SELECT reasoning_visibility FROM deepchat_sessions WHERE id = ?1),
+                     verbosity = (SELECT verbosity FROM deepchat_sessions WHERE id = ?1),
+                     image_generation_options_json = (SELECT image_generation_options_json FROM deepchat_sessions WHERE id = ?1),
+                     video_generation_options_json = (SELECT video_generation_options_json FROM deepchat_sessions WHERE id = ?1)
+                 WHERE id = ?2
+                   AND EXISTS (SELECT 1 FROM deepchat_sessions WHERE id = ?1)",
+                params![src_id, new_id],
+            );
             if let Some(pm) = src.get("permissionMode").and_then(Value::as_str) {
                 let _ = conn.execute(
                     "UPDATE deepchat_sessions SET permission_mode = ?1 WHERE id = ?2",
@@ -5126,7 +5144,12 @@ fn sync_assistant_blocks(conn: &Connection, message_id: &str, content_json: &str
     }
 }
 
-fn load_session_row(conn: &Connection, session_id: &str, status: &str) -> Result<Option<Value>, String> {
+fn load_session_row(
+    conn: &Connection,
+    session_id: &str,
+    status: &str,
+    providers: Option<&ProviderCatalogService>,
+) -> Result<Option<Value>, String> {
     conn.query_row(
         "SELECT s.id, s.agent_id, s.title, s.project_dir, s.is_pinned, s.is_draft,
                 s.active_skills, s.disabled_agent_tools, s.subagent_enabled, s.session_kind,
@@ -5164,6 +5187,9 @@ fn load_session_row(conn: &Connection, session_id: &str, status: &str) -> Result
             let pid: String = r.get(17)?;
             let mid: String = r.get(18)?;
             let perm: String = r.get(19)?;
+            let model_caps = providers
+                .filter(|_| !pid.is_empty() && !mid.is_empty())
+                .map(|p| p.resolve_model_capabilities(&pid, &mid));
             let gs = build_generation_settings_json(
                 r.get::<_, Option<String>>(20)?,
                 r.get::<_, Option<f64>>(21)?,
@@ -5177,6 +5203,7 @@ fn load_session_row(conn: &Connection, session_id: &str, status: &str) -> Result
                 r.get::<_, Option<String>>(29)?,
                 r.get::<_, Option<String>>(30)?,
                 r.get::<_, Option<String>>(31)?,
+                model_caps.as_ref(),
             );
             let meta_src: Option<String> = r.get(32)?;
             let meta_json: Option<String> = r.get(33)?;
@@ -5341,6 +5368,7 @@ fn build_generation_settings_json(
     verbosity: Option<String>,
     image_gen_json: Option<String>,
     video_gen_json: Option<String>,
+    model_caps: Option<&ModelCapabilities>,
 ) -> Value {
     let mut map = Map::new();
     map.insert("systemPrompt".into(), json!(system_prompt.unwrap_or_default()));
@@ -5350,16 +5378,27 @@ fn build_generation_settings_json(
     }
     let resolved_context_length = context_length
         .filter(|&v| v > 0)
+        .or_else(|| model_caps.map(|c| c.context_length as i64))
         .unwrap_or(DEFAULT_MODEL_CONTEXT_LENGTH);
     let persisted_max_tokens = max_tokens.filter(|&v| v > 0);
-    let resolved_max_tokens = persisted_max_tokens
-        .unwrap_or_else(|| derive_session_max_tokens(resolved_context_length));
+    let resolved_max_tokens = persisted_max_tokens.unwrap_or_else(|| {
+        if let Some(c) = model_caps {
+            if !c.derived_max_tokens {
+                return c.max_tokens as i64;
+            }
+        }
+        derive_session_max_tokens(resolved_context_length)
+    });
 
     map.insert("contextLength".into(), json!(resolved_context_length));
     map.insert("maxTokens".into(), json!(resolved_max_tokens));
     map.insert(
         "persistedMaxTokens".into(),
         persisted_max_tokens.map(|v| json!(v)).unwrap_or(Value::Null),
+    );
+    map.insert(
+        "derivedMaxTokens".into(),
+        json!(persisted_max_tokens.is_none()),
     );
     map.insert("timeout".into(), json!(timeout_ms.unwrap_or(120_000)));
     if let Some(tb) = thinking_budget {
@@ -5398,20 +5437,30 @@ fn build_generation_settings_json(
 }
 
 fn default_generation_settings() -> Value {
-    build_generation_settings_json(None, None, None, None, None, None, None, None, None, None, None, None)
+    build_generation_settings_json(
+        None, None, None, None, None, None, None, None, None, None, None, None, None,
+    )
 }
 
-fn load_generation_settings(conn: &Connection, session_id: &str) -> Result<Option<Value>, String> {
+fn load_generation_settings(
+    conn: &Connection,
+    session_id: &str,
+    providers: Option<&ProviderCatalogService>,
+) -> Result<Option<Value>, String> {
     conn.query_row(
-        "SELECT system_prompt, temperature, top_p, context_length, max_tokens, timeout_ms,
+        "SELECT COALESCE(provider_id, ''), COALESCE(model_id, ''),
+                system_prompt, temperature, top_p, context_length, max_tokens, timeout_ms,
                 thinking_budget, reasoning_effort, reasoning_visibility, verbosity,
                 image_generation_options_json, video_generation_options_json
          FROM deepchat_sessions WHERE id = ?1",
         params![session_id],
         |r| {
+            let pid: String = r.get(0)?;
+            let mid: String = r.get(1)?;
+            let model_caps = providers
+                .filter(|_| !pid.is_empty() && !mid.is_empty())
+                .map(|p| p.resolve_model_capabilities(&pid, &mid));
             Ok(build_generation_settings_json(
-                r.get(0)?,
-                r.get(1)?,
                 r.get(2)?,
                 r.get(3)?,
                 r.get(4)?,
@@ -5422,6 +5471,9 @@ fn load_generation_settings(conn: &Connection, session_id: &str) -> Result<Optio
                 r.get(9)?,
                 r.get(10)?,
                 r.get(11)?,
+                r.get(12)?,
+                r.get(13)?,
+                model_caps.as_ref(),
             ))
         },
     )
@@ -5458,13 +5510,41 @@ fn apply_generation_settings_patch(
             params![tp, session_id],
         );
     }
-    if let Some(cl) = patch.get("contextLength").and_then(Value::as_i64).filter(|&v| v > 0) {
-        let _ = conn.execute(
-            "UPDATE deepchat_sessions SET context_length = ?1 WHERE id = ?2",
-            params![cl, session_id],
-        );
+    if let Some(cl_val) = patch.get("contextLength") {
+        if cl_val.is_null() {
+            let _ = conn.execute(
+                "UPDATE deepchat_sessions SET context_length = NULL WHERE id = ?1",
+                params![session_id],
+            );
+        } else if let Some(cl) = cl_val.as_i64().filter(|&v| v > 0) {
+            let _ = conn.execute(
+                "UPDATE deepchat_sessions SET context_length = ?1 WHERE id = ?2",
+                params![cl, session_id],
+            );
+        }
     }
-    if let Some(mt_val) = patch.get("maxTokens") {
+    let patch_derived_max = patch
+        .get("derivedMaxTokens")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if let Some(pmt_val) = patch.get("persistedMaxTokens") {
+        if pmt_val.is_null() {
+            let _ = conn.execute(
+                "UPDATE deepchat_sessions SET max_tokens = NULL WHERE id = ?1",
+                params![session_id],
+            );
+        } else if let Some(mt) = pmt_val.as_i64().filter(|&v| v > 0) {
+            let _ = conn.execute(
+                "UPDATE deepchat_sessions SET max_tokens = ?1 WHERE id = ?2",
+                params![mt, session_id],
+            );
+        }
+    } else if patch_derived_max {
+        let _ = conn.execute(
+            "UPDATE deepchat_sessions SET max_tokens = NULL WHERE id = ?1",
+            params![session_id],
+        );
+    } else if let Some(mt_val) = patch.get("maxTokens") {
         if mt_val.is_null() {
             let _ = conn.execute(
                 "UPDATE deepchat_sessions SET max_tokens = NULL WHERE id = ?1",
@@ -6340,6 +6420,71 @@ mod tests {
             .unwrap();
         assert_eq!(explicit["settings"]["maxTokens"], json!(65_536));
         assert_eq!(explicit["settings"]["persistedMaxTokens"], json!(65_536));
+        assert_eq!(explicit["settings"]["derivedMaxTokens"], json!(false));
+
+        // 4. Forking an explicit session preserves persistedMaxTokens
+        let forked_explicit = svc
+            .handle_route("sessions.fork", &json!({ "sourceSessionId": sid }), 1)
+            .await
+            .unwrap()
+            .unwrap();
+        let forked_explicit_id = forked_explicit["session"]["id"].as_str().unwrap();
+        let forked_explicit_gs = svc
+            .handle_route(
+                "sessions.getGenerationSettings",
+                &json!({ "sessionId": forked_explicit_id }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(forked_explicit_gs["settings"]["maxTokens"], json!(65_536));
+        assert_eq!(
+            forked_explicit_gs["settings"]["persistedMaxTokens"],
+            json!(65_536)
+        );
+        assert_eq!(
+            forked_explicit_gs["settings"]["derivedMaxTokens"],
+            json!(false)
+        );
+
+        // 5. Resetting maxTokens back to null restores derived state and survives fork without baking 32_000
+        let reset = svc
+            .handle_route(
+                "sessions.updateGenerationSettings",
+                &json!({ "sessionId": sid, "settings": { "maxTokens": Value::Null } }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reset["settings"]["maxTokens"], json!(32_000));
+        assert!(reset["settings"]["persistedMaxTokens"].is_null());
+        assert_eq!(reset["settings"]["derivedMaxTokens"], json!(true));
+
+        let forked_unset = svc
+            .handle_route("sessions.fork", &json!({ "sourceSessionId": sid }), 1)
+            .await
+            .unwrap()
+            .unwrap();
+        let forked_unset_id = forked_unset["session"]["id"].as_str().unwrap();
+        let forked_unset_gs = svc
+            .handle_route(
+                "sessions.getGenerationSettings",
+                &json!({ "sessionId": forked_unset_id }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            forked_unset_gs["settings"]["persistedMaxTokens"].is_null(),
+            "forking an unset session must NOT persist display default maxTokens"
+        );
+        assert_eq!(
+            forked_unset_gs["settings"]["derivedMaxTokens"],
+            json!(true)
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

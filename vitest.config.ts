@@ -5,6 +5,16 @@ const TEST_TIMEOUT_MS = 10000
 const TEST_MAX_WORKERS = 2
 
 export default defineConfig({
+  // Self-contained esbuild tsconfig string prevents vite:esbuild / tsconfck from reading
+  // apps/desktop-nsh/tsconfig.json (which extends gitignored apps/desktop-nsh/.nsh/tsconfig.json).
+  esbuild: {
+    tsconfigRaw: JSON.stringify({
+      compilerOptions: {
+        target: 'ES2023',
+        useDefineForClassFields: true
+      }
+    })
+  },
   test: {
     globals: true,
     environment: 'node',

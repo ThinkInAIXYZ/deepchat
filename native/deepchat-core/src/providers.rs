@@ -41,24 +41,277 @@ const GUTSVERSE_MODEL_ALLOWLIST: &[&str] = &[
 ];
 
 const API_KEY_REQUIRED_PRESET_IDS: &[&str] = &[
+    "aistupidlevel",
+    "anonrouter",
+    "cheaper-inference",
+    "api-route",
+    "atlascloud",
+    "amd-developer",
+    "apimart",
+    "alibaba-token-plan",
+    "alibaba-token-plan-cn",
+    "anthropic",
+    "fireworks",
+    "futureinfra",
+    "atmorouter",
+    "cheapaimodel",
+    "jembatanai",
+    "synap",
+    "apistore",
+    "teamorouter",
+    "llmtr",
+    "yapi",
+    "xxapi",
+    "worldrouter",
+    "aigrow",
+    "llmbuzz",
+    "apimodels",
+    "gemini",
+    "greenpt",
+    "huggingface",
+    "kimi-for-coding",
+    "astrlink",
+    "magpie",
+    "mistral",
+    "minimax",
+    "minimax-global",
+    "moonshot-ai",
+    "nvidia",
+    "opencode-go",
+    "opper",
+    "trustedrouter",
+    "straitly",
+    "morse",
+    "impact-relay",
+    "brocoding",
+    "ruapi",
+    "airub",
+    "xiuai",
     "fluence",
+    "heabsy",
+    "hopscotch",
+    "amuxai",
+    "topxai",
+    "lunomi",
+    "inferencenet",
+    "bf16",
+    "kunavo",
+    "hopbase",
+    "scrokroad",
     "beatapi",
     "gutsverse",
     "ainestra",
     "xindu",
     "scenepond",
+    "droprouter",
+    "cysuo",
+    "assetfeed",
+    "atlara",
+    "genmagic",
+    "lazu",
+    "uncensoredlabs",
+    "infer",
+    "standardcompute",
+    "runcrate",
+    "cloudgpu",
+    "wally",
+    "uberllm",
+    "wiro",
+    "obscurify",
+    "requesty",
+    "demonroute",
+    "stepfun",
+    "stepfun-step-plan",
+    "tokenlab",
+    "upstage",
 ];
 
 const NO_EMBEDDING_PRESET_IDS: &[&str] = &[
-    "dory2-metal",
-    "openllm",
+    "cheaper-inference",
+    "api-route",
+    "atlascloud",
+    "anthropic",
+    "aws-bedrock",
+    "chatgpt",
+    "fireworks",
+    "futureinfra",
+    "atmorouter",
+    "cheapaimodel",
+    "jembatanai",
+    "synap",
+    "apistore",
+    "teamorouter",
+    "llmtr",
+    "yapi",
+    "xxapi",
+    "worldrouter",
+    "aigrow",
+    "llmbuzz",
+    "apimodels",
+    "kimi-for-coding",
+    "astrlink",
+    "magpie",
+    "minimax",
+    "minimax-global",
+    "opencode-go",
+    "trustedrouter",
+    "straitly",
+    "morse",
+    "impact-relay",
+    "brocoding",
+    "ruapi",
+    "airub",
+    "xiuai",
     "fluence",
+    "heabsy",
+    "hopscotch",
+    "topxai",
+    "lunomi",
+    "inferencenet",
+    "bf16",
+    "kunavo",
+    "hopbase",
+    "scrokroad",
     "beatapi",
     "gutsverse",
     "ainestra",
     "xindu",
     "scenepond",
+    "droprouter",
+    "cysuo",
+    "genmagic",
+    "uncensoredlabs",
+    "infer",
+    "standardcompute",
+    "cloudgpu",
+    "wally",
+    "uberllm",
+    "wiro",
+    "obscurify",
+    "dory2-metal",
+    "openllm",
 ];
+
+const DEFAULT_BASE_URL_FALLBACKS: &[(&str, &str)] = &[
+    ("ruapi", "https://www.ruapi.ai/v1"),
+    ("airub", "https://api.airub.ru/v1"),
+    ("xiuai", "https://router-api.xiu.ai/v1"),
+    ("fluence", "https://api.fluence.cloud/v1"),
+    ("heabsy", "https://api.heabsy.com/v1"),
+    ("hopscotch", "https://api.hopscotchlabs.ai/v1"),
+    ("amuxai", "https://gateway.amux.ai/v1"),
+    ("topxai", "https://api.topxai.xyz/v1"),
+    ("lunomi", "https://api.lunomi.io/v1"),
+    ("kunavo", "https://api.kunavo.com/v1"),
+    ("hopbase", "https://api.hop-base.com/v1"),
+    ("scrokroad", "https://api.scrokroad.com/v1"),
+    ("beatapi", "https://api.beatapi.io/v1"),
+    ("gutsverse", "https://api.gutsverse.com/v1"),
+    ("ainestra", "https://api.ainestracloud.com/v1"),
+    ("xindu", "https://xindu.xyz/v1"),
+    ("scenepond", "https://open.scenepond.ai/v1"),
+    ("droprouter", "https://droprouter.com/v1"),
+    ("assetfeed", "https://api.assetfeed.com/api/v1/models"),
+    ("tokenflux", TOKENFLUX_DEFAULT_BASE_URL),
+];
+
+const GENERATE_TEXT_CHECK_PROVIDERS: &[(&str, &str)] = &[
+    ("alibaba-token-plan", "deepseek-v4-flash"),
+    ("alibaba-token-plan-cn", "deepseek-v4-flash"),
+    ("anthropic", "claude-sonnet-5-5"),
+    ("fireworks", "accounts/fireworks/models/gpt-oss-120b"),
+    ("synap", "qwen3-coder-30b"),
+    ("apistore", "claude-haiku-5-5"),
+    ("llmtr", "qwen/qwen3.8-27b-free"),
+    ("apimodels", "gpt-5.6-luna"),
+    ("gemini", "gemini-3.8-flash"),
+    ("huggingface", "Qwen/Qwen3-Coder-Next"),
+    ("kimi-for-coding", "kimi-for-coding"),
+    ("mistral", "mistral-small-latest"),
+    ("minimax", "claude-sonnet-4-5-20250929"),
+    ("minimax-global", "MiniMax-M2.1"),
+    ("moonshot-ai", "kimi-k2-0905-preview"),
+    ("nvidia", "microsoft/phi-4-mini-instruct"),
+    ("opencode-go", "kimi-k2.7-code"),
+    ("trustedrouter", "trustedrouter/auto"),
+    ("straitly", "claude-haiku-5-5"),
+    ("morse", "deepseek/deepseek-v4.1-flash"),
+    ("inferencenet", "deepseek-v4.1-flash-1017"),
+    ("bf16", "deepseek/deepseek-v4.1-flash-uncensored"),
+    ("droprouter", "deepseek-v4.1-flash"),
+    ("uncensoredlabs", "deepseek-v4.1-flash-fast"),
+    ("standardcompute", "StandardCompute"),
+    ("runcrate", "deepseek-ai/DeepSeek-V4.1-Flash"),
+    ("cloudgpu", "deepseek-v4.1-flash"),
+    ("wally", "deepseek-v4.1-flash"),
+    ("obscurify", "meta-llama/llama-3.3-70b-instruct"),
+    ("stepfun", "step-3.5-flash"),
+    ("stepfun-step-plan", "step-3.7-flash"),
+    ("tokenlab", "gpt-5.4-mini"),
+    ("upstage", "solar-mini"),
+];
+
+const KEY_STATUS_CHECK_PROVIDERS: &[&str] = &[
+    "302ai",
+    "cherryin",
+    "deepseek",
+    "modelscope",
+    "openrouter",
+    "amuxai",
+    "gutsverse",
+    "genmagic",
+    "uberllm",
+    "ppio",
+    "tokenflux",
+];
+
+const PROVIDER_DB_BACKED_PROVIDERS: &[(&str, &str, &str)] = &[
+    ("alibaba-token-plan", "alibaba-token-plan", "Token Plan"),
+    ("alibaba-token-plan-cn", "alibaba-token-plan-cn", "Token Plan"),
+    ("doubao", "doubao", "default"),
+    ("fireworks", "fireworks-ai", "default"),
+    ("huggingface", "huggingface", "default"),
+    ("kimi-for-coding", "kimi-for-coding", "Kimi Code"),
+    ("mistral", "mistral", "default"),
+    ("minimax", "minimax", "default"),
+    ("minimax-global", "minimax", "default"),
+    ("moonshot-ai", "moonshot-ai", "default"),
+    ("nvidia", "nvidia", "default"),
+    ("o3fan", "o3fan", "o3fan"),
+    ("stepfun", "stepfun", "default"),
+    ("stepfun-step-plan", "stepfun-step-plan", "Token Plan"),
+    ("upstage", "upstage", "default"),
+    ("zhipu", "zhipuai", "zhipu"),
+    ("xiaomi-token-plan-cn", "xiaomi-token-plan-cn", "token-plan"),
+    ("xiaomi-token-plan-sgp", "xiaomi-token-plan-sgp", "token-plan"),
+    ("xiaomi-token-plan-ams", "xiaomi-token-plan-ams", "token-plan"),
+];
+
+const NON_CHAT_MODEL_ID_PATTERNS: &[&str] = &[
+    "embed", "rerank", "image", "flux-", "audio", "speech", "tts", "whisper", "-asr", "transcri",
+];
+
+const ASTRAFLOW_NON_CHAT_PATTERNS: &[&str] = &[
+    "embedding", "reranker", "speech", "suno-", "whisper", "-codex", "tts-", "uploads",
+];
+
+const GREENPT_RECOMMENDED_MODEL_IDS: &[&str] = &[
+    "glm-5.2",
+    "kimi-k2.7-code",
+    "green-embedding",
+    "green-rerank",
+];
+
+const GREENPT_NON_OPENAI_MODEL_IDS: &[&str] = &["green-s", "green-s-pro"];
+
+const WORKERS_AI_BASE_URL_ERROR: &str =
+    "Cloudflare base URL must look like https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai/v1";
+const WORKERS_AI_JEV_MODEL_ID: &str = "typesafe/jev";
+const JEV_DEFAULT_BASE_URL: &str = "https://api.typesafe.ai/v1/systemone";
+const JEV_BASE_URL_ERROR: &str =
+    "System One endpoint must look like https://api.typesafe.ai/v1/systemone";
+const VOICEAI_DEFAULT_BASE_URL: &str = "https://dev.voice.ai";
+const APIMART_DEFAULT_BASE_URL: &str = "https://api.apimart.ai/v1";
 
 const CROSS_ORIGIN_SENSITIVE_HEADERS: &[&str] = &[
     "authorization",
@@ -85,6 +338,7 @@ struct BuiltinProviderPreset {
     name: &'static str,
     api_type: &'static str,
     base_url: &'static str,
+    default_api_key: &'static str,
     websites: Option<BuiltinProviderWebsites>,
 }
 
@@ -98,150 +352,201 @@ const ATLASCLOUD_WEBSITES: BuiltinProviderWebsites = BuiltinProviderWebsites {
 
 const TOKENFLUX_DEFAULT_BASE_URL: &str = "https://tokenflux.ai/v1";
 
+#[allow(clippy::too_many_arguments)]
+const fn preset(
+    id: &'static str,
+    name: &'static str,
+    api_type: &'static str,
+    base_url: &'static str,
+    official: &'static str,
+    api_key: &'static str,
+    docs: &'static str,
+    models: &'static str,
+    default_base_url: &'static str,
+) -> BuiltinProviderPreset {
+    BuiltinProviderPreset {
+        id,
+        name,
+        api_type,
+        base_url,
+        default_api_key: "",
+        websites: Some(BuiltinProviderWebsites {
+            official,
+            api_key,
+            docs,
+            models,
+            default_base_url,
+        }),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+const fn preset_with_key(
+    id: &'static str,
+    name: &'static str,
+    api_type: &'static str,
+    base_url: &'static str,
+    default_api_key: &'static str,
+    official: &'static str,
+    api_key: &'static str,
+    docs: &'static str,
+    models: &'static str,
+    default_base_url: &'static str,
+) -> BuiltinProviderPreset {
+    BuiltinProviderPreset {
+        id,
+        name,
+        api_type,
+        base_url,
+        default_api_key,
+        websites: Some(BuiltinProviderWebsites {
+            official,
+            api_key,
+            docs,
+            models,
+            default_base_url,
+        }),
+    }
+}
+
 const BUILTIN_PROVIDER_PRESETS: &[BuiltinProviderPreset] = &[
-    BuiltinProviderPreset { id: "openai", name: "OpenAI", api_type: "openai", base_url: "https://api.openai.com/v1", websites: None },
-    BuiltinProviderPreset { id: "openai-responses", name: "OpenAI Responses", api_type: "openai-responses", base_url: "https://api.openai.com/v1", websites: None },
-    BuiltinProviderPreset { id: "chatgpt", name: "ChatGPT", api_type: "chatgpt", base_url: "https://api.openai.com/v1", websites: None },
-    BuiltinProviderPreset { id: "anthropic", name: "Anthropic", api_type: "anthropic", base_url: "https://api.anthropic.com", websites: None },
-    BuiltinProviderPreset { id: "gemini", name: "Google Gemini", api_type: "gemini", base_url: "https://generativelanguage.googleapis.com", websites: None },
-    BuiltinProviderPreset { id: "deepseek", name: "DeepSeek", api_type: "deepseek", base_url: "https://api.deepseek.com/v1", websites: None },
-    BuiltinProviderPreset { id: "silicon", name: "SiliconFlow", api_type: "openai-compatible", base_url: "https://api.siliconflow.cn/v1", websites: None },
-    BuiltinProviderPreset { id: "openrouter", name: "OpenRouter", api_type: "openai-compatible", base_url: "https://openrouter.ai/api/v1", websites: None },
-    BuiltinProviderPreset { id: "ollama", name: "Ollama", api_type: "ollama", base_url: "http://localhost:11434", websites: None },
-    BuiltinProviderPreset { id: "grok", name: "xAI Grok", api_type: "openai-compatible", base_url: "https://api.x.ai/v1", websites: None },
-    BuiltinProviderPreset { id: "aws-bedrock", name: "AWS Bedrock", api_type: "aws-bedrock", base_url: "https://bedrock-runtime.us-east-1.amazonaws.com", websites: None },
-    BuiltinProviderPreset { id: "azure-openai", name: "Azure OpenAI", api_type: "azure-openai", base_url: "", websites: None },
-    BuiltinProviderPreset { id: "vertex", name: "Google Vertex AI", api_type: "vertex", base_url: "", websites: None },
-    BuiltinProviderPreset { id: "github-copilot", name: "GitHub Copilot", api_type: "openai-compatible", base_url: "https://api.githubcopilot.com", websites: None },
-    BuiltinProviderPreset { id: "new-api", name: "New API", api_type: "new-api", base_url: "", websites: None },
-    BuiltinProviderPreset { id: "moonshot", name: "Moonshot", api_type: "openai-compatible", base_url: "https://api.moonshot.cn/v1", websites: None },
-    BuiltinProviderPreset { id: "zhipu", name: "Zhipu AI", api_type: "openai-compatible", base_url: "https://open.bigmodel.cn/api/paas/v4", websites: None },
-    BuiltinProviderPreset { id: "dashscope", name: "Alibaba DashScope", api_type: "openai-compatible", base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1", websites: None },
-    BuiltinProviderPreset { id: "doubao", name: "Volcengine Doubao", api_type: "openai-compatible", base_url: "https://ark.cn-beijing.volces.com/api/v3", websites: None },
-    BuiltinProviderPreset { id: "minimax", name: "MiniMax", api_type: "openai-compatible", base_url: "https://api.minimax.chat/v1", websites: None },
-    BuiltinProviderPreset { id: "mistral", name: "Mistral", api_type: "openai-compatible", base_url: "https://api.mistral.ai/v1", websites: None },
-    BuiltinProviderPreset { id: "groq", name: "Groq", api_type: "openai-compatible", base_url: "https://api.groq.com/openai/v1", websites: None },
-    BuiltinProviderPreset { id: "together", name: "Together AI", api_type: "openai-compatible", base_url: "https://api.together.xyz/v1", websites: None },
-    BuiltinProviderPreset { id: "perplexity", name: "Perplexity", api_type: "openai-compatible", base_url: "https://api.perplexity.ai", websites: None },
-    BuiltinProviderPreset { id: "fireworks", name: "Fireworks AI", api_type: "openai-compatible", base_url: "https://api.fireworks.ai/inference/v1", websites: None },
-    BuiltinProviderPreset { id: "poe", name: "Poe", api_type: "openai-compatible", base_url: "https://api.poe.com/v1", websites: None },
-    BuiltinProviderPreset { id: "302ai", name: "302.AI", api_type: "openai-compatible", base_url: "https://api.302.ai/v1", websites: None },
-    BuiltinProviderPreset { id: "aihubmix", name: "AIHubMix", api_type: "openai-compatible", base_url: "https://aihubmix.com/v1", websites: None },
-    BuiltinProviderPreset { id: "modelscope", name: "ModelScope", api_type: "openai-compatible", base_url: "https://api-inference.modelscope.cn/v1", websites: None },
-    BuiltinProviderPreset { id: "lmstudio", name: "LM Studio", api_type: "openai-compatible", base_url: "http://localhost:1234/v1", websites: None },
-    BuiltinProviderPreset { id: "stepfun", name: "StepFun", api_type: "openai-compatible", base_url: "https://api.stepfun.com/v1", websites: None },
-    BuiltinProviderPreset {
-        id: "atlascloud",
-        name: "Atlas Cloud",
-        api_type: "openai-completions",
-        base_url: "https://api.atlascloud.ai/v1",
-        websites: Some(ATLASCLOUD_WEBSITES),
-    },
-    BuiltinProviderPreset {
-        id: "tokenflux",
-        name: "TokenFlux",
-        api_type: "openai-completions",
-        base_url: TOKENFLUX_DEFAULT_BASE_URL,
-        websites: Some(BuiltinProviderWebsites {
-            official: "https://tokenflux.ai/",
-            api_key: "https://tokenflux.ai/dashboard/api-keys",
-            docs: "https://docs.tokenflux.ai/",
-            models: "https://docs.tokenflux.ai/api-reference",
-            default_base_url: TOKENFLUX_DEFAULT_BASE_URL,
-        }),
-    },
-    BuiltinProviderPreset {
-        id: "dory2-metal",
-        name: "dory2-metal",
-        api_type: "openai-completions",
-        base_url: "http://127.0.0.1:8427/v1",
-        websites: Some(BuiltinProviderWebsites {
-            official: "https://github.com/maralski/dory2-metal",
-            api_key: "https://github.com/maralski/dory2-metal/blob/main/docs/api.md#security",
-            docs: "https://github.com/maralski/dory2-metal#start",
-            models: "https://github.com/maralski/dory2-metal/blob/main/docs/api.md#models-and-loops",
-            default_base_url: "http://127.0.0.1:8427/v1",
-        }),
-    },
-    BuiltinProviderPreset {
-        id: "fluence",
-        name: "Fluence",
-        api_type: "openai-completions",
-        base_url: "https://api.fluence.cloud/v1",
-        websites: Some(BuiltinProviderWebsites {
-            official: "https://inference.fluence.cloud",
-            api_key: "https://inference.fluence.cloud/app/keys",
-            docs: "https://inference.fluence.cloud/docs",
-            models: "https://inference.fluence.cloud/docs#models",
-            default_base_url: "https://api.fluence.cloud/v1",
-        }),
-    },
-    BuiltinProviderPreset {
-        id: "beatapi",
-        name: "BeatAPI",
-        api_type: "openai-completions",
-        base_url: "https://api.beatapi.io/v1",
-        websites: Some(BuiltinProviderWebsites {
-            official: "https://beatapi.io",
-            api_key: "https://beatapi.io/dashboard/apikeys",
-            docs: "https://docs.beatapi.io",
-            models: "https://beatapi.io/model",
-            default_base_url: "https://api.beatapi.io/v1",
-        }),
-    },
-    BuiltinProviderPreset {
-        id: "gutsverse",
-        name: "Guts Verse",
-        api_type: "openai-completions",
-        base_url: "https://api.gutsverse.com/v1",
-        websites: Some(BuiltinProviderWebsites {
-            official: "https://gutsverse.com",
-            api_key: "https://gutsverse.com/console",
-            docs: "https://gutsverse.com/docs",
-            models: "https://gutsverse.com/models",
-            default_base_url: "https://api.gutsverse.com/v1",
-        }),
-    },
-    BuiltinProviderPreset {
-        id: "ainestra",
-        name: "Ainestra Cloud",
-        api_type: "openai-completions",
-        base_url: "https://api.ainestracloud.com/v1",
-        websites: Some(BuiltinProviderWebsites {
-            official: "https://ainestracloud.com",
-            api_key: "https://api.ainestracloud.com/home",
-            docs: "https://docs.ainestracloud.com",
-            models: "https://ainestracloud.com/models/",
-            default_base_url: "https://api.ainestracloud.com/v1",
-        }),
-    },
-    BuiltinProviderPreset {
-        id: "xindu",
-        name: "Xindu",
-        api_type: "openai-completions",
-        base_url: "https://xindu.xyz/v1",
-        websites: Some(BuiltinProviderWebsites {
-            official: "https://xindu.xyz",
-            api_key: "https://xindu.xyz/console/token",
-            docs: "https://xindu.xyz",
-            models: "https://xindu.xyz/pricing",
-            default_base_url: "https://xindu.xyz/v1",
-        }),
-    },
-    BuiltinProviderPreset {
-        id: "scenepond",
-        name: "Scenepond",
-        api_type: "openai-completions",
-        base_url: "https://open.scenepond.ai/v1",
-        websites: Some(BuiltinProviderWebsites {
-            official: "https://open.scenepond.ai",
-            api_key: "https://open.scenepond.ai/keys",
-            docs: "https://open.scenepond.ai/docs",
-            models: "https://open.scenepond.ai/models",
-            default_base_url: "https://open.scenepond.ai/v1",
-        }),
-    },
-    BuiltinProviderPreset { id: "acp", name: "ACP", api_type: "acp", base_url: "", websites: None },
+    preset("typesafe", "TypeSafe", "jev", "https://api.typesafe.ai/v1/systemone", "https://typesafe.ai/", "https://console.typesafe.ai/keys", "https://docs.typesafe.ai/introduction", "https://docs.typesafe.ai/models", "https://api.typesafe.ai/v1/systemone"),
+    preset("cloudflare", "Cloudflare", "workers-ai", "", "https://www.cloudflare.com/", "https://dash.cloudflare.com/?to=/:account/ai/workers-ai", "https://developers.cloudflare.com/workers-ai/", "https://developers.cloudflare.com/workers-ai/models/", "https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai/v1"),
+    preset("ollama", "Ollama", "ollama", "http://localhost:11434", "https://ollama.com/", "", "https://github.com/ollama/ollama/tree/main/docs", "https://ollama.com/library", "http://localhost:11434"),
+    preset("astrlink", "AstrLink", "openai-completions", "http://127.0.0.1:18317/v1", "https://github.com/Calcium-Ion/AstrLink", "https://github.com/Calcium-Ion/AstrLink#2-create-an-access-token", "https://github.com/Calcium-Ion/AstrLink#3-connect-your-ai-agent", "https://github.com/Calcium-Ion/AstrLink#3-connect-your-ai-agent", "http://127.0.0.1:18317/v1"),
+    preset_with_key("magpie", "Magpie", "openai-completions", "http://127.0.0.1:3425/v1", "magpie", "https://usemagpie.ai/", "https://usemagpie.ai/docs/zh/integrate#gateway", "https://usemagpie.ai/docs/zh/integrate#gateway", "https://usemagpie.ai/docs/zh/integrate#gateway", "http://127.0.0.1:3425/v1"),
+    preset("deepseek", "Deepseek", "deepseek", "https://api.deepseek.com/v1", "https://deepseek.com/", "https://platform.deepseek.com/api_keys", "https://platform.deepseek.com/api-docs/", "https://platform.deepseek.com/api-docs/", "https://api.deepseek.com/v1"),
+    preset("cheaper-inference", "Cheaper Inference", "openai-completions", "https://api.cheaperinference.com/v1", "https://www.cheaperinference.com/", "https://www.cheaperinference.com/dashboard/keys", "https://www.cheaperinference.com/docs", "https://www.cheaperinference.com/markets", "https://api.cheaperinference.com/v1"),
+    preset("futureinfra", "FutureInfra", "openai-completions", "https://futureinfra.ai/v1/ai", "https://futureinfra.ai/ai/", "https://futureinfra.ai/console/?screen=ai-router", "https://futureinfra.ai/docs/", "https://futureinfra.ai/ai/", "https://futureinfra.ai/v1/ai"),
+    preset("atmorouter", "AtmoRouter", "openai-completions", "https://atmorouter.dev/v1", "https://atmorouter.dev", "https://atmorouter.dev/dashboard/keys", "https://atmorouter.dev/docs", "https://atmorouter.dev/models", "https://atmorouter.dev/v1"),
+    preset("yapi", "Y-API", "openai-completions", "https://api.y-api.bestvirtualgoods.com/v1", "https://y-api.bestvirtualgoods.com/", "https://y-api.bestvirtualgoods.com/app/keys", "https://y-api.bestvirtualgoods.com/docs", "https://y-api.bestvirtualgoods.com/models", "https://api.y-api.bestvirtualgoods.com/v1"),
+    preset("xxapi", "xxapi", "openai-completions", "https://xxapi.ai/v1", "https://xxapi.ai/", "https://xxapi.ai/keys", "https://docs.xxapi.ai/getting-started", "https://xxapi.ai/pricing", "https://xxapi.ai/v1"),
+    preset("llmbuzz", "llm.buzz", "openai-completions", "https://api.llm.buzz/api/v1", "https://llm.buzz/", "https://app.llm.buzz", "https://llm.buzz", "https://api.llm.buzz/api/v1/models", "https://api.llm.buzz/api/v1"),
+    preset("apimodels", "apimodels.app", "openai-completions", "https://api.apimodels.app/v1", "https://apimodels.app/", "https://apimodels.app/console/api-keys", "https://apimodels.app/docs", "https://apimodels.app/models", "https://api.apimodels.app/v1"),
+    preset("api-route", "API Route", "openai-completions", "https://global.api-route.com/v1", "https://www.api-route.com/", "https://www.api-route.com/api-keys", "https://www.api-route.com/docs/quickstart", "https://www.api-route.com/pricing", "https://global.api-route.com/v1"),
+    preset("greenpt", "GreenPT", "openai-completions", "https://api.greenpt.ai/v1", "https://greenpt.com/", "https://account.greenpt.ai/api/keys", "https://docs.greenpt.ai/get-started", "https://api.greenpt.ai/v1/models", "https://api.greenpt.ai/v1"),
+    preset("amd-developer", "AMD GPU Cloud", "openai-completions", "https://developer.amd.com.cn/radeon/api/v1", "https://developer.amd.com.cn/radeon/", "https://developer.amd.com.cn/radeon/tokenfactory?source=deepchat", "https://developer.amd.com.cn/radeon/", "https://developer.amd.com.cn/radeon/tokenfactory?source=deepchat", "https://developer.amd.com.cn/radeon/api/v1"),
+    preset("apimart", "APIMart", "apimart", "https://api.apimart.ai/v1", "https://apimart.ai/zh", "https://apimart.ai/zh/keys", "https://docs.apimart.ai/cn", "https://docs.apimart.ai/cn/api-reference/texts/models/list", "https://api.apimart.ai/v1"),
+    preset("qiniu", "Qiniu", "openai-completions", "https://api.qnaigc.com/v1", "https://www.qiniu.com", "https://developer.qiniu.com/aitokenapi/12884/how-to-get-api-key", "https://developer.qiniu.com/aitokenapi", "https://developer.qiniu.com/aitokenapi/12883/model-list", "https://api.qnaigc.com/v1"),
+    preset("silicon", "SiliconFlow", "silicon", "https://api.siliconflow.cn/v1", "https://www.siliconflow.cn/", "https://cloud.siliconflow.cn/account/ak", "https://docs.siliconflow.cn/", "https://docs.siliconflow.cn/docs/model-names", "https://api.siliconflow.cn/v1"),
+    preset("ppio", "PPIO", "openai-completions", "https://api.ppinfra.com/v3/openai", "https://ppinfra.com/", "https://ppinfra.com/settings/key-management", "https://ppinfra.com/docs/get-started/quickstart.html", "https://ppinfra.com/model-api/console", "https://api.ppinfra.com/v3/openai"),
+    preset("jiekou", "JieKou.AI", "jiekou", "https://api.jiekou.ai/openai", "https://jiekou.ai?utm_source=github_deepchat", "https://jiekou.ai/settings/key-management?utm_source=github_deepchat", "https://docs.jiekou.ai/docs/support/quickstart?utm_source=github_deepchat", "https://jiekou.ai/?utm_source=github_deepchat", "https://api.jiekou.ai/openai"),
+    preset("zenmux", "ZenMux", "zenmux", "https://zenmux.ai/api/v1/", "https://zenmux.ai/", "https://zenmux.ai/settings/keys", "https://docs.zenmux.ai/api/openai/create-chat-completion.html", "https://docs.zenmux.ai/api/openai/create-chat-completion.html", "https://zenmux.ai/api/v1/"),
+    preset("tokenflux", "TokenFlux", "openai-completions", "https://tokenflux.ai/v1", "https://tokenflux.ai/", "https://tokenflux.ai/dashboard/api-keys", "https://docs.tokenflux.ai/", "https://docs.tokenflux.ai/api-reference", "https://tokenflux.ai/v1"),
+    preset("tokenlab", "TokenLab", "openai-completions", "https://api.tokenlab.sh/v1", "https://tokenlab.sh/", "https://tokenlab.sh/dashboard", "https://tokenlab.sh/docs", "https://api.tokenlab.sh/v1/models", "https://api.tokenlab.sh/v1"),
+    preset("burncloud", "BurnCloud", "openai-completions", "https://ai.burncloud.com", "https://www.burncloud.com/", "https://ai.burncloud.com/api/usage/token/", "https://docs.burncloud.com", "https://ai.burncloud.com/v1/models", "https://ai.burncloud.com"),
+    preset("openai-responses", "OpenAI Responses", "openai-responses", "https://api.openai.com/v1", "https://openai.com/", "https://platform.openai.com/api-keys", "https://platform.openai.com/docs/api-reference/responses", "https://platform.openai.com/docs/models", "https://api.openai.com/v1"),
+    preset("chatgpt", "ChatGPT", "chatgpt", "https://api.openai.com/v1", "https://chatgpt.com/", "https://chatgpt.com/settings/usage", "https://developers.openai.com/siwc", "https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference", "https://api.openai.com/v1"),
+    preset("acp", "ACP", "acp", "", "https://agentclientprotocol.com", "", "https://agentclientprotocol.com", "https://agentclientprotocol.com", ""),
+    preset("cherryin", "CherryIn", "cherryin", "https://open.cherryin.ai/v1", "https://open.cherryin.ai/console", "https://open.cherryin.ai/console", "https://docs.newapi.pro/api/openai-responses/", "https://docs.newapi.pro/api/openai-responses/", "https://open.cherryin.ai/v1"),
+    preset("new-api", "New API", "new-api", "https://www.newapi.ai", "https://www.newapi.ai/", "https://www.newapi.ai/token", "https://www.newapi.ai/zh/docs/api", "https://www.newapi.ai/zh/docs/api", "https://www.newapi.ai"),
+    preset("openai", "OpenAI", "openai", "https://api.openai.com/v1", "https://openai.com/", "https://platform.openai.com/api-keys", "https://platform.openai.com/docs", "https://platform.openai.com/docs/models", "https://api.openai.com/v1"),
+    preset("voiceai", "Voice.ai", "voiceai", "https://dev.voice.ai", "https://voice.ai/", "https://voice.ai/app/dashboard/developers", "https://voice.ai/docs/introduction", "https://voice.ai/docs/api-reference/text-to-speech/list-voices", "https://dev.voice.ai"),
+    preset("gemini", "Gemini", "gemini", "https://generativelanguage.googleapis.com", "https://gemini.google.com/", "https://aistudio.google.com/app/apikey", "https://ai.google.dev/gemini-api/docs", "https://ai.google.dev/gemini-api/docs/models/gemini", "https://generativelanguage.googleapis.com"),
+    preset("vertex", "Vertex AI", "vertex", "", "https://cloud.google.com/vertex-ai", "https://console.cloud.google.com/apis/credentials", "https://cloud.google.com/vertex-ai/generative-ai/docs", "https://cloud.google.com/vertex-ai/generative-ai/docs/model-reference/gemini", "https://aiplatform.googleapis.com"),
+    preset("anthropic", "Anthropic", "anthropic", "https://api.anthropic.com", "https://www.anthropic.com/", "https://console.anthropic.com/settings/keys", "https://docs.anthropic.com/", "https://docs.anthropic.com/claude/docs/models-overview", "https://api.anthropic.com"),
+    preset("anonrouter", "AnonRouter", "openai-completions", "https://api.anonrouter.ai/v1", "https://anonrouter.ai/", "https://anonrouter.ai/home/api-keys", "https://docs.anonrouter.ai/quickstart", "https://anonrouter.ai/models", "https://api.anonrouter.ai/v1"),
+    preset("openrouter", "OpenRouter", "openai-completions", "https://openrouter.ai/api/v1/", "https://openrouter.ai/", "https://openrouter.ai/settings/keys", "https://openrouter.ai/docs/quick-start", "https://openrouter.ai/docs/models", "https://openrouter.ai/api/v1/"),
+    preset("atlascloud", "Atlas Cloud", "openai-completions", "https://api.atlascloud.ai/v1", ATLASCLOUD_WEBSITES.official, ATLASCLOUD_WEBSITES.api_key, ATLASCLOUD_WEBSITES.docs, ATLASCLOUD_WEBSITES.models, ATLASCLOUD_WEBSITES.default_base_url),
+    preset("requesty", "Requesty", "openai-completions", "https://router.requesty.ai/v1", "https://www.requesty.ai/", "https://app.requesty.ai/api-keys", "https://docs.requesty.ai", "https://www.requesty.ai/models", "https://router.requesty.ai/v1"),
+    preset("litellm", "LiteLLM", "openai-completions", "http://localhost:4000/v1", "https://www.litellm.ai/", "https://docs.litellm.ai/docs/proxy/virtual_keys", "https://docs.litellm.ai/docs/simple_proxy", "https://docs.litellm.ai/docs/providers", "http://localhost:4000/v1"),
+    preset("rapid-mlx", "Rapid-MLX", "openai-completions", "http://localhost:8000/v1", "https://rapidmlx.com", "https://github.com/raullenchai/Rapid-MLX/blob/main/docs/guides/server.md", "https://github.com/raullenchai/Rapid-MLX#readme", "https://github.com/raullenchai/Rapid-MLX#choose-your-model", "http://localhost:8000/v1"),
+    preset("dory2-metal", "dory2-metal", "openai-completions", "http://127.0.0.1:8427/v1", "https://github.com/maralski/dory2-metal", "https://github.com/maralski/dory2-metal/blob/main/docs/api.md#security", "https://github.com/maralski/dory2-metal#start", "https://github.com/maralski/dory2-metal/blob/main/docs/api.md#models-and-loops", "http://127.0.0.1:8427/v1"),
+    preset("openllm", "OpenLLM", "openai-completions", "http://127.0.0.1:8787/v1", "https://www.openllm.sh", "https://www.openllm.sh/sign-in", "https://docs.openllm.sh", "https://docs.openllm.sh/routing", "http://127.0.0.1:8787/v1"),
+    preset("opper", "Opper", "openai-completions", "https://api.opper.ai/v3/compat", "https://opper.ai/", "https://platform.opper.ai", "https://docs.opper.ai", "https://opper.ai/models", "https://api.opper.ai/v3/compat"),
+    preset("trustedrouter", "TrustedRouter", "openai-completions", "https://api.trustedrouter.com/v1", "https://trustedrouter.com/", "https://trustedrouter.com/keys", "https://trustedrouter.com/docs", "https://trustedrouter.com/models", "https://api.trustedrouter.com/v1"),
+    preset("standardcompute", "Standard Compute", "openai-completions", "https://api.stdcmpt.com/v1", "https://standardcompute.com/", "https://standardcompute.com/dashboard/api-keys", "https://docs.standardcompute.com/", "https://standardcompute.com/models", "https://api.stdcmpt.com/v1"),
+    preset("runcrate", "Runcrate", "openai-completions", "https://api.runcrate.ai/v1", "https://www.runcrate.ai/?utm_source=deepchat", "https://www.runcrate.ai/dashboard/api-keys?utm_source=deepchat", "https://www.runcrate.ai/docs?utm_source=deepchat", "https://www.runcrate.ai/inference?utm_source=deepchat", "https://api.runcrate.ai/v1"),
+    preset("cloudgpu", "CloudGPU", "openai-completions", "https://cloudgpu.app/v1", "https://cloudgpu.app/?utm_source=deepchat", "https://cloudgpu.app/api/console?utm_source=deepchat", "https://cloudgpu.app/api/docs?utm_source=deepchat", "https://cloudgpu.app/api?utm_source=deepchat", "https://cloudgpu.app/v1"),
+    preset("wally", "Wally", "openai-completions", "https://inference.runanywhere.ai/v1", "https://www.runwally.com/", "https://console.runanywhere.ai/", "https://docs.runanywhere.ai/wally-cloud/api", "https://www.runwally.com/pricing", "https://inference.runanywhere.ai/v1"),
+    preset("uberllm", "MartLLM", "openai-completions", "https://api.martllm.com/v1", "https://martllm.com/?ref=agent:deepchat", "https://martllm.com/signup?ref=agent:deepchat&next=/dashboard/keys", "https://martllm.com/docs/quickstart", "https://martllm.com/models", "https://api.martllm.com/v1"),
+    preset("wiro", "Wiro AI", "openai-completions", "https://llm.wiro.ai/v1", "https://wiro.ai/", "https://wiro.ai/panel/project/new", "https://wiro.ai/docs/completions-api", "https://wiro.ai/models?categories=llm-tool-call", "https://llm.wiro.ai/v1"),
+    preset("cheapaimodel", "cheapaimodel", "openai-completions", "https://api.cheapaimodel.ai/v1", "https://cheapaimodel.ai/?utm_source=deepchat", "https://console.cheapaimodel.ai/keys?utm_source=deepchat", "https://cheapaimodel.ai/docs?utm_source=deepchat", "https://cheapaimodel.ai/models?utm_source=deepchat", "https://api.cheapaimodel.ai/v1"),
+    preset("jembatanai", "JembatanAI", "openai-completions", "https://freeai.jembatanai.com/v1", "https://jembatanai.com/en/", "https://jembatanai.com/en/checkout.html", "https://jembatanai.com/en/docs.html", "https://jembatanai.com/en/models.html", "https://freeai.jembatanai.com/v1"),
+    preset("synap", "Synap", "openai-completions", "https://synap402.com/v1", "https://synap402.com/", "https://synap402.com/ai/account.html#keys", "https://synap402.com/docs.html", "https://synap402.com/models.html", "https://synap402.com/v1"),
+    preset("apistore", "API Store", "openai-completions", "https://api.apistore.cloud/v1", "https://apistore.cloud/", "https://apistore.cloud/keys", "https://apistore.cloud/docs", "https://apistore.cloud/models", "https://api.apistore.cloud/v1"),
+    preset("llmtr", "LLMTR", "openai-completions", "https://llmtr.com/v1", "https://llmtr.com/?utm_source=deepchat", "https://llmtr.com/dashboard/keys?utm_source=deepchat", "https://llmtr.com/docs/?utm_source=deepchat", "https://llmtr.com/models?utm_source=deepchat", "https://llmtr.com/v1"),
+    preset("teamorouter", "TeamoRouter", "openai-completions", "https://api.teamorouter.com/v1", "https://teamorouter.com/?utm_source=deepchat", "https://teamorouter.com/dashboard?utm_source=deepchat", "https://teamorouter.com/docs?utm_source=deepchat", "https://teamorouter.com/models?utm_source=deepchat", "https://api.teamorouter.com/v1"),
+    preset("straitly", "Straitly", "openai-completions", "https://api.straitly.ai/v1", "https://straitly.ai/", "https://straitly.ai/app/keys", "https://straitly.ai/docs/quickstart", "https://straitly.ai/models", "https://api.straitly.ai/v1"),
+    preset("morse", "Morse", "openai-completions", "https://inference.trymorse.ai/v1", "https://trymorse.ai/inference", "https://console.trymorse.ai", "https://trymorse.ai/inference/docs", "https://trymorse.ai/inference/models", "https://inference.trymorse.ai/v1"),
+    preset("impact-relay", "Impact Relay", "openai-completions", "https://api.impact-relay.com/v1", "https://impact-relay.com", "https://impact-relay.com/api-keys", "https://impact-relay.com/docs", "https://impact-relay.com/models", "https://api.impact-relay.com/v1"),
+    preset("brocoding", "Brocoding", "openai-completions", "https://brocod.ing/v1", "https://brocod.ing", "https://brocod.ing/keys", "https://brocod.ing/docs", "https://brocod.ing/models", "https://brocod.ing/v1"),
+    preset("ruapi", "RuAPI", "openai-completions", "https://www.ruapi.ai/v1", "https://www.ruapi.ai/?lng=en&utm_source=deepchat", "https://www.ruapi.ai/register?lng=en&utm_source=deepchat", "https://docs.ruapi.ai/en?utm_source=deepchat", "https://www.ruapi.ai/pricing?lng=en&utm_source=deepchat", "https://www.ruapi.ai/v1"),
+    preset("airub", "airub", "openai-completions", "https://api.airub.ru/v1", "https://airub.ru", "https://airub.ru/cabinet/keys", "https://airub.ru/docs", "https://airub.ru/models", "https://api.airub.ru/v1"),
+    preset("xiuai", "XiuAI", "openai-completions", "https://router-api.xiu.ai/v1", "https://xiu.ai", "https://router.xiu.ai/console/token", "https://docs.xiu.ai/en/router/integrations/", "https://xiu.ai/pricing", "https://router-api.xiu.ai/v1"),
+    preset("fluence", "Fluence", "openai-completions", "https://api.fluence.cloud/v1", "https://inference.fluence.cloud", "https://inference.fluence.cloud/app/keys", "https://inference.fluence.cloud/docs", "https://inference.fluence.cloud/docs#models", "https://api.fluence.cloud/v1"),
+    preset("heabsy", "Heabsy", "openai-completions", "https://api.heabsy.com/v1", "https://heabsy.com", "https://platform.heabsy.com/keys", "https://api.heabsy.com/docs", "https://heabsy.com/models", "https://api.heabsy.com/v1"),
+    preset("hopscotch", "Hopscotch", "openai-completions", "https://api.hopscotchlabs.ai/v1", "https://hopscotchlabs.ai", "https://platform.hopscotchlabs.ai/keys", "https://docs.hopscotchlabs.ai/integrations/overview", "https://hopscotchlabs.ai/models", "https://api.hopscotchlabs.ai/v1"),
+    preset("amuxai", "Amux AI", "openai-completions", "https://gateway.amux.ai/v1", "https://amux.ai", "https://amux.ai/keys", "https://amux.ai/docs", "https://amux.ai/models", "https://gateway.amux.ai/v1"),
+    preset("topxai", "TopxAI", "openai-completions", "https://api.topxai.xyz/v1", "https://api.topxai.xyz", "https://api.topxai.xyz/keys", "https://api.topxai.xyz/docs/create-an-api-key-and-choose-a-route", "https://api.topxai.xyz/pricing", "https://api.topxai.xyz/v1"),
+    preset("lunomi", "Lunomi", "openai-completions", "https://api.lunomi.io/v1", "https://lunomi.io", "https://lunomi.io/keys", "https://lunomi.io/docs", "https://lunomi.io/pricing", "https://api.lunomi.io/v1"),
+    preset("inferencenet", "Inference.net", "openai-completions", "https://api.inference.net/v1", "https://inference.net", "https://inference.net/dashboard/api-keys", "https://inference.net/docs", "https://inference.net/models", "https://api.inference.net/v1"),
+    preset("bf16", "bf16.ai", "openai-completions", "https://api.bf16.ai/v1", "https://bf16.ai", "https://bf16.ai/dashboard/keys", "https://bf16.ai/docs", "https://bf16.ai/models", "https://api.bf16.ai/v1"),
+    preset("kunavo", "Kunavo", "openai-completions", "https://api.kunavo.com/v1", "https://kunavo.com", "https://kunavo.com/app/keys", "https://kunavo.com/docs/chat", "https://kunavo.com/models", "https://api.kunavo.com/v1"),
+    preset("hopbase", "HopBase", "openai-completions", "https://api.hop-base.com/v1", "https://hop-base.com", "https://api.hop-base.com/login", "https://hop-base.com/en/docs", "https://hop-base.com/models", "https://api.hop-base.com/v1"),
+    preset("scrokroad", "Scrokroad", "openai-completions", "https://api.scrokroad.com/v1", "https://scrokroad.com/?utm_source=deepchat", "https://scrokroad.com/dashboard/keys?utm_source=deepchat", "https://scrokroad.com/docs?utm_source=deepchat", "https://scrokroad.com/models?utm_source=deepchat", "https://api.scrokroad.com/v1"),
+    preset("beatapi", "BeatAPI", "openai-completions", "https://api.beatapi.io/v1", "https://beatapi.io", "https://beatapi.io/dashboard/apikeys", "https://docs.beatapi.io", "https://beatapi.io/model", "https://api.beatapi.io/v1"),
+    preset("gutsverse", "Guts Verse", "openai-completions", "https://api.gutsverse.com/v1", "https://gutsverse.com", "https://gutsverse.com/console", "https://gutsverse.com/docs", "https://gutsverse.com/models", "https://api.gutsverse.com/v1"),
+    preset("ainestra", "Ainestra Cloud", "openai-completions", "https://api.ainestracloud.com/v1", "https://ainestracloud.com", "https://api.ainestracloud.com/home", "https://docs.ainestracloud.com", "https://ainestracloud.com/models/", "https://api.ainestracloud.com/v1"),
+    preset("xindu", "Xindu", "openai-completions", "https://xindu.xyz/v1", "https://xindu.xyz", "https://xindu.xyz/console/token", "https://xindu.xyz", "https://xindu.xyz/pricing", "https://xindu.xyz/v1"),
+    preset("scenepond", "Scenepond", "openai-completions", "https://open.scenepond.ai/v1", "https://open.scenepond.ai", "https://open.scenepond.ai/keys", "https://open.scenepond.ai/docs", "https://open.scenepond.ai/models", "https://open.scenepond.ai/v1"),
+    preset("droprouter", "DropRouter", "openai-completions", "https://droprouter.com/v1", "https://droprouter.com", "https://droprouter.com/#api-keys", "https://droprouter.com/docs", "https://droprouter.com/models", "https://droprouter.com/v1"),
+    preset("cysuo", "Cysuo", "openai-completions", "https://api.cysuo.com/v1", "https://cysuo.com", "https://cysuo.com/docs/userguide/apikey", "https://cysuo.com/docs/api-reference/guide", "https://cysuo.com/model-market", "https://api.cysuo.com/v1"),
+    preset("assetfeed", "AssetFeed", "openai-completions", "https://api.assetfeed.com/api/v1/models", "https://assetfeed.com", "https://assetfeed.com/api-keys", "https://assetfeed.com/models/embeddings/api", "https://assetfeed.com/models", "https://api.assetfeed.com/api/v1/models"),
+    preset("atlara", "Atlara", "openai-completions", "https://api.atlara.ai/v1", "https://atlara.ai", "https://cloud.atlara.ai", "https://cloud.atlara.ai/docs", "https://api.atlara.ai/v1/model-catalogue", "https://api.atlara.ai/v1"),
+    preset("genmagic", "GenMagic", "openai-completions", "https://www.genmagic.co/api/v1", "https://genmagic.co", "https://genmagic.co/get-api-key", "https://genmagic.co/developers", "https://genmagic.co/models", "https://www.genmagic.co/api/v1"),
+    preset("lazu", "Lazu", "openai-completions", "https://api.lazu.ai/v1", "https://lazu.ai", "https://lazu.ai/console/token", "https://lazu.ai/docs", "https://lazu.ai/models", "https://api.lazu.ai/v1"),
+    preset("uncensoredlabs", "UncensoredLabs", "openai-completions", "https://uncensoredlabs.dev/v1", "https://uncensoredlabs.dev", "https://uncensoredlabs.dev/dashboard/keys", "https://uncensoredlabs.dev/docs", "https://uncensoredlabs.dev/models", "https://uncensoredlabs.dev/v1"),
+    preset("infer", "Infer", "openai-responses", "https://infer.flow7.org/v1", "https://infer.flow7.org", "https://infer.flow7.org/app#/keys", "https://infer.flow7.org/docs", "https://infer.flow7.org/models", "https://infer.flow7.org/v1"),
+    preset("obscurify", "Obscurify.ai", "openai-completions", "https://obscurify.ai/v1", "https://obscurify.ai/?utm_source=deepchat", "https://obscurify.ai/account", "https://obscurify.ai/api-docs", "https://obscurify.ai/model_cards", "https://obscurify.ai/v1"),
+    preset("aistupidlevel", "AI Stupid Level", "openai-completions", "https://aistupidlevel.info/v1", "https://aistupidlevel.info/", "https://aistupidlevel.info/router/keys", "https://aistupidlevel.info/router/docs", "https://aistupidlevel.info/router/docs#strategies", "https://aistupidlevel.info/v1"),
+    preset("demonroute", "DemonRoute", "openai-completions", "https://api.demonroute.com/v1", "https://demonroute.com/", "https://demonroute.com/", "https://demonroute.com/integrations", "https://demonroute.com/models", "https://api.demonroute.com/v1"),
+    preset("orcarouter", "OrcaRouter", "openai-completions", "https://api.orcarouter.ai/v1", "https://www.orcarouter.ai/", "https://www.orcarouter.ai/console/token", "https://docs.orcarouter.ai", "https://www.orcarouter.ai/models", "https://api.orcarouter.ai/v1"),
+    preset("synthorai", "Synthorai", "openai-completions", "https://synthorai.io/v1", "https://synthorai.io/", "https://synthorai.io/console/api-keys", "https://synthorai.io/docs/", "https://synthorai.io/models/", "https://synthorai.io/v1"),
+    preset("opencode-go", "OpenCode Go", "openai-completions", "https://opencode.ai/zen/go/v1", "https://opencode.ai/auth", "https://opencode.ai/auth", "https://opencode.ai/docs/zh-cn/go/", "https://opencode.ai/zen/go/v1/models", "https://opencode.ai/zen/go/v1"),
+    preset("routerra", "Routerra", "openai-completions", "https://routerra.ai/v1", "https://routerra.ai/", "https://routerra.ai/", "", "https://routerra.ai/v1/models", "https://routerra.ai/v1"),
+    preset("modelsell", "Modelsell", "openai-completions", "https://modelsell.com/v1", "https://modelsell.com/", "https://modelsell.com/console/token", "https://modelsell.com/docs/api-reference", "https://modelsell.com/v1/models", "https://modelsell.com/v1"),
+    preset("poe", "Poe", "poe", "https://api.poe.com/v1", "https://poe.com/", "https://poe.com/api_key", "https://creator.poe.com/docs/external-applications/openai-compatible-api", "https://api.poe.com/v1/models", "https://api.poe.com/v1"),
+    preset("302ai", "302.AI", "openai-completions", "https://api.302.ai/v1", "https://302ai.cn/", "https://dash.302.ai/apis/list", "https://302ai.apifox.cn/doc-3704971", "https://302ai.cn/pricing/", "https://api.302.ai/v1"),
+    preset("nvidia", "NVIDIA", "openai-completions", "https://integrate.api.nvidia.com/v1", "https://build.nvidia.com/", "https://build.nvidia.com/settings/api-keys", "https://docs.api.nvidia.com/nim/", "https://build.nvidia.com/explore/discover", "https://integrate.api.nvidia.com/v1"),
+    preset("huggingface", "Hugging Face", "openai-completions", "https://router.huggingface.co/v1", "https://huggingface.co/", "https://huggingface.co/settings/tokens", "https://huggingface.co/docs/inference-providers", "https://huggingface.co/inference/models", "https://router.huggingface.co/v1"),
+    preset("vercel-ai-gateway", "Vercel AI Gateway", "vercel-ai-gateway", "https://ai-gateway.vercel.sh/v1", "https://vercel.com/ai", "https://vercel.com/dashboard", "https://vercel.com/docs/ai-gateway", "https://vercel.com/docs/ai-gateway/models-and-providers", "https://ai-gateway.vercel.sh/v1"),
+    preset("together", "Together", "together", "https://api.together.xyz/v1", "https://www.together.ai/", "https://api.together.ai/settings/api-keys", "https://docs.together.ai/docs/introduction", "https://docs.together.ai/docs/chat-models", "https://api.together.xyz/v1"),
+    preset("github-copilot", "GitHub Copilot", "github-copilot", "https://api.githubcopilot.com", "https://github.com/features/copilot", "https://github.com/settings/tokens", "https://docs.github.com/en/copilot", "https://docs.github.com/en/copilot/using-github-copilot/using-github-copilot-chat-in-your-ide", "https://api.githubcopilot.com"),
+    preset("doubao", "Doubao", "doubao", "https://ark.cn-beijing.volces.com/api/v3", "https://console.volcengine.com/ark/", "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey", "https://www.volcengine.com/docs/82379/1182403", "https://console.volcengine.com/ark/region:ark+cn-beijing/endpoint", "https://ark.cn-beijing.volces.com/api/v3"),
+    preset("minimax", "MiniMax", "anthropic", "https://api.minimaxi.com/anthropic", "https://platform.minimaxi.com/", "https://platform.minimaxi.com/user-center/basic-information/interface-key", "https://platform.minimax.io/docs/api-reference/text-anthropic-api", "https://platform.minimaxi.com/document/Models", "https://api.minimax.io/anthropic"),
+    preset("minimax-global", "MiniMax Global", "anthropic", "https://api.minimax.io/anthropic/v1", "https://www.minimax.io/", "https://platform.minimax.io/user-center/basic-information/interface-key", "https://platform.minimax.io/docs/api-reference/text-anthropic-api", "https://platform.minimax.io/docs/api-reference/models/anthropic/list-models", "https://api.minimax.io/anthropic/v1"),
+    preset("fireworks", "Fireworks", "fireworks", "https://api.fireworks.ai/inference/v1", "https://fireworks.ai/", "https://fireworks.ai/account/api-keys", "https://docs.fireworks.ai/getting-started/introduction", "https://fireworks.ai/dashboard/models", "https://api.fireworks.ai/inference/v1"),
+    preset("zhipu", "Zhipu", "zhipu", "https://open.bigmodel.cn/api/paas/v4/", "https://open.bigmodel.cn/", "https://open.bigmodel.cn/usercenter/apikeys", "https://docs.bigmodel.cn", "https://open.bigmodel.cn/modelcenter/square", "https://open.bigmodel.cn/api/paas/v4/"),
+    preset("moonshot", "Moonshot", "openai-completions", "https://api.moonshot.cn/v1", "https://moonshot.ai/", "https://platform.moonshot.cn/console/api-keys", "https://platform.moonshot.cn/docs/", "https://platform.moonshot.cn/docs/intro#%E6%A8%A1%E5%9E%8B%E5%88%97%E8%A1%A8", "https://api.moonshot.cn/v1"),
+    preset("moonshot-ai", "Moonshot AI", "openai-completions", "https://api.moonshot.ai/v1", "https://www.moonshot.ai/", "https://platform.kimi.ai/console/api-keys", "https://platform.moonshot.ai/docs/api/chat", "https://platform.moonshot.ai/docs/models", "https://api.moonshot.ai/v1"),
+    preset("kimi-for-coding", "Kimi For Coding", "anthropic", "https://api.kimi.com/coding/", "https://www.kimi.com/code", "https://www.kimi.com/code/console", "https://www.kimi.com/code/docs/en/third-party-tools/other-coding-agents.html", "https://www.kimi.com/code/docs/en/third-party-tools/other-coding-agents.html", "https://api.kimi.com/coding/"),
+    preset("dashscope", "DashScope", "dashscope", "https://dashscope.aliyuncs.com/compatible-mode/v1/", "https://www.aliyun.com/product/bailian", "https://bailian.console.aliyun.com/?apiKey=1#/api-key", "https://help.aliyun.com/zh/model-studio/getting-started/", "https://bailian.console.aliyun.com/model-market#/model-market", "https://dashscope.aliyuncs.com/compatible-mode/v1/"),
+    preset("alibaba-token-plan", "Alibaba Token Plan", "openai-completions", "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1", "https://www.alibabacloud.com/product/modelstudio", "https://modelstudio.console.alibabacloud.com/", "https://www.alibabacloud.com/help/en/model-studio/token-plan-overview", "https://www.alibabacloud.com/help/en/model-studio/token-plan-overview", "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"),
+    preset("alibaba-token-plan-cn", "Alibaba Token Plan (China)", "openai-completions", "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", "https://www.aliyun.com/product/bailian", "https://bailian.console.aliyun.com/?apiKey=1#/api-key", "https://www.alibabacloud.com/help/zh/model-studio/token-plan-overview", "https://www.alibabacloud.com/help/zh/model-studio/token-plan-overview", "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"),
+    preset("lmstudio", "LM Studio", "lmstudio", "http://127.0.0.1:1234/v1", "https://lmstudio.ai/docs/app", "https://lmstudio.ai/docs/app", "https://lmstudio.ai/docs/app", "https://lmstudio.ai/models", "http://127.0.0.1:1234/v1"),
+    preset("stepfun", "StepFun", "openai-completions", "https://api.stepfun.com/v1", "https://platform.stepfun.com/", "https://platform.stepfun.com/interface-key", "https://platform.stepfun.com/docs/zh/overview/concept", "https://platform.stepfun.com/docs/zh/llm/text", "https://api.stepfun.com/v1"),
+    preset("stepfun-step-plan", "StepFun Token Plan", "openai-completions", "https://api.stepfun.com/step_plan/v1", "https://platform.stepfun.com/step-plan", "https://platform.stepfun.com/interface-key", "https://platform.stepfun.com/docs/zh/step-plan/quick-start", "https://platform.stepfun.com/docs/zh/step-plan/integrations/reasoning-api", "https://api.stepfun.com/step_plan/v1"),
+    preset("groq", "Groq", "groq", "https://api.groq.com/openai/v1", "https://groq.com/", "https://console.groq.com/keys", "https://console.groq.com/docs/quickstart", "https://console.groq.com/docs/models", "https://api.groq.com/openai/v1"),
+    preset("mistral", "Mistral", "mistral", "https://api.mistral.ai/v1", "https://mistral.ai", "https://console.mistral.ai/api-keys/", "https://docs.mistral.ai/", "https://docs.mistral.ai/getting-started/models/", "https://api.mistral.ai/v1"),
+    preset("grok", "Grok", "grok", "https://api.x.ai/v1", "https://x.ai/", "https://console.x.ai", "https://docs.x.ai/", "https://docs.x.ai/docs#getting-started", "https://api.x.ai/v1"),
+    preset("upstage", "Upstage", "openai-completions", "https://api.upstage.ai/v1/solar", "https://www.upstage.ai/", "https://console.upstage.ai/api-keys?api=chat", "https://developers.upstage.ai/docs/apis/chat", "https://developers.upstage.ai/docs/getting-started/models", "https://api.upstage.ai/v1/solar"),
+    preset("aihubmix", "AIHubMix", "openai-completions", "https://aihubmix.com/v1", "https://aihubmix.com", "https://aihubmix.com/token", "https://doc.aihubmix.com/", "https://docs.aihubmix.com/cn/api/Model-Information", "https://aihubmix.com/v1"),
+    preset("hunyuan", "Hunyuan", "openai-completions", "https://api.hunyuan.cloud.tencent.com/v1", "https://cloud.tencent.com/product/hunyuan", "https://console.cloud.tencent.com/hunyuan/api-key", "https://cloud.tencent.com/document/product/1729/111007", "https://cloud.tencent.com/document/product/1729/104753", "https://api.hunyuan.cloud.tencent.com/v1"),
+    preset("azure-openai", "Azure OpenAI", "azure-openai", "", "https://azure.microsoft.com/en-us/products/ai-services/openai-service", "https://portal.azure.com/#view/Microsoft_Azure_ProjectOxford/CognitiveServicesHub/~/OpenAI", "https://learn.microsoft.com/en-us/azure/ai-services/openai/", "https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/models", "https://your-resource-name.openai.azure.com/openai/deployments/your-deployment-name"),
+    preset("modelscope", "ModelScope", "openai-completions", "https://api-inference.modelscope.cn/v1/", "https://modelscope.cn/", "https://modelscope.cn/my/myaccesstoken", "https://modelscope.cn/docs/modelscope_agent/api_service", "https://modelscope.cn/models", "https://api-inference.modelscope.cn/v1/"),
+    preset("aws-bedrock", "AWS Bedrock", "aws-bedrock", "", "https://aws.amazon.com/bedrock/", "https://console.aws.amazon.com/iam/", "https://docs.aws.amazon.com/bedrock/latest/userguide/what-is-bedrock.html", "https://docs.aws.amazon.com/bedrock/latest/userguide/models-supported.html", ""),
+    preset("xiaomi", "Xiaomi", "openai-completions", "https://api.xiaomimimo.com/v1", "https://platform.xiaomimimo.com/#/docs/quick-start/first-api-call", "https://platform.xiaomimimo.com/#/console/api-keys", "https://platform.xiaomimimo.com/#/docs", "https://platform.xiaomimimo.com/#/docs", "https://api.xiaomimimo.com/v1"),
+    preset("xiaomi-token-plan-cn", "Xiaomi Token Plan (China)", "openai-completions", "https://token-plan-cn.xiaomimimo.com/v1", "https://platform.xiaomimimo.com/", "https://platform.xiaomimimo.com/#/console/plan-manage", "https://platform.xiaomimimo.com/#/docs", "https://platform.xiaomimimo.com/#/docs", "https://token-plan-cn.xiaomimimo.com/v1"),
+    preset("xiaomi-token-plan-sgp", "Xiaomi Token Plan (Singapore)", "openai-completions", "https://token-plan-sgp.xiaomimimo.com/v1", "https://platform.xiaomimimo.com/", "https://platform.xiaomimimo.com/#/console/plan-manage", "https://platform.xiaomimimo.com/#/docs", "https://platform.xiaomimimo.com/#/docs", "https://token-plan-sgp.xiaomimimo.com/v1"),
+    preset("xiaomi-token-plan-ams", "Xiaomi Token Plan (Europe)", "openai-completions", "https://token-plan-ams.xiaomimimo.com/v1", "https://platform.xiaomimimo.com/", "https://platform.xiaomimimo.com/#/console/plan-manage", "https://platform.xiaomimimo.com/#/docs", "https://platform.xiaomimimo.com/#/docs", "https://token-plan-ams.xiaomimimo.com/v1"),
+    preset("o3fan", "o3.fan", "o3fan", "https://api.o3.fan/v1", "https://o3.fan", "https://o3.fan/token", "https://o3.fan", "https://o3.fan/info/models", "https://api.o3.fan/v1"),
+    preset("novita", "Novita AI", "openai-completions", "https://api.novita.ai/openai", "https://novita.ai/", "https://novita.ai/", "https://novita.ai/docs", "https://novita.ai/models", "https://api.novita.ai/openai"),
+    preset("astraflow", "Astraflow (Global)", "openai-completions", "https://api-us-ca.umodelverse.ai/v1", "https://astraflow.ucloud.cn/", "https://astraflow.ucloud.cn/modelverse/api-keys", "https://astraflow.ucloud.cn/docs", "https://astraflow.ucloud.cn/modelverse/playground", "https://api-us-ca.umodelverse.ai/v1"),
+    preset("astraflow-cn", "Astraflow CN", "openai-completions", "https://api.modelverse.cn/v1", "https://astraflow.ucloud.cn/", "https://astraflow.ucloud.cn/modelverse/api-keys", "https://astraflow.ucloud.cn/docs", "https://astraflow.ucloud.cn/modelverse/playground", "https://api.modelverse.cn/v1"),
+    preset("worldrouter", "WorldRouter", "openai-completions", "https://inference-api.worldrouter.ai/v1", "https://www.worldrouter.ai/", "https://www.worldrouter.ai/", "https://www.worldrouter.ai/docs/quickstart", "https://www.worldrouter.ai/models", "https://inference-api.worldrouter.ai/v1"),
+    preset("aigrow", "AIGROW", "openai-completions", "https://aigrow.gg/v1", "https://aigrow.gg/ai-api", "https://aigrow.gg/dashboard/api", "https://aigrow.gg/ai-api/guide", "https://aigrow.gg/ai-api", "https://aigrow.gg/v1"),
+    preset("perplexity", "Perplexity", "openai-compatible", "https://api.perplexity.ai", "https://www.perplexity.ai/", "https://www.perplexity.ai/settings/api", "https://docs.perplexity.ai/", "https://docs.perplexity.ai/guides/model-cards", "https://api.perplexity.ai"),
 ];
 
 fn websites_to_json(w: BuiltinProviderWebsites) -> Value {
@@ -330,8 +635,225 @@ pub fn is_loopback_http_url(raw: &str) -> bool {
 pub fn is_keyless_local_provider(provider_id: &str, base_url: &str) -> bool {
     matches!(
         provider_id.trim().to_ascii_lowercase().as_str(),
-        "openllm" | "rapid-mlx" | "dory2-metal" | "ollama"
+        "ollama" | "lmstudio" | "dory2-metal" | "rapid-mlx" | "openllm" | "magpie"
     ) && is_loopback_http_url(base_url)
+}
+
+pub fn resolve_db_provider_id_alias(provider_id: &str) -> &str {
+    match provider_id {
+        "silicon" | "siliconflow" => "siliconflow",
+        "openai-responses" | "chatgpt" => "openai",
+        "grok" | "xai-grok" => "xai",
+        "gemini" => "google",
+        "aws-bedrock" => "amazon-bedrock",
+        "azure-openai" => "azure",
+        "dashscope" => "alibaba-cn",
+        "zhipu" => "zhipuai",
+        "vertex" => "google-vertex",
+        "together" => "togetherai",
+        "ppio" => "ppinfra",
+        "fireworks" => "fireworks-ai",
+        "minimax-global" => "minimax",
+        other => other,
+    }
+}
+
+pub fn default_base_url_for_provider(provider_id: &str) -> Option<&'static str> {
+    let lower = provider_id.trim().to_ascii_lowercase();
+    if let Some((_, url)) = DEFAULT_BASE_URL_FALLBACKS
+        .iter()
+        .find(|(id, _)| *id == lower)
+    {
+        return Some(*url);
+    }
+    BUILTIN_PROVIDER_PRESETS
+        .iter()
+        .find(|preset| preset.id == lower && !preset.base_url.is_empty())
+        .map(|preset| preset.base_url)
+}
+
+pub fn normalize_fireworks_base_url(base_url: &str) -> String {
+    static FIREWORKS_INFERENCE_RE: OnceLock<Regex> = OnceLock::new();
+    let trimmed = base_url.trim();
+    let re = FIREWORKS_INFERENCE_RE
+        .get_or_init(|| Regex::new(r"^https://api\.fireworks\.ai/inference/?$").unwrap());
+    if re.is_match(trimmed) {
+        "https://api.fireworks.ai/inference/v1".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn normalize_apimart_base_url(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return APIMART_DEFAULT_BASE_URL.to_string();
+    }
+    if trimmed.to_ascii_lowercase().ends_with("/v1") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/v1")
+    }
+}
+
+pub fn resolve_workers_ai_api_root(base_url: &str) -> Result<String, String> {
+    static WORKERS_AI_PATH_RE: OnceLock<Regex> = OnceLock::new();
+    let raw = base_url.trim().trim_end_matches('/');
+    if raw.is_empty() || raw.contains('<') || raw.contains('>') {
+        return Err(WORKERS_AI_BASE_URL_ERROR.to_string());
+    }
+    let parsed = Url::parse(raw).map_err(|_| WORKERS_AI_BASE_URL_ERROR.to_string())?;
+    let is_loopback = parsed
+        .host_str()
+        .is_some_and(|h| matches!(h.to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1" | "[::1]" | "::1"));
+    if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_loopback) {
+        return Err(WORKERS_AI_BASE_URL_ERROR.to_string());
+    }
+    let path = parsed.path().trim_end_matches('/');
+    let re = WORKERS_AI_PATH_RE
+        .get_or_init(|| Regex::new(r"/accounts/[^/]+/ai/v1$").unwrap());
+    if parsed.query().is_some() || parsed.fragment().is_some() || !re.is_match(path) {
+        return Err(WORKERS_AI_BASE_URL_ERROR.to_string());
+    }
+    let root_path = path.strip_suffix("/v1").unwrap_or(path);
+    Ok(format!("{}{root_path}", parsed.origin().ascii_serialization()))
+}
+
+pub fn resolve_jev_catalog_url(endpoint: &str) -> Option<String> {
+    let mut parsed = Url::parse(endpoint.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let trimmed_path = parsed.path().trim_end_matches('/');
+    let mut segments: Vec<&str> = trimmed_path.split('/').collect();
+    if segments.len() < 2 {
+        return None;
+    }
+    *segments.last_mut().unwrap() = "models";
+    parsed.set_path(&segments.join("/"));
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    Some(parsed.to_string())
+}
+
+pub fn default_provider_headers(provider_id: &str) -> &'static [(&'static str, &'static str)] {
+    if provider_id.trim().eq_ignore_ascii_case("aihubmix") {
+        &[("APP-Code", "SMUE7630")]
+    } else {
+        &[]
+    }
+}
+
+pub fn is_text_only_input_provider(provider_id: &str) -> bool {
+    provider_id.trim().eq_ignore_ascii_case("aistupidlevel")
+}
+
+pub fn is_zenmux_anthropic_route(provider_id: &str, model_id: &str) -> bool {
+    provider_id.trim().eq_ignore_ascii_case("zenmux")
+        && model_id.trim().to_ascii_lowercase().starts_with("anthropic/")
+}
+
+pub fn is_opencode_go_anthropic_route(provider_id: &str, model_id: &str) -> bool {
+    provider_id.trim().eq_ignore_ascii_case("opencode-go")
+        && matches!(
+            model_id.trim().to_ascii_lowercase().as_str(),
+            "minimax-m3"
+                | "minimax-m2.7"
+                | "minimax-m2.5"
+                | "qwen3.7-max"
+                | "qwen3.7-plus"
+                | "qwen3.6-plus"
+        )
+}
+
+pub fn is_apimart_responses_route(provider_id: &str, api_type: &str, model_id: &str) -> bool {
+    if !(provider_id.trim().eq_ignore_ascii_case("apimart")
+        || api_type.trim().eq_ignore_ascii_case("apimart"))
+    {
+        return false;
+    }
+    let lower = model_id.trim().to_ascii_lowercase();
+    let short = lower.rsplit_once('/').map(|(_, tail)| tail).unwrap_or(&lower);
+    short == "gpt-5" || short.starts_with("gpt-5-") || short.starts_with("gpt-5.")
+}
+
+pub fn is_jev_judgment_model_id(model_id: &str) -> bool {
+    let normalized = model_id.trim().to_ascii_lowercase();
+    normalized == WORKERS_AI_JEV_MODEL_ID
+        || normalized == "jev"
+        || normalized.starts_with("jev-")
+        || normalized.starts_with("typesafe/jev-")
+}
+
+fn is_non_chat_catalog_model_id(model_id: &str) -> bool {
+    let lower = model_id.to_ascii_lowercase();
+    NON_CHAT_MODEL_ID_PATTERNS
+        .iter()
+        .any(|pattern| lower.contains(pattern))
+}
+
+fn provider_db_backed_config(provider_id: &str) -> Option<(&'static str, &'static str)> {
+    let lower = provider_id.trim().to_ascii_lowercase();
+    PROVIDER_DB_BACKED_PROVIDERS
+        .iter()
+        .find(|(id, _, _)| *id == lower)
+        .map(|(_, src, grp)| (*src, *grp))
+}
+
+fn bundled_preset_models_for_provider(provider_id: &str) -> Vec<Value> {
+    match provider_id.trim().to_ascii_lowercase().as_str() {
+        "typesafe" => vec![
+            json!({
+                "id": "jev-latest",
+                "name": "Jev (latest)",
+                "group": "default",
+                "providerId": provider_id,
+                "enabled": false,
+                "isCustom": false,
+                "vision": false,
+                "functionCall": false,
+                "reasoning": false,
+                "enableSearch": false,
+                "type": "judgment",
+                "contextLength": 64000,
+                "maxTokens": DEFAULT_MODEL_MAX_TOKENS,
+                "description": "System One decision model. Tracks the newest Jev release.",
+            }),
+            json!({
+                "id": "jev-1.13.0",
+                "name": "Jev 1.13.0",
+                "group": "default",
+                "providerId": provider_id,
+                "enabled": false,
+                "isCustom": false,
+                "vision": false,
+                "functionCall": false,
+                "reasoning": false,
+                "enableSearch": false,
+                "type": "judgment",
+                "contextLength": 64000,
+                "maxTokens": DEFAULT_MODEL_MAX_TOKENS,
+                "description": "Pinned System One decision model. Use when thresholds must stay reproducible.",
+            }),
+        ],
+        "cloudflare" => vec![json!({
+            "id": WORKERS_AI_JEV_MODEL_ID,
+            "name": "Jev",
+            "group": "default",
+            "providerId": provider_id,
+            "enabled": false,
+            "isCustom": false,
+            "vision": false,
+            "functionCall": false,
+            "reasoning": false,
+            "enableSearch": false,
+            "type": "judgment",
+            "contextLength": 32000,
+            "maxTokens": 16000,
+            "description": "TypeSafe's System One decision model, served through Workers AI.",
+        })],
+        _ => Vec::new(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -996,28 +1518,25 @@ impl ProviderCatalogService {
     }
 
     fn resolve_db_provider_id<'a>(&self, provider_id: &'a str) -> &'a str {
-        match provider_id {
-            "silicon" | "siliconflow" => "siliconflow",
-            "openai-responses" | "chatgpt" => "openai",
-            "grok" | "xai-grok" => "xai",
-            "gemini" => "google",
-            "aws-bedrock" => "amazon-bedrock",
-            "azure-openai" => "azure",
-            other => other,
-        }
+        resolve_db_provider_id_alias(provider_id)
     }
 
     fn db_models_for_provider(&self, provider_id: &str) -> Vec<Value> {
+        let bundled = bundled_preset_models_for_provider(provider_id);
         let db = self.load_provider_db();
-        let lookup_id = self.resolve_db_provider_id(provider_id);
+        let (source_id, default_group) = provider_db_backed_config(provider_id)
+            .unwrap_or((provider_id, "default"));
+        let lookup_id = self.resolve_db_provider_id(source_id);
         let entry = db
             .providers
-            .get(provider_id)
+            .get(source_id)
+            .or_else(|| db.providers.get(provider_id))
             .or_else(|| db.providers.get(lookup_id));
         let Some(models) = entry.and_then(|e| e.get("models")).and_then(Value::as_array) else {
-            return Vec::new();
+            return bundled;
         };
-        models
+        let text_only = is_text_only_input_provider(provider_id);
+        let mut out: Vec<Value> = models
             .iter()
             .filter_map(|m| {
                 let id = m.get("id").and_then(Value::as_str)?;
@@ -1031,7 +1550,7 @@ impl ProviderCatalogService {
                     .and_then(Value::as_array)
                     .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>())
                     .unwrap_or_default();
-                let vision = modalities.iter().any(|x| *x == "image");
+                let vision = !text_only && modalities.iter().any(|x| *x == "image");
                 let function_call = m.get("tool_call").and_then(Value::as_bool).unwrap_or(true);
                 let reasoning = m
                     .pointer("/reasoning/supported")
@@ -1049,7 +1568,7 @@ impl ProviderCatalogService {
                 let mut summary = json!({
                     "id": id,
                     "name": name,
-                    "group": m.get("group").and_then(Value::as_str).unwrap_or("default"),
+                    "group": m.get("group").and_then(Value::as_str).unwrap_or(default_group),
                     "providerId": provider_id,
                     "enabled": false,
                     "isCustom": false,
@@ -1082,7 +1601,20 @@ impl ProviderCatalogService {
                 }
                 Some(summary)
             })
-            .collect()
+            .collect();
+        if provider_id.eq_ignore_ascii_case("kimi-for-coding") {
+            if let Some(stable) = out
+                .iter()
+                .find(|m| m.get("id").and_then(Value::as_str) == Some("kimi-for-coding"))
+                .cloned()
+            {
+                return vec![stable];
+            }
+        }
+        if out.is_empty() {
+            out = bundled;
+        }
+        out
     }
 
     fn lookup_db_raw_model(&self, provider_id: &str, model_id: &str) -> Option<(String, Value)> {
@@ -1139,14 +1671,20 @@ impl ProviderCatalogService {
                     Some(w) => json!({ "websites": websites_to_json(w) }).to_string(),
                     None => "{}".to_string(),
                 };
+                let initial_api_key = if preset.default_api_key.is_empty() {
+                    String::new()
+                } else {
+                    encrypt_secret(self.ctx.master_key.as_ref(), preset.default_api_key)
+                };
                 let inserted = conn
                     .execute(
                         "INSERT OR IGNORE INTO providers (id, name, api_type, api_key, base_url, enabled, custom, sort_order, provider_json, created_at, updated_at)
-                         VALUES (?1, ?2, ?3, '', ?4, 0, 0, ?5, ?6, ?7, ?7)",
+                         VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, ?6, ?7, ?8, ?8)",
                         params![
                             preset.id,
                             preset.name,
                             preset.api_type,
+                            initial_api_key,
                             preset.base_url,
                             next_order,
                             provider_json,
@@ -1156,8 +1694,42 @@ impl ProviderCatalogService {
                     .unwrap_or(0);
                 if inserted > 0 {
                     next_order += 1;
+                } else if let Some(w) = preset.websites {
+                    // Backfill missing websites metadata for previously-seeded built-in rows.
+                    if let Ok(Some(raw_json)) = conn
+                        .query_row(
+                            "SELECT provider_json FROM providers WHERE id = ?1 AND custom = 0",
+                            params![preset.id],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()
+                    {
+                        let mut val: Value =
+                            serde_json::from_str(&raw_json).unwrap_or_else(|_| json!({}));
+                        if val.get("websites").is_none() {
+                            if let Some(obj) = val.as_object_mut() {
+                                obj.insert("websites".into(), websites_to_json(w));
+                            }
+                            let _ = conn.execute(
+                                "UPDATE providers SET provider_json = ?1, updated_at = ?2 WHERE id = ?3 AND custom = 0",
+                                params![val.to_string(), now, preset.id],
+                            );
+                        }
+                    }
                 }
             }
+
+            // Migrate legacy MiniMax default (openai-compatible -> anthropic) and LM Studio loopback URL.
+            let _ = conn.execute(
+                "UPDATE providers SET api_type = 'anthropic', base_url = 'https://api.minimaxi.com/anthropic', updated_at = ?1
+                 WHERE id = 'minimax' AND custom = 0 AND api_type = 'openai-compatible' AND base_url = 'https://api.minimax.chat/v1'",
+                params![now],
+            );
+            let _ = conn.execute(
+                "UPDATE providers SET base_url = 'http://127.0.0.1:1234/v1', updated_at = ?1
+                 WHERE id = 'lmstudio' AND custom = 0 AND base_url = 'http://localhost:1234/v1'",
+                params![now],
+            );
 
             // Refresh Atlas Cloud UTM website links for existing built-in rows.
             if let Ok(Some(raw_json)) = conn
@@ -1213,7 +1785,8 @@ impl ProviderCatalogService {
             let derived_max_tokens = raw_output.is_none();
             let (context_length, max_tokens) = resolve_model_token_limits(raw_context, raw_output);
             return ModelCapabilities {
-                vision: modalities.iter().any(|x| *x == "image"),
+                vision: !is_text_only_input_provider(provider_id)
+                    && modalities.iter().any(|x| *x == "image"),
                 function_call: raw.get("tool_call").and_then(Value::as_bool).unwrap_or(true),
                 reasoning: raw
                     .pointer("/reasoning/supported")
@@ -1299,6 +1872,9 @@ impl ProviderCatalogService {
             caps.context_length = ctx;
             caps.max_tokens = max_tok;
             caps.derived_max_tokens = true;
+        }
+        if is_text_only_input_provider(provider_id) {
+            caps.vision = false;
         }
         caps
     }
@@ -1430,14 +2006,21 @@ impl ProviderCatalogService {
         let saved_derived = saved
             .get("derivedMaxTokens")
             .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || matches!(saved.get("persistedMaxTokens"), Some(Value::Null));
         let saved_max_tokens = if saved_derived {
             None
         } else {
             saved
-                .get("maxTokens")
+                .get("persistedMaxTokens")
                 .and_then(Value::as_u64)
                 .filter(|&v| v >= 1)
+                .or_else(|| {
+                    saved
+                        .get("maxTokens")
+                        .and_then(Value::as_u64)
+                        .filter(|&v| v >= 1)
+                })
         };
         let fallback_output = if caps.derived_max_tokens {
             None
@@ -1527,7 +2110,7 @@ impl ProviderCatalogService {
                 }
             }
         }
-        if provider.id == "github-copilot" {
+        if provider.id == "github-copilot" || provider.api_type == "github-copilot" {
             if let Some(tok) = self.oauth.load_tokens("github-copilot") {
                 if !tok.access_token.is_empty() && provider.api_key.is_empty() {
                     return tok.access_token;
@@ -1539,7 +2122,7 @@ impl ProviderCatalogService {
 
     pub async fn resolve_outbound_bearer(&self, provider: &ProviderRecord) -> Result<String, String> {
         let secret = self.resolve_provider_secret(provider);
-        if provider.id == "github-copilot" && !secret.is_empty() {
+        if (provider.id == "github-copilot" || provider.api_type == "github-copilot") && !secret.is_empty() {
             return self.oauth.exchange_copilot_session_token(&secret).await;
         }
         Ok(secret)
@@ -1881,25 +2464,55 @@ impl ProviderCatalogService {
         if p.api_type == "new-api" || p.id == "new-api" {
             return normalize_new_api_openai_base_url(&p.id, p.custom, Some(&p.base_url));
         }
+        if p.id == "apimart" || p.api_type == "apimart" {
+            return Ok(normalize_apimart_base_url(&p.base_url));
+        }
         let trimmed = p.base_url.trim();
-        if !trimmed.is_empty() {
-            return Ok(trimmed.to_string());
+        let resolved = if !trimmed.is_empty() {
+            trimmed.to_string()
+        } else if let Some(default_url) = default_base_url_for_provider(&p.id) {
+            default_url.to_string()
+        } else if p.api_type == "jev" {
+            JEV_DEFAULT_BASE_URL.to_string()
+        } else if p.api_type == "voiceai" {
+            VOICEAI_DEFAULT_BASE_URL.to_string()
+        } else {
+            String::new()
+        };
+        if p.id == "fireworks" || p.api_type == "fireworks" {
+            return Ok(normalize_fireworks_base_url(&resolved));
         }
-        if p.id == "tokenflux" {
-            return Ok(TOKENFLUX_DEFAULT_BASE_URL.to_string());
-        }
-        if let Some(default_url) = BUILTIN_PROVIDER_PRESETS
-            .iter()
-            .find(|preset| preset.id == p.id && !preset.base_url.is_empty())
-            .map(|preset| preset.base_url)
-        {
-            return Ok(default_url.to_string());
-        }
-        Ok(String::new())
+        Ok(resolved)
     }
 
     fn build_models_url(&self, p: &ProviderRecord, base: &str, secret: &str) -> Result<String, String> {
         let base_trimmed = base.trim_end_matches('/');
+        if p.api_type == "azure-openai" || p.id == "azure-openai" {
+            return Ok(format!(
+                "{base_trimmed}/openai/models?api-version={}",
+                self.resolve_azure_api_version()
+            ));
+        }
+        if p.api_type == "jev" || p.id == "typesafe" {
+            return resolve_jev_catalog_url(base_trimmed)
+                .ok_or_else(|| JEV_BASE_URL_ERROR.to_string());
+        }
+        if p.api_type == "voiceai" || p.id == "voiceai" {
+            return Ok(format!("{base_trimmed}/api/v1/tts/voices"));
+        }
+        if p.api_type == "apimart" || p.id == "apimart" {
+            return Ok(format!(
+                "{}/models?expand=parameters",
+                normalize_apimart_base_url(base_trimmed)
+            ));
+        }
+        if p.id == "genmagic" {
+            return Ok(format!("{base_trimmed}/models?category=text"));
+        }
+        if p.id == "lazu" {
+            let root = base_trimmed.strip_suffix("/v1").unwrap_or(base_trimmed);
+            return Ok(format!("{root}/api/models/catalog"));
+        }
         match p.api_type.as_str() {
             "ollama" => Ok(format!("{base_trimmed}/api/tags")),
             "anthropic" => {
@@ -1913,10 +2526,6 @@ impl ProviderCatalogService {
                 "{}/models?key={secret}",
                 Self::normalized_gemini_base(base_trimmed)
             )),
-            "azure-openai" => Ok(format!(
-                "{base_trimmed}/openai/models?api-version={}",
-                self.resolve_azure_api_version()
-            )),
             _ => {
                 let mut parsed = Url::parse(base.trim())
                     .map_err(|_| "Invalid provider API base URL".to_string())?;
@@ -1924,7 +2533,7 @@ impl ProviderCatalogService {
                 if path.to_ascii_lowercase().ends_with("/chat/completions") {
                     let keep = path.len() - "/chat/completions".len();
                     path.truncate(keep);
-                } else if p.api_type == "openai-responses"
+                } else if (p.api_type == "openai-responses" || p.id == "infer")
                     && path.to_ascii_lowercase().ends_with("/responses")
                 {
                     let keep = path.len() - "/responses".len();
@@ -1948,29 +2557,36 @@ impl ProviderCatalogService {
             list.push((name.to_string(), value));
         };
 
+        for (hk, hv) in default_provider_headers(&p.id) {
+            set_header(&mut headers, hk, (*hv).to_string());
+        }
+
         if !secret.is_empty() {
-            match p.api_type.as_str() {
-                "anthropic" => {
-                    set_header(&mut headers, "x-api-key", secret.to_string());
-                    set_header(&mut headers, "anthropic-version", "2023-06-01".to_string());
-                }
-                "azure-openai" => {
-                    set_header(&mut headers, "api-key", secret.to_string());
-                }
-                "gemini" => {}
-                _ => {
-                    set_header(&mut headers, "authorization", format!("Bearer {secret}"));
-                    if p.id == "github-copilot" {
-                        set_header(
-                            &mut headers,
-                            "Copilot-Integration-Id",
-                            "vscode-chat".to_string(),
-                        );
-                        set_header(
-                            &mut headers,
-                            "Editor-Version",
-                            "vscode/1.96.0".to_string(),
-                        );
+            if p.api_type == "azure-openai" || p.id == "azure-openai" {
+                set_header(&mut headers, "api-key", secret.to_string());
+            } else {
+                match p.api_type.as_str() {
+                    "anthropic" => {
+                        set_header(&mut headers, "x-api-key", secret.to_string());
+                        set_header(&mut headers, "anthropic-version", "2023-06-01".to_string());
+                    }
+                    "gemini" => {
+                        set_header(&mut headers, "x-goog-api-key", secret.to_string());
+                    }
+                    _ => {
+                        set_header(&mut headers, "authorization", format!("Bearer {secret}"));
+                        if p.id == "github-copilot" || p.api_type == "github-copilot" {
+                            set_header(
+                                &mut headers,
+                                "Copilot-Integration-Id",
+                                "vscode-chat".to_string(),
+                            );
+                            set_header(
+                                &mut headers,
+                                "Editor-Version",
+                                "vscode/1.96.0".to_string(),
+                            );
+                        }
                     }
                 }
             }
@@ -1979,6 +2595,11 @@ impl ProviderCatalogService {
         let provider_origin = Url::parse(p.base_url.trim())
             .ok()
             .map(|u| u.origin())
+            .or_else(|| {
+                default_base_url_for_provider(&p.id)
+                    .and_then(|u| Url::parse(u).ok())
+                    .map(|u| u.origin())
+            })
             .or_else(|| Some(initial_url.origin()));
         let same_provider_origin = provider_origin.as_ref() == Some(&initial_url.origin());
         if same_provider_origin {
@@ -1992,16 +2613,24 @@ impl ProviderCatalogService {
         headers
     }
 
-    async fn send_provider_get_with_safe_redirects(
+    async fn send_provider_request_with_safe_redirects(
         &self,
         p: &ProviderRecord,
         secret: &str,
+        method: reqwest::Method,
         url: &str,
+        body_json: Option<&Value>,
+        extra_headers: &[(&str, &str)],
         timeout_secs: u64,
     ) -> Result<reqwest::Response, String> {
         let mut current_url =
             Url::parse(url).map_err(|_| "Invalid provider request URL".to_string())?;
         let mut headers = Self::build_initial_provider_headers(p, secret, &current_url);
+        for (hk, hv) in extra_headers {
+            let lower = hk.to_ascii_lowercase();
+            headers.retain(|(k, _)| k.to_ascii_lowercase() != lower);
+            headers.push(((*hk).to_string(), (*hv).to_string()));
+        }
         let custom_header_names: HashSet<String> = p
             .custom_headers
             .keys()
@@ -2010,11 +2639,16 @@ impl ProviderCatalogService {
             .collect();
         let client = self.http_client_no_redirect(timeout_secs);
         let mut crossed_origin = false;
+        let mut current_method = method;
+        let mut current_body = body_json.cloned();
 
         for redirect_count in 0..=MAX_PROVIDER_REDIRECTS {
-            let mut req = client.get(current_url.as_str());
+            let mut req = client.request(current_method.clone(), current_url.as_str());
             for (hk, hv) in &headers {
                 req = req.header(hk.as_str(), hv.as_str());
+            }
+            if let Some(body) = &current_body {
+                req = req.json(body);
             }
             let resp = req.send().await.map_err(|e| e.to_string())?;
             let status = resp.status().as_u16();
@@ -2048,21 +2682,37 @@ impl ProviderCatalogService {
                         && !custom_header_names.contains(&lower)
                 });
             }
+            if matches!(status, 301 | 302 | 303) && current_method == reqwest::Method::POST {
+                current_method = reqwest::Method::GET;
+                current_body = None;
+            }
             current_url = next_url;
         }
         Err("Provider request redirect limit exceeded".to_string())
     }
 
-    async fn fetch_provider_json_checked(
+    async fn send_provider_json_checked_with_status(
         &self,
         p: &ProviderRecord,
         secret: &str,
+        method: reqwest::Method,
         url: &str,
+        body_json: Option<&Value>,
+        extra_headers: &[(&str, &str)],
         timeout_secs: u64,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, (Option<u16>, String)> {
         let resp = self
-            .send_provider_get_with_safe_redirects(p, secret, url, timeout_secs)
-            .await?;
+            .send_provider_request_with_safe_redirects(
+                p,
+                secret,
+                method,
+                url,
+                body_json,
+                extra_headers,
+                timeout_secs,
+            )
+            .await
+            .map_err(|e| (None, e))?;
         let status = resp.status();
         let status_code = status.as_u16();
         let status_reason = status.canonical_reason().map(String::from);
@@ -2072,13 +2722,34 @@ impl ProviderCatalogService {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_string();
-        let body_text = resp.text().await.map_err(|e| e.to_string())?;
+        let body_text = resp.text().await.map_err(|e| (Some(status_code), e.to_string()))?;
         parse_provider_json_response(
             status_code,
             status_reason.as_deref(),
             &content_type,
             &body_text,
         )
+        .map_err(|e| (Some(status_code), e))
+    }
+
+    async fn fetch_provider_json_checked(
+        &self,
+        p: &ProviderRecord,
+        secret: &str,
+        url: &str,
+        timeout_secs: u64,
+    ) -> Result<Value, String> {
+        self.send_provider_json_checked_with_status(
+            p,
+            secret,
+            reqwest::Method::GET,
+            url,
+            None,
+            &[],
+            timeout_secs,
+        )
+        .await
+        .map_err(|(_, e)| e)
     }
 
     fn resolve_azure_api_version(&self) -> String {
@@ -2091,35 +2762,432 @@ impl ProviderCatalogService {
         .unwrap_or_else(|_| "2024-10-21".to_string())
     }
 
+    fn litellm_proxy_root(base: &str) -> String {
+        let trimmed = base.trim().trim_end_matches('/');
+        if let Some(stripped) = trimmed
+            .strip_suffix("/v1")
+            .or_else(|| trimmed.strip_suffix("/V1"))
+        {
+            stripped.to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+
+    fn format_usd(value: f64) -> String {
+        if value.abs() < 0.01 {
+            format!("${value:.6}")
+        } else {
+            format!("${value:.2}")
+        }
+    }
+
     pub async fn get_key_status_for_provider(&self, p: &ProviderRecord) -> Result<Option<Value>, String> {
-        if p.id == "gutsverse" {
-            let secret = self.resolve_outbound_bearer(p).await?;
-            if secret.trim().is_empty() {
-                return Err("API key is required".to_string());
-            }
-            let base = self.resolve_provider_effective_base_url(p)?;
-            if base.is_empty() {
-                return Err("Provider baseUrl is empty".to_string());
-            }
-            let url = format!("{}/key", base.trim_end_matches('/'));
-            let payload = self
-                .fetch_provider_json_checked(p, &secret, &url, 20)
-                .await?;
-            let mut status = Map::new();
-            if let Some(obj) = payload.as_object() {
-                if let Some(rem) = obj.get("remainNum").and_then(Value::as_f64) {
+        let pid = p.id.trim().to_ascii_lowercase();
+        let secret = self.resolve_outbound_bearer(p).await?;
+        let base = self.resolve_provider_effective_base_url(p)?;
+        let base_trimmed = base.trim_end_matches('/');
+
+        match pid.as_str() {
+            "openrouter" => {
+                if secret.trim().is_empty() {
+                    return Err("API key is required".to_string());
+                }
+                let url = if base_trimmed.is_empty()
+                    || base_trimmed.starts_with("https://openrouter.ai")
+                {
+                    "https://openrouter.ai/api/v1/key".to_string()
+                } else {
+                    format!("{base_trimmed}/key")
+                };
+                let payload = self
+                    .fetch_provider_json_checked(p, &secret, &url, 20)
+                    .await?;
+                let data = payload
+                    .get("data")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| "Invalid OpenRouter key status response".to_string())?;
+                let usage = data.get("usage").and_then(Value::as_f64).unwrap_or(0.0);
+                let mut status = Map::new();
+                status.insert("usage".into(), json!(format!("${usage}")));
+                if let Some(rem) = data.get("limit_remaining").and_then(Value::as_f64) {
+                    status.insert("limit_remaining".into(), json!(format!("${rem}")));
                     status.insert("remainNum".into(), json!(rem));
                 }
-                if let Some(lr) = obj.get("limit_remaining").and_then(Value::as_str) {
-                    status.insert("limit_remaining".into(), json!(lr));
+                Ok(Some(Value::Object(status)))
+            }
+            "deepseek" => {
+                if secret.trim().is_empty() {
+                    return Err("API key is required".to_string());
                 }
-                if let Some(usage) = obj.get("usage").and_then(Value::as_str) {
-                    status.insert("usage".into(), json!(usage));
+                let url = if base_trimmed.is_empty()
+                    || base_trimmed.starts_with("https://api.deepseek.com")
+                {
+                    "https://api.deepseek.com/user/balance".to_string()
+                } else {
+                    let root = base_trimmed.strip_suffix("/v1").unwrap_or(base_trimmed);
+                    format!("{root}/user/balance")
+                };
+                let payload = self
+                    .send_provider_json_checked_with_status(
+                        p,
+                        &secret,
+                        reqwest::Method::GET,
+                        &url,
+                        None,
+                        &[("Accept", "application/json")],
+                        20,
+                    )
+                    .await
+                    .map_err(|(_, e)| e)?;
+                if payload.get("is_available").and_then(Value::as_bool) != Some(true) {
+                    return Err("DeepSeek API key is not available".to_string());
+                }
+                let infos = payload
+                    .get("balance_infos")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| "No balance information available".to_string())?;
+                let info = infos
+                    .iter()
+                    .find(|i| i.get("currency").and_then(Value::as_str) == Some("CNY"))
+                    .or_else(|| {
+                        infos
+                            .iter()
+                            .find(|i| i.get("currency").and_then(Value::as_str) == Some("USD"))
+                    })
+                    .or_else(|| infos.first())
+                    .ok_or_else(|| "No balance information available".to_string())?;
+                let currency = info.get("currency").and_then(Value::as_str).unwrap_or("CNY");
+                let total_balance: f64 = info
+                    .get("total_balance")
+                    .and_then(|v| {
+                        v.as_str()
+                            .and_then(|s| s.parse::<f64>().ok())
+                            .or_else(|| v.as_f64())
+                    })
+                    .unwrap_or(0.0);
+                let sym = if currency == "USD" { "$" } else { "¥" };
+                Ok(Some(json!({
+                    "limit_remaining": format!("{sym}{total_balance}"),
+                    "remainNum": total_balance,
+                })))
+            }
+            "ppio" => {
+                if secret.trim().is_empty() {
+                    return Err("API key is required".to_string());
+                }
+                let url = if base_trimmed.is_empty()
+                    || base_trimmed.starts_with("https://api.ppinfra.com")
+                {
+                    "https://api.ppinfra.com/v3/user".to_string()
+                } else {
+                    let root = base_trimmed
+                        .strip_suffix("/openai")
+                        .unwrap_or(base_trimmed);
+                    format!("{root}/user")
+                };
+                // PPIO expects raw `Authorization: <apiKey>` without a Bearer prefix.
+                let payload = self
+                    .send_provider_json_checked_with_status(
+                        p,
+                        &secret,
+                        reqwest::Method::GET,
+                        &url,
+                        None,
+                        &[("Authorization", secret.as_str())],
+                        20,
+                    )
+                    .await
+                    .map_err(|(_, e)| e)?;
+                let credit = payload
+                    .get("credit_balance")
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| "Invalid PPIO balance response".to_string())?;
+                Ok(Some(json!({
+                    "limit_remaining": format!("¥{}", credit / 10000.0),
+                    "remainNum": credit,
+                })))
+            }
+            "302ai" => {
+                if secret.trim().is_empty() {
+                    return Err("API key is required".to_string());
+                }
+                let url = if base_trimmed.is_empty()
+                    || base_trimmed.starts_with("https://api.302.ai")
+                {
+                    "https://api.302.ai/dashboard/balance".to_string()
+                } else {
+                    let root = base_trimmed.strip_suffix("/v1").unwrap_or(base_trimmed);
+                    format!("{root}/dashboard/balance")
+                };
+                let payload = self
+                    .fetch_provider_json_checked(p, &secret, &url, 20)
+                    .await?;
+                let bal_str = payload
+                    .pointer("/data/balance")
+                    .and_then(|v| {
+                        v.as_str()
+                            .map(String::from)
+                            .or_else(|| v.as_f64().map(|n| n.to_string()))
+                    })
+                    .ok_or_else(|| "Invalid 302AI balance response".to_string())?;
+                let remain = bal_str.parse::<f64>().unwrap_or(0.0);
+                Ok(Some(json!({
+                    "limit_remaining": format!("${bal_str}"),
+                    "remainNum": remain,
+                })))
+            }
+            "cherryin" => {
+                if secret.trim().is_empty() {
+                    return Err("API key is required".to_string());
+                }
+                let eff = if base_trimmed.is_empty() {
+                    "https://open.cherryin.ai/v1"
+                } else {
+                    base_trimmed
+                };
+                let url = format!("{eff}/dashboard/billing/usage");
+                let payload = self
+                    .fetch_provider_json_checked(p, &secret, &url, 20)
+                    .await?;
+                let total_usage = payload
+                    .get("total_usage")
+                    .and_then(Value::as_f64)
+                    .filter(|n| n.is_finite())
+                    .unwrap_or(0.0);
+                Ok(Some(json!({
+                    "usage": format!("${:.2}", total_usage / 100.0),
+                })))
+            }
+            "litellm" => {
+                if secret.trim().is_empty() {
+                    return Ok(None);
+                }
+                let root = Self::litellm_proxy_root(base_trimmed);
+                if root.is_empty() {
+                    return Ok(None);
+                }
+                let url = format!("{root}/key/info");
+                match self
+                    .send_provider_json_checked_with_status(
+                        p,
+                        &secret,
+                        reqwest::Method::GET,
+                        &url,
+                        None,
+                        &[],
+                        20,
+                    )
+                    .await
+                {
+                    Ok(payload) => {
+                        let spend = payload
+                            .pointer("/info/spend")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0);
+                        let mut status = Map::new();
+                        status.insert("usage".into(), json!(Self::format_usd(spend)));
+                        if let Some(budget) = payload.pointer("/info/max_budget").and_then(Value::as_f64) {
+                            let remaining = budget - spend;
+                            status.insert("limit_remaining".into(), json!(Self::format_usd(remaining)));
+                            status.insert("remainNum".into(), json!(remaining));
+                        }
+                        Ok(Some(Value::Object(status)))
+                    }
+                    Err((Some(404), _)) => Ok(None),
+                    Err((_, e)) => Err(e),
                 }
             }
-            return Ok(Some(Value::Object(status)));
+            "tokenflux" => {
+                if secret.trim().is_empty() {
+                    return Err("API key is required".to_string());
+                }
+                let eff = if base_trimmed.is_empty() {
+                    TOKENFLUX_DEFAULT_BASE_URL
+                } else {
+                    base_trimmed
+                };
+                let url = format!("{eff}/models");
+                let _ = self
+                    .fetch_provider_json_checked(p, &secret, &url, 20)
+                    .await?;
+                Ok(Some(json!({
+                    "limit_remaining": "Available",
+                })))
+            }
+            "modelscope" => {
+                if secret.trim().is_empty() {
+                    return Err("API key is required".to_string());
+                }
+                let url = self.build_models_url(p, base_trimmed, &secret)?;
+                let payload = self
+                    .fetch_provider_json_checked(p, &secret, &url, 10)
+                    .await?;
+                let records = extract_model_record_array(&payload)?;
+                Ok(Some(json!({
+                    "limit_remaining": "Available",
+                    "remainNum": records.len(),
+                })))
+            }
+            "gutsverse" => {
+                if secret.trim().is_empty() {
+                    return Err("API key is required".to_string());
+                }
+                if base_trimmed.is_empty() {
+                    return Err("Provider baseUrl is empty".to_string());
+                }
+                let url = format!("{base_trimmed}/key");
+                let payload = self
+                    .fetch_provider_json_checked(p, &secret, &url, 20)
+                    .await?;
+                let mut status = Map::new();
+                if let Some(obj) = payload.as_object() {
+                    if let Some(rem) = obj.get("remainNum").and_then(Value::as_f64) {
+                        status.insert("remainNum".into(), json!(rem));
+                    }
+                    if let Some(lr) = obj.get("limit_remaining").and_then(Value::as_str) {
+                        status.insert("limit_remaining".into(), json!(lr));
+                    }
+                    if let Some(usage) = obj.get("usage").and_then(Value::as_str) {
+                        status.insert("usage".into(), json!(usage));
+                    }
+                }
+                Ok(Some(Value::Object(status)))
+            }
+            "amuxai" => {
+                if secret.trim().is_empty() {
+                    return Err("API key is required".to_string());
+                }
+                let url = format!("{base_trimmed}/usage");
+                let payload = self
+                    .fetch_provider_json_checked(p, &secret, &url, 20)
+                    .await?;
+                if payload.get("isValid").and_then(Value::as_bool) != Some(true) {
+                    return Err("Invalid Amux AI usage response".to_string());
+                }
+                let remaining = payload
+                    .get("remaining")
+                    .and_then(Value::as_f64)
+                    .filter(|n| n.is_finite())
+                    .or_else(|| {
+                        payload
+                            .get("balance")
+                            .and_then(Value::as_f64)
+                            .filter(|n| n.is_finite())
+                    });
+                let lr = remaining
+                    .map(|r| format!("${r:.2}"))
+                    .unwrap_or_else(|| "Available".to_string());
+                Ok(Some(json!({ "limit_remaining": lr })))
+            }
+            "genmagic" => {
+                if secret.trim().is_empty() {
+                    return Err("API key is required".to_string());
+                }
+                let eff = if base_trimmed.is_empty() {
+                    "https://www.genmagic.co/api/v1"
+                } else {
+                    base_trimmed
+                };
+                let url = format!("{eff}/usage");
+                let payload = self
+                    .fetch_provider_json_checked(p, &secret, &url, 20)
+                    .await?;
+                let balance = payload
+                    .get("balance_usd")
+                    .and_then(Value::as_f64)
+                    .filter(|n| n.is_finite())
+                    .ok_or_else(|| "Invalid GenMagic usage response".to_string())?;
+                let mut status = Map::new();
+                status.insert("limit_remaining".into(), json!(format!("${balance:.2}")));
+                if let Some(spent) = payload
+                    .get("spent_usd")
+                    .and_then(Value::as_f64)
+                    .filter(|n| n.is_finite())
+                {
+                    status.insert("usage".into(), json!(format!("${spent:.2}")));
+                }
+                Ok(Some(Value::Object(status)))
+            }
+            "uberllm" => {
+                if secret.trim().is_empty() {
+                    return Err("API key is required".to_string());
+                }
+                let url = format!("{base_trimmed}/balance");
+                let payload = self
+                    .fetch_provider_json_checked(p, &secret, &url, 20)
+                    .await?;
+                let avail = payload
+                    .get("available_usd")
+                    .and_then(Value::as_f64)
+                    .filter(|n| n.is_finite())
+                    .ok_or_else(|| "Invalid MartLLM balance response".to_string())?;
+                Ok(Some(json!({ "limit_remaining": format!("${avail}") })))
+            }
+            _ => Ok(None),
         }
-        Ok(None)
+    }
+
+    async fn run_generate_text_probe(
+        &self,
+        p: &ProviderRecord,
+        base: &str,
+        secret: &str,
+        check_model_id: &str,
+    ) -> Result<(), String> {
+        let base_trimmed = base.trim_end_matches('/');
+        let (url, body) = if p.api_type == "anthropic" {
+            let url = if base_trimmed.ends_with("/v1/messages") || base_trimmed.ends_with("/messages") {
+                base_trimmed.to_string()
+            } else if base_trimmed.ends_with("/v1") {
+                format!("{base_trimmed}/messages")
+            } else {
+                format!("{base_trimmed}/v1/messages")
+            };
+            let body = json!({
+                "model": check_model_id,
+                "messages": [{ "role": "user", "content": "Hello" }],
+                "max_tokens": 16,
+            });
+            (url, body)
+        } else if p.api_type == "gemini" {
+            let url = format!(
+                "{}/models/{check_model_id}:generateContent",
+                Self::normalized_gemini_base(base_trimmed)
+            );
+            let body = json!({
+                "contents": [{ "role": "user", "parts": [{ "text": "Hello" }] }],
+                "generationConfig": { "maxOutputTokens": 16, "temperature": 0.2 },
+            });
+            (url, body)
+        } else {
+            let url = if base_trimmed.ends_with("/chat/completions") {
+                base_trimmed.to_string()
+            } else {
+                format!("{base_trimmed}/chat/completions")
+            };
+            let body = json!({
+                "model": check_model_id,
+                "messages": [{ "role": "user", "content": "Hello" }],
+                "max_tokens": 16,
+                "temperature": 0.2,
+                "stream": false,
+            });
+            (url, body)
+        };
+        let _ = self
+            .send_provider_json_checked_with_status(
+                p,
+                secret,
+                reqwest::Method::POST,
+                &url,
+                Some(&body),
+                &[],
+                20,
+            )
+            .await
+            .map_err(|(_, e)| e)?;
+        Ok(())
     }
 
     pub async fn test_connection_for_provider(&self, p: &ProviderRecord) -> Result<Value, String> {
@@ -2153,18 +3221,178 @@ impl ProviderCatalogService {
                 Err(e) => Ok(json!({ "isOk": false, "errorMsg": e.to_string() })),
             };
         }
+        if p.api_type == "vertex" || p.id == "vertex" {
+            let project_id = p.extra.get("projectId").and_then(Value::as_str).unwrap_or("").trim();
+            let location = p.extra.get("location").and_then(Value::as_str).unwrap_or("").trim();
+            let client_email = p
+                .extra
+                .get("accountClientEmail")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let private_key = p
+                .extra
+                .get("accountPrivateKey")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let secret = self.resolve_provider_secret(p);
+            let has_creds = !secret.trim().is_empty()
+                || (!client_email.is_empty() && !private_key.is_empty());
+            if project_id.is_empty() || location.is_empty() || !has_creds {
+                return Ok(json!({
+                    "isOk": false,
+                    "errorMsg": "projectId, location, and API credentials are required for Vertex AI",
+                }));
+            }
+            return Ok(json!({ "isOk": true, "errorMsg": Value::Null }));
+        }
+
+        let secret = match self.resolve_outbound_bearer(p).await {
+            Ok(s) => s,
+            Err(e) => return Ok(json!({ "isOk": false, "errorMsg": e })),
+        };
+
+        if p.api_type == "workers-ai" || p.id == "cloudflare" {
+            if secret.trim().is_empty() {
+                return Ok(json!({ "isOk": false, "errorMsg": "API key is required" }));
+            }
+            let api_root = match resolve_workers_ai_api_root(&p.base_url) {
+                Ok(r) => r,
+                Err(e) => return Ok(json!({ "isOk": false, "errorMsg": e })),
+            };
+            let url = format!("{api_root}/models/search?per_page=100&page=1");
+            return match self
+                .send_provider_json_checked_with_status(
+                    p,
+                    &secret,
+                    reqwest::Method::GET,
+                    &url,
+                    None,
+                    &[],
+                    20,
+                )
+                .await
+            {
+                Ok(payload) => {
+                    if let Err(e) = assert_workers_ai_success(&payload) {
+                        Ok(json!({ "isOk": false, "errorMsg": e }))
+                    } else {
+                        Ok(json!({ "isOk": true, "errorMsg": Value::Null }))
+                    }
+                }
+                Err((Some(status), detail)) => {
+                    let short: String = detail.chars().take(200).collect();
+                    let msg = if short.is_empty() {
+                        format!("Cloudflare model search failed (HTTP {status})")
+                    } else {
+                        format!("Cloudflare model search failed (HTTP {status}): {short}")
+                    };
+                    Ok(json!({ "isOk": false, "errorMsg": msg }))
+                }
+                Err((None, e)) => Ok(json!({ "isOk": false, "errorMsg": e })),
+            };
+        }
 
         let base = match self.resolve_provider_effective_base_url(p) {
             Ok(b) if !b.is_empty() => b,
             Ok(_) => return Ok(json!({ "isOk": false, "errorMsg": "Provider baseUrl is empty" })),
             Err(e) => return Ok(json!({ "isOk": false, "errorMsg": e })),
         };
-        let secret = match self.resolve_outbound_bearer(p).await {
-            Ok(s) => s,
-            Err(e) => return Ok(json!({ "isOk": false, "errorMsg": e })),
-        };
 
-        if p.id == "gutsverse" {
+        if p.api_type == "jev" || p.id == "typesafe" {
+            if secret.trim().is_empty() {
+                return Ok(json!({ "isOk": false, "errorMsg": "API key is required" }));
+            }
+            let Some(catalog_url) = resolve_jev_catalog_url(&base) else {
+                return Ok(json!({ "isOk": false, "errorMsg": JEV_BASE_URL_ERROR }));
+            };
+            return match self
+                .send_provider_json_checked_with_status(
+                    p,
+                    &secret,
+                    reqwest::Method::GET,
+                    &catalog_url,
+                    None,
+                    &[],
+                    20,
+                )
+                .await
+            {
+                Ok(_) => Ok(json!({ "isOk": true, "errorMsg": Value::Null })),
+                Err((Some(404 | 405), _)) => Ok(json!({ "isOk": true, "errorMsg": Value::Null })),
+                Err((_, e)) => Ok(json!({ "isOk": false, "errorMsg": e })),
+            };
+        }
+
+        if p.api_type == "voiceai" || p.id == "voiceai" {
+            if secret.trim().is_empty() {
+                return Ok(json!({ "isOk": false, "errorMsg": "API key is required" }));
+            }
+            let url = format!("{}/api/v1/tts/voices", base.trim_end_matches('/'));
+            return match self.fetch_provider_json_checked(p, &secret, &url, 20).await {
+                Ok(_) => Ok(json!({ "isOk": true, "errorMsg": Value::Null })),
+                Err(e) => Ok(json!({ "isOk": false, "errorMsg": e })),
+            };
+        }
+
+        let pid_lower = p.id.trim().to_ascii_lowercase();
+
+        if pid_lower == "assetfeed" {
+            if secret.trim().is_empty() {
+                return Ok(json!({ "isOk": false, "errorMsg": "API key is required" }));
+            }
+            let url = format!("{}/embeddings", base.trim_end_matches('/'));
+            let body = json!({
+                "model": "assetfeed/assetfeed-embed-v1.3",
+                "input": ["ping"],
+                "input_type": "query",
+                "dimensions": 256,
+            });
+            return match self
+                .send_provider_json_checked_with_status(
+                    p,
+                    &secret,
+                    reqwest::Method::POST,
+                    &url,
+                    Some(&body),
+                    &[],
+                    20,
+                )
+                .await
+            {
+                Ok(payload) => {
+                    let valid = payload
+                        .get("data")
+                        .and_then(Value::as_array)
+                        .filter(|arr| arr.len() == 1)
+                        .and_then(|arr| arr[0].get("embedding").and_then(Value::as_array))
+                        .is_some_and(|vec| {
+                            vec.len() == 256
+                                && vec.iter().all(|v| v.as_f64().is_some_and(f64::is_finite))
+                        });
+                    if valid {
+                        Ok(json!({ "isOk": true, "errorMsg": Value::Null }))
+                    } else {
+                        Ok(json!({ "isOk": false, "errorMsg": "Invalid embedding response" }))
+                    }
+                }
+                Err((Some(status @ (401 | 403)), _)) => Ok(json!({
+                    "isOk": false,
+                    "errorMsg": format!("Authentication failed (HTTP {status}): check the API key"),
+                })),
+                Err((Some(status), _)) => Ok(json!({
+                    "isOk": false,
+                    "errorMsg": format!("Provider check failed (HTTP {status})"),
+                })),
+                Err((None, _)) => Ok(json!({
+                    "isOk": false,
+                    "errorMsg": "Provider check failed",
+                })),
+            };
+        }
+
+        if KEY_STATUS_CHECK_PROVIDERS.contains(&pid_lower.as_str()) {
             return match self.get_key_status_for_provider(p).await {
                 Ok(Some(st)) => {
                     if let Some(rem) = st.get("remainNum").and_then(Value::as_f64) {
@@ -2186,7 +3414,23 @@ impl ProviderCatalogService {
             };
         }
 
-        if API_KEY_REQUIRED_PRESET_IDS.contains(&p.id.as_str())
+        if let Some((_, check_model_id)) = GENERATE_TEXT_CHECK_PROVIDERS
+            .iter()
+            .find(|(id, _)| *id == pid_lower)
+        {
+            if secret.trim().is_empty() && !is_keyless_local_provider(&p.id, &base) {
+                return Ok(json!({ "isOk": false, "errorMsg": "API key is required" }));
+            }
+            return match self
+                .run_generate_text_probe(p, &base, &secret, check_model_id)
+                .await
+            {
+                Ok(()) => Ok(json!({ "isOk": true, "errorMsg": Value::Null })),
+                Err(e) => Ok(json!({ "isOk": false, "errorMsg": e })),
+            };
+        }
+
+        if API_KEY_REQUIRED_PRESET_IDS.contains(&pid_lower.as_str())
             && secret.trim().is_empty()
             && !is_keyless_local_provider(&p.id, &base)
         {
@@ -2227,6 +3471,156 @@ impl ProviderCatalogService {
         payload: &Value,
     ) -> Result<Vec<Value>, String> {
         let provider_id = p.id.as_str();
+        let pid_lower = provider_id.trim().to_ascii_lowercase();
+
+        if p.api_type == "jev" || pid_lower == "typesafe" {
+            let models = payload
+                .get("models")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "Invalid TypeSafe model catalog response".to_string())?;
+            let mut seen = HashSet::new();
+            let mut out = Vec::new();
+            for item in models {
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if name.is_empty() || !seen.insert(name.to_string()) {
+                    continue;
+                }
+                let mut m = json!({
+                    "id": name,
+                    "name": name,
+                    "group": "default",
+                    "providerId": provider_id,
+                    "vision": false,
+                    "functionCall": false,
+                    "reasoning": false,
+                    "enableSearch": false,
+                    "contextLength": 64000,
+                    "type": "judgment",
+                });
+                if let Some(desc) = item
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    m["description"] = json!(desc);
+                }
+                out.push(m);
+            }
+            return Ok(out);
+        }
+
+        if p.api_type == "workers-ai" || pid_lower == "cloudflare" {
+            assert_workers_ai_success(payload)?;
+            let mut out = Vec::new();
+            let mut seen = HashSet::new();
+            if let Some(arr) = payload.get("result").and_then(Value::as_array) {
+                for item in arr {
+                    let name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if name.is_empty() || !seen.insert(name.to_string()) {
+                        continue;
+                    }
+                    let task_raw = item
+                        .get("task")
+                        .and_then(|t| {
+                            t.as_str().or_else(|| {
+                                t.get("name")
+                                    .and_then(Value::as_str)
+                                    .or_else(|| t.get("id").and_then(Value::as_str))
+                            })
+                        })
+                        .unwrap_or("");
+                    let task_norm = task_raw
+                        .replace(['-', '_'], " ")
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .to_ascii_lowercase();
+                    let model_type = if is_jev_judgment_model_id(name) {
+                        Some("judgment")
+                    } else if task_norm == "text generation" {
+                        Some("chat")
+                    } else if task_norm == "text embeddings" {
+                        Some("embedding")
+                    } else {
+                        None
+                    };
+                    let Some(mt) = model_type else { continue };
+                    let mut m = json!({
+                        "id": name,
+                        "name": name,
+                        "group": "default",
+                        "providerId": provider_id,
+                        "type": mt,
+                    });
+                    if mt == "judgment" {
+                        m["contextLength"] = json!(32000);
+                    }
+                    if let Some(desc) = item
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        m["description"] = json!(desc);
+                    }
+                    out.push(m);
+                }
+            }
+            if !seen.contains(WORKERS_AI_JEV_MODEL_ID) {
+                out.extend(bundled_preset_models_for_provider("cloudflare"));
+            }
+            return Ok(out);
+        }
+
+        if p.api_type == "voiceai" || pid_lower == "voiceai" {
+            let arr = payload.as_array().cloned().unwrap_or_default();
+            let mut out = vec![json!({
+                "id": "default",
+                "name": "Default Voice",
+                "group": "default",
+                "providerId": provider_id,
+                "type": "tts",
+            })];
+            let mut seen = HashSet::from(["default".to_string()]);
+            for item in arr {
+                let vid = item
+                    .get("voice_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if vid.is_empty() || !seen.insert(vid.to_string()) {
+                    continue;
+                }
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(vid);
+                out.push(json!({
+                    "id": vid,
+                    "name": name,
+                    "group": "default",
+                    "providerId": provider_id,
+                    "type": "tts",
+                }));
+            }
+            return Ok(out);
+        }
+
+        if p.api_type == "apimart" || pid_lower == "apimart" {
+            return self.discover_apimart_models(provider_id, payload);
+        }
+
         if matches!(p.api_type.as_str(), "ollama" | "gemini") {
             let arr = payload
                 .get("models")
@@ -2265,7 +3659,7 @@ impl ProviderCatalogService {
         let mut seen: HashSet<String> = HashSet::new();
         let mut out: Vec<Value> = Vec::new();
 
-        if matches!(provider_id, "dory2-metal" | "openllm") {
+        if matches!(pid_lower.as_str(), "dory2-metal" | "openllm") {
             for item in records {
                 let model_id = item
                     .get("id")
@@ -2322,11 +3716,473 @@ impl ProviderCatalogService {
             return Ok(out);
         }
 
+        if pid_lower == "rapid-mlx" {
+            for item in records {
+                let model_id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if model_id.is_empty() || !seen.insert(model_id.to_string()) {
+                    continue;
+                }
+                let raw_caps = item.get("capabilities");
+                let capabilities: Vec<&str> = raw_caps
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                if raw_caps.is_some() && !capabilities.iter().any(|c| *c == "text") {
+                    continue;
+                }
+                let mut entry = json!({
+                    "id": model_id,
+                    "name": model_id,
+                    "group": "default",
+                    "providerId": provider_id,
+                    "type": "chat",
+                    "vision": capabilities.iter().any(|c| *c == "vision"),
+                    "functionCall": capabilities.iter().any(|c| *c == "tools"),
+                });
+                if let Some(ctx) = positive_u64(item.get("max_model_len"))
+                    .or_else(|| positive_u64(item.get("context_window")))
+                {
+                    entry["contextLength"] = json!(ctx);
+                }
+                if let Some(owned) = item
+                    .get("owned_by")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    entry["ownedBy"] = json!(owned);
+                }
+                out.push(entry);
+            }
+            return Ok(out);
+        }
+
+        if pid_lower == "litellm" {
+            if records.iter().any(|r| r.get("model_name").is_some()) {
+                return Ok(Self::discover_litellm_info_records(provider_id, &records));
+            }
+            // Fall through to standard OpenAI filter, stripping wildcard `*` entries below.
+        }
+
+        if pid_lower == "runcrate" {
+            for item in records {
+                let model_id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let output_mods: Vec<&str> = item
+                    .get("output_modalities")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let input_mods: Vec<&str> = item
+                    .get("input_modalities")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                if model_id.is_empty()
+                    || !output_mods.iter().any(|m| *m == "text")
+                    || !input_mods.iter().any(|m| *m == "text")
+                    || !seen.insert(model_id.to_string())
+                {
+                    continue;
+                }
+                let mut entry = json!({
+                    "id": model_id,
+                    "name": model_id,
+                    "group": "default",
+                    "providerId": provider_id,
+                    "type": "chat",
+                    "vision": input_mods.iter().any(|m| *m == "image"),
+                });
+                if let Some(features) = item.get("supported_features").and_then(Value::as_array) {
+                    let f: Vec<&str> = features.iter().filter_map(Value::as_str).collect();
+                    entry["functionCall"] = json!(f.iter().any(|x| *x == "tools"));
+                    entry["reasoning"] = json!(f.iter().any(|x| *x == "reasoning"));
+                }
+                if let Some(ctx) = positive_u64(item.get("context_length")) {
+                    entry["contextLength"] = json!(ctx);
+                }
+                if let Some(mt) = positive_u64(item.get("max_output_length")) {
+                    entry["maxTokens"] = json!(mt);
+                }
+                if let Some(owned) = item
+                    .get("owned_by")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    entry["ownedBy"] = json!(owned);
+                }
+                out.push(entry);
+            }
+            return Ok(out);
+        }
+
+        if pid_lower == "amuxai" {
+            for item in records {
+                let model_id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if model_id.is_empty() || !seen.insert(model_id.to_string()) {
+                    continue;
+                }
+                let model_type_str = item
+                    .get("model_type")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let protocols: Option<Vec<&str>> = item
+                    .get("protocols")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).collect());
+                let resolved_type = if model_type_str == "chat" {
+                    if let Some(protos) = &protocols {
+                        if !protos.iter().any(|x| *x == "openai_chat") {
+                            continue;
+                        }
+                    }
+                    "chat"
+                } else if model_type_str == "embedding" {
+                    if let Some(protos) = &protocols {
+                        if !protos.iter().any(|x| *x == "openai_embeddings") {
+                            continue;
+                        }
+                    }
+                    "embedding"
+                } else {
+                    continue;
+                };
+                let display_name = item
+                    .get("display_name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(model_id);
+                let mut entry = json!({
+                    "id": model_id,
+                    "name": display_name,
+                    "group": "default",
+                    "providerId": provider_id,
+                    "type": resolved_type,
+                });
+                if let Some(ctx) = positive_u64(item.get("context_length")) {
+                    entry["contextLength"] = json!(ctx);
+                }
+                if let Some(mt) = positive_u64(item.get("max_output")) {
+                    entry["maxTokens"] = json!(mt);
+                }
+                if resolved_type == "chat" {
+                    if let Some(caps_obj) = item.get("capabilities").and_then(Value::as_object) {
+                        if let Some(v) = caps_obj.get("vision").and_then(Value::as_bool) {
+                            entry["vision"] = json!(v);
+                        }
+                        if let Some(v) = caps_obj.get("tools").and_then(Value::as_bool) {
+                            entry["functionCall"] = json!(v);
+                        }
+                        if let Some(v) = caps_obj.get("reasoning").and_then(Value::as_bool) {
+                            entry["reasoning"] = json!(v);
+                        }
+                    }
+                }
+                if let Some(owned) = item
+                    .get("owned_by")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    entry["ownedBy"] = json!(owned);
+                }
+                out.push(entry);
+            }
+            return Ok(out);
+        }
+
+        if pid_lower == "genmagic" {
+            for item in records {
+                let model_id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if model_id.is_empty() || !seen.insert(model_id.to_string()) {
+                    continue;
+                }
+                if let Some(cat) = item.get("category").and_then(Value::as_str) {
+                    if cat != "text" {
+                        continue;
+                    }
+                }
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(model_id);
+                let mut entry = json!({
+                    "id": model_id,
+                    "name": name,
+                    "group": "default",
+                    "providerId": provider_id,
+                    "type": "chat",
+                });
+                if let Some(ctx) = positive_u64(item.get("context_length")) {
+                    entry["contextLength"] = json!(ctx);
+                }
+                if let Some(mt) = positive_u64(item.get("max_output_tokens")) {
+                    entry["maxTokens"] = json!(mt);
+                }
+                if let Some(caps_obj) = item.get("capabilities").and_then(Value::as_object) {
+                    if let Some(v) = caps_obj.get("vision").and_then(Value::as_bool) {
+                        entry["vision"] = json!(v);
+                    }
+                    if let Some(v) = caps_obj.get("tools").and_then(Value::as_bool) {
+                        entry["functionCall"] = json!(v);
+                    }
+                    if let Some(v) = caps_obj.get("reasoning").and_then(Value::as_bool) {
+                        entry["reasoning"] = json!(v);
+                    }
+                }
+                if let Some(owned) = item
+                    .get("owned_by")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    entry["ownedBy"] = json!(owned);
+                }
+                out.push(entry);
+            }
+            return Ok(out);
+        }
+
+        if pid_lower == "lazu" {
+            for item in records {
+                let model_id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let Some(endpoints) = item
+                    .get("supported_endpoint_types")
+                    .and_then(Value::as_array)
+                else {
+                    continue;
+                };
+                if model_id.is_empty() || !seen.insert(model_id.to_string()) {
+                    continue;
+                }
+                let ep_strs: Vec<&str> = endpoints.iter().filter_map(Value::as_str).collect();
+                let is_embedding = ep_strs.iter().any(|e| *e == "embeddings");
+                let has_text_out = item
+                    .pointer("/modality/output")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| a.iter().any(|x| x.as_str() == Some("text")));
+                if !is_embedding && !(ep_strs.iter().any(|e| *e == "openai") && has_text_out) {
+                    continue;
+                }
+                let mut entry = json!({
+                    "id": model_id,
+                    "name": model_id,
+                    "group": "default",
+                    "providerId": provider_id,
+                    "type": if is_embedding { "embedding" } else { "chat" },
+                });
+                if let Some(owned) = item
+                    .get("owned_by")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    entry["ownedBy"] = json!(owned);
+                }
+                out.push(entry);
+            }
+            return Ok(out);
+        }
+
+        if pid_lower == "assetfeed" {
+            for item in records {
+                let model_id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if model_id.is_empty() || !seen.insert(model_id.to_string()) {
+                    continue;
+                }
+                let mt = if model_id.contains("embed") {
+                    "embedding"
+                } else if model_id.contains("rerank") {
+                    "rerank"
+                } else {
+                    continue;
+                };
+                out.push(json!({
+                    "id": model_id,
+                    "name": model_id,
+                    "group": mt,
+                    "providerId": provider_id,
+                    "type": mt,
+                }));
+            }
+            return Ok(out);
+        }
+
+        if pid_lower == "greenpt" {
+            for item in records {
+                let model_id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if model_id.is_empty()
+                    || GREENPT_NON_OPENAI_MODEL_IDS.contains(&model_id)
+                    || !seen.insert(model_id.to_string())
+                {
+                    continue;
+                }
+                let mt = if model_id.contains("embedding") {
+                    "embedding"
+                } else if model_id.contains("rerank") {
+                    "rerank"
+                } else {
+                    "chat"
+                };
+                let mut entry = json!({
+                    "id": model_id,
+                    "name": model_id,
+                    "group": if mt == "chat" { "Chat" } else { mt },
+                    "providerId": provider_id,
+                    "type": mt,
+                });
+                if let Some(owned) = item
+                    .get("owned_by")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    entry["ownedBy"] = json!(owned);
+                }
+                out.push(entry);
+            }
+            out.sort_by_key(|m| {
+                let id = m.get("id").and_then(Value::as_str).unwrap_or("");
+                GREENPT_RECOMMENDED_MODEL_IDS
+                    .iter()
+                    .position(|r| *r == id)
+                    .unwrap_or(usize::MAX)
+            });
+            return Ok(out);
+        }
+
+        if pid_lower == "requesty" {
+            for item in records {
+                let model_id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let api = item.get("api").and_then(Value::as_str).unwrap_or("chat");
+                if model_id.is_empty()
+                    || !matches!(api, "chat" | "embedding")
+                    || !seen.insert(model_id.to_string())
+                {
+                    continue;
+                }
+                let mut entry = json!({
+                    "id": model_id,
+                    "name": model_id,
+                    "group": "default",
+                    "providerId": provider_id,
+                    "type": if api == "embedding" { "embedding" } else { "chat" },
+                });
+                if let Some(ctx) = positive_u64(item.get("context_window")) {
+                    entry["contextLength"] = json!(ctx);
+                }
+                if let Some(mt) = positive_u64(item.get("max_output_tokens")) {
+                    entry["maxTokens"] = json!(mt);
+                }
+                if let Some(v) = item.get("supports_vision").and_then(Value::as_bool) {
+                    entry["vision"] = json!(v);
+                }
+                if let Some(v) = item.get("supports_tool_calling").and_then(Value::as_bool) {
+                    entry["functionCall"] = json!(v);
+                }
+                if let Some(v) = item.get("supports_reasoning").and_then(Value::as_bool) {
+                    entry["reasoning"] = json!(v);
+                }
+                out.push(entry);
+            }
+            return Ok(out);
+        }
+
+        if pid_lower == "opencode-go" {
+            for item in records {
+                let model_id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if model_id.is_empty() || !seen.insert(model_id.to_string()) {
+                    continue;
+                }
+                let is_anthropic = is_opencode_go_anthropic_route(provider_id, model_id);
+                let endpoint_type = if is_anthropic { "anthropic" } else { "openai" };
+                let caps = self.resolve_model_capabilities(provider_id, model_id);
+                let mut entry = json!({
+                    "id": model_id,
+                    "name": model_id,
+                    "group": if is_anthropic { "Messages" } else { "Chat Completions" },
+                    "providerId": provider_id,
+                    "endpointType": endpoint_type,
+                    "supportedEndpointTypes": [endpoint_type],
+                    "ownedBy": item.get("owned_by").and_then(Value::as_str).unwrap_or("opencode"),
+                    "vision": caps.vision,
+                    "functionCall": caps.function_call,
+                    "reasoning": caps.reasoning,
+                    "enableSearch": caps.enable_search,
+                    "contextLength": caps.context_length,
+                    "type": "chat",
+                });
+                if !caps.derived_max_tokens {
+                    entry["maxTokens"] = json!(caps.max_tokens);
+                }
+                out.push(entry);
+            }
+            return Ok(out);
+        }
+
+        if matches!(pid_lower.as_str(), "openrouter" | "ppio" | "groq" | "tokenflux" | "302ai") {
+            return Ok(self.discover_openai_derived_models(provider_id, &pid_lower, &records));
+        }
+
         static FLUENCE_EXCLUDE_RE: OnceLock<Regex> = OnceLock::new();
+        static RUAPI_EXCLUDE_RE: OnceLock<Regex> = OnceLock::new();
+        static AIRUB_EXCLUDE_RE: OnceLock<Regex> = OnceLock::new();
+        static XIUAI_EXCLUDE_RE: OnceLock<Regex> = OnceLock::new();
+        static INFER_ALLOW_RE: OnceLock<Regex> = OnceLock::new();
         let fluence_exclude =
             FLUENCE_EXCLUDE_RE.get_or_init(|| Regex::new(r"(?i)image|video|embed").unwrap());
-        let is_responses_transport = p.api_type == "openai-responses";
-        let supports_openai_embeddings = !NO_EMBEDDING_PRESET_IDS.contains(&provider_id);
+        let ruapi_exclude = RUAPI_EXCLUDE_RE
+            .get_or_init(|| Regex::new(r"(?i)image|banana|seedance|video|embed").unwrap());
+        let airub_exclude = AIRUB_EXCLUDE_RE.get_or_init(|| {
+            Regex::new(r"(?i)image|banana|video|veo|vidu|kling|pixverse|embed").unwrap()
+        });
+        let xiuai_exclude = XIUAI_EXCLUDE_RE
+            .get_or_init(|| Regex::new(r"(?i)image|seedance|minimax-h\d|video|embed").unwrap());
+        let infer_allow =
+            INFER_ALLOW_RE.get_or_init(|| Regex::new(r"(?i)^infer/gpt-\d").unwrap());
+
+        let is_responses_transport = p.api_type == "openai-responses" || pid_lower == "infer";
+        let supports_openai_embeddings = !NO_EMBEDDING_PRESET_IDS.contains(&pid_lower.as_str());
 
         for item in records {
             let model_id = item
@@ -2335,6 +4191,9 @@ impl ProviderCatalogService {
                 .map(str::trim)
                 .unwrap_or("");
             if model_id.is_empty() || seen.contains(model_id) {
+                continue;
+            }
+            if pid_lower == "litellm" && model_id.contains('*') {
                 continue;
             }
 
@@ -2347,7 +4206,81 @@ impl ProviderCatalogService {
                 continue;
             }
 
-            if provider_id == "fluence" {
+            if pid_lower == "droprouter" && item.get("type").and_then(Value::as_str) != Some("chat") {
+                continue;
+            }
+
+            if pid_lower == "hopscotch" {
+                let has_chat = item
+                    .pointer("/uniblock/endpoint_families")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .any(|f| f == "chat_completions")
+                    });
+                if !has_chat {
+                    continue;
+                }
+            }
+
+            if pid_lower == "kunavo"
+                && item.pointer("/kunavo/endpoint").and_then(Value::as_str) != Some("chat")
+            {
+                continue;
+            }
+
+            if pid_lower == "heabsy" {
+                if let Some(t) = item.get("type").and_then(Value::as_str) {
+                    if t != "chat" {
+                        continue;
+                    }
+                }
+            }
+
+            if pid_lower == "ruapi" && ruapi_exclude.is_match(model_id) {
+                continue;
+            }
+            if pid_lower == "airub" && airub_exclude.is_match(model_id) {
+                continue;
+            }
+            if pid_lower == "xiuai" && xiuai_exclude.is_match(model_id) {
+                continue;
+            }
+            if matches!(pid_lower.as_str(), "astraflow" | "astraflow-cn") {
+                let lower = model_id.to_ascii_lowercase();
+                if ASTRAFLOW_NON_CHAT_PATTERNS.iter().any(|pat| lower.contains(pat)) {
+                    continue;
+                }
+            }
+            if pid_lower == "cloudgpu" && is_non_chat_catalog_model_id(model_id) {
+                continue;
+            }
+            if pid_lower == "obscurify"
+                && (item.get("decisions").and_then(Value::as_bool) == Some(true)
+                    || is_jev_judgment_model_id(model_id)
+                    || is_non_chat_catalog_model_id(model_id))
+            {
+                continue;
+            }
+            if pid_lower == "together"
+                && !matches!(
+                    item.get("type").and_then(Value::as_str),
+                    Some("chat" | "language")
+                )
+            {
+                continue;
+            }
+            if pid_lower == "apimodels"
+                && item.get("modality").and_then(Value::as_str) != Some("chat")
+            {
+                continue;
+            }
+            if pid_lower == "apistore" && item.get("kind").and_then(Value::as_str) != Some("chat") {
+                continue;
+            }
+
+            if pid_lower == "fluence" {
                 let has_chat_protocol = item
                     .get("protocols")
                     .and_then(Value::as_array)
@@ -2361,8 +4294,17 @@ impl ProviderCatalogService {
                 }
             }
 
-            if provider_id == "gutsverse" && !GUTSVERSE_MODEL_ALLOWLIST.contains(&model_id) {
+            if pid_lower == "gutsverse" && !GUTSVERSE_MODEL_ALLOWLIST.contains(&model_id) {
                 continue;
+            }
+
+            if pid_lower == "infer" {
+                let is_relay_gen = item
+                    .pointer("/relay/generation")
+                    .is_some_and(|v| !v.is_null() && v != &Value::Bool(false) && v != &json!(0) && v != &json!(""));
+                if !infer_allow.is_match(model_id) || is_relay_gen {
+                    continue;
+                }
             }
 
             seen.insert(model_id.to_string());
@@ -2370,10 +4312,25 @@ impl ProviderCatalogService {
             let model_type = endpoint_outcome
                 .model_type
                 .unwrap_or(caps.model_type.as_str());
+            let group = if pid_lower == "zenmux" {
+                "ZenMux"
+            } else {
+                "default"
+            };
+            let display_name = if matches!(pid_lower.as_str(), "impact-relay" | "uncensoredlabs") {
+                item.get("display_name")
+                    .or_else(|| item.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(model_id)
+            } else {
+                model_id
+            };
             let mut entry = json!({
                 "id": model_id,
-                "name": model_id,
-                "group": "default",
+                "name": display_name,
+                "group": group,
                 "providerId": provider_id,
                 "vision": caps.vision,
                 "functionCall": caps.function_call,
@@ -2384,6 +4341,44 @@ impl ProviderCatalogService {
             });
             if !caps.derived_max_tokens {
                 entry["maxTokens"] = json!(caps.max_tokens);
+            }
+            if matches!(
+                pid_lower.as_str(),
+                "apistore" | "obscurify" | "demonroute" | "impact-relay" | "uncensoredlabs" | "wiro"
+            ) {
+                if let Some(ctx) = positive_u64(item.get("context_length"))
+                    .or_else(|| positive_u64(item.get("context_window")))
+                {
+                    entry["contextLength"] = json!(ctx);
+                }
+                if let Some(mt) = positive_u64(item.get("max_output_tokens"))
+                    .or_else(|| positive_u64(item.get("max_tokens")))
+                {
+                    entry["maxTokens"] = json!(mt);
+                }
+            }
+            if pid_lower == "obscurify" {
+                if let Some(tools) = item.get("tools").and_then(Value::as_bool) {
+                    entry["functionCall"] = json!(tools);
+                }
+            }
+            if pid_lower == "wiro" {
+                if let Some(caps_obj) = item.get("capabilities").and_then(Value::as_object) {
+                    if let Some(mods) = caps_obj.get("input_modalities").and_then(Value::as_array) {
+                        entry["vision"] = json!(mods.iter().any(|m| m.as_str() == Some("image")));
+                    }
+                    if let Some(ft) = caps_obj.get("function_tools").and_then(Value::as_bool) {
+                        entry["functionCall"] = json!(ft);
+                    }
+                }
+            }
+            if matches!(pid_lower.as_str(), "impact-relay" | "uncensoredlabs") {
+                if let Some(cap_arr) = item.get("capabilities").and_then(Value::as_array) {
+                    let cs: Vec<&str> = cap_arr.iter().filter_map(Value::as_str).collect();
+                    entry["vision"] = json!(cs.iter().any(|c| *c == "images" || *c == "vision"));
+                    entry["functionCall"] = json!(cs.iter().any(|c| *c == "tools"));
+                    entry["reasoning"] = json!(cs.iter().any(|c| *c == "reasoning"));
+                }
             }
             if let Some(owned) = item
                 .get("owned_by")
@@ -2399,21 +4394,383 @@ impl ProviderCatalogService {
         Ok(out)
     }
 
-    pub async fn refresh_remote_models(&self, provider_id: &str) -> Result<Vec<Value>, String> {
-        let Some(p) = self.get_provider(provider_id)? else {
-            return Err(format!("Provider not found: {provider_id}"));
+    fn discover_apimart_models(&self, provider_id: &str, payload: &Value) -> Result<Vec<Value>, String> {
+        let Some(root) = payload.as_object() else {
+            return Err("Invalid APIMart model catalog response".to_string());
         };
-        let base = self.resolve_provider_effective_base_url(&p)?;
-        if base.is_empty() {
-            return Ok(Vec::new());
+        if root.get("success") == Some(&Value::Bool(false)) {
+            return Err("Invalid APIMart model catalog response".to_string());
         }
-        let secret = self.resolve_outbound_bearer(&p).await?;
-        let url = self.build_models_url(&p, &base, &secret)?;
-        let body = self
-            .fetch_provider_json_checked(&p, &secret, &url, 20)
-            .await
-            .map_err(|e| format!("fetch models failed: {e}"))?;
-        let discovered = self.discover_models_from_payload(&p, &body)?;
+        if let Some(obj) = root.get("object").and_then(Value::as_str) {
+            if obj != "list" {
+                return Err("Invalid APIMart model catalog response".to_string());
+            }
+        }
+        let Some(arr) = root.get("data").and_then(Value::as_array) else {
+            return Err("Invalid APIMart model catalog response".to_string());
+        };
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for record in arr {
+            let id = record
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if id.is_empty() || id.to_ascii_lowercase().contains("moderation") || !seen.insert(id.to_string()) {
+                continue;
+            }
+            let lower = id.to_ascii_lowercase();
+            let category = record
+                .get("category")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "unknown".to_string());
+            let operation = record
+                .pointer("/parameters/operation")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase());
+            let endpoint = record
+                .pointer("/parameters/endpoint")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase());
+            let cap_tags: Vec<String> = record
+                .get("capability_tags")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let model_type = if category == "image"
+                || operation.as_deref() == Some("image_generation")
+                || endpoint.as_deref().is_some_and(|e| e.ends_with("/images/generations"))
+            {
+                "imageGeneration"
+            } else if category == "video"
+                || operation.as_deref() == Some("video_generation")
+                || endpoint.as_deref().is_some_and(|e| e.ends_with("/videos/generations"))
+            {
+                "videoGeneration"
+            } else if cap_tags.iter().any(|t| t == "embedding") || lower.contains("embedding") {
+                "embedding"
+            } else if endpoint.as_deref().is_some_and(|e| e.ends_with("/audio/speech"))
+                || lower.contains("tts")
+                || lower.starts_with("speech-")
+            {
+                "tts"
+            } else {
+                "chat"
+            };
+
+            if category == "audio"
+                && model_type != "tts"
+                && !lower.contains("whisper")
+                && !lower.contains("transcri")
+            {
+                continue;
+            }
+
+            let endpoint_type = if model_type == "imageGeneration" {
+                "image-generation"
+            } else if model_type == "videoGeneration" {
+                "video-generation"
+            } else if model_type != "chat" {
+                "openai"
+            } else if endpoint.as_deref().is_some_and(|e| e.ends_with("/responses"))
+                || is_apimart_responses_route("apimart", "apimart", id)
+            {
+                "openai-response"
+            } else if endpoint.as_deref().is_some_and(|e| e.ends_with("/messages")) {
+                "anthropic"
+            } else if endpoint
+                .as_deref()
+                .is_some_and(|e| e.contains("/v1beta") && e.contains("/models/"))
+            {
+                "gemini"
+            } else {
+                "openai"
+            };
+
+            let group = if category == "unknown" {
+                "APIMart".to_string()
+            } else {
+                let mut chars = category.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                    None => "APIMart".to_string(),
+                }
+            };
+            let name = record
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id);
+            let mut entry = json!({
+                "id": id,
+                "name": name,
+                "group": group,
+                "providerId": provider_id,
+                "type": model_type,
+                "endpointType": endpoint_type,
+            });
+            if cap_tags.iter().any(|t| t == "vision" || t == "omni") {
+                entry["vision"] = json!(true);
+            }
+            if let Some(ctx) = positive_u64(record.get("context_length"))
+                .or_else(|| positive_u64(record.get("input_token_limit")))
+            {
+                entry["contextLength"] = json!(ctx);
+            }
+            if let Some(mt) = positive_u64(record.get("max_tokens"))
+                .or_else(|| positive_u64(record.get("max_output_tokens")))
+                .or_else(|| positive_u64(record.get("output_token_limit")))
+            {
+                entry["maxTokens"] = json!(mt);
+            }
+            if let Some(owned) = record
+                .get("owned_by")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                entry["ownedBy"] = json!(owned);
+            }
+            out.push(entry);
+        }
+        Ok(out)
+    }
+
+    fn discover_litellm_info_records(provider_id: &str, records: &[Value]) -> Vec<Value> {
+        let mut by_id: HashMap<String, Value> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        for record in records {
+            let model_id = record
+                .get("model_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if model_id.is_empty() || model_id.contains('*') {
+                continue;
+            }
+            let info = record.get("model_info").and_then(Value::as_object);
+            let mode = info
+                .and_then(|i| i.get("mode").and_then(Value::as_str))
+                .unwrap_or("chat");
+            let model_type = match mode {
+                "chat" | "responses" => "chat",
+                "embedding" => "embedding",
+                "image_generation" => "imageGeneration",
+                "video_generation" => "videoGeneration",
+                "audio_speech" => "tts",
+                _ => continue,
+            };
+            let ctx = info.and_then(|i| positive_u64(i.get("max_input_tokens")));
+            let mt = info.and_then(|i| positive_u64(i.get("max_output_tokens")));
+            let vision = info.and_then(|i| i.get("supports_vision").and_then(Value::as_bool));
+            let fn_call =
+                info.and_then(|i| i.get("supports_function_calling").and_then(Value::as_bool));
+            let reasoning = info.and_then(|i| i.get("supports_reasoning").and_then(Value::as_bool));
+
+            if let Some(existing) = by_id.get_mut(model_id) {
+                if let Some(c) = ctx {
+                    let prev = existing.get("contextLength").and_then(Value::as_u64).unwrap_or(c);
+                    existing["contextLength"] = json!(prev.min(c));
+                }
+                if let Some(m) = mt {
+                    let prev = existing.get("maxTokens").and_then(Value::as_u64).unwrap_or(m);
+                    existing["maxTokens"] = json!(prev.min(m));
+                }
+                existing["vision"] = json!(
+                    existing.get("vision").and_then(Value::as_bool) == Some(true)
+                        && vision == Some(true)
+                );
+                existing["functionCall"] = json!(
+                    existing.get("functionCall").and_then(Value::as_bool) == Some(true)
+                        && fn_call == Some(true)
+                );
+                existing["reasoning"] = json!(
+                    existing.get("reasoning").and_then(Value::as_bool) == Some(true)
+                        && reasoning == Some(true)
+                );
+                continue;
+            }
+
+            let raw_group = info
+                .and_then(|i| i.get("litellm_provider").and_then(Value::as_str))
+                .unwrap_or("default");
+            let stripped = raw_group
+                .strip_prefix("text-completion-")
+                .unwrap_or(raw_group);
+            let group = stripped
+                .split('-')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default");
+
+            let mut entry = json!({
+                "id": model_id,
+                "name": model_id,
+                "group": group,
+                "providerId": provider_id,
+                "type": model_type,
+            });
+            if let Some(c) = ctx {
+                entry["contextLength"] = json!(c);
+            }
+            if let Some(m) = mt {
+                entry["maxTokens"] = json!(m);
+            }
+            if let Some(v) = vision {
+                entry["vision"] = json!(v);
+            }
+            if let Some(v) = fn_call {
+                entry["functionCall"] = json!(v);
+            }
+            if let Some(v) = reasoning {
+                entry["reasoning"] = json!(v);
+            }
+            order.push(model_id.to_string());
+            by_id.insert(model_id.to_string(), entry);
+        }
+        order.into_iter().filter_map(|id| by_id.remove(&id)).collect()
+    }
+
+    fn discover_openai_derived_models(
+        &self,
+        provider_id: &str,
+        strategy: &str,
+        records: &[Value],
+    ) -> Vec<Value> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for model in records {
+            let model_id = model
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if model_id.is_empty() || !seen.insert(model_id.to_string()) {
+                continue;
+            }
+            if strategy == "groq" {
+                let inactive = model.get("status").and_then(Value::as_i64) == Some(0)
+                    || model.get("active").and_then(Value::as_bool) == Some(false);
+                if inactive {
+                    continue;
+                }
+            }
+            let features: Option<Vec<&str>> = model
+                .get("features")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect());
+            let supported_params: Option<Vec<&str>> = model
+                .get("supported_parameters")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect());
+            let input_modalities: Option<Vec<&str>> = model
+                .pointer("/architecture/input_modalities")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect());
+
+            let context_length = match strategy {
+                "openrouter" => positive_u64(model.get("context_length"))
+                    .or_else(|| positive_u64(model.pointer("/top_provider/context_length"))),
+                "ppio" => positive_u64(model.get("context_size")),
+                "groq" => positive_u64(model.get("context_size"))
+                    .or_else(|| positive_u64(model.get("context_window"))),
+                "tokenflux" => positive_u64(model.get("context_length")),
+                _ => positive_u64(model.get("content_length")),
+            };
+            let max_tokens = match strategy {
+                "openrouter" => positive_u64(model.pointer("/top_provider/max_completion_tokens")),
+                "ppio" => positive_u64(model.get("max_output_tokens")),
+                "groq" => positive_u64(model.get("max_output_tokens"))
+                    .or_else(|| positive_u64(model.get("max_tokens"))),
+                "tokenflux" => None,
+                _ => positive_u64(model.get("max_completion_tokens")),
+            };
+            let fn_call = match strategy {
+                "openrouter" => supported_params
+                    .as_ref()
+                    .map(|p| p.iter().any(|x| *x == "tools")),
+                "ppio" | "groq" => features
+                    .as_ref()
+                    .map(|f| f.iter().any(|x| *x == "function-calling")),
+                "tokenflux" => None,
+                _ => model.get("supported_tools").and_then(Value::as_bool),
+            };
+            let vision = match strategy {
+                "openrouter" => input_modalities
+                    .as_ref()
+                    .map(|m| m.iter().any(|x| *x == "image")),
+                "ppio" | "groq" => features.as_ref().map(|f| f.iter().any(|x| *x == "vision")),
+                "tokenflux" => model.get("supports_vision").and_then(Value::as_bool),
+                _ => model.get("supports_vision").and_then(Value::as_bool).or_else(|| {
+                    input_modalities
+                        .as_ref()
+                        .map(|m| m.iter().any(|x| *x == "image"))
+                }),
+            };
+            let reasoning = if strategy == "openrouter" {
+                supported_params.as_ref().map(|p| {
+                    p.iter()
+                        .any(|x| *x == "reasoning" || *x == "include_reasoning")
+                })
+            } else {
+                None
+            };
+            let display_name = match strategy {
+                "ppio" | "groq" => model
+                    .get("display_name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(model_id),
+                "tokenflux" | "openrouter" => model
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(model_id),
+                _ => model_id,
+            };
+
+            let caps = self.resolve_model_capabilities(provider_id, model_id);
+            let mut entry = json!({
+                "id": model_id,
+                "name": display_name,
+                "group": "default",
+                "providerId": provider_id,
+                "vision": vision.unwrap_or(caps.vision),
+                "functionCall": fn_call.unwrap_or(caps.function_call),
+                "reasoning": reasoning.unwrap_or(caps.reasoning),
+                "enableSearch": caps.enable_search,
+                "contextLength": context_length.unwrap_or(caps.context_length),
+                "type": caps.model_type,
+            });
+            if let Some(mt) = max_tokens {
+                entry["maxTokens"] = json!(mt);
+            } else if !caps.derived_max_tokens {
+                entry["maxTokens"] = json!(caps.max_tokens);
+            }
+            if let Some(desc) = model.get("description").and_then(Value::as_str) {
+                entry["description"] = json!(desc);
+            }
+            out.push(entry);
+        }
+        out
+    }
+
+    fn persist_discovered_models(
+        &self,
+        provider_id: &str,
+        discovered: &[Value],
+        catalog_source: &str,
+    ) -> Result<(), String> {
         let now = now_ms();
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
@@ -2452,13 +4809,13 @@ impl ProviderCatalogService {
             }
             tx.execute(
                 "INSERT INTO provider_catalog_state (provider_id, revision, fetched_at, source, updated_at)
-                 VALUES (?1, 1, ?2, 'remote', ?2)
+                 VALUES (?1, 1, ?2, ?3, ?2)
                  ON CONFLICT(provider_id) DO UPDATE SET
                    revision = provider_catalog_state.revision + 1,
                    fetched_at = excluded.fetched_at,
                    source = excluded.source,
                    updated_at = excluded.updated_at",
-                params![provider_id, now],
+                params![provider_id, now, catalog_source],
             )
             .map_err(|e| e.to_string())?;
             tx.commit().map_err(|e| e.to_string())?;
@@ -2472,6 +4829,251 @@ impl ProviderCatalogService {
             "providers.catalog.changed",
             json!({ "providerId": provider_id }),
         );
+        Ok(())
+    }
+
+    pub async fn refresh_remote_models(&self, provider_id: &str) -> Result<Vec<Value>, String> {
+        let Some(p) = self.get_provider(provider_id)? else {
+            return Err(format!("Provider not found: {provider_id}"));
+        };
+        let pid_lower = p.id.trim().to_ascii_lowercase();
+
+        // 19 provider-db-backed built-in providers use the bundled/cached provider-db catalog directly.
+        if !p.custom && provider_db_backed_config(&pid_lower).is_some() {
+            let db_models = self.db_models_for_provider(provider_id);
+            self.persist_discovered_models(provider_id, &db_models, "provider-db")?;
+            return Ok(self.list_models_for_provider(provider_id)?.0);
+        }
+
+        // Cloudflare Workers AI paginated model search + guaranteed typesafe/jev judgment model.
+        if p.api_type == "workers-ai" || pid_lower == "cloudflare" {
+            let secret = self.resolve_outbound_bearer(&p).await?;
+            let fallback = bundled_preset_models_for_provider("cloudflare");
+            if secret.trim().is_empty() {
+                self.persist_discovered_models(provider_id, &fallback, "provider-db")?;
+                return Ok(self.list_models_for_provider(provider_id)?.0);
+            }
+            let discovered = match resolve_workers_ai_api_root(&p.base_url) {
+                Ok(api_root) => {
+                    let mut all_records: Vec<Value> = Vec::new();
+                    for page in 1..=5 {
+                        let url = format!("{api_root}/models/search?per_page=100&page={page}");
+                        match self.fetch_provider_json_checked(&p, &secret, &url, 20).await {
+                            Ok(payload) => {
+                                if assert_workers_ai_success(&payload).is_err() {
+                                    break;
+                                }
+                                let page_items = payload
+                                    .get("result")
+                                    .and_then(Value::as_array)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let count = page_items.len();
+                                all_records.extend(page_items);
+                                let total_pages = payload
+                                    .pointer("/result_info/total_pages")
+                                    .and_then(Value::as_u64);
+                                if count == 0 || total_pages.is_some_and(|tp| page >= tp) {
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    if all_records.is_empty() {
+                        fallback
+                    } else {
+                        self.discover_models_from_payload(&p, &json!({ "result": all_records }))
+                            .unwrap_or(fallback)
+                    }
+                }
+                Err(_) => fallback,
+            };
+            self.persist_discovered_models(provider_id, &discovered, "remote")?;
+            return Ok(self.list_models_for_provider(provider_id)?.0);
+        }
+
+        let base = self.resolve_provider_effective_base_url(&p)?;
+        if base.is_empty() {
+            let fallback = self.db_models_for_provider(provider_id);
+            if !fallback.is_empty() {
+                self.persist_discovered_models(provider_id, &fallback, "provider-db")?;
+                return Ok(self.list_models_for_provider(provider_id)?.0);
+            }
+            return Ok(Vec::new());
+        }
+        let secret = self.resolve_outbound_bearer(&p).await?;
+
+        // TypeSafe (jev): fall back to bundled jev-latest / jev-1.13.0 if unauthenticated or catalog missing.
+        if p.api_type == "jev" || pid_lower == "typesafe" {
+            let fallback = bundled_preset_models_for_provider("typesafe");
+            if secret.trim().is_empty() {
+                self.persist_discovered_models(provider_id, &fallback, "provider-db")?;
+                return Ok(self.list_models_for_provider(provider_id)?.0);
+            }
+            let discovered = match self.build_models_url(&p, &base, &secret) {
+                Ok(url) => match self.fetch_provider_json_checked(&p, &secret, &url, 20).await {
+                    Ok(body) => {
+                        let parsed = self.discover_models_from_payload(&p, &body).unwrap_or_default();
+                        if parsed.is_empty() { fallback } else { parsed }
+                    }
+                    Err(_) => fallback,
+                },
+                Err(_) => fallback,
+            };
+            self.persist_discovered_models(provider_id, &discovered, "remote")?;
+            return Ok(self.list_models_for_provider(provider_id)?.0);
+        }
+
+        // LiteLLM: try `/model/info` first, falling back to `/models` on 401/403/404 or empty list.
+        if pid_lower == "litellm" {
+            let info_url = format!("{}/model/info", Self::litellm_proxy_root(&base));
+            let info_models = match self
+                .send_provider_json_checked_with_status(
+                    &p,
+                    &secret,
+                    reqwest::Method::GET,
+                    &info_url,
+                    None,
+                    &[],
+                    20,
+                )
+                .await
+            {
+                Ok(payload) => self.discover_models_from_payload(&p, &payload).unwrap_or_default(),
+                Err((Some(401 | 403 | 404), _)) => Vec::new(),
+                Err((_, e)) => return Err(format!("fetch models failed: {e}")),
+            };
+            let discovered = if !info_models.is_empty() {
+                info_models
+            } else {
+                let url = self.build_models_url(&p, &base, &secret)?;
+                let body = self
+                    .fetch_provider_json_checked(&p, &secret, &url, 20)
+                    .await
+                    .map_err(|e| format!("fetch models failed: {e}"))?;
+                self.discover_models_from_payload(&p, &body)?
+            };
+            self.persist_discovered_models(provider_id, &discovered, "remote")?;
+            return Ok(self.list_models_for_provider(provider_id)?.0);
+        }
+
+        // Requesty: merge `/models/managed` (group "Managed") ahead of `/models`.
+        if pid_lower == "requesty" {
+            let url = self.build_models_url(&p, &base, &secret)?;
+            let catalog_body = self
+                .fetch_provider_json_checked(&p, &secret, &url, 20)
+                .await
+                .map_err(|e| format!("fetch models failed: {e}"))?;
+            let catalog_models = self.discover_models_from_payload(&p, &catalog_body)?;
+            let managed_url = format!("{}/models/managed", base.trim_end_matches('/'));
+            let mut combined: Vec<Value> = Vec::new();
+            let mut seen = HashSet::new();
+            if let Ok(managed_body) = self
+                .fetch_provider_json_checked(&p, &secret, &managed_url, 20)
+                .await
+            {
+                if let Ok(managed_models) = self.discover_models_from_payload(&p, &managed_body) {
+                    for mut m in managed_models {
+                        if let Some(id) = m.get("id").and_then(Value::as_str).map(String::from) {
+                            if seen.insert(id) {
+                                m["group"] = json!("Managed");
+                                combined.push(m);
+                            }
+                        }
+                    }
+                }
+            }
+            for m in catalog_models {
+                if let Some(id) = m.get("id").and_then(Value::as_str).map(String::from) {
+                    if seen.insert(id) {
+                        combined.push(m);
+                    }
+                }
+            }
+            self.persist_discovered_models(provider_id, &combined, "remote")?;
+            return Ok(self.list_models_for_provider(provider_id)?.0);
+        }
+
+        let url = self.build_models_url(&p, &base, &secret)?;
+        let body = match self.fetch_provider_json_checked(&p, &secret, &url, 20).await {
+            Ok(b) => b,
+            Err(e) => {
+                if !p.custom && matches!(pid_lower.as_str(), "anthropic" | "gemini" | "vertex") {
+                    let fallback = self.db_models_for_provider(provider_id);
+                    if !fallback.is_empty() {
+                        self.persist_discovered_models(provider_id, &fallback, "provider-db")?;
+                        return Ok(self.list_models_for_provider(provider_id)?.0);
+                    }
+                }
+                return Err(format!("fetch models failed: {e}"));
+            }
+        };
+        let mut discovered = self.discover_models_from_payload(&p, &body)?;
+
+        // TopxAI: cross-filter `/v1/models` against `/api/pricing` (`topx_models` text + openai).
+        if pid_lower == "topxai" && !discovered.is_empty() {
+            let root = base
+                .trim_end_matches('/')
+                .strip_suffix("/v1")
+                .unwrap_or(base.trim_end_matches('/'));
+            let pricing_url = format!("{root}/api/pricing");
+            if let Ok(pricing) = self
+                .fetch_provider_json_checked(&p, &secret, &pricing_url, 20)
+                .await
+            {
+                if let Some(entries) = pricing.get("topx_models").and_then(Value::as_array) {
+                    let by_id: HashMap<String, Value> = discovered
+                        .iter()
+                        .filter_map(|m| {
+                            m.get("id")
+                                .and_then(Value::as_str)
+                                .map(|id| (id.to_string(), m.clone()))
+                        })
+                        .collect();
+                    let mut filtered = Vec::new();
+                    for entry in entries {
+                        let is_text = entry.get("kind").and_then(Value::as_str) == Some("text");
+                        let has_openai = entry
+                            .get("supported_endpoint_types")
+                            .and_then(Value::as_array)
+                            .is_some_and(|a| a.iter().any(|x| x.as_str() == Some("openai")));
+                        let Some(model_name) = entry.get("model_name").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        if !is_text || !has_openai {
+                            continue;
+                        }
+                        if let Some(mut m) = by_id.get(model_name).cloned() {
+                            m["type"] = json!("chat");
+                            if let Some(dn) = entry
+                                .get("display_name")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                m["name"] = json!(dn);
+                            }
+                            if let Some(ctx) = positive_u64(entry.get("context_window")) {
+                                m["contextLength"] = json!(ctx);
+                            }
+                            if let Some(mt) = positive_u64(entry.get("max_output")) {
+                                m["maxTokens"] = json!(mt);
+                            }
+                            if let Some(vis) = entry.pointer("/capabilities/vision").and_then(Value::as_bool) {
+                                m["vision"] = json!(vis);
+                            }
+                            filtered.push(m);
+                        }
+                    }
+                    if !filtered.is_empty() {
+                        discovered = filtered;
+                    }
+                }
+            }
+        }
+
+        self.persist_discovered_models(provider_id, &discovered, "remote")?;
         Ok(self.list_models_for_provider(provider_id)?.0)
     }
 
@@ -2663,6 +5265,10 @@ impl ProviderCatalogService {
             merged.insert("derivedMaxTokens".into(), json!(true));
         } else {
             merged.remove("derivedMaxTokens");
+        }
+
+        if is_text_only_input_provider(pid) {
+            merged.insert("vision".into(), json!(false));
         }
 
         if is_public {
@@ -3483,6 +6089,30 @@ impl ProviderCatalogService {
     }
 }
 
+fn assert_workers_ai_success(payload: &Value) -> Result<(), String> {
+    let Some(obj) = payload.as_object() else {
+        return Ok(());
+    };
+    if obj.get("success") != Some(&Value::Bool(false)) {
+        return Ok(());
+    }
+    let messages: Vec<&str> = obj
+        .get("errors")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|e| e.get("message").and_then(Value::as_str).map(str::trim))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if messages.is_empty() {
+        Err("Cloudflare reported an unsuccessful response".to_string())
+    } else {
+        Err(messages.join("; "))
+    }
+}
+
 fn normalize_model_type(raw: &str) -> &'static str {
     match raw {
         "embedding" => "embedding",
@@ -4098,6 +6728,338 @@ mod tests {
         ));
         let dory2_res = svc.test_connection_for_provider(&dory2).await.unwrap();
         assert_eq!(dory2_res["isOk"], true);
+
+        srv.abort();
+    }
+
+    #[test]
+    fn synced_builtin_presets_have_137_active_and_exclude_defunct() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_test_provider_service(tmp.path());
+        let providers = svc.list_providers_raw().unwrap();
+
+        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 137);
+        assert_eq!(providers.len(), 137);
+
+        let mut seen = HashSet::new();
+        for p in &providers {
+            assert!(seen.insert(p.id.clone()), "duplicate preset id: {}", p.id);
+            assert!(!p.name.trim().is_empty(), "empty name for {}", p.id);
+        }
+
+        // Key active presets must be present with accurate metadata.
+        for id in [
+            "nvidia",
+            "huggingface",
+            "cloudflare",
+            "vercel-ai-gateway",
+            "litellm",
+            "scrokroad",
+            "droprouter",
+            "rapid-mlx",
+            "openllm",
+            "magpie",
+            "astrlink",
+            "upstage",
+            "hunyuan",
+            "minimax",
+            "minimax-global",
+            "moonshot-ai",
+            "kimi-for-coding",
+            "alibaba-token-plan",
+            "alibaba-token-plan-cn",
+            "stepfun-step-plan",
+            "qiniu",
+            "ppio",
+            "xiaomi",
+            "xiaomi-token-plan-cn",
+            "xiaomi-token-plan-sgp",
+            "xiaomi-token-plan-ams",
+            "astraflow",
+            "astraflow-cn",
+            "amd-developer",
+            "novita",
+            "typesafe",
+            "voiceai",
+            "apimart",
+            "uberllm",
+            "github-copilot",
+            "perplexity",
+        ] {
+            assert!(seen.contains(id), "missing expected active preset: {id}");
+        }
+
+        // Defunct providers must be excluded.
+        for dead in ["straico", "github", "runinfra", "daoxe", "onomeo"] {
+            assert!(!seen.contains(dead), "defunct preset should be excluded: {dead}");
+        }
+
+        // Shared drift fixes & special defaults.
+        let minimax = providers.iter().find(|p| p.id == "minimax").unwrap();
+        assert_eq!(minimax.api_type, "anthropic");
+        assert_eq!(minimax.base_url, "https://api.minimaxi.com/anthropic");
+        assert_eq!(
+            minimax.extra.pointer("/websites/defaultBaseUrl").and_then(Value::as_str),
+            Some("https://api.minimax.io/anthropic")
+        );
+
+        let minimax_global = providers.iter().find(|p| p.id == "minimax-global").unwrap();
+        assert_eq!(minimax_global.api_type, "anthropic");
+        assert_eq!(minimax_global.base_url, "https://api.minimax.io/anthropic/v1");
+
+        let lmstudio = providers.iter().find(|p| p.id == "lmstudio").unwrap();
+        assert_eq!(lmstudio.base_url, "http://127.0.0.1:1234/v1");
+
+        let magpie = providers.iter().find(|p| p.id == "magpie").unwrap();
+        assert_eq!(magpie.api_key, "magpie");
+        assert!(is_keyless_local_provider("magpie", "http://127.0.0.1:3425/v1"));
+        assert!(is_keyless_local_provider("lmstudio", "http://127.0.0.1:1234/v1"));
+        assert!(is_keyless_local_provider("ollama", "http://localhost:11434"));
+        assert!(is_keyless_local_provider("rapid-mlx", "http://localhost:8000/v1"));
+        assert!(is_keyless_local_provider("openllm", "http://127.0.0.1:8787/v1"));
+        assert!(!is_keyless_local_provider("magpie", "https://remote.example.com/v1"));
+
+        let martllm = providers.iter().find(|p| p.id == "uberllm").unwrap();
+        assert_eq!(martllm.name, "MartLLM");
+        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 83);
+        assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 63);
+        assert_eq!(GENERATE_TEXT_CHECK_PROVIDERS.len(), 33);
+        assert_eq!(PROVIDER_DB_BACKED_PROVIDERS.len(), 19);
+        assert_eq!(DEFAULT_BASE_URL_FALLBACKS.len(), 20);
+    }
+
+    #[test]
+    fn db_provider_aliases_fireworks_url_and_aihubmix_headers() {
+        assert_eq!(resolve_db_provider_id_alias("dashscope"), "alibaba-cn");
+        assert_eq!(resolve_db_provider_id_alias("zhipu"), "zhipuai");
+        assert_eq!(resolve_db_provider_id_alias("vertex"), "google-vertex");
+        assert_eq!(resolve_db_provider_id_alias("together"), "togetherai");
+        assert_eq!(resolve_db_provider_id_alias("ppio"), "ppinfra");
+        assert_eq!(resolve_db_provider_id_alias("fireworks"), "fireworks-ai");
+        assert_eq!(resolve_db_provider_id_alias("minimax-global"), "minimax");
+
+        assert_eq!(
+            normalize_fireworks_base_url("https://api.fireworks.ai/inference"),
+            "https://api.fireworks.ai/inference/v1"
+        );
+        assert_eq!(
+            normalize_fireworks_base_url("https://api.fireworks.ai/inference/"),
+            "https://api.fireworks.ai/inference/v1"
+        );
+        assert_eq!(
+            normalize_fireworks_base_url("https://api.fireworks.ai/inference/v1"),
+            "https://api.fireworks.ai/inference/v1"
+        );
+
+        let aihubmix = ProviderRecord {
+            id: "aihubmix".into(),
+            name: "AIHubMix".into(),
+            api_type: "openai-completions".into(),
+            api_key: "sk-test".into(),
+            base_url: "https://aihubmix.com/v1".into(),
+            enable: true,
+            custom: false,
+            capability_provider_id: None,
+            custom_headers: HashMap::new(),
+            extra: json!({}),
+        };
+        let url = Url::parse("https://aihubmix.com/v1/models").unwrap();
+        let headers = ProviderCatalogService::build_initial_provider_headers(&aihubmix, "sk-test", &url);
+        assert!(headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("APP-Code") && v == "SMUE7630"));
+
+        // aistupidlevel text-only guard disables vision
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_test_provider_service(tmp.path());
+        let caps = svc.resolve_model_capabilities("aistupidlevel", "gpt-4o");
+        assert!(!caps.vision);
+    }
+
+    #[test]
+    fn provider_discovery_filters_for_routers_and_aggregators() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_test_provider_service(tmp.path());
+
+        let make = |id: &str, api_type: &str| ProviderRecord {
+            id: id.into(),
+            name: id.into(),
+            api_type: api_type.into(),
+            api_key: String::new(),
+            base_url: String::new(),
+            enable: false,
+            custom: false,
+            capability_provider_id: None,
+            custom_headers: HashMap::new(),
+            extra: json!({}),
+        };
+
+        // droprouter: only type == "chat"
+        let dr = svc
+            .discover_models_from_payload(
+                &make("droprouter", "openai-completions"),
+                &json!({ "data": [
+                    { "id": "deepseek-v4.1-flash", "type": "chat" },
+                    { "id": "flux-pro", "type": "image" },
+                    { "id": "embed-1", "type": "embedding" }
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(dr.len(), 1);
+        assert_eq!(dr[0]["id"], "deepseek-v4.1-flash");
+
+        // hopscotch: uniblock.endpoint_families includes "chat_completions"
+        let hs = svc
+            .discover_models_from_payload(
+                &make("hopscotch", "openai-completions"),
+                &json!({ "data": [
+                    { "id": "m-chat", "uniblock": { "endpoint_families": ["chat_completions"] } },
+                    { "id": "m-img", "uniblock": { "endpoint_families": ["images"] } }
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(hs.len(), 1);
+        assert_eq!(hs[0]["id"], "m-chat");
+
+        // kunavo: kunavo.endpoint == "chat"
+        let kv = svc
+            .discover_models_from_payload(
+                &make("kunavo", "openai-completions"),
+                &json!({ "data": [
+                    { "id": "k-chat", "kunavo": { "endpoint": "chat" } },
+                    { "id": "k-music", "kunavo": { "endpoint": "music" } }
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(kv.len(), 1);
+        assert_eq!(kv[0]["id"], "k-chat");
+
+        // ruapi / airub / xiuai: exclude non-chat patterns
+        let ru = svc
+            .discover_models_from_payload(
+                &make("ruapi", "openai-completions"),
+                &json!({ "data": [{ "id": "gpt-5" }, { "id": "nano-banana-pro" }, { "id": "seedance-1" }]}),
+            )
+            .unwrap();
+        assert_eq!(ru.len(), 1);
+        assert_eq!(ru[0]["id"], "gpt-5");
+
+        let ai = svc
+            .discover_models_from_payload(
+                &make("airub", "openai-completions"),
+                &json!({ "data": [{ "id": "claude-4" }, { "id": "kling-v2" }, { "id": "veo-3" }]}),
+            )
+            .unwrap();
+        assert_eq!(ai.len(), 1);
+        assert_eq!(ai[0]["id"], "claude-4");
+
+        let xiu = svc
+            .discover_models_from_payload(
+                &make("xiuai", "openai-completions"),
+                &json!({ "data": [{ "id": "deepseek-v4" }, { "id": "minimax-h2" }, { "id": "text-embed" }]}),
+            )
+            .unwrap();
+        assert_eq!(xiu.len(), 1);
+        assert_eq!(xiu[0]["id"], "deepseek-v4");
+
+        // infer: ^infer/gpt-\d and not relay.generation
+        let inf = svc
+            .discover_models_from_payload(
+                &make("infer", "openai-responses"),
+                &json!({ "data": [
+                    { "id": "infer/gpt-5.4" },
+                    { "id": "infer/gpt-5.4-img", "relay": { "generation": true } },
+                    { "id": "infer/claude-4" }
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(inf.len(), 1);
+        assert_eq!(inf[0]["id"], "infer/gpt-5.4");
+
+        // amuxai: chat + openai_chat & embedding + openai_embeddings
+        let amux = svc
+            .discover_models_from_payload(
+                &make("amuxai", "openai-completions"),
+                &json!({ "data": [
+                    { "id": "a-chat", "display_name": "Amux Chat", "model_type": "chat", "protocols": ["openai_chat"], "context_length": 64000, "max_output": 8192 },
+                    { "id": "a-emb", "model_type": "embedding", "protocols": ["openai_embeddings"] },
+                    { "id": "a-img", "model_type": "image", "protocols": ["openai_images"] }
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(amux.len(), 2);
+        assert_eq!(amux[0]["name"], "Amux Chat");
+        assert_eq!(amux[1]["type"], "embedding");
+    }
+
+    #[tokio::test]
+    async fn droprouter_generate_text_and_ppio_raw_auth_checks() {
+        use axum::routing::post;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(|headers: HeaderMap, body: String| async move {
+                    let ok_auth = headers.get("authorization").and_then(|v| v.to_str().ok())
+                        == Some("Bearer dr-secret");
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                    if ok_auth && parsed["model"] == "deepseek-v4.1-flash" {
+                        (StatusCode::OK, r#"{"choices":[{"message":{"content":"hi"}}]}"#)
+                    } else {
+                        (StatusCode::UNAUTHORIZED, r#"{"error":{"message":"bad auth or model"}}"#)
+                    }
+                }),
+            )
+            .route(
+                "/v3/user",
+                get(|headers: HeaderMap| async move {
+                    // PPIO expects raw key without `Bearer ` prefix.
+                    if headers.get("authorization").and_then(|v| v.to_str().ok())
+                        == Some("ppio-raw-key")
+                    {
+                        (StatusCode::OK, r#"{"credit_balance":25000}"#)
+                    } else {
+                        (StatusCode::UNAUTHORIZED, r#"{"error":{"message":"invalid key"}}"#)
+                    }
+                }),
+            );
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_test_provider_service(tmp.path());
+
+        let droprouter = ProviderRecord {
+            id: "droprouter".into(),
+            name: "DropRouter".into(),
+            api_type: "openai-completions".into(),
+            api_key: "dr-secret".into(),
+            base_url: format!("http://{addr}/v1"),
+            enable: false,
+            custom: false,
+            capability_provider_id: None,
+            custom_headers: HashMap::new(),
+            extra: json!({}),
+        };
+        let dr_check = svc.test_connection_for_provider(&droprouter).await.unwrap();
+        assert_eq!(dr_check["isOk"], true);
+
+        let ppio = ProviderRecord {
+            id: "ppio".into(),
+            name: "PPIO".into(),
+            api_type: "openai-completions".into(),
+            api_key: "ppio-raw-key".into(),
+            base_url: format!("http://{addr}/v3/openai"),
+            enable: false,
+            custom: false,
+            capability_provider_id: None,
+            custom_headers: HashMap::new(),
+            extra: json!({}),
+        };
+        let ppio_status = svc.get_key_status_for_provider(&ppio).await.unwrap().unwrap();
+        assert_eq!(ppio_status["limit_remaining"], "¥2.5");
+        assert_eq!(ppio_status["remainNum"], 25000.0);
 
         srv.abort();
     }

@@ -2316,7 +2316,8 @@ impl ConfigWorkspaceService {
     }
 
     fn ws_list_open_apps(&self, _input: &Value) -> Result<Value, String> {
-        let mut apps = Vec::new();
+        #[allow(unused_mut)]
+        let mut apps: Vec<Value> = Vec::new();
         #[cfg(target_os = "macos")]
         {
             for (id, name, kind, bundle) in [

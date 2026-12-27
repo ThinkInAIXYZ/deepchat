@@ -764,9 +764,32 @@ export function McpSettingsPage() {
     const item = selectedItem()
     if (!item || coreStatus().state !== 'ready') return
     try {
-      await createMcpClient().startServerAuth(item.name)
+      const status = (await createMcpClient().startServerAuth(item.name)) as
+        | (Awaited<ReturnType<ReturnType<typeof createMcpClient>['startServerAuth']>> & {
+            authUrl?: string
+            started?: boolean
+          })
+        | null
+        | undefined
+      const authStarted =
+        Boolean(status) &&
+        status?.state === 'authenticating' &&
+        !status?.error &&
+        status?.started !== false &&
+        (status?.authUrl === undefined ||
+          (typeof status.authUrl === 'string' && status.authUrl.trim().length > 0))
+      if (!authStarted) {
+        authCallbackOpen.set(false)
+        pushToast({
+          title: tr('settings.mcp.authFailed'),
+          description: status?.error || tr('settings.mcp.authFailed'),
+          tone: 'error'
+        })
+        return
+      }
       authCallbackOpen.set(true)
     } catch (error) {
+      authCallbackOpen.set(false)
       pushToast({
         title: tr('settings.mcp.authFailed'),
         description: error instanceof Error ? error.message : String(error),
@@ -780,7 +803,15 @@ export function McpSettingsPage() {
     const url = authCallbackUrl().trim()
     if (!item || !url || coreStatus().state !== 'ready') return
     try {
-      await createMcpClient().completeServerAuthFromCallbackUrl(item.name, url)
+      const status = await createMcpClient().completeServerAuthFromCallbackUrl(item.name, url)
+      if (!status?.authenticated || status.state === 'error' || status.error) {
+        pushToast({
+          title: tr('settings.mcp.authFailed'),
+          description: status?.error || tr('settings.mcp.authFailed'),
+          tone: 'error'
+        })
+        return
+      }
       authCallbackUrl.set('')
       authCallbackOpen.set(false)
       void refreshMcp(item.name)
@@ -1589,6 +1620,13 @@ export function McpSettingsPage() {
                                             size="sm"
                                             icon="key"
                                             label={tr('settings.mcp.authenticate')}
+                                            disabled={
+                                              formAuthMode() === 'none' ||
+                                              !(
+                                                formBaseUrl().trim() ||
+                                                item().config.baseUrl?.trim()
+                                              )
+                                            }
                                             onPress={() => void handleStartOAuth()}
                                           />
                                           <Button

@@ -31,6 +31,11 @@ pub type ToolExecutorCallback = Arc<
 
 pub type ToolListerCallback = Arc<dyn Fn(&str) -> Vec<ToolDefinition> + Send + Sync>;
 pub type SystemPromptBuilder = Arc<dyn Fn(&str, &str) -> String + Send + Sync>;
+pub type MemoryRecallCallback = Arc<
+    dyn Fn(String, String, String) -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send>>
+        + Send
+        + Sync,
+>;
 pub type OcrExtractorCallback = Arc<dyn Fn(&Path) -> Result<String, String> + Send + Sync>;
 pub type AcpTurnRunner = Arc<
     dyn Fn(String, String, String, Value) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>>
@@ -93,6 +98,7 @@ pub struct ChatService {
     tool_lister: RwLock<Option<ToolListerCallback>>,
     tool_policy_checker: RwLock<Option<Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>>,
     system_prompt_builder: RwLock<Option<SystemPromptBuilder>>,
+    memory_recall: RwLock<Option<MemoryRecallCallback>>,
     ocr_extractor: RwLock<Option<OcrExtractorCallback>>,
     acp_turn_runner: RwLock<Option<AcpTurnRunner>>,
 }
@@ -118,6 +124,7 @@ impl ChatService {
             tool_lister: RwLock::new(None),
             tool_policy_checker: RwLock::new(None),
             system_prompt_builder: RwLock::new(None),
+            memory_recall: RwLock::new(None),
             ocr_extractor: RwLock::new(None),
             acp_turn_runner: RwLock::new(None),
         }
@@ -153,6 +160,12 @@ impl ChatService {
     pub fn set_system_prompt_builder(&self, builder: SystemPromptBuilder) {
         if let Ok(mut g) = self.system_prompt_builder.write() {
             *g = Some(builder);
+        }
+    }
+
+    pub fn set_memory_recall(&self, callback: MemoryRecallCallback) {
+        if let Ok(mut g) = self.memory_recall.write() {
+            *g = Some(callback);
         }
     }
 
@@ -330,28 +343,20 @@ impl ChatService {
         // Build clean conversation history from SQLite (NEVER polluting with reasoning or error blocks!)
         let history_rows = self.sessions.list_messages(session_id, 200)?;
         let is_first_turn = history_rows.len() <= 2;
-        let mut llm_messages = Vec::new();
-
-        // Assemble system prompt (session prompt + dynamic system prompt builder for memory/skills/workspace)
-        let mut system_parts = Vec::new();
-        if let Some(sp) = gen_settings
+        let session_system_prompt = gen_settings
             .get("systemPrompt")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            system_parts.push(sp.to_string());
-        }
-        if let Some(builder) = self.system_prompt_builder.read().ok().and_then(|g| g.clone()) {
-            let built = builder(session_id, &agent_id);
-            if !built.trim().is_empty() {
-                system_parts.push(built);
-            }
-        }
-        if !system_parts.is_empty() {
-            llm_messages.push(ChatMessageInput::text("system", system_parts.join("\n\n")));
-        }
+            .map(String::from);
+        let system_prompt_builder = self
+            .system_prompt_builder
+            .read()
+            .ok()
+            .and_then(|g| g.clone());
+        let memory_recall = self.memory_recall.read().ok().and_then(|g| g.clone());
 
+        let mut llm_messages = Vec::new();
         for row in &history_rows {
             if row["id"].as_str() == Some(assistant_msg_id.as_str()) {
                 continue;
@@ -507,6 +512,33 @@ impl ChatService {
                 let rev_cb = Arc::clone(&revision);
                 let prior_blocks_snapshot = completed_blocks.clone();
 
+                // Automatic memory recall before EACH model request (#2817):
+                // Uses the latest consumed user question so tool follow-ups keep the last
+                // consumed user question until a new user input (e.g. steer) is consumed.
+                let recall_query =
+                    select_latest_consumed_user_question(&current_messages).unwrap_or_default();
+                let recalled_memory = if let Some(ref recall_cb) = memory_recall {
+                    match recall_cb(agent_id.clone(), sid.clone(), recall_query).await {
+                        Ok(section) => section.filter(|s| !s.trim().is_empty()),
+                        Err(err) => {
+                            eprintln!(
+                                "[deepchat-core] automatic memory recall failed (non-fatal): {err}"
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                let request_messages = assemble_request_messages(
+                    session_system_prompt.as_deref(),
+                    system_prompt_builder.as_ref(),
+                    &sid,
+                    &agent_id,
+                    recalled_memory.as_deref(),
+                    &current_messages,
+                );
+
                 let mut step_text = String::new();
                 let mut step_reasoning = String::new();
                 let mut step_reasoning_start: Option<i64> = None;
@@ -517,7 +549,7 @@ impl ChatService {
                     .stream_chat(
                         &provider_id,
                         &model_id,
-                        &current_messages,
+                        &request_messages,
                         &effective_tools,
                         &effective_params,
                         cancel.clone(),
@@ -606,7 +638,7 @@ impl ChatService {
                     "{}",
                     &json!({
                         "model": model_id,
-                        "messageCount": current_messages.len(),
+                        "messageCount": request_messages.len(),
                         "toolCount": effective_tools.len(),
                         "step": step + 1,
                     })
@@ -2380,9 +2412,160 @@ fn sha256_hex(input: &str) -> String {
     out
 }
 
+/// Selects the latest consumed user question from the conversation messages sent to the model
+/// (#2817). Ignores system, assistant, tool, and empty/non-text user messages so tool follow-ups
+/// keep recalling with the last consumed user question until a new user input (e.g. a consumed
+/// steer message) arrives.
+pub(crate) fn select_latest_consumed_user_question(messages: &[ChatMessageInput]) -> Option<String> {
+    for msg in messages.iter().rev() {
+        if msg.role != "user" {
+            continue;
+        }
+        let (text, _parts) = crate::llm::decode_multimodal_content(&msg.content);
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
+}
+
+/// Assembles the full outbound message list for a single model request, combining the session
+/// system prompt, active skills prompt, and per-request recalled memories into a single leading
+/// system message without mutating the underlying conversation history.
+pub(crate) fn assemble_request_messages(
+    session_system_prompt: Option<&str>,
+    system_prompt_builder: Option<&SystemPromptBuilder>,
+    session_id: &str,
+    agent_id: &str,
+    recalled_memory: Option<&str>,
+    conversation_messages: &[ChatMessageInput],
+) -> Vec<ChatMessageInput> {
+    let mut system_parts = Vec::new();
+    if let Some(sp) = session_system_prompt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        system_parts.push(sp.to_string());
+    }
+    if let Some(builder) = system_prompt_builder {
+        let built = builder(session_id, agent_id);
+        if !built.trim().is_empty() {
+            system_parts.push(built);
+        }
+    }
+    if let Some(mem) = recalled_memory.map(str::trim).filter(|s| !s.is_empty()) {
+        system_parts.push(mem.to_string());
+    }
+
+    let mut out = Vec::with_capacity(
+        conversation_messages.len() + usize::from(!system_parts.is_empty()),
+    );
+    if !system_parts.is_empty() {
+        out.push(ChatMessageInput::text("system", system_parts.join("\n\n")));
+    }
+    out.extend(conversation_messages.iter().cloned());
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_latest_consumed_user_question_preserves_question_across_tools_and_updates_on_steer() {
+        // 1. Initial user prompt
+        let mut msgs = vec![ChatMessageInput::text(
+            "user",
+            "Which database port does staging use?",
+        )];
+        assert_eq!(
+            select_latest_consumed_user_question(&msgs).as_deref(),
+            Some("Which database port does staging use?")
+        );
+
+        // 2. Assistant tool call + tool result follow-up MUST keep the same last consumed question
+        msgs.push(ChatMessageInput {
+            role: "assistant".into(),
+            content: String::new(),
+            tool_call_id: None,
+            tool_calls: vec![ToolCallPayload {
+                id: "tc_1".into(),
+                name: "read_file".into(),
+                arguments: r#"{"path":"README.md"}"#.into(),
+            }],
+        });
+        msgs.push(ChatMessageInput {
+            role: "tool".into(),
+            content: "Unrelated tool output mentioning jasmine tea".into(),
+            tool_call_id: Some("tc_1".into()),
+            tool_calls: Vec::new(),
+        });
+        assert_eq!(
+            select_latest_consumed_user_question(&msgs).as_deref(),
+            Some("Which database port does staging use?")
+        );
+
+        // 3. Empty/attachment-only user message falls back to prior non-empty user question
+        msgs.push(ChatMessageInput::text(
+            "user",
+            encode_multimodal_content(
+                "   ",
+                &[json!({ "type": "image", "mimeType": "image/png", "data": "abc" })],
+            ),
+        ));
+        assert_eq!(
+            select_latest_consumed_user_question(&msgs).as_deref(),
+            Some("Which database port does staging use?")
+        );
+
+        // 4. Once a new steered user message with text is consumed, recall switches to it
+        msgs.push(ChatMessageInput::text(
+            "user",
+            encode_multimodal_content(
+                "Actually check my preferred tea instead",
+                &[json!({ "type": "text", "text": "[Activated Skill: tea]" })],
+            ),
+        ));
+        assert_eq!(
+            select_latest_consumed_user_question(&msgs).as_deref(),
+            Some("Actually check my preferred tea instead")
+        );
+    }
+
+    #[test]
+    fn assemble_request_messages_injects_recalled_memory_cleanly_per_step() {
+        let skill_builder: SystemPromptBuilder =
+            Arc::new(|_sid: &str, _aid: &str| "## Active Skills\n- deploy".to_string());
+        let conv = vec![ChatMessageInput::text("user", "What port?")];
+
+        let with_recall = assemble_request_messages(
+            Some("You are helpful."),
+            Some(&skill_builder),
+            "sess-1",
+            "deepchat",
+            Some("## Relevant Memories\n- Port 5433"),
+            &conv,
+        );
+        assert_eq!(with_recall.len(), 2);
+        assert_eq!(with_recall[0].role, "system");
+        assert!(with_recall[0].content.contains("You are helpful."));
+        assert!(with_recall[0].content.contains("## Active Skills"));
+        assert!(with_recall[0].content.contains("## Relevant Memories\n- Port 5433"));
+        assert_eq!(with_recall[1].role, "user");
+
+        // When recall is disabled/None, no memory section leaks
+        let without_recall = assemble_request_messages(
+            Some("You are helpful."),
+            Some(&skill_builder),
+            "sess-1",
+            "deepchat",
+            None,
+            &conv,
+        );
+        assert_eq!(without_recall.len(), 2);
+        assert!(!without_recall[0].content.contains("Port 5433"));
+    }
 
     #[test]
     fn exec_remember_key_hashes_exact_command_and_never_uses_bare_exec() {

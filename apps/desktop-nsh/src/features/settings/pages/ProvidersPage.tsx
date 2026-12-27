@@ -108,7 +108,14 @@ function toCustomImportApiType(value: string): ProviderImportCustomApiType {
 }
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
-const KEYLESS_LOCAL_PROVIDERS = new Set(['openllm', 'rapid-mlx', 'dory2-metal', 'ollama'])
+const KEYLESS_LOCAL_PROVIDERS = new Set([
+  'ollama',
+  'lmstudio',
+  'dory2-metal',
+  'rapid-mlx',
+  'openllm',
+  'magpie'
+])
 
 export function isKeylessLocalProvider(
   providerId?: string | null,

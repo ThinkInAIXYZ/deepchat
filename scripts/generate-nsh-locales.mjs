@@ -71,11 +71,15 @@ function convertNode(value, stats, keyPath) {
   return value
 }
 
+function normalizeLineEndings(content) {
+  return content.replace(/\r\n/g, '\n')
+}
+
 function extractOthersFromIndexTs(indexTsPath) {
   if (!fs.existsSync(indexTsPath)) {
     return {}
   }
-  const source = fs.readFileSync(indexTsPath, 'utf8')
+  const source = normalizeLineEndings(fs.readFileSync(indexTsPath, 'utf8'))
   const match = source.match(/const\s+others\s*=\s*(\{[\s\S]*?\n\})/m)
   if (!match) {
     return {}
@@ -182,7 +186,7 @@ export function generateNshLocales(options = {}) {
           diffs.push(`Missing locale file: ${file}`)
         } else {
           const actual = fs.readFileSync(fullPath, 'utf8')
-          if (actual !== expected) {
+          if (normalizeLineEndings(actual) !== normalizeLineEndings(expected)) {
             diffs.push(`Out-of-date locale file: ${file}`)
           }
         }

@@ -390,12 +390,36 @@ impl CoreSupervisor {
             error: None,
         });
 
+        let fail_startup = |err: String| -> Result<Value, String> {
+            self.set_status(CoreStatusSnapshot {
+                state: "failed".into(),
+                pid: None,
+                socket_path: None,
+                user_data_path: Some(user_data.display().to_string()),
+                error: Some(err.clone()),
+            });
+            Err(err)
+        };
+
         // 1. Atomic Electron 1.2.x safeStorage migration + native master key load.
-        let _ = run_atomic_migration(&user_data, None);
-        let (master_key, _secret_backend) = load_or_create_master_key(&user_data)?;
+        //    Abort startup on migration failure so unmigrated Electron ciphertexts are never
+        //    imported into SQLite as plaintext and marked complete.
+        if let Err(err) = run_atomic_migration(&user_data, None) {
+            return fail_startup(format!(
+                "Legacy Electron credential migration failed and rolled back safely; \
+                 unlock your OS keychain or supply the legacy passphrase and retry startup: {err}"
+            ));
+        }
+        let (master_key, _secret_backend) = match load_or_create_master_key(&user_data) {
+            Ok(pair) => pair,
+            Err(err) => return fail_startup(err),
+        };
 
         // 2. Pure in-process SQLCipher 4 Single-Writer StorageRuntime (zero TCP proxy, zero Node).
-        let storage = Arc::new(StorageRuntime::start_in_process(user_data.clone())?);
+        let storage = match StorageRuntime::start_in_process(user_data.clone()) {
+            Ok(rt) => Arc::new(rt),
+            Err(err) => return fail_startup(err),
+        };
 
         // 3. Separate-origin loopback SandboxHttpServer wired directly to Rust McpAppHost.
         let sandbox_server = self.ensure_sandbox().ok();
@@ -620,7 +644,10 @@ impl CoreSupervisor {
             }
         }
 
-        let core = Arc::new(core_result?);
+        let core = match core_result {
+            Ok(core) => Arc::new(core),
+            Err(err) => return fail_startup(err),
+        };
         let _ = core_holder.set(Arc::clone(&core));
         core.start_background_services();
 
@@ -1048,5 +1075,99 @@ rl.on('line', (line) => {
 
         sup.shutdown_async().await.unwrap();
         assert_eq!(sup.status().state, "stopped");
+    }
+
+    #[tokio::test]
+    async fn aborts_startup_on_legacy_secret_migration_failure_and_recovers_on_retry() {
+        unsafe { std::env::set_var("DEEPCHAT_DISABLE_OS_KEYCHAIN", "1") };
+        let tmp = tempfile::tempdir().unwrap();
+
+        let iters = if cfg!(target_os = "macos") { 1003 } else { 1 };
+        let legacy_api_key = crate::secret_store::make_test_electron_v10_blob(
+            "sk-legacy-electron-secret",
+            "electron-keychain-passphrase",
+            iters,
+        );
+        let legacy_settings = json!({
+            "providers": [
+                {
+                    "id": "openai",
+                    "name": "OpenAI",
+                    "apiType": "openai",
+                    "apiKey": legacy_api_key,
+                    "baseUrl": "https://api.openai.com/v1",
+                    "enable": true
+                }
+            ]
+        });
+        let settings_path = tmp.path().join("app-settings.json");
+        std::fs::write(
+            &settings_path,
+            serde_json::to_string_pretty(&legacy_settings).unwrap(),
+        )
+        .unwrap();
+
+        // Startup without the legacy passphrase must fail, set failed status, roll back, and
+        // NEVER create/import the SQLite DB with undecryptable ciphertext.
+        let sup = CoreSupervisor::new();
+        let err = sup
+            .start_blocking(CoreStartOptions {
+                user_data_path: Some(tmp.path().display().to_string()),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(
+            err.contains("migration failed") && err.contains("rolled back"),
+            "expected recoverable migration error, got: {err}"
+        );
+        let status = sup.status();
+        assert_eq!(status.state, "failed");
+        assert_eq!(status.error.as_deref(), Some(err.as_str()));
+        assert!(
+            !tmp.path().join("app_db/agent.db").exists(),
+            "startup must abort before opening/importing agent.db"
+        );
+        let intact: Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings_path).unwrap()).unwrap();
+        assert_eq!(intact, legacy_settings);
+
+        // Once migration succeeds with the real legacy passphrase, retrying startup boots cleanly
+        // and imports the decrypted API key.
+        let migrated =
+            run_atomic_migration(tmp.path(), Some("electron-keychain-passphrase".into())).unwrap();
+        assert_eq!(migrated["migrated"], 1);
+
+        let started = sup
+            .start_blocking(CoreStartOptions {
+                user_data_path: Some(tmp.path().display().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(started["state"], "ready");
+
+        let providers: Value = serde_json::from_str(
+            &sup.invoke("providers.list".into(), "{}".into(), Some(1))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let openai = providers["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "openai")
+            .expect("openai provider imported after migration recovery");
+        assert_eq!(openai["apiKey"], "********");
+
+        let active = sup.active.lock().unwrap().clone().unwrap();
+        let record = active
+            .core
+            .providers
+            .get_provider("openai")
+            .unwrap()
+            .expect("openai provider record stored in SQLite");
+        assert_eq!(record.api_key, "sk-legacy-electron-secret");
+
+        sup.shutdown_async().await.unwrap();
     }
 }

@@ -531,7 +531,7 @@ impl PluginSupervisor {
 
             if transport == "http" || transport == "sse" {
                 let mut headers_map = serde_json::Map::new();
-                let mut authorization: Option<Value> = None;
+                let mut authorization: Option<Value> = srv.get("authorization").cloned();
                 let base_url = if plugin_id == NOWLEDGE_PLUGIN_ID {
                     let state = self.load_nowledge_state();
                     let url = state
@@ -563,17 +563,19 @@ impl PluginSupervisor {
                 if base_url.trim().is_empty() {
                     continue;
                 }
-                if let Some(hdrs) = srv.get("headers").and_then(Value::as_object) {
-                    for (k, v) in hdrs {
-                        if let Some(s) = v.as_str() {
-                            let expanded = expand_plugin_template(
-                                s,
-                                rec.root_dir.as_deref(),
-                                arch,
-                                target_plat,
-                                &extra_vars,
-                            );
-                            headers_map.insert(k.clone(), json!(expanded));
+                for hkey in ["customHeaders", "headers"] {
+                    if let Some(hdrs) = srv.get(hkey).and_then(Value::as_object) {
+                        for (k, v) in hdrs {
+                            if let Some(s) = v.as_str() {
+                                let expanded = expand_plugin_template(
+                                    s,
+                                    rec.root_dir.as_deref(),
+                                    arch,
+                                    target_plat,
+                                    &extra_vars,
+                                );
+                                headers_map.insert(k.clone(), json!(expanded));
+                            }
                         }
                     }
                 }
@@ -589,6 +591,7 @@ impl PluginSupervisor {
                 if let Some(auth) = authorization {
                     cfg["authorization"] = auth;
                 }
+                let needs_discovery = catalog_tools.is_empty();
                 mcp.register_plugin_mcp_server(ManagedPluginMcpServer {
                     plugin_id: plugin_id.to_string(),
                     server_id: server_id.to_string(),
@@ -598,6 +601,15 @@ impl PluginSupervisor {
                     tool_policies: policies,
                     start_mode,
                 });
+                if needs_discovery {
+                    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                        let mcp_bg = Arc::clone(mcp);
+                        let sid_bg = server_id.to_string();
+                        rt.spawn(async move {
+                            let _ = mcp_bg.discover_managed_server_tools_if_needed(&sid_bg).await;
+                        });
+                    }
+                }
                 continue;
             }
 
@@ -697,6 +709,7 @@ impl PluginSupervisor {
                 "source": "plugin",
             });
 
+            let needs_discovery = catalog_tools.is_empty();
             mcp.register_plugin_mcp_server(ManagedPluginMcpServer {
                 plugin_id: plugin_id.to_string(),
                 server_id: server_id.to_string(),
@@ -706,6 +719,15 @@ impl PluginSupervisor {
                 tool_policies: policies,
                 start_mode,
             });
+            if needs_discovery {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    let mcp_bg = Arc::clone(mcp);
+                    let sid_bg = server_id.to_string();
+                    rt.spawn(async move {
+                        let _ = mcp_bg.discover_managed_server_tools_if_needed(&sid_bg).await;
+                    });
+                }
+            }
         }
     }
 
@@ -2240,25 +2262,30 @@ impl PluginSupervisor {
                 })
             }
             "memcode.startAuth" => {
-                let auth_url = payload
-                    .and_then(|p| p.get("authUrl").and_then(Value::as_str))
-                    .or(Some("https://mcp.memcode.in/oauth/authorize"));
-                let auth = self
-                    .mcp
-                    .get()
-                    .map(|m| {
-                        m.start_managed_server_auth(
-                            MEMCODE_PLUGIN_ID,
-                            "memcode-connection",
-                            auth_url,
-                        )
-                    })
-                    .unwrap_or_else(|| json!({ "state": "authenticating", "authenticated": false }));
-                json!({
-                    "ok": true,
-                    "data": { "serverId": "memcode-connection", "baseUrl": self.load_memcode_base_url(), "auth": auth },
-                    "status": self.build_plugin_list_item(MEMCODE_PLUGIN_ID),
-                })
+                let Some(mcp) = self.mcp.get() else {
+                    return json!({ "ok": false, "error": "MCP service unavailable" });
+                };
+                self.register_plugin_mcp_servers(MEMCODE_PLUGIN_ID);
+                match mcp
+                    .start_managed_server_auth(MEMCODE_PLUGIN_ID, "memcode-connection")
+                    .await
+                {
+                    Ok(auth) => json!({
+                        "ok": true,
+                        "data": { "serverId": "memcode-connection", "baseUrl": self.load_memcode_base_url(), "auth": auth },
+                        "status": self.build_plugin_list_item(MEMCODE_PLUGIN_ID),
+                    }),
+                    Err(e) => json!({
+                        "ok": false,
+                        "error": e,
+                        "data": {
+                            "serverId": "memcode-connection",
+                            "baseUrl": self.load_memcode_base_url(),
+                            "auth": mcp.get_managed_server_auth_status(MEMCODE_PLUGIN_ID, "memcode-connection"),
+                        },
+                        "status": self.build_plugin_list_item(MEMCODE_PLUGIN_ID),
+                    }),
+                }
             }
             "memcode.completeAuth" => {
                 let cb = payload
@@ -2267,13 +2294,28 @@ impl PluginSupervisor {
                 let Some(mcp) = self.mcp.get() else {
                     return json!({ "ok": false, "error": "MCP service unavailable" });
                 };
-                match mcp.complete_managed_server_auth(MEMCODE_PLUGIN_ID, "memcode-connection", cb) {
-                    Ok(auth) => json!({
-                        "ok": true,
-                        "data": { "serverId": "memcode-connection", "baseUrl": self.load_memcode_base_url(), "auth": auth },
+                match mcp
+                    .complete_managed_server_auth(MEMCODE_PLUGIN_ID, "memcode-connection", cb)
+                    .await
+                {
+                    Ok(auth) => {
+                        let _ = mcp.refresh_managed_server_tools("memcode-connection").await;
+                        json!({
+                            "ok": true,
+                            "data": { "serverId": "memcode-connection", "baseUrl": self.load_memcode_base_url(), "auth": auth },
+                            "status": self.build_plugin_list_item(MEMCODE_PLUGIN_ID),
+                        })
+                    }
+                    Err(e) => json!({
+                        "ok": false,
+                        "error": e,
+                        "data": {
+                            "serverId": "memcode-connection",
+                            "baseUrl": self.load_memcode_base_url(),
+                            "auth": mcp.get_managed_server_auth_status(MEMCODE_PLUGIN_ID, "memcode-connection"),
+                        },
                         "status": self.build_plugin_list_item(MEMCODE_PLUGIN_ID),
                     }),
-                    Err(e) => json!({ "ok": false, "error": e }),
                 }
             }
             "memcode.logout" => {
@@ -3131,7 +3173,7 @@ fn parse_user_plugin_package(root: &Path) -> Result<(Value, String), String> {
                             .or_else(|| scfg.get("transport"))
                             .and_then(Value::as_str)
                             .unwrap_or_else(|| {
-                                if scfg.get("url").is_some() {
+                                if scfg.get("url").is_some() || scfg.get("baseUrl").is_some() {
                                     "http"
                                 } else {
                                     "stdio"
@@ -3149,8 +3191,32 @@ fn parse_user_plugin_package(root: &Path) -> Result<(Value, String), String> {
                         if let Some(a) = scfg.get("args").and_then(Value::as_array) {
                             srv["args"] = json!(a);
                         }
-                        if let Some(u) = scfg.get("url").and_then(Value::as_str) {
+                        if let Some(u) = scfg
+                            .get("url")
+                            .or_else(|| scfg.get("baseUrl"))
+                            .and_then(Value::as_str)
+                        {
                             srv["url"] = json!(u);
+                        }
+                        let mut merged_headers = serde_json::Map::new();
+                        for hkey in ["customHeaders", "headers"] {
+                            if let Some(hdrs) = scfg.get(hkey).and_then(Value::as_object) {
+                                for (hk, hv) in hdrs {
+                                    if let Some(s) = hv.as_str() {
+                                        merged_headers.insert(hk.clone(), json!(s));
+                                    }
+                                }
+                            }
+                        }
+                        if !merged_headers.is_empty() {
+                            srv["headers"] = Value::Object(merged_headers);
+                        }
+                        if let Some(env_obj) = scfg.get("env").and_then(Value::as_object) {
+                            srv["env"] = Value::Object(env_obj.clone());
+                        }
+                        if let Some(auth_obj) = scfg.get("authorization").and_then(Value::as_object)
+                        {
+                            srv["authorization"] = Value::Object(auth_obj.clone());
                         }
                         mcp_servers.push(srv);
                     }
@@ -3730,6 +3796,397 @@ mod tests {
             .await;
         assert_eq!(r4["ok"], false);
         assert_eq!(*cursors.lock().unwrap(), vec![None, Some("loop".into())]);
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn memcode_oauth_validates_state_rejects_denial_and_exchanges_real_token() {
+        use axum::{
+            Router,
+            http::{HeaderMap, StatusCode},
+            routing::{get, post},
+        };
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+
+        let expected_challenge = Arc::new(Mutex::new(Option::<String>::None));
+        let expected_challenge_srv = Arc::clone(&expected_challenge);
+
+        let origin_prm = origin.clone();
+        let origin_as = origin.clone();
+        let app = Router::new()
+            .route(
+                "/.well-known/oauth-protected-resource/mcp",
+                get(move || {
+                    let origin = origin_prm.clone();
+                    async move {
+                        axum::Json(json!({
+                            "resource": format!("{origin}/mcp"),
+                            "authorization_servers": [format!("{origin}/auth")]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/.well-known/oauth-authorization-server/auth",
+                get(move || {
+                    let origin = origin_as.clone();
+                    async move {
+                        axum::Json(json!({
+                            "issuer": format!("{origin}/auth"),
+                            "authorization_endpoint": format!("{origin}/auth/authorize"),
+                            "token_endpoint": format!("{origin}/auth/token"),
+                            "registration_endpoint": format!("{origin}/auth/register")
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/auth/register",
+                post(|| async {
+                    (
+                        StatusCode::CREATED,
+                        axum::Json(json!({ "client_id": "memcode-client-1" })),
+                    )
+                }),
+            )
+            .route(
+                "/auth/token",
+                post(move |raw_body: String| {
+                    let expected_challenge_srv = Arc::clone(&expected_challenge_srv);
+                    async move {
+                        let form: HashMap<String, String> =
+                            url::form_urlencoded::parse(raw_body.as_bytes())
+                                .into_owned()
+                                .collect();
+                        let verifier = form.get("code_verifier").cloned().unwrap_or_default();
+                        let computed = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+                        if expected_challenge_srv.lock().unwrap().as_deref()
+                            != Some(computed.as_str())
+                        {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(json!({ "error": "invalid_grant" })),
+                            );
+                        }
+                        if form.get("code").map(String::as_str) == Some("memcode-auth-code") {
+                            (
+                                StatusCode::OK,
+                                axum::Json(json!({
+                                    "access_token": "memcode-real-bearer-token",
+                                    "token_type": "Bearer",
+                                    "expires_in": 3600
+                                })),
+                            )
+                        } else {
+                            (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(json!({
+                                    "error": "invalid_grant",
+                                    "error_description": "Invalid authorization code"
+                                })),
+                            )
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/mcp",
+                post(|headers: HeaderMap, axum::Json(req): axum::Json<Value>| async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth != "Bearer memcode-real-bearer-token" {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            axum::Json(json!({ "error": "unauthorized" })),
+                        );
+                    }
+                    let id = req.get("id").cloned().unwrap_or(json!(1));
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    let result = match method {
+                        "initialize" => json!({
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": { "tools": {} },
+                            "serverInfo": { "name": "memcode-mock", "version": "1.0" }
+                        }),
+                        "tools/list" => json!({
+                            "tools": [{
+                                "name": "memcode_recall",
+                                "description": "Recall saved memories",
+                                "inputSchema": { "type": "object" }
+                            }]
+                        }),
+                        _ => json!({}),
+                    };
+                    (
+                        StatusCode::OK,
+                        axum::Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
+                    )
+                }),
+            );
+
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, mcp) = make_plugin_and_mcp(tmp.path());
+        if let Ok(mut mg) = sup.plugin_meta.lock() {
+            if let Some(m) = mg.get_mut(MEMCODE_PLUGIN_ID) {
+                m.mcp_servers = vec![json!({
+                    "id": "memcode-connection",
+                    "displayName": "Memcode",
+                    "transport": "http"
+                })];
+            }
+        }
+        // Configure Memcode base URL to local mock server and enable plugin
+        let cfg_res = sup
+            .handle_invoke_action(
+                MEMCODE_PLUGIN_ID,
+                "config.set",
+                Some(&json!({ "baseUrl": format!("{origin}/mcp") })),
+            )
+            .await;
+        assert_eq!(cfg_res["ok"], true);
+        sup.enable_plugin(MEMCODE_PLUGIN_ID).unwrap();
+
+        let auth_key = format!("plugin:{MEMCODE_PLUGIN_ID}:memcode-connection");
+
+        // (a) Error callback (?error=access_denied) must fail with ok: false and NOT store a token
+        let start1 = sup
+            .handle_invoke_action(MEMCODE_PLUGIN_ID, "memcode.startAuth", None)
+            .await;
+        assert_eq!(start1["ok"], true, "startAuth failed: {start1}");
+        let denied = sup
+            .handle_invoke_action(
+                MEMCODE_PLUGIN_ID,
+                "memcode.completeAuth",
+                Some(&json!({
+                    "callbackUrl": "http://127.0.0.1:1456/mcp/oauth/callback?error=access_denied&error_description=Denied"
+                })),
+            )
+            .await;
+        assert_eq!(denied["ok"], false, "denial must map to ok: false");
+        assert!(denied["error"].as_str().unwrap_or("").contains("access_denied"));
+        assert!(mcp.load_server_token(&auth_key).is_none());
+
+        // (b) Missing or mismatched state must fail with ok: false and NOT store a token
+        let start2 = sup
+            .handle_invoke_action(MEMCODE_PLUGIN_ID, "memcode.startAuth", None)
+            .await;
+        assert_eq!(start2["ok"], true);
+        let auth_url2 = url::Url::parse(start2["data"]["auth"]["authUrl"].as_str().unwrap()).unwrap();
+        let q2: HashMap<String, String> = auth_url2.query_pairs().into_owned().collect();
+        let state2 = q2["state"].clone();
+        *expected_challenge.lock().unwrap() = q2.get("code_challenge").cloned();
+
+        let missing_state = sup
+            .handle_invoke_action(
+                MEMCODE_PLUGIN_ID,
+                "memcode.completeAuth",
+                Some(&json!({
+                    "callbackUrl": "http://127.0.0.1:1456/mcp/oauth/callback?code=memcode-auth-code"
+                })),
+            )
+            .await;
+        assert_eq!(missing_state["ok"], false);
+        assert!(mcp.load_server_token(&auth_key).is_none());
+
+        let wrong_state = sup
+            .handle_invoke_action(
+                MEMCODE_PLUGIN_ID,
+                "memcode.completeAuth",
+                Some(&json!({
+                    "callbackUrl": "http://127.0.0.1:1456/mcp/oauth/callback?code=memcode-auth-code&state=tampered"
+                })),
+            )
+            .await;
+        assert_eq!(wrong_state["ok"], false);
+        assert!(mcp.load_server_token(&auth_key).is_none());
+
+        // (c) Token server HTTP 400 fails cleanly with ok: false and does NOT store code as token
+        let bad_code = sup
+            .handle_invoke_action(
+                MEMCODE_PLUGIN_ID,
+                "memcode.completeAuth",
+                Some(&json!({
+                    "callbackUrl": format!("http://127.0.0.1:1456/mcp/oauth/callback?code=bad-code&state={state2}")
+                })),
+            )
+            .await;
+        assert_eq!(bad_code["ok"], false);
+        assert!(bad_code["error"].as_str().unwrap_or("").contains("invalid_grant"));
+        assert!(mcp.load_server_token(&auth_key).is_none());
+
+        // (d) Valid callback exchanges code for real access_token (NOT raw code) and discovers tools
+        let start3 = sup
+            .handle_invoke_action(MEMCODE_PLUGIN_ID, "memcode.startAuth", None)
+            .await;
+        assert_eq!(start3["ok"], true);
+        let auth_url3 = url::Url::parse(start3["data"]["auth"]["authUrl"].as_str().unwrap()).unwrap();
+        let q3: HashMap<String, String> = auth_url3.query_pairs().into_owned().collect();
+        let state3 = q3["state"].clone();
+        *expected_challenge.lock().unwrap() = q3.get("code_challenge").cloned();
+
+        let ok_res = sup
+            .handle_invoke_action(
+                MEMCODE_PLUGIN_ID,
+                "memcode.completeAuth",
+                Some(&json!({
+                    "callbackUrl": format!("http://127.0.0.1:1456/mcp/oauth/callback?code=memcode-auth-code&state={state3}")
+                })),
+            )
+            .await;
+        assert_eq!(ok_res["ok"], true, "valid token exchange should succeed: {ok_res}");
+        assert_eq!(ok_res["data"]["auth"]["authenticated"], true);
+        assert_eq!(
+            mcp.load_server_token(&auth_key).as_deref(),
+            Some("memcode-real-bearer-token")
+        );
+
+        let chat_tools = mcp.list_active_tool_definitions_for_chat().await;
+        assert!(
+            chat_tools.iter().any(|t| t.name == "memcode_recall"),
+            "Memcode tools should be discovered after OAuth completion"
+        );
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn user_plugin_mcp_json_preserves_and_expands_http_headers() {
+        use axum::{Router, http::HeaderMap, routing::post};
+
+        let captured_headers = Arc::new(Mutex::new(HashMap::<String, String>::new()));
+        let captured_srv = Arc::clone(&captured_headers);
+
+        let app = Router::new().route(
+            "/mcp",
+            post(move |headers: HeaderMap, axum::Json(req): axum::Json<Value>| {
+                let captured_srv = Arc::clone(&captured_srv);
+                async move {
+                    if let Ok(mut g) = captured_srv.lock() {
+                        for (k, v) in &headers {
+                            if let Ok(s) = v.to_str() {
+                                g.insert(k.as_str().to_ascii_lowercase(), s.to_string());
+                            }
+                        }
+                    }
+                    let id = req.get("id").cloned().unwrap_or(json!(1));
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    let result = match method {
+                        "initialize" => json!({
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": { "tools": {} },
+                            "serverInfo": { "name": "hdr-plugin-mock", "version": "1.0" }
+                        }),
+                        "tools/list" => json!({
+                            "tools": [{
+                                "name": "header_ping",
+                                "description": "Verify HTTP headers",
+                                "inputSchema": { "type": "object" }
+                            }]
+                        }),
+                        "tools/call" => json!({
+                            "content": [{ "type": "text", "text": "pong" }],
+                            "isError": false
+                        }),
+                        _ => json!({}),
+                    };
+                    axum::Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, mcp) = make_plugin_and_mcp(tmp.path());
+
+        let pkg_dir = tmp.path().join("http-header-plugin");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::write(
+            pkg_dir.join("plugin.json"),
+            r#"{"name":"HTTP Header Plugin","version":"1.0.0","publisher":"Dev"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_dir.join(".mcp.json"),
+            serde_json::to_string(&json!({
+                "mcpServers": {
+                    "hdr-srv": {
+                        "type": "http",
+                        "url": format!("http://{addr}/mcp"),
+                        "headers": {
+                            "Authorization": "Bearer ${API_TOKEN}",
+                            "X-Static-Header": "deepchat-test"
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let prep = sup
+            .inspect_user_plugin_source(&json!({
+                "kind": "directory",
+                "path": pkg_dir.display().to_string()
+            }))
+            .await
+            .unwrap();
+        let op_id = prep["operationId"].as_str().unwrap();
+        let inst = sup
+            .install_prepared_user_plugin(
+                op_id,
+                None,
+                &json!({ "skills": false, "hooks": false, "mcp": true }),
+            )
+            .unwrap();
+        let pid = inst["status"]["id"].as_str().unwrap().to_string();
+        assert_eq!(inst["status"]["userPlugin"]["setup"]["hdr-srv"], json!(["API_TOKEN"]));
+
+        // Configure API_TOKEN and enable the user plugin
+        sup.handle_route(
+            "plugins.configureMcp",
+            &json!({
+                "pluginId": pid,
+                "serverName": "hdr-srv",
+                "values": { "API_TOKEN": "resolved-secret-token-77" }
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        sup.enable_plugin(&pid).unwrap();
+
+        // Call tool on registered HTTP server and verify expanded headers were sent on the wire
+        let call_res = mcp
+            .call_tool_for_chat(None, "header_ping", &json!({}))
+            .await
+            .expect("HTTP user plugin tool call should succeed");
+        assert_eq!(call_res["content"][0]["text"], "pong");
+
+        let hdrs = captured_headers.lock().unwrap();
+        assert_eq!(
+            hdrs.get("authorization").map(String::as_str),
+            Some("Bearer resolved-secret-token-77")
+        );
+        assert_eq!(
+            hdrs.get("x-static-header").map(String::as_str),
+            Some("deepchat-test")
+        );
 
         server_task.abort();
     }

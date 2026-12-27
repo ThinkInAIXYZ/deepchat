@@ -15,8 +15,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const scriptDir = path.dirname(fileURLToPath(import.meta.url))
 export const repoRoot = path.resolve(scriptDir, '..')
 const lucideJsonPath = path.join(repoRoot, 'node_modules', '@iconify-json', 'lucide', 'icons.json')
-const iconsOutDir = path.join(repoRoot, 'apps', 'desktop-nsh', 'assets', 'icons')
-const registryOutPath = path.join(
+const defaultIconsOutDir = path.join(repoRoot, 'apps', 'desktop-nsh', 'assets', 'icons')
+const defaultRegistryOutPath = path.join(
   repoRoot,
   'apps',
   'desktop-nsh',
@@ -24,6 +24,10 @@ const registryOutPath = path.join(
   'ui',
   'iconRegistry.generated.ts'
 )
+
+function normalizeLineEndings(content) {
+  return content.replace(/\r\n/g, '\n')
+}
 
 export const NSH_ICON_NAMES = [
   'activity',
@@ -170,8 +174,10 @@ function renderSvg(iconData, defaultWidth = 24, defaultHeight = 24) {
 
 export function generateNshIcons(options = {}) {
   const check = Boolean(options.check)
+  const iconsOutDir = options.iconsOutDir ?? defaultIconsOutDir
+  const registryOutPath = options.registryOutPath ?? defaultRegistryOutPath
   const collection = JSON.parse(fs.readFileSync(lucideJsonPath, 'utf8'))
-  const sortedNames = [...new Set(NSH_ICON_NAMES)].sort()
+  const sortedNames = [...new Set(options.iconNames ?? NSH_ICON_NAMES)].sort()
 
   const expectedSvgs = new Map()
   for (const name of sortedNames) {
@@ -205,12 +211,19 @@ export function generateNshIcons(options = {}) {
     } else {
       for (const [file, expected] of expectedSvgs.entries()) {
         const full = path.join(iconsOutDir, file)
-        if (!fs.existsSync(full) || fs.readFileSync(full, 'utf8') !== expected) {
+        if (
+          !fs.existsSync(full) ||
+          normalizeLineEndings(fs.readFileSync(full, 'utf8')) !== normalizeLineEndings(expected)
+        ) {
           diffs.push(`Out-of-date SVG: ${file}`)
         }
       }
     }
-    if (!fs.existsSync(registryOutPath) || fs.readFileSync(registryOutPath, 'utf8') !== registrySource) {
+    if (
+      !fs.existsSync(registryOutPath) ||
+      normalizeLineEndings(fs.readFileSync(registryOutPath, 'utf8')) !==
+        normalizeLineEndings(registrySource)
+    ) {
       diffs.push('Out-of-date iconRegistry.generated.ts')
     }
     if (diffs.length > 0) {

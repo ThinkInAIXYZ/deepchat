@@ -268,103 +268,303 @@ pub fn current_backend_name() -> &'static str {
 }
 
 /// Loads or creates the 32-byte NSH profile master key.
-/// On macOS uses `security` Keychain first; falls back to an owner-only (`0600`) file in `user_data`
-/// when running headless CI/tests without interactive keychain access.
+/// Prefers and reuses any existing profile-local `.nsh-master-key.sealed` fallback key (migrating
+/// that exact key to the OS keychain when available without overwriting an existing keychain key),
+/// and never silently rotates keys when a fallback or OS keychain entry is unreadable/corrupt.
 pub fn load_or_create_master_key(user_data: &Path) -> Result<([u8; 32], String), String> {
     if let Ok(env_key) = std::env::var("DEEPCHAT_TEST_MASTER_KEY") {
-        let decoded = BASE64
-            .decode(env_key.trim())
-            .map_err(|e| format!("invalid DEEPCHAT_TEST_MASTER_KEY: {e}"))?;
-        if decoded.len() == 32 {
+        let trimmed = env_key.trim();
+        if !trimmed.is_empty() {
+            let decoded = BASE64
+                .decode(trimmed)
+                .map_err(|e| format!("invalid DEEPCHAT_TEST_MASTER_KEY: {e}"))?;
+            if decoded.len() != 32 {
+                return Err("invalid DEEPCHAT_TEST_MASTER_KEY length (expected 32 bytes)".into());
+            }
             let mut key = [0u8; 32];
             key.copy_from_slice(&decoded);
             return Ok((key, "nsh-keyring".to_string()));
         }
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        if std::env::var("DEEPCHAT_DISABLE_OS_KEYCHAIN").ok().as_deref() != Some("1") {
-            if let Some(key) = read_macos_keychain_master_key() {
-                return Ok((key, "keychain".to_string()));
-            }
-            let mut fresh = [0u8; 32];
-            rand::thread_rng().fill_bytes(&mut fresh);
-            if write_macos_keychain_master_key(&fresh).is_ok() {
-                return Ok((fresh, "keychain".to_string()));
-            }
-        }
+    load_or_create_master_key_with_store(user_data, &OsMasterKeyStore)
+}
+
+#[derive(Debug)]
+enum MasterKeyStoreError {
+    Unavailable(String),
+    AlreadyExists,
+    Corrupt(String),
+}
+
+trait MasterKeyStore {
+    fn backend_name(&self) -> &'static str;
+    fn read(&self, user_data: &Path) -> Result<Option<[u8; 32]>, MasterKeyStoreError>;
+    fn write_if_absent(
+        &self,
+        user_data: &Path,
+        key: &[u8; 32],
+    ) -> Result<(), MasterKeyStoreError>;
+}
+
+struct OsMasterKeyStore;
+
+fn os_keychain_disabled() -> bool {
+    std::env::var("DEEPCHAT_DISABLE_OS_KEYCHAIN").ok().as_deref() == Some("1")
+}
+
+impl MasterKeyStore for OsMasterKeyStore {
+    fn backend_name(&self) -> &'static str {
+        current_backend_name()
     }
 
-    #[cfg(target_os = "windows")]
-    {
-        if std::env::var("DEEPCHAT_DISABLE_OS_KEYCHAIN").ok().as_deref() != Some("1") {
-            fs::create_dir_all(user_data).map_err(|e| e.to_string())?;
+    fn read(&self, user_data: &Path) -> Result<Option<[u8; 32]>, MasterKeyStoreError> {
+        if os_keychain_disabled() {
+            return Err(MasterKeyStoreError::Unavailable(
+                "OS keychain disabled via DEEPCHAT_DISABLE_OS_KEYCHAIN".into(),
+            ));
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let _ = user_data;
+            read_macos_keychain_master_key()
+        }
+
+        #[cfg(target_os = "windows")]
+        {
             let dpapi_file = user_data.join(MASTER_KEY_DPAPI_FILE);
-            if dpapi_file.exists() {
-                if let Ok(sealed) = fs::read(&dpapi_file) {
-                    if let Ok(plain) = win_dpapi::unprotect(&sealed) {
-                        if plain.len() == 32 {
-                            let mut key = [0u8; 32];
-                            key.copy_from_slice(&plain);
-                            return Ok((key, "dpapi".to_string()));
-                        }
-                    }
-                }
+            let exists = dpapi_file
+                .try_exists()
+                .map_err(|e| MasterKeyStoreError::Unavailable(e.to_string()))?;
+            if !exists {
+                return Ok(None);
             }
-            let mut fresh = [0u8; 32];
-            rand::thread_rng().fill_bytes(&mut fresh);
-            if let Ok(sealed) = win_dpapi::protect(&fresh) {
-                if fs::write(&dpapi_file, sealed).is_ok() {
-                    return Ok((fresh, "dpapi".to_string()));
-                }
+            let sealed = fs::read(&dpapi_file).map_err(|e| {
+                MasterKeyStoreError::Corrupt(format!("failed reading DPAPI master key file: {e}"))
+            })?;
+            let plain = win_dpapi::unprotect(&sealed).map_err(|e| {
+                MasterKeyStoreError::Corrupt(format!(
+                    "failed unprotecting existing DPAPI master key file: {e}"
+                ))
+            })?;
+            if plain.len() != 32 {
+                return Err(MasterKeyStoreError::Corrupt(
+                    "invalid existing DPAPI master key length".into(),
+                ));
             }
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&plain);
+            Ok(Some(key))
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let _ = user_data;
+            read_linux_libsecret_master_key()
+        }
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        {
+            let _ = user_data;
+            Err(MasterKeyStoreError::Unavailable(
+                "OS keychain backend unavailable on this platform".into(),
+            ))
         }
     }
 
-    #[cfg(target_os = "linux")]
-    {
-        if std::env::var("DEEPCHAT_DISABLE_OS_KEYCHAIN").ok().as_deref() != Some("1") {
-            if let Some(key) = read_linux_libsecret_master_key() {
-                return Ok((key, "gnome_libsecret".to_string()));
+    fn write_if_absent(
+        &self,
+        user_data: &Path,
+        key: &[u8; 32],
+    ) -> Result<(), MasterKeyStoreError> {
+        if os_keychain_disabled() {
+            return Err(MasterKeyStoreError::Unavailable(
+                "OS keychain disabled via DEEPCHAT_DISABLE_OS_KEYCHAIN".into(),
+            ));
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let _ = user_data;
+            write_macos_keychain_master_key_if_absent(key)
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::io::Write;
+            fs::create_dir_all(user_data)
+                .map_err(|e| MasterKeyStoreError::Unavailable(e.to_string()))?;
+            let dpapi_file = user_data.join(MASTER_KEY_DPAPI_FILE);
+            let sealed = win_dpapi::protect(key).map_err(MasterKeyStoreError::Unavailable)?;
+            let mut file = match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&dpapi_file)
+            {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Err(MasterKeyStoreError::AlreadyExists);
+                }
+                Err(e) => return Err(MasterKeyStoreError::Unavailable(e.to_string())),
+            };
+            if let Err(e) = file.write_all(&sealed).and_then(|_| file.sync_all()) {
+                let _ = fs::remove_file(&dpapi_file);
+                return Err(MasterKeyStoreError::Unavailable(e.to_string()));
             }
-            let mut fresh = [0u8; 32];
-            rand::thread_rng().fill_bytes(&mut fresh);
-            if write_linux_libsecret_master_key(&fresh).is_ok() {
-                return Ok((fresh, "gnome_libsecret".to_string()));
-            }
+            Ok(())
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let _ = user_data;
+            write_linux_libsecret_master_key_if_absent(key)
+        }
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        {
+            let _ = (user_data, key);
+            Err(MasterKeyStoreError::Unavailable(
+                "OS keychain backend unavailable on this platform".into(),
+            ))
         }
     }
+}
 
+fn read_fallback_master_key(key_file: &Path) -> Result<[u8; 32], String> {
+    let text = fs::read_to_string(key_file)
+        .map_err(|e| format!("failed reading fallback master key file: {e}"))?;
+    let decoded = BASE64
+        .decode(text.trim())
+        .map_err(|e| format!("corrupt master key file: {e}"))?;
+    if decoded.len() != 32 {
+        return Err("corrupt master key file: invalid master key length".into());
+    }
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&decoded);
+    Ok(key)
+}
+
+fn write_fallback_master_key_if_absent(
+    user_data: &Path,
+    key_file: &Path,
+    key: &[u8; 32],
+) -> Result<[u8; 32], String> {
+    use std::io::Write;
     fs::create_dir_all(user_data).map_err(|e| e.to_string())?;
-    let key_file = user_data.join(MASTER_KEY_FALLBACK_FILE);
-    if key_file.exists() {
-        let text = fs::read_to_string(&key_file).map_err(|e| e.to_string())?;
-        let decoded = BASE64
-            .decode(text.trim())
-            .map_err(|e| format!("corrupt master key file: {e}"))?;
-        if decoded.len() != 32 {
-            return Err("invalid master key length".into());
-        }
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&decoded);
-        return Ok((key, "nsh-keyring".to_string()));
-    }
-
-    let mut fresh = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut fresh);
-    let encoded = BASE64.encode(fresh);
-    fs::write(&key_file, encoded.as_bytes()).map_err(|e| e.to_string())?;
+    let encoded = BASE64.encode(key);
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
-    Ok((fresh, "nsh-keyring".to_string()))
+    match opts.open(key_file) {
+        Ok(mut file) => {
+            if let Err(e) = file.write_all(encoded.as_bytes()).and_then(|_| file.sync_all()) {
+                let _ = fs::remove_file(key_file);
+                return Err(format!("failed writing fallback master key file: {e}"));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(key_file, fs::Permissions::from_mode(0o600));
+            }
+            Ok(*key)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            read_fallback_master_key(key_file)
+        }
+        Err(e) => Err(format!("failed creating fallback master key file: {e}")),
+    }
+}
+
+fn load_or_create_master_key_with_store<S: MasterKeyStore>(
+    user_data: &Path,
+    store: &S,
+) -> Result<([u8; 32], String), String> {
+    let key_file = user_data.join(MASTER_KEY_FALLBACK_FILE);
+    let fallback_exists = key_file
+        .try_exists()
+        .map_err(|e| format!("failed checking fallback master key file: {e}"))?;
+
+    // 1. If a profile-local fallback key already exists, prefer and reuse that exact key so
+    //    previously encrypted profile secrets remain decryptable even if the OS keychain later
+    //    becomes available. Migrate the exact key to the OS store only when the OS store is
+    //    available and empty (never overwriting an existing keychain key).
+    if fallback_exists {
+        let fallback_key = read_fallback_master_key(&key_file)?;
+        match store.read(user_data) {
+            Ok(Some(existing_key)) if existing_key == fallback_key => {
+                let _ = fs::remove_file(&key_file);
+                return Ok((fallback_key, store.backend_name().to_string()));
+            }
+            Ok(Some(_other_key)) => {
+                // Keep using this profile's fallback key and never overwrite the other keychain key.
+                return Ok((fallback_key, "nsh-keyring".to_string()));
+            }
+            Ok(None) => {
+                if store.write_if_absent(user_data, &fallback_key).is_ok()
+                    && matches!(store.read(user_data), Ok(Some(verified)) if verified == fallback_key)
+                {
+                    let _ = fs::remove_file(&key_file);
+                    return Ok((fallback_key, store.backend_name().to_string()));
+                }
+                return Ok((fallback_key, "nsh-keyring".to_string()));
+            }
+            Err(_) => {
+                return Ok((fallback_key, "nsh-keyring".to_string()));
+            }
+        }
+    }
+
+    // 2. No fallback key exists on disk: perform a read-only OS store lookup before creating.
+    match store.read(user_data) {
+        Ok(Some(existing_key)) => Ok((existing_key, store.backend_name().to_string())),
+        Err(MasterKeyStoreError::Corrupt(err)) => Err(err),
+        Ok(None) => {
+            let mut fresh = [0u8; 32];
+            rand::thread_rng().fill_bytes(&mut fresh);
+            match store.write_if_absent(user_data, &fresh) {
+                Ok(()) => {
+                    if let Ok(Some(verified)) = store.read(user_data) {
+                        return Ok((verified, store.backend_name().to_string()));
+                    }
+                }
+                Err(MasterKeyStoreError::AlreadyExists) => match store.read(user_data) {
+                    Ok(Some(existing)) => return Ok((existing, store.backend_name().to_string())),
+                    Ok(None) => {}
+                    Err(MasterKeyStoreError::Corrupt(err)) => return Err(err),
+                    Err(MasterKeyStoreError::Unavailable(err)) => {
+                        return Err(format!(
+                            "OS keychain already contains a master key entry that could not be read: {err}"
+                        ));
+                    }
+                    Err(MasterKeyStoreError::AlreadyExists) => {
+                        return Err(
+                            "OS keychain already contains a master key entry that could not be read"
+                                .into(),
+                        );
+                    }
+                },
+                Err(MasterKeyStoreError::Corrupt(err)) => return Err(err),
+                Err(MasterKeyStoreError::Unavailable(_)) => {}
+            }
+            let persisted = write_fallback_master_key_if_absent(user_data, &key_file, &fresh)?;
+            Ok((persisted, "nsh-keyring".to_string()))
+        }
+        Err(MasterKeyStoreError::Unavailable(_)) | Err(MasterKeyStoreError::AlreadyExists) => {
+            let mut fresh = [0u8; 32];
+            rand::thread_rng().fill_bytes(&mut fresh);
+            let persisted = write_fallback_master_key_if_absent(user_data, &key_file, &fresh)?;
+            Ok((persisted, "nsh-keyring".to_string()))
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
-fn read_macos_keychain_master_key() -> Option<[u8; 32]> {
+fn read_macos_keychain_master_key() -> Result<Option<[u8; 32]>, MasterKeyStoreError> {
     let output = std::process::Command::new("/usr/bin/security")
         .args([
             "find-generic-password",
@@ -375,27 +575,40 @@ fn read_macos_keychain_master_key() -> Option<[u8; 32]> {
             "-w",
         ])
         .output()
-        .ok()?;
+        .map_err(|e| MasterKeyStoreError::Unavailable(e.to_string()))?;
     if !output.status.success() {
-        return None;
+        let code = output.status.code();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if code == Some(44) || stderr.contains("could not be found") {
+            return Ok(None);
+        }
+        return Err(MasterKeyStoreError::Unavailable(format!(
+            "security find-generic-password failed ({code:?}): {}",
+            stderr.trim()
+        )));
     }
-    let b64 = String::from_utf8(output.stdout).ok()?;
-    let decoded = BASE64.decode(b64.trim()).ok()?;
+    let b64 = String::from_utf8(output.stdout).map_err(|e| {
+        MasterKeyStoreError::Corrupt(format!("corrupt macOS keychain master key UTF-8: {e}"))
+    })?;
+    let decoded = BASE64.decode(b64.trim()).map_err(|e| {
+        MasterKeyStoreError::Corrupt(format!("corrupt macOS keychain master key base64: {e}"))
+    })?;
     if decoded.len() != 32 {
-        return None;
+        return Err(MasterKeyStoreError::Corrupt(
+            "corrupt macOS keychain master key length".into(),
+        ));
     }
     let mut key = [0u8; 32];
     key.copy_from_slice(&decoded);
-    Some(key)
+    Ok(Some(key))
 }
 
 #[cfg(target_os = "macos")]
-fn write_macos_keychain_master_key(key: &[u8; 32]) -> Result<(), String> {
+fn write_macos_keychain_master_key_if_absent(key: &[u8; 32]) -> Result<(), MasterKeyStoreError> {
     let encoded = BASE64.encode(key);
-    let status = std::process::Command::new("/usr/bin/security")
+    let output = std::process::Command::new("/usr/bin/security")
         .args([
             "add-generic-password",
-            "-U",
             "-s",
             KEYCHAIN_SERVICE,
             "-a",
@@ -403,17 +616,28 @@ fn write_macos_keychain_master_key(key: &[u8; 32]) -> Result<(), String> {
             "-w",
             &encoded,
         ])
-        .status()
-        .map_err(|e| e.to_string())?;
-    if status.success() {
-        Ok(())
+        .output()
+        .map_err(|e| MasterKeyStoreError::Unavailable(e.to_string()))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let code = output.status.code();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if code == Some(45) || stderr.contains("already exists") {
+        Err(MasterKeyStoreError::AlreadyExists)
     } else {
-        Err("security add-generic-password failed".into())
+        Err(MasterKeyStoreError::Unavailable(format!(
+            "security add-generic-password failed ({code:?}): {}",
+            stderr.trim()
+        )))
     }
 }
 
 #[cfg(target_os = "macos")]
 fn read_electron_legacy_keychain_password() -> Option<String> {
+    if os_keychain_disabled() {
+        return None;
+    }
     let output = std::process::Command::new("/usr/bin/security")
         .args([
             "find-generic-password",
@@ -438,7 +662,7 @@ fn read_electron_legacy_keychain_password() -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn read_linux_libsecret_master_key() -> Option<[u8; 32]> {
+fn read_linux_libsecret_master_key() -> Result<Option<[u8; 32]>, MasterKeyStoreError> {
     let output = std::process::Command::new("secret-tool")
         .args([
             "lookup",
@@ -448,23 +672,43 @@ fn read_linux_libsecret_master_key() -> Option<[u8; 32]> {
             KEYCHAIN_ACCOUNT,
         ])
         .output()
-        .ok()?;
+        .map_err(|e| MasterKeyStoreError::Unavailable(e.to_string()))?;
     if !output.status.success() {
-        return None;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.trim().is_empty() && output.stdout.is_empty() {
+            return Ok(None);
+        }
+        return Err(MasterKeyStoreError::Unavailable(format!(
+            "secret-tool lookup failed: {}",
+            stderr.trim()
+        )));
     }
-    let b64 = String::from_utf8(output.stdout).ok()?;
-    let decoded = BASE64.decode(b64.trim()).ok()?;
+    let b64 = String::from_utf8(output.stdout).map_err(|e| {
+        MasterKeyStoreError::Corrupt(format!("corrupt libsecret master key UTF-8: {e}"))
+    })?;
+    let trimmed = b64.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let decoded = BASE64.decode(trimmed).map_err(|e| {
+        MasterKeyStoreError::Corrupt(format!("corrupt libsecret master key base64: {e}"))
+    })?;
     if decoded.len() != 32 {
-        return None;
+        return Err(MasterKeyStoreError::Corrupt(
+            "corrupt libsecret master key length".into(),
+        ));
     }
     let mut key = [0u8; 32];
     key.copy_from_slice(&decoded);
-    Some(key)
+    Ok(Some(key))
 }
 
 #[cfg(target_os = "linux")]
-fn write_linux_libsecret_master_key(key: &[u8; 32]) -> Result<(), String> {
+fn write_linux_libsecret_master_key_if_absent(key: &[u8; 32]) -> Result<(), MasterKeyStoreError> {
     use std::io::Write;
+    if read_linux_libsecret_master_key()?.is_some() {
+        return Err(MasterKeyStoreError::AlreadyExists);
+    }
     let encoded = BASE64.encode(key);
     let mut child = std::process::Command::new("secret-tool")
         .args([
@@ -477,24 +721,33 @@ fn write_linux_libsecret_master_key(key: &[u8; 32]) -> Result<(), String> {
         ])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .spawn()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| MasterKeyStoreError::Unavailable(e.to_string()))?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin
             .write_all(encoded.as_bytes())
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| MasterKeyStoreError::Unavailable(e.to_string()))?;
     }
-    let status = child.wait().map_err(|e| e.to_string())?;
-    if status.success() {
+    let output = child
+        .wait_with_output()
+        .map_err(|e| MasterKeyStoreError::Unavailable(e.to_string()))?;
+    if output.status.success() {
         Ok(())
     } else {
-        Err("secret-tool store failed".into())
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(MasterKeyStoreError::Unavailable(format!(
+            "secret-tool store failed: {}",
+            stderr.trim()
+        )))
     }
 }
 
 #[cfg(target_os = "linux")]
 fn read_electron_legacy_keychain_password() -> Option<String> {
+    if os_keychain_disabled() {
+        return None;
+    }
     for args in [
         ["lookup", "application", "DeepChat"].as_slice(),
         ["lookup", "application", "deepchat"].as_slice(),
@@ -527,6 +780,8 @@ fn candidate_secret_files(user_data: &Path) -> Vec<PathBuf> {
         user_data.join("mcp-oauth-credentials.json"),
         user_data.join("chatgpt-oauth-account.json"),
         user_data.join("xai-grok-oauth.json"),
+        user_data.join("chatgpt-auth").join("credentials.json"),
+        user_data.join("xai-grok-auth").join("credentials.json"),
     ]
 }
 
@@ -852,24 +1107,183 @@ pub fn run_atomic_migration(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) fn make_test_electron_v10_blob(
+    plaintext: &str,
+    passphrase: &str,
+    iterations: u32,
+) -> String {
     use cbc::cipher::BlockEncryptMut;
     type Aes128CbcEnc = cbc::Encryptor<Aes128>;
 
+    let mut derived = [0u8; 16];
+    pbkdf2::<Hmac<Sha1>>(passphrase.as_bytes(), OSCRYPT_SALT, iterations, &mut derived).unwrap();
+    let pt = plaintext.as_bytes();
+    let mut buf = vec![0u8; pt.len() + 16];
+    buf[..pt.len()].copy_from_slice(pt);
+    let ct = Aes128CbcEnc::new(&derived.into(), &OSCRYPT_IV.into())
+        .encrypt_padded_mut::<Pkcs7>(&mut buf, pt.len())
+        .unwrap();
+    let mut out = Vec::from(b"v10".as_slice());
+    out.extend_from_slice(ct);
+    BASE64.encode(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct MockKeychainState {
+        available: bool,
+        corrupt: bool,
+        stored_key: Option<[u8; 32]>,
+        write_attempts: usize,
+    }
+
+    struct MockMasterKeyStore {
+        state: Mutex<MockKeychainState>,
+    }
+
+    impl MockMasterKeyStore {
+        fn new(available: bool, stored_key: Option<[u8; 32]>) -> Self {
+            Self {
+                state: Mutex::new(MockKeychainState {
+                    available,
+                    corrupt: false,
+                    stored_key,
+                    write_attempts: 0,
+                }),
+            }
+        }
+    }
+
+    impl MasterKeyStore for MockMasterKeyStore {
+        fn backend_name(&self) -> &'static str {
+            "mock-keychain"
+        }
+
+        fn read(&self, _user_data: &Path) -> Result<Option<[u8; 32]>, MasterKeyStoreError> {
+            let guard = self.state.lock().unwrap();
+            if !guard.available {
+                return Err(MasterKeyStoreError::Unavailable("keychain locked".into()));
+            }
+            if guard.corrupt {
+                return Err(MasterKeyStoreError::Corrupt(
+                    "corrupt mock keychain entry".into(),
+                ));
+            }
+            Ok(guard.stored_key)
+        }
+
+        fn write_if_absent(
+            &self,
+            _user_data: &Path,
+            key: &[u8; 32],
+        ) -> Result<(), MasterKeyStoreError> {
+            let mut guard = self.state.lock().unwrap();
+            guard.write_attempts += 1;
+            if !guard.available {
+                return Err(MasterKeyStoreError::Unavailable("keychain locked".into()));
+            }
+            if guard.stored_key.is_some() {
+                return Err(MasterKeyStoreError::AlreadyExists);
+            }
+            guard.stored_key = Some(*key);
+            Ok(())
+        }
+    }
+
     fn make_electron_v10_blob(plaintext: &str, passphrase: &str, iterations: u32) -> String {
-        let mut derived = [0u8; 16];
-        pbkdf2::<Hmac<Sha1>>(passphrase.as_bytes(), OSCRYPT_SALT, iterations, &mut derived)
-            .unwrap();
-        let pt = plaintext.as_bytes();
-        let mut buf = vec![0u8; pt.len() + 16];
-        buf[..pt.len()].copy_from_slice(pt);
-        let ct = Aes128CbcEnc::new(&derived.into(), &OSCRYPT_IV.into())
-            .encrypt_padded_mut::<Pkcs7>(&mut buf, pt.len())
-            .unwrap();
-        let mut out = Vec::from(b"v10".as_slice());
-        out.extend_from_slice(ct);
-        BASE64.encode(out)
+        make_test_electron_v10_blob(plaintext, passphrase, iterations)
+    }
+
+    #[test]
+    fn reuses_and_migrates_fallback_master_key_when_keychain_becomes_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MockMasterKeyStore::new(false, None);
+
+        // Launch 1: keychain unavailable -> creates fallback file and encrypts a secret.
+        let (key_launch1, backend1) =
+            load_or_create_master_key_with_store(dir.path(), &store).unwrap();
+        assert_eq!(backend1, "nsh-keyring");
+        assert!(dir.path().join(MASTER_KEY_FALLBACK_FILE).exists());
+        assert_eq!(store.state.lock().unwrap().stored_key, None);
+
+        let ciphertext = encrypt_dcn1(&key_launch1, "sk-persisted-across-launches").unwrap();
+
+        // Launch 2: keychain is now available and empty -> reuses exact fallback key & migrates it.
+        store.state.lock().unwrap().available = true;
+        let (key_launch2, backend2) =
+            load_or_create_master_key_with_store(dir.path(), &store).unwrap();
+        assert_eq!(key_launch2, key_launch1);
+        assert_eq!(backend2, "mock-keychain");
+        assert_eq!(store.state.lock().unwrap().stored_key, Some(key_launch1));
+        assert!(!dir.path().join(MASTER_KEY_FALLBACK_FILE).exists());
+        assert_eq!(
+            decrypt_dcn1(&key_launch2, &ciphertext).unwrap(),
+            "sk-persisted-across-launches"
+        );
+
+        // Launch 3: reads migrated key directly from keychain and still decrypts.
+        let (key_launch3, backend3) =
+            load_or_create_master_key_with_store(dir.path(), &store).unwrap();
+        assert_eq!(key_launch3, key_launch1);
+        assert_eq!(backend3, "mock-keychain");
+        assert_eq!(
+            decrypt_dcn1(&key_launch3, &ciphertext).unwrap(),
+            "sk-persisted-across-launches"
+        );
+    }
+
+    #[test]
+    fn preserves_fallback_key_without_overwriting_existing_different_keychain_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MockMasterKeyStore::new(false, None);
+
+        let (fallback_key, _) = load_or_create_master_key_with_store(dir.path(), &store).unwrap();
+        let ciphertext = encrypt_dcn1(&fallback_key, "sk-profile-specific").unwrap();
+
+        let other_profile_key = [0x99u8; 32];
+        {
+            let mut guard = store.state.lock().unwrap();
+            guard.available = true;
+            guard.stored_key = Some(other_profile_key);
+        }
+
+        let (reloaded, backend) = load_or_create_master_key_with_store(dir.path(), &store).unwrap();
+        assert_eq!(reloaded, fallback_key);
+        assert_eq!(backend, "nsh-keyring");
+        assert_eq!(store.state.lock().unwrap().stored_key, Some(other_profile_key));
+        assert_eq!(store.state.lock().unwrap().write_attempts, 0);
+        assert!(dir.path().join(MASTER_KEY_FALLBACK_FILE).exists());
+        assert_eq!(
+            decrypt_dcn1(&reloaded, &ciphertext).unwrap(),
+            "sk-profile-specific"
+        );
+    }
+
+    #[test]
+    fn errors_on_corrupted_fallback_master_key_instead_of_rotating() {
+        let dir = tempfile::tempdir().unwrap();
+        let fallback_path = dir.path().join(MASTER_KEY_FALLBACK_FILE);
+        fs::write(&fallback_path, "not-valid-base64!!!").unwrap();
+
+        let available_store = MockMasterKeyStore::new(true, None);
+        let err = load_or_create_master_key_with_store(dir.path(), &available_store).unwrap_err();
+        assert!(err.contains("corrupt master key file"), "unexpected err: {err}");
+        assert_eq!(available_store.state.lock().unwrap().stored_key, None);
+        assert_eq!(available_store.state.lock().unwrap().write_attempts, 0);
+        assert_eq!(fs::read_to_string(&fallback_path).unwrap(), "not-valid-base64!!!");
+
+        // Valid base64 but wrong length must also fail instead of rotating.
+        fs::write(&fallback_path, BASE64.encode(b"too-short")).unwrap();
+        let err_len =
+            load_or_create_master_key_with_store(dir.path(), &available_store).unwrap_err();
+        assert!(
+            err_len.contains("invalid master key length"),
+            "unexpected err: {err_len}"
+        );
+        assert_eq!(available_store.state.lock().unwrap().stored_key, None);
     }
 
     #[test]

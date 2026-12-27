@@ -151,6 +151,23 @@ jobs:
           fi
           echo "identity=${IDENTITY}" >> "$GITHUB_OUTPUT"
 
+      - name: Build Freefall computer-use helper and plugin catalog
+        env:
+          SIGN_IDENTITY: ${{ steps.cert.outputs.identity }}
+          CSC_LINK: ${{ secrets.DEEPCHAT_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.DEEPCHAT_CSC_KEY_PASS }}
+          DEEPCHAT_APPLE_NOTARY_TEAM_ID: ${{ secrets.DEEPCHAT_APPLE_NOTARY_TEAM_ID }}
+        run: |
+          if [[ -n "$SIGN_IDENTITY" && -n "$DEEPCHAT_APPLE_NOTARY_TEAM_ID" ]]; then
+            export PACKAGE_PURPOSE="distribution"
+            export build_for_release="2"
+            pnpm run plugin:bundle -- --name freefall --platform darwin --arch "${{ matrix.arch }}" --purpose distribution
+          else
+            unset CSC_LINK CSC_KEY_PASSWORD DEEPCHAT_APPLE_NOTARY_TEAM_ID build_for_release
+            export PACKAGE_PURPOSE="verification"
+            pnpm run plugin:bundle -- --name freefall --platform darwin --arch "${{ matrix.arch }}" --purpose verification
+          fi
+
       - name: Package macOS NSH app, DMG, Squirrel.Mac ZIP, and NSH archive
         env:
           SIGN_IDENTITY: ${{ steps.cert.outputs.identity }}
@@ -170,6 +187,7 @@ jobs:
           node scripts/package-nsh.mjs \
             --target macos \
             --arch "${{ matrix.arch }}" \
+            --require-helpers \
             --out "dist-nsh/darwin-${{ matrix.arch }}" \
             "${sign_args[@]}"
 
@@ -218,6 +236,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build CUA computer-use helper and plugin catalog
+        shell: bash
+        run: pnpm run plugin:bundle -- --name cua --platform win32 --arch "${{ matrix.arch }}"
+
       - name: Package Windows NSH zip and NSIS transition installer
         shell: bash
         run: |
@@ -225,6 +247,7 @@ jobs:
             --target windows \
             --arch "${{ matrix.arch }}" \
             --require-installer \
+            --require-helpers \
             --out "dist-nsh/win32-${{ matrix.arch }}"
 
       - name: Upload Windows NSH package
@@ -278,12 +301,17 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build CUA computer-use helper and plugin catalog
+        if: matrix.arch == 'x64'
+        run: pnpm run plugin:bundle -- --name cua --platform linux --arch "${{ matrix.arch }}"
+
       - name: Package Linux NSH AppImage, deb, and tar.gz
         run: |
           node scripts/package-nsh.mjs \
             --target linux \
             --arch "${{ matrix.arch }}" \
             --format appimage \
+            --require-helpers \
             --out "dist-nsh/linux-${{ matrix.arch }}"
 
       - name: Upload Linux NSH package

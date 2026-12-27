@@ -1,7 +1,10 @@
 use crate::oauth::sign_aws_sigv4;
 use crate::providers::{
     EffectiveGenerationParams, ProviderCatalogService, ProviderRecord,
-    normalize_new_api_openai_base_url,
+    default_base_url_for_provider, default_provider_headers, is_apimart_responses_route,
+    is_opencode_go_anthropic_route, is_text_only_input_provider, is_zenmux_anthropic_route,
+    normalize_apimart_base_url, normalize_fireworks_base_url, normalize_new_api_openai_base_url,
+    resolve_workers_ai_api_root,
 };
 use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::{decrypt_secret, get_app_setting, with_main_db};
@@ -291,6 +294,90 @@ impl NativeLlmEngine {
             .unwrap_or_else(|_| self.providers.resolve_provider_secret(&provider));
         let started = Instant::now();
 
+        if is_zenmux_anthropic_route(&provider.id, model_id) {
+            let mut routed = provider.clone();
+            routed.base_url = resolve_zenmux_anthropic_base_url(&provider.base_url);
+            return self
+                .stream_anthropic(
+                    &routed,
+                    &secret,
+                    model_id,
+                    messages,
+                    tools,
+                    params,
+                    cancel,
+                    started,
+                    &mut on_chunk,
+                )
+                .await;
+        }
+        if is_opencode_go_anthropic_route(&provider.id, model_id) {
+            let mut routed = provider.clone();
+            if routed.base_url.trim().is_empty() {
+                if let Some(default_url) = default_base_url_for_provider(&provider.id) {
+                    routed.base_url = default_url.to_string();
+                }
+            }
+            return self
+                .stream_anthropic(
+                    &routed,
+                    &secret,
+                    model_id,
+                    messages,
+                    tools,
+                    params,
+                    cancel,
+                    started,
+                    &mut on_chunk,
+                )
+                .await;
+        }
+        if provider.api_type == "jev" {
+            return Err(
+                "TypeSafe (jev) is a judgment-only provider and does not support chat streaming"
+                    .to_string(),
+            );
+        }
+        if provider.api_type == "voiceai" {
+            return Err(
+                "Voice.ai is a text-to-speech provider and does not support chat streaming"
+                    .to_string(),
+            );
+        }
+        if provider.api_type == "workers-ai" || provider.id == "cloudflare" {
+            resolve_workers_ai_api_root(&provider.base_url)?;
+            return self
+                .stream_openai_compatible(
+                    &provider,
+                    &secret,
+                    model_id,
+                    messages,
+                    tools,
+                    params,
+                    cancel,
+                    started,
+                    &mut on_chunk,
+                )
+                .await;
+        }
+        if is_apimart_responses_route(&provider.id, &provider.api_type, model_id)
+            || provider.id == "infer"
+        {
+            return self
+                .stream_openai_responses(
+                    &provider,
+                    &secret,
+                    model_id,
+                    messages,
+                    tools,
+                    params,
+                    cancel,
+                    started,
+                    &mut on_chunk,
+                )
+                .await;
+        }
+
         match provider.api_type.as_str() {
             "anthropic" => {
                 self.stream_anthropic(
@@ -395,7 +482,9 @@ impl NativeLlmEngine {
     {
         let normalized_base = resolve_openai_request_base_url(provider)?;
         let base = normalized_base.trim_end_matches('/');
-        let url = if provider.api_type == "azure-openai" {
+        let is_azure = provider.api_type == "azure-openai" || provider.id == "azure-openai";
+        let text_only = is_text_only_input_provider(&provider.id);
+        let url = if is_azure {
             let api_ver = provider
                 .extra
                 .get("apiVersion")
@@ -427,13 +516,18 @@ impl NativeLlmEngine {
             }
             if m.role == "tool" {
                 let (txt, parts) = decode_multimodal_content(&m.content);
-                for p in &parts {
-                    if matches!(p.get("type").and_then(Value::as_str), Some("image" | "image_url")) {
-                        if let Some((mime, b64)) = parse_data_url_or_raw_base64(p) {
-                            pending_tool_images.push(json!({
-                                "type": "image_url",
-                                "image_url": { "url": format!("data:{mime};base64,{b64}") }
-                            }));
+                if !text_only {
+                    for p in &parts {
+                        if matches!(
+                            p.get("type").and_then(Value::as_str),
+                            Some("image" | "image_url")
+                        ) {
+                            if let Some((mime, b64)) = parse_data_url_or_raw_base64(p) {
+                                pending_tool_images.push(json!({
+                                    "type": "image_url",
+                                    "image_url": { "url": format!("data:{mime};base64,{b64}") }
+                                }));
+                            }
                         }
                     }
                 }
@@ -444,7 +538,11 @@ impl NativeLlmEngine {
                 wire_messages.push(obj);
                 continue;
             }
-            let content_val = build_openai_content(&m.content);
+            let content_val = if text_only {
+                json!(m.plain_text())
+            } else {
+                build_openai_content(&m.content)
+            };
             let mut obj = json!({ "role": m.role, "content": content_val });
             if let Some(tc_id) = &m.tool_call_id {
                 obj["tool_call_id"] = json!(tc_id);
@@ -515,14 +613,17 @@ impl NativeLlmEngine {
 
         let client = self.http_client(300);
         let mut req = client.post(&url).json(&body);
+        for (k, v) in default_provider_headers(&provider.id) {
+            req = req.header(*k, *v);
+        }
         if !secret.is_empty() {
-            if provider.api_type == "azure-openai" {
+            if is_azure {
                 req = req.header("api-key", secret);
             } else {
                 req = req.bearer_auth(secret);
             }
         }
-        if provider.id == "github-copilot" {
+        if provider.id == "github-copilot" || provider.api_type == "github-copilot" {
             req = req
                 .header("Editor-Version", "vscode/1.96.0")
                 .header("Copilot-Integration-Id", "vscode-chat");
@@ -657,6 +758,7 @@ impl NativeLlmEngine {
             .collect::<Vec<_>>()
             .join("\n\n");
 
+        let text_only = is_text_only_input_provider(&provider.id);
         let mut input_items: Vec<Value> = Vec::new();
         let mut pending_tool_images: Vec<Value> = Vec::new();
         for m in messages.iter().filter(|m| m.role != "system") {
@@ -671,16 +773,18 @@ impl NativeLlmEngine {
             match m.role.as_str() {
                 "tool" => {
                     let (txt, parts) = decode_multimodal_content(&m.content);
-                    for p in &parts {
-                        if matches!(
-                            p.get("type").and_then(Value::as_str),
-                            Some("image" | "image_url")
-                        ) {
-                            if let Some((mime, b64)) = parse_data_url_or_raw_base64(p) {
-                                pending_tool_images.push(json!({
-                                    "type": "input_image",
-                                    "image_url": format!("data:{mime};base64,{b64}")
-                                }));
+                    if !text_only {
+                        for p in &parts {
+                            if matches!(
+                                p.get("type").and_then(Value::as_str),
+                                Some("image" | "image_url")
+                            ) {
+                                if let Some((mime, b64)) = parse_data_url_or_raw_base64(p) {
+                                    pending_tool_images.push(json!({
+                                        "type": "input_image",
+                                        "image_url": format!("data:{mime};base64,{b64}")
+                                    }));
+                                }
                             }
                         }
                     }
@@ -708,9 +812,14 @@ impl NativeLlmEngine {
                     }
                 }
                 _ => {
+                    let user_parts = if text_only {
+                        vec![json!({ "type": "input_text", "text": m.plain_text() })]
+                    } else {
+                        build_openai_responses_user_parts(&m.content)
+                    };
                     input_items.push(json!({
                         "role": "user",
-                        "content": build_openai_responses_user_parts(&m.content),
+                        "content": user_parts,
                     }));
                 }
             }
@@ -762,6 +871,9 @@ impl NativeLlmEngine {
 
         let client = self.http_client(300);
         let mut req = client.post(&url).json(&body);
+        for (k, v) in default_provider_headers(&provider.id) {
+            req = req.header(*k, *v);
+        }
         if !secret.is_empty() {
             req = req.bearer_auth(secret);
         }
@@ -879,7 +991,13 @@ impl NativeLlmEngine {
     where
         F: FnMut(LlmStreamChunk),
     {
-        let base = provider.base_url.trim_end_matches('/');
+        let raw_base = provider.base_url.trim();
+        let effective_base = if !raw_base.is_empty() {
+            raw_base
+        } else {
+            default_base_url_for_provider(&provider.id).unwrap_or("https://api.anthropic.com")
+        };
+        let base = effective_base.trim_end_matches('/');
         let url = if base.ends_with("/v1/messages") || base.ends_with("/messages") {
             base.to_string()
         } else if base.ends_with("/v1") {
@@ -1041,6 +1159,9 @@ impl NativeLlmEngine {
             .header("x-api-key", secret)
             .header("anthropic-version", "2023-06-01")
             .json(&body);
+        for (k, v) in default_provider_headers(&provider.id) {
+            req = req.header(*k, *v);
+        }
         for (k, v) in &provider.custom_headers {
             req = req.header(k, v);
         }
@@ -1282,6 +1403,9 @@ impl NativeLlmEngine {
 
         let client = self.http_client(300);
         let mut req = client.post(&url).json(&body);
+        for (k, v) in default_provider_headers(&provider.id) {
+            req = req.header(*k, *v);
+        }
         for (k, v) in &provider.custom_headers {
             req = req.header(k, v);
         }
@@ -1406,7 +1530,13 @@ impl NativeLlmEngine {
     where
         F: FnMut(LlmStreamChunk),
     {
-        let base = provider.base_url.trim_end_matches('/');
+        let raw_base = provider.base_url.trim();
+        let effective_base = if !raw_base.is_empty() {
+            raw_base
+        } else {
+            default_base_url_for_provider(&provider.id).unwrap_or("https://api.anthropic.com")
+        };
+        let base = effective_base.trim_end_matches('/');
         let url = format!("{base}/api/chat");
         let wire_msgs: Vec<Value> = messages
             .iter()
@@ -1819,6 +1949,9 @@ impl NativeLlmEngine {
                         "model": mid,
                         "input": texts,
                     }));
+                    for (k, v) in default_provider_headers(&provider.id) {
+                        req = req.header(*k, *v);
+                    }
                     if !secret.is_empty() {
                         req = req.bearer_auth(&secret);
                     }
@@ -1868,6 +2001,17 @@ impl NativeLlmEngine {
     }
 }
 
+fn resolve_zenmux_anthropic_base_url(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.starts_with("https://zenmux.ai") {
+        "https://zenmux.ai/api/anthropic".to_string()
+    } else if let Some(prefix) = trimmed.strip_suffix("/v1") {
+        format!("{prefix}/anthropic")
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn resolve_openai_request_base_url(provider: &ProviderRecord) -> Result<String, String> {
     if provider.api_type == "new-api" || provider.id == "new-api" {
         return normalize_new_api_openai_base_url(
@@ -1876,11 +2020,23 @@ fn resolve_openai_request_base_url(provider: &ProviderRecord) -> Result<String, 
             Some(&provider.base_url),
         );
     }
-    let trimmed = provider.base_url.trim();
-    if trimmed.is_empty() && provider.id == "tokenflux" {
-        return Ok("https://tokenflux.ai/v1".to_string());
+    if provider.id == "apimart" || provider.api_type == "apimart" {
+        return Ok(normalize_apimart_base_url(&provider.base_url));
     }
-    Ok(trimmed.trim_end_matches('/').to_string())
+    let trimmed = provider.base_url.trim();
+    let resolved = if !trimmed.is_empty() {
+        trimmed.to_string()
+    } else if let Some(default_url) = default_base_url_for_provider(&provider.id) {
+        default_url.to_string()
+    } else {
+        String::new()
+    };
+    let normalized = if provider.id == "fireworks" || provider.api_type == "fireworks" {
+        normalize_fireworks_base_url(&resolved)
+    } else {
+        resolved
+    };
+    Ok(normalized.trim_end_matches('/').to_string())
 }
 
 fn unqualified_model_id(model_id: &str) -> String {
@@ -2953,5 +3109,73 @@ mod tests {
             resolve_openai_request_base_url(&custom_valid).unwrap(),
             "https://relay.example.com/api/v1"
         );
+    }
+
+    #[test]
+    fn provider_specific_routing_and_base_url_quirks() {
+        let fireworks = ProviderRecord {
+            id: "fireworks".into(),
+            name: "Fireworks".into(),
+            api_type: "fireworks".into(),
+            api_key: String::new(),
+            base_url: "https://api.fireworks.ai/inference/".into(),
+            enable: true,
+            custom: false,
+            capability_provider_id: None,
+            custom_headers: HashMap::new(),
+            extra: json!({}),
+        };
+        assert_eq!(
+            resolve_openai_request_base_url(&fireworks).unwrap(),
+            "https://api.fireworks.ai/inference/v1"
+        );
+
+        let droprouter_empty = ProviderRecord {
+            id: "droprouter".into(),
+            name: "DropRouter".into(),
+            api_type: "openai-completions".into(),
+            api_key: String::new(),
+            base_url: String::new(),
+            enable: true,
+            custom: false,
+            capability_provider_id: None,
+            custom_headers: HashMap::new(),
+            extra: json!({}),
+        };
+        assert_eq!(
+            resolve_openai_request_base_url(&droprouter_empty).unwrap(),
+            "https://droprouter.com/v1"
+        );
+
+        let apimart = ProviderRecord {
+            id: "apimart".into(),
+            name: "APIMart".into(),
+            api_type: "apimart".into(),
+            api_key: String::new(),
+            base_url: "https://api.apimart.ai".into(),
+            enable: true,
+            custom: false,
+            capability_provider_id: None,
+            custom_headers: HashMap::new(),
+            extra: json!({}),
+        };
+        assert_eq!(
+            resolve_openai_request_base_url(&apimart).unwrap(),
+            "https://api.apimart.ai/v1"
+        );
+
+        assert_eq!(
+            resolve_zenmux_anthropic_base_url("https://zenmux.ai/api/v1/"),
+            "https://zenmux.ai/api/anthropic"
+        );
+        assert!(is_zenmux_anthropic_route("zenmux", "anthropic/claude-sonnet-4"));
+        assert!(!is_zenmux_anthropic_route("zenmux", "openai/gpt-5"));
+        assert!(is_opencode_go_anthropic_route("opencode-go", "minimax-m3"));
+        assert!(is_opencode_go_anthropic_route("opencode-go", "qwen3.7-max"));
+        assert!(!is_opencode_go_anthropic_route("opencode-go", "kimi-k2.7-code"));
+        assert!(is_apimart_responses_route("apimart", "apimart", "gpt-5.4-mini"));
+        assert!(!is_apimart_responses_route("apimart", "apimart", "gpt-4o"));
+        assert!(is_text_only_input_provider("aistupidlevel"));
+        assert!(!is_text_only_input_provider("openai"));
     }
 }

@@ -426,15 +426,20 @@ impl DeepChatCore {
         // 6. Chat -> System prompt builder (active skills prompt injection)
         {
             let skills_ref = Arc::clone(&skills);
-            chat.set_system_prompt_builder(Arc::new(move |session_id: &str, base: &str| {
-                let skill_prompt = skills_ref.get_active_skills_prompt(session_id);
-                if skill_prompt.trim().is_empty() {
-                    base.to_string()
-                } else if base.trim().is_empty() {
-                    skill_prompt
-                } else {
-                    format!("{base}\n\n{skill_prompt}")
-                }
+            chat.set_system_prompt_builder(Arc::new(move |session_id: &str, _agent_id: &str| {
+                skills_ref.get_active_skills_prompt(session_id)
+            }));
+        }
+
+        // 6b. Chat -> Automatic memory recall before each model request (#2817)
+        {
+            let memory_ref = Arc::clone(&memory);
+            chat.set_memory_recall(Arc::new(move |agent_id, session_id, query| {
+                let mem = Arc::clone(&memory_ref);
+                Box::pin(async move {
+                    mem.build_automatic_recall_prompt(&agent_id, &session_id, &query)
+                        .await
+                })
             }));
         }
 
@@ -2373,8 +2378,6 @@ rl.on('line', (line) => {
         let tmp = tempfile::tempdir().unwrap();
         let (core, _) = make_test_core(tmp.path());
 
-        let freefall_id = "com.deepchat.plugins.freefall";
-
         // 1. While disabled, no freefall tools are exposed and no wrong-platform CUA skill leaks
         let tools_disabled = core.mcp.list_active_tool_definitions_for_chat().await;
         assert!(
@@ -2395,6 +2398,7 @@ rl.on('line', (line) => {
 
         #[cfg(target_os = "macos")]
         {
+            let freefall_id = "com.deepchat.plugins.freefall";
             // Verify bundled Freefall helper was discovered on macOS
             let plugin_detail = core
                 .handle_route("plugins.get", &json!({ "pluginId": freefall_id }), 1)
@@ -2557,6 +2561,483 @@ rl.on('line', (line) => {
                 );
             }
         }
+
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn automatic_memory_recall_runs_per_request_keeps_question_on_tool_followup_and_updates_on_steer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, events) = make_test_core(tmp.path());
+
+        // Seed memories for `deepchat` and an isolated memory for `other-agent`.
+        core.memory
+            .add_memory(
+                "deepchat",
+                "The staging PostgreSQL deployment listens on port 5433.",
+                "semantic",
+                Some("project_fact"),
+                0.9,
+                "agent",
+                None,
+                true,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        core.memory
+            .add_memory(
+                "deepchat",
+                "The user prefers jasmine oolong tea in the afternoon.",
+                "semantic",
+                Some("user_preference"),
+                0.9,
+                "agent",
+                None,
+                true,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        core.memory
+            .add_memory(
+                "other-agent",
+                "Secret staging PostgreSQL port 9999 for other-agent only.",
+                "semantic",
+                Some("project_fact"),
+                0.9,
+                "agent",
+                None,
+                true,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+
+        // Mock OpenAI server capturing every outgoing request body.
+        let call_count = Arc::new(AtomicUsize::new(0));
+        let llm_bodies = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let cc = Arc::clone(&call_count);
+        let lb = Arc::clone(&llm_bodies);
+        let mock_app = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(move |body: String| {
+                let c = Arc::clone(&cc);
+                let b = Arc::clone(&lb);
+                async move {
+                    let idx = c.fetch_add(1, Ordering::SeqCst);
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
+                        if let Ok(mut g) = b.lock() {
+                            g.push(parsed);
+                        }
+                    }
+                    let sse = match idx {
+                        // Turn 1 (recall disabled): simple completion
+                        0 => "data: {\"choices\":[{\"delta\":{\"content\":\"No recall.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                        // Turn 2 step 0 (recall enabled): triggers tool call without calling memory tool
+                        1 => "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"tc_probe_1\",\"type\":\"function\",\"function\":{\"name\":\"probe_tool\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+                        // Turn 2 step 1 (tool follow-up): calls second tool which will inject a steer
+                        2 => "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"tc_steer_2\",\"type\":\"function\",\"function\":{\"name\":\"steer_trigger_tool\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+                        // Turn 2 step 2 (post-steer): final answer
+                        _ => "data: {\"choices\":[{\"delta\":{\"content\":\"All done.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                    };
+                    ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let chat_for_tool = Arc::clone(&core.chat);
+        core.chat.set_tool_executor(Arc::new(move |sid, _cid, name, _args| {
+            let chat_c = Arc::clone(&chat_for_tool);
+            Box::pin(async move {
+                if name == "probe_tool" {
+                    // Tool output intentionally mentions unrelated memory keywords ("jasmine oolong tea")
+                    // to verify tool results do NOT replace the last consumed user question (#2817).
+                    Ok("tool output: checked jasmine oolong tea inventory".to_string())
+                } else {
+                    // Inject a live user steer before the next model step!
+                    let _ = chat_c.steer_active_turn(
+                        &sid,
+                        &json!("Actually what tea do I prefer in the afternoon?"),
+                        None,
+                    );
+                    Ok("steer queued".to_string())
+                }
+            })
+        }));
+
+        core.providers
+            .upsert_provider(
+                &json!({
+                    "id": "mock-recall-provider",
+                    "name": "Mock Recall",
+                    "apiType": "openai-compatible",
+                    "apiKey": "sk-mock",
+                    "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+                    "enable": true,
+                    "custom": true,
+                }),
+                None,
+            )
+            .unwrap();
+
+        let extract_system_prompt = |body: &Value| -> String {
+            body.get("messages")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.iter().find(|m| m["role"] == "system"))
+                .and_then(|m| m["content"].as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+
+        // 1. With memory disabled (default), automatic recall must NOT inject memories
+        assert!(!core.memory.is_auto_recall_enabled("deepchat"));
+        let sess_off = core
+            .sessions
+            .create_session(
+                "deepchat",
+                "Recall Off",
+                None,
+                "mock-recall-provider",
+                "gpt-4o",
+                false,
+            )
+            .unwrap();
+        let sid_off = sess_off["id"].as_str().unwrap().to_string();
+        core.handle_route(
+            "chat.sendMessage",
+            &json!({ "sessionId": sid_off, "content": "What staging PostgreSQL port do we use?" }),
+            1,
+        )
+        .await
+        .unwrap();
+        let deadline1 = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline1 {
+            if events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(n, p)| n == "chat.stream.completed" && p["sessionId"] == sid_off)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        {
+            let bodies = llm_bodies.lock().unwrap();
+            assert_eq!(bodies.len(), 1);
+            let sys0 = extract_system_prompt(&bodies[0]);
+            assert!(
+                !sys0.contains("5433"),
+                "Recall disabled must omit memories, got system prompt: {sys0}"
+            );
+        }
+
+        // 2. Enable memory for `deepchat` -> recall injects matching agent memories before EACH request
+        core.handle_route(
+            "config.updateDeepChatAgent",
+            &json!({ "agentId": "deepchat", "updates": { "config": { "memoryEnabled": true } } }),
+            1,
+        )
+        .await
+        .unwrap();
+        assert!(core.memory.is_auto_recall_enabled("deepchat"));
+
+        let sess_on = core
+            .sessions
+            .create_session(
+                "deepchat",
+                "Recall On",
+                None,
+                "mock-recall-provider",
+                "gpt-4o",
+                false,
+            )
+            .unwrap();
+        let sid_on = sess_on["id"].as_str().unwrap().to_string();
+        core.handle_route(
+            "chat.sendMessage",
+            &json!({ "sessionId": sid_on, "content": "What staging PostgreSQL port do we use?" }),
+            1,
+        )
+        .await
+        .unwrap();
+        let deadline2 = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline2 {
+            if call_count.load(Ordering::SeqCst) >= 4
+                && events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(n, p)| n == "chat.stream.completed" && p["sessionId"] == sid_on)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(call_count.load(Ordering::SeqCst), 4);
+        {
+            let bodies = llm_bodies.lock().unwrap();
+            // Step 0 (initial request): recalls PostgreSQL 5433 memory without any tool call,
+            // and enforces agent isolation (never leaks other-agent's port 9999).
+            let sys_step0 = extract_system_prompt(&bodies[1]);
+            assert!(
+                sys_step0.contains("port 5433"),
+                "Step 0 must auto-recall matching memory, got: {sys_step0}"
+            );
+            assert!(
+                !sys_step0.contains("9999"),
+                "Agent isolation violated: leaked other-agent memory: {sys_step0}"
+            );
+            assert!(
+                !sys_step0.contains("jasmine oolong tea"),
+                "Step 0 must not pull unrelated memory, got: {sys_step0}"
+            );
+
+            // Step 1 (tool follow-up): tool output mentioned "jasmine oolong tea", yet recall MUST
+            // keep using the last consumed user question ("staging PostgreSQL port")!
+            let sys_step1 = extract_system_prompt(&bodies[2]);
+            assert!(
+                sys_step1.contains("port 5433"),
+                "Tool follow-up must keep recalling with last consumed user question, got: {sys_step1}"
+            );
+            assert!(
+                !sys_step1.contains("jasmine oolong tea"),
+                "Tool output must not hijack recall query, got: {sys_step1}"
+            );
+
+            // Step 2 (after steered user question is consumed): recall switches to the new question!
+            let sys_step2 = extract_system_prompt(&bodies[3]);
+            assert!(
+                sys_step2.contains("jasmine oolong tea"),
+                "After consuming steered user question, recall must switch to tea memory, got: {sys_step2}"
+            );
+        }
+
+        // 3. Explicit recallEnabled = false disables automatic recall even if memoryEnabled = true
+        core.handle_route(
+            "config.updateDeepChatAgent",
+            &json!({
+                "agentId": "deepchat",
+                "updates": { "config": { "memoryEnabled": true, "recallEnabled": false } }
+            }),
+            1,
+        )
+        .await
+        .unwrap();
+        assert!(!core.memory.is_auto_recall_enabled("deepchat"));
+        assert!(
+            core.memory
+                .build_automatic_recall_prompt("deepchat", &sid_on, "PostgreSQL port")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn session_max_tokens_uses_model_catalog_limit_for_fresh_reset_forked_and_explicit_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let storage = Arc::new(StorageRuntime::start(tmp.path().to_path_buf()).unwrap());
+        let infra = Arc::new(InfraServices::new(
+            tmp.path().to_path_buf(),
+            Some([7u8; 32]),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        ));
+        let events = Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+        let log_clone = Arc::clone(&events);
+        let sink: CoreEventSink = Arc::new(move |name, payload| {
+            if let Ok(mut g) = log_clone.lock() {
+                g.push((name, payload));
+            }
+        });
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let resources_path = repo_root.join("resources");
+        let core = Arc::new(
+            DeepChatCore::new_with_host(
+                storage,
+                infra,
+                Some([7u8; 32]),
+                None,
+                "1.2.1-test".into(),
+                repo_root,
+                resources_path,
+                sink,
+                Arc::new(StandaloneHostBridge),
+            )
+            .unwrap(),
+        );
+
+        // Sanity check catalog value for openai/gpt-4o (16,384 output tokens in resources/model-db/providers.json)
+        let gpt4o_caps = core.providers.resolve_model_capabilities("openai", "gpt-4o");
+        assert_eq!(gpt4o_caps.max_tokens, 16_384);
+        assert!(!gpt4o_caps.derived_max_tokens);
+
+        // Also verify resolve_effective_generation_params handles persistedMaxTokens: null even if derivedMaxTokens is omitted
+        let eff_from_legacy_shape = core.providers.resolve_effective_generation_params(
+            "openai",
+            "gpt-4o",
+            &json!({ "contextLength": 1_000_000, "maxTokens": 32_000, "persistedMaxTokens": Value::Null }),
+        );
+        assert_eq!(eff_from_legacy_shape.max_tokens, 16_384);
+
+        // Mock OpenAI server capturing request bodies
+        let llm_bodies = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let lb = Arc::clone(&llm_bodies);
+        let mock_app = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(move |body: String| {
+                let b = Arc::clone(&lb);
+                async move {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
+                        if let Ok(mut g) = b.lock() {
+                            g.push(parsed);
+                        }
+                    }
+                    let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                    ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        // Point built-in `openai` provider to our local mock server
+        core.providers
+            .upsert_provider(
+                &json!({
+                    "id": "openai",
+                    "name": "OpenAI",
+                    "apiType": "openai",
+                    "apiKey": "sk-test-openai",
+                    "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+                    "enable": true,
+                    "custom": false,
+                }),
+                None,
+            )
+            .unwrap();
+
+        let send_and_get_max_tokens = |sid: String| {
+            let core_c = Arc::clone(&core);
+            let events_c = Arc::clone(&events);
+            let bodies_c = Arc::clone(&llm_bodies);
+            async move {
+                let before_completions = events_c
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(n, p)| n == "chat.stream.completed" && p["sessionId"] == sid)
+                    .count();
+                let before_bodies = bodies_c.lock().unwrap().len();
+                core_c
+                    .handle_route(
+                        "chat.sendMessage",
+                        &json!({ "sessionId": sid, "content": "Hello" }),
+                        1,
+                    )
+                    .await
+                    .unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while std::time::Instant::now() < deadline {
+                    let done = events_c
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(n, p)| n == "chat.stream.completed" && p["sessionId"] == sid)
+                        .count();
+                    if done > before_completions && bodies_c.lock().unwrap().len() > before_bodies {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                let body = bodies_c.lock().unwrap().last().cloned().unwrap();
+                body["max_tokens"].as_u64().unwrap()
+            }
+        };
+
+        // 1. Fresh session -> uses GPT-4o catalog output limit 16,384 (NOT 32,000)
+        let fresh = core
+            .sessions
+            .create_session("deepchat", "Fresh GPT-4o", None, "openai", "gpt-4o", false)
+            .unwrap();
+        let fresh_id = fresh["id"].as_str().unwrap().to_string();
+        assert_eq!(fresh["generationSettings"]["maxTokens"], json!(16_384));
+        assert!(fresh["generationSettings"]["persistedMaxTokens"].is_null());
+        assert_eq!(fresh["generationSettings"]["derivedMaxTokens"], json!(true));
+        assert_eq!(send_and_get_max_tokens(fresh_id.clone()).await, 16_384);
+
+        // 2. Forked from fresh/unset session -> preserves unset persistedMaxTokens & sends 16,384
+        let fork_fresh_res = core
+            .handle_route("sessions.fork", &json!({ "sourceSessionId": fresh_id }), 1)
+            .await
+            .unwrap();
+        let fork_fresh_id = fork_fresh_res["session"]["id"].as_str().unwrap().to_string();
+        assert!(fork_fresh_res["session"]["generationSettings"]["persistedMaxTokens"].is_null());
+        assert_eq!(
+            fork_fresh_res["session"]["generationSettings"]["derivedMaxTokens"],
+            json!(true)
+        );
+        assert_eq!(send_and_get_max_tokens(fork_fresh_id).await, 16_384);
+
+        // 3. Explicitly configured session (maxTokens: 4096) -> sends 4,096 and survives fork
+        let explicit_gs = core
+            .handle_route(
+                "sessions.updateGenerationSettings",
+                &json!({ "sessionId": fresh_id, "settings": { "maxTokens": 4096 } }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(explicit_gs["settings"]["maxTokens"], json!(4096));
+        assert_eq!(explicit_gs["settings"]["persistedMaxTokens"], json!(4096));
+        assert_eq!(explicit_gs["settings"]["derivedMaxTokens"], json!(false));
+        assert_eq!(send_and_get_max_tokens(fresh_id.clone()).await, 4096);
+
+        let fork_explicit_res = core
+            .handle_route("sessions.fork", &json!({ "sourceSessionId": fresh_id }), 1)
+            .await
+            .unwrap();
+        let fork_explicit_id = fork_explicit_res["session"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            fork_explicit_res["session"]["generationSettings"]["persistedMaxTokens"],
+            json!(4096)
+        );
+        assert_eq!(send_and_get_max_tokens(fork_explicit_id).await, 4096);
+
+        // 4. Reset session (maxTokens: null) -> clears persisted override & reverts to 16,384
+        let reset_gs = core
+            .handle_route(
+                "sessions.updateGenerationSettings",
+                &json!({ "sessionId": fresh_id, "settings": { "maxTokens": Value::Null } }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(reset_gs["settings"]["maxTokens"], json!(16_384));
+        assert!(reset_gs["settings"]["persistedMaxTokens"].is_null());
+        assert_eq!(reset_gs["settings"]["derivedMaxTokens"], json!(true));
+        assert_eq!(send_and_get_max_tokens(fresh_id).await, 16_384);
 
         core.shutdown_async().await;
     }

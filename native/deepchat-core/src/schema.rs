@@ -14,6 +14,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const MAIN_DB_REL_PATH: &str = "app_db/agent.db";
 const ENC_PREFIX: &str = "dcn1:";
 const DCN1_MAGIC: &[u8; 4] = b"dcn1";
+/// Standard Windows DPAPI CryptProtectData blob header (`dwVersion=1` + DPAPI provider GUID).
+const WINDOWS_DPAPI_HEADER: [u8; 8] = [0x01, 0x00, 0x00, 0x00, 0xD0, 0x8C, 0x9D, 0xDF];
 
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -51,54 +53,150 @@ pub fn encrypt_secret(master_key: Option<&[u8; 32]>, plaintext: &str) -> String 
     }
 }
 
-/// Decrypts a `dcn1:` prefixed secret OR a `secret_store.rs` base64(`b"dcn1" || nonce || ct`) blob.
-/// Returns non-encrypted plaintext inputs unchanged.
-pub fn decrypt_secret(master_key: Option<&[u8; 32]>, stored: &str) -> String {
+fn is_dcn1_binary_blob(raw: &[u8]) -> bool {
+    raw.len() >= 4 + 12 + 16 && &raw[0..4] == DCN1_MAGIC
+}
+
+fn is_windows_dpapi_blob(raw: &[u8]) -> bool {
+    raw.len() >= 32 && raw[0..8] == WINDOWS_DPAPI_HEADER
+}
+
+fn is_legacy_electron_blob(raw: &[u8]) -> bool {
+    (raw.len() >= 19 && (&raw[0..3] == b"v10" || &raw[0..3] == b"v11"))
+        || is_windows_dpapi_blob(raw)
+}
+
+fn strip_ascii_ci_prefix<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
+    if input.len() >= prefix.len() && input[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        Some(&input[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+/// Strictly decrypts a `dcn1:` prefixed secret OR a `secret_store.rs` binary
+/// `base64(b"dcn1" || nonce || ct)` blob. Returns `Err` if the input is an undecryptable `dcn1`
+/// secret or an unmigrated legacy Electron `safeStorage` ciphertext (`v10`/`v11`/DPAPI,
+/// `safeStorage:`, `enc:`), so callers never treat undecryptable ciphertext as plaintext.
+pub fn try_decrypt_secret(
+    master_key: Option<&[u8; 32]>,
+    stored: &str,
+) -> Result<String, String> {
     let trimmed = stored.trim();
     if trimmed.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
+
     if let Some(encoded) = trimmed.strip_prefix(ENC_PREFIX) {
-        let Some(key) = master_key else {
-            return String::new();
-        };
-        let Ok(bytes) = BASE64.decode(encoded.trim()) else {
-            return String::new();
-        };
-        if bytes.len() <= 12 {
-            return String::new();
+        let key = master_key
+            .ok_or_else(|| "cannot decrypt dcn1 secret without master key".to_string())?;
+        let bytes = BASE64
+            .decode(encoded.trim())
+            .map_err(|_| "invalid base64 in dcn1 secret".to_string())?;
+        if bytes.len() < 12 + 16 {
+            return Err("truncated dcn1 secret".into());
         }
-        let Ok(cipher) = Aes256Gcm::new_from_slice(key) else {
-            return String::new();
-        };
+        let cipher =
+            Aes256Gcm::new_from_slice(key).map_err(|e| format!("invalid master key: {e}"))?;
         let nonce = Nonce::from_slice(&bytes[..12]);
-        return cipher
+        let pt = cipher
             .decrypt(nonce, &bytes[12..])
-            .ok()
-            .and_then(|pt| String::from_utf8(pt).ok())
-            .unwrap_or_default();
+            .map_err(|_| "failed to decrypt dcn1 secret with current master key".to_string())?;
+        return String::from_utf8(pt)
+            .map_err(|e| format!("decrypted dcn1 secret is not valid UTF-8: {e}"));
+    }
+
+    if strip_ascii_ci_prefix(trimmed, "safeStorage:").is_some() {
+        return Err(
+            "unmigrated legacy Electron safeStorage secret cannot be imported as plaintext".into(),
+        );
+    }
+
+    if let Some(rest) = strip_ascii_ci_prefix(trimmed, "enc:") {
+        let rest_trimmed = rest.trim();
+        if rest_trimmed.starts_with(ENC_PREFIX)
+            || BASE64
+                .decode(rest_trimmed)
+                .is_ok_and(|bytes| bytes.len() >= 16)
+        {
+            return Err(
+                "unmigrated encrypted legacy secret cannot be imported as plaintext".into(),
+            );
+        }
     }
 
     // Compatibility with `secret_store.rs` binary envelope: BASE64(b"dcn1" || nonce[12] || ct)
-    if let Some(key) = master_key {
-        if trimmed.len() >= 44 && !trimmed.contains(char::is_whitespace) {
-            if let Ok(bytes) = BASE64.decode(trimmed) {
-                if bytes.len() >= 4 + 12 + 16 && &bytes[0..4] == DCN1_MAGIC {
-                    if let Ok(cipher) = Aes256Gcm::new_from_slice(key) {
-                        let nonce = Nonce::from_slice(&bytes[4..16]);
-                        if let Ok(pt) = cipher.decrypt(nonce, &bytes[16..]) {
-                            if let Ok(text) = String::from_utf8(pt) {
-                                return text;
-                            }
-                        }
-                    }
-                    return String::new();
-                }
+    // and detection of unmigrated Electron safeStorage blobs (v10 / v11 / DPAPI).
+    if !trimmed.contains(char::is_whitespace) {
+        if let Ok(bytes) = BASE64.decode(trimmed) {
+            if is_dcn1_binary_blob(&bytes) {
+                let key = master_key.ok_or_else(|| {
+                    "cannot decrypt binary dcn1 secret without master key".to_string()
+                })?;
+                let cipher = Aes256Gcm::new_from_slice(key)
+                    .map_err(|e| format!("invalid master key: {e}"))?;
+                let nonce = Nonce::from_slice(&bytes[4..16]);
+                let pt = cipher.decrypt(nonce, &bytes[16..]).map_err(|_| {
+                    "failed to decrypt binary dcn1 secret with current master key".to_string()
+                })?;
+                return String::from_utf8(pt)
+                    .map_err(|e| format!("decrypted binary dcn1 secret is not valid UTF-8: {e}"));
+            }
+            if is_legacy_electron_blob(&bytes) {
+                return Err(
+                    "unmigrated legacy Electron safeStorage ciphertext cannot be imported as plaintext"
+                        .into(),
+                );
             }
         }
     }
 
-    stored.to_string()
+    Ok(stored.to_string())
+}
+
+/// Decrypts a `dcn1:` prefixed secret OR a `secret_store.rs` base64(`b"dcn1" || nonce || ct`) blob.
+/// Returns non-encrypted plaintext inputs unchanged, and `""` if ciphertext cannot be decrypted.
+pub fn decrypt_secret(master_key: Option<&[u8; 32]>, stored: &str) -> String {
+    try_decrypt_secret(master_key, stored).unwrap_or_default()
+}
+
+fn decrypt_or_validate_legacy_value(
+    master_key: Option<&[u8; 32]>,
+    val: &Value,
+    decrypt_strings: bool,
+) -> Result<Value, String> {
+    match val {
+        Value::String(s) => {
+            let decrypted = try_decrypt_secret(master_key, s)?;
+            if decrypt_strings {
+                Ok(Value::String(decrypted))
+            } else {
+                Ok(Value::String(s.clone()))
+            }
+        }
+        Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(decrypt_or_validate_legacy_value(
+                    master_key,
+                    item,
+                    decrypt_strings,
+                )?);
+            }
+            Ok(Value::Array(out))
+        }
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(
+                    k.clone(),
+                    decrypt_or_validate_legacy_value(master_key, v, decrypt_strings)?,
+                );
+            }
+            Ok(Value::Object(out))
+        }
+        _ => Ok(val.clone()),
+    }
 }
 
 /// Opens or reuses the Single-Writer main SQLite connection in `StorageRuntime`,
@@ -118,7 +216,7 @@ pub fn open_main_db_handle(
     let conn = managed.conn.lock().map_err(|_| "main db lock poisoned")?;
     ensure_core_schema(&conn)?;
     ensure_schema_column_migrations(&conn)?;
-    migrate_legacy_electron_json_configs(&storage.user_data_dir, &conn, master_key);
+    migrate_legacy_electron_json_configs(&storage.user_data_dir, &conn, master_key)?;
     cleanup_stale_plugin_mcp_rows(&conn);
     let _ = deepchat_storage::duckdb_importer::inspect_legacy_duckdb_directory(
         &storage.user_data_dir,
@@ -275,11 +373,15 @@ pub fn ensure_schema_column_migrations(conn: &Connection) -> Result<(), String> 
 /// `mcp-settings.json`, `model-config.json`, `custom_prompts.json`, `system_prompts.json`,
 /// `knowledge-configs.json`, `acp_agents.json`, `plugin-settings.json`, `provider_models/*.json`,
 /// `chatgpt-auth/credentials.json`, `xai-grok-auth/credentials.json`) into SQLite when present.
+///
+/// Rolls back and leaves the migration marker unset if any legacy credential cannot be decrypted
+/// (e.g. unmigrated Electron `safeStorage` ciphertext or `dcn1` mismatch), so startup/import can
+/// retry safely without corrupting credentials.
 pub fn migrate_legacy_electron_json_configs(
     user_data_dir: &Path,
     conn: &Connection,
     master_key: Option<&[u8; 32]>,
-) {
+) -> Result<(), String> {
     let marker = "nsh_legacy_json_v1";
     let already_done: bool = conn
         .query_row(
@@ -292,9 +394,32 @@ pub fn migrate_legacy_electron_json_configs(
         .flatten()
         .unwrap_or(false);
     if already_done {
-        return;
+        return Ok(());
     }
 
+    conn.execute_batch("SAVEPOINT nsh_legacy_json_v1")
+        .map_err(|e| format!("failed starting legacy json import savepoint: {e}"))?;
+    match migrate_legacy_electron_json_configs_inner(user_data_dir, conn, master_key, marker) {
+        Ok(()) => {
+            conn.execute_batch("RELEASE SAVEPOINT nsh_legacy_json_v1")
+                .map_err(|e| format!("failed committing legacy json import savepoint: {e}"))?;
+            Ok(())
+        }
+        Err(err) => {
+            let _ = conn.execute_batch(
+                "ROLLBACK TO SAVEPOINT nsh_legacy_json_v1; RELEASE SAVEPOINT nsh_legacy_json_v1;",
+            );
+            Err(err)
+        }
+    }
+}
+
+fn migrate_legacy_electron_json_configs_inner(
+    user_data_dir: &Path,
+    conn: &Connection,
+    master_key: Option<&[u8; 32]>,
+    marker: &str,
+) -> Result<(), String> {
     let now = now_ms();
 
     // 1. app-settings.json (Electron 1.2.x primary settings file) & fallback config.json
@@ -310,7 +435,13 @@ pub fn migrate_legacy_electron_json_configs(
                     if k == "providers" {
                         if let Some(arr) = v.as_array() {
                             for (idx, prov) in arr.iter().enumerate() {
-                                import_legacy_provider_entry(conn, prov, idx as i64, master_key, now);
+                                import_legacy_provider_entry(
+                                    conn,
+                                    prov,
+                                    idx as i64,
+                                    master_key,
+                                    now,
+                                )?;
                             }
                         }
                         continue;
@@ -320,12 +451,25 @@ pub fn migrate_legacy_electron_json_configs(
                             || k.to_ascii_lowercase().contains("credential");
                         let stored_val = if sensitive {
                             if let Some(s) = v.as_str() {
-                                json!(encrypt_secret(master_key, &decrypt_secret(master_key, s)))
+                                let plain = try_decrypt_secret(master_key, s).map_err(|e| {
+                                    format!("legacy setting '{k}' in {cfg_name} could not be decrypted: {e}")
+                                })?;
+                                json!(encrypt_secret(master_key, &plain))
                             } else {
-                                json!(encrypt_secret(master_key, &v.to_string()))
+                                let resolved = decrypt_or_validate_legacy_value(
+                                    master_key, &v, true,
+                                )
+                                .map_err(|e| {
+                                    format!("legacy setting '{k}' in {cfg_name} contains undecryptable secret: {e}")
+                                })?;
+                                json!(encrypt_secret(master_key, &resolved.to_string()))
                             }
                         } else {
-                            v
+                            decrypt_or_validate_legacy_value(master_key, &v, false).map_err(
+                                |e| {
+                                    format!("legacy setting '{k}' in {cfg_name} contains undecryptable secret: {e}")
+                                },
+                            )?
                         };
                         let _ = set_app_setting(conn, &k, &stored_val, sensitive);
                     }
@@ -505,36 +649,82 @@ pub fn migrate_legacy_electron_json_configs(
     ] {
         let p = user_data_dir.join(rel);
         if let Ok(raw) = fs::read_to_string(&p) {
-            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-                let decrypted_raw = v
-                    .get("encryptedPayload")
-                    .or_else(|| v.get("ciphertext"))
-                    .and_then(Value::as_str)
-                    .map(|s| decrypt_secret(master_key, s))
-                    .unwrap_or(raw);
-                if let Ok(parsed) = serde_json::from_str::<Value>(&decrypted_raw) {
-                    if parsed.get("accessToken").or_else(|| parsed.get("access_token")).is_some() {
-                        let enc = encrypt_secret(master_key, &parsed.to_string());
-                        let _ = conn.execute(
-                            "INSERT OR IGNORE INTO oauth_sessions (provider_id, state, encrypted_tokens, metadata_json, expires_at, updated_at)
-                             VALUES (?1, 'authenticated', ?2, '{}', NULL, ?3)",
-                            params![pid, enc, now],
-                        );
+            let parsed_oauth = match serde_json::from_str::<Value>(&raw) {
+                Ok(v) => {
+                    if let Some(wrapped) = v
+                        .get("encryptedPayload")
+                        .or_else(|| v.get("ciphertext"))
+                        .or_else(|| v.get("wrapped"))
+                        .and_then(Value::as_str)
+                    {
+                        let decrypted_raw = try_decrypt_secret(master_key, wrapped).map_err(|e| {
+                            format!("legacy OAuth credentials for '{pid}' could not be decrypted: {e}")
+                        })?;
+                        let parsed = serde_json::from_str::<Value>(&decrypted_raw).map_err(|e| {
+                            format!("legacy OAuth credentials for '{pid}' did not decrypt to valid JSON: {e}")
+                        })?;
+                        Some(
+                            decrypt_or_validate_legacy_value(master_key, &parsed, true).map_err(
+                                |e| {
+                                    format!("legacy OAuth credentials for '{pid}' contain undecryptable secret: {e}")
+                                },
+                            )?,
+                        )
+                    } else {
+                        Some(
+                            decrypt_or_validate_legacy_value(master_key, &v, true).map_err(
+                                |e| {
+                                    format!("legacy OAuth credentials for '{pid}' contain undecryptable secret: {e}")
+                                },
+                            )?,
+                        )
                     }
+                }
+                Err(_) => {
+                    let decrypted_raw = try_decrypt_secret(master_key, &raw).map_err(|e| {
+                        format!("legacy OAuth credentials for '{pid}' could not be decrypted: {e}")
+                    })?;
+                    match serde_json::from_str::<Value>(&decrypted_raw) {
+                        Ok(parsed) => Some(
+                            decrypt_or_validate_legacy_value(master_key, &parsed, true).map_err(
+                                |e| {
+                                    format!("legacy OAuth credentials for '{pid}' contain undecryptable secret: {e}")
+                                },
+                            )?,
+                        ),
+                        Err(_) => None,
+                    }
+                }
+            };
+            if let Some(parsed) = parsed_oauth {
+                if parsed
+                    .get("accessToken")
+                    .or_else(|| parsed.get("access_token"))
+                    .is_some()
+                {
+                    let enc = encrypt_secret(master_key, &parsed.to_string());
+                    let _ = conn.execute(
+                        "INSERT OR IGNORE INTO oauth_sessions (provider_id, state, encrypted_tokens, metadata_json, expires_at, updated_at)
+                         VALUES (?1, 'authenticated', ?2, '{}', NULL, ?3)",
+                        params![pid, enc, now],
+                    );
                 }
             }
         }
     }
 
-    let _ = conn.execute(
+    conn.execute(
         "INSERT OR IGNORE INTO config_migrations (id, applied_at) VALUES (?1, ?2)",
         params![marker, now],
-    );
+    )
+    .map_err(|e| format!("failed recording legacy json import marker: {e}"))?;
+    Ok(())
 }
 
-/// One-time safe cleanup removing stale plugin-owned MCP rows (such as legacy Electron
-/// `cua-driver`, `deepchat/computer-use`, `source = 'plugin'`, or non-empty `ownerPluginId`)
-/// from SQLite `mcp_servers` so plugin-managed servers never leak into generic MCP Settings.
+/// One-time safe cleanup removing stale plugin-owned MCP rows from SQLite `mcp_servers` so
+/// plugin-managed servers never leak into generic MCP Settings.
+/// Only removes rows explicitly classified as plugin-owned by `is_plugin_owned_mcp_config`;
+/// unparseable or ambiguous rows are preserved.
 pub fn cleanup_stale_plugin_mcp_rows(conn: &Connection) {
     let marker = "nsh_cleanup_plugin_mcp_v1";
     let already_done: bool = conn
@@ -555,10 +745,9 @@ pub fn cleanup_stale_plugin_mcp_rows(conn: &Connection) {
     if let Ok(mut stmt) = conn.prepare("SELECT name, config_json FROM mcp_servers") {
         if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
             for (name, raw) in rows.flatten() {
-                let is_plugin_owned = match serde_json::from_str::<Value>(&raw) {
-                    Ok(cfg) => crate::mcp::is_plugin_owned_mcp_config(&name, &cfg),
-                    Err(_) => matches!(name.as_str(), "cua-driver" | "deepchat/computer-use"),
-                };
+                let is_plugin_owned = serde_json::from_str::<Value>(&raw)
+                    .ok()
+                    .is_some_and(|cfg| crate::mcp::is_plugin_owned_mcp_config(&name, &cfg));
                 if is_plugin_owned {
                     to_delete.push(name);
                 }
@@ -580,9 +769,9 @@ fn import_legacy_provider_entry(
     sort_order: i64,
     master_key: Option<&[u8; 32]>,
     now: i64,
-) {
+) -> Result<(), String> {
     let Some(id) = prov.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-        return;
+        return Ok(());
     };
     let name = prov.get("name").and_then(Value::as_str).unwrap_or(id);
     let api_type = prov
@@ -598,7 +787,9 @@ fn import_legacy_provider_entry(
     let custom = prov.get("custom").and_then(Value::as_bool).unwrap_or(false);
     let cap_pid = prov.get("capabilityProviderId").and_then(Value::as_str);
     let raw_key = prov.get("apiKey").and_then(Value::as_str).unwrap_or("");
-    let plain_key = decrypt_secret(master_key, raw_key);
+    let plain_key = try_decrypt_secret(master_key, raw_key).map_err(|e| {
+        format!("provider '{id}' apiKey could not be decrypted during legacy import: {e}")
+    })?;
     let enc_key = if plain_key.is_empty() {
         String::new()
     } else {
@@ -609,6 +800,9 @@ fn import_legacy_provider_entry(
     if let Some(obj) = sanitized.as_object_mut() {
         obj.remove("apiKey");
     }
+    let sanitized = decrypt_or_validate_legacy_value(master_key, &sanitized, false).map_err(|e| {
+        format!("provider '{id}' contains undecryptable legacy secret during import: {e}")
+    })?;
     let _ = conn.execute(
         "INSERT OR IGNORE INTO providers (id, name, api_type, api_key, base_url, enabled, custom, capability_provider_id, sort_order, provider_json, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
@@ -626,6 +820,7 @@ fn import_legacy_provider_entry(
             now,
         ],
     );
+    Ok(())
 }
 
 /// Idempotent full DeepChat schema DDL strictly matching Electron 1.2.x (`schemaCatalog.ts`).
@@ -1229,4 +1424,309 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
         params![now],
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_binary_dcn1(key: &[u8; 32], plaintext: &str) -> String {
+        let cipher = Aes256Gcm::new_from_slice(key).unwrap();
+        let nonce_bytes = [7u8; 12];
+        let ct = cipher
+            .encrypt(Nonce::from_slice(&nonce_bytes), plaintext.as_bytes())
+            .unwrap();
+        let mut out = Vec::from(DCN1_MAGIC.as_slice());
+        out.extend_from_slice(&nonce_bytes);
+        out.extend_from_slice(&ct);
+        BASE64.encode(out)
+    }
+
+    fn make_fake_electron_v10_blob() -> String {
+        let mut raw = Vec::from(b"v10".as_slice());
+        raw.extend_from_slice(&[0xab; 32]);
+        BASE64.encode(raw)
+    }
+
+    fn make_fake_windows_dpapi_blob() -> String {
+        let mut raw = Vec::from(WINDOWS_DPAPI_HEADER);
+        raw.extend_from_slice(&[0xcd; 32]);
+        BASE64.encode(raw)
+    }
+
+    fn has_migration_marker(conn: &Connection, marker: &str) -> bool {
+        conn.query_row(
+            "SELECT 1 FROM config_migrations WHERE id = ?1",
+            params![marker],
+            |_| Ok(true),
+        )
+        .optional()
+        .unwrap()
+        .unwrap_or(false)
+    }
+
+    #[test]
+    fn refuses_undecryptable_legacy_and_dcn1_secrets_and_leaves_import_pending_for_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        ensure_core_schema(&conn).unwrap();
+
+        let current_key = [0x11u8; 32];
+        let wrong_key = [0x22u8; 32];
+
+        // Verify strict rejection across all legacy/undecryptable encodings.
+        assert!(try_decrypt_secret(Some(&current_key), &make_fake_electron_v10_blob()).is_err());
+        assert!(try_decrypt_secret(Some(&current_key), &make_fake_windows_dpapi_blob()).is_err());
+        assert!(try_decrypt_secret(Some(&current_key), "safeStorage:ZmFrZQ==").is_err());
+        assert!(
+            try_decrypt_secret(
+                Some(&current_key),
+                &format!("enc:{}", BASE64.encode([0x55u8; 24]))
+            )
+            .is_err()
+        );
+        let wrong_dcn1 = encrypt_secret(Some(&wrong_key), "sk-secret");
+        assert!(try_decrypt_secret(Some(&current_key), &wrong_dcn1).is_err());
+        assert!(try_decrypt_secret(None, &make_binary_dcn1(&current_key, "sk-secret")).is_err());
+        assert_eq!(
+            try_decrypt_secret(Some(&current_key), "sk-plain-key").unwrap(),
+            "sk-plain-key"
+        );
+
+        // 1. Unmigrated Electron v10 ciphertext in app-settings.json must abort import, never
+        //    store ciphertext in providers, and leave nsh_legacy_json_v1 unset.
+        let legacy_v10 = make_fake_electron_v10_blob();
+        fs::write(
+            dir.path().join("app-settings.json"),
+            json!({
+                "providers": [{
+                    "id": "openai",
+                    "name": "OpenAI",
+                    "apiType": "openai",
+                    "apiKey": legacy_v10,
+                    "enable": true
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let err =
+            migrate_legacy_electron_json_configs(dir.path(), &conn, Some(&current_key)).unwrap_err();
+        assert!(
+            err.contains("safeStorage") || err.contains("could not be decrypted"),
+            "unexpected err: {err}"
+        );
+        let prov_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM providers", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(prov_count, 0);
+        assert!(!has_migration_marker(&conn, "nsh_legacy_json_v1"));
+
+        // 2. Undecryptable dcn1: ciphertext (encrypted under wrong key) must also abort import
+        //    and leave nsh_legacy_json_v1 unset.
+        fs::write(
+            dir.path().join("app-settings.json"),
+            json!({
+                "providers": [{
+                    "id": "openai",
+                    "name": "OpenAI",
+                    "apiType": "openai",
+                    "apiKey": wrong_dcn1,
+                    "enable": true
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(
+            migrate_legacy_electron_json_configs(dir.path(), &conn, Some(&current_key)).is_err()
+        );
+        let prov_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM providers", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(prov_count, 0);
+        assert!(!has_migration_marker(&conn, "nsh_legacy_json_v1"));
+
+        // 3. Undecryptable legacy OAuth payload must also roll back everything (including valid
+        //    providers written earlier in the same import) and leave nsh_legacy_json_v1 unset.
+        let valid_dcn1_key = make_binary_dcn1(&current_key, "sk-recovered-real-key");
+        fs::write(
+            dir.path().join("app-settings.json"),
+            json!({
+                "providers": [{
+                    "id": "openai",
+                    "name": "OpenAI",
+                    "apiType": "openai",
+                    "apiKey": valid_dcn1_key,
+                    "enable": true
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::create_dir_all(dir.path().join("chatgpt-auth")).unwrap();
+        fs::write(
+            dir.path().join("chatgpt-auth/credentials.json"),
+            json!({
+                "storage": "safeStorage",
+                "encryptedPayload": make_fake_electron_v10_blob()
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(
+            migrate_legacy_electron_json_configs(dir.path(), &conn, Some(&current_key)).is_err()
+        );
+        let prov_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM providers", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(prov_count, 0);
+        assert!(!has_migration_marker(&conn, "nsh_legacy_json_v1"));
+
+        // 4. Once OAuth credentials are migrated to decryptable dcn1, retrying imports both
+        //    provider and OAuth credentials cleanly and records nsh_legacy_json_v1.
+        let oauth_payload =
+            make_binary_dcn1(&current_key, r#"{"accessToken":"tok-recovered-123"}"#);
+        fs::write(
+            dir.path().join("chatgpt-auth/credentials.json"),
+            json!({
+                "storage": "safeStorage",
+                "encryptedPayload": oauth_payload
+            })
+            .to_string(),
+        )
+        .unwrap();
+        migrate_legacy_electron_json_configs(dir.path(), &conn, Some(&current_key)).unwrap();
+        assert!(has_migration_marker(&conn, "nsh_legacy_json_v1"));
+
+        let stored_api_key: String = conn
+            .query_row("SELECT api_key FROM providers WHERE id = 'openai'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(stored_api_key.starts_with(ENC_PREFIX));
+        assert_eq!(
+            decrypt_secret(Some(&current_key), &stored_api_key),
+            "sk-recovered-real-key"
+        );
+
+        let stored_oauth: String = conn
+            .query_row(
+                "SELECT encrypted_tokens FROM oauth_sessions WHERE provider_id = 'chatgpt'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let decrypted_oauth: Value =
+            serde_json::from_str(&decrypt_secret(Some(&current_key), &stored_oauth)).unwrap();
+        assert_eq!(decrypted_oauth["accessToken"], "tok-recovered-123");
+    }
+
+    #[test]
+    fn preserves_user_feishu_tools_and_ambiguous_rows_during_mcp_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        ensure_core_schema(&conn).unwrap();
+
+        // Legacy mcp-settings.json contains a user-configured stdio server named `feishu-tools`
+        // (no source/ownerPluginId) alongside a genuinely plugin-owned server.
+        fs::write(
+            dir.path().join("mcp-settings.json"),
+            json!({
+                "mcpServers": {
+                    "feishu-tools": {
+                        "type": "stdio",
+                        "command": "/usr/local/bin/my-feishu-tools",
+                        "args": ["--serve"],
+                        "enabled": true
+                    },
+                    "plugin-managed-feishu": {
+                        "type": "stdio",
+                        "command": "node",
+                        "args": ["feishu.js"],
+                        "source": "plugin",
+                        "ownerPluginId": "com.deepchat.plugins.feishu"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        migrate_legacy_electron_json_configs(dir.path(), &conn, None).unwrap();
+
+        // Seed existing SQLite mcp_servers rows to exercise cleanup_stale_plugin_mcp_rows:
+        // - user's `feishu-tools` row already imported above
+        // - genuinely plugin-owned rows (ownerPluginId / source = "plugin")
+        // - an unparseable/ambiguous row named `cua-driver` (must NOT be deleted by bare name)
+        let now = now_ms();
+        conn.execute(
+            "INSERT INTO mcp_servers (name, config_json, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, 10, ?3, ?3)",
+            params![
+                "stale-owner-plugin",
+                json!({
+                    "type": "stdio",
+                    "command": "node",
+                    "ownerPluginId": "com.deepchat.plugins.feishu"
+                })
+                .to_string(),
+                now
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO mcp_servers (name, config_json, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, 11, ?3, ?3)",
+            params![
+                "stale-source-plugin",
+                json!({
+                    "type": "stdio",
+                    "command": "node",
+                    "source": "plugin"
+                })
+                .to_string(),
+                now
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO mcp_servers (name, config_json, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, 12, ?3, ?3)",
+            params!["cua-driver", "{not-valid-json", now],
+        )
+        .unwrap();
+
+        cleanup_stale_plugin_mcp_rows(&conn);
+
+        let mut stmt = conn
+            .prepare("SELECT name FROM mcp_servers ORDER BY name")
+            .unwrap();
+        let names: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+
+        assert!(
+            names.contains(&"feishu-tools".to_string()),
+            "user-configured feishu-tools server must be preserved, found: {names:?}"
+        );
+        assert!(
+            names.contains(&"cua-driver".to_string()),
+            "unparseable/ambiguous mcp_servers row must not be deleted by bare name, found: {names:?}"
+        );
+        assert!(
+            !names.contains(&"plugin-managed-feishu".to_string()),
+            "plugin-owned legacy entry must not be imported, found: {names:?}"
+        );
+        assert!(
+            !names.contains(&"stale-owner-plugin".to_string()),
+            "ownerPluginId-tagged row must be cleaned up, found: {names:?}"
+        );
+        assert!(
+            !names.contains(&"stale-source-plugin".to_string()),
+            "source=plugin row must be cleaned up, found: {names:?}"
+        );
+    }
 }

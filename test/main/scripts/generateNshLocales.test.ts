@@ -64,4 +64,44 @@ describe('generate-nsh-locales', () => {
 
     expect(() => generateNshLocales({ i18nRoot: srcRoot, outRoot, check: true })).not.toThrow()
   })
+
+  it('passes --check when checked-out locale files and index.ts use Windows CRLF endings', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'deepchat-nsh-locales-crlf-'))
+    tempDirs.push(root)
+    const srcRoot = path.join(root, 'src')
+    const outRoot = path.join(root, 'out')
+    fs.mkdirSync(path.join(srcRoot, 'en-US'), { recursive: true })
+    fs.writeFileSync(
+      path.join(srcRoot, 'en-US', 'common.json'),
+      '{\r\n  "greeting": "Hi {user}"\r\n}\r\n',
+      'utf8'
+    )
+    fs.writeFileSync(
+      path.join(srcRoot, 'en-US', 'index.ts'),
+      "const others = {\r\n  appName: 'DeepChat'\r\n}\r\n",
+      'utf8'
+    )
+
+    generateNshLocales({ i18nRoot: srcRoot, outRoot, check: false })
+
+    // Simulate Windows git checkout with core.autocrlf=true converting emitted files to CRLF.
+    for (const file of fs.readdirSync(outRoot)) {
+      const fullPath = path.join(outRoot, file)
+      const crlf = fs.readFileSync(fullPath, 'utf8').replace(/\n/g, '\r\n')
+      fs.writeFileSync(fullPath, crlf, 'utf8')
+    }
+
+    expect(() => generateNshLocales({ i18nRoot: srcRoot, outRoot, check: true })).not.toThrow()
+
+    // Real content drift must still fail --check even with CRLF endings.
+    const enPath = path.join(outRoot, 'en-US.json')
+    fs.writeFileSync(
+      enPath,
+      fs.readFileSync(enPath, 'utf8').replace('Hi %{user}', 'Drifted %{user}'),
+      'utf8'
+    )
+    expect(() => generateNshLocales({ i18nRoot: srcRoot, outRoot, check: true })).toThrow(
+      /Out-of-date locale file: en-US\.json/
+    )
+  })
 })

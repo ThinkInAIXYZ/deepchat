@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Lazu">
+  <rect x="8.5" y="8.5" width="13" height="13" fill="#111111" />
+  <rect x="8.5" y="25.5" width="13" height="13" fill="#111111" />
+  <rect x="8.5" y="42.5" width="13" height="13" fill="#111111" />
+  <rect x="25.5" y="42.5" width="13" height="13" fill="#111111" />
+  <rect x="42.5" y="42.5" width="13" height="13" fill="#111111" />
+  <rect x="25.5" y="25.5" width="13" height="13" fill="#B2B2B2" />
+  <rect x="42.5" y="8.5" width="13" height="13" fill="#3D3D3D" />
+</svg>

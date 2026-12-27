@@ -60,12 +60,12 @@
     "required": "Este campo é obrigatório."
   },
   "messageBlockQuestionRequest": {
-    "title": "Question",
-    "send": "Send",
-    "reject": "Reject",
-    "selected": "Selected",
-    "rejected": "Rejected",
-    "customPlaceholder": "Type your answer...",
-    "answerLabel": "Answer"
+    "title": "Pergunta",
+    "send": "Enviar",
+    "reject": "Rejeitar",
+    "selected": "Selecionado",
+    "rejected": "Rejeitado",
+    "customPlaceholder": "Digite sua resposta...",
+    "answerLabel": "Resposta"
   }
 }

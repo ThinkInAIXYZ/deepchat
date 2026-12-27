@@ -44,6 +44,8 @@ export function parsePackageArgs(argv) {
     signIdentity: null,
     notarize: false,
     requireInstaller: false,
+    requireHelpers: true,
+    allowMissingHelpers: false,
     skipPrereqs: false,
     skipDmg: false,
     dryRun: false
@@ -70,6 +72,12 @@ export function parsePackageArgs(argv) {
       opts.notarize = true
     } else if (arg === '--require-installer') {
       opts.requireInstaller = true
+    } else if (arg === '--require-helpers') {
+      opts.requireHelpers = true
+      opts.allowMissingHelpers = false
+    } else if (arg === '--allow-missing-helpers') {
+      opts.allowMissingHelpers = true
+      opts.requireHelpers = false
     } else if (arg === '--skip-prereqs') {
       opts.skipPrereqs = true
     } else if (arg === '--skip-dmg') {
@@ -79,6 +87,140 @@ export function parsePackageArgs(argv) {
     }
   }
   return opts
+}
+
+export function getRequiredComputerUseHelperSpec(target, arch) {
+  if (target === 'macos' && (arch === 'arm64' || arch === 'x64')) {
+    return {
+      pluginName: 'freefall',
+      osKey: 'darwin',
+      arch,
+      runtimeRelDir: path.join('runtime', 'darwin', arch),
+      helperAppRelPath: path.join('runtime', 'darwin', arch, 'DeepChat Freefall.app'),
+      helperRelPath: path.join(
+        'runtime',
+        'darwin',
+        arch,
+        'DeepChat Freefall.app',
+        'Contents',
+        'MacOS',
+        'deepchat-freefall'
+      ),
+      catalogRelPath: path.join('runtime', 'darwin', arch, 'tool-catalog.json'),
+      buildCommand: `pnpm run plugin:bundle -- --name freefall --platform darwin --arch ${arch}`
+    }
+  }
+  if (target === 'windows' && (arch === 'x64' || arch === 'arm64')) {
+    return {
+      pluginName: 'cua',
+      osKey: 'win32',
+      arch,
+      runtimeRelDir: path.join('runtime', 'win32', arch),
+      helperRelPath: path.join('runtime', 'win32', arch, 'cua-driver.exe'),
+      catalogRelPath: path.join('runtime', 'win32', arch, 'tool-catalog.json'),
+      buildCommand: `pnpm run plugin:bundle -- --name cua --platform win32 --arch ${arch}`
+    }
+  }
+  if (target === 'linux' && arch === 'x64') {
+    return {
+      pluginName: 'cua',
+      osKey: 'linux',
+      arch,
+      runtimeRelDir: path.join('runtime', 'linux', arch),
+      helperRelPath: path.join('runtime', 'linux', arch, 'cua-driver'),
+      catalogRelPath: path.join('runtime', 'linux', arch, 'tool-catalog.json'),
+      buildCommand: `pnpm run plugin:bundle -- --name cua --platform linux --arch ${arch}`
+    }
+  }
+  return null
+}
+
+function validateToolCatalogFile(catalogPath, issues) {
+  if (!fs.existsSync(catalogPath) || !fs.statSync(catalogPath).isFile()) {
+    issues.push(`Missing tool catalog: ${catalogPath}`)
+    return
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(catalogPath, 'utf8'))
+    if (!parsed || !Array.isArray(parsed.tools) || parsed.tools.length === 0) {
+      issues.push(`Invalid or empty tool catalog (missing tools array): ${catalogPath}`)
+    }
+  } catch (error) {
+    issues.push(
+      `Invalid JSON in tool catalog ${catalogPath}: ${error instanceof Error ? error.message : String(error)}`
+    )
+  }
+}
+
+export function assertComputerUseHelperReady(opts, repoRoot = REPO_ROOT) {
+  const spec = getRequiredComputerUseHelperSpec(opts.target, opts.arch)
+  if (!spec) {
+    return { required: false, spec: null }
+  }
+  const pluginDir = path.join(repoRoot, 'plugins', spec.pluginName)
+  const manifestPath = path.join(pluginDir, 'plugin.json')
+  const helperPath = path.join(pluginDir, spec.helperRelPath)
+  const catalogPath = path.join(pluginDir, spec.catalogRelPath)
+  const issues = []
+
+  if (!fs.existsSync(manifestPath) || !fs.statSync(manifestPath).isFile()) {
+    issues.push(`Missing plugin manifest: ${manifestPath}`)
+  }
+  if (!fs.existsSync(helperPath) || !fs.statSync(helperPath).isFile()) {
+    issues.push(`Missing computer-use helper binary: ${helperPath}`)
+  }
+  validateToolCatalogFile(catalogPath, issues)
+
+  if (issues.length > 0) {
+    throw new Error(
+      `Required computer-use helper/catalog is missing for ${opts.target}/${opts.arch} (${spec.pluginName}):\n` +
+        `${issues.map((issue) => `  - ${issue}`).join('\n')}\n` +
+        `Build it before packaging: ${spec.buildCommand}\n` +
+        `(For local development without helpers, pass --allow-missing-helpers.)`
+    )
+  }
+
+  return { required: true, spec, helperPath, catalogPath }
+}
+
+export function assertAssembledComputerUseHelper(coreDestDir, opts, appBundlePath = null) {
+  const spec = getRequiredComputerUseHelperSpec(opts.target, opts.arch)
+  if (!spec) {
+    return { required: false, spec: null }
+  }
+  const assembledPluginDir = path.join(coreDestDir, 'plugins', spec.pluginName)
+  const assembledHelperPath = path.join(assembledPluginDir, spec.helperRelPath)
+  const assembledCatalogPath = path.join(assembledPluginDir, spec.catalogRelPath)
+  const issues = []
+
+  if (!fs.existsSync(assembledHelperPath) || !fs.statSync(assembledHelperPath).isFile()) {
+    issues.push(`Assembled package is missing helper binary: ${assembledHelperPath}`)
+  }
+  validateToolCatalogFile(assembledCatalogPath, issues)
+
+  if (opts.target === 'macos' && appBundlePath) {
+    const appHelperBinary = path.join(
+      appBundlePath,
+      'Contents',
+      'Helpers',
+      'DeepChat Freefall.app',
+      'Contents',
+      'MacOS',
+      'deepchat-freefall'
+    )
+    if (!fs.existsSync(appHelperBinary) || !fs.statSync(appHelperBinary).isFile()) {
+      issues.push(`Assembled macOS bundle is missing helper app binary: ${appHelperBinary}`)
+    }
+  }
+
+  if (issues.length > 0) {
+    throw new Error(
+      `Packaged output is missing required computer-use helper/catalog for ${opts.target}/${opts.arch} (${spec.pluginName}):\n` +
+        issues.map((issue) => `  - ${issue}`).join('\n')
+    )
+  }
+
+  return { required: true, spec, assembledHelperPath, assembledCatalogPath }
 }
 
 function runStep(cmd, args, cwd = REPO_ROOT, options = {}) {
@@ -248,6 +390,12 @@ function assembleCoreAssets(coreDestDir, meta, opts) {
     fs.rmSync(gitkeep, { force: true })
   }
 
+  const bundledNodeRel =
+    opts.target === 'windows'
+      ? path.join('runtime', 'node', 'node.exe')
+      : path.join('runtime', 'node', 'bin', 'node')
+  const cliBundledNode = fs.existsSync(path.join(coreDestDir, bundledNodeRel))
+
   const provenance = {
     schemaVersion: 3,
     coreMode: 'native-rust-in-process',
@@ -257,6 +405,11 @@ function assembleCoreAssets(coreDestDir, meta, opts) {
     target: opts.target,
     arch: opts.arch,
     assembledAt: new Date().toISOString(),
+    cliRuntime: {
+      bundledNode: cliBundledNode,
+      requiresNodeWhenUnbundled: '>=20',
+      managedToolchainFallback: true
+    },
     assets: copied
   }
   fs.writeFileSync(
@@ -264,25 +417,45 @@ function assembleCoreAssets(coreDestDir, meta, opts) {
     `${JSON.stringify(provenance, null, 2)}\n`,
     'utf8'
   )
+  if (copied.cli && !cliBundledNode) {
+    console.log(
+      '[package-nsh] Note: desktop startup uses the in-process Rust core with zero bundled Node; ' +
+        'DeepChat CLI resolves bundled runtime/node, PATH, common install locations, or DeepChat ' +
+        'Settings -> Toolchains -> Node.js (Node.js >=20 required).'
+    )
+  }
   return provenance
 }
 
 function signMacOsInsideOut(appBundlePath, signIdentity) {
   const entitlements = path.join(REPO_ROOT, 'build', 'entitlements.mac.plist')
+  const freefallEntitlements = path.join(REPO_ROOT, 'plugins', 'freefall', 'build', 'entitlements.plist')
   const isAdHoc = signIdentity === '-'
   const commonFlags = isAdHoc
     ? ['--force', '--sign', '-']
     : ['--force', '--options', 'runtime', '--timestamp', '--sign', signIdentity]
 
-  // 1. Sign nested Freefall helper if assembled (keep its entitlements when Developer ID signed)
-  const helperApp = path.join(appBundlePath, 'Contents', 'Helpers', 'DeepChat Freefall.app')
-  if (fs.existsSync(helperApp)) {
-    runStep('codesign', [...commonFlags, '--deep', helperApp])
+  const signHelperBundle = (bundlePath) => {
+    const helperFlags = [...commonFlags]
+    if (
+      path.basename(bundlePath) === 'DeepChat Freefall.app' &&
+      fs.existsSync(freefallEntitlements)
+    ) {
+      helperFlags.push('--entitlements', freefallEntitlements)
+    }
+    runStep('codesign', [...helperFlags, '--deep', bundlePath])
   }
 
-  // 2. Sign any Mach-O executables/dylibs/.node addons under Contents/Resources/core
+  // 1. Sign nested Freefall helper if assembled (keep its entitlements)
+  const helperApp = path.join(appBundlePath, 'Contents', 'Helpers', 'DeepChat Freefall.app')
+  if (fs.existsSync(helperApp)) {
+    signHelperBundle(helperApp)
+  }
+
+  // 2. Sign any nested .app bundles and Mach-O executables/dylibs/.node addons under Contents/Resources/core
   const coreDir = path.join(appBundlePath, 'Contents', 'Resources', 'core')
   if (fs.existsSync(coreDir)) {
+    const nestedAppBundles = []
     const nativeFiles = []
     const walk = (dir) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -290,13 +463,20 @@ function signMacOsInsideOut(appBundlePath, signIdentity) {
         if (entry.isSymbolicLink()) {
           fs.rmSync(full, { force: true })
         } else if (entry.isDirectory()) {
-          walk(full)
+          if (entry.name.endsWith('.app')) {
+            nestedAppBundles.push(full)
+          } else {
+            walk(full)
+          }
         } else if (/\.(dylib|node|so)$/i.test(entry.name) || isMachOBinary(full)) {
           nativeFiles.push(full)
         }
       }
     }
     walk(coreDir)
+    for (const nestedApp of nestedAppBundles) {
+      signHelperBundle(nestedApp)
+    }
     for (const file of nativeFiles) {
       runStep('codesign', [...commonFlags, file])
     }
@@ -401,6 +581,18 @@ export function buildPackagePlan(opts) {
     target: opts.target,
     arch: opts.arch,
     nshArch,
+    requireHelpers: !opts.allowMissingHelpers,
+    requiredComputerUseHelper: getRequiredComputerUseHelperSpec(opts.target, opts.arch),
+    cliRuntimeRequirement: {
+      desktopRequiresBundledNode: false,
+      cliRequiresNode: '>=20',
+      resolutionOrder: [
+        'bundled runtime/node',
+        'PATH',
+        'DeepChat managed Node toolchain',
+        'common system/version-manager install paths'
+      ]
+    },
     nshPackageArgs: [
       'package',
       NSH_APP_DIR,
@@ -425,6 +617,10 @@ async function main() {
   if (opts.dryRun) {
     console.log(JSON.stringify(plan, null, 2))
     return
+  }
+
+  if (!opts.allowMissingHelpers) {
+    assertComputerUseHelperReady(opts, REPO_ROOT)
   }
 
   fs.mkdirSync(opts.outDir, { recursive: true })
@@ -483,6 +679,10 @@ async function main() {
       runStep('ditto', [freefallHelperSrc, destHelper])
     }
 
+    if (!opts.allowMissingHelpers) {
+      assertAssembledComputerUseHelper(coreDest, opts, appBundle)
+    }
+
     if (opts.signIdentity) {
       signMacOsInsideOut(appBundle, opts.signIdentity)
     }
@@ -531,6 +731,9 @@ async function main() {
 
     console.log(`[package-nsh] macOS artifacts ready in ${opts.outDir}`)
   } else if (opts.target === 'windows') {
+    if (!opts.allowMissingHelpers) {
+      assertAssembledComputerUseHelper(coreDest, opts)
+    }
     const appDir = path.join(opts.outDir, plan.meta.name)
     // 1. Repack NSH Windows update archive WITH `core/` assets included!
     const nshZipName = `${plan.meta.name}-${plan.meta.version}-windows-${plan.nshArch}.zip`
@@ -577,6 +780,9 @@ async function main() {
       console.warn('[package-nsh] makensis not found; skipped Windows NSIS .exe generation.')
     }
   } else if (opts.target === 'linux') {
+    if (!opts.allowMissingHelpers) {
+      assertAssembledComputerUseHelper(coreDest, opts)
+    }
     const appDir = path.join(opts.outDir, plan.meta.name)
     // 1. Repack NSH Linux update archive WITH `core/` assets included!
     const nshTarName = `${plan.meta.name}-${plan.meta.version}-linux-${plan.nshArch}.tar.gz`

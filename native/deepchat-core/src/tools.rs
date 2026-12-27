@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 const MAX_EXEC_OUTPUT_BYTES: usize = 1024 * 1024;
@@ -319,7 +319,7 @@ pub struct ToolsAndToolchainsService {
     pending_approvals: Arc<Mutex<HashMap<String, oneshot::Sender<ApprovalDecision>>>>,
     active_pids: Arc<Mutex<HashMap<String, u32>>>,
     install_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
-    install_in_flight: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
+    install_in_flight: Arc<Mutex<HashMap<String, watch::Sender<Option<Result<Value, String>>>>>>,
     install_progress: Arc<Mutex<HashMap<String, Value>>>,
     demanded_missing: Arc<Mutex<HashMap<String, String>>>,
     probe_cache: Arc<Mutex<HashMap<PathBuf, CachedProbe>>>,
@@ -2121,163 +2121,209 @@ impl ToolsAndToolchainsService {
         Ok(())
     }
 
-    async fn install_managed_toolchain(
+    async fn run_coalesced_toolchain_install<F, Fut>(
         &self,
         kind: &str,
-        is_repair: bool,
-    ) -> Result<Value, String> {
-        // Per-kind in-flight coalescing guard: wait if another install for the same kind is running
-        let wait_notify = {
+        work: F,
+    ) -> Result<Value, String>
+    where
+        F: FnOnce(CancellationToken) -> Fut,
+        Fut: Future<Output = Result<Value, String>>,
+    {
+        // Per-kind in-flight coalescing guard: register waiter subscription UNDER the mutex lock
+        // before releasing it so a fast completion can never lose a wakeup, and deliver the exact
+        // terminal Result<Value, String> (success, error, or cancellation) to all waiting callers.
+        let (wait_rx, cancel_opt) = {
             let mut g = self
                 .install_in_flight
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if let Some(existing) = g.get(kind) {
-                Some(Arc::clone(existing))
+            if let Some(existing_tx) = g.get(kind) {
+                (Some(existing_tx.subscribe()), None)
             } else {
-                g.insert(kind.to_string(), Arc::new(Notify::new()));
-                None
+                let (tx, _rx) = watch::channel::<Option<Result<Value, String>>>(None);
+                g.insert(kind.to_string(), tx);
+                let cancel = CancellationToken::new();
+                if let Ok(mut cg) = self.install_cancels.lock() {
+                    cg.insert(kind.to_string(), cancel.clone());
+                }
+                (None, Some(cancel))
             }
         };
-        if let Some(notify) = wait_notify {
-            notify.notified().await;
-            return Ok(json!({
-                "status": "ok",
-                "state": self.load_public_toolchain_state(),
-            }));
+
+        if let Some(mut rx) = wait_rx {
+            loop {
+                if let Some(res) = rx.borrow().clone() {
+                    return res;
+                }
+                if rx.changed().await.is_err() {
+                    if let Some(res) = rx.borrow().clone() {
+                        return res;
+                    }
+                    return Err(format!(
+                        "Toolchain install for `{kind}` terminated unexpectedly"
+                    ));
+                }
+            }
         }
 
         struct InFlightCleanup {
             kind: String,
-            in_flight: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
+            in_flight: Arc<Mutex<HashMap<String, watch::Sender<Option<Result<Value, String>>>>>>,
             cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
+            terminal_result: Option<Result<Value, String>>,
+        }
+        impl InFlightCleanup {
+            fn finish(mut self, res: Result<Value, String>) -> Result<Value, String> {
+                self.terminal_result = Some(res.clone());
+                drop(self);
+                res
+            }
         }
         impl Drop for InFlightCleanup {
             fn drop(&mut self) {
                 if let Ok(mut g) = self.cancels.lock() {
                     g.remove(&self.kind);
                 }
-                if let Ok(mut g) = self.in_flight.lock() {
-                    if let Some(n) = g.remove(&self.kind) {
-                        n.notify_waiters();
-                    }
+                let removed = self
+                    .in_flight
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&self.kind);
+                if let Some(tx) = removed {
+                    let result = self.terminal_result.take().unwrap_or_else(|| {
+                        Err(format!(
+                            "Toolchain install for `{}` was aborted before completion",
+                            self.kind
+                        ))
+                    });
+                    let _ = tx.send_replace(Some(result));
                 }
             }
         }
-        let _guard = InFlightCleanup {
+
+        let guard = InFlightCleanup {
             kind: kind.to_string(),
             in_flight: Arc::clone(&self.install_in_flight),
             cancels: Arc::clone(&self.install_cancels),
+            terminal_result: None,
         };
+        let cancel = cancel_opt.unwrap_or_default();
+        let res = work(cancel).await;
+        guard.finish(res)
+    }
 
-        let cancel = CancellationToken::new();
-        if let Ok(mut g) = self.install_cancels.lock() {
-            g.insert(kind.to_string(), cancel.clone());
-        }
+    async fn install_managed_toolchain(
+        &self,
+        kind: &str,
+        is_repair: bool,
+    ) -> Result<Value, String> {
+        self.run_coalesced_toolchain_install(kind, |cancel| async move {
+            let catalog = self.load_runtime_versions();
+            let artifact = match catalog.resolve_artifact(
+                kind,
+                current_toolchain_platform(),
+                current_toolchain_arch(),
+            ) {
+                Ok(a) => a,
+                Err(err) => {
+                    self.set_install_progress(kind, "idle", 0, None, Some(err.reason));
+                    return Err(err.message);
+                }
+            };
 
-        let catalog = self.load_runtime_versions();
-        let artifact = match catalog.resolve_artifact(
-            kind,
-            current_toolchain_platform(),
-            current_toolchain_arch(),
-        ) {
-            Ok(a) => a,
-            Err(err) => {
-                self.set_install_progress(kind, "idle", 0, None, Some(err.reason));
-                return Err(err.message);
-            }
-        };
+            let staging_dir = match self.download_staging_dir(kind, &artifact.version) {
+                Ok(d) => d,
+                Err(err) => {
+                    self.set_install_progress(kind, "idle", 0, None, Some(err.reason));
+                    return Err(err.message);
+                }
+            };
+            let archive_path = staging_dir.join(&artifact.filename);
 
-        let staging_dir = match self.download_staging_dir(kind, &artifact.version) {
-            Ok(d) => d,
-            Err(err) => {
-                self.set_install_progress(kind, "idle", 0, None, Some(err.reason));
-                return Err(err.message);
-            }
-        };
-        let archive_path = staging_dir.join(&artifact.filename);
+            let result: Result<(), ToolchainDownloadErr> = async {
+                self.set_install_progress(kind, "probing", 0, None, None);
+                let urls = self.select_download_urls(&artifact, &cancel).await?;
 
-        let result: Result<(), ToolchainDownloadErr> = async {
-            self.set_install_progress(kind, "probing", 0, None, None);
-            let urls = self.select_download_urls(&artifact, &cancel).await?;
-
-            let mut last_err: Option<ToolchainDownloadErr> = None;
-            let mut downloaded = false;
-            for (idx, url) in urls.iter().enumerate() {
-                let force = is_repair || idx > 0;
-                match self
-                    .download_verified_archive(
-                        kind,
-                        url,
-                        &archive_path,
-                        &artifact.archive_sha256,
-                        force,
-                        &cancel,
-                    )
-                    .await
-                {
-                    Ok(()) => {
-                        downloaded = true;
-                        break;
-                    }
-                    Err(e) => {
-                        let stop = matches!(e.reason, "cancelled" | "disk");
-                        last_err = Some(e);
-                        if stop {
+                let mut last_err: Option<ToolchainDownloadErr> = None;
+                let mut downloaded = false;
+                for (idx, url) in urls.iter().enumerate() {
+                    let force = is_repair || idx > 0;
+                    match self
+                        .download_verified_archive(
+                            kind,
+                            url,
+                            &archive_path,
+                            &artifact.archive_sha256,
+                            force,
+                            &cancel,
+                        )
+                        .await
+                    {
+                        Ok(()) => {
+                            downloaded = true;
                             break;
+                        }
+                        Err(e) => {
+                            let stop = matches!(e.reason, "cancelled" | "disk");
+                            last_err = Some(e);
+                            if stop {
+                                break;
+                            }
                         }
                     }
                 }
-            }
-            if !downloaded {
-                return Err(last_err.unwrap_or_else(|| {
-                    ToolchainDownloadErr::new("http", "Toolchain download failed")
-                }));
-            }
+                if !downloaded {
+                    return Err(last_err.unwrap_or_else(|| {
+                        ToolchainDownloadErr::new("http", "Toolchain download failed")
+                    }));
+                }
 
-            self.extract_and_activate_archive(
-                kind,
-                &artifact.version,
-                &artifact.filename,
-                &archive_path,
-                &staging_dir,
-                &cancel,
-            )
-            .await
-        }
-        .await;
-
-        match result {
-            Ok(()) => {
-                let state = self.write_kind_selection(
+                self.extract_and_activate_archive(
                     kind,
-                    StoredSelection {
-                        source: "managed".into(),
-                        version: Some(artifact.version.clone()),
-                        custom_path: None,
-                        explicit: true,
-                    },
-                );
-                self.clear_demanded_missing(kind);
-                self.set_install_progress(kind, "idle", 0, None, None);
-                self.spawn_background_gc();
-                Ok(json!({ "status": "ok", "state": state }))
+                    &artifact.version,
+                    &artifact.filename,
+                    &archive_path,
+                    &staging_dir,
+                    &cancel,
+                )
+                .await
             }
-            Err(err) => {
-                let _ = std::fs::remove_dir_all(staging_dir.join("extract"));
-                if err.reason == "cancelled" {
+            .await;
+
+            match result {
+                Ok(()) => {
+                    let state = self.write_kind_selection(
+                        kind,
+                        StoredSelection {
+                            source: "managed".into(),
+                            version: Some(artifact.version.clone()),
+                            custom_path: None,
+                            explicit: true,
+                        },
+                    );
+                    self.clear_demanded_missing(kind);
                     self.set_install_progress(kind, "idle", 0, None, None);
-                    Ok(json!({
-                        "status": "cancelled",
-                        "reason": "cancelled",
-                        "state": self.load_public_toolchain_state(),
-                    }))
-                } else {
-                    self.set_install_progress(kind, "idle", 0, None, Some(err.reason));
-                    Err(err.message)
+                    self.spawn_background_gc();
+                    Ok(json!({ "status": "ok", "state": state }))
+                }
+                Err(err) => {
+                    let _ = std::fs::remove_dir_all(staging_dir.join("extract"));
+                    if err.reason == "cancelled" {
+                        self.set_install_progress(kind, "idle", 0, None, None);
+                        Ok(json!({
+                            "status": "cancelled",
+                            "reason": "cancelled",
+                            "state": self.load_public_toolchain_state(),
+                        }))
+                    } else {
+                        self.set_install_progress(kind, "idle", 0, None, Some(err.reason));
+                        Err(err.message)
+                    }
                 }
             }
-        }
+        })
+        .await
     }
 
     fn spawn_background_gc(&self) {
@@ -5346,5 +5392,108 @@ mod tests {
         // Invalid SystemRoot and bare path-traversal names are rejected
         assert!(resolve_windows_program_with("cmd.exe", Some("relative"), None, |_| Ok(false)).is_err());
         assert!(resolve_windows_program_with("..\\evil.exe", Some("C:\\Windows"), None, |_| Ok(true)).is_err());
+    }
+
+    #[tokio::test]
+    async fn coalesced_toolchain_install_propagates_failure_cancellation_and_immediate_completion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = Arc::new(make_test_tools(tmp.path()));
+
+        // 1. Failure propagation: second caller receives the exact Err, never a false Ok
+        {
+            let started = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let svc1 = Arc::clone(&svc);
+            let started1 = Arc::clone(&started);
+            let release1 = Arc::clone(&release);
+            let leader = tokio::spawn(async move {
+                svc1.run_coalesced_toolchain_install("uv", |_cancel| async move {
+                    started1.notify_one();
+                    release1.notified().await;
+                    Err("checksum_mismatch: archive corrupted".to_string())
+                })
+                .await
+            });
+            started.notified().await;
+
+            let svc2 = Arc::clone(&svc);
+            let waiter = tokio::spawn(async move {
+                svc2.run_coalesced_toolchain_install("uv", |_cancel| async move {
+                    panic!("waiter must not execute work closure while leader is in flight")
+                })
+                .await
+            });
+            tokio::task::yield_now().await;
+            release.notify_one();
+
+            let (r1, r2) = tokio::time::timeout(Duration::from_secs(3), async {
+                (leader.await.unwrap(), waiter.await.unwrap())
+            })
+            .await
+            .expect("coalesced failure must not hang");
+            assert_eq!(r1.unwrap_err(), "checksum_mismatch: archive corrupted");
+            assert_eq!(r2.unwrap_err(), "checksum_mismatch: archive corrupted");
+        }
+
+        // 2. Cancellation propagation: second caller receives cancelled status, never false "ok"
+        {
+            let started = Arc::new(tokio::sync::Notify::new());
+            let svc1 = Arc::clone(&svc);
+            let started1 = Arc::clone(&started);
+            let leader = tokio::spawn(async move {
+                svc1.run_coalesced_toolchain_install("node", |cancel| async move {
+                    started1.notify_one();
+                    cancel.cancelled().await;
+                    Ok(json!({ "status": "cancelled", "reason": "cancelled" }))
+                })
+                .await
+            });
+            started.notified().await;
+
+            let svc2 = Arc::clone(&svc);
+            let waiter = tokio::spawn(async move {
+                svc2.run_coalesced_toolchain_install("node", |_cancel| async move {
+                    panic!("waiter must not run work")
+                })
+                .await
+            });
+            tokio::task::yield_now().await;
+
+            let cancel_res = svc
+                .handle_route("toolchains.cancelInstall", &json!({ "kind": "node" }))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(cancel_res["cancelled"], true);
+
+            let (r1, r2) = tokio::time::timeout(Duration::from_secs(3), async {
+                (leader.await.unwrap(), waiter.await.unwrap())
+            })
+            .await
+            .expect("coalesced cancellation must not hang");
+            assert_eq!(r1.unwrap()["status"], "cancelled");
+            assert_eq!(r2.unwrap()["status"], "cancelled");
+        }
+
+        // 3. Immediate completion race: waiter subscribes while leader completes immediately — must NEVER hang
+        {
+            for _ in 0..32 {
+                let svc1 = Arc::clone(&svc);
+                let svc2 = Arc::clone(&svc);
+                let (r1, r2) = tokio::time::timeout(Duration::from_secs(3), async {
+                    let f1 = svc1.run_coalesced_toolchain_install("cloudflared", |_cancel| async {
+                        Err("network unreachable".to_string())
+                    });
+                    let f2 = svc2.run_coalesced_toolchain_install("cloudflared", |_cancel| async {
+                        Err("network unreachable".to_string())
+                    });
+                    tokio::join!(f1, f2)
+                })
+                .await
+                .expect("immediate completion race must never hang");
+                assert_eq!(r1.unwrap_err(), "network unreachable");
+                assert_eq!(r2.unwrap_err(), "network unreachable");
+            }
+        }
     }
 }

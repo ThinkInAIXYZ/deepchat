@@ -1,7 +1,7 @@
 {
   "name": "DeepChat",
   "id": "com.wefonk.deepchat",
-  "version": "1.2.1-beta.7",
+  "version": "1.2.1-beta.8",
   "build": 1,
   "entry": "App.tsx",
   "theme": "theme.json",
