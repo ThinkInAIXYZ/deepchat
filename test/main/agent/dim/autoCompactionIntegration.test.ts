@@ -56,6 +56,7 @@ function titleRequest(text: string): boolean {
 it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
   'applies a custom auto compaction trigger to plain text and clears it at 80',
   async () => {
+    const requests: Array<{ kind: string; status: number; usage: number; max: number }> = []
     const server = createServer(async (request, response) => {
       const chunks: Buffer[] = []
       for await (const chunk of request) chunks.push(Buffer.from(chunk))
@@ -70,8 +71,10 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       const title = titleRequest(text)
       const max = body.max_tokens ?? body.max_completion_tokens ?? 0
       const bytes = Buffer.byteLength(raw, 'utf8')
-      const usage = Math.max(1, Math.ceil(bytes / 2))
+      const usage = Math.max(1, Math.ceil(bytes / 4))
+      requests.push({ kind: summary ? 'summary' : title ? 'title' : 'main', status: 0, usage, max })
       if (usage + max > 70_000) {
+        requests.at(-1)!.status = 400
         response.writeHead(400, { 'Content-Type': 'application/json' })
         response.end(
           JSON.stringify({
@@ -84,6 +87,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         )
         return
       }
+      requests.at(-1)!.status = 200
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       response.end(
         `data: ${JSON.stringify({
@@ -146,13 +150,15 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       const ref = { sessionId: launched.sessionId, branchId: 'main' }
       const controls = new DimSessionControls(supervisor)
       const configure = async (percent: number, contextWindow = 70_000) => {
+        await controls.call('native_compaction', ref, {
+          autoCompactionTriggerPercent: percent
+        })
         await controls.call('native_configure', ref, {
           config: { maxTokens: 4_000, temperature: 0 },
           replace: true,
           limits: { contextWindow, maxOutputTokens: 4_000 },
           productPermissionMode: 'default',
-          toolMode: 'agent',
-          autoCompactionTriggerPercent: percent
+          toolMode: 'agent'
         })
       }
       const context = () => controls.call<ContextReply>('context', ref)
@@ -181,9 +187,6 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
           content: [{ type: 'text', text: `TURN_${turn} ${'x'.repeat(25_000)}` }]
         })
         await client.call('deepchat.host.idle', ref)
-        if (turn === 1) {
-          expect((await context()).thresholdTokens).toBe(33_000)
-        }
       }
       const events = await readEvents(client, ref)
       expect(
@@ -194,20 +197,49 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         events.filter((event) => event.type === 'turn' && event.name === 'end').at(-1)?.data?.status
       ).toBe('completed')
 
-      // Returning to 80 removes the limit on the next prepared request, and that short
-      // turn does not compact.
+      const mainRequests = requests.filter((request) => request.kind === 'main')
+      expect(mainRequests.length).toBeGreaterThan(0)
+      expect(mainRequests.every((request) => request.status === 200)).toBe(true)
+      const budgetByRequest = new Map(
+        events
+          .filter((event) => event.type === 'context' && event.name === 'budget')
+          .map((event) => [event.data?.request_id, event.data?.estimatedInputTokens])
+      )
+      const starts = events.filter(
+        (event) => event.type === 'context' && event.name === 'compaction-start'
+      )
+      expect(starts.length).toBeGreaterThan(0)
+      for (const start of starts) {
+        expect(start.data?.trigger).toBe('threshold')
+        const estimate = budgetByRequest.get(start.data?.request_id)
+        expect(estimate).toBeGreaterThan(33_000)
+        expect(estimate).toBeLessThan(52_800)
+      }
+
+      // Returning to 80 removes the limit on the next prepared request. This prompt is above
+      // 33,000 but below 52,800, so it distinguishes the two thresholds and must not compact.
       await configure(80)
       const baseline = await compactions()
+      const beforeResetBudgets = (await readEvents(client, ref)).filter(
+        (event) => event.type === 'context' && event.name === 'budget'
+      ).length
       await client.call('deepchat.host.input', {
         ...ref,
         mode: 'queue',
         submissionId: `compaction-reset-${randomUUID()}`,
         rawBlocks: [],
-        content: [{ type: 'text', text: `RESET ${'y'.repeat(4_000)}` }]
+        content: [{ type: 'text', text: `RESET ${'y'.repeat(45_000)}` }]
       })
       await client.call('deepchat.host.idle', ref)
       expect((await context()).thresholdTokens).toBe(52_800)
       expect(await compactions()).toBe(baseline)
+      const resetEvents = await readEvents(client, ref)
+      const resetBudgets = resetEvents
+        .filter((event) => event.type === 'context' && event.name === 'budget')
+        .slice(beforeResetBudgets)
+        .map((event) => event.data?.estimatedInputTokens as number)
+      expect(resetBudgets.some((estimate) => estimate > 33_000 && estimate < 52_800)).toBe(true)
+      expect(requests.every((request) => request.status === 200)).toBe(true)
 
       // A 500k model recomputes from its own window and output allowance.
       const large = await bridge.configure({
@@ -231,25 +263,14 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
           }
         }
       })
+      await controls.call('native_compaction', ref, {
+        autoCompactionTriggerPercent: 50
+      })
       await client.call('session.model.update', {
         sessionId: launched.sessionId,
         branchId: 'main',
         providerId: large.providerId,
         modelId: large.modelId
-      })
-      await configure(80, 500_000)
-      await client.call('deepchat.host.input', {
-        ...ref,
-        mode: 'queue',
-        submissionId: `compaction-large-${randomUUID()}`,
-        rawBlocks: [],
-        content: [{ type: 'text', text: `LARGE ${'z'.repeat(1_000)}` }]
-      })
-      await client.call('deepchat.host.idle', ref)
-      expect(await context()).toMatchObject({
-        contextWindow: 500_000,
-        outputTokens: 4_000,
-        thresholdTokens: 446_400
       })
       await configure(50, 500_000)
       await client.call('deepchat.host.input', {

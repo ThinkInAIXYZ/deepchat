@@ -250,7 +250,7 @@ describe('AgentSettings DeepChat mutations', () => {
       config: {
         disabledAgentTools: [...DEFAULT_DISABLED_AGENT_TOOLS],
         autoCompactionEnabled: false,
-        autoCompactionTriggerThreshold: 65,
+        autoCompactionTriggerThreshold: 63,
         autoCompactionRetainRecentPairs: 4
       }
     })
@@ -260,11 +260,28 @@ describe('AgentSettings DeepChat mutations', () => {
         systemPrompt: 'Concise.',
         disabledAgentTools: [],
         autoCompactionEnabled: true,
-        autoCompactionTriggerThreshold: 75,
+        autoCompactionTriggerThreshold: 73,
         autoCompactionRetainRecentPairs: 7
       }
     })
     expect(notifyAgentCatalogChanged).toHaveBeenCalledTimes(2)
+  })
+
+  it('defaults an invalid imported global threshold when creating an Agent', async () => {
+    const createDeepChatAgent = vi.fn((input: CreateDeepChatAgentInput) => input)
+    const settings = Object.assign(Object.create(AgentSettings.prototype), {
+      settings: {
+        get: vi.fn((key: string) => (key === 'autoCompactionTriggerThreshold' ? 4 : undefined))
+      },
+      repository: { createDeepChatAgent },
+      notifyAgentCatalogChanged: vi.fn()
+    }) as AgentSettings
+
+    await settings.createDeepChatAgent({ name: 'Imported default' })
+    expect(createDeepChatAgent).toHaveBeenCalledWith({
+      name: 'Imported default',
+      config: expect.objectContaining({ autoCompactionTriggerThreshold: 80 })
+    })
   })
 
   const createCleanupDebtStore = (initial: string[] = []) => {
@@ -349,24 +366,6 @@ describe('AgentSettings DeepChat mutations', () => {
     await expect(
       settings.updateDeepChatAgent('writer', { config: { memoryEnabled: true } })
     ).resolves.toEqual({ id: 'writer' })
-  })
-
-  it('refreshes open sessions only when the auto compaction trigger changes', async () => {
-    const refreshAgentSessions = vi.fn(async () => {})
-    const settings = Object.assign(Object.create(AgentSettings.prototype), {
-      repository: { updateDeepChatAgent: vi.fn(() => ({ id: 'writer' })) },
-      events: { refreshAgentSessions },
-      notifyMemoryConfigChanged: vi.fn(),
-      notifyAgentCatalogChanged: vi.fn()
-    }) as AgentSettings
-
-    await settings.updateDeepChatAgent('writer', {
-      config: { autoCompactionTriggerThreshold: 50 }
-    })
-    await settings.updateDeepChatAgent('writer', { config: { memoryEnabled: true } })
-
-    expect(refreshAgentSessions).toHaveBeenCalledOnce()
-    expect(refreshAgentSessions).toHaveBeenCalledWith('writer')
   })
 })
 

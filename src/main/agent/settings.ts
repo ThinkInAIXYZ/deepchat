@@ -60,7 +60,6 @@ export interface AgentSettingsEvents {
   publishCatalogChanged(agentIds?: string[]): void
   publishAcpModelsChanged(): void
   publishSessionsUpdated(): void
-  refreshAgentSessions?(agentId: string): Promise<void>
 }
 
 export interface AgentSkillMigrationSettingsPort {
@@ -150,13 +149,6 @@ const hasMemoryMaintenanceTriggerConfigUpdate = (
     Object.prototype.hasOwnProperty.call(updates, key)
   )
 }
-
-const hasAutoCompactionTriggerConfigUpdate = (
-  updates: Partial<DeepChatAgentConfig> | null | undefined
-): boolean =>
-  Boolean(
-    updates && Object.prototype.hasOwnProperty.call(updates, 'autoCompactionTriggerThreshold')
-  )
 
 const normalizeModelSelection = (value: unknown): ModelSelection | null => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
@@ -523,9 +515,6 @@ export class AgentSettings implements AgentSettingsPort {
       if (hasMemoryMaintenanceTriggerConfigUpdate(updates.config)) {
         this.publishMemoryConfigChanged(agentId)
       }
-      if (hasAutoCompactionTriggerConfigUpdate(updates.config)) {
-        this.refreshAgentSessions(agentId)
-      }
       this.notifyAgentCatalogChanged()
     }
     return updated
@@ -889,14 +878,6 @@ export class AgentSettings implements AgentSettingsPort {
     } catch (error) {
       logger.warn(`[AgentSettings] Memory config callback failed: ${String(error)}`)
     }
-  }
-
-  private refreshAgentSessions(agentId: string): void {
-    const refresh = this.events.refreshAgentSessions
-    if (!refresh) return
-    void refresh(agentId).catch((error) => {
-      logger.warn(`[AgentSettings] Auto compaction refresh failed for ${agentId}`, { error })
-    })
   }
 
   private getRegistryAgentOrThrow(agentId: string): AcpRegistryAgent {

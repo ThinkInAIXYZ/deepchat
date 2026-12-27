@@ -7,7 +7,9 @@ use dim_agent_capabilities::{
     timeline_tree::TreeCommands,
 };
 use dim_agent_runtime::{AgentBuilder, ConfigureOutcome, ConfigureUpdate, Names, SessionConfig};
-use dim_agent_types::{AnthropicThinkingType, ModelConfig, ModelId, ModelSelection};
+use dim_agent_types::{
+    AnthropicThinkingType, ModelConfig, ModelId, ModelSelection, RequestMetadata,
+};
 use rutis::Ctx;
 use rutis::host::{BoxFuture, CtxHost, DynPlugin, Effect, Key, TypeKey};
 use serde::Deserialize;
@@ -25,6 +27,55 @@ pub fn install(
             }),
     );
 }
+
+/// Forces ContextUsage to rebuild each branch's limits from the host store. The native usage
+/// configuration is only derived from branch configuration, so a Session-level trigger change
+/// otherwise leaves every branch's stored limits stale. `session_id` is the branch's real
+/// identity; toggling it does not carry the trigger or alter the provider request prefix.
+fn refresh_usage_default() -> bool {
+    true
+}
+
+async fn refresh_usage_branches(tree: &TreeCommands, session_id: &str) {
+    for info in tree.list() {
+        let Ok(branch) = tree.get(&info.id) else {
+            continue;
+        };
+        let Some(current) = branch
+            .get::<PromptSnapshot>()
+            .and_then(|state| state.configuration)
+        else {
+            continue;
+        };
+        let mut metadata = current.metadata.clone().unwrap_or_default();
+        metadata.session_id = None;
+        let model = |metadata: Option<RequestMetadata>| ModelSelection {
+            provider_id: current.provider_id.clone(),
+            model_id: current.model_id.clone(),
+            capability_snapshot: current.capability_snapshot.clone(),
+            config: current.config.clone(),
+            metadata,
+        };
+        if branch
+            .configure(ConfigureUpdate {
+                model: Some(model(None)),
+                ..Default::default()
+            })
+            .await
+            .is_err()
+        {
+            continue;
+        }
+        metadata.session_id = Some(session_id.to_owned());
+        let _ = branch
+            .configure(ConfigureUpdate {
+                model: Some(model(Some(metadata))),
+                ..Default::default()
+            })
+            .await;
+    }
+}
+
 struct Settings {
     tree: Key<TreeCommands>,
     methods: Key<SessionMethods>,
@@ -92,6 +143,11 @@ impl DynPlugin for Settings {
                         true,
                         Interruption::Report,
                     ),
+                    MethodDecl::new(
+                        "session.deepchat_native.compaction",
+                        true,
+                        Interruption::Report,
+                    ),
                 ],
                 Arc::new(move |call, cancel, _| {
                     let tree = tree.clone();
@@ -106,6 +162,36 @@ impl DynPlugin for Settings {
                             params: value,
                             ..
                         } = call;
+                        if method.ends_with(".compaction") {
+                            #[derive(Deserialize)]
+                            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                            struct CompactionParams {
+                                session_id: String,
+                                branch_id: String,
+                                auto_compaction_trigger_percent: f64,
+                                #[serde(default = "refresh_usage_default")]
+                                refresh_usage: bool,
+                            }
+                            let p: CompactionParams =
+                                crate::payload::decode(value, &files, &cancel).await?;
+                            if p.session_id.is_empty()
+                                || p.branch_id.is_empty()
+                                || !p.auto_compaction_trigger_percent.is_finite()
+                                || !(5.0..=95.0).contains(&p.auto_compaction_trigger_percent)
+                            {
+                                return Err(RpcError::invalid(
+                                    "Invalid auto compaction trigger percent",
+                                ));
+                            }
+                            let refresh = auto_compaction.set(
+                                &p.session_id,
+                                p.auto_compaction_trigger_percent,
+                            );
+                            if refresh && p.refresh_usage {
+                                refresh_usage_branches(&tree, &p.session_id).await;
+                            }
+                            return reply(json!({"applied": true}));
+                        }
                         #[derive(Deserialize)]
                         #[serde(rename_all = "camelCase", deny_unknown_fields)]
                         struct Params {
@@ -125,17 +211,8 @@ impl DynPlugin for Settings {
                             tool_mode: Option<String>,
                             #[serde(default)]
                             media_options: Option<Value>,
-                            #[serde(default)]
-                            auto_compaction_trigger_percent: Option<f64>,
                         }
                         let p: Params = crate::payload::decode(value, &files, &cancel).await?;
-                        if let Some(percent) = p.auto_compaction_trigger_percent {
-                            if !percent.is_finite() || !(5.0..=95.0).contains(&percent) {
-                                return Err(RpcError::invalid(
-                                    "Invalid auto compaction trigger percent",
-                                ));
-                            }
-                        }
                         let branch = tree.get(&p.branch_id)?;
                         if method.ends_with(".identity") {
                             return reply(json!({"cwd":creation.cwd,"tools":creation.tools,"excludedTools":creation.excluded_tools}));
@@ -209,6 +286,12 @@ impl DynPlugin for Settings {
                         };
                         let config = merge(base, patch)?;
                         let mut metadata = current.metadata;
+                        // This is the branch's real native Session identity, not a threshold
+                        // carrier: ContextUsage rebuilds its control request from this
+                        // configuration and needs the Session key to read the host store.
+                        metadata
+                            .get_or_insert_with(Default::default)
+                            .session_id = Some(p.session_id.clone());
                         if let Some(mode) = p.tool_mode {
                             if !["agent", "code", "minimal"].contains(&mode.as_str()) {
                                 return Err(RpcError::invalid("Invalid native tool mode"));
@@ -242,29 +325,6 @@ impl DynPlugin for Settings {
                                 .extensions
                                 .insert("deepchatPermissionMode".into(), json!(mode));
                         }
-                        // Keep the native Session identity in the typed configuration metadata. The
-                        // context-usage owner rebuilds a control request from this configuration,
-                        // so the per-session auto-compaction trigger remains visible there without
-                        // entering provider requests or hashed extensions. The default leaves the
-                        // configuration untouched.
-                        if let Some(percent) = p.auto_compaction_trigger_percent {
-                            if percent == crate::compaction::DEFAULT_TRIGGER_PERCENT {
-                                if let Some(metadata) = metadata.as_mut()
-                                    && metadata.run_id.as_deref().is_some_and(|value| {
-                                        value.starts_with("auto-compaction/v1:")
-                                    })
-                                {
-                                    metadata.run_id = None;
-                                }
-                            } else {
-                                let metadata = metadata.get_or_insert_with(Default::default);
-                                metadata.session_id = Some(p.session_id.clone());
-                                // A revision in the existing typed run id makes the next context
-                                // configuration observe the new effective threshold, so usage
-                                // calibration uses the same limits as the request.
-                                metadata.run_id = Some(crate::compaction::revision(percent));
-                            }
-                        }
                         let outcome = branch
                             .configure(ConfigureUpdate {
                                 model: Some(ModelSelection {
@@ -282,9 +342,6 @@ impl DynPlugin for Settings {
                                 "configuration_superseded",
                                 "Native configuration was superseded",
                             ));
-                        }
-                        if let Some(percent) = p.auto_compaction_trigger_percent {
-                            auto_compaction.set(&p.session_id, percent);
                         }
                         reply(json!({"adopted": true}))
                     })

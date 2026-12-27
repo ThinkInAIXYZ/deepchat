@@ -1130,19 +1130,11 @@ impl ResolveContextModel for MediaContext {
                 .resolve(request.clone(), cancel.clone())
                 .await?;
             let state = ready(&self.0)?;
-            let trigger = request.metadata.as_ref().and_then(|metadata| {
-                let stored = metadata
-                    .session_id
-                    .as_deref()
-                    .and_then(|session| state.auto_compaction.get(session));
-                match stored {
-                    Some(value) => value,
-                    None => metadata
-                        .run_id
-                        .as_deref()
-                        .and_then(crate::compaction::from_revision),
-                }
-            });
+            let trigger = request
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.session_id.as_deref())
+                .and_then(|session| state.auto_compaction.get(session));
             let model_id = ModelId {
                 provider_id: request.provider_id.clone(),
                 model_id: request.model_id.clone(),

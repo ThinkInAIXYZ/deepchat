@@ -66,10 +66,6 @@ export class DimSessionRuntime {
     }
   }
 
-  activeSessionIds(): string[] {
-    return [...this.readers.keys()]
-  }
-
   async submit(
     sessionId: string,
     content: JsonValue[],

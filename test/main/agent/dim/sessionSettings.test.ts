@@ -20,7 +20,7 @@ function createFixture(
   apiType: 'anthropic' | 'gemini',
   modelId: string,
   modelConfigOverrides: Partial<ModelConfig> = {},
-  autoCompactionPercent = 80
+  autoCompactionPercent: number | (() => number) = 80
 ) {
   const database = dimDatabase()
   databases.push(database)
@@ -101,7 +101,8 @@ function createFixture(
     models: catalog,
     controls: { call: controlsCall } as never,
     identity: async () => ({ name: 'Fixture', description: '', cwd: 'C:\\fixture' }),
-    autoCompactionPercent: async () => autoCompactionPercent,
+    autoCompactionPercent: async () =>
+      typeof autoCompactionPercent === 'function' ? autoCompactionPercent() : autoCompactionPercent,
     configurationChanged: async () => {}
   })
   return {
@@ -548,7 +549,32 @@ it('keeps an explicit model output when an expanded window is configured', async
   expect(fixture.latestConfigureConfig().maxTokens).toBe(4096)
 })
 
-it('passes the resolved auto compaction trigger to native configuration', async () => {
+it('reads the current auto compaction trigger on every prepare', async () => {
+  let percent = 50
+  const fixture = createFixture('anthropic', 'anthropic', 'claude-fable-5', {}, () => percent)
+  await fixture.sessionSettings.initSession('compaction-current', {
+    providerId: fixture.providerId,
+    modelId: 'claude-fable-5'
+  })
+  const binding = fixture.database.data.dimSessionBindingsTable.bind(
+    'compaction-current',
+    'native-compaction-current'
+  )
+  const latest = () =>
+    [...fixture.controlsCall.mock.calls]
+      .reverse()
+      .find(([operation]) => operation === 'native_compaction')?.[2] as
+      | { autoCompactionTriggerPercent: number }
+      | undefined
+
+  await fixture.sessionSettings.prepare(binding)
+  expect(latest()).toMatchObject({ autoCompactionTriggerPercent: 50 })
+  percent = 80
+  await fixture.sessionSettings.prepare(binding)
+  expect(latest()).toMatchObject({ autoCompactionTriggerPercent: 80 })
+})
+
+it('passes the resolved auto compaction trigger to the native store', async () => {
   const fixture = createFixture('anthropic', 'anthropic', 'claude-fable-5', {}, 50)
   await fixture.sessionSettings.initSession('compaction', {
     providerId: fixture.providerId,
@@ -559,5 +585,9 @@ it('passes the resolved auto compaction trigger to native configuration', async 
     'native-compaction'
   )
   await fixture.sessionSettings.prepare(binding)
-  expect(fixture.latestConfigureParams()).toMatchObject({ autoCompactionTriggerPercent: 50 })
+  const call = [...fixture.controlsCall.mock.calls]
+    .reverse()
+    .find(([operation]) => operation === 'native_compaction')
+  expect(call).toBeDefined()
+  expect(call![2]).toMatchObject({ autoCompactionTriggerPercent: 50 })
 })

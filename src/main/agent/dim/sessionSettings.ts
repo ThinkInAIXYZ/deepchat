@@ -95,6 +95,10 @@ export class DimSessionSettings {
     const row = this.require(sessionId)
     const generation = (await this.options.state.getGenerationSettings(sessionId))!
     const autoCompactionPercent = await this.options.autoCompactionPercent(sessionId)
+    await this.setAutoCompaction(
+      { sessionId: binding.dimSessionId, branchId: binding.branchId },
+      autoCompactionPercent
+    )
     currentScope()
     const identity = await this.options.identity(sessionId)
     const ref = { sessionId: binding.dimSessionId, branchId: binding.branchId }
@@ -143,10 +147,20 @@ export class DimSessionSettings {
       limits: { contextWindow: generation.contextLength, maxOutputTokens: generation.maxTokens },
       productPermissionMode: row.permission_mode,
       toolMode: identity.toolMode ?? 'agent',
-      mediaOptions,
-      autoCompactionTriggerPercent: autoCompactionPercent
+      mediaOptions
     })
     await this.adoptPermission(binding)
+  }
+
+  async setAutoCompaction(
+    ref: { sessionId: string; branchId: string },
+    autoCompactionPercent: number,
+    refreshUsage = true
+  ): Promise<void> {
+    await this.options.controls.call('native_compaction', ref, {
+      autoCompactionTriggerPercent: autoCompactionPercent,
+      ...(refreshUsage ? {} : { refreshUsage: false })
+    })
   }
 
   refreshToolPreferences(sessionId: string): Promise<void> {
@@ -245,7 +259,7 @@ export class DimSessionSettings {
       await this.refresh(sessionId)
     })
   }
-  async refresh(sessionId: string): Promise<void> {
+  private async refresh(sessionId: string): Promise<void> {
     const binding = this.options.database.dimSessionBindingsTable.get(sessionId)
     if (binding) await this.adopt(binding)
   }

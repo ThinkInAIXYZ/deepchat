@@ -978,11 +978,7 @@ export async function createMainProcessControl(dependencies: {
         publishDeepchatEvent('sessions.updated', {
           sessionIds: [],
           reason: 'list-refreshed'
-        }),
-      refreshAgentSessions: async (agentId) => {
-        if (!dimAgent) return
-        await dimAgent.refreshAgentSessions(agentId)
-      }
+        })
     },
     (agentId) => memoryService.cleanupDeletedAgentResources(agentId),
     async (agentId) => {
@@ -2474,10 +2470,29 @@ export async function createMainProcessControl(dependencies: {
       })
     : undefined
   if (dimPluginHooks) pluginService.contextHooks?.useNative(dimPluginHooks)
+  const resolveDimScope = async (
+    request: Parameters<DimScopes['context']>[0],
+    signal: AbortSignal
+  ) => {
+    const scope = await dimScopes.context(request, signal)
+    if (scope.ref.sessionId !== scope.binding.dimSessionId && dimAgent) {
+      const session = appSessionService.get(scope.binding.sessionId)
+      if (!session) throw new Error('Desktop session is unavailable')
+      const config = await agentSettings.resolveDeepChatAgentConfig(session.agentId)
+      void dimAgent
+        .setAutoCompaction(
+          scope.ref,
+          resolveAutoCompactionTriggerPercent(config.autoCompactionTriggerThreshold),
+          false
+        )
+        .catch(() => {})
+    }
+    return scope
+  }
   dimContext = new DimProductContext({
     database: sessionData.database,
     content: new DimContent(dimHost),
-    resolve: dimScopes.context,
+    resolve: resolveDimScope,
     authorize: authorizeDimScope,
     ownedPaths: async (sessionId, signal) => {
       signal.throwIfAborted()

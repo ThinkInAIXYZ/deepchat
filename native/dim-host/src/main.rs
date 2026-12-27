@@ -66,7 +66,8 @@ fn install(builder: &mut dim_agent_runtime::AgentBuilder) {
         },
     );
     media_files::install(builder);
-    let auto_compaction = std::sync::Arc::new(compaction::AutoCompactionTriggers::default());
+    let auto_compaction =
+        std::sync::Arc::new(compaction::AutoCompactionTriggers::load());
     media_chat::install(builder, auto_compaction.clone());
     settings::install(builder, auto_compaction.clone());
     context::install(builder);

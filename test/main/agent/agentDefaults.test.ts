@@ -26,11 +26,25 @@ describe('DeepChatDefaults', () => {
     defaults.setAutoCompactionRetainRecentPairs(0)
 
     expect(settings.set).toHaveBeenNthCalledWith(1, 'autoCompactionEnabled', false)
-    expect(settings.set).toHaveBeenNthCalledWith(2, 'autoCompactionTriggerThreshold', 85)
+    expect(settings.set).toHaveBeenNthCalledWith(2, 'autoCompactionTriggerThreshold', 83)
     expect(settings.set).toHaveBeenNthCalledWith(3, 'autoCompactionRetainRecentPairs', 1)
     expect(publishSettingChanged).toHaveBeenNthCalledWith(1, 'autoCompactionEnabled', false)
-    expect(publishSettingChanged).toHaveBeenNthCalledWith(2, 'autoCompactionTriggerThreshold', 85)
+    expect(publishSettingChanged).toHaveBeenNthCalledWith(2, 'autoCompactionTriggerThreshold', 83)
     expect(publishSettingChanged).toHaveBeenNthCalledWith(3, 'autoCompactionRetainRecentPairs', 1)
+  })
+
+  it('preserves legal stored percentages and defaults invalid or out-of-range legacy values', () => {
+    const legal = createDefaults({ autoCompactionTriggerThreshold: 82.5 })
+    expect(legal.defaults.getAutoCompactionTriggerThreshold()).toBe(82.5)
+    legal.defaults.setAutoCompactionTriggerThreshold(79)
+    expect(legal.settings.set).toHaveBeenLastCalledWith('autoCompactionTriggerThreshold', 79)
+    legal.defaults.setAutoCompactionTriggerThreshold(72)
+    expect(legal.settings.set).toHaveBeenLastCalledWith('autoCompactionTriggerThreshold', 72)
+
+    const invalid = createDefaults({ autoCompactionTriggerThreshold: 4 })
+    expect(invalid.defaults.getAutoCompactionTriggerThreshold()).toBe(80)
+    invalid.defaults.setAutoCompactionTriggerThreshold(96)
+    expect(invalid.settings.set).toHaveBeenLastCalledWith('autoCompactionTriggerThreshold', 80)
   })
 
   it('separates the system default from legal legacy percentages', () => {

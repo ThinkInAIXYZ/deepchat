@@ -23,6 +23,7 @@ export type DimSessionOperation =
   | 'native_settings'
   | 'native_identity'
   | 'native_configure'
+  | 'native_compaction'
 
 export class DimSessionControls {
   constructor(private readonly host: DimRuntimeSupervisor) {}

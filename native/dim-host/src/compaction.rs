@@ -1,7 +1,9 @@
 use dim_agent_capabilities::host::{ContextCounter, ContextModel};
 use dim_agent_types::ModelRequest;
+use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
     sync::{Arc, RwLock},
 };
 
@@ -15,24 +17,58 @@ const CAPACITY: usize = 256;
 
 #[derive(Default)]
 struct Entries {
-    values: HashMap<String, Option<f64>>,
+    values: HashMap<String, f64>,
     order: VecDeque<String>,
+    seen: HashSet<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Persisted {
+    version: u32,
+    entries: Vec<(String, f64)>,
 }
 
 /// Per-Session trigger percentages supplied by the product. The value is a percentage of the
 /// effective input budget (context window minus output allowance); the native threshold still
-/// wins when it is earlier.
-#[derive(Default)]
+/// wins when it is earlier. The store is process-owned and keyed by the native Session id, so a
+/// desktop Session's branches and delegated child Sessions follow the value last written for
+/// that owner. It is persisted outside Timeline request metadata so a host restart does not
+/// resurrect an old branch's superseded value.
 pub(crate) struct AutoCompactionTriggers {
     entries: RwLock<Entries>,
+    path: Option<PathBuf>,
 }
 
 impl AutoCompactionTriggers {
+    pub(crate) fn load() -> Self {
+        let path = persistence_path();
+        let entries = path
+            .as_ref()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice::<Persisted>(&bytes).ok())
+            .filter(|persisted| persisted.version == 1)
+            .map(entries_from_persisted)
+            .unwrap_or_default();
+        Self {
+            entries: RwLock::new(entries),
+            path,
+        }
+    }
+
     /// Stores a custom trigger, or removes the override when the product default is selected.
-    pub(crate) fn set(&self, session: &str, percent: f64) {
+    /// Returns whether ContextUsage must rebuild its branch limits: the value changed, or this
+    /// host process has not yet seen this Session (a restart may have left persisted stale limits).
+    pub(crate) fn set(&self, session: &str, percent: f64) -> bool {
         let mut entries = self.entries.write().unwrap();
-        let value = (percent != DEFAULT_TRIGGER_PERCENT).then_some(percent);
-        if entries.values.insert(session.to_owned(), value).is_none() {
+        let next = (percent != DEFAULT_TRIGGER_PERCENT).then_some(percent);
+        let previous = entries.values.get(session).copied();
+        let first = entries.seen.insert(session.to_owned());
+        if next.is_none() {
+            entries.values.remove(session);
+            entries.order.retain(|entry| entry != session);
+        } else {
+            entries.values.insert(session.to_owned(), percent);
+            entries.order.retain(|entry| entry != session);
             entries.order.push_back(session.to_owned());
             while entries.order.len() > CAPACITY {
                 if let Some(oldest) = entries.order.pop_front() {
@@ -40,11 +76,18 @@ impl AutoCompactionTriggers {
                 }
             }
         }
+        if entries.seen.len() > CAPACITY * 4 {
+            entries.seen.clear();
+        }
+        let changed = previous != next;
+        if changed {
+            persist(self.path.as_deref(), &entries);
+        }
+        first || changed
     }
 
-    /// The override for one Session, if this host still remembers it. `Some(None)` means the
-    /// Session was explicitly configured with the native default.
-    pub(crate) fn get(&self, session: &str) -> Option<Option<f64>> {
+    /// The override for one Session, if this host still remembers it.
+    pub(crate) fn get(&self, session: &str) -> Option<f64> {
         self.entries.read().unwrap().values.get(session).copied()
     }
 
@@ -54,19 +97,55 @@ impl AutoCompactionTriggers {
     }
 }
 
-/// A revision carried in the existing typed run id. It lets a restarted or evicted host recover
-/// the Session's trigger from the persisted native configuration.
-pub(crate) fn revision(percent: f64) -> String {
-    format!("auto-compaction/v1:{percent}")
+fn entries_from_persisted(persisted: Persisted) -> Entries {
+    let mut entries = Entries::default();
+    for (session, percent) in persisted.entries {
+        if session.is_empty()
+            || !percent.is_finite()
+            || !(5.0..=95.0).contains(&percent)
+            || percent == DEFAULT_TRIGGER_PERCENT
+            || entries.values.contains_key(&session)
+        {
+            continue;
+        }
+        entries.values.insert(session.clone(), percent);
+        entries.order.push_back(session);
+        if entries.values.len() == CAPACITY {
+            break;
+        }
+    }
+    entries
 }
 
-pub(crate) fn from_revision(value: &str) -> Option<f64> {
-    let percent = value
-        .strip_prefix("auto-compaction/v1:")?
-        .parse::<f64>()
-        .ok()?;
-    (percent.is_finite() && (5.0..=95.0).contains(&percent) && percent != DEFAULT_TRIGGER_PERCENT)
-        .then_some(percent)
+fn persistence_path() -> Option<PathBuf> {
+    let home = crate::PAYLOAD_ROOT.get()?.parent()?;
+    Some(home.join("deepchat-auto-compaction.json"))
+}
+
+fn persist(path: Option<&std::path::Path>, entries: &Entries) {
+    let Some(path) = path else {
+        return;
+    };
+    let persisted = Persisted {
+        version: 1,
+        entries: entries
+            .order
+            .iter()
+            .filter_map(|session| {
+                entries
+                    .values
+                    .get(session)
+                    .map(|percent| (session.clone(), *percent))
+            })
+            .collect(),
+    };
+    let Ok(bytes) = serde_json::to_vec(&persisted) else {
+        return;
+    };
+    let temporary = path.with_extension("json.tmp");
+    if std::fs::write(&temporary, bytes).is_ok() {
+        let _ = std::fs::rename(temporary, path);
+    }
 }
 
 /// Wraps a native context model so that a custom product trigger can only move the automatic
@@ -140,6 +219,13 @@ mod tests {
         })
     }
 
+    fn store() -> AutoCompactionTriggers {
+        AutoCompactionTriggers {
+            entries: RwLock::new(Entries::default()),
+            path: None,
+        }
+    }
+
     #[test]
     fn default_and_absent_leave_the_native_threshold() {
         let base = facts(1_000_000.0, 8_000.0, 892_800.0);
@@ -172,13 +258,13 @@ mod tests {
 
     #[test]
     fn trigger_store_clears_defaults_and_evicts_oldest_sessions() {
-        let store = AutoCompactionTriggers::default();
+        let store = store();
         store.set("a", 50.0);
         store.set("b", 25.0);
-        assert_eq!(store.get("a"), Some(Some(50.0)));
+        assert_eq!(store.get("a"), Some(50.0));
         store.set("a", DEFAULT_TRIGGER_PERCENT);
-        assert_eq!(store.get("a"), Some(None));
-        assert_eq!(store.len(), 2);
+        assert_eq!(store.get("a"), None);
+        assert_eq!(store.len(), 1);
         for index in 0..CAPACITY {
             store.set(&format!("session-{index}"), 50.0);
         }
@@ -187,14 +273,19 @@ mod tests {
     }
 
     #[test]
-    fn revision_recovers_only_custom_triggers() {
-        assert_eq!(from_revision(&revision(50.0)), Some(50.0));
-        assert_eq!(from_revision(&revision(5.0)), Some(5.0));
-        assert_eq!(from_revision(&revision(95.0)), Some(95.0));
-        assert_eq!(from_revision(&revision(80.0)), None);
-        assert_eq!(from_revision("auto-compaction/v1:4"), None);
-        assert_eq!(from_revision("auto-compaction/v1:96"), None);
-        assert_eq!(from_revision("auto-compaction/v1:NaN"), None);
-        assert_eq!(from_revision("other:50"), None);
+    fn persisted_entries_reject_defaults_and_invalid_values() {
+        let entries = entries_from_persisted(Persisted {
+            version: 1,
+            entries: vec![
+                ("custom".into(), 50.0),
+                ("default".into(), 80.0),
+                ("low".into(), 4.0),
+                ("high".into(), 96.0),
+                ("empty".into(), f64::NAN),
+                ("custom".into(), 25.0),
+            ],
+        });
+        assert_eq!(entries.values.get("custom"), Some(&50.0));
+        assert_eq!(entries.values.len(), 1);
     }
 }
