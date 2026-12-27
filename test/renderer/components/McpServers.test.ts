@@ -551,4 +551,64 @@ describe('McpServers', () => {
       (wrapper.vm as unknown as { isAuthCallbackDialogOpen: boolean }).isAuthCallbackDialogOpen
     ).toBe(false)
   })
+
+  it('keeps late callback completions scoped to their original dialog', async () => {
+    const { wrapper, mcpStore } = await setup({ withServers: true })
+    let resolveFirstSubmission!: (value: {
+      serverName: string
+      state: string
+      authenticated: boolean
+    }) => void
+    mcpStore.startServerAuth
+      .mockResolvedValueOnce({
+        serverName: 'running-server',
+        state: 'authenticating',
+        authenticated: false
+      })
+      .mockResolvedValueOnce({
+        serverName: 'stopped-server',
+        state: 'authenticating',
+        authenticated: false
+      })
+    mcpStore.completeServerAuthFromCallbackUrl.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirstSubmission = resolve
+        })
+    )
+
+    const authButtons = wrapper.findAll('[data-testid="authenticate-server"]')
+    await authButtons[0].trigger('click')
+    await flushPromises()
+
+    const authCallbackInput = wrapper.findAll('input').at(-1)!
+    await authCallbackInput.setValue('http://localhost:3333/callback?code=first')
+    await authCallbackInput.trigger('keydown.enter')
+
+    mcpStore.serverAuthStatuses['running-server'] = {
+      serverName: 'running-server',
+      state: 'authenticated',
+      authenticated: true
+    }
+    await flushPromises()
+
+    await authButtons[1].trigger('click')
+    await flushPromises()
+    expect(authCallbackInput.attributes('disabled')).toBeUndefined()
+    await authCallbackInput.setValue('http://localhost:3333/callback?code=second')
+
+    resolveFirstSubmission({
+      serverName: 'running-server',
+      state: 'authenticated',
+      authenticated: true
+    })
+    await flushPromises()
+
+    expect(
+      (wrapper.vm as unknown as { isAuthCallbackDialogOpen: boolean }).isAuthCallbackDialogOpen
+    ).toBe(true)
+    expect((authCallbackInput.element as HTMLInputElement).value).toBe(
+      'http://localhost:3333/callback?code=second'
+    )
+  })
 })
