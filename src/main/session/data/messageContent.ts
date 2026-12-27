@@ -12,13 +12,22 @@ import {
 import type { DeepChatAssistantBlockRow } from './tables/deepchatAssistantBlocks'
 import type { DeepChatUserMessageFileRow } from './tables/deepchatUserMessageFiles'
 
-function parseJson<T>(raw: string | null | undefined, fallback: T): T {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isNullableString(value: unknown): value is string | null | undefined {
+  return value === undefined || value === null || typeof value === 'string'
+}
+
+function parseJsonObject<T extends object>(raw: string | null | undefined, fallback: T): T {
   if (!raw) {
     return fallback
   }
 
   try {
-    return JSON.parse(raw) as T
+    const parsed = JSON.parse(raw) as unknown
+    return isPlainObject(parsed) ? (parsed as T) : fallback
   } catch {
     return fallback
   }
@@ -62,21 +71,84 @@ export function parseUserContent(rawContent: string): UserMessageContent | null 
   }
 }
 
-function isAssistantBlockObject(value: unknown): value is AssistantMessageBlock {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+function isPersistableAssistantBlock(value: unknown): value is AssistantMessageBlock {
+  if (!isPlainObject(value)) {
+    return false
+  }
+
+  if (
+    typeof value.type !== 'string' ||
+    value.type.trim().length === 0 ||
+    typeof value.status !== 'string' ||
+    value.status.trim().length === 0
+  ) {
+    return false
+  }
+
+  if (
+    !isNullableString(value.id) ||
+    !isNullableString(value.content) ||
+    !isNullableString(value.action_type)
+  ) {
+    return false
+  }
+
+  if (
+    value.timestamp !== undefined &&
+    (typeof value.timestamp !== 'number' || !Number.isFinite(value.timestamp))
+  ) {
+    return false
+  }
+
+  if (value.extra !== undefined && value.extra !== null && !isPlainObject(value.extra)) {
+    return false
+  }
+
+  if (value.tool_call !== undefined && value.tool_call !== null) {
+    if (
+      !isPlainObject(value.tool_call) ||
+      !isNullableString(value.tool_call.id) ||
+      !isNullableString(value.tool_call.name) ||
+      !isNullableString(value.tool_call.params) ||
+      !isNullableString(value.tool_call.response)
+    ) {
+      return false
+    }
+  }
+
+  if (value.image_data !== undefined && value.image_data !== null) {
+    if (
+      !isPlainObject(value.image_data) ||
+      !isNullableString(value.image_data.mimeType) ||
+      !isNullableString(value.image_data.data)
+    ) {
+      return false
+    }
+  }
+
+  return true
 }
 
-export function tryParseAssistantBlocks(rawContent: string): AssistantMessageBlock[] | null {
+function parseRawAssistantBlockArray(rawContent: string): unknown[] | null {
   try {
     const parsed = JSON.parse(rawContent) as unknown
-    return Array.isArray(parsed) ? parsed.filter(isAssistantBlockObject) : null
+    return Array.isArray(parsed) ? parsed : null
   } catch {
     return null
   }
 }
 
+export function tryParseAssistantBlocks(rawContent: string): AssistantMessageBlock[] | null {
+  const parsed = parseRawAssistantBlockArray(rawContent)
+  if (!parsed || !parsed.every(isPersistableAssistantBlock)) {
+    return null
+  }
+  return parsed
+}
+
 export function parseAssistantBlocks(rawContent: string): AssistantMessageBlock[] {
-  return tryParseAssistantBlocks(rawContent) ?? []
+  const parsed = parseRawAssistantBlockArray(rawContent)
+  return parsed ? parsed.filter(isPersistableAssistantBlock) : []
 }
 
 interface UserMessageFileRowInput {
@@ -114,7 +186,7 @@ export function toUserMessageFileRowInput(file: MessageFile): UserMessageFileRow
 }
 
 export function toMessageFile(row: StoredUserMessageFile): MessageFile {
-  const extra = parseJson<Record<string, unknown>>(row.metadata_json, {})
+  const extra = parseJsonObject<Record<string, unknown>>(row.metadata_json, {})
   return {
     name: row.name ?? '',
     path: row.path,
@@ -246,12 +318,15 @@ function normalizePersistedActionType(
 }
 
 export function toAssistantBlock(row: AssistantBlockRowInput): AssistantMessageBlock {
-  const extra = parseJson<PersistedBlockExtra>(row.extra_json, {})
+  const extra = parseJsonObject<PersistedBlockExtra>(row.extra_json, {})
+  const toolCallExtra = isPlainObject(extra.toolCallExtra)
+    ? (extra.toolCallExtra as PersistedBlockExtra['toolCallExtra'])
+    : undefined
 
   const toolCall =
-    row.tool_call_id || row.tool_name || row.tool_params || row.tool_response || extra.toolCallExtra
+    row.tool_call_id || row.tool_name || row.tool_params || row.tool_response || toolCallExtra
       ? {
-          ...extra.toolCallExtra,
+          ...toolCallExtra,
           id: row.tool_call_id ?? undefined,
           name: row.tool_name ?? undefined,
           params: row.tool_params ?? undefined,
@@ -269,15 +344,18 @@ export function toAssistantBlock(row: AssistantBlockRowInput): AssistantMessageB
           }
         : undefined
 
-  const imageData = extra.imageData?.trim()
+  const imageData = typeof extra.imageData === 'string' ? extra.imageData.trim() : undefined
   const actionType = normalizePersistedActionType(row.action_type)
 
   return {
-    id: extra.id,
+    id: typeof extra.id === 'string' ? extra.id : undefined,
     type: row.block_type as AssistantMessageBlock['type'],
     content: row.text_content ?? undefined,
     status: row.status as AssistantMessageBlock['status'],
-    timestamp: extra.timestamp ?? row.updated_at,
+    timestamp:
+      typeof extra.timestamp === 'number' && Number.isFinite(extra.timestamp)
+        ? extra.timestamp
+        : row.updated_at,
     reasoning_time: reasoningTime,
     image_data:
       imageData && row.image_mime_type
@@ -287,7 +365,7 @@ export function toAssistantBlock(row: AssistantBlockRowInput): AssistantMessageB
           }
         : undefined,
     tool_call: toolCall as AssistantMessageBlock['tool_call'],
-    extra: extra.extra,
+    extra: isPlainObject(extra.extra) ? (extra.extra as AssistantMessageBlock['extra']) : undefined,
     ...(actionType ? { action_type: actionType } : {})
   }
 }
@@ -364,8 +442,8 @@ export function parseMessageMetadata(raw: string | MessageMetadata): MessageMeta
   }
 
   try {
-    const parsed = JSON.parse(raw) as MessageMetadata
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+    const parsed = JSON.parse(raw) as unknown
+    return isPlainObject(parsed) ? (parsed as MessageMetadata) : {}
   } catch {
     return {}
   }

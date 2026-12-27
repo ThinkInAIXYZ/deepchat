@@ -165,7 +165,7 @@ describe('dim JSON parsing guards', () => {
     })
   })
 
-  it('filters non-object assistant block entries on turn/end while preserving valid siblings', () => {
+  it('filters invalid assistant block entries on turn/end while preserving valid siblings', () => {
     const binding = makeBinding({
       activeTurnId: 'turn-1',
       assistantMessageId: 'dim:native-1:main:turn-1'
@@ -187,6 +187,8 @@ describe('dim JSON parsing guards', () => {
           content: JSON.stringify([
             null,
             'bad',
+            {},
+            { type: 'content', status: 123 },
             { type: 'content', content: 'kept', status: 'loading', timestamp: 100 }
           ])
         }),
