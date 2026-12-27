@@ -179,6 +179,14 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         response.write(chunk({ role: 'assistant', reasoning_content: 'discard this' }, null))
         return
       }
+      if (marker === 'STEER_SECOND' || marker === 'STOP_SECOND') {
+        response.write(
+          chunk({ role: 'assistant', reasoning_content: attempt === 1 ? 'cut' : marker }, null)
+        )
+        if (attempt === 1) response.end()
+        else steeringStream = response
+        return
+      }
       if (marker === 'STEER_RETRY' || marker === 'STEER_BACKOFF' || mixed) {
         if (attempt === (mixed ? 6 : 1)) {
           response.end(chunk({ role: 'assistant', reasoning_content: 'cut' }, null))
@@ -440,10 +448,14 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       await observer.call('session.attach', { sessionId: ref.sessionId })
       let waiting: Json | undefined
       let thinking = false
+      let retryTurn: string | undefined
       observer.on('notification', ({ method, params }) => {
         if (method !== 'session.model.progress') return
         if (params.retry) waiting = params
         if (params.thinking === 'discard this') thinking = true
+        if (params.thinking === 'STEER_SECOND' || params.thinking === 'STOP_SECOND') {
+          retryTurn = String(params.turnId)
+        }
       })
       const pending = send('CANCEL_WAIT')
       await expect
@@ -533,6 +545,27 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       expect(Date.now()).toBeLessThan(retryAt)
       expect(attempts.get('STEER_MIXED')).toBe(6)
       expect(attempts.get('CORRECTION')).toBe(4)
+
+      // A retry showing only a thought must not commit stale output over a steer.
+      const second = send('STEER_SECOND', 2, 1)
+      await steer(() => !!retryTurn)
+      steeringStream!.end(chunk({ content: 'stale' }, 'stop') + 'data: [DONE]\n\n')
+      expect((await second).runOutcome).toBe('completed')
+      expect(attempts.get('STEER_SECOND')).toBe(2)
+      expect(attempts.get('CORRECTION')).toBe(5)
+
+      // Stop immediately after the receipt, without waiting for input/applied.
+      retryTurn = undefined
+      const stopping = send('STOP_SECOND', 1, 1)
+      await expect.poll(() => retryTurn, { timeout: 10_000 }).toBeDefined()
+      await submit('steer', 'CORRECTION')
+      expect(
+        await client.call('session.deepchat_inputs.stop_turn', { ...ref, turnId: retryTurn })
+      ).toMatchObject({ stopped: true })
+      steeringStream!.end()
+      expect(await stopping).toMatchObject({ runOutcome: 'aborted', blocks: [] })
+      expect(attempts.get('STOP_SECOND')).toBe(2)
+      expect(attempts.get('CORRECTION')).toBe(5)
       observer.close()
     } finally {
       retryHeaders?.end()
