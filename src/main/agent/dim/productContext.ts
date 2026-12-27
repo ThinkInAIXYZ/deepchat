@@ -9,13 +9,17 @@ import {
 import { dimSequence } from './sessionConnection'
 import type { DimAuthorizedScope } from './scopes'
 
+type AuthorizedSettings = Pick<DimProductContextReply, 'autoCompactionTriggerPercent'>
 interface ProductContextOptions {
   database: SessionDatabase
   content: Pick<DimContent, 'latest'>
   resolve?(request: DimProductContextRequest, signal: AbortSignal): Promise<DimAuthorizedScope>
   /** Read-only prompt-hook snapshot taken before the first asynchronous preparation step. */
   promptHooks?(): ReadonlySet<string>
-  authorize(binding: Readonly<DimSessionBinding>, signal: AbortSignal): void | Promise<void>
+  authorize(
+    binding: Readonly<DimSessionBinding>,
+    signal: AbortSignal
+  ): void | AuthorizedSettings | Promise<void | AuthorizedSettings>
   /** Skill, hook and other non-memory contributions of this request. */
   prepare(
     binding: Readonly<DimSessionBinding>,
@@ -110,7 +114,7 @@ export class DimProductContext {
     // the store as it is now, including a memory the user closed or archived meanwhile.
     const memory = await this.options.memory?.(scope, request, signal)
     check()
-    await this.options.authorize(scope, signal)
+    const settings = await this.options.authorize(scope, signal)
     check()
     // No asynchronous step may follow this synchronous finalization: a plugin disabled or
     // replaced during the owned-root/memory reads must not contribute a stale cached result.
@@ -134,6 +138,7 @@ export class DimProductContext {
     ]
     return {
       branchId,
+      ...(settings && { autoCompactionTriggerPercent: settings.autoCompactionTriggerPercent }),
       ...(receipts.length ? { receipts } : {}),
       messages: roots.length
         ? [

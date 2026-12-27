@@ -2817,7 +2817,7 @@
     "outputLimitsCommandHint": "Aperçu au premier plan pour exec et les scripts de compétence.",
     "compactionTitle": "Compaction automatique",
     "compactionEnabled": "Activer la compaction automatique",
-    "compactionDescription": "Ces valeurs ne s'appliquent qu'aux futures sessions DeepChat.",
+    "compactionDescription": "80 correspond au réglage système. Les autres valeurs déclenchent à ce pourcentage du budget d'entrée effectif (fenêtre de contexte moins la réserve de sortie). Le système peut compresser plus tôt. Les modifications s'appliquent aux conversations ouvertes avant leur prochain message.",
     "compactionThreshold": "Seuil de déclenchement",
     "compactionRetainPairs": "Conserver les dernières paires",
     "deleteConfirm": "Supprimer l'agent « {name} » ? Son historique sera rattaché à l'agent DeepChat intégré.",

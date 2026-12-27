@@ -66,6 +66,8 @@ export interface DimProductContextRequest {
 }
 export const dimContextFinalize = Symbol('dimContextFinalize')
 export interface DimProductContextReply {
+  /** Request-local policy, consumed by the native host before it builds the provider request. */
+  autoCompactionTriggerPercent?: number
   messages: Array<{ role: 'user'; content: string }>
   receipts?: JsonValue[]
   maxProviderRoundsReached?: number
@@ -90,6 +92,7 @@ export interface DimMediaFrameRequest {
 export interface DimProductGatewayOptions {
   resolve(nativeSessionId: string): Promise<DimProductCapabilitySet>
   context?(request: DimProductContextRequest, signal: AbortSignal): Promise<DimProductContextReply>
+  compaction?(rootSessionId: string, signal: AbortSignal): number | null
   mediaInput?(request: DimMediaFrameRequest, signal: AbortSignal): Promise<JsonValue>
   mcp?(sessionId: string, signal: AbortSignal): Promise<Record<string, DimMcpServer>>
   titleModel?(sessionId: string, signal: AbortSignal): Promise<DimModelId | null>
@@ -309,6 +312,13 @@ export class DimProductGateway {
         )) ?? []
       signal.throwIfAborted()
       return { sources: sources as unknown as JsonValue }
+    }
+    if (request.kind === 'compaction') {
+      const id = request.sessionId
+      if (typeof id !== 'string' || !id || id.length > 4096)
+        throw new Error('Compaction requires a native session')
+      signal.throwIfAborted()
+      return this.options.compaction?.(id, signal) ?? null
     }
     if (request.kind === 'title_model') {
       if (
