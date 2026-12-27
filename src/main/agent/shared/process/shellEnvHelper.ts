@@ -368,36 +368,80 @@ export async function resolveShellBootstrapEnv(): Promise<Record<string, string>
 
     const stdoutChunks: Buffer[] = []
     const stderrChunks: Buffer[] = []
+    let settled = false
+    let exitedSuccessfully = false
     let timeoutId: NodeJS.Timeout | null = null
 
-    timeoutId = setTimeout(() => {
-      child.kill()
-      reject(new Error(`Shell environment command timed out after ${TIMEOUT_MS}ms`))
-    }, TIMEOUT_MS)
-
-    child.stdout?.on('data', (data: Buffer | string) => {
-      stdoutChunks.push(Buffer.isBuffer(data) ? data : Buffer.from(data))
-    })
-
-    child.stderr?.on('data', (data: Buffer | string) => {
-      stderrChunks.push(Buffer.isBuffer(data) ? data : Buffer.from(data))
-    })
-
-    child.on('error', (error) => {
+    const cleanup = () => {
       if (timeoutId) {
         clearTimeout(timeoutId)
+        timeoutId = null
       }
-      reject(error)
-    })
+      child.stdout?.off('data', onStdoutData)
+      child.stderr?.off('data', onStderrData)
+      child.off('error', onError)
+      child.off('exit', onExit)
+      child.off('close', onClose)
+    }
 
-    child.on('close', (code, signal) => {
-      if (timeoutId) {
-        clearTimeout(timeoutId)
+    const settleResolve = (env: Record<string, string>) => {
+      if (settled) {
+        return
+      }
+      settled = true
+      cleanup()
+      resolve(env)
+    }
+
+    const settleReject = (error: unknown) => {
+      if (settled) {
+        return
+      }
+      settled = true
+      cleanup()
+      reject(error)
+    }
+
+    const tryResolveCompleteOutput = () => {
+      if (!exitedSuccessfully || settled) {
+        return
+      }
+      const stdout = Buffer.concat(stdoutChunks).toString('utf8')
+      try {
+        settleResolve(parseShellBootstrapOutput(stdout, start, end))
+      } catch {
+        // Keep draining stdout until the end marker arrives, close fires, or timeout expires.
+      }
+    }
+
+    const onStdoutData = (data: Buffer | string) => {
+      stdoutChunks.push(Buffer.isBuffer(data) ? data : Buffer.from(data))
+      tryResolveCompleteOutput()
+    }
+
+    const onStderrData = (data: Buffer | string) => {
+      stderrChunks.push(Buffer.isBuffer(data) ? data : Buffer.from(data))
+    }
+
+    const onError = (error: Error) => {
+      settleReject(error)
+    }
+
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (code === 0 && signal === null) {
+        exitedSuccessfully = true
+        tryResolveCompleteOutput()
+      }
+    }
+
+    const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (settled) {
+        return
       }
 
       if (code !== 0 && signal === null) {
         const stderr = Buffer.concat(stderrChunks).toString('utf8')
-        reject(
+        settleReject(
           new Error(
             `Shell environment command exited with code ${code}, stderr: ${stderr.substring(0, 200)}`
           )
@@ -406,17 +450,28 @@ export async function resolveShellBootstrapEnv(): Promise<Record<string, string>
       }
 
       if (signal) {
-        reject(new Error(`Shell environment command killed by signal: ${signal}`))
+        settleReject(new Error(`Shell environment command killed by signal: ${signal}`))
         return
       }
 
       try {
         const stdout = Buffer.concat(stdoutChunks).toString('utf8')
-        resolve(parseShellBootstrapOutput(stdout, start, end))
+        settleResolve(parseShellBootstrapOutput(stdout, start, end))
       } catch (error) {
-        reject(error)
+        settleReject(error)
       }
-    })
+    }
+
+    timeoutId = setTimeout(() => {
+      child.kill()
+      settleReject(new Error(`Shell environment command timed out after ${TIMEOUT_MS}ms`))
+    }, TIMEOUT_MS)
+
+    child.stdout?.on('data', onStdoutData)
+    child.stderr?.on('data', onStderrData)
+    child.on('error', onError)
+    child.on('exit', onExit)
+    child.on('close', onClose)
   })
 }
 

@@ -212,4 +212,90 @@ describe('shellEnvHelper', () => {
       expect.arrayContaining(['/Users/用户/.local/bin', '/usr/bin', '/bin'])
     )
   })
+
+  it('resolves after successful exit with complete markers even if close is withheld', async () => {
+    Object.defineProperty(process, 'platform', {
+      configurable: true,
+      value: 'darwin'
+    })
+    process.env.SHELL = '/bin/zsh'
+    process.env.PATH = '/usr/bin:/bin'
+
+    let spawnedChild: MockChild | null = null
+    vi.mocked(spawn).mockImplementationOnce((_shell, args) => {
+      const child = new MockChild()
+      spawnedChild = child
+      const command = String(args?.[3] ?? '')
+      const { start, end } = getMarkers(command)
+
+      queueMicrotask(() => {
+        child.stdout.emit(
+          'data',
+          [start, 'PATH=/bg-job/bin', 'VOLTA_HOME=/Users/tester/.volta', end].join('\n')
+        )
+        child.emit('exit', 0, null)
+      })
+
+      return child as never
+    })
+
+    const env = await getShellEnvironment()
+    expect(env.VOLTA_HOME).toBe('/Users/tester/.volta')
+    expect(env.PATH.split(':')).toEqual(expect.arrayContaining(['/bg-job/bin', '/usr/bin', '/bin']))
+    expect(spawnedChild?.listenerCount('close')).toBe(0)
+    expect(spawnedChild?.stdout.listenerCount('data')).toBe(0)
+  })
+
+  it('resolves when trailing stdout completes markers after exit without close', async () => {
+    Object.defineProperty(process, 'platform', {
+      configurable: true,
+      value: 'darwin'
+    })
+    process.env.SHELL = '/bin/zsh'
+    process.env.PATH = '/usr/bin:/bin'
+
+    vi.mocked(spawn).mockImplementationOnce((_shell, args) => {
+      const child = new MockChild()
+      const command = String(args?.[3] ?? '')
+      const { start, end } = getMarkers(command)
+
+      queueMicrotask(() => {
+        child.stdout.emit('data', `${start}\n`)
+        child.emit('exit', 0, null)
+        child.stdout.emit('data', ['PATH=/late-no-close/bin', end].join('\n'))
+      })
+
+      return child as never
+    })
+
+    const env = await getShellEnvironment()
+    expect(env.PATH.split(':')).toEqual(
+      expect.arrayContaining(['/late-no-close/bin', '/usr/bin', '/bin'])
+    )
+  })
+
+  it('falls back to process env when close arrives without markers', async () => {
+    Object.defineProperty(process, 'platform', {
+      configurable: true,
+      value: 'darwin'
+    })
+    process.env.SHELL = '/bin/zsh'
+    process.env.PATH = '/usr/bin:/bin'
+
+    vi.mocked(spawn).mockImplementationOnce(() => {
+      const child = new MockChild()
+
+      queueMicrotask(() => {
+        child.stdout.emit('data', 'PATH=/unmarked/bin\n')
+        child.emit('exit', 0, null)
+        child.emit('close', 0, null)
+      })
+
+      return child as never
+    })
+
+    const env = await getShellEnvironment()
+    expect(env.PATH.split(':')).toEqual(expect.arrayContaining(['/usr/bin', '/bin']))
+    expect(env.PATH).not.toContain('/unmarked/bin')
+  })
 })
