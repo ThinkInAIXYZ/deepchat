@@ -366,8 +366,8 @@ export async function resolveShellBootstrapEnv(): Promise<Record<string, string>
       }
     })
 
-    let stdout = ''
-    let stderr = ''
+    const stdoutChunks: Buffer[] = []
+    const stderrChunks: Buffer[] = []
     let timeoutId: NodeJS.Timeout | null = null
 
     timeoutId = setTimeout(() => {
@@ -376,11 +376,11 @@ export async function resolveShellBootstrapEnv(): Promise<Record<string, string>
     }, TIMEOUT_MS)
 
     child.stdout?.on('data', (data: Buffer | string) => {
-      stdout += data.toString()
+      stdoutChunks.push(Buffer.isBuffer(data) ? data : Buffer.from(data))
     })
 
     child.stderr?.on('data', (data: Buffer | string) => {
-      stderr += data.toString()
+      stderrChunks.push(Buffer.isBuffer(data) ? data : Buffer.from(data))
     })
 
     child.on('error', (error) => {
@@ -390,12 +390,13 @@ export async function resolveShellBootstrapEnv(): Promise<Record<string, string>
       reject(error)
     })
 
-    child.on('exit', (code, signal) => {
+    child.on('close', (code, signal) => {
       if (timeoutId) {
         clearTimeout(timeoutId)
       }
 
       if (code !== 0 && signal === null) {
+        const stderr = Buffer.concat(stderrChunks).toString('utf8')
         reject(
           new Error(
             `Shell environment command exited with code ${code}, stderr: ${stderr.substring(0, 200)}`
@@ -409,7 +410,12 @@ export async function resolveShellBootstrapEnv(): Promise<Record<string, string>
         return
       }
 
-      resolve(parseShellBootstrapOutput(stdout, start, end))
+      try {
+        const stdout = Buffer.concat(stdoutChunks).toString('utf8')
+        resolve(parseShellBootstrapOutput(stdout, start, end))
+      } catch (error) {
+        reject(error)
+      }
     })
   })
 }

@@ -95,6 +95,7 @@ describe('shellEnvHelper', () => {
             )
           )
           child.emit('exit', 0, null)
+          child.emit('close', 0, null)
         })
 
         return child as never
@@ -133,6 +134,7 @@ describe('shellEnvHelper', () => {
       queueMicrotask(() => {
         child.stdout.emit('data', [start, 'PATH=/fallback/bin', end].join('\n'))
         child.emit('exit', 0, null)
+        child.emit('close', 0, null)
       })
 
       expect(shell).toBe('/bin/sh')
@@ -144,6 +146,70 @@ describe('shellEnvHelper', () => {
       expect.objectContaining({
         PATH: expect.stringContaining('/fallback/bin')
       })
+    )
+  })
+
+  it('waits for stdout to finish draining on close when data arrives after exit', async () => {
+    Object.defineProperty(process, 'platform', {
+      configurable: true,
+      value: 'darwin'
+    })
+    process.env.SHELL = '/bin/zsh'
+    process.env.PATH = '/usr/bin:/bin'
+
+    vi.mocked(spawn).mockImplementationOnce((_shell, args) => {
+      const child = new MockChild()
+      const command = String(args?.[3] ?? '')
+      const { start, end } = getMarkers(command)
+
+      queueMicrotask(() => {
+        child.stdout.emit('data', `${start}\n`)
+        child.emit('exit', 0, null)
+        child.stdout.emit(
+          'data',
+          ['PATH=/after-exit/bin', 'VOLTA_HOME=/Users/tester/.volta', end].join('\n')
+        )
+        child.emit('close', 0, null)
+      })
+
+      return child as never
+    })
+
+    const env = await getShellEnvironment()
+    expect(env.VOLTA_HOME).toBe('/Users/tester/.volta')
+    expect(env.PATH.split(':')).toEqual(
+      expect.arrayContaining(['/after-exit/bin', '/usr/bin', '/bin'])
+    )
+  })
+
+  it('decodes multi-byte UTF-8 sequences split across stdout chunks', async () => {
+    Object.defineProperty(process, 'platform', {
+      configurable: true,
+      value: 'darwin'
+    })
+    process.env.SHELL = '/bin/zsh'
+    process.env.PATH = '/usr/bin:/bin'
+
+    vi.mocked(spawn).mockImplementationOnce((_shell, args) => {
+      const child = new MockChild()
+      const command = String(args?.[3] ?? '')
+      const { start, end } = getMarkers(command)
+      const payload = Buffer.from([start, 'PATH=/Users/用户/.local/bin', end].join('\n'), 'utf8')
+      const splitOffset = payload.indexOf(Buffer.from('用', 'utf8')) + 1
+
+      queueMicrotask(() => {
+        child.stdout.emit('data', payload.subarray(0, splitOffset))
+        child.stdout.emit('data', payload.subarray(splitOffset))
+        child.emit('exit', 0, null)
+        child.emit('close', 0, null)
+      })
+
+      return child as never
+    })
+
+    const env = await getShellEnvironment()
+    expect(env.PATH.split(':')).toEqual(
+      expect.arrayContaining(['/Users/用户/.local/bin', '/usr/bin', '/bin'])
     )
   })
 })
