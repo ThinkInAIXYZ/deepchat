@@ -711,6 +711,46 @@ describe('DeepChatAgentsSettings', () => {
     })
   })
 
+  it('shows the effective legacy threshold and saves a boundary repair without rewriting hidden data', async () => {
+    const existingAgent = {
+      id: 'deepchat',
+      type: 'deepchat',
+      name: 'DeepChat',
+      enabled: true,
+      protected: true,
+      description: 'Legacy writer',
+      avatar: null,
+      config: {
+        systemPrompt: 'keep me',
+        autoCompactionEnabled: false,
+        autoCompactionTriggerThreshold: 4,
+        autoCompactionRetainRecentPairs: 4
+      }
+    }
+    const { wrapper, configService } = await mountSettings({ agents: [existingAgent] })
+    const threshold = () =>
+      (
+        wrapper.get('[data-testid="auto-compaction-trigger-threshold-input"]')
+          .element as HTMLInputElement
+      ).value
+
+    expect(threshold()).toBe('80')
+
+    await wrapper.get('[data-testid="deepchat-agent-description-input"]').setValue('Still legacy')
+    await wrapper.get('[data-testid="deepchat-agent-save-button"]').trigger('click')
+    await flushPromises()
+    expect(configService.updateDeepChatAgent).toHaveBeenCalledTimes(1)
+    expect(configService.updateDeepChatAgent.mock.calls[0][1]).not.toHaveProperty('config')
+
+    await wrapper.get('[data-testid="auto-compaction-trigger-threshold-input"]').setValue('5')
+    await wrapper.get('[data-testid="deepchat-agent-save-button"]').trigger('click')
+    await flushPromises()
+    expect(configService.updateDeepChatAgent).toHaveBeenCalledTimes(2)
+    expect(configService.updateDeepChatAgent.mock.calls[1][1].config).toEqual({
+      autoCompactionTriggerThreshold: 5
+    })
+  })
+
   it('saves only changed disabled tools without carrying model keys', async () => {
     const existingAgent = {
       id: 'deepchat',

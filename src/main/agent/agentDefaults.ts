@@ -1,23 +1,14 @@
 import type { SettingsStore } from '@/config/settingsStore'
 import type { SettingsKey, SettingsSnapshotValues } from '@shared/contracts/routes'
+import { resolveAutoCompactionTriggerPercent } from '@shared/autoCompaction'
 
-const AUTO_COMPACTION_TRIGGER_THRESHOLD_DEFAULT = 80
-const AUTO_COMPACTION_TRIGGER_THRESHOLD_MIN = 5
-const AUTO_COMPACTION_TRIGGER_THRESHOLD_MAX = 95
 const AUTO_COMPACTION_RETAIN_RECENT_PAIRS_DEFAULT = 2
 const AUTO_COMPACTION_RETAIN_RECENT_PAIRS_MIN = 1
 const AUTO_COMPACTION_RETAIN_RECENT_PAIRS_MAX = 10
 
-export const normalizeAutoCompactionTriggerThreshold = (value: unknown): number => {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return AUTO_COMPACTION_TRIGGER_THRESHOLD_DEFAULT
-  }
-  const rounded = Math.round(value / 5) * 5
-  return Math.min(
-    AUTO_COMPACTION_TRIGGER_THRESHOLD_MAX,
-    Math.max(AUTO_COMPACTION_TRIGGER_THRESHOLD_MIN, rounded)
-  )
-}
+export const normalizeAutoCompactionTriggerThreshold = resolveAutoCompactionTriggerPercent
+
+export { resolveAutoCompactionTriggerPercent }
 
 export const normalizeAutoCompactionRetainRecentPairs = (value: unknown): number => {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -28,23 +19,6 @@ export const normalizeAutoCompactionRetainRecentPairs = (value: unknown): number
     AUTO_COMPACTION_RETAIN_RECENT_PAIRS_MAX,
     Math.max(AUTO_COMPACTION_RETAIN_RECENT_PAIRS_MIN, rounded)
   )
-}
-
-/**
- * Reads the stored Agent threshold as the runtime trigger. Missing, malformed or out-of-range
- * legacy values fall back to the native default; a legal non-default percentage is preserved so
- * the settings form and the native host interpret the same stored value.
- */
-export const resolveAutoCompactionTriggerPercent = (value: unknown): number => {
-  if (
-    typeof value !== 'number' ||
-    !Number.isFinite(value) ||
-    value < AUTO_COMPACTION_TRIGGER_THRESHOLD_MIN ||
-    value > AUTO_COMPACTION_TRIGGER_THRESHOLD_MAX
-  ) {
-    return AUTO_COMPACTION_TRIGGER_THRESHOLD_DEFAULT
-  }
-  return value
 }
 
 type AutoCompactionSettingKey = Extract<
