@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const clientConfigs: unknown[] = []
@@ -198,5 +199,35 @@ describe('FeishuClient', () => {
         'card_1'
       )
     ).rejects.toThrow('Feishu CardKit send card entity did not return message_id.')
+  })
+
+  it('downloads message resource via getReadableStream()', async () => {
+    const client = new FeishuClient({
+      brand: 'feishu',
+      appId: 'cli_feishu',
+      appSecret: 'secret',
+      verificationToken: 'verify',
+      encryptKey: 'encrypt'
+    })
+    const part1 = Buffer.from('feishu-image-')
+    const part2 = Buffer.from('binary-payload')
+    messageResourceGet.mockResolvedValue({
+      writeFile: vi.fn(),
+      getReadableStream: () => Readable.from([part1, part2]),
+      headers: {
+        'content-type': 'image/png'
+      }
+    })
+
+    const result = await client.downloadMessageResource({
+      messageId: 'om_1',
+      fileKey: 'img_v3_1',
+      type: 'image'
+    })
+
+    expect(result).toEqual({
+      data: Buffer.concat([part1, part2]).toString('base64'),
+      mediaType: 'image/png'
+    })
   })
 })
