@@ -106,8 +106,10 @@ const detailsId = `message-error-details-${useId()}`
 const errorExplanation = computed(() => {
   const content = props.block.content || ''
 
-  // Token estimates in native errors can contain the same digits as HTTP statuses.
-  const status = content.match(/\b(400|401|403|404|429|500|502|503|504)\b(?!\s+tokens?\b)/i)?.[1]
+  // Match "HTTP 401 Token has expired" before filtering standalone token counts.
+  const status =
+    content.match(/\bHTTP\s+(\d{3})\b/i)?.[1] ??
+    content.match(/\b(400|401|403|404|429|500|502|503|504)\b(?!\s+tokens?\b)/i)?.[1]
   if (status === '400') return 'common.error.error400'
   if (status === '401') return 'common.error.error401'
   if (status === '403') return 'common.error.error403'
