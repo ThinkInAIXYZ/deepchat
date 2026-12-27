@@ -627,7 +627,7 @@ export class DeeplinkService {
       /javascript\s*:/gi,
       /vbscript\s*:/gi,
       /data\s*:\s*text\/html/gi,
-      /on\w+\s*=\s*["'][^"']*["']/gi,
+      /\bon(?!(?:e|es|ly|ce|to|line|ions?|wards?|going|sets?|boards?|boarding|coming)\b)\w+\s*=\s*["'][^"']*["']/gi,
       /@import\s+/gi,
       /expression\s*\(/gi,
       /<link[^>]*stylesheet[^>]*>/gi,
@@ -651,7 +651,7 @@ export class DeeplinkService {
         /<iframe[^>]*>/gi,
         /javascript\s*:/gi,
         /vbscript\s*:/gi,
-        /on\w+\s*=/gi,
+        /\bon(?!(?:e|es|ly|ce|to|line|ions?|wards?|going|sets?|boards?|boarding|coming)\b)\w+\s*=/gi,
         /<foreignObject[^>]*>[\s\S]*?<\/foreignObject>/gi,
         /<img[^>]*onerror[^>]*>/gi,
         /<svg[^>]*onload[^>]*>/gi
@@ -683,7 +683,10 @@ export class DeeplinkService {
       .replace(/javascript\s*:/gi, '')
       .replace(/vbscript\s*:/gi, '')
       .replace(/data\s*:/gi, '')
-      .replace(/on\w+\s*=/gi, '')
+      .replace(
+        /\bon(?!(?:e|es|ly|ce|to|line|ions?|wards?|going|sets?|boards?|boarding|coming)\b)\w+\s*=/gi,
+        ''
+      )
       .trim()
   }
 }
