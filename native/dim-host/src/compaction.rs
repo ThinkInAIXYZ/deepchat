@@ -1,12 +1,10 @@
 use dim_agent_capabilities::{
-    context_model::adopted_config,
     context_preparation::{ContextOpError, ContextPreparation},
-    host::{ContextCounter, ContextModel, ContextModelHost, HostError},
+    host::{ContextCounter, ContextModel, HostError},
     methods::{Interruption, MethodDecl, RpcError, SessionMethods, params, reply},
-    prompt_state::PromptSnapshot,
     timeline_tree::TreeCommands,
 };
-use dim_agent_runtime::{AgentBuilder, Feature};
+use dim_agent_runtime::{AgentBuilder, Feature, SessionIdentity};
 use dim_agent_types::ModelRequest;
 use dim_app_server::{protocol::SessionOrigin, storage::SessionStore};
 use rutis::Ctx;
@@ -51,48 +49,61 @@ impl PreparedTriggers {
         if !crate::CONTEXT_ENABLED.get().copied().unwrap_or(false) {
             return Ok(None);
         }
-        if let Some(id) = request
+        // Persistent counter restoration must not depend on transient desktop authorization.
+        // Only requests stamped by PrepareContext use the product trigger here.
+        let Some(id) = request
             .metadata
             .as_ref()
             .filter(|m| m.turn_id.is_some() && m.session_id.as_deref() == Some(session))
             .and_then(|m| m.extensions.get("requestId"))
             .and_then(|v| v.as_str())
-            && let Some((_, _, percent)) = self
-                .0
-                .lock()
-                .unwrap()
-                .iter()
-                .rev()
-                .find(|(owner, key, _)| owner == session && key == id)
+        else {
+            return Ok(None);
+        };
+        if let Some((_, _, percent)) = self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(owner, key, _)| owner == session && key == id)
         {
             return Ok(*percent);
         }
 
-        // Usage controls, restored sessions and evicted preparations have no live reply.
-        // Only the immutable delegation ancestry is memoized. Ownership and settings can change.
-        let owner = root
-            .get_or_try_init(|| async {
-                let mut current = session.to_owned();
-                for _ in 0..32 {
-                    let (origin, parent) = sessions
-                        .creation_record(&current)
-                        .await
-                        .map_err(|_| HostError::failed("Native compaction owner unavailable"))?;
-                    match (origin, parent) {
-                        (SessionOrigin::Internal, Some(id)) => current = id,
-                        _ => return Ok(current),
-                    }
-                }
-                Err(HostError::failed(
-                    "Native delegation exceeds its ancestry bound",
-                ))
-            })
-            .await?;
-        let value =
-            crate::gateway::request(json!({"kind":"compaction","sessionId":owner}), cancel, 8192)
-                .await?;
-        Ok(custom(value.as_f64()))
+        current_percent(session, root, sessions, cancel).await
     }
+}
+
+async fn current_percent(
+    session: &str,
+    root: &OnceCell<String>,
+    sessions: &SessionStore,
+    cancel: CancellationToken,
+) -> Result<Option<f64>, HostError> {
+    // Only the immutable delegation ancestry is memoized. Ownership and settings can change.
+    let owner = root
+        .get_or_try_init(|| async {
+            let mut current = session.to_owned();
+            for _ in 0..32 {
+                let (origin, parent) = sessions
+                    .creation_record(&current)
+                    .await
+                    .map_err(|_| HostError::failed("Native compaction owner unavailable"))?;
+                match (origin, parent) {
+                    (SessionOrigin::Internal, Some(id)) => current = id,
+                    _ => return Ok(current),
+                }
+            }
+            Err(HostError::failed(
+                "Native delegation exceeds its ancestry bound",
+            ))
+        })
+        .await?;
+    let value =
+        crate::gateway::request(json!({"kind":"compaction","sessionId":owner}), cancel, 8192)
+            .await?;
+    Ok(custom(value.as_f64()))
 }
 
 /// A more specific method namespace leaves the native manual command and strategy untouched.
@@ -104,7 +115,7 @@ pub(crate) fn install(builder: &mut AgentBuilder) {
                 Ok(Box::new(Usage {
                     tree: names.key()?,
                     methods: names.key()?,
-                    model: names.key()?,
+                    identity: names.key()?,
                 }))
             },
         ));
@@ -114,7 +125,7 @@ pub(crate) fn install(builder: &mut AgentBuilder) {
 struct Usage {
     tree: Key<TreeCommands>,
     methods: Key<SessionMethods>,
-    model: Key<ContextModelHost>,
+    identity: Key<SessionIdentity>,
 }
 
 impl DynPlugin for Usage {
@@ -122,12 +133,19 @@ impl DynPlugin for Usage {
         "DeepChatContextUsage"
     }
     fn injects(&self) -> Vec<TypeKey> {
-        vec![self.tree.erase(), self.methods.erase(), self.model.erase()]
+        vec![
+            self.tree.erase(),
+            self.methods.erase(),
+            self.identity.erase(),
+            TypeKey::of::<SessionStore>(),
+        ]
     }
     fn apply<'a>(&'a self, ctx: &'a Ctx) -> BoxFuture<'a, rutis::Result<Effect>> {
         Box::pin(async move {
             let tree = ctx.require_at(&self.tree)?;
-            let model = ctx.require_at(&self.model)?;
+            let identity = ctx.require_at(&self.identity)?;
+            let sessions = ctx.require::<SessionStore>()?;
+            let root = Arc::new(OnceCell::new());
             let method = "session.context.usage";
             ctx.require_at(&self.methods)?.register(
                 ctx,
@@ -135,7 +153,9 @@ impl DynPlugin for Usage {
                 vec![MethodDecl::new(method, false, Interruption::Report)],
                 Arc::new(move |call, cancel, _| {
                     let tree = tree.clone();
-                    let model = model.clone();
+                    let identity = identity.clone();
+                    let sessions = sessions.clone();
+                    let root = root.clone();
                     Box::pin(async move {
                         #[derive(serde::Deserialize)]
                         #[serde(rename_all = "camelCase")]
@@ -149,34 +169,19 @@ impl DynPlugin for Usage {
                             .usage(cancel.clone())
                             .await
                             .map_err(usage_error)?;
-                        // The private usage counter snapshots limits on configuration changes.
-                        // Resolve the current control model without publishing a fake configuration.
-                        if let Some(resolver) = &model.0
-                            && let Some(settings) =
-                                branch.get::<PromptSnapshot>().and_then(|s| s.configuration)
-                        {
-                            let mut request =
-                                ModelRequest::new(settings.provider_id, settings.model_id, vec![]);
-                            request.config = adopted_config(
-                                settings.capability_snapshot.as_ref(),
-                                settings.config.as_ref(),
-                            );
-                            request.capability_snapshot = settings.capability_snapshot;
-                            request.metadata = settings.metadata;
-                            let current = resolver
-                                .resolve(Arc::new(request), cancel)
+                        // Authorize each read independently. Keep the threshold tied to the
+                        // same native window and output allowance as the returned estimate.
+                        if let Some(percent) =
+                            current_percent(&identity.session_id, &root, &sessions, cancel)
                                 .await
-                                .map_err(|err| usage_error(ContextOpError::Model(err)))?;
-                            // The branch can adopt a different model while usage is being read.
-                            // Never combine one window's estimate with another window's trigger.
-                            if current.context_window() != usage.context_window
-                                || current.output_tokens() != usage.output_tokens
-                            {
-                                return Err(usage_error(ContextOpError::Model(HostError::failed(
-                                    "Context limits changed while reading usage",
-                                ))));
-                            }
-                            usage.threshold_tokens = current.threshold_tokens();
+                                .map_err(|err| usage_error(ContextOpError::Model(err)))?
+                        {
+                            usage.threshold_tokens = threshold(
+                                usage.threshold_tokens,
+                                usage.context_window,
+                                usage.output_tokens,
+                                percent,
+                            );
                         }
                         reply(usage)
                     })
@@ -211,6 +216,10 @@ pub(crate) fn apply(base: Arc<dyn ContextModel>, percent: Option<f64>) -> Arc<dy
     }
 }
 
+fn threshold(native: f64, window: f64, output: f64, percent: f64) -> f64 {
+    native.min((window - output).max(0.0) * percent / 100.0)
+}
+
 struct TriggeredContext {
     base: Arc<dyn ContextModel>,
     percent: f64,
@@ -224,10 +233,12 @@ impl ContextModel for TriggeredContext {
         self.base.output_tokens()
     }
     fn threshold_tokens(&self) -> f64 {
-        let budget = (self.base.context_window() - self.base.output_tokens()).max(0.0);
-        self.base
-            .threshold_tokens()
-            .min(budget * self.percent / 100.0)
+        threshold(
+            self.base.threshold_tokens(),
+            self.base.context_window(),
+            self.base.output_tokens(),
+            self.percent,
+        )
     }
     fn count_tokens(&self, request: &ModelRequest) -> f64 {
         self.base.count_tokens(request)

@@ -48,6 +48,34 @@ async function readEvents(client: DimClient, ref: Json): Promise<HistoryEvent[]>
   return events
 }
 
+function expectCompactions(events: HistoryEvent[], expected: boolean) {
+  const budgetByRequest = new Map(
+    events
+      .filter((event) => event.type === 'context' && event.name === 'budget')
+      .map((event) => [event.data?.request_id, event.data?.estimatedInputTokens])
+  )
+  const starts = events.filter(
+    (event) => event.type === 'context' && event.name === 'compaction-start'
+  )
+  if (expected) expect(starts.length).toBeGreaterThan(0)
+  else expect(starts).toHaveLength(0)
+  for (const start of starts) {
+    expect(start.data?.request_id).toBeTruthy()
+    expect(start.data?.trigger).toBe('threshold')
+    expect(
+      events.find(
+        (event) =>
+          event.type === 'context' &&
+          event.name === 'compaction' &&
+          event.data?.request_id === start.data?.request_id
+      )?.data?.status
+    ).toBe('completed')
+    const estimate = budgetByRequest.get(start.data?.request_id)
+    expect(estimate).toBeGreaterThan(33_000)
+    expect(estimate).toBeLessThan(52_800)
+  }
+}
+
 function summarises(text: string): boolean {
   return text.includes('You summarize a coding session')
 }
@@ -58,9 +86,9 @@ function titleRequest(text: string): boolean {
   )
 }
 
-it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
-  'applies a custom auto compaction trigger to plain text and clears it at 80',
-  async () => {
+it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([50, 80])(
+  'applies a custom plain text trigger and respects the next setting of %i',
+  async (nextPercent) => {
     const requests: Array<{ kind: string; status: number; usage: number; max: number }> = []
     const server = createServer(async (request, response) => {
       const chunks: Buffer[] = []
@@ -114,6 +142,11 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
     const profile = await mkdtemp(path.join(os.tmpdir(), 'dc-compaction-'))
     let supervisor!: DimRuntimeSupervisor
     let percent = 80
+    let enabled = true
+    const authorize = () => {
+      if (!enabled) throw new Error('Desktop agent is unavailable')
+      return { autoCompactionTriggerPercent: percent }
+    }
     const database = dimDatabase()
     const scopes = new DimScopes({
       database: database.data,
@@ -123,11 +156,11 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       database: database.data,
       content: { latest: (...args) => new DimContent(supervisor).latest(...args) },
       resolve: scopes.context,
-      authorize: () => ({ autoCompactionTriggerPercent: percent }),
+      authorize,
       prepare: async () => ({ messages: [] })
     })
     const readTrigger = vi.fn((id: string, signal: AbortSignal) =>
-      scopes.bound(id, signal) ? percent : null
+      scopes.bound(id, signal) ? authorize().autoCompactionTriggerPercent : null
     )
     const gateway = new DimProductGateway({
       resolve: async () => ({
@@ -150,7 +183,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         contextBridge: true,
         gateway
       })
-      const client = await supervisor.start()
+      let client = await supervisor.start()
       const bridge = new DimModelBridge(supervisor)
       const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`
       const model = await bridge.configure({
@@ -193,10 +226,16 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         })
       }
       const context = () => controls.call<ContextReply>('context', ref)
-      const compactions = async () =>
-        (await readEvents(client, ref)).filter(
-          (event) => event.type === 'context' && event.name === 'compaction-start'
-        ).length
+      const send = async (text: string) => {
+        await client.call('deepchat.host.input', {
+          ...ref,
+          mode: 'queue',
+          submissionId: randomUUID(),
+          rawBlocks: [],
+          content: [{ type: 'text', text }]
+        })
+        await client.call('deepchat.host.idle', ref)
+      }
 
       // 80 leaves the native 70k/4k threshold untouched.
       await configure()
@@ -211,14 +250,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       expect((await context()).thresholdTokens).toBe(33_000)
       readTrigger.mockClear()
       for (let turn = 1; turn <= 6; turn += 1) {
-        await client.call('deepchat.host.input', {
-          ...ref,
-          mode: 'queue',
-          submissionId: `compaction-${turn}-${randomUUID()}`,
-          rawBlocks: [],
-          content: [{ type: 'text', text: `TURN_${turn} ${'x'.repeat(25_000)}` }]
-        })
-        await client.call('deepchat.host.idle', ref)
+        await send(`TURN_${turn} ${'x'.repeat(25_000)}`)
       }
       // Live steps already carry authorized settings in their product context reply.
       expect(readTrigger).not.toHaveBeenCalled()
@@ -230,55 +262,41 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       const mainRequests = requests.filter((request) => request.kind === 'main')
       expect(mainRequests.length).toBeGreaterThan(0)
       expect(mainRequests.every((request) => request.status === 200)).toBe(true)
-      const budgetByRequest = new Map(
-        events
-          .filter((event) => event.type === 'context' && event.name === 'budget')
-          .map((event) => [event.data?.request_id, event.data?.estimatedInputTokens])
-      )
-      const starts = events.filter(
-        (event) => event.type === 'context' && event.name === 'compaction-start'
-      )
-      expect(starts.length).toBeGreaterThan(0)
-      for (const start of starts) {
-        expect(start.data?.trigger).toBe('threshold')
-        expect(
-          events.find(
-            (event) =>
-              event.type === 'context' &&
-              event.name === 'compaction' &&
-              event.data?.request_id === start.data?.request_id
-          )?.data?.status
-        ).toBe('completed')
-        const estimate = budgetByRequest.get(start.data?.request_id)
-        expect(estimate).toBeGreaterThan(33_000)
-        expect(estimate).toBeLessThan(52_800)
-      }
+      expectCompactions(events, true)
 
-      // Returning to 80 removes the limit on the next prepared request. This prompt is above
-      // 33,000 but below 52,800, so it distinguishes the two thresholds and must not compact.
-      percent = 80
-      expect((await context()).thresholdTokens).toBe(52_800)
-      const baseline = await compactions()
-      const beforeResetBudgets = (await readEvents(client, ref)).filter(
-        (event) => event.type === 'context' && event.name === 'budget'
-      ).length
-      await client.call('deepchat.host.input', {
-        ...ref,
-        mode: 'queue',
-        submissionId: `compaction-reset-${randomUUID()}`,
-        rawBlocks: [],
-        content: [{ type: 'text', text: `RESET ${'y'.repeat(45_000)}` }]
-      })
-      await client.call('deepchat.host.idle', ref)
-      expect((await context()).thresholdTokens).toBe(52_800)
-      expect(await compactions()).toBe(baseline)
-      const resetEvents = await readEvents(client, ref)
-      const resetBudgets = resetEvents
-        .filter((event) => event.type === 'context' && event.name === 'budget')
-        .slice(beforeResetBudgets)
-        .map((event) => event.data?.estimatedInputTokens as number)
-      expect(resetBudgets.some((estimate) => estimate > 33_000 && estimate < 52_800)).toBe(true)
+      percent = nextPercent
+      const threshold = percent === 50 ? 33_000 : 52_800
+      expect((await context()).thresholdTokens).toBe(threshold)
+      // Identical post-cut growth exceeds 25% of the 66k budget even with a minimal HOME.
+      await send(`RESET ${'y'.repeat(72_000)}`)
+      const next = (await readEvents(client, ref)).slice(events.length)
+      expect(
+        next.find((event) => event.type === 'turn' && event.name === 'end')?.data?.status
+      ).toBe('completed')
+      const budget = next.find((event) => event.type === 'context' && event.name === 'budget')
+      expect(budget?.data?.estimatedInputTokens).toBeGreaterThan(33_000)
+      expect(budget?.data?.estimatedInputTokens).toBeLessThan(52_800)
+      expectCompactions(next, percent === 50)
+      expect((await context()).thresholdTokens).toBe(threshold)
       expect(requests.every((request) => request.status === 200)).toBe(true)
+      if (percent === 50) return
+
+      // A transient denial while the persistent counter is restored must not poison it.
+      await supervisor.stop()
+      enabled = false
+      await expect(context()).rejects.toMatchObject({ data: { appError: 'context_model_failed' } })
+      client = await supervisor.start()
+      enabled = true
+      const restored = await context()
+      expect(restored.thresholdTokens).toBe(threshold)
+      expect(restored.estimatedInputTokens).toBeGreaterThan(0)
+      await send('continue after access is restored')
+      expect((await context()).estimatedInputTokens).toBeGreaterThan(restored.estimatedInputTokens)
+      const resumed = await readEvents(client, ref)
+      expect(
+        resumed.filter((event) => event.type === 'turn' && event.name === 'end').at(-1)?.data
+          ?.status
+      ).toBe('completed')
 
       // A 500k model recomputes from its own window and output allowance.
       const large = await bridge.configure({
@@ -310,24 +328,10 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         modelId: large.modelId
       })
       await configure(500_000)
-      await client.call('deepchat.host.input', {
-        ...ref,
-        mode: 'queue',
-        submissionId: `compaction-large-50-${randomUUID()}`,
-        rawBlocks: [],
-        content: [{ type: 'text', text: `LARGE50 ${'z'.repeat(1_000)}` }]
-      })
-      await client.call('deepchat.host.idle', ref)
+      await send(`LARGE50 ${'z'.repeat(1_000)}`)
       expect((await context()).thresholdTokens).toBe(248_000)
       percent = 80
-      await client.call('deepchat.host.input', {
-        ...ref,
-        mode: 'queue',
-        submissionId: `compaction-large-reset-${randomUUID()}`,
-        rawBlocks: [],
-        content: [{ type: 'text', text: `LARGERESET ${'z'.repeat(1_000)}` }]
-      })
-      await client.call('deepchat.host.idle', ref)
+      await send(`LARGERESET ${'z'.repeat(1_000)}`)
       expect((await context()).thresholdTokens).toBe(446_400)
     } finally {
       await supervisor?.stop().catch(() => {})
