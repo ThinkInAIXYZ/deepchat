@@ -294,8 +294,10 @@ describe('MessageBlock basics', () => {
     )
   })
 
-  it('shows native token estimates without inferring HTTP errors from them', async () => {
-    const content = 'Rejected. Largest estimated parts: messages 24000 tokens, tools 401 tokens'
+  it.each([
+    'Rejected. Largest estimated parts: messages 24000 tokens, tools 401 tokens',
+    'Usage: 401 token'
+  ])('shows token counts without inferring HTTP errors from %s', async (content) => {
     const wrapper = mount(MessageBlockError, {
       props: { block: createBlock({ type: 'error', content }) }
     })
@@ -306,7 +308,8 @@ describe('MessageBlock basics', () => {
 
   it.each([
     ['HTTP 429 from upstream', 'common.error.error429'],
-    ['HTTP 401 Token has expired', 'common.error.error401']
+    ['HTTP 401 Token has expired', 'common.error.error401'],
+    ['401 Token has expired', 'common.error.error401']
   ])('expands error details and explanation for %s', async (content, explanation) => {
     const wrapper = mount(MessageBlockError, {
       props: { block: createBlock({ type: 'error', content }) }
