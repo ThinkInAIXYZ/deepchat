@@ -15,6 +15,7 @@ export type McpOAuthCredentialStorage = 'safeStorage' | 'memory' | 'none'
 
 export type McpOAuthCredentialEntry = {
   tokens?: StoredOAuthTokens
+  tokenExpiresAt?: number
   clientInformation?: StoredOAuthClientInformation
   codeVerifier?: string
   discoveryState?: OAuthDiscoveryState
@@ -378,6 +379,7 @@ export class McpOAuthCredentialStore {
       delete next.clientInformation
     } else if (scope === 'tokens') {
       delete next.tokens
+      delete next.tokenExpiresAt
     } else if (scope === 'verifier') {
       delete next.codeVerifier
     } else if (scope === 'discovery') {
@@ -611,6 +613,7 @@ export class McpOAuthCredentialStore {
     }
     if (
       (entry.tokens !== undefined && !isRecord(entry.tokens)) ||
+      (entry.tokenExpiresAt !== undefined && !isTimestamp(entry.tokenExpiresAt)) ||
       (entry.clientInformation !== undefined && !isRecord(entry.clientInformation)) ||
       (entry.discoveryState !== undefined && !isRecord(entry.discoveryState)) ||
       (entry.codeVerifier !== undefined && !isBoundedString(entry.codeVerifier, 8192)) ||
@@ -620,6 +623,7 @@ export class McpOAuthCredentialStore {
     }
     return {
       tokens: entry.tokens as StoredOAuthTokens | undefined,
+      tokenExpiresAt: entry.tokenExpiresAt as number | undefined,
       clientInformation: entry.clientInformation as StoredOAuthClientInformation | undefined,
       codeVerifier: entry.codeVerifier as string | undefined,
       discoveryState: entry.discoveryState as OAuthDiscoveryState | undefined,

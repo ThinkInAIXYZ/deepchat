@@ -9,7 +9,11 @@ import type {
 } from '@modelcontextprotocol/client'
 import { validateClientMetadataUrl } from '@modelcontextprotocol/client'
 import type { McpCredentialBinding } from '@shared/types/mcp'
-import { normalizeMcpOAuthIssuer, type McpOAuthCredentialStore } from './oauthCredentialStore'
+import {
+  normalizeMcpOAuthIssuer,
+  type McpOAuthCredentialEntry,
+  type McpOAuthCredentialStore
+} from './oauthCredentialStore'
 
 export type DeepChatMcpOAuthProviderOptions = {
   store: McpOAuthCredentialStore
@@ -99,8 +103,15 @@ export class DeepChatMcpOAuthProvider implements OAuthClientProvider {
 
   saveTokens(tokens: StoredOAuthTokens, context?: OAuthClientInformationContext): void {
     this.activateContext(context)
+    const tokenExpiresAt =
+      typeof tokens.expires_in === 'number' &&
+      Number.isFinite(tokens.expires_in) &&
+      tokens.expires_in > 0
+        ? Date.now() + Math.floor(tokens.expires_in * 1000)
+        : undefined
     this.store.saveEntry(this.activeCredentialKey, {
       tokens,
+      tokenExpiresAt,
       binding: this.activeBinding
     })
   }
@@ -157,6 +168,14 @@ export class DeepChatMcpOAuthProvider implements OAuthClientProvider {
 
   getBinding(): McpCredentialBinding {
     return { ...this.activeBinding }
+  }
+
+  getCredentialEntry(): McpOAuthCredentialEntry | undefined {
+    return this.store.load(this.activeCredentialKey) || undefined
+  }
+
+  getCredentialKey(): string {
+    return this.activeCredentialKey
   }
 
   rebind(binding: McpCredentialBinding): void {

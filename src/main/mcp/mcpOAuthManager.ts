@@ -66,6 +66,27 @@ const OAUTH_AUTH_ERROR_PATTERNS = [
 export const AUTH_EXTENSION_CLIENT_CREDENTIALS = 'io.modelcontextprotocol/oauth-client-credentials'
 const AUTH_EXTENSION_ENTERPRISE = 'io.modelcontextprotocol/enterprise-managed-authorization'
 export const MCP_CLIENT_CREDENTIALS_DRAFT_REVISION = 'fb374c7db2b34f18ca9183882e0beecdf661892b'
+const NATIVE_TOKEN_REFRESH_SKEW_MAX_MS = 60_000
+
+function isInteractiveTokenFresh(
+  entry: McpOAuthCredentialEntry | undefined,
+  now = Date.now()
+): boolean {
+  if (!entry?.tokens?.access_token || entry.tokenExpiresAt === undefined) {
+    return false
+  }
+  const expiresInMs =
+    typeof entry.tokens.expires_in === 'number' &&
+    Number.isFinite(entry.tokens.expires_in) &&
+    entry.tokens.expires_in > 0
+      ? entry.tokens.expires_in * 1000
+      : undefined
+  const skewMs =
+    expiresInMs !== undefined
+      ? Math.min(NATIVE_TOKEN_REFRESH_SKEW_MAX_MS, Math.floor(expiresInMs / 4))
+      : NATIVE_TOKEN_REFRESH_SKEW_MAX_MS
+  return entry.tokenExpiresAt - now > skewMs
+}
 
 function createState(): string {
   return randomBytes(16).toString('base64url')
@@ -256,6 +277,8 @@ export class McpOAuthManager {
   private readonly settings?: McpSettings
   private readonly statuses = new Map<string, McpServerAuthStatus>()
   private readonly pendingFlows = new Map<string, PendingMcpOAuthFlow>()
+  private readonly inflightNativeAuthorizations = new Map<string, Promise<string | undefined>>()
+  private readonly verifiedNativeTokens = new Map<string, { key: string; updatedAt: number }>()
   private readonly enterpriseIdentity: McpEnterpriseIdentityManager | null
 
   constructor(
@@ -411,18 +434,83 @@ export class McpOAuthManager {
     serverName: string,
     config: MCPServerConfig
   ): Promise<string | undefined> {
+    const inflightKey = config.serverId
+      ? [
+          config.serverId,
+          String(config.configGeneration ?? ''),
+          config.bindingHash ?? '',
+          config.baseUrl ?? '',
+          (config.authorization?.scopes ?? []).join(' ')
+        ].join('\n')
+      : `${serverName}\n${config.baseUrl ?? ''}`
+    const inflight = this.inflightNativeAuthorizations.get(inflightKey)
+    if (inflight) {
+      return inflight
+    }
+
+    const task = this.resolveNativeAuthorization(serverName, config)
+    this.inflightNativeAuthorizations.set(inflightKey, task)
+    try {
+      return await task
+    } finally {
+      if (this.inflightNativeAuthorizations.get(inflightKey) === task) {
+        this.inflightNativeAuthorizations.delete(inflightKey)
+      }
+    }
+  }
+
+  private async resolveNativeAuthorization(
+    serverName: string,
+    config: MCPServerConfig
+  ): Promise<string | undefined> {
+    const mode = getAuthorizationMode(config)
+    if (mode === 'interactive' && isRemoteOAuthCapable(config)) {
+      const binding = requireServerBinding(config)
+      const verified = this.verifiedNativeTokens.get(binding.serverId)
+      if (verified) {
+        const found = this.findInteractiveCredential(serverName, config, binding)
+        if (
+          found &&
+          found.key === verified.key &&
+          found.entry.updatedAt === verified.updatedAt &&
+          isInteractiveTokenFresh(found.entry)
+        ) {
+          const token = found.entry.tokens!.access_token
+          if (/[\r\n]/.test(token)) {
+            throw new Error('MCP authorization did not produce a usable access token')
+          }
+          return `Bearer ${token}`
+        }
+        this.verifiedNativeTokens.delete(binding.serverId)
+      }
+    }
+
     const provider = await this.createRuntimeProvider(serverName, config)
     if (!provider) return undefined
-    if (getAuthorizationMode(config) === 'interactive') {
-      const result = await auth(provider, {
-        serverUrl: config.baseUrl!,
-        scope: config.authorization?.scopes?.join(' ')
-      })
-      if (result !== 'AUTHORIZED') throw new Error('MCP authorization requires sign-in')
+    if (mode === 'interactive') {
+      const entry =
+        provider instanceof DeepChatMcpOAuthProvider ? provider.getCredentialEntry() : undefined
+      // Only refresh when expiry is unknown or within the skew window; SDK auth() rotates on every call.
+      if (!isInteractiveTokenFresh(entry)) {
+        const result = await auth(provider, {
+          serverUrl: config.baseUrl!,
+          scope: config.authorization?.scopes?.join(' ')
+        })
+        if (result !== 'AUTHORIZED') throw new Error('MCP authorization requires sign-in')
+      }
     }
     const tokens = await provider.tokens()
     if (!tokens?.access_token || /[\r\n]/.test(tokens.access_token))
       throw new Error('MCP authorization did not produce a usable access token')
+    if (mode === 'interactive' && provider instanceof DeepChatMcpOAuthProvider && config.serverId) {
+      const currentEntry = provider.getCredentialEntry()
+      if (currentEntry && isInteractiveTokenFresh(currentEntry)) {
+        this.verifiedNativeTokens.set(config.serverId, {
+          key: provider.getCredentialKey(),
+          updatedAt: currentEntry.updatedAt
+        })
+      }
+    }
     return `Bearer ${tokens.access_token}`
   }
 
@@ -435,6 +523,7 @@ export class McpOAuthManager {
       return false
     }
     const binding = requireServerBinding(config)
+    this.verifiedNativeTokens.delete(binding.serverId)
     const mode = getAuthorizationMode(config)
     this.setStatus(
       this.buildStatus(serverName, binding, mode, {
@@ -483,6 +572,7 @@ export class McpOAuthManager {
     }
 
     this.cancelPendingFlow(binding.serverId)
+    this.verifiedNativeTokens.delete(binding.serverId)
     const state = createState()
     let existing = this.findInteractiveCredential(serverName, completeConfig, binding)
     if (existing?.entry.discoveryState) {
@@ -674,6 +764,7 @@ export class McpOAuthManager {
     }
     const binding = requireServerBinding(config)
     this.cancelPendingFlow(binding.serverId)
+    this.verifiedNativeTokens.delete(binding.serverId)
     const interactive = this.findInteractiveCredential(serverName, config, binding)
     if (interactive) {
       this.store.clearEntry(interactive.key)
@@ -738,6 +829,7 @@ export class McpOAuthManager {
 
   clearServerCredentials(serverId: string): void {
     this.cancelPendingFlow(serverId)
+    this.verifiedNativeTokens.delete(serverId)
     this.store.clearServerCredentials(serverId)
     this.statuses.delete(serverId)
   }
@@ -1133,6 +1225,7 @@ export class McpOAuthManager {
       return
     }
     this.pendingFlows.delete(flow.serverId)
+    this.verifiedNativeTokens.delete(flow.serverId)
     flow.callbackSession.close()
     const entry = this.store.findInteractiveCredential(flow.binding)
     const current = this.statuses.get(flow.serverId)
@@ -1161,6 +1254,7 @@ export class McpOAuthManager {
       return
     }
     this.pendingFlows.delete(flow.serverId)
+    this.verifiedNativeTokens.delete(flow.serverId)
     flow.callbackSession.close()
     this.setStatus({
       serverName: flow.serverName,
