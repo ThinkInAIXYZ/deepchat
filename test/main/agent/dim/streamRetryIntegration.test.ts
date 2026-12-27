@@ -1,4 +1,4 @@
-import { createServer } from 'node:http'
+import { createServer, type ServerResponse } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -120,6 +120,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
   async () => {
     const attempts = new Map<string, number>()
     const toolExecutions: string[] = []
+    let steeringStream: ServerResponse | undefined
     const server = createServer(async (request, response) => {
       let raw = ''
       for await (const part of request) raw += part
@@ -159,8 +160,22 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         return
       }
 
-      if (marker === 'TOOL_THEN_CUT') {
-        if (attempt === 1) {
+      if (marker === 'STEER_THINK' && attempt === 1) {
+        steeringStream = response
+        response.write(chunk({ role: 'assistant', reasoning_content: 'discard this' }, null))
+        return
+      }
+      if (marker === 'CORRECTION') {
+        response.end(
+          chunk({ role: 'assistant', content: 'corrected' }, 'stop') + 'data: [DONE]\n\n'
+        )
+        return
+      }
+
+      // A stale retry would execute the old instruction before the correction.
+      const stale = marker === 'STEER_THINK' && attempt === 2
+      if (marker === 'TOOL_THEN_CUT' || stale) {
+        if (attempt === 1 || stale) {
           response.end(
             chunk(
               {
@@ -169,7 +184,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
                 tool_calls: [
                   {
                     index: 0,
-                    id: 'call-retry',
+                    id: stale ? 'stale' : 'call-retry',
                     type: 'function',
                     function: { name: 'probe_count', arguments: '{}' }
                   }
@@ -289,7 +304,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       await client.call('session.deepchat_tools.refresh', ref)
 
       let previousCount = 0
-      const send = async (marker: string) => {
+      const send = async (marker: string, expectedSteps = 1) => {
         await client.call('deepchat.host.input', {
           ...ref,
           mode: 'queue',
@@ -302,7 +317,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         const added = events.slice(previousCount)
         previousCount = events.length
         const steps = added.filter((event) => event.name === 'model-start')
-        expect(steps).toHaveLength(marker === 'TOOL_THEN_CUT' ? 2 : 1)
+        expect(steps).toHaveLength(expectedSteps)
         const projected = project(events, launched.sessionId)
         const assistants = projected.messages.filter((message) => message.role === 'assistant')
         return assistantView(assistants.at(-1)!)
@@ -329,7 +344,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         ])
       )
 
-      const toolCut = await send('TOOL_THEN_CUT')
+      const toolCut = await send('TOOL_THEN_CUT', 2)
       expect(attempts.get('TOOL_THEN_CUT')).toBe(3)
       expect(toolExecutions).toEqual(['call-retry'])
       expect(toolCut.status).toBe('sent')
@@ -365,8 +380,11 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
       const observer = await host.openConnection()
       await observer.call('session.attach', { sessionId: ref.sessionId })
       let waiting: Json | undefined
+      let thinking = false
       observer.on('notification', ({ method, params }) => {
-        if (method === 'session.model.progress' && params.retry) waiting = params
+        if (method !== 'session.model.progress') return
+        if (params.retry) waiting = params
+        if (params.thinking === 'discard this') thinking = true
       })
       const pending = send('CANCEL_WAIT')
       await expect
@@ -378,11 +396,43 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1')(
         })
       await client.call('deepchat.host.stop', ref)
       const cancelled = await pending
-      observer.close()
       expect(attempts.get('CANCEL_WAIT')).toBe(1)
       expect(cancelled.runOutcome).toBe('aborted')
       expect(cancelled.blocks).toEqual([])
+
+      const steered = send('STEER_THINK', 2)
+      await expect.poll(() => thinking, { timeout: 10_000 }).toBe(true)
+      const { inputId } = await client.call<{ inputId: string }>('deepchat.host.input', {
+        ...ref,
+        mode: 'steer',
+        submissionId: randomUUID(),
+        rawBlocks: [],
+        content: [{ type: 'text', text: 'RUN CORRECTION' }]
+      })
+      await expect
+        .poll(
+          async () =>
+            (await readHistory(client, ref)).find(
+              (event) =>
+                event.type === 'input' &&
+                event.name === 'applied' &&
+                event.data.input_id === inputId
+            ),
+          { timeout: 10_000 }
+        )
+        .toMatchObject({ data: { mode: 'steer' } })
+      steeringStream!.end()
+      const corrected = await steered
+      observer.close()
+      expect(attempts.get('STEER_THINK')).toBe(1)
+      expect(attempts.get('CORRECTION')).toBe(1)
+      expect(toolExecutions).toEqual(['call-retry'])
+      expect(corrected.runOutcome).toBe('completed')
+      expect(corrected.blocks).toEqual([
+        expect.objectContaining({ type: 'content', content: 'corrected' })
+      ])
     } finally {
+      steeringStream?.end()
       await host.stop().catch(() => {})
       await gateway.stop().catch(() => {})
       server.close()
