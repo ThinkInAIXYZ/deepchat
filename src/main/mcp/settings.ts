@@ -642,6 +642,9 @@ const DEFAULT_MCP_SERVERS = {
 const BUILT_IN_SERVER_NAMES = new Set<string>(Object.keys(DEFAULT_MCP_SERVERS.mcpServers))
 // MakersMCP versions that have been the stock preset; an upgrade replaces them.
 const SUPERSEDED_MAKERSMCP_PINS = ['makersmcp@0.2.8', 'makersmcp@0.2.9', 'makersmcp@0.2.10']
+// loopling's stock description in v1.2.1-beta.8. It names clip_make as the only tool that spends.
+const SUPERSEDED_LOOPLING_DESCRIPTION =
+  'loopling MCP: make AI video clips, or order a finished short film. Sign in with your loopling account in the browser (OAuth); no API key needed. A clip is quoted first and charged to your prepaid clip balance; clip_make is the only tool that spends. Films are paid for on a page in your own browser. Docs: https://github.com/loopling-ai/loopling-plugins/tree/main/mcp'
 export const SYSTEM_INMEM_MCP_SERVERS: Record<string, MCPServerConfig> = {}
 
 export class McpSettings {
@@ -846,6 +849,18 @@ export class McpSettings {
     this.mcpStore.set('mcpServers', servers)
   }
 
+  private refreshStockLooplingDescription(servers: Record<string, MCPServerConfig>): void {
+    const preset = DEFAULT_MCP_SERVERS.mcpServers.loopling
+    const current = servers.loopling
+    if (
+      current?.type === preset.type &&
+      current.baseUrl === preset.baseUrl &&
+      current.descriptions === SUPERSEDED_LOOPLING_DESCRIPTION
+    ) {
+      servers.loopling = { ...current, descriptions: preset.descriptions }
+    }
+  }
+
   private getRemovedBuiltInServers(): string[] {
     return this.mcpStore.get('removedBuiltInServers') || []
   }
@@ -988,6 +1003,7 @@ export class McpSettings {
         ])
       )
     )
+    this.refreshStockLooplingDescription(updatedServers)
     const removedBuiltInServers = new Set(this.getRemovedBuiltInServers())
     let hasChanges = legacyEnabledServers.size > 0 || legacyKeysPresent
 
