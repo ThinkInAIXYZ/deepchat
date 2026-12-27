@@ -1,5 +1,6 @@
 import { Text, token, View, type JSX, type StyleProp, type ViewStyle } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
+import { nativeSpringTransition } from '../stores/app'
 import { Icon, type IconName } from './Icon'
 
 export type ButtonVariant = 'primary' | 'secondary' | 'outline' | 'ghost' | 'destructive'
@@ -75,7 +76,7 @@ export function Button(props: ButtonProps) {
         }
       }}
       class={`flex-row items-center justify-center transition-colors duration-150 ease-out disabled:opacity-45 ${VARIANT_CLASSES[variant()]} ${SIZE_CLASSES[size()]} ${props.class ?? ''}`}
-      style={props.style}
+      style={[{ borderCurve: 'continuous', ...nativeSpringTransition(360, 28) }, props.style]}
     >
       <View class="flex-row items-center justify-center gap-1.5">
         <If when={Boolean(props.loading)}>

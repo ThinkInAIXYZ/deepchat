@@ -312,20 +312,162 @@ impl DeepChatCore {
             }));
         }
 
-        // 3. Tools extra executor -> Memory / Knowledge / Skills / Browser / MCP
+        // 3. Tools extra executor -> HTML Render / Scheduler / Orchestration / Image Gen / Memory / KB / Skills / Browser / MCP
         {
+            let sessions_ref = Arc::clone(&sessions);
+            let scheduler_ref = Arc::clone(&scheduler);
+            let chat_ref = Arc::clone(&chat);
             let mem_ref = Arc::clone(&memory);
             let kb_ref = Arc::clone(&knowledge);
             let skills_ref = Arc::clone(&skills);
             let browser_ref = Arc::clone(&browser);
             let mcp_ref = Arc::clone(&mcp);
-            tools.set_extra_tool_executor(Arc::new(move |session_id, _project_dir, name, args| {
+            tools.set_extra_tool_executor(Arc::new(move |session_id, project_dir, name, args| {
+                let sess = Arc::clone(&sessions_ref);
+                let sched = Arc::clone(&scheduler_ref);
+                let ch = Arc::clone(&chat_ref);
                 let mem = Arc::clone(&mem_ref);
                 let kb = Arc::clone(&kb_ref);
                 let sk = Arc::clone(&skills_ref);
                 let br = Arc::clone(&browser_ref);
                 let mc = Arc::clone(&mcp_ref);
                 Box::pin(async move {
+                    // T04: html_render & html_render_section
+                    if name == "html_render" {
+                        let title = args.get("title").and_then(Value::as_str).unwrap_or("");
+                        let html = args.get("html").and_then(Value::as_str).unwrap_or("");
+                        let height = args.get("height").and_then(Value::as_i64);
+                        let panel_id = args.get("panelId").and_then(Value::as_str);
+                        return Some(sess.save_html_render_panel(
+                            &session_id,
+                            panel_id,
+                            title,
+                            html,
+                            height,
+                        ));
+                    }
+                    if name == "html_render_section" {
+                        let panel_id = args.get("panelId").and_then(Value::as_str).unwrap_or("");
+                        let section_id =
+                            args.get("sectionId").and_then(Value::as_str).unwrap_or("");
+                        let html = args.get("html").and_then(Value::as_str).unwrap_or("");
+                        return Some(sess.upsert_html_render_section(
+                            &session_id,
+                            panel_id,
+                            section_id,
+                            html,
+                        ));
+                    }
+                    // T06: schedule, wait, wakeup
+                    if name == "schedule" {
+                        return Some(
+                            sched
+                                .execute_schedule_tool(&session_id, project_dir.as_deref(), &args)
+                                .await,
+                        );
+                    }
+                    if name == "wait" {
+                        return Some(
+                            sched
+                                .execute_wait_tool(&session_id, project_dir.as_deref(), &args)
+                                .await,
+                        );
+                    }
+                    if name == "wakeup" {
+                        return Some(
+                            sched
+                                .execute_wakeup_tool(&session_id, project_dir.as_deref(), &args)
+                                .await,
+                        );
+                    }
+                    // T07: agent, branch, goal_update, member_approval_allow, member_approval_reject
+                    if name == "agent" {
+                        let res = sess.execute_agent_delegation_tool(&session_id, &args);
+                        if args.get("action").and_then(Value::as_str) == Some("cancel") {
+                            if let Ok(ref val) = res {
+                                if let Some(csid) = val
+                                    .pointer("/delegation/delegation/childSessionId")
+                                    .and_then(Value::as_str)
+                                {
+                                    let _ = ch.cancel_session_stream(csid);
+                                }
+                            }
+                        }
+                        return Some(res);
+                    }
+                    if name == "branch" {
+                        let res = sess.execute_branch_tool(&session_id, &args);
+                        if args.get("action").and_then(Value::as_str) == Some("cancel") {
+                            if let Ok(ref val) = res {
+                                if let Some(csid) = val
+                                    .pointer("/delegation/delegation/childSessionId")
+                                    .and_then(Value::as_str)
+                                {
+                                    let _ = ch.cancel_session_stream(csid);
+                                }
+                            }
+                        }
+                        return Some(res);
+                    }
+                    if name == "goal_update" {
+                        return Some(sess.execute_goal_update_tool(&session_id, &args));
+                    }
+                    if name == "member_approval_allow" || name == "member_approval_reject" {
+                        let approved = name == "member_approval_allow";
+                        let (eff_mode, _) = sess.resolve_effective_tool_mode(&session_id);
+                        if let Err(err) = sess.is_orchestration_allowed(&session_id, eff_mode) {
+                            return Some(Err(err));
+                        }
+                        let did = args
+                            .get("delegationId")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("");
+                        if did.is_empty() {
+                            return Some(Err(format!("{name} requires delegationId")));
+                        }
+                        let (resolved_did, child_sid) =
+                            match sess.resolve_delegation_for_parent(&session_id, did) {
+                                Ok(pair) => pair,
+                                Err(err) => return Some(Err(err)),
+                            };
+                        let tc_id = args.get("toolCallId").and_then(Value::as_str);
+                        let perm_id = args.get("permissionRequestId").and_then(Value::as_str);
+                        let remember =
+                            approved && args.get("remember").and_then(Value::as_bool).unwrap_or(false);
+                        let reason = args.get("reason").and_then(Value::as_str);
+                        let resumed = ch.respond_child_permission_interaction(
+                            &child_sid,
+                            tc_id,
+                            perm_id,
+                            approved,
+                            remember,
+                        );
+                        return Some(
+                            sess.record_member_approval_event(
+                                &session_id,
+                                &resolved_did,
+                                approved,
+                                reason,
+                            )
+                            .map(|delegation| {
+                                json!({
+                                    "ok": true,
+                                    "delegationId": resolved_did,
+                                    "childSessionId": child_sid,
+                                    "approved": approved,
+                                    "rejected": !approved,
+                                    "resumed": resumed,
+                                    "delegation": delegation,
+                                })
+                            }),
+                        );
+                    }
+                    // T08: image_generate
+                    if name == "image_generate" {
+                        return Some(sess.execute_image_generate_tool(&session_id, &args).await);
+                    }
                     if name == "memory_search" || name == "memory_recall" {
                         let agent_id = args.get("agentId").and_then(Value::as_str).unwrap_or("deepchat");
                         let q = args.get("query").and_then(Value::as_str).unwrap_or("");
@@ -370,13 +512,24 @@ impl DeepChatCore {
             }));
         }
 
-        // 4. Chat -> Tool lister (Built-in Agent tools + running MCP tools)
+        // 4. Chat -> Tool lister (Mode & capability-aware Built-in Agent tools + running MCP tools)
         {
             let tools_ref = Arc::clone(&tools);
+            let sessions_ref = Arc::clone(&sessions);
             let mcp_ref = Arc::clone(&mcp);
-            chat.set_tool_lister(Arc::new(move |_session_id: &str| {
+            chat.set_tool_lister(Arc::new(move |session_id: &str, tool_mode: &str| {
+                let allow_orchestration = sessions_ref
+                    .is_orchestration_allowed(session_id, tool_mode)
+                    .is_ok();
+                let allow_image_generation = sessions_ref
+                    .resolve_image_generation_target(Some(session_id))
+                    .is_some();
                 let mut defs: Vec<llm::ToolDefinition> = tools_ref
-                    .list_builtin_tool_definitions()
+                    .list_builtin_tool_definitions_for_context(
+                        tool_mode,
+                        allow_orchestration,
+                        allow_image_generation,
+                    )
                     .into_iter()
                     .filter_map(|v| {
                         let func = v.get("function")?;
@@ -493,12 +646,16 @@ impl DeepChatCore {
             }));
         }
 
-        // 8. Chat -> ACP turn runner
+        // 8. Chat -> ACP turn runner (strongly-typed AcpSessionPromptRequest / AcpPromptOutcome)
         {
             let acp_ref = Arc::clone(&acp);
-            chat.set_acp_turn_runner(Arc::new(move |agent_id, workdir, prompt, _opts| {
+            chat.set_acp_turn_runner(Arc::new(move |mut req: acp::AcpSessionPromptRequest| {
                 let acp_c = Arc::clone(&acp_ref);
-                Box::pin(async move { acp_c.run_acp_prompt(&agent_id, &workdir, &prompt).await })
+                Box::pin(async move {
+                    req.workdir =
+                        acp_c.resolve_session_workdir(&req.local_session_id, &req.workdir)?;
+                    acp_c.run_acp_session_prompt(req).await
+                })
             }));
         }
 
@@ -557,6 +714,7 @@ impl DeepChatCore {
     }
 
     pub async fn shutdown_async(&self) {
+        self.acp.shutdown().await;
         self.mcp.shutdown().await;
         self.shutdown();
     }
@@ -685,6 +843,48 @@ impl DeepChatCore {
         input: &Value,
         window_id: i32,
     ) -> Option<Result<Value, String>> {
+        if route == "tools.listDefinitions" {
+            let conv_id = input
+                .get("conversationId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let (eff_mode, allow_orchestration, allow_image_generation) = if let Some(cid) = conv_id
+            {
+                let (m, _) = self.sessions.resolve_effective_tool_mode(cid);
+                let orch = self.sessions.is_orchestration_allowed(cid, m).is_ok();
+                let img = self.sessions.resolve_image_generation_target(Some(cid)).is_some();
+                (m, orch, img)
+            } else {
+                let img = self.sessions.resolve_image_generation_target(None).is_some();
+                ("agent", false, img)
+            };
+            let raw_disabled: Vec<String> = input
+                .get("disabledAgentTools")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let disabled = tools::canonicalize_disabled_tool_names(&raw_disabled);
+            let defs: Vec<Value> = self
+                .tools
+                .list_builtin_tool_definitions_for_context(
+                    eff_mode,
+                    allow_orchestration,
+                    allow_image_generation,
+                )
+                .into_iter()
+                .filter(|t| {
+                    let name = t.pointer("/function/name").and_then(Value::as_str).unwrap_or("");
+                    !disabled.iter().any(|d| d == name)
+                })
+                .collect();
+            return Some(Ok(json!({ "tools": defs })));
+        }
         if let Some(res) = self.tools.handle_route(route, input).await {
             return Some(res);
         }
@@ -3039,6 +3239,1451 @@ rl.on('line', (line) => {
         assert_eq!(reset_gs["settings"]["derivedMaxTokens"], json!(true));
         assert_eq!(send_and_get_max_tokens(fresh_id).await, 16_384);
 
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn t01_t02_tool_mode_and_process_alias_control_actual_llm_tools_payload() {
+        use axum::routing::post;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, events) = make_test_core(tmp.path());
+
+        let captured_tool_lists = Arc::new(std::sync::Mutex::new(Vec::<Vec<String>>::new()));
+        let cap_c = Arc::clone(&captured_tool_lists);
+        let mock_app = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(move |body: String| {
+                let c = Arc::clone(&cap_c);
+                async move {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
+                        let names: Vec<String> = parsed
+                            .get("tools")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|t| {
+                                        t.pointer("/function/name")
+                                            .and_then(Value::as_str)
+                                            .map(String::from)
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if let Ok(mut g) = c.lock() {
+                            g.push(names);
+                        }
+                    }
+                    let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                    ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        core.providers
+            .upsert_provider(
+                &json!({
+                    "id": "openai",
+                    "name": "OpenAI",
+                    "apiType": "openai",
+                    "apiKey": "sk-test",
+                    "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+                    "enable": true,
+                    "custom": false,
+                }),
+                None,
+            )
+            .unwrap();
+
+        let send_and_capture_tools = |sid: String| {
+            let core_c = Arc::clone(&core);
+            let events_c = Arc::clone(&events);
+            let cap_list = Arc::clone(&captured_tool_lists);
+            async move {
+                let before_done = events_c
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(n, p)| n == "chat.stream.completed" && p["sessionId"] == sid)
+                    .count();
+                let before_len = cap_list.lock().unwrap().len();
+                core_c
+                    .handle_route(
+                        "chat.sendMessage",
+                        &json!({ "sessionId": sid, "content": "ping" }),
+                        1,
+                    )
+                    .await
+                    .unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while std::time::Instant::now() < deadline {
+                    let done = events_c
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(n, p)| n == "chat.stream.completed" && p["sessionId"] == sid)
+                        .count();
+                    if done > before_done && cap_list.lock().unwrap().len() > before_len {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                cap_list.lock().unwrap().last().cloned().unwrap()
+            }
+        };
+
+        // Create two sessions on the exact same model to verify no cross-session pollution
+        let sa = core
+            .handle_route(
+                "sessions.create",
+                &json!({ "title": "Session A", "providerId": "openai", "modelId": "gpt-4o", "toolModeOverride": "minimal" }),
+                1,
+            )
+            .await
+            .unwrap()["session"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let sb = core
+            .handle_route(
+                "sessions.create",
+                &json!({ "title": "Session B", "providerId": "openai", "modelId": "gpt-4o" }),
+                1,
+            )
+            .await
+            .unwrap()["session"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // T01: Minimal vs Agent vs Code send genuinely distinct tool arrays
+        let tools_minimal = send_and_capture_tools(sa.clone()).await;
+        assert!(tools_minimal.contains(&"read_file".to_string()));
+        assert!(!tools_minimal.contains(&"write_file".to_string()));
+        assert!(!tools_minimal.contains(&"exec".to_string()));
+        assert!(!tools_minimal.contains(&"process".to_string()));
+        assert!(!tools_minimal.contains(&"agent".to_string()));
+
+        // Session B (unset -> agent fallback) is NOT polluted by Session A's minimal mode
+        let tools_agent = send_and_capture_tools(sb.clone()).await;
+        assert!(tools_agent.contains(&"write_file".to_string()));
+        assert!(tools_agent.contains(&"exec".to_string()));
+        assert!(tools_agent.contains(&"process".to_string()));
+        assert!(!tools_agent.contains(&"agent".to_string()));
+
+        // Switching Session A to Code exposes orchestration tools
+        core.handle_route(
+            "sessions.setToolMode",
+            &json!({ "sessionId": sa, "override": "code" }),
+            1,
+        )
+        .await
+        .unwrap();
+        let tools_code = send_and_capture_tools(sa.clone()).await;
+        assert!(tools_code.contains(&"exec".to_string()));
+        assert!(tools_code.contains(&"agent".to_string()));
+        assert!(tools_code.contains(&"branch".to_string()));
+        assert!(tools_code.contains(&"goal_update".to_string()));
+        assert!(tools_code.contains(&"member_approval_allow".to_string()));
+        assert!(tools_code.contains(&"member_approval_reject".to_string()));
+
+        // Restoring Session A to model default (null) reverts cleanly to Agent tool set
+        core.handle_route(
+            "sessions.setToolMode",
+            &json!({ "sessionId": sa, "override": Value::Null }),
+            1,
+        )
+        .await
+        .unwrap();
+        let tools_default_again = send_and_capture_tools(sa.clone()).await;
+        assert_eq!(tools_default_again, tools_agent);
+
+        // T02: Legacy `exec_stop` persisted directly in DB still disables `process` in LLM payload
+        schema::with_main_db(&core.storage, &core.main_db_handle, |conn| {
+            conn.execute(
+                "UPDATE new_sessions SET disabled_agent_tools = ?1 WHERE id = ?2",
+                rusqlite::params![r#"["exec_stop","read_file"]"#, sb],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let read_disabled = core
+            .handle_route("sessions.getDisabledAgentTools", &json!({ "sessionId": sb }), 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            read_disabled["disabledAgentTools"],
+            json!(["process", "read_file"])
+        );
+        let tools_legacy_disabled = send_and_capture_tools(sb.clone()).await;
+        assert!(!tools_legacy_disabled.contains(&"process".to_string()));
+        assert!(!tools_legacy_disabled.contains(&"read_file".to_string()));
+
+        // Re-enabling `process` via canonical update restores `process` while keeping `read_file` off
+        core.handle_route(
+            "sessions.updateDisabledAgentTools",
+            &json!({ "sessionId": sb, "disabledAgentTools": ["read_file"] }),
+            1,
+        )
+        .await
+        .unwrap();
+        let tools_reenabled = send_and_capture_tools(sb.clone()).await;
+        assert!(tools_reenabled.contains(&"process".to_string()));
+        assert!(!tools_reenabled.contains(&"read_file".to_string()));
+
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn d01_t04_t05_t08_tape_html_render_ask_user_and_image_generate_end_to_end() {
+        use axum::routing::post;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ws_dir = tmp.path().join("workspace");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::write(ws_dir.join("note.txt"), "hello world").unwrap();
+        let (core, events) = make_test_core(tmp.path());
+
+        let turn_step = Arc::new(AtomicUsize::new(0));
+        let received_requests = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let ts_c = Arc::clone(&turn_step);
+        let req_c = Arc::clone(&received_requests);
+
+        // Minimal valid 1x1 PNG base64
+        const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+        let mock_app = axum::Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(move |body: String| {
+                    let step_counter = Arc::clone(&ts_c);
+                    let reqs = Arc::clone(&req_c);
+                    async move {
+                        let parsed: Value =
+                            serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
+                        if let Ok(mut g) = reqs.lock() {
+                            g.push(parsed.clone());
+                        }
+                        let step = step_counter.fetch_add(1, Ordering::SeqCst);
+                        let sse = match step {
+                            // Round 0: call read_file + html_render + write_file (will be denied!)
+                            0 => {
+                                let args_read = serde_json::to_string(&json!({ "path": "note.txt" })).unwrap();
+                                let args_html = serde_json::to_string(&json!({
+                                    "title": "Sales Card",
+                                    "panelId": "sales_panel",
+                                    "html": "<!doctype html><html><body><div data-dc-sections></div></body></html>",
+                                    "height": 300
+                                })).unwrap();
+                                let args_write = serde_json::to_string(&json!({ "path": "denied.txt", "content": "nope" })).unwrap();
+                                let chunk = json!({
+                                    "choices": [{
+                                        "delta": {
+                                            "tool_calls": [
+                                                { "index": 0, "id": "tc_read_1", "type": "function", "function": { "name": "read_file", "arguments": args_read } },
+                                                { "index": 1, "id": "tc_html_1", "type": "function", "function": { "name": "html_render", "arguments": args_html } },
+                                                { "index": 2, "id": "tc_write_deny", "type": "function", "function": { "name": "write_file", "arguments": args_write } }
+                                            ]
+                                        },
+                                        "finish_reason": "tool_calls"
+                                    }]
+                                });
+                                format!("data: {chunk}\n\ndata: [DONE]\n\n")
+                            }
+                            // Round 1: append section via html_render_section + ask_user (2 questions)
+                            1 => {
+                                let args_sec = serde_json::to_string(&json!({
+                                    "panelId": "sales_panel",
+                                    "sectionId": "q1_chart",
+                                    "html": "<section><h2>Q1 Revenue</h2></section>"
+                                })).unwrap();
+                                let args_ask = serde_json::to_string(&json!({
+                                    "questions": [
+                                        {
+                                            "id": "env",
+                                            "header": "Target",
+                                            "question": "Choose environment",
+                                            "options": [{ "label": "Staging" }, { "label": "Prod" }],
+                                            "multiSelect": false
+                                        },
+                                        {
+                                            "id": "opts",
+                                            "question": "Choose extras",
+                                            "options": [{ "label": "Metrics" }, { "label": "Logs" }],
+                                            "multiSelect": true
+                                        }
+                                    ]
+                                })).unwrap();
+                                let chunk = json!({
+                                    "choices": [{
+                                        "delta": {
+                                            "tool_calls": [
+                                                { "index": 0, "id": "tc_sec_1", "type": "function", "function": { "name": "html_render_section", "arguments": args_sec } },
+                                                { "index": 1, "id": "tc_ask_1", "type": "function", "function": { "name": "ask_user", "arguments": args_ask } }
+                                            ]
+                                        },
+                                        "finish_reason": "tool_calls"
+                                    }]
+                                });
+                                format!("data: {chunk}\n\ndata: [DONE]\n\n")
+                            }
+                            // Round 2: final reply confirming answers received
+                            _ => "data: {\"choices\":[{\"delta\":{\"content\":\"All complete\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string(),
+                        };
+                        ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse)
+                    }
+                }),
+            )
+            .route(
+                "/v1/images/generations",
+                post(move |_body: String| async move {
+                    axum::Json(json!({
+                        "created": 1,
+                        "data": [{ "b64_json": TINY_PNG_B64 }]
+                    }))
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        core.providers
+            .upsert_provider(
+                &json!({
+                    "id": "openai",
+                    "name": "OpenAI",
+                    "apiType": "openai",
+                    "apiKey": "sk-test-img",
+                    "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+                    "enable": true,
+                    "custom": false,
+                }),
+                None,
+            )
+            .unwrap();
+
+        let created = core
+            .handle_route(
+                "sessions.create",
+                &json!({
+                    "title": "Full E2E",
+                    "projectDir": ws_dir.to_string_lossy(),
+                    "providerId": "openai",
+                    "modelId": "gpt-4o",
+                    "permissionMode": "default",
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        let sid = created["session"]["id"].as_str().unwrap().to_string();
+
+        // T08 capability check BEFORE configuring any image model: image_generate is absent!
+        let defs_no_img = core
+            .handle_route("tools.listDefinitions", &json!({ "conversationId": sid }), 1)
+            .await
+            .unwrap();
+        let names_no_img: Vec<&str> = defs_no_img["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
+            .collect();
+        assert!(!names_no_img.contains(&"image_generate"));
+        assert!(
+            core.tools
+                .execute_builtin_tool(&sid, None, "image_generate", &json!({ "prompt": "cat" }))
+                .await
+                .is_err(),
+            "image_generate must fail cleanly when no image model is configured"
+        );
+
+        // Start turn in `default` permission mode so write_file asks approval and ask_user asks user!
+        let sent = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "Run full workflow" }),
+                1,
+            )
+            .await
+            .unwrap();
+        let msg_id = sent["messageId"].as_str().unwrap().to_string();
+
+        // Wait for write_file permission prompt, then DENY it!
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let has_perm = events.lock().unwrap().iter().any(|(n, p)| {
+                n == "chat.stream.updated"
+                    && p["sessionId"] == sid
+                    && p["blocks"].as_array().is_some_and(|blks| {
+                        blks.iter().any(|b| {
+                            b.get("action_type").and_then(Value::as_str)
+                                == Some("tool_call_permission")
+                                && b.pointer("/tool_call/id").and_then(Value::as_str)
+                                    == Some("tc_write_deny")
+                        })
+                    })
+            });
+            if has_perm {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for write_file permission request"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let deny_res = core
+            .handle_route(
+                "chat.respondToolInteraction",
+                &json!({
+                    "sessionId": sid,
+                    "messageId": msg_id,
+                    "toolCallId": "tc_write_deny",
+                    "response": { "kind": "permission", "granted": false }
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(deny_res["resumed"], true);
+
+        // Wait for ask_user question_request!
+        let deadline2 = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let has_q = events.lock().unwrap().iter().any(|(n, p)| {
+                n == "chat.stream.updated"
+                    && p["sessionId"] == sid
+                    && p["blocks"].as_array().is_some_and(|blks| {
+                        blks.iter().any(|b| {
+                            b.get("action_type").and_then(Value::as_str) == Some("question_request")
+                                && b.pointer("/tool_call/id").and_then(Value::as_str)
+                                    == Some("tc_ask_1")
+                        })
+                    })
+            });
+            if has_q {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline2,
+                "timed out waiting for ask_user question_request"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        // Cross-session answer MUST be rejected without consuming the pending question!
+        let wrong_sess_err = core
+            .handle_route(
+                "chat.respondToolInteraction",
+                &json!({
+                    "sessionId": "other-session-id",
+                    "messageId": msg_id,
+                    "toolCallId": "tc_ask_1",
+                    "response": { "kind": "question_option", "optionLabel": "Staging" }
+                }),
+                1,
+            )
+            .await;
+        assert!(wrong_sess_err.is_err());
+
+        // Submit structured 2-question answer -> consumed strictly once!
+        let answer_res = core
+            .handle_route(
+                "chat.respondToolInteraction",
+                &json!({
+                    "sessionId": sid,
+                    "messageId": msg_id,
+                    "toolCallId": "tc_ask_1",
+                    "response": {
+                        "kind": "question_option",
+                        "optionLabel": "Staging\nMetrics, Logs",
+                        "answers": [
+                            { "questionId": "env", "selected": ["Staging"] },
+                            { "questionId": "opts", "selected": ["Metrics", "Logs"] }
+                        ]
+                    }
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(answer_res["resumed"], true);
+
+        // Second submission for same toolCallId MUST NOT re-consume!
+        let duplicate_ans = core
+            .handle_route(
+                "chat.respondToolInteraction",
+                &json!({
+                    "sessionId": sid,
+                    "messageId": msg_id,
+                    "toolCallId": "tc_ask_1",
+                    "response": { "kind": "question_option", "optionLabel": "Prod" }
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(duplicate_ans["resumed"], false);
+
+        // Wait for turn completion
+        let deadline3 = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline3 {
+            if events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(n, p)| n == "chat.stream.completed" && p["sessionId"] == sid)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        // Verify round 2 LLM request received the structured ask_user answers
+        {
+            let reqs = received_requests.lock().unwrap();
+            assert!(reqs.len() >= 3, "expected 3 LLM rounds, got {}", reqs.len());
+            let round2_str = reqs[2].to_string();
+            assert!(round2_str.contains("Staging") && round2_str.contains("Metrics"));
+        }
+
+        // T04: Verify mcp.apps.prepareHtmlRender & readHtmlRenderSections return shell + appended section!
+        let html_block_id = format!("{msg_id}-tc-0-1");
+        let prep = core
+            .handle_route(
+                "mcp.apps.prepareHtmlRender",
+                &json!({ "conversationId": sid, "messageId": msg_id, "blockId": html_block_id }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert!(prep["view"]["html"]
+            .as_str()
+            .unwrap()
+            .contains("data-dc-sections"));
+        let secs = core
+            .handle_route(
+                "mcp.apps.readHtmlRenderSections",
+                &json!({ "conversationId": sid, "messageId": msg_id, "blockId": html_block_id }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(secs["sections"].as_array().unwrap().len(), 1);
+        assert_eq!(secs["sections"][0]["id"], "q1_chart");
+        assert!(secs["sections"][0]["html"]
+            .as_str()
+            .unwrap()
+            .contains("Q1 Revenue"));
+
+        // D01: Verify Tape Inspector returns exact tool_call (5), tool_result (5), and denied error (1)!
+        let tc_page = core
+            .handle_route(
+                "sessions.listTapeInspectorPage",
+                &json!({ "sessionId": sid, "mode": "tail", "filters": { "kinds": ["tool_call"] } }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(tc_page["records"].as_array().unwrap().len(), 5);
+
+        let tr_page = core
+            .handle_route(
+                "sessions.listTapeInspectorPage",
+                &json!({ "sessionId": sid, "mode": "tail", "filters": { "kinds": ["tool_result"] } }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(tr_page["records"].as_array().unwrap().len(), 5);
+
+        let err_page = core
+            .handle_route(
+                "sessions.listTapeInspectorPage",
+                &json!({ "sessionId": sid, "mode": "tail", "filters": { "errorsOnly": true } }),
+                1,
+            )
+            .await
+            .unwrap();
+        let err_recs = err_page["records"].as_array().unwrap();
+        assert_eq!(err_recs.len(), 1);
+        assert_eq!(err_recs[0]["providerToolCallId"], "tc_write_deny");
+
+        // T08: Configure image generation model on agent -> image_generate appears & saves artifact!
+        schema::with_main_db(&core.storage, &core.main_db_handle, |conn| {
+            conn.execute(
+                "UPDATE agents SET config_json = ?1 WHERE id = 'deepchat'",
+                rusqlite::params![json!({
+                    "imageGenerationModel": { "providerId": "openai", "modelId": "gpt-image-1" }
+                })
+                .to_string()],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+
+        let defs_with_img = core
+            .handle_route("tools.listDefinitions", &json!({ "conversationId": sid }), 1)
+            .await
+            .unwrap();
+        let names_with_img: Vec<&str> = defs_with_img["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
+            .collect();
+        assert!(names_with_img.contains(&"image_generate"));
+
+        let img_out = core
+            .tools
+            .execute_builtin_tool(
+                &sid,
+                None,
+                "image_generate",
+                &json!({ "prompt": "minimalist lighthouse", "size": "1024x1024" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(img_out["ok"], true);
+        assert_eq!(img_out["imageCount"], 1);
+        let art_id = img_out["artifacts"][0]["id"].as_str().unwrap();
+        let art_path = img_out["artifacts"][0]["path"].as_str().unwrap();
+        assert!(std::path::Path::new(art_path).is_file());
+        let described = core
+            .handle_route("artifacts.describe", &json!({ "id": art_id }), 1)
+            .await
+            .unwrap();
+        assert_eq!(described["artifact"]["id"], art_id);
+
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn d01_t05_cancelled_tool_and_dismissed_ask_user_record_tape_cleanly() {
+        use axum::routing::post;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, events) = make_test_core(tmp.path());
+        let step = Arc::new(AtomicUsize::new(0));
+        let st_c = Arc::clone(&step);
+
+        let mock_app = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(move |_body: String| {
+                let s = Arc::clone(&st_c);
+                async move {
+                    let cur = s.fetch_add(1, Ordering::SeqCst);
+                    let sse = match cur {
+                        0 => {
+                            let args = serde_json::to_string(&json!({
+                                "questions": [{
+                                    "id": "q1",
+                                    "question": "Proceed?",
+                                    "options": [{ "label": "Yes" }, { "label": "No" }]
+                                }]
+                            }))
+                            .unwrap();
+                            let chunk = json!({
+                                "choices": [{
+                                    "delta": {
+                                        "tool_calls": [{
+                                            "index": 0,
+                                            "id": "tc_ask_dismiss",
+                                            "type": "function",
+                                            "function": { "name": "ask_user", "arguments": args }
+                                        }]
+                                    },
+                                    "finish_reason": "tool_calls"
+                                }]
+                            });
+                            format!("data: {chunk}\n\ndata: [DONE]\n\n")
+                        }
+                        1 => {
+                            let args = serde_json::to_string(&json!({ "command": "echo hi" })).unwrap();
+                            let chunk = json!({
+                                "choices": [{
+                                    "delta": {
+                                        "tool_calls": [{
+                                            "index": 0,
+                                            "id": "tc_exec_cancel",
+                                            "type": "function",
+                                            "function": { "name": "exec", "arguments": args }
+                                        }]
+                                    },
+                                    "finish_reason": "tool_calls"
+                                }]
+                            });
+                            format!("data: {chunk}\n\ndata: [DONE]\n\n")
+                        }
+                        _ => "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string(),
+                    };
+                    ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+        core.providers
+            .upsert_provider(
+                &json!({
+                    "id": "openai",
+                    "name": "OpenAI",
+                    "apiType": "openai",
+                    "apiKey": "sk-test",
+                    "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+                    "enable": true,
+                    "custom": false,
+                }),
+                None,
+            )
+            .unwrap();
+
+        let created = core
+            .handle_route(
+                "sessions.create",
+                &json!({
+                    "title": "Cancel QA",
+                    "providerId": "openai",
+                    "modelId": "gpt-4o",
+                    "permissionMode": "default",
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        let sid = created["session"]["id"].as_str().unwrap().to_string();
+
+        core.handle_route(
+            "chat.sendMessage",
+            &json!({ "sessionId": sid, "content": "Ask then run" }),
+            1,
+        )
+        .await
+        .unwrap();
+
+        // Wait for ask_user, then dismiss it!
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if events.lock().unwrap().iter().any(|(n, p)| {
+                n == "chat.stream.updated"
+                    && p["sessionId"] == sid
+                    && p["blocks"].as_array().is_some_and(|blks| {
+                        blks.iter().any(|b| {
+                            b.pointer("/tool_call/id").and_then(Value::as_str)
+                                == Some("tc_ask_dismiss")
+                                && b.get("action_type").and_then(Value::as_str)
+                                    == Some("question_request")
+                        })
+                    })
+            }) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let dismissed = core
+            .handle_route(
+                "chat.dismissToolInteraction",
+                &json!({ "sessionId": sid, "toolCallId": "tc_ask_dismiss" }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(dismissed["dismissed"], true);
+
+        // Next round requests exec approval -> stopStream cancels the turn!
+        let deadline2 = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if events.lock().unwrap().iter().any(|(n, p)| {
+                n == "chat.stream.updated"
+                    && p["sessionId"] == sid
+                    && p["blocks"].as_array().is_some_and(|blks| {
+                        blks.iter().any(|b| {
+                            b.pointer("/tool_call/id").and_then(Value::as_str)
+                                == Some("tc_exec_cancel")
+                                && b.get("action_type").and_then(Value::as_str)
+                                    == Some("tool_call_permission")
+                        })
+                    })
+            }) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline2);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        core.handle_route("chat.stopStream", &json!({ "sessionId": sid }), 1)
+            .await
+            .unwrap();
+
+        let deadline3 = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline3 {
+            if events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(n, p)| n == "chat.stream.completed" && p["sessionId"] == sid)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        // Tape inspector must contain BOTH cancelled tool_results without duplicates
+        let tr_page = core
+            .handle_route(
+                "sessions.listTapeInspectorPage",
+                &json!({ "sessionId": sid, "mode": "tail", "filters": { "kinds": ["tool_result"] } }),
+                1,
+            )
+            .await
+            .unwrap();
+        let recs = tr_page["records"].as_array().unwrap();
+        assert_eq!(recs.len(), 2);
+        assert!(recs.iter().all(|r| r["facts"]["status"] == "cancelled"));
+
+        core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn acp_a01_a02_a03_a04_chat_bridge_end_to_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws_dir = tmp.path().join("acp-project-dir");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let ws_dir_str = ws_dir.display().to_string();
+        let log_path = tmp.path().join("acp_e2e_log.jsonl");
+        let reply_log_path = tmp.path().join("acp_e2e_replies.jsonl");
+        let script_path = tmp.path().join("mock_acp_e2e.mjs");
+
+        std::fs::write(
+            &script_path,
+            r#"
+import fs from 'node:fs';
+import readline from 'node:readline';
+
+const logPath = process.env.MOCK_LOG;
+const replyLogPath = process.env.MOCK_REPLY_LOG;
+const log = (ev) => fs.appendFileSync(logPath, JSON.stringify({ pid: process.pid, ...ev }) + '\n');
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+const pendingPerm = new Map();
+let sessionCounter = 0;
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (!msg.method && msg.id !== undefined) {
+    fs.appendFileSync(replyLogPath, JSON.stringify(msg) + '\n');
+    const waiter = pendingPerm.get(String(msg.id));
+    if (waiter) {
+      pendingPerm.delete(String(msg.id));
+      waiter(msg);
+    }
+    return;
+  }
+  log(msg);
+  if (msg.method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { protocolVersion: 1, agentCapabilities: { loadSession: true } }
+    });
+  } else if (msg.method === 'session/new') {
+    sessionCounter += 1;
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: `rem-e2e-${sessionCounter}` } });
+  } else if (msg.method === 'session/prompt') {
+    const sid = msg.params.sessionId;
+    const prompt = msg.params?.prompt?.[0]?.text ?? '';
+    const emitChunk = (text) => send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } }
+    });
+
+    if (prompt === 'A01_SUM_1') {
+      emitChunk('72');
+      setTimeout(() => {
+        emitChunk('3');
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      }, 20);
+    } else if (prompt === 'A04_SECOND_TURN') {
+      emitChunk(`${sid}:turn2`);
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    } else if (prompt === 'A02_EMPTY_REFUSAL') {
+      process.stderr.write('Authorization: Bearer sk-secret1234567890 max_tokens invalid\n');
+      setTimeout(() => send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'refusal' } }), 25);
+    } else if (prompt === 'A02_PARTIAL_REFUSAL') {
+      emitChunk('partial answer before refusal');
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'refusal' } });
+    } else if (prompt === 'A03_PERM_ALLOW') {
+      // Pure progress notification (no id) — MUST NOT trigger permission dock
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 'progress-only', status: 'in_progress' } }
+      });
+      pendingPerm.set('71', (reply) => {
+        const outcome = reply.result?.outcome?.outcome ?? 'err';
+        const optId = reply.result?.outcome?.optionId ?? '';
+        emitChunk(`perm:${outcome}:${optId}`);
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      });
+      send({
+        jsonrpc: '2.0',
+        id: 71,
+        method: 'session/request_permission',
+        params: {
+          sessionId: sid,
+          toolCall: {
+            toolCallId: 'acp_tc_allow',
+            title: 'Run shell',
+            kind: 'execute',
+            rawInput: { command: 'echo ok' }
+          },
+          options: [
+            { optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' },
+            { optionId: 'reject_once', kind: 'reject_once', name: 'Reject once' }
+          ]
+        }
+      });
+    } else if (prompt === 'A03_PERM_DISMISS') {
+      pendingPerm.set('72', (reply) => {
+        const outcome = reply.result?.outcome?.outcome ?? 'err';
+        emitChunk(`perm:${outcome}`);
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      });
+      send({
+        jsonrpc: '2.0',
+        id: 72,
+        method: 'session/request_permission',
+        params: {
+          sessionId: sid,
+          toolCall: {
+            toolCallId: 'acp_tc_dismiss',
+            title: 'Write config',
+            kind: 'edit',
+            rawInput: { path: 'a.txt' }
+          },
+          options: [
+            { optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' },
+            { optionId: 'reject_once', kind: 'reject_once', name: 'Reject once' }
+          ]
+        }
+      });
+    } else if (prompt === 'A03_PERM_STOP') {
+      pendingPerm.set('73', () => {
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'cancelled' } });
+      });
+      send({
+        jsonrpc: '2.0',
+        id: 73,
+        method: 'session/request_permission',
+        params: {
+          sessionId: sid,
+          toolCall: {
+            toolCallId: 'acp_tc_stop',
+            title: 'Delete build dir',
+            kind: 'execute',
+            rawInput: { command: 'rm -rf dist' }
+          },
+          options: [
+            { optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' },
+            { optionId: 'reject_once', kind: 'reject_once', name: 'Reject once' }
+          ]
+        }
+      });
+    }
+  }
+});
+"#,
+        )
+        .unwrap();
+
+        let (core, events) = make_test_core(tmp.path());
+
+        let wait_for_terminal = |events: &Arc<std::sync::Mutex<Vec<(String, Value)>>>,
+                                 target_msg_id: &str| {
+            let events = Arc::clone(events);
+            let mid = target_msg_id.to_string();
+            async move {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+                loop {
+                    if let Some((ev, payload)) = events.lock().unwrap().iter().find(|(n, p)| {
+                        (n == "chat.stream.completed" || n == "chat.stream.failed")
+                            && p["messageId"] == mid
+                    }) {
+                        return (ev.clone(), payload.clone());
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "timed out waiting for terminal stream event for {mid}"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            }
+        };
+
+        let wait_for_perm_block = |events: &Arc<std::sync::Mutex<Vec<(String, Value)>>>,
+                                   target_sid: &str,
+                                   target_tc_id: &str| {
+            let events = Arc::clone(events);
+            let sid = target_sid.to_string();
+            let tc_id = target_tc_id.to_string();
+            async move {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+                loop {
+                    if let Some(blk) = events.lock().unwrap().iter().find_map(|(n, p)| {
+                        if n != "chat.stream.updated" || p["sessionId"] != sid {
+                            return None;
+                        }
+                        p["blocks"].as_array().and_then(|blks| {
+                            blks.iter().find(|b| {
+                                b.get("action_type").and_then(Value::as_str)
+                                    == Some("tool_call_permission")
+                                    && b.get("status").and_then(Value::as_str) == Some("pending")
+                                    && b.pointer("/tool_call/id").and_then(Value::as_str)
+                                        == Some(tc_id.as_str())
+                            })
+                        })
+                        .cloned()
+                    }) {
+                        return blk;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "timed out waiting for ACP permission action block {tc_id}"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            }
+        };
+
+        // Register manual ACP agent via route
+        let added = core
+            .handle_route(
+                "config.addManualAcpAgent",
+                &json!({
+                    "agent": {
+                        "id": "qa-e2e-acp",
+                        "name": "QA E2E ACP",
+                        "command": "node",
+                        "args": [script_path.display().to_string()],
+                        "env": {
+                            "MOCK_LOG": log_path.display().to_string(),
+                            "MOCK_REPLY_LOG": reply_log_path.display().to_string(),
+                        },
+                        "enabled": true,
+                    }
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(added["agent"]["id"], "qa-e2e-acp");
+
+        // Create ACP session with explicit projectDir
+        let created = core
+            .handle_route(
+                "sessions.create",
+                &json!({
+                    "title": "ACP E2E Session",
+                    "agentId": "qa-e2e-acp",
+                    "providerId": "acp",
+                    "modelId": "qa-e2e-acp",
+                    "projectDir": ws_dir_str,
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        let sid = created["session"]["id"].as_str().unwrap().to_string();
+
+        // === (a) A01: First turn spawns process, streams chunks, uses session projectDir ===
+        let sent1 = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "A01_SUM_1" }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(sent1["accepted"], true);
+        let msg1_id = sent1["messageId"].as_str().unwrap().to_string();
+        let (ev1, _) = wait_for_terminal(&events, &msg1_id).await;
+        assert_eq!(ev1, "chat.stream.completed");
+
+        // Verify incremental streaming emitted partial chunk "72" before "723"
+        let saw_partial_chunk = events.lock().unwrap().iter().any(|(n, p)| {
+            n == "chat.stream.updated"
+                && p["messageId"] == msg1_id
+                && p["blocks"].as_array().is_some_and(|blks| {
+                    blks.iter().any(|b| {
+                        b.get("type").and_then(Value::as_str) == Some("content")
+                            && b.get("status").and_then(Value::as_str) == Some("loading")
+                            && b.get("content").and_then(Value::as_str) == Some("72")
+                    })
+                })
+        });
+        assert!(
+            saw_partial_chunk,
+            "expected incremental streaming chunk '72' before final completion"
+        );
+
+        let persisted1 = core.sessions.get_message(&msg1_id).unwrap().unwrap();
+        assert_eq!(persisted1["status"], "sent");
+        let blocks1: Vec<Value> =
+            serde_json::from_str(persisted1["content"].as_str().unwrap()).unwrap();
+        assert_eq!(blocks1.len(), 1);
+        assert_eq!(blocks1[0]["type"], "content");
+        assert_eq!(blocks1[0]["content"], "723");
+
+        // === (d) A04: Second turn in same session reuses remote session (session/new ONCE!) ===
+        let sent2 = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "A04_SECOND_TURN" }),
+                1,
+            )
+            .await
+            .unwrap();
+        let msg2_id = sent2["messageId"].as_str().unwrap().to_string();
+        let (ev2, _) = wait_for_terminal(&events, &msg2_id).await;
+        assert_eq!(ev2, "chat.stream.completed");
+        let persisted2 = core.sessions.get_message(&msg2_id).unwrap().unwrap();
+        assert_eq!(persisted2["status"], "sent");
+        let blocks2: Vec<Value> =
+            serde_json::from_str(persisted2["content"].as_str().unwrap()).unwrap();
+        assert_eq!(blocks2[0]["content"], "rem-e2e-1:turn2");
+
+        // Inspect mock agent RPC log: session/new called ONLY ONCE with exact projectDir!
+        let rpc_log: Vec<Value> = std::fs::read_to_string(&log_path)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let new_calls: Vec<&Value> = rpc_log
+            .iter()
+            .filter(|e| e.get("method").and_then(Value::as_str) == Some("session/new"))
+            .collect();
+        assert_eq!(
+            new_calls.len(),
+            1,
+            "session/new MUST be called only once across consecutive turns"
+        );
+        assert_eq!(
+            new_calls[0].pointer("/params/cwd").and_then(Value::as_str),
+            Some(ws_dir_str.as_str()),
+            "session/new.cwd must match session projectDir"
+        );
+        let prompt_calls: Vec<&Value> = rpc_log
+            .iter()
+            .filter(|e| e.get("method").and_then(Value::as_str) == Some("session/prompt"))
+            .collect();
+        assert_eq!(prompt_calls.len(), 2);
+        assert_eq!(
+            prompt_calls[0].pointer("/params/sessionId"),
+            prompt_calls[1].pointer("/params/sessionId")
+        );
+
+        // Unknown ACP agent MUST report actual `agentId`, NEVER local `sess-...`!
+        let bad_sess = core
+            .handle_route(
+                "sessions.create",
+                &json!({
+                    "title": "Unknown ACP",
+                    "agentId": "missing-acp-agent-99",
+                    "providerId": "acp",
+                    "modelId": "missing-acp-agent-99",
+                    "projectDir": ws_dir_str,
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        let bad_sid = bad_sess["session"]["id"].as_str().unwrap().to_string();
+        let bad_sent = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": bad_sid, "content": "hello?" }),
+                1,
+            )
+            .await
+            .unwrap();
+        let bad_msg_id = bad_sent["messageId"].as_str().unwrap().to_string();
+        let (bad_ev, bad_payload) = wait_for_terminal(&events, &bad_msg_id).await;
+        assert_eq!(bad_ev, "chat.stream.failed");
+        let bad_err = bad_payload["error"].as_str().unwrap_or("");
+        assert!(
+            bad_err.contains("missing-acp-agent-99"),
+            "unknown ACP agent error must report actual agentId: {bad_err}"
+        );
+        assert!(
+            !bad_err.contains(&bad_sid),
+            "unknown ACP agent error must NEVER report sessionId as agentId: {bad_err}"
+        );
+
+        // === (b) A02: Empty refusal & partial refusal persist as `error`, NEVER empty `sent` ===
+        let sent_ref_empty = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "A02_EMPTY_REFUSAL" }),
+                1,
+            )
+            .await
+            .unwrap();
+        let ref_empty_id = sent_ref_empty["messageId"].as_str().unwrap().to_string();
+        let (ev_re, _) = wait_for_terminal(&events, &ref_empty_id).await;
+        assert_eq!(ev_re, "chat.stream.failed");
+        let msg_re = core.sessions.get_message(&ref_empty_id).unwrap().unwrap();
+        assert_eq!(msg_re["status"], "error", "empty refusal must never persist as sent");
+        let blks_re: Vec<Value> =
+            serde_json::from_str(msg_re["content"].as_str().unwrap()).unwrap();
+        assert!(
+            blks_re.iter().all(|b| b["type"] != "content"),
+            "empty refusal must not leave an empty content bubble"
+        );
+        let err_blk_re = blks_re
+            .iter()
+            .find(|b| b["type"] == "error")
+            .expect("empty refusal must have error block");
+        let err_txt_re = err_blk_re["content"].as_str().unwrap();
+        assert!(
+            err_txt_re.contains("max_tokens invalid"),
+            "refusal error block should surface sanitized stderr: {err_txt_re}"
+        );
+        assert!(
+            !err_txt_re.contains("sk-secret1234567890"),
+            "secret must be redacted: {err_txt_re}"
+        );
+        assert_eq!(err_blk_re.pointer("/extra/stopReason"), Some(&json!("refusal")));
+
+        let sent_ref_partial = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "A02_PARTIAL_REFUSAL" }),
+                1,
+            )
+            .await
+            .unwrap();
+        let ref_partial_id = sent_ref_partial["messageId"].as_str().unwrap().to_string();
+        let (ev_rp, _) = wait_for_terminal(&events, &ref_partial_id).await;
+        assert_eq!(ev_rp, "chat.stream.failed");
+        let msg_rp = core.sessions.get_message(&ref_partial_id).unwrap().unwrap();
+        assert_eq!(msg_rp["status"], "error");
+        let blks_rp: Vec<Value> =
+            serde_json::from_str(msg_rp["content"].as_str().unwrap()).unwrap();
+        assert!(
+            blks_rp
+                .iter()
+                .any(|b| b["type"] == "content" && b["content"] == "partial answer before refusal"),
+            "partial refusal must preserve streamed text: {blks_rp:?}"
+        );
+        assert!(
+            blks_rp
+                .iter()
+                .any(|b| b["type"] == "error" && b.pointer("/extra/stopReason") == Some(&json!("refusal"))),
+            "partial refusal must append refusal error block: {blks_rp:?}"
+        );
+
+        // === (c) A03: Bidirectional permission prompt via pending_interactions ===
+        // 1. Allow via chat.respondToolInteraction with explicit optionId
+        let sent_allow = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "A03_PERM_ALLOW" }),
+                1,
+            )
+            .await
+            .unwrap();
+        let allow_msg_id = sent_allow["messageId"].as_str().unwrap().to_string();
+        let perm_blk_71 = wait_for_perm_block(&events, &sid, "acp_tc_allow").await;
+        assert_eq!(perm_blk_71.pointer("/extra/acpRequestId"), Some(&json!(71)));
+        assert_eq!(
+            perm_blk_71
+                .pointer("/extra/acpOptions")
+                .and_then(Value::as_array)
+                .map(|a| a.len()),
+            Some(2)
+        );
+        // Must still be blocked until answered!
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(n, p)| (n == "chat.stream.completed" || n == "chat.stream.failed")
+                    && p["messageId"] == allow_msg_id),
+            "ACP turn must remain blocked until permission is answered"
+        );
+        // Pure progress notification must NOT have produced a permission block
+        assert!(
+            !events.lock().unwrap().iter().any(|(n, p)| {
+                n == "chat.stream.updated"
+                    && p["blocks"].as_array().is_some_and(|blks| {
+                        blks.iter().any(|b| {
+                            b.pointer("/tool_call/id").and_then(Value::as_str)
+                                == Some("progress-only")
+                        })
+                    })
+            }),
+            "pure progress notification must not trigger permission popup"
+        );
+
+        let perm_req_id_71 = perm_blk_71
+            .pointer("/extra/permissionRequestId")
+            .and_then(Value::as_str)
+            .unwrap()
+            .to_string();
+        let ans_71 = core
+            .handle_route(
+                "chat.respondToolInteraction",
+                &json!({
+                    "sessionId": sid,
+                    "messageId": allow_msg_id,
+                    "toolCallId": "acp_tc_allow",
+                    "response": {
+                        "kind": "permission",
+                        "granted": true,
+                        "optionId": "allow_once",
+                        "permissionRequestId": perm_req_id_71,
+                    }
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(ans_71["resumed"], true);
+        let (ev_a, _) = wait_for_terminal(&events, &allow_msg_id).await;
+        assert_eq!(ev_a, "chat.stream.completed");
+        let msg_a = core.sessions.get_message(&allow_msg_id).unwrap().unwrap();
+        assert_eq!(msg_a["status"], "sent");
+        let blks_a: Vec<Value> = serde_json::from_str(msg_a["content"].as_str().unwrap()).unwrap();
+        assert!(
+            blks_a
+                .iter()
+                .any(|b| b["type"] == "content" && b["content"] == "perm:selected:allow_once"),
+            "unexpected allow turn blocks: {blks_a:?}"
+        );
+        assert!(
+            blks_a.iter().any(|b| {
+                b["type"] == "action"
+                    && b["status"] == "granted"
+                    && b.pointer("/extra/needsUserAction") == Some(&json!(false))
+            }),
+            "permission block must settle to granted: {blks_a:?}"
+        );
+
+        // 2. Dismiss via chat.dismissToolInteraction -> sends `cancelled`
+        let sent_dismiss = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "A03_PERM_DISMISS" }),
+                1,
+            )
+            .await
+            .unwrap();
+        let dismiss_msg_id = sent_dismiss["messageId"].as_str().unwrap().to_string();
+        let perm_blk_72 = wait_for_perm_block(&events, &sid, "acp_tc_dismiss").await;
+        assert_eq!(perm_blk_72.pointer("/extra/acpRequestId"), Some(&json!(72)));
+        let dis_res = core
+            .handle_route(
+                "chat.dismissToolInteraction",
+                &json!({
+                    "sessionId": sid,
+                    "messageId": dismiss_msg_id,
+                    "toolCallId": "acp_tc_dismiss",
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(dis_res["dismissed"], true);
+        let (ev_d, _) = wait_for_terminal(&events, &dismiss_msg_id).await;
+        assert_eq!(ev_d, "chat.stream.completed");
+        let msg_d = core.sessions.get_message(&dismiss_msg_id).unwrap().unwrap();
+        let blks_d: Vec<Value> = serde_json::from_str(msg_d["content"].as_str().unwrap()).unwrap();
+        assert!(
+            blks_d
+                .iter()
+                .any(|b| b["type"] == "content" && b["content"] == "perm:cancelled"),
+            "dismissing permission must send cancelled outcome: {blks_d:?}"
+        );
+
+        // 3. Cancel active chat turn via chat.stopStream while waiting on permission -> unblocks & sends `cancelled`
+        let sent_stop = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({ "sessionId": sid, "content": "A03_PERM_STOP" }),
+                1,
+            )
+            .await
+            .unwrap();
+        let stop_msg_id = sent_stop["messageId"].as_str().unwrap().to_string();
+        let perm_blk_73 = wait_for_perm_block(&events, &sid, "acp_tc_stop").await;
+        assert_eq!(perm_blk_73.pointer("/extra/acpRequestId"), Some(&json!(73)));
+        let stop_res = core
+            .handle_route("chat.stopStream", &json!({ "sessionId": sid }), 1)
+            .await
+            .unwrap();
+        assert_eq!(stop_res["stopped"], true);
+        let (ev_s, _) = wait_for_terminal(&events, &stop_msg_id).await;
+        assert_eq!(ev_s, "chat.stream.failed");
+        let msg_s = core.sessions.get_message(&stop_msg_id).unwrap().unwrap();
+        assert_eq!(msg_s["status"], "error");
+        let blks_s: Vec<Value> = serde_json::from_str(msg_s["content"].as_str().unwrap()).unwrap();
+        assert!(
+            blks_s.iter().any(|b| {
+                b["type"] == "action"
+                    && b["status"] == "denied"
+                    && b.pointer("/extra/needsUserAction") == Some(&json!(false))
+            }),
+            "cancelled turn must settle pending permission block: {blks_s:?}"
+        );
+
+        // Verify exact JSON-RPC permission replies received by agent (strictly 1 per request id!)
+        let perm_replies: Vec<Value> = std::fs::read_to_string(&reply_log_path)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(
+            perm_replies.len(),
+            3,
+            "expected strictly 1 reply per permission request id: {perm_replies:?}"
+        );
+        let find_reply = |id: i64| {
+            perm_replies
+                .iter()
+                .find(|r| r.get("id").and_then(Value::as_i64) == Some(id))
+                .cloned()
+                .unwrap_or_else(|| panic!("missing reply for request id {id}"))
+        };
+        let r71 = find_reply(71);
+        assert_eq!(r71.pointer("/result/outcome/outcome"), Some(&json!("selected")));
+        assert_eq!(r71.pointer("/result/outcome/optionId"), Some(&json!("allow_once")));
+        let r72 = find_reply(72);
+        assert_eq!(r72.pointer("/result/outcome/outcome"), Some(&json!("cancelled")));
+        let r73 = find_reply(73);
+        assert_eq!(r73.pointer("/result/outcome/outcome"), Some(&json!("cancelled")));
+
+        // Verify clean shutdown terminates live ACP child processes
         core.shutdown_async().await;
     }
 }

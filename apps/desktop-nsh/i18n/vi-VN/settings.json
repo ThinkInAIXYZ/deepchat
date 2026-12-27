@@ -109,7 +109,9 @@
     "defaultModel": {
       "title": "Mẫu mặc định",
       "chatModel": "Mô hình trò chuyện mặc định"
-    }
+    },
+    "nativeMaterialEnabled": "Độ trong mờ gốc & Liquid Glass",
+    "nativeMaterialEnabledDesc": "Sử dụng độ trong mờ cửa sổ gốc và Liquid Glass cho thanh bên, khung soạn thảo và cửa sổ bật lên. Tắt để dùng bề mặt đặc cổ điển."
   },
   "ocr": {
     "description": "Tự động trích xuất văn bản từ hình ảnh khi mô hình đã chọn không thể xem chúng. Việc nhận dạng chỉ diễn ra trên thiết bị này.",

@@ -109,7 +109,9 @@
     "defaultModel": {
       "title": "デフォルトモデル",
       "chatModel": "デフォルトチャットモデル"
-    }
+    },
+    "nativeMaterialEnabled": "ネイティブ透過と Liquid Glass",
+    "nativeMaterialEnabledDesc": "サイドバー、入力欄、ポップオーバーにネイティブのウィンドウ透過と Liquid Glass を使用します。オフにするとクラシックなマット表示になります。"
   },
   "notificationsHooks": {
     "title": "フック",

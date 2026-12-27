@@ -109,7 +109,9 @@
     "defaultModel": {
       "title": "Modello predefinito",
       "chatModel": "Modello chat predefinito"
-    }
+    },
+    "nativeMaterialEnabled": "Trasparenza nativa e Liquid Glass",
+    "nativeMaterialEnabledDesc": "Usa la traslucenza nativa della finestra e Liquid Glass per barra laterale, compositore e popover. Disattiva per superfici opache classiche."
   },
   "ocr": {
     "description": "Estrai automaticamente il testo dalle immagini quando il modello selezionato non può visualizzarle. Il riconoscimento avviene solo su questo dispositivo.",

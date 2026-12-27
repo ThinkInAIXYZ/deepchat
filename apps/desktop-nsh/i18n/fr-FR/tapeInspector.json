@@ -1,18 +1,21 @@
 {
-  "title": "Timeline Inspector",
+  "title": "Inspecteur de traces",
   "actions": {
     "apply": "Appliquer",
     "expand": "Développer",
     "collapse": "Réduire",
     "refresh": "Actualiser",
-    "loadOlder": "Charger les entrées Tape précédentes",
+    "loadOlder": "Charger les événements de trace précédents",
     "loadMore": "Charger plus",
     "loadEvidence": "Charger plus de requêtes de modèle",
     "loadMatchingEntries": "Charger les entrées correspondantes",
-    "openSession": "Ouvrir Timeline Inspector",
-    "openMessage": "Ouvrir dans Timeline Inspector",
+    "openSession": "Ouvrir l'inspecteur de traces",
+    "openMessage": "Ouvrir dans l'inspecteur de traces",
     "pause": "Suspendre les mises à jour en direct",
-    "resume": "Reprendre les mises à jour en direct"
+    "resume": "Reprendre les mises à jour en direct",
+    "loadEarlier": "Charger plus tôt",
+    "exportTrace": "Exporter la trace",
+    "messageTrace": "Trace du message"
   },
   "columns": {
     "name": "Nom",
@@ -23,14 +26,18 @@
     "waterfall": "Cascade"
   },
   "search": {
-    "loadedLabel": "Rechercher les entrées Tape et requêtes de modèle chargées",
-    "loadedPlaceholder": "Rechercher les entrées Tape et requêtes de modèle chargées",
+    "loadedLabel": "Rechercher les événements de trace et requêtes de modèle chargées",
+    "loadedPlaceholder": "Rechercher les événements de trace et requêtes de modèle chargées",
     "loadedScope": "La recherche de texte ne couvre que la plage chargée"
   },
   "filters": {
     "title": "Filtres",
     "allFamilies": "Toutes les familles",
-    "errorsOnly": "Erreurs uniquement"
+    "errorsOnly": "Erreurs uniquement",
+    "all": "Tout",
+    "context": "Contexte",
+    "event": "Événement",
+    "anchor": "Ancre"
   },
   "groups": {
     "run": "Exécution",
@@ -71,12 +78,12 @@
   },
   "evidence": {
     "request": "Requête de modèle",
-    "earlierSummary": "L'entrée Tape correspondante est plus tôt dans le Tape",
-    "standaloneSummary": "Aucune entrée Tape terminée correspondante n'est disponible",
-    "earlierHint": "Ces requêtes ont une entrée Tape correspondante exacte hors de la plage chargée. Chargez les pages antérieures limitées pour les intégrer au contexte.",
+    "earlierSummary": "L'entrée correspondante se trouve plus tôt dans la chronologie",
+    "standaloneSummary": "Aucune entrée terminée correspondante n’est disponible",
+    "earlierHint": "Ces requêtes ont une entrée correspondante exacte hors de la plage chargée. Chargez les pages antérieures limitées pour les intégrer au contexte.",
     "standaloneHint": "Ces requêtes sont des diagnostics, sont encore en cours d'enregistrement, ou ne contiennent pas d'identifiant de tentative exact. Elles restent visibles sans deviner de correspondance.",
     "lanes": {
-      "earlier": "Requêtes avec des entrées Tape antérieures ({count})",
+      "earlier": "Requêtes avec des entrées antérieures ({count})",
       "request": "Requêtes de modèle autonomes ({count})",
       "diagnostic": "Diagnostics ({count})"
     },
@@ -98,25 +105,26 @@
     "unknown": "inconnu",
     "statusPending": "Entrée de résultat non chargée",
     "timingPending": "Entrées de début et de fin non appariées",
-    "timingEarlierHistory": "La limite correspondante se trouve dans l'historique Tape précédent",
+    "timingEarlierHistory": "La limite correspondante se trouve dans l'historique précédent",
     "timingFiltered": "La limite correspondante est masquée par les filtres actuels",
     "timingAwaitingLive": "En attente de la limite correspondante de la session en direct",
     "timingNotRecorded": "Cet enregistrement ne contient pas les deux limites de temporisation",
     "timingInconsistent": "Les limites de temporisation enregistrées sont incohérentes",
     "notApplicable": "Non applicable à cet élément",
-    "empty": "Aucune entrée Tape ni requête de modèle correspondante",
-    "loadedCounts": "{entries} entrées Tape · {evidence} requêtes de modèle",
-    "pageLoaded": "{count} entrées Tape supplémentaires chargées. Position conservée ; faites défiler pour les afficher.",
-    "pageLoadedComplete": "{count} entrées Tape supplémentaires chargées. Début du Tape atteint.",
-    "pageNoMatches": "La plage délimitée suivante ne contenait aucune entrée Tape correspondante.",
-    "pageNoMatchesComplete": "Début du Tape atteint ; aucune entrée antérieure ne correspond aux filtres actuels.",
-    "matchingEntriesUnavailable": "Utilisez l'ordre du Tape et effacez les filtres d'entrée pour charger l'historique correspondant",
+    "empty": "Aucun événement de trace ni requête de modèle correspondante",
+    "loadedCounts": "{entries} événements de trace · {evidence} requêtes de modèle",
+    "pageLoaded": "{count} événements de trace supplémentaires chargés. Position conservée ; faites défiler pour les afficher.",
+    "pageLoadedComplete": "{count} événements de trace supplémentaires chargés. Début de la trace atteint.",
+    "pageNoMatches": "La plage délimitée suivante ne contenait aucun événement de trace correspondant.",
+    "pageNoMatchesComplete": "Début de la trace atteint ; aucune entrée antérieure ne correspond aux filtres actuels.",
+    "matchingEntriesUnavailable": "Utilisez l'ordre chronologique et effacez les filtres d'entrée pour charger l'historique correspondant",
     "live": "En direct",
     "paused": "Suspendu",
-    "liveUnavailable": "Mises à jour en direct indisponibles"
+    "liveUnavailable": "Mises à jour en direct indisponibles",
+    "traceExported": "Trace de support exportée"
   },
   "waterfall": {
-    "sequence": "Position dans l'ordre d'ajout du Tape (entryId)",
+    "sequence": "Position dans l'ordre d'ajout de la trace (entryId)",
     "point": "Élément ponctuel ; la durée ne s'applique pas"
   },
   "timeline": {
@@ -129,7 +137,7 @@
     "duration": "Durée",
     "point": "Point",
     "error": "Erreur",
-    "earlierNotLoaded": "Entrées Tape antérieures non chargées"
+    "earlierNotLoaded": "Événements de trace antérieurs non chargés"
   },
   "detail": {
     "title": "Détails",
@@ -149,7 +157,7 @@
     "truncated": "tronqué",
     "hashes": "Hachages et tailles",
     "sources": {
-      "tape": "Entrée Tape",
+      "tape": "Événement de trace",
       "message_trace": "Requête de modèle",
       "derived": "Vue dérivée"
     }
@@ -181,5 +189,13 @@
     "load_failed": "Impossible de charger les données de l'Inspecteur",
     "detail_failed": "Impossible de charger les détails de l'élément",
     "record_not_found": "L'élément sélectionné n'est plus disponible"
+  },
+  "panel": {
+    "summary": "Session : {sessionId} · {count} entrées",
+    "noSessionShort": "aucune",
+    "emptyTitle": "Aucun enregistrement",
+    "emptyDescription": "Aucune entrée ne correspond au filtre actuel pour cette session.",
+    "noSessionTitle": "Aucune session active",
+    "noSessionDescription": "Ouvrez une conversation pour inspecter sa chronologie d’exécution."
   }
 }

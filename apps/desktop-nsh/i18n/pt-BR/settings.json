@@ -109,7 +109,9 @@
     "defaultModel": {
       "title": "Modelo padrão",
       "chatModel": "Modelo de chat padrão"
-    }
+    },
+    "nativeMaterialEnabled": "Translucidez nativa e Liquid Glass",
+    "nativeMaterialEnabledDesc": "Usa translucidez nativa de janela e Liquid Glass na barra lateral, no campo de mensagem e nos popovers. Desative para superfícies sólidas clássicas."
   },
   "notificationsHooks": {
     "title": "Hooks",

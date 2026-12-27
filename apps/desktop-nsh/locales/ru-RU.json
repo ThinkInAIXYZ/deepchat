@@ -2088,6 +2088,8 @@
       "loggingEnableDesc": "Включение логирования поможет нам диагностировать проблемы и улучшить приложение. Файлы логов могут содержать конфиденциальную информацию.",
       "loggingEnabled": "Включить логирование",
       "loggingRestartNotice": "Изменение этой настройки приведет к перезапуску приложения. Вы хотите продолжить?",
+      "nativeMaterialEnabled": "Нативная прозрачность и Liquid Glass",
+      "nativeMaterialEnabledDesc": "Использовать системную полупрозрачность окна и Liquid Glass для боковой панели, поля ввода и всплывающих окон. Отключите для классических матовых поверхностей.",
       "navigationSearch": "Поиск настроек",
       "navigationSearchEmpty": "Совпадений не найдено",
       "notifications": "Системное уведомление",
@@ -5624,12 +5626,15 @@
       "apply": "Apply",
       "collapse": "Collapse",
       "expand": "Expand",
+      "exportTrace": "Экспорт трассировки",
+      "loadEarlier": "Загрузить ранее",
       "loadEvidence": "Load more model requests",
       "loadMatchingEntries": "Load matching Entries",
       "loadMore": "Загрузить ещё",
       "loadOlder": "Load earlier timeline events",
-      "openMessage": "Open in Timeline Inspector",
-      "openSession": "Open Timeline Inspector",
+      "messageTrace": "Трассировка сообщения",
+      "openMessage": "Открыть в инспекторе трассировки",
+      "openSession": "Открыть инспектор трассировки",
       "pause": "Pause live updates",
       "refresh": "Refresh",
       "resume": "Resume live updates"
@@ -5691,7 +5696,7 @@
     },
     "evidence": {
       "earlierHint": "These requests have an exact matching Entry outside the loaded range. Load bounded earlier pages to bring them into context.",
-      "earlierSummary": "Matching Entry is earlier in Tape",
+      "earlierSummary": "Matching Entry is earlier in trace history",
       "lanes": {
         "diagnostic": "Diagnostics (%{count})",
         "earlier": "Requests with earlier Entries (%{count})",
@@ -5740,8 +5745,12 @@
       "traceId": "Trace ID"
     },
     "filters": {
+      "all": "Все",
       "allFamilies": "All families",
+      "anchor": "Якорь",
+      "context": "Контекст",
       "errorsOnly": "Errors only",
+      "event": "Событие",
       "title": "Filters"
     },
     "groups": {
@@ -5759,6 +5768,14 @@
       "evidence": "model request",
       "group": "derived group",
       "lane": "request collection"
+    },
+    "panel": {
+      "emptyDescription": "Нет записей выполнения, соответствующих текущему фильтру.",
+      "emptyTitle": "Нет записей",
+      "noSessionDescription": "Откройте диалог, чтобы просмотреть его журнал выполнения.",
+      "noSessionShort": "нет",
+      "noSessionTitle": "Нет активной сессии",
+      "summary": "Сессия: %{sessionId} · %{count} записей"
     },
     "search": {
       "loadedLabel": "Search loaded timeline events and model requests",
@@ -5784,6 +5801,7 @@
       "timingInconsistent": "Recorded timing boundaries are inconsistent",
       "timingNotRecorded": "This recording does not contain both timing boundaries",
       "timingPending": "Start and end Entries not paired",
+      "traceExported": "Трассировка поддержки экспортирована",
       "unknown": "unknown"
     },
     "timeline": {
@@ -5798,7 +5816,7 @@
       "title": "Overview",
       "tools": "Tools"
     },
-    "title": "Timeline Inspector",
+    "title": "Инспектор трассировки",
     "waterfall": {
       "point": "Point-in-time item; duration does not apply",
       "sequence": "Position in the loaded timeline"
@@ -5893,7 +5911,7 @@
     "copySuccess": "Скопировано в буфер обмена",
     "effectiveMaxTokens": "Фактический максимум токенов",
     "empty": "Нет диагностических данных",
-    "emptyDesc": "Для этого сообщения нет трассировки запроса, манифеста представления Tape или аудита вложенных выполнений",
+    "emptyDesc": "Для этого сообщения нет трассировки запроса, манифеста представления или аудита вложенных выполнений",
     "endpoint": "API Endpoint",
     "entryId": "ID записи",
     "error": "Ошибка загрузки",
@@ -5929,7 +5947,7 @@
     "loading": "Загрузка...",
     "manifestHash": "Хеш манифеста",
     "manifestUnavailable": "Нет манифеста представления",
-    "manifestUnavailableDesc": "Для этого сообщения нет сохранённого манифеста представления Tape",
+    "manifestUnavailableDesc": "Для этого сообщения нет сохранённого манифеста представления",
     "mayNotMatch": "Примечание: этот предварительный просмотр восстановлен на основе текущих настроек сеанса и может не полностью соответствовать параметрам, отправленным фактически.",
     "messageId": "ID сообщения",
     "model": "Модель",
@@ -6002,6 +6020,30 @@
       "title": "Всё готово!"
     },
     "description": "Давайте завершим процесс настройки",
+    "nsh": {
+      "configureProviders": "Настроить провайдеров",
+      "coreUnavailable": "Среда выполнения Core недоступна. Сначала переподключите Core.",
+      "providerCardDescription": "Войдите напрямую через ChatGPT OAuth или настройте OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama или OpenAI-совместимые API.",
+      "providerCardTitle": "Настройте первого провайдера моделей",
+      "signInWithChatGpt": "Войти через ChatGPT",
+      "skipToChat": "Перейти в чат",
+      "starterPrompts": {
+        "codeReview": {
+          "prompt": "Проанализируй архитектуру этого рабочего пространства и выдели ключевые приоритеты рефакторинга.",
+          "title": "Проверить diff или кодовую базу"
+        },
+        "debug": {
+          "prompt": "Помоги пошагово выяснить, почему падает локальная сборка или набор тестов.",
+          "title": "Отладить упавшую команду"
+        },
+        "design": {
+          "prompt": "Составь краткий RFC с целями, архитектурными инвариантами и планом внедрения.",
+          "title": "Набросать технический дизайн"
+        }
+      },
+      "subtitle": "Войдите через ChatGPT, подключите провайдера LLM или используйте локальную Ollama, чтобы начать общение.",
+      "tryPrompt": "Попробовать промпт"
+    },
     "page": {
       "acpDescription": "Claude Code, Codex, Kimi или вашего собственного",
       "acpTitle": "Настроить ACP-агента",

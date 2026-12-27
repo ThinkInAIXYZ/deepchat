@@ -36,7 +36,7 @@ import {
   type PermissionModeOption,
   type ThinkingEffortOption
 } from '../../stores/modelCatalogStore'
-import { openSettingsSection } from '../../stores/app'
+import { nativeMaterialEnabled, nativeSubtlePillStyle, openSettingsSection } from '../../stores/app'
 import {
   agents,
   defaultChatWorkspacePath,
@@ -463,7 +463,16 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
           testID="composer-attach-btn"
           accessibilityLabel={tr('chat.input.attach')}
           onPress={props.onAttachFile}
-          class="h-7 w-7 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
+          class={
+            nativeMaterialEnabled()
+              ? 'h-7 w-7 rounded-full items-center justify-center transition-colors duration-150 hover:bg-accent'
+              : 'h-7 w-7 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent'
+          }
+          style={
+            nativeMaterialEnabled()
+              ? nativeSubtlePillStyle(999)
+              : { borderCurve: 'continuous' as const }
+          }
         >
           <Icon name="plus" size={16} color={token('muted-foreground')} />
         </BaseButton>
@@ -527,7 +536,16 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                     trigger={
                       <View
                         testID={`acp-option-trigger-${opt().id}`}
-                        class="h-7 px-2 rounded-md flex-row items-center gap-1 hover:bg-accent"
+                        class={
+                          nativeMaterialEnabled()
+                            ? 'h-7 px-2.5 rounded-full flex-row items-center gap-1 hover:bg-accent'
+                            : 'h-7 px-2 rounded-md flex-row items-center gap-1 hover:bg-accent'
+                        }
+                        style={
+                          nativeMaterialEnabled()
+                            ? nativeSubtlePillStyle(999)
+                            : { borderCurve: 'continuous' as const }
+                        }
                       >
                         <Text
                           class="text-xs font-medium text-muted-foreground truncate"
@@ -632,7 +650,16 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
               <View
                 testID="composer-model-select"
                 accessibilityLabel={modelTriggerLabel()}
-                class="h-7 px-2 rounded-md flex-row items-center gap-1.5 transition-colors duration-150 hover:bg-accent"
+                class={
+                  nativeMaterialEnabled()
+                    ? 'h-7 px-2.5 rounded-full flex-row items-center gap-1.5 transition-colors duration-150 hover:bg-accent'
+                    : 'h-7 px-2 rounded-md flex-row items-center gap-1.5 transition-colors duration-150 hover:bg-accent'
+                }
+                style={
+                  nativeMaterialEnabled()
+                    ? nativeSubtlePillStyle(999)
+                    : { borderCurve: 'continuous' as const }
+                }
               >
                 <If when={!catalogLoaded()}>
                   <View testID="composer-model-loading" class="flex-row items-center gap-1.5">
@@ -738,8 +765,17 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                   accessibilityLabel={tr('settings.model.modelConfig.reasoningEffort.label')}
                   class={
                     thinkingEffort() === 'off'
-                      ? 'h-7 w-7 rounded-md items-center justify-center opacity-50 transition-colors duration-150 hover:bg-accent'
-                      : 'h-7 w-7 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent'
+                      ? nativeMaterialEnabled()
+                        ? 'h-7 w-7 rounded-full items-center justify-center opacity-55 transition-colors duration-150 hover:bg-accent'
+                        : 'h-7 w-7 rounded-md items-center justify-center opacity-50 transition-colors duration-150 hover:bg-accent'
+                      : nativeMaterialEnabled()
+                        ? 'h-7 w-7 rounded-full items-center justify-center transition-colors duration-150 hover:bg-accent'
+                        : 'h-7 w-7 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent'
+                  }
+                  style={
+                    nativeMaterialEnabled()
+                      ? nativeSubtlePillStyle(999)
+                      : { borderCurve: 'continuous' as const }
                   }
                 >
                   <Icon
@@ -797,7 +833,16 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
               <View
                 testID="composer-voice-btn"
                 accessibilityLabel="Voice input"
-                class="h-7 w-7 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
+                class={
+                  nativeMaterialEnabled()
+                    ? 'h-7 w-7 rounded-full items-center justify-center transition-colors duration-150 hover:bg-accent'
+                    : 'h-7 w-7 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent'
+                }
+                style={
+                  nativeMaterialEnabled()
+                    ? nativeSubtlePillStyle(999)
+                    : { borderCurve: 'continuous' as const }
+                }
               >
                 <Icon
                   name="mic"
@@ -897,7 +942,16 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
               <View
                 testID="composer-config-btn"
                 accessibilityLabel={tr('chat.advancedSettings.title')}
-                class="h-7 w-7 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
+                class={
+                  nativeMaterialEnabled()
+                    ? 'h-7 w-7 rounded-full items-center justify-center transition-colors duration-150 hover:bg-accent'
+                    : 'h-7 w-7 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent'
+                }
+                style={
+                  nativeMaterialEnabled()
+                    ? nativeSubtlePillStyle(999)
+                    : { borderCurve: 'continuous' as const }
+                }
               >
                 <Icon name="sliders-horizontal" size={15} color={token('muted-foreground')} />
               </View>
@@ -1043,7 +1097,16 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
             <View
               testID="composer-permission-btn"
               accessibilityLabel={permissionModeLabel()}
-              class="h-7 w-7 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
+              class={
+                nativeMaterialEnabled()
+                  ? 'h-7 w-7 rounded-full items-center justify-center transition-colors duration-150 hover:bg-accent'
+                  : 'h-7 w-7 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent'
+              }
+              style={
+                nativeMaterialEnabled()
+                  ? nativeSubtlePillStyle(999)
+                  : { borderCurve: 'continuous' as const }
+              }
             >
               <Icon name={permissionModeIcon()} size={15} color={permissionModeIconColor()} />
             </View>
@@ -1058,7 +1121,12 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
               onPress={() => {
                 if (props.canSend) props.onSend()
               }}
-              class="h-8 w-8 rounded-lg bg-primary items-center justify-center transition-colors duration-150 hover:opacity-90"
+              class={
+                nativeMaterialEnabled()
+                  ? 'h-8 w-8 rounded-full bg-primary items-center justify-center transition-colors duration-150 hover:opacity-90'
+                  : 'h-8 w-8 rounded-lg bg-primary items-center justify-center transition-colors duration-150 hover:opacity-90'
+              }
+              style={{ borderCurve: 'continuous' }}
             >
               <Icon name="arrow-up" size={16} color={token('primary-foreground')} />
             </BaseButton>
@@ -1067,7 +1135,12 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
             testID="composer-stop-btn"
             accessibilityLabel={tr('chat.input.stop')}
             onPress={() => void stopActiveGeneration()}
-            class="h-8 w-8 rounded-lg border border-border bg-background items-center justify-center transition-colors duration-150 hover:bg-accent"
+            class={
+              nativeMaterialEnabled()
+                ? 'h-8 w-8 rounded-full border border-border bg-background items-center justify-center transition-colors duration-150 hover:bg-accent'
+                : 'h-8 w-8 rounded-lg border border-border bg-background items-center justify-center transition-colors duration-150 hover:bg-accent'
+            }
+            style={{ borderCurve: 'continuous' }}
           >
             <Icon name="square" size={14} color={token('destructive')} />
           </BaseButton>
@@ -1082,9 +1155,14 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
             }}
             class={
               props.canSend
-                ? 'h-8 w-8 rounded-lg bg-primary items-center justify-center transition-colors duration-150 hover:opacity-90'
-                : 'h-8 w-8 rounded-lg bg-muted-foreground/45 items-center justify-center transition-colors duration-150'
+                ? nativeMaterialEnabled()
+                  ? 'h-8 w-8 rounded-full bg-primary items-center justify-center transition-colors duration-150 hover:opacity-90'
+                  : 'h-8 w-8 rounded-lg bg-primary items-center justify-center transition-colors duration-150 hover:opacity-90'
+                : nativeMaterialEnabled()
+                  ? 'h-8 w-8 rounded-full bg-muted-foreground/45 items-center justify-center transition-colors duration-150'
+                  : 'h-8 w-8 rounded-lg bg-muted-foreground/45 items-center justify-center transition-colors duration-150'
             }
+            style={{ borderCurve: 'continuous' }}
           >
             <Icon name="arrow-up" size={16} color={token('primary-foreground')} />
           </BaseButton>

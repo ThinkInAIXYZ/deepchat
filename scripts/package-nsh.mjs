@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Cross-platform DeepChat NSH packaging, signing, and dual-manifest assembly orchestrator.
  *

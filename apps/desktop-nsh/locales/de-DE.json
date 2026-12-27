@@ -2088,6 +2088,8 @@
       "loggingEnableDesc": "Das Aktivieren der Protokollierung hilft uns, Probleme zu diagnostizieren und die App zu verbessern. Protokolldateien können sensible Informationen enthalten.",
       "loggingEnabled": "Protokollierung aktivieren",
       "loggingRestartNotice": "Das Ändern dieser Einstellung startet die App neu. Fortfahren?",
+      "nativeMaterialEnabled": "Native Transparenz & Liquid Glass",
+      "nativeMaterialEnabledDesc": "Verwendet native Fenster-Transparenz und Liquid Glass für Seitenleiste, Eingabefeld und Popovers. Deaktivieren für klassische matte Flächen.",
       "navigationSearch": "Einstellungen durchsuchen",
       "navigationSearchEmpty": "Keine Treffer",
       "notifications": "Systembenachrichtigungen",
@@ -5624,12 +5626,15 @@
       "apply": "Apply",
       "collapse": "Collapse",
       "expand": "Expand",
+      "exportTrace": "Trace exportieren",
+      "loadEarlier": "Frühere laden",
       "loadEvidence": "Load more model requests",
       "loadMatchingEntries": "Load matching Entries",
       "loadMore": "Mehr laden",
       "loadOlder": "Load earlier timeline events",
-      "openMessage": "Open in Timeline Inspector",
-      "openSession": "Open Timeline Inspector",
+      "messageTrace": "Nachrichten-Trace",
+      "openMessage": "Im Trace-Inspektor öffnen",
+      "openSession": "Trace-Inspektor öffnen",
       "pause": "Pause live updates",
       "refresh": "Refresh",
       "resume": "Resume live updates"
@@ -5691,7 +5696,7 @@
     },
     "evidence": {
       "earlierHint": "These requests have an exact matching Entry outside the loaded range. Load bounded earlier pages to bring them into context.",
-      "earlierSummary": "Matching Entry is earlier in Tape",
+      "earlierSummary": "Matching Entry is earlier in trace history",
       "lanes": {
         "diagnostic": "Diagnostics (%{count})",
         "earlier": "Requests with earlier Entries (%{count})",
@@ -5740,8 +5745,12 @@
       "traceId": "Trace ID"
     },
     "filters": {
+      "all": "Alle",
       "allFamilies": "All families",
+      "anchor": "Anker",
+      "context": "Kontext",
       "errorsOnly": "Errors only",
+      "event": "Ereignis",
       "title": "Filters"
     },
     "groups": {
@@ -5759,6 +5768,14 @@
       "evidence": "model request",
       "group": "derived group",
       "lane": "request collection"
+    },
+    "panel": {
+      "emptyDescription": "Keine Ausführungseinträge entsprechen dem aktuellen Filter.",
+      "emptyTitle": "Keine Einträge",
+      "noSessionDescription": "Öffne eine Unterhaltung, um deren Ausführungsprotokoll zu prüfen.",
+      "noSessionShort": "keine",
+      "noSessionTitle": "Keine aktive Sitzung",
+      "summary": "Sitzung: %{sessionId} · %{count} Einträge"
     },
     "search": {
       "loadedLabel": "Search loaded timeline events and model requests",
@@ -5784,6 +5801,7 @@
       "timingInconsistent": "Recorded timing boundaries are inconsistent",
       "timingNotRecorded": "This recording does not contain both timing boundaries",
       "timingPending": "Start and end Entries not paired",
+      "traceExported": "Support-Trace exportiert",
       "unknown": "unknown"
     },
     "timeline": {
@@ -5798,7 +5816,7 @@
       "title": "Overview",
       "tools": "Tools"
     },
-    "title": "Timeline Inspector",
+    "title": "Trace-Inspektor",
     "waterfall": {
       "point": "Point-in-time item; duration does not apply",
       "sequence": "Position in the loaded timeline"
@@ -5893,7 +5911,7 @@
     "copySuccess": "In die Zwischenablage kopiert",
     "effectiveMaxTokens": "Effektive maximale Tokens",
     "empty": "Keine Diagnosedaten",
-    "emptyDesc": "Für diese Nachricht ist kein Anfrage-Trace, Tape-Ansichtsmanifest oder Audit verschachtelter Ausführungen verfügbar",
+    "emptyDesc": "Für diese Nachricht ist kein Anfrage-Trace, Ansichtsmanifest oder Audit verschachtelter Ausführungen verfügbar",
     "endpoint": "API Endpoint",
     "entryId": "Eintrags-ID",
     "error": "Laden fehlgeschlagen",
@@ -5929,7 +5947,7 @@
     "loading": "Wird geladen...",
     "manifestHash": "Manifest-Hash",
     "manifestUnavailable": "Kein Ansichtsmanifest",
-    "manifestUnavailableDesc": "Für diese Nachricht ist kein persistiertes Tape-Ansichtsmanifest vorhanden",
+    "manifestUnavailableDesc": "Für diese Nachricht ist kein persistiertes Ansichtsmanifest vorhanden",
     "mayNotMatch": "Hinweis: Diese Vorschau wird aus den aktuellen Sitzungseinstellungen rekonstruiert und stimmt möglicherweise nicht vollständig mit den tatsächlich gesendeten Parametern überein",
     "messageId": "Nachrichten-ID",
     "model": "Modell",
@@ -6002,6 +6020,30 @@
       "title": "Alles erledigt!"
     },
     "description": "Lassen Sie uns die Einrichtung gemeinsam abschließen",
+    "nsh": {
+      "configureProviders": "Anbieter konfigurieren",
+      "coreUnavailable": "Die Core-Laufzeit ist nicht verfügbar. Bitte verbinde Core zuerst erneut.",
+      "providerCardDescription": "Melde dich direkt per ChatGPT OAuth an oder konfiguriere OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama oder OpenAI-kompatible APIs.",
+      "providerCardTitle": "Ersten Modellanbieter konfigurieren",
+      "signInWithChatGpt": "Mit ChatGPT anmelden",
+      "skipToChat": "Zum Chat springen",
+      "starterPrompts": {
+        "codeReview": {
+          "prompt": "Analysiere die Architektur dieses Arbeitsbereichs und nenne die wichtigsten Refactoring-Prioritäten.",
+          "title": "Diff oder Codebase prüfen"
+        },
+        "debug": {
+          "prompt": "Hilf mir Schritt für Schritt zu diagnostizieren, warum ein lokaler Build oder eine Test-Suite fehlschlägt.",
+          "title": "Fehlgeschlagenen Befehl debuggen"
+        },
+        "design": {
+          "prompt": "Entwirf ein prägnantes RFC mit Zielen, Architektur-Invarianten und Rollout-Plan.",
+          "title": "Technisches Design entwerfen"
+        }
+      },
+      "subtitle": "Melde dich mit ChatGPT an, verbinde einen LLM-Anbieter oder nutze lokales Ollama, um zu starten.",
+      "tryPrompt": "Prompt ausprobieren"
+    },
     "page": {
       "acpDescription": "Claude Code, Codex, Kimi oder Ihr eigener Agent",
       "acpTitle": "ACP Agent einrichten",

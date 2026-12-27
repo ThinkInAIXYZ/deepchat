@@ -2088,6 +2088,8 @@
       "loggingEnableDesc": "روشن کردن ثبت رخدادها به ما کمک می‌کند مشکلات را عیب‌یابی کرده و برنامه را بهبود دهیم. پرونده‌های رخدادها ممکن است دارای اطلاعات حساس باشند.",
       "loggingEnabled": "روشن کردن ثبت رخدادها",
       "loggingRestartNotice": "تغییر این تنظیم برنامه را بازراه‌اندازی می‌کند. آیا می‌خواهید ادامه دهید؟",
+      "nativeMaterialEnabled": "شفافیت بومی و شیشه مایع",
+      "nativeMaterialEnabledDesc": "استفاده از شفافیت بومی پنجره و Liquid Glass برای نوار کناری، ویرایشگر و پنجره‌های شناور. برای سطوح مات کلاسیک خاموش کنید.",
       "navigationSearch": "جستجوی تنظیمات",
       "navigationSearchEmpty": "نتیجهٔ مطابقی پیدا نشد",
       "notifications": "آگاه‌ساز سامانه",
@@ -5624,12 +5626,15 @@
       "apply": "Apply",
       "collapse": "Collapse",
       "expand": "Expand",
+      "exportTrace": "خروجی ردیابی",
+      "loadEarlier": "بارگذاری قبلی‌ها",
       "loadEvidence": "Load more model requests",
       "loadMatchingEntries": "Load matching Entries",
       "loadMore": "بارگذاری بیشتر",
       "loadOlder": "Load earlier timeline events",
-      "openMessage": "Open in Timeline Inspector",
-      "openSession": "Open Timeline Inspector",
+      "messageTrace": "ردیابی پیام",
+      "openMessage": "باز کردن در بازرس ردگیری",
+      "openSession": "باز کردن بازرس ردگیری",
       "pause": "Pause live updates",
       "refresh": "Refresh",
       "resume": "Resume live updates"
@@ -5691,7 +5696,7 @@
     },
     "evidence": {
       "earlierHint": "These requests have an exact matching Entry outside the loaded range. Load bounded earlier pages to bring them into context.",
-      "earlierSummary": "Matching Entry is earlier in Tape",
+      "earlierSummary": "Matching Entry is earlier in trace history",
       "lanes": {
         "diagnostic": "Diagnostics (%{count})",
         "earlier": "Requests with earlier Entries (%{count})",
@@ -5740,8 +5745,12 @@
       "traceId": "Trace ID"
     },
     "filters": {
+      "all": "همه",
       "allFamilies": "All families",
+      "anchor": "لنگر",
+      "context": "زمینه",
       "errorsOnly": "Errors only",
+      "event": "رویداد",
       "title": "Filters"
     },
     "groups": {
@@ -5759,6 +5768,14 @@
       "evidence": "model request",
       "group": "derived group",
       "lane": "request collection"
+    },
+    "panel": {
+      "emptyDescription": "هیچ رکورد اجرایی با فیلتر فعلی این نشست مطابقت ندارد.",
+      "emptyTitle": "رکوردی وجود ندارد",
+      "noSessionDescription": "یک گفتگو باز کنید تا گزارش اجرای آن را بررسی کنید.",
+      "noSessionShort": "ندارد",
+      "noSessionTitle": "نشست فعالی وجود ندارد",
+      "summary": "نشست: %{sessionId} · %{count} رکورد"
     },
     "search": {
       "loadedLabel": "Search loaded timeline events and model requests",
@@ -5784,6 +5801,7 @@
       "timingInconsistent": "Recorded timing boundaries are inconsistent",
       "timingNotRecorded": "This recording does not contain both timing boundaries",
       "timingPending": "Start and end Entries not paired",
+      "traceExported": "ردیابی پشتیبانی خروجی گرفته شد",
       "unknown": "unknown"
     },
     "timeline": {
@@ -5798,7 +5816,7 @@
       "title": "Overview",
       "tools": "Tools"
     },
-    "title": "Timeline Inspector",
+    "title": "بازرس ردگیری",
     "waterfall": {
       "point": "Point-in-time item; duration does not apply",
       "sequence": "Position in the loaded timeline"
@@ -5893,7 +5911,7 @@
     "copySuccess": "کپی به کلیپ بورد",
     "effectiveMaxTokens": "حداکثر توکن‌های مؤثر",
     "empty": "بدون دادهٔ عیب‌یابی",
-    "emptyDesc": "برای این پیام هیچ ردگیری درخواست، مانیفست نمای Tape یا ممیزی اجرای تودرتو موجود نیست",
+    "emptyDesc": "برای این پیام هیچ ردگیری درخواست، مانیفست نما یا ممیزی اجرای تودرتو موجود نیست",
     "endpoint": "نقطۀ پایانی API",
     "entryId": "شناسهٔ ورودی",
     "error": "بارگذاری ناموفق",
@@ -5929,7 +5947,7 @@
     "loading": "در حال بارگذاری...",
     "manifestHash": "هش مانیفست",
     "manifestUnavailable": "بدون مانیفست نما",
-    "manifestUnavailableDesc": "این پیام مانیفست نمای Tape ذخیره‌شده ندارد",
+    "manifestUnavailableDesc": "این پیام مانیفست نما ذخیره‌شده ندارد",
     "mayNotMatch": "توجه: این پیش‌نمایش بر اساس تنظیمات جلسه فعلی بازسازی شده و ممکن است با پارامترهای ارسال شده در زمان واقعی کاملاً مطابقت نداشته باشد.",
     "messageId": "شناسهٔ پیام",
     "model": "مدل",
@@ -6002,6 +6020,30 @@
       "title": "همه‌چیز انجام شد!"
     },
     "description": "بیایید فرآیند راه‌اندازی را تکمیل کنیم",
+    "nsh": {
+      "configureProviders": "پیکربندی ارائه‌دهندگان",
+      "coreUnavailable": "محیط اجرای Core در دسترس نیست. لطفاً ابتدا دوباره به Core متصل شوید.",
+      "providerCardDescription": "به‌طور مستقیم با ChatGPT OAuth وارد شوید یا OpenAI، Anthropic، Google Gemini، DeepSeek، Ollama یا APIهای سازگار با OpenAI را پیکربندی کنید.",
+      "providerCardTitle": "پیکربندی نخستین ارائه‌دهنده مدل",
+      "signInWithChatGpt": "ورود با ChatGPT",
+      "skipToChat": "رفتن به گفتگو",
+      "starterPrompts": {
+        "codeReview": {
+          "prompt": "معماری این فضای کاری را تحلیل کن و اولویت‌های اصلی بازآرایی را مشخص کن.",
+          "title": "بررسی diff یا کدبیس"
+        },
+        "debug": {
+          "prompt": "گام‌به‌گام کمکم کن دلیل شکست خوردن بیلد محلی یا مجموعه تست‌ها را پیدا کنم.",
+          "title": "اشکال‌زدایی دستور ناموفق"
+        },
+        "design": {
+          "prompt": "یک RFC مختصر شامل اهداف، ثابت‌های معماری و برنامه انتشار بنویس.",
+          "title": "نگارش پیش‌نویس طراحی فنی"
+        }
+      },
+      "subtitle": "برای شروع گفتگو، با ChatGPT وارد شوید، یک ارائه‌دهنده LLM متصل کنید یا از Ollama محلی استفاده کنید.",
+      "tryPrompt": "امتحان پرامپت"
+    },
     "page": {
       "acpDescription": "Claude Code، Codex، Kimi یا ایجنت خودتان",
       "acpTitle": "یک ایجنت ACP راه‌اندازی کنید",

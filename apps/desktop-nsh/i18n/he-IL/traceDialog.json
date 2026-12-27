@@ -22,11 +22,11 @@
     "execution": "ביקורת ביצוע"
   },
   "empty": "אין אבחון",
-  "emptyDesc": "אין מעקב בקשה, מניפסט תצוגת Tape או ביקורת ביצוע מקוננת זמינים עבור הודעה זו",
+  "emptyDesc": "אין מעקב בקשה, מניפסט תצוגת או ביקורת ביצוע מקוננת זמינים עבור הודעה זו",
   "requestUnavailable": "אין מעקב בקשה",
   "requestUnavailableDesc": "להודעה זו אין מעקב בקשת ספק שנשמר",
   "manifestUnavailable": "אין מניפסט תצוגה",
-  "manifestUnavailableDesc": "להודעה זו אין מניפסט תצוגת Tape שנשמר",
+  "manifestUnavailableDesc": "להודעה זו אין מניפסט תצוגת שנשמר",
   "execution": {
     "empty": "אין ביצועים מקוננים",
     "emptyDesc": "לא תועדה פעולת כלי תכנותית עבור בקשה זו",

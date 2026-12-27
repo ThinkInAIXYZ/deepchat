@@ -2088,6 +2088,8 @@
       "loggingEnableDesc": "启用日志将帮助我们诊断问题并改进应用程序。日志文件可能包含敏感信息。",
       "loggingEnabled": "启用日志",
       "loggingRestartNotice": "切换此设置将导致程序重启，请确认是否继续？",
+      "nativeMaterialEnabled": "原生毛玻璃与液态玻璃",
+      "nativeMaterialEnabledDesc": "为侧边栏、输入框和弹出层启用原生窗口毛玻璃与液态玻璃材质。关闭后切换为经典纯色哑光界面。",
       "navigationSearch": "搜索设置",
       "navigationSearchEmpty": "没有匹配结果",
       "notifications": "系统通知",
@@ -5624,12 +5626,15 @@
       "apply": "应用",
       "collapse": "折叠",
       "expand": "展开",
+      "exportTrace": "导出追踪",
+      "loadEarlier": "加载更早",
       "loadEvidence": "加载更多模型请求",
       "loadMatchingEntries": "加载对应 Entry",
       "loadMore": "加载更多",
       "loadOlder": "加载更早的 时间线事件",
-      "openMessage": "在 时间线检查器中打开",
-      "openSession": "打开时间线检查器",
+      "messageTrace": "消息追踪",
+      "openMessage": "在追踪检查器中打开",
+      "openSession": "打开追踪检查器",
       "pause": "暂停实时更新",
       "refresh": "刷新",
       "resume": "恢复实时更新"
@@ -5740,8 +5745,12 @@
       "traceId": "Trace ID"
     },
     "filters": {
+      "all": "全部",
       "allFamilies": "全部类别",
+      "anchor": "锚点",
+      "context": "上下文",
       "errorsOnly": "仅显示错误",
+      "event": "事件",
       "title": "筛选"
     },
     "groups": {
@@ -5759,6 +5768,14 @@
       "evidence": "模型请求",
       "group": "派生分组",
       "lane": "请求集合"
+    },
+    "panel": {
+      "emptyDescription": "当前会话没有符合筛选条件的执行记录。",
+      "emptyTitle": "暂无执行记录",
+      "noSessionDescription": "打开一个对话以查看其执行记录。",
+      "noSessionShort": "无",
+      "noSessionTitle": "暂无活跃会话",
+      "summary": "会话：%{sessionId} · %{count} 条记录"
     },
     "search": {
       "loadedLabel": "搜索已加载的 时间线事件 和模型请求",
@@ -5784,6 +5801,7 @@
       "timingInconsistent": "已记录的时序边界不一致",
       "timingNotRecorded": "这份记录没有同时保存两个时序边界",
       "timingPending": "起止 Entry 尚未配对",
+      "traceExported": "已导出支持追踪",
       "unknown": "未知"
     },
     "timeline": {
@@ -5798,7 +5816,7 @@
       "title": "概览",
       "tools": "工具"
     },
-    "title": "时间线检查器",
+    "title": "追踪检查器",
     "waterfall": {
       "point": "单时刻项目，不计算时长",
       "sequence": "已加载时间线中的位置"
@@ -5929,7 +5947,7 @@
     "loading": "加载中...",
     "manifestHash": "清单 Hash",
     "manifestUnavailable": "暂无视图清单",
-    "manifestUnavailableDesc": "此消息暂无持久化的 Tape 视图清单",
+    "manifestUnavailableDesc": "此消息暂无持久化的 视图清单",
     "mayNotMatch": "注意：此预览基于当前会话设置重建，可能与实际发送时的参数不完全一致",
     "messageId": "消息 ID",
     "model": "模型",
@@ -6002,6 +6020,30 @@
       "title": "全部完成！"
     },
     "description": "让我们一起完成设置过程",
+    "nsh": {
+      "configureProviders": "配置服务商",
+      "coreUnavailable": "核心运行时尚不可用，请先重新连接核心服务。",
+      "providerCardDescription": "直接使用 ChatGPT OAuth 登录，或配置 OpenAI、Anthropic、Google Gemini、DeepSeek、Ollama 及 OpenAI 兼容 API。",
+      "providerCardTitle": "配置你的第一个模型服务商",
+      "signInWithChatGpt": "使用 ChatGPT 登录",
+      "skipToChat": "跳过并进入对话",
+      "starterPrompts": {
+        "codeReview": {
+          "prompt": "分析当前工作区的架构，并列出最值得优先重构的关键点。",
+          "title": "审查代码变更或项目结构"
+        },
+        "debug": {
+          "prompt": "请一步步帮我排查本地构建或测试套件失败的原因。",
+          "title": "排查失败的命令或测试"
+        },
+        "design": {
+          "prompt": "起草一份简洁的 RFC，涵盖目标、架构不变量和上线计划。",
+          "title": "起草技术设计方案"
+        }
+      },
+      "subtitle": "使用 ChatGPT 登录、连接模型服务商，或使用本地 Ollama 即可开始对话。",
+      "tryPrompt": "试用示例"
+    },
     "page": {
       "acpDescription": "Claude Code、Codex、Kimi，或你自己的 Agent",
       "acpTitle": "设置 ACP Agent",

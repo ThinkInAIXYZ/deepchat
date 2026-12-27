@@ -11,7 +11,7 @@ import {
   offlinePreviewMode,
   showNativeOpenDialog
 } from '../../api'
-import { uiFontScale } from '../../stores/app'
+import { nativeComposerGlassStyle, nativeMaterialEnabled, uiFontScale } from '../../stores/app'
 import {
   isActiveStreaming,
   isSubmittingNewTurn,
@@ -1052,7 +1052,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
           }
           seenUriNames.add(baseName.toLowerCase())
           next.push({
-            id: `paste-uri-${Date.now()}-${idx}`,
+            id: `paste-uri-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
             name: prepared.name || baseName,
             path: prepared.path || localPath,
             mimeType: mime,
@@ -1064,7 +1064,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
         } else {
           seenUriNames.add(baseName.toLowerCase())
           next.push({
-            id: `paste-uri-${Date.now()}-${idx}`,
+            id: `paste-uri-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
             name: baseName,
             path: localPath,
             mimeType: guessedMime,
@@ -1083,11 +1083,34 @@ export function ChatComposer(props: ChatComposerProps = {}) {
 
     // 2. Process raw File blobs (screenshots, image copies, or direct file bytes) without dropping URIs (R06).
     for (const [idx, file] of pastedFiles.entries()) {
-      const origName = file.name || (file.type?.startsWith('image/') ? 'image.png' : 'pasted-file')
+      const rawType = (file.type || '').split(';')[0]?.trim().toLowerCase() ?? ''
+      const rawName = (file.name || '').trim()
+      const baseFileName = rawName ? (rawName.split(/[/\\]/).pop()?.trim() ?? '') : ''
+      const fallbackName =
+        rawType === 'image/jpeg'
+          ? 'image.jpg'
+          : rawType === 'image/webp'
+            ? 'image.webp'
+            : rawType === 'image/gif'
+              ? 'image.gif'
+              : rawType.startsWith('image/')
+                ? 'image.png'
+                : rawType === 'application/pdf'
+                  ? 'pasted-file.pdf'
+                  : rawType.startsWith('text/')
+                    ? 'pasted-file.txt'
+                    : 'pasted-file'
+      const origName = baseFileName || fallbackName
       if (seenUriNames.has(origName.toLowerCase())) {
         continue
       }
-      const mimeType = file.type || guessMimeFromName(origName)
+      const guessedFromName = guessMimeFromName(origName)
+      const mimeType =
+        rawType && rawType !== 'application/octet-stream'
+          ? rawType
+          : guessedFromName !== 'application/octet-stream'
+            ? guessedFromName
+            : rawType || 'application/octet-stream'
       const isImage = mimeType.startsWith('image/')
       const extMatch = origName.match(/(\.[a-z0-9]{1,8})$/i)
       const ext =
@@ -1096,10 +1119,15 @@ export function ChatComposer(props: ChatComposerProps = {}) {
           ? '.jpg'
           : mimeType === 'image/webp'
             ? '.webp'
-            : isImage
-              ? '.png'
-              : '.txt')
-      const uniqueName = `paste-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}${ext}`
+            : mimeType === 'image/gif'
+              ? '.gif'
+              : isImage
+                ? '.png'
+                : mimeType === 'application/pdf'
+                  ? '.pdf'
+                  : '.txt')
+      const randSuffix = Math.random().toString(36).slice(2, 6)
+      const uniqueName = `paste-${Date.now()}-${idx}-${randSuffix}${ext}`
 
       try {
         const buffer = await file.arrayBuffer()
@@ -1145,7 +1173,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
             throw new Error(tr('chat.input.pasteUnsupported'))
           }
           next.push({
-            id: `paste-${Date.now()}-${idx}`,
+            id: `paste-${Date.now()}-${idx}-${randSuffix}`,
             name: origName,
             path: prepared.path || savedPath,
             mimeType: prepared.mimeType || mimeType,
@@ -1162,7 +1190,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
 
         // Offline preview fallback: keep data URI so preview never breaks with `file://image.png`
         next.push({
-          id: `paste-${Date.now()}-${idx}`,
+          id: `paste-${Date.now()}-${idx}-${randSuffix}`,
           name: origName,
           path: dataUri,
           mimeType,
@@ -1187,8 +1215,17 @@ export function ChatComposer(props: ChatComposerProps = {}) {
   const wrapperClass = () => (props.inset ? 'w-full' : 'w-full px-6 pb-3 pt-1 items-center')
 
   return (
-    <View class={wrapperClass()}>
-      <View class="w-full" style={props.maxWidth ? { maxWidth: props.maxWidth } : undefined}>
+    <View
+      class={wrapperClass()}
+      style={nativeMaterialEnabled() && !props.inset ? { pointerEvents: 'box-none' } : undefined}
+    >
+      <View
+        class="w-full"
+        style={[
+          props.maxWidth ? { maxWidth: props.maxWidth } : undefined,
+          { pointerEvents: 'auto' }
+        ]}
+      >
         <SuggestionPopover
           items={suggestions()}
           highlightedIndex={highlightedIndex()}
@@ -1199,7 +1236,12 @@ export function ChatComposer(props: ChatComposerProps = {}) {
         />
 
         <View
-          class="rounded-2xl border border-input/70 bg-card overflow-hidden"
+          class={
+            nativeMaterialEnabled()
+              ? 'border overflow-hidden'
+              : 'rounded-2xl border border-input/70 bg-card overflow-hidden'
+          }
+          style={nativeComposerGlassStyle()}
           onFileDrop={(ev) => {
             if (isNewTurnLocked()) return
             const droppedUris = ev.uris ?? []

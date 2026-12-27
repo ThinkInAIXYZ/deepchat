@@ -9,7 +9,12 @@ import {
   writeGrantedFile
 } from '../../api'
 import { pendingSessionShortcutAction } from '../../shell/shortcutManager'
-import { traceDebugEnabled, uiFontScale } from '../../stores/app'
+import {
+  nativeGlassPillStyle,
+  nativeMaterialEnabled,
+  traceDebugEnabled,
+  uiFontScale
+} from '../../stores/app'
 import {
   activePendingInputs,
   activePendingInteraction,
@@ -63,6 +68,7 @@ export function ChatView() {
   const clearBusy = signal(false)
   const moveDialogOpen = signal(false)
   const exportBusy = signal(false)
+  const dockHeight = signal(156)
 
   const session = () => activeSession()
   const showProjectBreadcrumb = () => {
@@ -292,7 +298,14 @@ export function ChatView() {
           </If>
         </View>
 
-        <View class="flex-row items-center gap-1">
+        <View
+          class={
+            nativeMaterialEnabled()
+              ? 'flex-row items-center gap-0.5 rounded-full px-1 py-0.5'
+              : 'flex-row items-center gap-1'
+          }
+          style={nativeMaterialEnabled() ? nativeGlassPillStyle({ radius: 999 }) : undefined}
+        >
           <BaseButton
             testID="chat-search-btn"
             accessibilityLabel={tr('chat.sidebar.searchCommand')}
@@ -305,8 +318,12 @@ export function ChatView() {
             }}
             class={
               chatSearchOpen()
-                ? 'h-7 w-7 rounded-md items-center justify-center bg-accent'
-                : 'h-7 w-7 rounded-md items-center justify-center hover:bg-accent'
+                ? nativeMaterialEnabled()
+                  ? 'h-7 w-7 rounded-full items-center justify-center bg-accent'
+                  : 'h-7 w-7 rounded-md items-center justify-center bg-accent'
+                : nativeMaterialEnabled()
+                  ? 'h-7 w-7 rounded-full items-center justify-center hover:bg-accent'
+                  : 'h-7 w-7 rounded-md items-center justify-center hover:bg-accent'
             }
           >
             <Icon name="search" size={15} color={token('muted-foreground')} />
@@ -318,8 +335,12 @@ export function ChatView() {
             onPress={() => toggleSidePanel('workspace')}
             class={
               sidePanelOpen()
-                ? 'h-7 w-7 rounded-md items-center justify-center bg-accent'
-                : 'h-7 w-7 rounded-md items-center justify-center hover:bg-accent'
+                ? nativeMaterialEnabled()
+                  ? 'h-7 w-7 rounded-full items-center justify-center bg-accent'
+                  : 'h-7 w-7 rounded-md items-center justify-center bg-accent'
+                : nativeMaterialEnabled()
+                  ? 'h-7 w-7 rounded-full items-center justify-center hover:bg-accent'
+                  : 'h-7 w-7 rounded-md items-center justify-center hover:bg-accent'
             }
           >
             <Icon name="folder-tree" size={15} color={token('muted-foreground')} />
@@ -330,7 +351,11 @@ export function ChatView() {
               testID="chat-inspector-btn"
               accessibilityLabel={tr('tapeInspector.actions.openSession')}
               onPress={() => tapeInspectorOpen.update((v) => !v)}
-              class="h-7 w-7 rounded-md items-center justify-center hover:bg-accent"
+              class={
+                nativeMaterialEnabled()
+                  ? 'h-7 w-7 rounded-full items-center justify-center hover:bg-accent'
+                  : 'h-7 w-7 rounded-md items-center justify-center hover:bg-accent'
+              }
             >
               <Icon name="scan-search" size={15} color={token('muted-foreground')} />
             </BaseButton>
@@ -388,7 +413,11 @@ export function ChatView() {
                 <View
                   testID="chat-export-btn"
                   accessibilityLabel={tr('chat.topbar.share')}
-                  class="h-7 w-7 rounded-md items-center justify-center hover:bg-accent"
+                  class={
+                    nativeMaterialEnabled()
+                      ? 'h-7 w-7 rounded-full items-center justify-center hover:bg-accent'
+                      : 'h-7 w-7 rounded-md items-center justify-center hover:bg-accent'
+                  }
                 >
                   <Icon name="share" size={15} color={token('muted-foreground')} />
                 </View>
@@ -440,7 +469,11 @@ export function ChatView() {
                 <View
                   testID="chat-more-btn"
                   accessibilityLabel={tr('chat.topbar.more')}
-                  class="h-7 w-7 rounded-md items-center justify-center hover:bg-accent"
+                  class={
+                    nativeMaterialEnabled()
+                      ? 'h-7 w-7 rounded-full items-center justify-center hover:bg-accent'
+                      : 'h-7 w-7 rounded-md items-center justify-center hover:bg-accent'
+                  }
                 >
                   <Icon name="more-horizontal" size={15} color={token('muted-foreground')} />
                 </View>
@@ -452,125 +485,157 @@ export function ChatView() {
 
       <MessageSearchBar />
 
-      <MessageList />
+      <View class="flex-1 relative">
+        <MessageList
+          bottomInset={nativeMaterialEnabled() ? Math.max(156, dockHeight() + 20) : 16}
+          scrollPillBottomOffset={nativeMaterialEnabled() ? Math.max(140, dockHeight() + 12) : 12}
+        />
 
-      <If when={activePendingInputs().length > 0}>
         <View
-          testID="chat-pending-input-lane"
-          class="px-6 py-2 border-t border-border bg-muted/40 items-center"
+          class={nativeMaterialEnabled() ? 'absolute left-0 right-0 bottom-0' : 'w-full'}
+          style={nativeMaterialEnabled() ? { pointerEvents: 'box-none' } : undefined}
+          onLayout={(ev) => {
+            const nextHeight = Math.ceil(ev.bounds.size.height)
+            if (nextHeight > 0 && Math.abs(nextHeight - dockHeight()) > 1) {
+              dockHeight.set(nextHeight)
+            }
+          }}
         >
-          <View class="w-full gap-1.5" style={{ maxWidth: 780 }}>
-            <View class="flex-row items-center justify-between">
-              <View class="flex-row items-center gap-1.5">
-                <Badge
-                  label={tr('chat.pendingInput.queueCount', {
-                    count: activePendingInputs().length,
-                    max: MAX_PENDING_INPUTS
-                  })}
-                  variant="secondary"
-                />
-              </View>
-              <If when={activePendingResumeAvailable()}>
-                <BaseButton
-                  testID="pending-input-resume-btn"
-                  accessibilityLabel={tr('chat.pendingInput.resume')}
-                  onPress={() => {
-                    const sid = activeSessionId()
-                    if (sid) void resumeQueuedInputs(sid)
-                  }}
-                  class="h-6 px-2 rounded flex-row items-center gap-1 hover:bg-accent"
-                >
-                  <Icon name="play" size={11} color={token('primary')} />
-                  <Text class="text-xs text-primary">{tr('chat.pendingInput.resume')}</Text>
-                </BaseButton>
-              </If>
-            </View>
-            <Each of={activePendingInputs()}>
-              {(item, idx) => (
-                <View
-                  testID={`pending-input-item-${item().id}`}
-                  class="flex-row items-center justify-between gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5"
-                >
-                  <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                    <Text class="text-xs text-muted-foreground">#{idx() + 1}</Text>
-                    <Text class="text-xs text-foreground flex-1 truncate">
-                      {item().payload?.text ||
-                        tr('chat.pendingInput.attachmentsOnly', {
-                          count: item().payload?.files?.length ?? 1
-                        })}
-                    </Text>
-                    <If when={item().state === 'blocked' || item().state === 'retry_required'}>
-                      <Badge
-                        label={
-                          item().state === 'retry_required'
-                            ? tr('chat.pendingInput.retryRequired')
-                            : tr('chat.attachments.pending.blocked')
-                        }
-                        variant="warning"
-                      />
-                    </If>
+          <If when={activePendingInputs().length > 0}>
+            <View
+              testID="chat-pending-input-lane"
+              class={
+                nativeMaterialEnabled()
+                  ? 'w-full px-6 pb-2 items-center'
+                  : 'px-6 py-2 border-t border-border bg-muted/40 items-center'
+              }
+              style={nativeMaterialEnabled() ? { pointerEvents: 'box-none' } : undefined}
+            >
+              <View
+                class={
+                  nativeMaterialEnabled() ? 'w-full rounded-2xl p-2.5 gap-1.5' : 'w-full gap-1.5'
+                }
+                style={[
+                  { maxWidth: 780, pointerEvents: 'auto' },
+                  nativeMaterialEnabled()
+                    ? nativeGlassPillStyle({ radius: 16, elevated: true })
+                    : undefined
+                ]}
+              >
+                <View class="flex-row items-center justify-between">
+                  <View class="flex-row items-center gap-1.5">
+                    <Badge
+                      label={tr('chat.pendingInput.queueCount', {
+                        count: activePendingInputs().length,
+                        max: MAX_PENDING_INPUTS
+                      })}
+                      variant="secondary"
+                    />
                   </View>
-                  <View class="flex-row items-center gap-0.5 shrink-0">
-                    <If when={item().state === 'retry_required' || item().state === 'blocked'}>
-                      <BaseButton
-                        accessibilityLabel={tr('chat.pendingInput.retry')}
-                        onPress={() => void retryQueuedInputItem(item().sessionId, item().id)}
-                        class="h-6 w-6 rounded hover:bg-accent items-center justify-center"
-                      >
-                        <Icon name="refresh-cw" size={12} color={token('foreground')} />
-                      </BaseButton>
-                    </If>
-                    <If when={idx() > 0}>
-                      <BaseButton
-                        accessibilityLabel={tr('chat.pendingInput.reorder')}
-                        onPress={() =>
-                          void moveQueuedInputItem(item().sessionId, item().id, idx() - 1)
-                        }
-                        class="h-6 w-6 rounded hover:bg-accent items-center justify-center"
-                      >
-                        <Icon name="chevron-up" size={12} color={token('muted-foreground')} />
-                      </BaseButton>
-                    </If>
-                    <If when={idx() < activePendingInputs().length - 1}>
-                      <BaseButton
-                        accessibilityLabel={tr('chat.pendingInput.reorder')}
-                        onPress={() =>
-                          void moveQueuedInputItem(item().sessionId, item().id, idx() + 1)
-                        }
-                        class="h-6 w-6 rounded hover:bg-accent items-center justify-center"
-                      >
-                        <Icon name="chevron-down" size={12} color={token('muted-foreground')} />
-                      </BaseButton>
-                    </If>
+                  <If when={activePendingResumeAvailable()}>
                     <BaseButton
-                      testID={`pending-input-steer-${item().id}`}
-                      accessibilityLabel={tr('chat.pendingInput.toSteer')}
-                      onPress={() => void steerQueuedInputItem(item().sessionId, item().id)}
-                      class="h-6 px-1.5 rounded hover:bg-accent items-center justify-center"
+                      testID="pending-input-resume-btn"
+                      accessibilityLabel={tr('chat.pendingInput.resume')}
+                      onPress={() => {
+                        const sid = activeSessionId()
+                        if (sid) void resumeQueuedInputs(sid)
+                      }}
+                      class="h-6 px-2 rounded flex-row items-center gap-1 hover:bg-accent"
                     >
-                      <Text class="text-xs text-primary">{tr('chat.pendingInput.steer')}</Text>
+                      <Icon name="play" size={11} color={token('primary')} />
+                      <Text class="text-xs text-primary">{tr('chat.pendingInput.resume')}</Text>
                     </BaseButton>
-                    <BaseButton
-                      testID={`pending-input-remove-${item().id}`}
-                      accessibilityLabel={tr('chat.pendingInput.remove')}
-                      onPress={() => void deleteQueuedInputItem(item().sessionId, item().id)}
-                      class="h-6 w-6 rounded hover:bg-accent items-center justify-center"
-                    >
-                      <Icon name="x" size={12} color={token('muted-foreground')} />
-                    </BaseButton>
-                  </View>
+                  </If>
                 </View>
-              )}
-            </Each>
-          </View>
+                <Each of={activePendingInputs()}>
+                  {(item, idx) => (
+                    <View
+                      testID={`pending-input-item-${item().id}`}
+                      class="flex-row items-center justify-between gap-2 rounded-lg border border-border/70 bg-card/80 px-2.5 py-1.5"
+                      style={{ borderCurve: 'continuous' }}
+                    >
+                      <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                        <Text class="text-xs text-muted-foreground">#{idx() + 1}</Text>
+                        <Text class="text-xs text-foreground flex-1 truncate">
+                          {item().payload?.text ||
+                            tr('chat.pendingInput.attachmentsOnly', {
+                              count: item().payload?.files?.length ?? 1
+                            })}
+                        </Text>
+                        <If when={item().state === 'blocked' || item().state === 'retry_required'}>
+                          <Badge
+                            label={
+                              item().state === 'retry_required'
+                                ? tr('chat.pendingInput.retryRequired')
+                                : tr('chat.attachments.pending.blocked')
+                            }
+                            variant="warning"
+                          />
+                        </If>
+                      </View>
+                      <View class="flex-row items-center gap-0.5 shrink-0">
+                        <If when={item().state === 'retry_required' || item().state === 'blocked'}>
+                          <BaseButton
+                            accessibilityLabel={tr('chat.pendingInput.retry')}
+                            onPress={() => void retryQueuedInputItem(item().sessionId, item().id)}
+                            class="h-6 w-6 rounded hover:bg-accent items-center justify-center"
+                          >
+                            <Icon name="refresh-cw" size={12} color={token('foreground')} />
+                          </BaseButton>
+                        </If>
+                        <If when={idx() > 0}>
+                          <BaseButton
+                            accessibilityLabel={tr('chat.pendingInput.reorder')}
+                            onPress={() =>
+                              void moveQueuedInputItem(item().sessionId, item().id, idx() - 1)
+                            }
+                            class="h-6 w-6 rounded hover:bg-accent items-center justify-center"
+                          >
+                            <Icon name="chevron-up" size={12} color={token('muted-foreground')} />
+                          </BaseButton>
+                        </If>
+                        <If when={idx() < activePendingInputs().length - 1}>
+                          <BaseButton
+                            accessibilityLabel={tr('chat.pendingInput.reorder')}
+                            onPress={() =>
+                              void moveQueuedInputItem(item().sessionId, item().id, idx() + 1)
+                            }
+                            class="h-6 w-6 rounded hover:bg-accent items-center justify-center"
+                          >
+                            <Icon name="chevron-down" size={12} color={token('muted-foreground')} />
+                          </BaseButton>
+                        </If>
+                        <BaseButton
+                          testID={`pending-input-steer-${item().id}`}
+                          accessibilityLabel={tr('chat.pendingInput.toSteer')}
+                          onPress={() => void steerQueuedInputItem(item().sessionId, item().id)}
+                          class="h-6 px-1.5 rounded hover:bg-accent items-center justify-center"
+                        >
+                          <Text class="text-xs text-primary">{tr('chat.pendingInput.steer')}</Text>
+                        </BaseButton>
+                        <BaseButton
+                          testID={`pending-input-remove-${item().id}`}
+                          accessibilityLabel={tr('chat.pendingInput.remove')}
+                          onPress={() => void deleteQueuedInputItem(item().sessionId, item().id)}
+                          class="h-6 w-6 rounded hover:bg-accent items-center justify-center"
+                        >
+                          <Icon name="x" size={12} color={token('muted-foreground')} />
+                        </BaseButton>
+                      </View>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </View>
+          </If>
+
+          <ChatInteractionDock maxWidth={780} />
+
+          <If when={!activePendingInteraction()}>
+            <ChatComposer maxWidth={780} />
+          </If>
         </View>
-      </If>
-
-      <ChatInteractionDock maxWidth={780} />
-
-      <If when={!activePendingInteraction()}>
-        <ChatComposer maxWidth={780} />
-      </If>
+      </View>
 
       <ConfirmDialog
         open={clearConfirmOpen()}

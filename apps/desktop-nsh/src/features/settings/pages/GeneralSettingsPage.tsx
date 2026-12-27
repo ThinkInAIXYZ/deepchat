@@ -22,7 +22,9 @@ import {
   fontFamilySetting,
   fontSizeLevel,
   launchAtLoginEnabled,
+  nativeMaterialEnabled,
   privacyModeEnabled,
+  setNativeMaterialEnabled,
   themePreference,
   traceDebugEnabled,
   uiFontScale,
@@ -706,6 +708,18 @@ export function GeneralSettingsPage() {
                 }}
               />
             </View>
+          }
+        />
+
+        <SettingsFieldRow
+          label={tr('settings.common.nativeMaterialEnabled')}
+          description={tr('settings.common.nativeMaterialEnabledDesc')}
+          control={
+            <Switch
+              testID="native-material-switch"
+              checked={nativeMaterialEnabled()}
+              onChange={(checked) => setNativeMaterialEnabled(checked)}
+            />
           }
         />
 

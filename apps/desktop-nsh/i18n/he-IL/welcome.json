@@ -69,5 +69,29 @@
       "openrouter": "OpenRouter"
     },
     "importProviders": "ייבא מסוכנים אחרים"
+  },
+  "nsh": {
+    "subtitle": "התחבר באמצעות ChatGPT, חבר ספק LLM או השתמש ב-Ollama מקומי כדי להתחיל לשוחח.",
+    "providerCardTitle": "הגדרת ספק המודלים הראשון שלך",
+    "providerCardDescription": "התחבר ישירות עם ChatGPT OAuth או הגדר OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama או ממשקי API תואמי OpenAI.",
+    "configureProviders": "הגדרת ספקים",
+    "signInWithChatGpt": "התחברות עם ChatGPT",
+    "skipToChat": "דלג אל הצ׳אט",
+    "tryPrompt": "נסה פרומפט",
+    "coreUnavailable": "סביבת הריצה Core אינה זמינה. יש להתחבר מחדש ל-Core תחילה.",
+    "starterPrompts": {
+      "codeReview": {
+        "title": "סקירת diff או בסיס קוד",
+        "prompt": "נתח את הארכיטקטורה של סביבת העבודה הזו והדגש את עדיפויות הריפקטורינג המרכזיות."
+      },
+      "debug": {
+        "title": "ניפוי שגיאות בפקודה שנכשלה",
+        "prompt": "עזור לי לאבחן צעד אחר צעד מדוע בנייה מקומית או חבילת בדיקות נכשלות."
+      },
+      "design": {
+        "title": "טיוטת עיצוב טכני",
+        "prompt": "כתוב RFC תמציתי המכסה מטרות, אינווריאנטים ארכיטקטוניים ותוכנית פריסה."
+      }
+    }
   }
 }

@@ -1,5 +1,5 @@
 {
-  "title": "時間軸檢查器",
+  "title": "追蹤檢查器",
   "actions": {
     "apply": "套用",
     "expand": "展開",
@@ -9,10 +9,13 @@
     "loadMore": "載入更多",
     "loadEvidence": "載入更多模型請求",
     "loadMatchingEntries": "載入對應 Entry",
-    "openSession": "開啟 時間軸檢查器",
-    "openMessage": "在 時間軸檢查器中開啟",
+    "openSession": "開啟追蹤檢查器",
+    "openMessage": "在追蹤檢查器中開啟",
     "pause": "暫停即時更新",
-    "resume": "恢復即時更新"
+    "resume": "恢復即時更新",
+    "loadEarlier": "載入更早",
+    "exportTrace": "匯出追蹤",
+    "messageTrace": "訊息追蹤"
   },
   "columns": {
     "name": "名稱",
@@ -27,7 +30,15 @@
     "loadedPlaceholder": "搜尋已載入的 timeline event 和模型請求",
     "loadedScope": "文字搜尋僅涵蓋已載入範圍"
   },
-  "filters": { "title": "篩選", "allFamilies": "全部類別", "errorsOnly": "僅顯示錯誤" },
+  "filters": {
+    "title": "篩選",
+    "allFamilies": "全部類別",
+    "errorsOnly": "僅顯示錯誤",
+    "all": "全部",
+    "context": "上下文",
+    "event": "事件",
+    "anchor": "錨點"
+  },
   "groups": {
     "run": "執行",
     "request": "模型請求",
@@ -59,7 +70,11 @@
     "toolResult": "工具結果",
     "memorySelection": "選取 {selected} 項 · 捨棄 {dropped} 項",
     "tokenUse": "{used} / {budget} tokens",
-    "relations": { "input": "輸入", "output": "可觀察結果", "later": "後續活動" }
+    "relations": {
+      "input": "輸入",
+      "output": "可觀察結果",
+      "later": "後續活動"
+    }
   },
   "evidence": {
     "request": "模型請求",
@@ -81,7 +96,11 @@
       "not_recorded": "尚無完成 Entry"
     }
   },
-  "kinds": { "evidence": "模型請求", "lane": "請求集合", "group": "衍生群組" },
+  "kinds": {
+    "evidence": "模型請求",
+    "lane": "請求集合",
+    "group": "衍生群組"
+  },
   "states": {
     "unknown": "未知",
     "statusPending": "結果 Entry 尚未載入",
@@ -95,16 +114,17 @@
     "empty": "沒有相符的 timeline event 或模型請求",
     "loadedCounts": "{entries} 個 timeline event · {evidence} 個模型請求",
     "pageLoaded": "已載入 {count} 個 timeline event。原位置已保留，請繼續捲動查看。",
-    "pageLoadedComplete": "已載入 {count} 個 timeline event，現已到達 Tape 起點。",
+    "pageLoadedComplete": "已載入 {count} 個追蹤事件，現已到達時間軸起點。",
     "pageNoMatches": "已掃描下一段有界範圍，但沒有符合目前條件的 timeline event。",
-    "pageNoMatchesComplete": "已到達 Tape 起點，沒有更早且符合目前條件的 Entry。",
+    "pageNoMatchesComplete": "已到達時間軸起點，沒有更早且符合目前條件的 Entry。",
     "matchingEntriesUnavailable": "請使用 時間軸順序並清除 Entry 篩選後載入對應歷史",
     "live": "即時",
     "paused": "已暫停",
-    "liveUnavailable": "即時更新無法使用"
+    "liveUnavailable": "即時更新無法使用",
+    "traceExported": "已匯出支援追蹤"
   },
   "waterfall": {
-    "sequence": "Tape 追加順序中的位置（entryId）",
+    "sequence": "追蹤記錄追加順序中的位置（entryId）",
     "point": "單一時間點項目，不計算持續時間"
   },
   "timeline": {
@@ -136,7 +156,11 @@
     "raw": "已去除敏感資料的原始記錄",
     "truncated": "已截斷",
     "hashes": "雜湊與大小",
-    "sources": { "tape": "timeline event", "message_trace": "模型請求", "derived": "衍生 View" }
+    "sources": {
+      "tape": "timeline event",
+      "message_trace": "模型請求",
+      "derived": "衍生 View"
+    }
   },
   "fields": {
     "entryId": "Entry ID",
@@ -156,10 +180,22 @@
     "identity": "識別資訊",
     "records": "項目數"
   },
-  "integrity": { "valid": "有效", "invalid": "無效", "unverified": "未驗證" },
+  "integrity": {
+    "valid": "有效",
+    "invalid": "無效",
+    "unverified": "未驗證"
+  },
   "errors": {
     "load_failed": "無法載入檢查器資料",
     "detail_failed": "無法載入項目詳細資料",
     "record_not_found": "選取的項目已無法使用"
+  },
+  "panel": {
+    "summary": "對話：{sessionId} · {count} 項記錄",
+    "noSessionShort": "無",
+    "emptyTitle": "暫無執行記錄",
+    "emptyDescription": "目前對話沒有符合篩選條件的執行記錄。",
+    "noSessionTitle": "暫無使用中的對話",
+    "noSessionDescription": "開啟一個對話以檢視其執行記錄。"
   }
 }

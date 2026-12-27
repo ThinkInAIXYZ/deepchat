@@ -69,5 +69,29 @@
       "openrouter": "OpenRouter"
     },
     "importProviders": "Importar desde otro agents"
+  },
+  "nsh": {
+    "subtitle": "Inicia sesión con ChatGPT, conecta un proveedor LLM o usa Ollama local para empezar a chatear.",
+    "providerCardTitle": "Configura tu primer proveedor de modelos",
+    "providerCardDescription": "Inicia sesión directamente con ChatGPT OAuth o configura OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama o APIs compatibles con OpenAI.",
+    "configureProviders": "Configurar proveedores",
+    "signInWithChatGpt": "Iniciar sesión con ChatGPT",
+    "skipToChat": "Saltar al chat",
+    "tryPrompt": "Probar prompt",
+    "coreUnavailable": "El entorno de ejecución Core no está disponible. Vuelve a conectar Core primero.",
+    "starterPrompts": {
+      "codeReview": {
+        "title": "Revisar un diff o código base",
+        "prompt": "Analiza la arquitectura de este espacio de trabajo y destaca las principales prioridades de refactorización."
+      },
+      "debug": {
+        "title": "Depurar un comando fallido",
+        "prompt": "Ayúdame a diagnosticar paso a paso por qué falla una compilación local o una suite de pruebas."
+      },
+      "design": {
+        "title": "Redactar un diseño técnico",
+        "prompt": "Redacta un RFC conciso con los objetivos, invariantes de arquitectura y plan de despliegue."
+      }
+    }
   }
 }

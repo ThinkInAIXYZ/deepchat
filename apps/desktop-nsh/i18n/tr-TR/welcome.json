@@ -69,5 +69,29 @@
       "openrouter": "OpenRouter"
     },
     "importProviders": "Diğer agents'dan içe aktar"
+  },
+  "nsh": {
+    "subtitle": "Sohbete başlamak için ChatGPT ile giriş yapın, bir LLM sağlayıcısı bağlayın veya yerel Ollama kullanın.",
+    "providerCardTitle": "İlk Model Sağlayıcınızı Yapılandırın",
+    "providerCardDescription": "Doğrudan ChatGPT OAuth ile giriş yapın veya OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama ya da OpenAI uyumlu API’leri yapılandırın.",
+    "configureProviders": "Sağlayıcıları Yapılandır",
+    "signInWithChatGpt": "ChatGPT ile Giriş Yap",
+    "skipToChat": "Sohbete Geç",
+    "tryPrompt": "İstemi dene",
+    "coreUnavailable": "Core çalışma zamanı kullanılamıyor. Lütfen önce Core bağlantısını yenileyin.",
+    "starterPrompts": {
+      "codeReview": {
+        "title": "Bir diff veya kod tabanını incele",
+        "prompt": "Bu çalışma alanının mimarisini analiz et ve temel yeniden düzenleme önceliklerini vurgula."
+      },
+      "debug": {
+        "title": "Başarısız bir komutu hata ayıkla",
+        "prompt": "Yerel bir derlemenin veya test paketinin neden başarısız olduğunu adım adım teşhis etmeme yardım et."
+      },
+      "design": {
+        "title": "Teknik tasarım taslağı hazırla",
+        "prompt": "Hedefleri, mimari değişmezleri ve yayına alma planını kapsayan özlü bir RFC taslağı yaz."
+      }
+    }
   }
 }

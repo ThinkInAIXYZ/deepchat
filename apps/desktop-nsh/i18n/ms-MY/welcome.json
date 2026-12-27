@@ -69,5 +69,29 @@
       "openrouter": "OpenRouter"
     },
     "importProviders": "Import dari Agent lain"
+  },
+  "nsh": {
+    "subtitle": "Log masuk dengan ChatGPT, sambungkan penyedia LLM, atau gunakan Ollama setempat untuk mula berbual.",
+    "providerCardTitle": "Konfigurasikan Penyedia Model Pertama Anda",
+    "providerCardDescription": "Log masuk terus dengan ChatGPT OAuth atau konfigurasikan OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama, atau API serasi OpenAI.",
+    "configureProviders": "Konfigurasi Penyedia",
+    "signInWithChatGpt": "Log masuk dengan ChatGPT",
+    "skipToChat": "Langkau ke Sembang",
+    "tryPrompt": "Cuba gesaan",
+    "coreUnavailable": "Masa jalan Core tidak tersedia. Sila sambung semula Core dahulu.",
+    "starterPrompts": {
+      "codeReview": {
+        "title": "Semak diff atau pangkalan kod",
+        "prompt": "Analisis seni bina ruang kerja ini dan serlahkan keutamaan pemfaktoran semula utama."
+      },
+      "debug": {
+        "title": "Nyahpepijat arahan yang gagal",
+        "prompt": "Bantu saya mendiagnosis langkah demi langkah mengapa binaan setempat atau suite ujian gagal."
+      },
+      "design": {
+        "title": "Draf reka bentuk teknikal",
+        "prompt": "Draf RFC ringkas yang merangkumi matlamat, invarian seni bina dan pelan pelancaran."
+      }
+    }
   }
 }

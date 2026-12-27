@@ -2088,6 +2088,8 @@
       "loggingEnableDesc": "הפעלת רישום לוגים תעזור לנו לאבחן בעיות ולשפר את האפליקציה. קבצי הלוג עשויים להכיל מידע רגיש.",
       "loggingEnabled": "הפעל רישום לוגים",
       "loggingRestartNotice": "שינוי הגדרה זו יגרום להפעלה מחדש של האפליקציה. האם להמשיך?",
+      "nativeMaterialEnabled": "שקיפות מערכת וזכוכית נוזלית",
+      "nativeMaterialEnabledDesc": "שימוש בשקיפות חלון מקורית וב-Liquid Glass לסרגל הצד, לשדה הכתיבה ולחלוניות קופצות. כבה עבור משטחים אטומים קלאסיים.",
       "navigationSearch": "חיפוש בהגדרות",
       "navigationSearchEmpty": "לא נמצאו תוצאות מתאימות",
       "notifications": "התראות מערכת",
@@ -5624,12 +5626,15 @@
       "apply": "Apply",
       "collapse": "Collapse",
       "expand": "Expand",
+      "exportTrace": "ייצוא עקבה",
+      "loadEarlier": "טען מוקדמים יותר",
       "loadEvidence": "Load more model requests",
       "loadMatchingEntries": "Load matching Entries",
       "loadMore": "טעינת עוד",
       "loadOlder": "Load earlier timeline events",
-      "openMessage": "Open in Timeline Inspector",
-      "openSession": "Open Timeline Inspector",
+      "messageTrace": "עקבת הודעה",
+      "openMessage": "פתח במפקח מעקב",
+      "openSession": "פתח מפקח מעקב",
       "pause": "Pause live updates",
       "refresh": "Refresh",
       "resume": "Resume live updates"
@@ -5691,7 +5696,7 @@
     },
     "evidence": {
       "earlierHint": "These requests have an exact matching Entry outside the loaded range. Load bounded earlier pages to bring them into context.",
-      "earlierSummary": "Matching Entry is earlier in Tape",
+      "earlierSummary": "Matching Entry is earlier in trace history",
       "lanes": {
         "diagnostic": "Diagnostics (%{count})",
         "earlier": "Requests with earlier Entries (%{count})",
@@ -5740,8 +5745,12 @@
       "traceId": "Trace ID"
     },
     "filters": {
+      "all": "הכול",
       "allFamilies": "All families",
+      "anchor": "עוגן",
+      "context": "הקשר",
       "errorsOnly": "Errors only",
+      "event": "אירוע",
       "title": "Filters"
     },
     "groups": {
@@ -5759,6 +5768,14 @@
       "evidence": "model request",
       "group": "derived group",
       "lane": "request collection"
+    },
+    "panel": {
+      "emptyDescription": "אין רשומות הרצה התואמות למסנן הנוכחי בהפעלה זו.",
+      "emptyTitle": "אין רשומות",
+      "noSessionDescription": "פתח שיחה כדי לבדוק את יומן ההרצה שלה.",
+      "noSessionShort": "ללא",
+      "noSessionTitle": "אין הפעלה פעילה",
+      "summary": "הפעלה: %{sessionId} · %{count} רשומות"
     },
     "search": {
       "loadedLabel": "Search loaded timeline events and model requests",
@@ -5784,6 +5801,7 @@
       "timingInconsistent": "Recorded timing boundaries are inconsistent",
       "timingNotRecorded": "This recording does not contain both timing boundaries",
       "timingPending": "Start and end Entries not paired",
+      "traceExported": "עקבת התמיכה יוצאה",
       "unknown": "unknown"
     },
     "timeline": {
@@ -5798,7 +5816,7 @@
       "title": "Overview",
       "tools": "Tools"
     },
-    "title": "Timeline Inspector",
+    "title": "מפקח מעקב",
     "waterfall": {
       "point": "Point-in-time item; duration does not apply",
       "sequence": "Position in the loaded timeline"
@@ -5893,7 +5911,7 @@
     "copySuccess": "הועתק ללוח",
     "effectiveMaxTokens": "מספר טוקנים מרבי בפועל",
     "empty": "אין אבחון",
-    "emptyDesc": "אין מעקב בקשה, מניפסט תצוגת Tape או ביקורת ביצוע מקוננת זמינים עבור הודעה זו",
+    "emptyDesc": "אין מעקב בקשה, מניפסט תצוגת או ביקורת ביצוע מקוננת זמינים עבור הודעה זו",
     "endpoint": "נקודת קצה (API Endpoint)",
     "entryId": "מזהה רשומה",
     "error": "הטעינה נכשלה",
@@ -5929,7 +5947,7 @@
     "loading": "טוען...",
     "manifestHash": "גיבוב המניפסט",
     "manifestUnavailable": "אין מניפסט תצוגה",
-    "manifestUnavailableDesc": "להודעה זו אין מניפסט תצוגת Tape שנשמר",
+    "manifestUnavailableDesc": "להודעה זו אין מניפסט תצוגת שנשמר",
     "mayNotMatch": "הערה: תצוגה מקדימה זו משוחזרת מהגדרות השיחה הנוכחיות ועשויה שלא להתאים במדויק לפרמטרי הבקשה בפועל",
     "messageId": "מזהה הודעה",
     "model": "מודל",
@@ -6002,6 +6020,30 @@
       "title": "סיימנו!"
     },
     "description": "בוא נעבור יחד על ההתקנה.",
+    "nsh": {
+      "configureProviders": "הגדרת ספקים",
+      "coreUnavailable": "סביבת הריצה Core אינה זמינה. יש להתחבר מחדש ל-Core תחילה.",
+      "providerCardDescription": "התחבר ישירות עם ChatGPT OAuth או הגדר OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama או ממשקי API תואמי OpenAI.",
+      "providerCardTitle": "הגדרת ספק המודלים הראשון שלך",
+      "signInWithChatGpt": "התחברות עם ChatGPT",
+      "skipToChat": "דלג אל הצ׳אט",
+      "starterPrompts": {
+        "codeReview": {
+          "prompt": "נתח את הארכיטקטורה של סביבת העבודה הזו והדגש את עדיפויות הריפקטורינג המרכזיות.",
+          "title": "סקירת diff או בסיס קוד"
+        },
+        "debug": {
+          "prompt": "עזור לי לאבחן צעד אחר צעד מדוע בנייה מקומית או חבילת בדיקות נכשלות.",
+          "title": "ניפוי שגיאות בפקודה שנכשלה"
+        },
+        "design": {
+          "prompt": "כתוב RFC תמציתי המכסה מטרות, אינווריאנטים ארכיטקטוניים ותוכנית פריסה.",
+          "title": "טיוטת עיצוב טכני"
+        }
+      },
+      "subtitle": "התחבר באמצעות ChatGPT, חבר ספק LLM או השתמש ב-Ollama מקומי כדי להתחיל לשוחח.",
+      "tryPrompt": "נסה פרומפט"
+    },
     "page": {
       "acpDescription": "Claude Code, Codex, Kimi או סוכן משלכם",
       "acpTitle": "הגדירו סוכן ACP",

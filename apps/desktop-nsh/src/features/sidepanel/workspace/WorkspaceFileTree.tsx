@@ -4,6 +4,7 @@ import type { WorkspaceFileNode } from '@shared/types/workspace'
 import { coreStatus, createWorkspaceClient } from '../../../api'
 import { quoteToComposer } from '../../../stores/uiLayoutStore'
 import { Badge, ContextMenu, Icon, pushToast, tr } from '../../../ui'
+import { normalizeWorkspaceKey } from '../utils'
 import {
   expandWorkspaceDirectory,
   gitStatusByPath,
@@ -39,7 +40,9 @@ function findNode(nodes: WorkspaceFileNode[], targetPath: string): WorkspaceFile
 function gitBadgeFor(
   path: string
 ): { label: string; variant: 'warning' | 'success' | 'destructive' | 'outline' } | null {
-  const change = gitStatusByPath()[path]
+  const statusMap = gitStatusByPath()
+  const normalized = normalizeWorkspaceKey(path)
+  const change = statusMap[path] ?? (normalized ? statusMap[normalized] : undefined)
   if (!change) return null
   const code = change.unstagedStatus || change.stagedStatus || change.type[0]?.toUpperCase() || 'M'
   if (change.type === 'added' || change.type === 'untracked') {

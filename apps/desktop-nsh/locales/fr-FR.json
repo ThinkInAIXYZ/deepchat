@@ -2088,6 +2088,8 @@
       "loggingEnableDesc": "L'activation de la journalisation nous aidera à diagnostiquer les problèmes et à améliorer l'application. Les fichiers journaux peuvent contenir des informations sensibles.",
       "loggingEnabled": "Activer la journalisation",
       "loggingRestartNotice": "La modification de ce paramètre redémarrera l'application. Voulez-vous continuer ?",
+      "nativeMaterialEnabled": "Transparence native et Liquid Glass",
+      "nativeMaterialEnabledDesc": "Utilise la translucidité native des fenêtres et Liquid Glass pour la barre latérale, la zone de saisie et les popovers. Désactivez pour un rendu opaque classique.",
       "navigationSearch": "Rechercher dans les paramètres",
       "navigationSearchEmpty": "Aucun résultat correspondant",
       "notifications": "Notifications système",
@@ -5624,12 +5626,15 @@
       "apply": "Appliquer",
       "collapse": "Réduire",
       "expand": "Développer",
+      "exportTrace": "Exporter la trace",
+      "loadEarlier": "Charger plus tôt",
       "loadEvidence": "Charger plus de requêtes de modèle",
       "loadMatchingEntries": "Charger les entrées correspondantes",
       "loadMore": "Charger plus",
-      "loadOlder": "Charger les entrées Tape précédentes",
-      "openMessage": "Ouvrir dans Timeline Inspector",
-      "openSession": "Ouvrir Timeline Inspector",
+      "loadOlder": "Charger les événements de trace précédents",
+      "messageTrace": "Trace du message",
+      "openMessage": "Ouvrir dans l'inspecteur de traces",
+      "openSession": "Ouvrir l'inspecteur de traces",
       "pause": "Suspendre les mises à jour en direct",
       "refresh": "Actualiser",
       "resume": "Reprendre les mises à jour en direct"
@@ -5676,7 +5681,7 @@
       "sources": {
         "derived": "Vue dérivée",
         "message_trace": "Requête de modèle",
-        "tape": "Entrée Tape"
+        "tape": "Événement de trace"
       },
       "subsequentActivity": "Activité de conversation ultérieure",
       "subsequentActivityHint": "Ces blocs sont survenus après la requête, mais les enregistrements plus anciens ne comportent pas assez d'identité pour les lui attribuer.",
@@ -5690,11 +5695,11 @@
       "record_not_found": "L'élément sélectionné n'est plus disponible"
     },
     "evidence": {
-      "earlierHint": "Ces requêtes ont une entrée Tape correspondante exacte hors de la plage chargée. Chargez les pages antérieures limitées pour les intégrer au contexte.",
-      "earlierSummary": "L'entrée Tape correspondante est plus tôt dans le Tape",
+      "earlierHint": "Ces requêtes ont une entrée correspondante exacte hors de la plage chargée. Chargez les pages antérieures limitées pour les intégrer au contexte.",
+      "earlierSummary": "L'entrée correspondante se trouve plus tôt dans la chronologie",
       "lanes": {
         "diagnostic": "Diagnostics (%{count})",
-        "earlier": "Requêtes avec des entrées Tape antérieures (%{count})",
+        "earlier": "Requêtes avec des entrées antérieures (%{count})",
         "request": "Requêtes de modèle autonomes (%{count})"
       },
       "request": "Requête de modèle",
@@ -5707,7 +5712,7 @@
         "request": "lié à la requête"
       },
       "standaloneHint": "Ces requêtes sont des diagnostics, sont encore en cours d'enregistrement, ou ne contiennent pas d'identifiant de tentative exact. Elles restent visibles sans deviner de correspondance.",
-      "standaloneSummary": "Aucune entrée Tape terminée correspondante n'est disponible"
+      "standaloneSummary": "Aucune entrée terminée correspondante n’est disponible"
     },
     "families": {
       "anchor": "Ancre",
@@ -5740,8 +5745,12 @@
       "traceId": "Trace ID"
     },
     "filters": {
+      "all": "Tout",
       "allFamilies": "Toutes les familles",
+      "anchor": "Ancre",
+      "context": "Contexte",
       "errorsOnly": "Erreurs uniquement",
+      "event": "Événement",
       "title": "Filtres"
     },
     "groups": {
@@ -5760,36 +5769,45 @@
       "group": "groupe dérivé",
       "lane": "collecte de requêtes"
     },
+    "panel": {
+      "emptyDescription": "Aucune entrée ne correspond au filtre actuel pour cette session.",
+      "emptyTitle": "Aucun enregistrement",
+      "noSessionDescription": "Ouvrez une conversation pour inspecter sa chronologie d’exécution.",
+      "noSessionShort": "aucune",
+      "noSessionTitle": "Aucune session active",
+      "summary": "Session : %{sessionId} · %{count} entrées"
+    },
     "search": {
-      "loadedLabel": "Rechercher les entrées Tape et requêtes de modèle chargées",
-      "loadedPlaceholder": "Rechercher les entrées Tape et requêtes de modèle chargées",
+      "loadedLabel": "Rechercher les événements de trace et requêtes de modèle chargées",
+      "loadedPlaceholder": "Rechercher les événements de trace et requêtes de modèle chargées",
       "loadedScope": "La recherche de texte ne couvre que la plage chargée"
     },
     "states": {
-      "empty": "Aucune entrée Tape ni requête de modèle correspondante",
+      "empty": "Aucun événement de trace ni requête de modèle correspondante",
       "live": "En direct",
       "liveUnavailable": "Mises à jour en direct indisponibles",
-      "loadedCounts": "%{entries} entrées Tape · %{evidence} requêtes de modèle",
-      "matchingEntriesUnavailable": "Utilisez l'ordre du Tape et effacez les filtres d'entrée pour charger l'historique correspondant",
+      "loadedCounts": "%{entries} événements de trace · %{evidence} requêtes de modèle",
+      "matchingEntriesUnavailable": "Utilisez l'ordre chronologique et effacez les filtres d'entrée pour charger l'historique correspondant",
       "notApplicable": "Non applicable à cet élément",
-      "pageLoaded": "%{count} entrées Tape supplémentaires chargées. Position conservée ; faites défiler pour les afficher.",
-      "pageLoadedComplete": "%{count} entrées Tape supplémentaires chargées. Début du Tape atteint.",
-      "pageNoMatches": "La plage délimitée suivante ne contenait aucune entrée Tape correspondante.",
-      "pageNoMatchesComplete": "Début du Tape atteint ; aucune entrée antérieure ne correspond aux filtres actuels.",
+      "pageLoaded": "%{count} événements de trace supplémentaires chargés. Position conservée ; faites défiler pour les afficher.",
+      "pageLoadedComplete": "%{count} événements de trace supplémentaires chargés. Début de la trace atteint.",
+      "pageNoMatches": "La plage délimitée suivante ne contenait aucun événement de trace correspondant.",
+      "pageNoMatchesComplete": "Début de la trace atteint ; aucune entrée antérieure ne correspond aux filtres actuels.",
       "paused": "Suspendu",
       "statusPending": "Entrée de résultat non chargée",
       "timingAwaitingLive": "En attente de la limite correspondante de la session en direct",
-      "timingEarlierHistory": "La limite correspondante se trouve dans l'historique Tape précédent",
+      "timingEarlierHistory": "La limite correspondante se trouve dans l'historique précédent",
       "timingFiltered": "La limite correspondante est masquée par les filtres actuels",
       "timingInconsistent": "Les limites de temporisation enregistrées sont incohérentes",
       "timingNotRecorded": "Cet enregistrement ne contient pas les deux limites de temporisation",
       "timingPending": "Entrées de début et de fin non appariées",
+      "traceExported": "Trace de support exportée",
       "unknown": "inconnu"
     },
     "timeline": {
       "actual": "Temps réel",
       "duration": "Durée",
-      "earlierNotLoaded": "Entrées Tape antérieures non chargées",
+      "earlierNotLoaded": "Événements de trace antérieurs non chargés",
       "error": "Erreur",
       "model": "Modèle",
       "point": "Point",
@@ -5798,10 +5816,10 @@
       "title": "Vue d'ensemble",
       "tools": "Outils"
     },
-    "title": "Timeline Inspector",
+    "title": "Inspecteur de traces",
     "waterfall": {
       "point": "Élément ponctuel ; la durée ne s'applique pas",
-      "sequence": "Position dans l'ordre d'ajout du Tape (entryId)"
+      "sequence": "Position dans l'ordre d'ajout de la trace (entryId)"
     }
   },
   "thread": {
@@ -5893,7 +5911,7 @@
     "copySuccess": "Copié dans le presse-papiers",
     "effectiveMaxTokens": "Tokens maximum effectifs",
     "empty": "Aucun diagnostic",
-    "emptyDesc": "Aucune trace de requête, aucun manifeste de vue Tape ni aucun audit d’exécution imbriquée n’est disponible pour ce message",
+    "emptyDesc": "Aucune trace de requête, aucun manifeste de vue ni aucun audit d’exécution imbriquée n’est disponible pour ce message",
     "endpoint": "Point de terminaison de l'API",
     "entryId": "ID d’entrée",
     "error": "Échec du chargement",
@@ -5929,7 +5947,7 @@
     "loading": "Chargement en cours...",
     "manifestHash": "Hash du manifeste",
     "manifestUnavailable": "Aucun manifeste de vue",
-    "manifestUnavailableDesc": "Ce message ne possède aucun manifeste de vue Tape persisté",
+    "manifestUnavailableDesc": "Ce message ne possède aucun manifeste de vue persisté",
     "mayNotMatch": "Note : Cette prévisualisation est reconstruite sur la base des paramètres de session actuels et peut ne pas correspondre exactement aux paramètres réels lors de l'envoi.",
     "messageId": "ID du message",
     "model": "Modèle",
@@ -6002,6 +6020,30 @@
       "title": "C'est fait !"
     },
     "description": "Terminons le processus de configuration",
+    "nsh": {
+      "configureProviders": "Configurer les fournisseurs",
+      "coreUnavailable": "Le moteur Core est indisponible. Veuillez d’abord le reconnecter.",
+      "providerCardDescription": "Connectez-vous directement avec ChatGPT OAuth ou configurez OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama ou des API compatibles OpenAI.",
+      "providerCardTitle": "Configurer votre premier fournisseur de modèles",
+      "signInWithChatGpt": "Se connecter avec ChatGPT",
+      "skipToChat": "Passer au chat",
+      "starterPrompts": {
+        "codeReview": {
+          "prompt": "Analyse l’architecture de cet espace de travail et mets en avant les priorités de refactorisation.",
+          "title": "Relire un diff ou une base de code"
+        },
+        "debug": {
+          "prompt": "Aide-moi à diagnostiquer étape par étape pourquoi un build local ou une suite de tests échoue.",
+          "title": "Déboguer une commande en échec"
+        },
+        "design": {
+          "prompt": "Rédige une RFC concise couvrant les objectifs, les invariants d’architecture et le plan de déploiement.",
+          "title": "Rédiger une conception technique"
+        }
+      },
+      "subtitle": "Connectez-vous avec ChatGPT, configurez un fournisseur LLM ou utilisez Ollama en local pour commencer.",
+      "tryPrompt": "Essayer ce prompt"
+    },
     "page": {
       "acpDescription": "Claude Code, Codex, Kimi ou le vôtre",
       "acpTitle": "Configurer un agent ACP",

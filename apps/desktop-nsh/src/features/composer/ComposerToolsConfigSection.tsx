@@ -18,6 +18,7 @@ import {
   activeToolModeOverride,
   hydrateSessionDisabledAgentTools,
   hydrateSessionToolMode,
+  normalizeDisabledAgentToolNames,
   resolvedActiveToolMode,
   setActiveAgentToolGroupEnabled,
   setActiveToolMode,
@@ -165,10 +166,12 @@ export function ComposerToolsConfigSection(props: ComposerToolsConfigSectionProp
       })
   }
 
+  const canonicalToolName = (toolName: string): string =>
+    normalizeDisabledAgentToolNames([toolName])[0] ?? toolName
   const isToolEnabled = (toolName: string): boolean =>
-    !activeDisabledAgentTools().includes(toolName)
+    !activeDisabledAgentTools().includes(canonicalToolName(toolName))
   const isToolPending = (toolName: string): boolean =>
-    activePendingDisabledAgentTools().includes(toolName)
+    activePendingDisabledAgentTools().includes(canonicalToolName(toolName))
   const isGroupEnabled = (group: ToolGroup): boolean =>
     group.items.some((item) => isToolEnabled(item.toolName))
   const isGroupPending = (group: ToolGroup): boolean =>
@@ -318,8 +321,10 @@ export function ComposerToolsConfigSection(props: ComposerToolsConfigSectionProp
     const ready = coreStatus().state === 'ready'
     const sid = activeSessionId()
     const wsPath = workspacePath()
+    const mode = resolvedActiveToolMode()
     if (!isOpen) return
     void ready
+    void mode
     queueMicrotask(() => {
       if (!props.open) return
       void loadAll(sid, wsPath)

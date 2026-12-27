@@ -109,7 +109,9 @@
     "defaultModel": {
       "title": "默认模型",
       "chatModel": "默认聊天模型"
-    }
+    },
+    "nativeMaterialEnabled": "原生毛玻璃与液态玻璃",
+    "nativeMaterialEnabledDesc": "为侧边栏、输入框和弹出层启用原生窗口毛玻璃与液态玻璃材质。关闭后切换为经典纯色哑光界面。"
   },
   "ocr": {
     "description": "当所选模型无法查看图片时，自动提取图片中的文字。识别仅在本机进行。",

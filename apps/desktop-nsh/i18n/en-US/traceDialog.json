@@ -26,7 +26,7 @@
   "requestUnavailable": "No request trace",
   "requestUnavailableDesc": "This message has no persisted provider request trace",
   "manifestUnavailable": "No view manifest",
-  "manifestUnavailableDesc": "This message has no persisted Tape view manifest",
+  "manifestUnavailableDesc": "This message has no persisted view manifest",
   "execution": {
     "empty": "No nested executions",
     "emptyDesc": "No programmatic tool operation is recorded for this request",

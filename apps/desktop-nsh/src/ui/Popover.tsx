@@ -1,5 +1,6 @@
 import { View, type Bounds, type JSX, type Size, type StyleProp, type ViewStyle } from 'nsh'
 import { Popover as BasePopover, type Align, type Placement } from 'nsh/base'
+import { nativeMaterialEnabled, nativePopoverGlassStyle, nativePopoverMacos } from '../stores/app'
 
 export interface PopoverPositionEvent {
   placement: Placement
@@ -24,8 +25,12 @@ export interface PopoverProps {
 
 const DEFAULT_POPUP_CLASS =
   'rounded-lg border border-border bg-popover p-2 transition-[opacity,transform] duration-150 ease-out'
+const GLASS_POPUP_CLASS =
+  'rounded-xl border p-2 transition-[opacity,transform] duration-150 ease-out'
 
 export function Popover(props: PopoverProps) {
+  const baseClass = () => (nativeMaterialEnabled() ? GLASS_POPUP_CLASS : DEFAULT_POPUP_CLASS)
+
   return (
     <BasePopover
       open={props.open}
@@ -33,10 +38,9 @@ export function Popover(props: PopoverProps) {
       align={props.align ?? 'start'}
       offset={props.offset ?? 6}
       margin={props.margin ?? 8}
-      popupClass={
-        props.popupClass ? `${DEFAULT_POPUP_CLASS} ${props.popupClass}` : DEFAULT_POPUP_CLASS
-      }
-      popupStyle={props.popupStyle}
+      popupClass={props.popupClass ? `${baseClass()} ${props.popupClass}` : baseClass()}
+      popupMacos={nativePopoverMacos()}
+      popupStyle={[nativePopoverGlassStyle(12), props.popupStyle]}
       popupStartingClass="opacity-0 scale-95"
       popupEndingClass="opacity-0 scale-95"
       trigger={props.trigger}

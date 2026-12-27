@@ -26,7 +26,7 @@
   "requestUnavailable": "ھازىرچە ئىلمىي قوللاش يوق",
   "requestUnavailableDesc": "بۇ ئۇچۇردا تەمىنلىگۈچىنىڭ ئىلمىي قوللاش سانلىق مەلۇماتى يوق",
   "manifestUnavailable": "ھازىرچە كۆرۈنۈش تىزىملىكى يوق",
-  "manifestUnavailableDesc": "بۇ ئۇچۇردا Tape كۆرۈنۈش تىزىملىكى ساپلانماپتۇ",
+  "manifestUnavailableDesc": "بۇ ئۇچۇردا كۆرۈنۈش تىزىملىكى ساپلانماپتۇ",
   "execution": {
     "empty": "ھازىرچە ئىچكى ئىجرا يوق",
     "emptyDesc": "بۇ ئىلتىماسدا پروگرامما قورال ئىقتىدارى تىزىلىشى يوق",

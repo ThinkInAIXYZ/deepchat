@@ -22,11 +22,11 @@
     "execution": "Auditoría de ejecución"
   },
   "empty": "Sin diagnósticos",
-  "emptyDesc": "No hay traza de solicitud, manifiesto de vista Tape ni auditoría de ejecución anidada disponible para este mensaje",
+  "emptyDesc": "No hay traza de solicitud, manifiesto de vista ni auditoría de ejecución anidada disponible para este mensaje",
   "requestUnavailable": "Sin traza de solicitud",
   "requestUnavailableDesc": "Este mensaje no tiene una traza de solicitud del proveedor guardada",
   "manifestUnavailable": "Sin manifiesto de vista",
-  "manifestUnavailableDesc": "Este mensaje no tiene un manifiesto de vista de Tape guardado",
+  "manifestUnavailableDesc": "Este mensaje no tiene un manifiesto de vista guardado",
   "execution": {
     "empty": "No hay ejecuciones anidadas",
     "emptyDesc": "No se ha registrado ninguna operación programática de herramientas para esta solicitud",

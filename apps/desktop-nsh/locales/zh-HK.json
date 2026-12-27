@@ -2088,6 +2088,8 @@
       "loggingEnableDesc": "啟用日誌將幫助我們診斷問題並改進應用程式。日誌檔案可能包含敏感資訊。",
       "loggingEnabled": "啟用日誌",
       "loggingRestartNotice": "切換此設定將導致程序重啟，請確認是否繼續？",
+      "nativeMaterialEnabled": "原生毛玻璃與液態玻璃",
+      "nativeMaterialEnabledDesc": "為側邊欄、輸入框和彈出層啟用原生視窗毛玻璃與液態玻璃材質。關閉後切換為經典純色啞光介面。",
       "navigationSearch": "搜尋設定",
       "navigationSearchEmpty": "沒有相符結果",
       "notifications": "系統通知",
@@ -5624,12 +5626,15 @@
       "apply": "套用",
       "collapse": "收合",
       "expand": "展開",
+      "exportTrace": "匯出追蹤",
+      "loadEarlier": "載入更早",
       "loadEvidence": "載入更多模型請求",
       "loadMatchingEntries": "載入對應 Entry",
       "loadMore": "載入更多",
       "loadOlder": "載入更早的 timeline event",
-      "openMessage": "在 時間軸檢查器中開啟",
-      "openSession": "開啟 時間軸檢查器",
+      "messageTrace": "訊息追蹤",
+      "openMessage": "在追蹤檢查器中開啟",
+      "openSession": "開啟追蹤檢查器",
       "pause": "暫停即時更新",
       "refresh": "重新整理",
       "resume": "恢復即時更新"
@@ -5740,8 +5745,12 @@
       "traceId": "Trace ID"
     },
     "filters": {
+      "all": "全部",
       "allFamilies": "全部類別",
+      "anchor": "錨點",
+      "context": "上下文",
       "errorsOnly": "僅顯示錯誤",
+      "event": "事件",
       "title": "篩選"
     },
     "groups": {
@@ -5760,6 +5769,14 @@
       "group": "衍生群組",
       "lane": "請求集合"
     },
+    "panel": {
+      "emptyDescription": "目前對話沒有符合篩選條件的執行記錄。",
+      "emptyTitle": "暫無執行記錄",
+      "noSessionDescription": "開啟一個對話以檢視其執行記錄。",
+      "noSessionShort": "無",
+      "noSessionTitle": "暫無使用中的對話",
+      "summary": "對話：%{sessionId} · %{count} 項記錄"
+    },
     "search": {
       "loadedLabel": "搜尋已載入的 timeline event 和模型請求",
       "loadedPlaceholder": "搜尋已載入的 timeline event 和模型請求",
@@ -5773,9 +5790,9 @@
       "matchingEntriesUnavailable": "請使用 時間軸順序並清除 Entry 篩選後載入對應歷史",
       "notApplicable": "此項目不適用",
       "pageLoaded": "已載入 %{count} 個 timeline event。原位置已保留，請繼續捲動查看。",
-      "pageLoadedComplete": "已載入 %{count} 個 timeline event，現已到達 Tape 起點。",
+      "pageLoadedComplete": "已載入 %{count} 個追蹤事件，現已到達時間軸起點。",
       "pageNoMatches": "已掃描下一段有界範圍，但沒有符合目前條件的 timeline event。",
-      "pageNoMatchesComplete": "已到達 Tape 起點，沒有更早且符合目前條件的 Entry。",
+      "pageNoMatchesComplete": "已到達時間軸起點，沒有更早且符合目前條件的 Entry。",
       "paused": "已暫停",
       "statusPending": "結果 Entry 尚未載入",
       "timingAwaitingLive": "正在等待即時工作階段記錄配對邊界",
@@ -5784,6 +5801,7 @@
       "timingInconsistent": "已記錄的時序邊界不一致",
       "timingNotRecorded": "這份記錄沒有同時儲存兩個時序邊界",
       "timingPending": "起迄 Entry 尚未配對",
+      "traceExported": "已匯出支援追蹤",
       "unknown": "未知"
     },
     "timeline": {
@@ -5798,10 +5816,10 @@
       "title": "概覽",
       "tools": "工具"
     },
-    "title": "時間軸檢查器",
+    "title": "追蹤檢查器",
     "waterfall": {
       "point": "單一時間點項目，不計算持續時間",
-      "sequence": "Tape 追加順序中的位置（entryId）"
+      "sequence": "追蹤記錄追加順序中的位置（entryId）"
     }
   },
   "thread": {
@@ -5893,7 +5911,7 @@
     "copySuccess": "已複製到剪貼簿",
     "effectiveMaxTokens": "實際最大 Tokens",
     "empty": "沒有診斷資料",
-    "emptyDesc": "此訊息沒有可用的要求追蹤、Tape 檢視清單或嵌套執行審計",
+    "emptyDesc": "此訊息沒有可用的要求追蹤、檢視清單或嵌套執行審計",
     "endpoint": "API端點",
     "entryId": "項目 ID",
     "error": "載入失敗",
@@ -5929,7 +5947,7 @@
     "loading": "載入中...",
     "manifestHash": "清單雜湊",
     "manifestUnavailable": "沒有檢視清單",
-    "manifestUnavailableDesc": "此訊息沒有已儲存的 Tape 檢視清單",
+    "manifestUnavailableDesc": "此訊息沒有已儲存的 檢視清單",
     "mayNotMatch": "注意：此預覽係根據目前對話設定重建，可能同實際發送時嘅參數唔完全一致",
     "messageId": "訊息 ID",
     "model": "模型",
@@ -6002,6 +6020,30 @@
       "title": "全部完成！"
     },
     "description": "讓我們一起完成設置過程",
+    "nsh": {
+      "configureProviders": "設定服務商",
+      "coreUnavailable": "核心執行環境暫時無法使用，請先重新連線核心服務。",
+      "providerCardDescription": "直接使用 ChatGPT OAuth 登入，或設定 OpenAI、Anthropic、Google Gemini、DeepSeek、Ollama 及 OpenAI 相容 API。",
+      "providerCardTitle": "設定你的第一個模型服務商",
+      "signInWithChatGpt": "使用 ChatGPT 登入",
+      "skipToChat": "略過並開始對話",
+      "starterPrompts": {
+        "codeReview": {
+          "prompt": "分析目前工作區的架構，並列出最值得優先重構的重點。",
+          "title": "審查程式碼變更或專案結構"
+        },
+        "debug": {
+          "prompt": "請一步步協助我診斷本機建置或測試套件失敗的原因。",
+          "title": "排查失敗的指令或測試"
+        },
+        "design": {
+          "prompt": "起草一份簡潔的 RFC，涵蓋目標、架構不變量與推出計劃。",
+          "title": "起草技術設計方案"
+        }
+      },
+      "subtitle": "使用 ChatGPT 登入、連接模型服務商，或使用本機 Ollama 即可開始對話。",
+      "tryPrompt": "試用範例"
+    },
     "page": {
       "acpDescription": "Claude Code、Codex、Kimi，或你自己的 Agent",
       "acpTitle": "設定 ACP Agent",

@@ -22,11 +22,11 @@
     "execution": "Audyt wykonania"
   },
   "empty": "Brak diagnostyki",
-  "emptyDesc": "Dla tej wiadomości nie ma śladu żądania, manifestu widoku Tape ani audytu zagnieżdżonych wykonań",
+  "emptyDesc": "Dla tej wiadomości nie ma śladu żądania, manifestu widoku ani audytu zagnieżdżonych wykonań",
   "requestUnavailable": "Brak śladu żądania",
   "requestUnavailableDesc": "Ta wiadomość nie ma zapisanego śladu żądania dostawcy",
   "manifestUnavailable": "Brak manifestu widoku",
-  "manifestUnavailableDesc": "Ta wiadomość nie ma zapisanego manifestu widoku Tape",
+  "manifestUnavailableDesc": "Ta wiadomość nie ma zapisanego manifestu widoku",
   "execution": {
     "empty": "Brak zagnieżdżonych wykonań",
     "emptyDesc": "Dla tego żądania nie zarejestrowano żadnej programowej operacji narzędzia",

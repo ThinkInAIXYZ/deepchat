@@ -298,12 +298,88 @@ pub struct ApprovalDecision {
 
 struct BuiltinToolSpec {
     name: &'static str,
+    server_name: &'static str,
+    server_icon: &'static str,
+    server_description: &'static str,
     effect: &'static str,
     mode: &'static str,
     description: &'static str,
     input_signature: &'static str,
     call_example: &'static str,
     parameters: Value,
+}
+
+pub(crate) fn canonicalize_tool_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed {
+        "exec_stop" => "process".into(),
+        "question" | "deepchat_question" => "ask_user".into(),
+        "cronjob" => "schedule".into(),
+        "deepchat_subagents" | "subagent_orchestrator" => "agent".into(),
+        other => {
+            if let Some(rest) = other.strip_prefix("deepchat_mcp_cua_") {
+                format!("deepchat_mcp_freefall_{rest}")
+            } else {
+                other.to_string()
+            }
+        }
+    }
+}
+
+pub(crate) fn canonicalize_disabled_tool_names(raw: &[String]) -> Vec<String> {
+    let mut set = std::collections::BTreeSet::new();
+    for item in raw {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match trimmed {
+            "apply_patch" => {
+                set.insert("write".to_string());
+                set.insert("edit".to_string());
+            }
+            "str_replace_editor" => {
+                set.insert("read".to_string());
+                set.insert("write".to_string());
+                set.insert("edit".to_string());
+            }
+            _ => {
+                let canon = canonicalize_tool_name(trimmed);
+                if !canon.is_empty() {
+                    set.insert(canon);
+                }
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
+pub(crate) fn is_orchestration_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "agent" | "branch" | "goal_update" | "member_approval_allow" | "member_approval_reject"
+    )
+}
+
+pub(crate) fn is_builtin_tool_allowed_for_mode(
+    name: &str,
+    tool_mode: &str,
+    allow_orchestration: bool,
+    allow_image_generation: bool,
+) -> bool {
+    if is_orchestration_tool(name) {
+        return allow_orchestration && tool_mode != "minimal";
+    }
+    if name == "image_generate" {
+        return allow_image_generation;
+    }
+    if matches!(
+        name,
+        "write_file" | "edit_text" | "exec" | "exec_command" | "process"
+    ) {
+        return tool_mode != "minimal";
+    }
+    true
 }
 
 /// Manages built-in Agent tools (workspace-sandboxed file/search/exec/process/web tools),
@@ -405,30 +481,32 @@ impl ToolsAndToolchainsService {
         }
     }
 
-    /// Returns built-in Agent tools formatted as strict `MCPToolDefinition` items (`source: "agent"`).
+    /// Returns all built-in Agent tools formatted as strict `MCPToolDefinition` items (`source: "agent"`).
     pub fn list_builtin_tool_definitions(&self) -> Vec<Value> {
         builtin_tool_specs()
             .into_iter()
-            .map(|spec| {
-                json!({
-                    "type": "function",
-                    "source": "agent",
-                    "function": {
-                        "name": spec.name,
-                        "description": spec.description,
-                        "parameters": spec.parameters,
-                    },
-                    "server": {
-                        "name": "agent",
-                        "icons": "wrench",
-                        "description": "DeepChat Built-in Agent Tools",
-                    },
-                    "execution": {
-                        "effect": spec.effect,
-                        "mode": spec.mode,
-                    },
-                })
+            .map(builtin_spec_to_mcp_definition)
+            .collect()
+    }
+
+    /// Returns built-in Agent tools filtered by effective tool mode and session capabilities.
+    pub fn list_builtin_tool_definitions_for_context(
+        &self,
+        tool_mode: &str,
+        allow_orchestration: bool,
+        allow_image_generation: bool,
+    ) -> Vec<Value> {
+        builtin_tool_specs()
+            .into_iter()
+            .filter(|spec| {
+                is_builtin_tool_allowed_for_mode(
+                    spec.name,
+                    tool_mode,
+                    allow_orchestration,
+                    allow_image_generation,
+                )
             })
+            .map(builtin_spec_to_mcp_definition)
             .collect()
     }
 
@@ -2382,7 +2460,7 @@ impl ToolsAndToolchainsService {
                 Some(Ok(json!({ "accepted": accepted })))
             }
             "tools.listDefinitions" => {
-                let disabled: Vec<String> = input
+                let raw_disabled: Vec<String> = input
                     .get("disabledAgentTools")
                     .and_then(Value::as_array)
                     .map(|arr| {
@@ -2392,6 +2470,7 @@ impl ToolsAndToolchainsService {
                             .collect()
                     })
                     .unwrap_or_default();
+                let disabled = canonicalize_disabled_tool_names(&raw_disabled);
                 let defs: Vec<Value> = self
                     .list_builtin_tool_definitions()
                     .into_iter()
@@ -2793,7 +2872,11 @@ impl ToolsAndToolchainsService {
         name: &str,
         args: &Value,
     ) -> Result<Value, String> {
-        // Delegate non-builtin tools (memory_*, knowledge_*, skill_*, browser_*, MCP) when executor wired.
+        if name == "ask_user" {
+            return Err("ask_user requires an active interactive chat turn".into());
+        }
+        // Delegate non-builtin or cross-domain tools (html_render*, schedule/wait/wakeup,
+        // orchestration, image_generate, memory_*, knowledge_*, skill_*, browser_*, MCP) when executor wired.
         if !matches!(
             name,
             "read_file"
@@ -3225,10 +3308,34 @@ impl ToolsAndToolchainsService {
     }
 }
 
+fn builtin_spec_to_mcp_definition(spec: BuiltinToolSpec) -> Value {
+    json!({
+        "type": "function",
+        "source": "agent",
+        "function": {
+            "name": spec.name,
+            "description": spec.description,
+            "parameters": spec.parameters,
+        },
+        "server": {
+            "name": spec.server_name,
+            "icons": spec.server_icon,
+            "description": spec.server_description,
+        },
+        "execution": {
+            "effect": spec.effect,
+            "mode": spec.mode,
+        },
+    })
+}
+
 fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
     vec![
         BuiltinToolSpec {
             name: "read_file",
+            server_name: "agent-filesystem",
+            server_icon: "folder",
+            server_description: "Agent filesystem tools",
             effect: "read",
             mode: "parallel",
             description: "Read text contents of a file inside the active workspace",
@@ -3247,6 +3354,9 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
         },
         BuiltinToolSpec {
             name: "write_file",
+            server_name: "agent-filesystem",
+            server_icon: "folder",
+            server_description: "Agent filesystem tools",
             effect: "write",
             mode: "sequential",
             description: "Create or overwrite a file inside the active workspace",
@@ -3263,6 +3373,9 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
         },
         BuiltinToolSpec {
             name: "edit_text",
+            server_name: "agent-filesystem",
+            server_icon: "folder",
+            server_description: "Agent filesystem tools",
             effect: "write",
             mode: "sequential",
             description: "Replace an exact text snippet inside an existing workspace file",
@@ -3281,6 +3394,9 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
         },
         BuiltinToolSpec {
             name: "list_dir",
+            server_name: "agent-filesystem",
+            server_icon: "folder",
+            server_description: "Agent filesystem tools",
             effect: "read",
             mode: "parallel",
             description: "List files and subdirectories in a workspace directory",
@@ -3297,15 +3413,18 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
         },
         BuiltinToolSpec {
             name: "find_files",
+            server_name: "agent-filesystem",
+            server_icon: "folder",
+            server_description: "Agent filesystem tools",
             effect: "read",
             mode: "parallel",
-            description: "Recursively find files matching a name or path substring in the workspace",
+            description: "Recursively find files matching a filename or path substring in the workspace (literal substring match only; does not expand shell globs like *.txt — pass \".txt\" instead)",
             input_signature: "{ pattern: string, path?: string, maxResults?: number }",
             call_example: "{\"pattern\":\".ts\"}",
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "pattern": { "type": "string", "description": "Filename or path substring to match (case-insensitive)" },
+                    "pattern": { "type": "string", "description": "Case-insensitive filename or path substring to match (literal substring, NOT a shell glob; e.g. pass \".txt\" rather than \"*.txt\")" },
                     "path": { "type": "string", "description": "Root directory inside workspace" },
                     "maxResults": { "type": "integer", "description": "Maximum files to return" }
                 },
@@ -3314,6 +3433,9 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
         },
         BuiltinToolSpec {
             name: "grep_search",
+            server_name: "agent-filesystem",
+            server_icon: "folder",
+            server_description: "Agent filesystem tools",
             effect: "read",
             mode: "parallel",
             description: "Search text content across workspace files using a regex or literal pattern",
@@ -3333,6 +3455,9 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
         },
         BuiltinToolSpec {
             name: "exec",
+            server_name: "agent-core",
+            server_icon: "wrench",
+            server_description: "Agent core tools",
             effect: "write",
             mode: "sequential",
             description: "Execute a command in a bounded subprocess with scrubbed environment and process-tree cleanup",
@@ -3351,6 +3476,9 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
         },
         BuiltinToolSpec {
             name: "process",
+            server_name: "agent-core",
+            server_icon: "wrench",
+            server_description: "Agent core tools",
             effect: "write",
             mode: "sequential",
             description: "Inspect or terminate active subprocesses spawned by this runtime",
@@ -3368,6 +3496,9 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
         },
         BuiltinToolSpec {
             name: "web_fetch",
+            server_name: "agent-core",
+            server_icon: "wrench",
+            server_description: "Agent core tools",
             effect: "read",
             mode: "parallel",
             description: "Fetch a public HTTP/HTTPS webpage and convert HTML to clean Markdown",
@@ -3383,7 +3514,309 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
             }),
         },
         BuiltinToolSpec {
+            name: "html_render",
+            server_name: "agent-core",
+            server_icon: "wrench",
+            server_description: "Agent core tools",
+            effect: "read",
+            mode: "sequential",
+            description: "Render a self-contained HTML card or dashboard shell inline in a sandboxed preview origin. Pass one complete HTML document with inline CSS/JS (no remote scripts, stylesheets, fonts, or images). Optionally pass an existing panelId from this session to replace that card, or omit panelId to create a new card and append sections with html_render_section.",
+            input_signature: "{ title: string, html: string, height?: number, panelId?: string }",
+            call_example: "{\"title\":\"Summary\",\"html\":\"<!doctype html><html><body><h1>Hello</h1></body></html>\",\"height\":320}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "minLength": 1, "maxLength": 200, "description": "Short title for the rendered HTML card." },
+                    "html": { "type": "string", "minLength": 1, "description": "Complete self-contained HTML document (max 512 KB, no remote resources)." },
+                    "height": { "type": "integer", "minimum": 80, "maximum": 4000, "description": "Optional initial preview height in pixels." },
+                    "panelId": { "type": "string", "minLength": 1, "maxLength": 64, "description": "Optional existing panelId owned by this session to replace in place." }
+                },
+                "required": ["title", "html"]
+            }),
+        },
+        BuiltinToolSpec {
+            name: "html_render_section",
+            server_name: "agent-core",
+            server_icon: "wrench",
+            server_description: "Agent core tools",
+            effect: "read",
+            mode: "sequential",
+            description: "Append or replace one HTML fragment section inside an existing html_render panel owned by the current session. Do not include doctype, html, head, or body tags; reusing a sectionId replaces that section.",
+            input_signature: "{ panelId: string, sectionId: string, html: string }",
+            call_example: "{\"panelId\":\"panel-1\",\"sectionId\":\"chart_1\",\"html\":\"<section><h2>Chart</h2></section>\"}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "panelId": { "type": "string", "minLength": 1, "maxLength": 64, "description": "panelId returned by html_render in this session." },
+                    "sectionId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "description": "Stable section identifier (reusing replaces that section)." },
+                    "html": { "type": "string", "minLength": 1, "description": "HTML fragment for one section (max 512 KB, no document wrapper tags or remote resources)." }
+                },
+                "required": ["panelId", "sectionId", "html"]
+            }),
+        },
+        BuiltinToolSpec {
+            name: "ask_user",
+            server_name: "agent-core",
+            server_icon: "wrench",
+            server_description: "Agent core tools",
+            effect: "read",
+            mode: "sequential",
+            description: "Ask the user 1 to 4 structured clarifying questions with selectable options (single-select or multi-select) and optional custom free-text input. Waits for the user's answer or cancellation and returns the structured responses.",
+            input_signature: "{ questions: Array<{ id?: string, header?: string, question: string, options: Array<{ label: string, description?: string }>, multiSelect?: boolean, allowCustom?: boolean }> }",
+            call_example: "{\"questions\":[{\"id\":\"q1\",\"header\":\"Target\",\"question\":\"Which environment should we deploy to?\",\"options\":[{\"label\":\"Staging\"},{\"label\":\"Production\"}],\"multiSelect\":false,\"allowCustom\":true}]}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "questions": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 4,
+                        "description": "One to four structured questions to present to the user.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string", "description": "Optional stable identifier for this question." },
+                                "header": { "type": "string", "description": "Optional short heading for the question." },
+                                "question": { "type": "string", "description": "Question text shown to the user." },
+                                "options": {
+                                    "type": "array",
+                                    "description": "Selectable answer choices.",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "label": { "type": "string" },
+                                            "description": { "type": "string" }
+                                        },
+                                        "required": ["label"]
+                                    }
+                                },
+                                "multiSelect": { "type": "boolean", "description": "Allow selecting multiple options (default false)." },
+                                "allowCustom": { "type": "boolean", "description": "Allow custom free-text input (default true)." }
+                            },
+                            "required": ["question", "options"]
+                        }
+                    }
+                },
+                "required": ["questions"]
+            }),
+        },
+        BuiltinToolSpec {
+            name: "schedule",
+            server_name: "agent-core",
+            server_icon: "wrench",
+            server_description: "Agent core tools",
+            effect: "write",
+            mode: "sequential",
+            description: "Create, preview, list, inspect, toggle, run, or cancel persistent recurring cron tasks managed by DeepChat's scheduler. Always specify timezone and cronExpr clearly; returns queryable and cancellable job IDs.",
+            input_signature: "{ action?: 'create' | 'list' | 'get' | 'preview' | 'cancel' | 'delete' | 'toggle' | 'run_now', jobId?: string, name?: string, cronExpr?: string, timezone?: string, prompt?: string, enabled?: boolean, sessionMode?: 'new_session' | 'reuse_session', misfirePolicy?: 'skip' | 'run_once', count?: number, dedupKey?: string }",
+            call_example: "{\"action\":\"create\",\"name\":\"Daily Standup\",\"cronExpr\":\"0 9 * * 1-5\",\"timezone\":\"UTC\",\"prompt\":\"Summarize open PRs\"}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "list", "get", "preview", "cancel", "delete", "toggle", "run_now"], "description": "Scheduler operation (defaults to create)." },
+                    "jobId": { "type": "string", "description": "Job ID for get, cancel, delete, toggle, run_now, or updating an existing job." },
+                    "name": { "type": "string", "description": "Human-readable task name." },
+                    "cronExpr": { "type": "string", "description": "5-field cron expression, e.g. '0 9 * * *'." },
+                    "timezone": { "type": "string", "description": "IANA timezone or UTC offset (default 'UTC')." },
+                    "prompt": { "type": "string", "description": "Task prompt to execute when the job fires." },
+                    "enabled": { "type": "boolean", "description": "Whether the schedule is enabled (default true)." },
+                    "sessionMode": { "type": "string", "enum": ["new_session", "reuse_session"], "description": "Whether runs start a new session or reuse the current session." },
+                    "misfirePolicy": { "type": "string", "enum": ["skip", "run_once"], "description": "Behavior when a scheduled fire time was missed." },
+                    "count": { "type": "integer", "minimum": 1, "maximum": 10, "description": "Number of upcoming timestamps to compute for preview." },
+                    "dedupKey": { "type": "string", "description": "Optional idempotency key preventing duplicate schedules." }
+                },
+                "required": []
+            }),
+        },
+        BuiltinToolSpec {
+            name: "wait",
+            server_name: "agent-core",
+            server_icon: "wrench",
+            server_description: "Agent core tools",
+            effect: "write",
+            mode: "sequential",
+            description: "Schedule, inspect, list, or cancel a persistent one-shot timed wait. Persisted across restarts with duplicate-dispatch protection and returns a queryable, cancellable waitId.",
+            input_signature: "{ action?: 'create' | 'list' | 'get' | 'cancel', waitId?: string, delaySeconds?: number, delayMs?: number, until?: string | number, timezone?: string, reason?: string, block?: boolean, dedupKey?: string }",
+            call_example: "{\"action\":\"create\",\"delaySeconds\":300,\"timezone\":\"UTC\",\"reason\":\"Check build status\"}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "list", "get", "cancel"], "description": "Wait operation (defaults to create)." },
+                    "waitId": { "type": "string", "description": "Wait ID for get or cancel." },
+                    "delaySeconds": { "type": "number", "minimum": 0, "description": "Relative delay in seconds." },
+                    "delayMs": { "type": "integer", "minimum": 0, "description": "Relative delay in milliseconds." },
+                    "until": { "description": "Target timestamp as ISO-8601 string or epoch milliseconds." },
+                    "timezone": { "type": "string", "description": "IANA timezone or UTC offset (default 'UTC')." },
+                    "reason": { "type": "string", "description": "Description of what is being waited on." },
+                    "block": { "type": "boolean", "description": "If true and delay <= 30s, await completion inline." },
+                    "dedupKey": { "type": "string", "description": "Optional idempotency key preventing duplicate waits." }
+                },
+                "required": []
+            }),
+        },
+        BuiltinToolSpec {
+            name: "wakeup",
+            server_name: "agent-core",
+            server_icon: "wrench",
+            server_description: "Agent core tools",
+            effect: "write",
+            mode: "sequential",
+            description: "Schedule, inspect, list, trigger, or cancel a one-shot wakeup that resumes this session at a target time or delay with a follow-up prompt. Persisted across restarts with duplicate-dispatch protection.",
+            input_signature: "{ action?: 'create' | 'list' | 'get' | 'cancel' | 'trigger', wakeupId?: string, delaySeconds?: number, delayMs?: number, at?: string | number, timezone?: string, prompt?: string, dedupKey?: string }",
+            call_example: "{\"action\":\"create\",\"delaySeconds\":600,\"timezone\":\"UTC\",\"prompt\":\"Check deployment metrics\"}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "list", "get", "cancel", "trigger"], "description": "Wakeup operation (defaults to create)." },
+                    "wakeupId": { "type": "string", "description": "Wakeup ID for get, cancel, or trigger." },
+                    "delaySeconds": { "type": "number", "minimum": 0, "description": "Relative delay in seconds." },
+                    "delayMs": { "type": "integer", "minimum": 0, "description": "Relative delay in milliseconds." },
+                    "at": { "description": "Target trigger timestamp as ISO-8601 string or epoch milliseconds." },
+                    "timezone": { "type": "string", "description": "IANA timezone or UTC offset (default 'UTC')." },
+                    "prompt": { "type": "string", "description": "Prompt delivered when the session wakes up." },
+                    "dedupKey": { "type": "string", "description": "Optional idempotency key preventing duplicate wakeups." }
+                },
+                "required": []
+            }),
+        },
+        BuiltinToolSpec {
+            name: "agent",
+            server_name: "agent-core",
+            server_icon: "wrench",
+            server_description: "Agent core tools",
+            effect: "write",
+            mode: "sequential",
+            description: "Spawn, message, list, inspect, or cancel isolated child subagent delegations bound to the current parent session (requires Code mode / allowed orchestration policy).",
+            input_signature: "{ action?: 'spawn' | 'send' | 'list' | 'inspect' | 'cancel', delegationId?: string, slotId?: string, targetAgentId?: string, title?: string, prompt?: string }",
+            call_example: "{\"action\":\"spawn\",\"title\":\"Inspect tests\",\"prompt\":\"List failing test files\"}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["spawn", "send", "list", "inspect", "cancel"], "description": "Delegation action (defaults to spawn)." },
+                    "delegationId": { "type": "string", "description": "Existing delegation ID for send, inspect, or cancel." },
+                    "slotId": { "type": "string", "description": "Optional member slot identifier." },
+                    "targetAgentId": { "type": "string", "description": "Optional DeepChat agent ID (defaults to parent session agent)." },
+                    "title": { "type": "string", "description": "Short task title for sidebar progress tracking." },
+                    "prompt": { "type": "string", "description": "Task instructions for the delegated subagent." }
+                },
+                "required": []
+            }),
+        },
+        BuiltinToolSpec {
+            name: "branch",
+            server_name: "agent-core",
+            server_icon: "wrench",
+            server_description: "Agent core tools",
+            effect: "write",
+            mode: "sequential",
+            description: "Create, list, or cancel an isolated child conversation branch forked from the current session without polluting the parent transcript.",
+            input_signature: "{ action?: 'create' | 'list' | 'cancel', name?: string, title?: string, prompt?: string, fromMessageId?: string, delegationId?: string }",
+            call_example: "{\"action\":\"create\",\"name\":\"alt-design\",\"prompt\":\"Explore an alternative architecture\"}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "list", "cancel"], "description": "Branch operation (defaults to create)." },
+                    "name": { "type": "string", "description": "Short branch slug or label." },
+                    "title": { "type": "string", "description": "Human-readable branch title." },
+                    "prompt": { "type": "string", "description": "Optional initial task prompt for the branch." },
+                    "fromMessageId": { "type": "string", "description": "Optional parent message ID to fork up to." },
+                    "delegationId": { "type": "string", "description": "Branch delegation ID when cancelling." }
+                },
+                "required": []
+            }),
+        },
+        BuiltinToolSpec {
+            name: "goal_update",
+            server_name: "agent-core",
+            server_icon: "wrench",
+            server_description: "Agent core tools",
+            effect: "write",
+            mode: "sequential",
+            description: "Record a structured goal or milestone progress update for this orchestrated session or a specific child delegation.",
+            input_signature: "{ goal: string, delegationId?: string, status?: 'in_progress' | 'completed' | 'blocked' | 'cancelled', summary?: string }",
+            call_example: "{\"goal\":\"Finish API migration\",\"status\":\"in_progress\",\"summary\":\"2 of 3 modules complete\"}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "goal": { "type": "string", "minLength": 1, "description": "Current goal or milestone statement." },
+                    "delegationId": { "type": "string", "description": "Optional delegation ID owned by this session." },
+                    "status": { "type": "string", "enum": ["in_progress", "completed", "blocked", "cancelled"], "description": "Progress status." },
+                    "summary": { "type": "string", "description": "Optional concise progress summary." }
+                },
+                "required": ["goal"]
+            }),
+        },
+        BuiltinToolSpec {
+            name: "member_approval_allow",
+            server_name: "agent-core",
+            server_icon: "wrench",
+            server_description: "Agent core tools",
+            effect: "write",
+            mode: "sequential",
+            description: "Approve a pending permission request for a delegated child member owned by this parent session.",
+            input_signature: "{ delegationId: string, toolCallId?: string, permissionRequestId?: string, remember?: boolean, reason?: string }",
+            call_example: "{\"delegationId\":\"del_123\",\"reason\":\"Safe workspace read/write\"}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "delegationId": { "type": "string", "minLength": 1, "description": "Delegation ID owned by this parent session." },
+                    "toolCallId": { "type": "string", "description": "Optional pending toolCallId on the child session." },
+                    "permissionRequestId": { "type": "string", "description": "Optional permissionRequestId on the child session." },
+                    "remember": { "type": "boolean", "description": "Remember approval for the child session (default false)." },
+                    "reason": { "type": "string", "description": "Optional approval note." }
+                },
+                "required": ["delegationId"]
+            }),
+        },
+        BuiltinToolSpec {
+            name: "member_approval_reject",
+            server_name: "agent-core",
+            server_icon: "wrench",
+            server_description: "Agent core tools",
+            effect: "write",
+            mode: "sequential",
+            description: "Reject a pending permission request for a delegated child member owned by this parent session.",
+            input_signature: "{ delegationId: string, toolCallId?: string, permissionRequestId?: string, reason?: string }",
+            call_example: "{\"delegationId\":\"del_123\",\"reason\":\"Out of scope\"}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "delegationId": { "type": "string", "minLength": 1, "description": "Delegation ID owned by this parent session." },
+                    "toolCallId": { "type": "string", "description": "Optional pending toolCallId on the child session." },
+                    "permissionRequestId": { "type": "string", "description": "Optional permissionRequestId on the child session." },
+                    "reason": { "type": "string", "description": "Optional rejection reason." }
+                },
+                "required": ["delegationId"]
+            }),
+        },
+        BuiltinToolSpec {
+            name: "image_generate",
+            server_name: "agent-image-generation",
+            server_icon: "image",
+            server_description: "Agent image generation tools",
+            effect: "write",
+            mode: "sequential",
+            description: "Generate a new image from a text prompt using the configured image generation provider/model, save it to DeepChat's managed artifacts store, and return saved artifact paths and metadata.",
+            input_signature: "{ prompt: string, size?: string, quality?: string, outputFormat?: 'png' | 'jpeg' | 'webp', background?: 'auto' | 'transparent' | 'opaque', moderation?: 'auto' | 'low' }",
+            call_example: "{\"prompt\":\"A minimalist geometric mountain logo\",\"size\":\"1024x1024\"}",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "prompt": { "type": "string", "minLength": 1, "maxLength": 8000, "description": "Detailed text prompt describing the image to generate." },
+                    "size": { "type": "string", "description": "Optional output size such as 1024x1024, 1536x1024, or 1024x1536." },
+                    "quality": { "type": "string", "enum": ["auto", "low", "medium", "high", "standard", "hd"], "description": "Optional quality setting." },
+                    "outputFormat": { "type": "string", "enum": ["png", "jpeg", "webp"], "description": "Optional image file format." },
+                    "background": { "type": "string", "enum": ["auto", "transparent", "opaque"], "description": "Optional background mode." },
+                    "moderation": { "type": "string", "enum": ["auto", "low"], "description": "Optional moderation level." }
+                },
+                "required": ["prompt"]
+            }),
+        },
+        BuiltinToolSpec {
             name: "yo_browser_navigate",
+            server_name: "yobrowser",
+            server_icon: "globe",
+            server_description: "YoBrowser external CDP browser tools",
             effect: "write",
             mode: "sequential",
             description: "Navigate the built-in external Chromium CDP browser for this session to a URL. Prefer this over web_fetch when a page requires JavaScript rendering, interactive controls, scrolling, clicking, typing, or visual inspection. Returns a point-in-time snapshot taken when navigation completes; dynamic SPAs may populate document.title or content asynchronously after load, so re-check with yo_browser_get_content or yo_browser_evaluate if metadata looks incomplete.",
@@ -3399,6 +3832,9 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
         },
         BuiltinToolSpec {
             name: "yo_browser_get_content",
+            server_name: "yobrowser",
+            server_icon: "globe",
+            server_description: "YoBrowser external CDP browser tools",
             effect: "read",
             mode: "sequential",
             description: "Extract the current URL, title, viewport dimensions, visible text, and top links from the active external CDP browser page.",
@@ -3414,6 +3850,9 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
         },
         BuiltinToolSpec {
             name: "yo_browser_screenshot",
+            server_name: "yobrowser",
+            server_icon: "globe",
+            server_description: "YoBrowser external CDP browser tools",
             effect: "read",
             mode: "sequential",
             description: "Capture a screenshot of the active external CDP browser page. Note: fullPage screenshots include content below the current viewport; coordinates outside [0, innerWidth) x [0, innerHeight) cannot be clicked directly with yo_browser_click without scrolling first.",
@@ -3429,6 +3868,9 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
         },
         BuiltinToolSpec {
             name: "yo_browser_evaluate",
+            server_name: "yobrowser",
+            server_icon: "globe",
+            server_description: "YoBrowser external CDP browser tools",
             effect: "write",
             mode: "sequential",
             description: "Evaluate a JavaScript expression inside the active external CDP browser page and return its JSON-serializable result.",
@@ -3444,6 +3886,9 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
         },
         BuiltinToolSpec {
             name: "yo_browser_click",
+            server_name: "yobrowser",
+            server_icon: "globe",
+            server_description: "YoBrowser external CDP browser tools",
             effect: "write",
             mode: "sequential",
             description: "Click at viewport coordinates (x, y) inside the active external CDP browser page. Coordinates must lie strictly within the current viewport: 0 <= x < window.innerWidth and 0 <= y < window.innerHeight. Scroll elements into view first if they are outside the viewport.",
@@ -3460,6 +3905,9 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
         },
         BuiltinToolSpec {
             name: "yo_browser_type",
+            server_name: "yobrowser",
+            server_icon: "globe",
+            server_description: "YoBrowser external CDP browser tools",
             effect: "write",
             mode: "sequential",
             description: "Insert text into the currently focused editable element in the active external CDP browser page.",
@@ -3475,6 +3923,9 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
         },
         BuiltinToolSpec {
             name: "yo_browser_scroll",
+            server_name: "yobrowser",
+            server_icon: "globe",
+            server_description: "YoBrowser external CDP browser tools",
             effect: "write",
             mode: "sequential",
             description: "Scroll the active external CDP browser page by (deltaX, deltaY) pixels using mouse wheel input.",
@@ -5495,5 +5946,119 @@ mod tests {
                 assert_eq!(r2.unwrap_err(), "network unreachable");
             }
         }
+    }
+
+    #[test]
+    fn canonicalizes_process_and_legacy_exec_stop_and_filters_by_tool_mode() {
+        // T02: canonical `process` and legacy `exec_stop` alias both normalize to `process`
+        assert_eq!(
+            canonicalize_disabled_tool_names(&["exec_stop".into(), "read_file".into()]),
+            vec!["process".to_string(), "read_file".to_string()]
+        );
+        assert_eq!(
+            canonicalize_disabled_tool_names(&["process".into(), "exec_stop".into()]),
+            vec!["process".to_string()]
+        );
+        assert_eq!(
+            canonicalize_disabled_tool_names(&[
+                "cronjob".into(),
+                "question".into(),
+                "deepchat_subagents".into(),
+            ]),
+            vec![
+                "agent".to_string(),
+                "ask_user".to_string(),
+                "schedule".to_string(),
+            ]
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(StorageRuntime::start_in_process(dir.path().to_path_buf()).unwrap());
+        let handle = crate::schema::open_main_db_handle(&storage, None, None).unwrap();
+        let svc = ToolsAndToolchainsService::new(storage, handle, dir.path().to_path_buf());
+
+        // T04-T08: all built-in tools registered in full catalog + find_files clarifies substring semantics
+        let all = svc.list_builtin_tool_definitions();
+        let all_names: Vec<&str> = all
+            .iter()
+            .filter_map(|d| d.pointer("/function/name").and_then(Value::as_str))
+            .collect();
+        for expected in [
+            "read_file",
+            "write_file",
+            "edit_text",
+            "list_dir",
+            "find_files",
+            "grep_search",
+            "exec",
+            "process",
+            "web_fetch",
+            "html_render",
+            "html_render_section",
+            "ask_user",
+            "schedule",
+            "wait",
+            "wakeup",
+            "agent",
+            "branch",
+            "goal_update",
+            "member_approval_allow",
+            "member_approval_reject",
+            "image_generate",
+        ] {
+            assert!(
+                all_names.contains(&expected),
+                "missing built-in tool `{expected}` in {all_names:?}"
+            );
+        }
+        assert!(!all_names.contains(&"exec_stop"));
+        let find_files = all
+            .iter()
+            .find(|d| d.pointer("/function/name").and_then(Value::as_str) == Some("find_files"))
+            .unwrap();
+        let ff_desc = find_files
+            .pointer("/function/description")
+            .and_then(Value::as_str)
+            .unwrap();
+        assert!(
+            ff_desc.contains("substring") && ff_desc.contains("glob"),
+            "find_files description should clarify substring vs glob: {ff_desc}"
+        );
+
+        // T01: mode filtering produces distinct sets across minimal / agent / code
+        let names_for = |mode: &str, orch: bool, img: bool| -> Vec<String> {
+            svc.list_builtin_tool_definitions_for_context(mode, orch, img)
+                .into_iter()
+                .filter_map(|d| d.pointer("/function/name").and_then(Value::as_str).map(String::from))
+                .collect()
+        };
+        let minimal = names_for("minimal", false, false);
+        let agent = names_for("agent", false, false);
+        let code = names_for("code", true, false);
+        let code_img = names_for("code", true, true);
+
+        assert!(minimal.contains(&"read_file".to_string()));
+        assert!(minimal.contains(&"ask_user".to_string()));
+        assert!(minimal.contains(&"html_render".to_string()));
+        assert!(!minimal.contains(&"write_file".to_string()));
+        assert!(!minimal.contains(&"edit_text".to_string()));
+        assert!(!minimal.contains(&"exec".to_string()));
+        assert!(!minimal.contains(&"process".to_string()));
+        assert!(!minimal.contains(&"agent".to_string()));
+        assert!(!minimal.contains(&"image_generate".to_string()));
+
+        assert!(agent.contains(&"write_file".to_string()));
+        assert!(agent.contains(&"exec".to_string()));
+        assert!(agent.contains(&"process".to_string()));
+        assert!(!agent.contains(&"agent".to_string()));
+        assert!(!agent.contains(&"image_generate".to_string()));
+
+        assert!(code.contains(&"agent".to_string()));
+        assert!(code.contains(&"branch".to_string()));
+        assert!(code.contains(&"goal_update".to_string()));
+        assert!(code.contains(&"member_approval_allow".to_string()));
+        assert!(code.contains(&"member_approval_reject".to_string()));
+        assert!(!code.contains(&"image_generate".to_string()));
+        assert!(code_img.contains(&"image_generate".to_string()));
     }
 }

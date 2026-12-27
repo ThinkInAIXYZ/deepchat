@@ -22,11 +22,11 @@
     "execution": "Kiểm tra thực thi"
   },
   "empty": "Không có chẩn đoán",
-  "emptyDesc": "Không có vết yêu cầu, bản kê chế độ xem Tape hoặc kiểm tra thực thi lồng nhau cho tin nhắn này",
+  "emptyDesc": "Không có vết yêu cầu, bản kê chế độ xem hoặc kiểm tra thực thi lồng nhau cho tin nhắn này",
   "requestUnavailable": "Không có vết yêu cầu",
   "requestUnavailableDesc": "Tin nhắn này không có vết yêu cầu nhà cung cấp đã lưu",
   "manifestUnavailable": "Không có bản kê chế độ xem",
-  "manifestUnavailableDesc": "Tin nhắn này không có bản kê chế độ xem Tape đã lưu",
+  "manifestUnavailableDesc": "Tin nhắn này không có bản kê chế độ xem đã lưu",
   "execution": {
     "empty": "Không có thực thi lồng nhau",
     "emptyDesc": "Không có thao tác công cụ lập trình nào được ghi lại cho yêu cầu này",

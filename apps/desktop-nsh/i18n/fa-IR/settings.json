@@ -109,7 +109,9 @@
     "defaultModel": {
       "title": "مدل پیش‌فرض",
       "chatModel": "مدل گفتگوی پیش‌فرض"
-    }
+    },
+    "nativeMaterialEnabled": "شفافیت بومی و شیشه مایع",
+    "nativeMaterialEnabledDesc": "استفاده از شفافیت بومی پنجره و Liquid Glass برای نوار کناری، ویرایشگر و پنجره‌های شناور. برای سطوح مات کلاسیک خاموش کنید."
   },
   "notificationsHooks": {
     "title": "هوک‌ها",

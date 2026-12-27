@@ -1,5 +1,6 @@
 import { effect, signal, Text, token, View } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
+import { nativeGlassPillStyle, nativeMaterialEnabled } from '../../stores/app'
 import {
   activePendingInteraction,
   activePendingInteractions,
@@ -55,12 +56,25 @@ export function ChatInteractionDock(props: ChatInteractionDockProps = {}) {
         const pendingCount = () => activePendingInteractions().length
 
         return (
-          <View testID="chat-interaction-dock" class="w-full px-6 pb-3 pt-1 items-center">
-            <View class="w-full" style={{ maxWidth: maxWidth() }}>
+          <View
+            testID="chat-interaction-dock"
+            class="w-full px-6 pb-3 pt-1 items-center"
+            style={nativeMaterialEnabled() ? { pointerEvents: 'box-none' } : undefined}
+          >
+            <View class="w-full" style={{ maxWidth: maxWidth(), pointerEvents: 'auto' }}>
               <If when={!expanded()}>
                 <View
                   testID="chat-interaction-dock-chip"
-                  class="h-10 w-full flex-row items-center justify-between gap-2 rounded-xl border border-border bg-card px-2.5"
+                  class={
+                    nativeMaterialEnabled()
+                      ? 'h-10 w-full flex-row items-center justify-between gap-2 rounded-2xl px-2.5'
+                      : 'h-10 w-full flex-row items-center justify-between gap-2 rounded-xl border border-border bg-card px-2.5'
+                  }
+                  style={
+                    nativeMaterialEnabled()
+                      ? nativeGlassPillStyle({ radius: 16, elevated: true })
+                      : { borderCurve: 'continuous' as const }
+                  }
                 >
                   <BaseButton
                     testID="chat-interaction-dock-expand-btn"
@@ -97,9 +111,20 @@ export function ChatInteractionDock(props: ChatInteractionDockProps = {}) {
                 <View
                   testID="chat-interaction-dock-panel"
                   class={
-                    isPermission()
-                      ? 'w-full rounded-xl border border-warning/60 bg-card overflow-hidden'
-                      : 'w-full rounded-xl border border-border bg-card overflow-hidden'
+                    nativeMaterialEnabled()
+                      ? 'w-full rounded-2xl overflow-hidden'
+                      : isPermission()
+                        ? 'w-full rounded-xl border border-warning/60 bg-card overflow-hidden'
+                        : 'w-full rounded-xl border border-border bg-card overflow-hidden'
+                  }
+                  style={
+                    nativeMaterialEnabled()
+                      ? nativeGlassPillStyle({
+                          radius: 18,
+                          elevated: true,
+                          borderColor: isPermission() ? token('warning') : undefined
+                        })
+                      : { borderCurve: 'continuous' as const }
                   }
                 >
                   <View class="flex-row items-center justify-between gap-2 px-2.5 py-2 border-b border-border/60">

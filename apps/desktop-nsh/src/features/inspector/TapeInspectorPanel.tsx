@@ -7,7 +7,7 @@ import type {
 } from '@shared/types/tape-inspector'
 import { coreStatus, createSessionClient, offlinePreviewMode } from '../../api'
 import { activeSessionId } from '../../stores/sessionStore'
-import { Badge, Button, EmptyState, InlineError, pushToast } from '../../ui'
+import { Badge, Button, EmptyState, InlineError, pushToast, tr } from '../../ui'
 import { openMessageTraceDialog } from './TraceDialog'
 
 interface TapeEntrySummary {
@@ -37,14 +37,14 @@ const DEMO_TAPE: TapeEntrySummary[] = [
   }
 ]
 
-const KIND_FILTERS: Array<{ id: 'all' | TapeInspectorEntryKind; label: string }> = [
-  { id: 'all', label: 'All' },
-  { id: 'message', label: 'Message' },
-  { id: 'tool_call', label: 'Tool Call' },
-  { id: 'tool_result', label: 'Tool Result' },
-  { id: 'context', label: 'Context' },
-  { id: 'event', label: 'Event' },
-  { id: 'anchor', label: 'Anchor' }
+const KIND_FILTERS: Array<{ id: 'all' | TapeInspectorEntryKind; labelKey: string }> = [
+  { id: 'all', labelKey: 'tapeInspector.filters.all' },
+  { id: 'message', labelKey: 'tapeInspector.families.message' },
+  { id: 'tool_call', labelKey: 'tapeInspector.activity.toolCall' },
+  { id: 'tool_result', labelKey: 'tapeInspector.activity.toolResult' },
+  { id: 'context', labelKey: 'tapeInspector.filters.context' },
+  { id: 'event', labelKey: 'tapeInspector.filters.event' },
+  { id: 'anchor', labelKey: 'tapeInspector.filters.anchor' }
 ]
 
 export function TapeInspectorPanel() {
@@ -96,27 +96,40 @@ export function TapeInspectorPanel() {
 
   const refresh = async () => {
     const sid = activeSessionId()
-    if (!sid) {
-      if (!offlinePreviewMode()) {
-        entries.set([])
-        nextOlderCursor.set(null)
+    if (offlinePreviewMode() && coreStatus().state !== 'ready') {
+      const kind = activeKindFilter()
+      const errOnly = errorsOnly()
+      const filtered = DEMO_TAPE.filter(
+        (item) => (kind === 'all' || item.kind === kind) && (!errOnly || Boolean(item.isError))
+      )
+      entries.set(filtered)
+      loadError.set(null)
+      if (filtered.length === 0) {
         selectedEntryId.set(null)
         selectedEntryMessageId.set(null)
         detailJson.set('')
-        tapeIncarnationId.set(null)
-        loadError.set(null)
+      } else if (!filtered.some((item) => item.entryId === selectedEntryId())) {
+        void selectEntry(filtered[0])
       }
       return
     }
+    if (!sid) {
+      entries.set([])
+      nextOlderCursor.set(null)
+      selectedEntryId.set(null)
+      selectedEntryMessageId.set(null)
+      detailJson.set('')
+      tapeIncarnationId.set(null)
+      loadError.set(null)
+      return
+    }
     if (coreStatus().state !== 'ready') {
-      if (!offlinePreviewMode()) {
-        entries.set([])
-        nextOlderCursor.set(null)
-        selectedEntryId.set(null)
-        selectedEntryMessageId.set(null)
-        detailJson.set('')
-        loadError.set(coreStatus().error || 'Headless Core is unavailable.')
-      }
+      entries.set([])
+      nextOlderCursor.set(null)
+      selectedEntryId.set(null)
+      selectedEntryMessageId.set(null)
+      detailJson.set('')
+      loadError.set(coreStatus().error || tr('tapeInspector.errors.load_failed'))
       return
     }
     loading.set(true)
@@ -234,7 +247,10 @@ export function TapeInspectorPanel() {
     <View testID="tape-inspector-panel" style={{ height: 520 }} class="gap-2">
       <View class="flex-row items-center justify-between gap-2">
         <Text class="text-xs text-muted-foreground">
-          Session: {activeSessionId() ?? 'none'} · {entries().length} tape records
+          {tr('tapeInspector.panel.summary', {
+            sessionId: activeSessionId() ?? tr('tapeInspector.panel.noSessionShort'),
+            count: entries().length
+          })}
         </Text>
         <View class="flex-row gap-1.5">
           <If when={Boolean(nextOlderCursor())}>
@@ -243,24 +259,26 @@ export function TapeInspectorPanel() {
               variant="outline"
               size="sm"
               icon="arrow-up"
-              label="Load Earlier"
+              label={tr('tapeInspector.actions.loadEarlier')}
               loading={loadingOlder()}
               onPress={() => void loadOlder()}
             />
           </If>
           <Button
+            testID="tape-refresh-btn"
             variant="outline"
             size="sm"
             icon="refresh-cw"
-            label="Refresh"
+            label={tr('tapeInspector.actions.refresh')}
             loading={loading()}
             onPress={() => void refresh()}
           />
           <Button
+            testID="tape-export-trace-btn"
             variant="secondary"
             size="sm"
             icon="download"
-            label="Export Trace"
+            label={tr('tapeInspector.actions.exportTrace')}
             onPress={() => {
               const sid = activeSessionId()
               const incarnation = tapeIncarnationId()
@@ -270,7 +288,12 @@ export function TapeInspectorPanel() {
                     sessionId: sid,
                     expectedTapeIncarnationId: incarnation
                   })
-                  .then(() => pushToast({ title: 'Support trace exported', tone: 'success' }))
+                  .then(() =>
+                    pushToast({
+                      title: tr('tapeInspector.states.traceExported'),
+                      tone: 'success'
+                    })
+                  )
               }
             }}
           />
@@ -281,17 +304,19 @@ export function TapeInspectorPanel() {
         <Each of={KIND_FILTERS}>
           {(item) => (
             <Button
+              testID={`tape-filter-${item().id}`}
               variant={activeKindFilter() === item().id ? 'primary' : 'outline'}
               size="sm"
-              label={item().label}
+              label={tr(item().labelKey)}
               onPress={() => activeKindFilter.set(item().id)}
             />
           )}
         </Each>
         <Button
+          testID="tape-filter-errors-only"
           variant={errorsOnly() ? 'destructive' : 'outline'}
           size="sm"
-          label="Errors Only"
+          label={tr('tapeInspector.filters.errorsOnly')}
           onPress={() => errorsOnly.update((v) => !v)}
         />
       </View>
@@ -301,11 +326,15 @@ export function TapeInspectorPanel() {
       <If when={!loadError() && entries().length === 0}>
         <EmptyState
           icon="scan-search"
-          title={activeSessionId() ? 'No tape records' : 'No active session'}
+          title={
+            activeSessionId()
+              ? tr('tapeInspector.panel.emptyTitle')
+              : tr('tapeInspector.panel.noSessionTitle')
+          }
           description={
             activeSessionId()
-              ? 'No execution tape entries match the current filter for this session.'
-              : 'Open a conversation to inspect its execution tape.'
+              ? tr('tapeInspector.panel.emptyDescription')
+              : tr('tapeInspector.panel.noSessionDescription')
           }
         />
       </If>
@@ -351,14 +380,14 @@ export function TapeInspectorPanel() {
               <If when={Boolean(selectedEntryMessageId())}>
                 <View class="px-3 py-1.5 border-b border-border flex-row items-center justify-between">
                   <Text class="text-xs text-muted-foreground truncate">
-                    Message: {selectedEntryMessageId()}
+                    {tr('tapeInspector.fields.messageId')}: {selectedEntryMessageId()}
                   </Text>
                   <Button
                     testID="tape-open-message-trace-btn"
                     variant="outline"
                     size="sm"
                     icon="activity"
-                    label="Message Trace"
+                    label={tr('tapeInspector.actions.messageTrace')}
                     onPress={() => {
                       const mid = selectedEntryMessageId()
                       if (mid) void openMessageTraceDialog(mid)

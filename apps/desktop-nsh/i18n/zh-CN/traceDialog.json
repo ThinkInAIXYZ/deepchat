@@ -26,7 +26,7 @@
   "requestUnavailable": "暂无请求追踪",
   "requestUnavailableDesc": "此消息暂无持久化的供应商请求追踪",
   "manifestUnavailable": "暂无视图清单",
-  "manifestUnavailableDesc": "此消息暂无持久化的 Tape 视图清单",
+  "manifestUnavailableDesc": "此消息暂无持久化的 视图清单",
   "execution": {
     "empty": "暂无嵌套执行",
     "emptyDesc": "此请求没有记录程序化工具操作",

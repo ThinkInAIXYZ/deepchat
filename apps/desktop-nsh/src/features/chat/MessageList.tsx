@@ -12,7 +12,7 @@ import {
   type ListRef
 } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
-import { autoScrollEnabled } from '../../stores/app'
+import { autoScrollEnabled, nativeGlassPillStyle, nativeMaterialEnabled } from '../../stores/app'
 import {
   activeMessages,
   activeMessagesHasMore,
@@ -30,7 +30,17 @@ import { activeSessionId } from '../../stores/sessionStore'
 import { Button, EmptyState, Skeleton, Spinner, tr } from '../../ui'
 import { MessageCard } from './blocks/MessageBlocks'
 
-function ScrollToLatestPill(props: { visible: boolean; belowCount: number; onPress: () => void }) {
+export interface MessageListProps {
+  bottomInset?: number
+  scrollPillBottomOffset?: number
+}
+
+function ScrollToLatestPill(props: {
+  visible: boolean
+  belowCount: number
+  bottomOffset: number
+  onPress: () => void
+}) {
   const mounted = signal(props.visible)
   const opacity = new AnimatedValue(props.visible ? 1 : 0)
   const translateY = new AnimatedValue(props.visible ? 0 : 12)
@@ -76,13 +86,22 @@ function ScrollToLatestPill(props: { visible: boolean; belowCount: number; onPre
 
   return (
     <If when={mounted()}>
-      <View class="absolute bottom-3 right-8" style={{ opacity, transform: [{ translateY }] }}>
+      <View
+        class="absolute right-8"
+        style={{ bottom: props.bottomOffset, opacity, transform: [{ translateY }] }}
+      >
         <Button
           testID="scroll-to-latest-pill"
           variant="secondary"
           size="sm"
           icon="arrow-down"
           label={label()}
+          class={nativeMaterialEnabled() ? 'rounded-full px-3' : undefined}
+          style={
+            nativeMaterialEnabled()
+              ? nativeGlassPillStyle({ interactive: true, radius: 999, elevated: true })
+              : undefined
+          }
           onPress={props.onPress}
         />
       </View>
@@ -96,7 +115,7 @@ function ScrollToLatestPill(props: { visible: boolean; belowCount: number; onPre
  * search match jump-to-index (C01), right-edge turn minimap (C02),
  * smooth enter/exit scroll-to-latest pill (L01), and below-viewport message count (L02).
  */
-export function MessageList() {
+export function MessageList(props: MessageListProps = {}) {
   let listRef: ListRef | undefined
   let lastSessionId: string | null = null
   let lastTailMessageId: string | null = null
@@ -232,11 +251,13 @@ export function MessageList() {
       </If>
 
       <If when={!isActiveMessagesLoading() && activeMessages().length === 0}>
-        <EmptyState
-          icon="sparkles"
-          title={tr('chat.newThread.title')}
-          description={tr('chat.input.placeholder')}
-        />
+        <View class="flex-1" style={{ paddingBottom: props.bottomInset ?? 16 }}>
+          <EmptyState
+            icon="sparkles"
+            title={tr('chat.newThread.title')}
+            description={tr('chat.input.placeholder')}
+          />
+        </View>
       </If>
 
       <If when={activeMessages().length > 0}>
@@ -255,7 +276,7 @@ export function MessageList() {
           }
           onLoadMoreAtStart={triggerLoadOlder}
           class="flex-1"
-          contentClass="pb-4"
+          contentStyle={{ paddingBottom: props.bottomInset ?? 16 }}
           header={
             <If when={activeMessagesHasMore() || isActiveLoadingOlderMessages()}>
               <View class="w-full items-center py-3">
@@ -335,8 +356,8 @@ export function MessageList() {
       <If when={minimapTurns().length >= 3}>
         <View
           testID="chat-turn-minimap"
-          class="absolute right-2 top-6 bottom-12 justify-center items-end gap-1"
-          style={{ width: 20 }}
+          class="absolute right-2 top-6 justify-center items-end gap-1"
+          style={{ width: 20, bottom: (props.scrollPillBottomOffset ?? 12) + 36 }}
         >
           <Each of={minimapTurns().slice(-28)}>
             {(turn) => {
@@ -378,6 +399,7 @@ export function MessageList() {
       <ScrollToLatestPill
         visible={!autoFollow() && activeMessages().length > 0}
         belowCount={messagesBelowCount()}
+        bottomOffset={props.scrollPillBottomOffset ?? 12}
         onPress={() => {
           autoFollow.set(true)
           messagesBelowCount.set(0)

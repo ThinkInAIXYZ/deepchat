@@ -2,6 +2,8 @@ import { Scroll, signal, Text, token, View } from 'nsh'
 import { Button as BaseButton, Collapsible, Tooltip as BaseTooltip } from 'nsh/base'
 import {
   cycleThemePreference,
+  nativeMaterialEnabled,
+  nativeSidebarActiveItemStyle,
   openSettingsSection,
   themePreference,
   uiFontScale
@@ -194,6 +196,7 @@ export function Sidebar() {
             id: 'pin',
             label: getSession().isPinned ? tr('thread.actions.unpin') : tr('thread.actions.pin'),
             icon: 'pin',
+            symbol: getSession().isPinned ? 'pin.slash' : 'pin',
             onSelect: () => {
               void togglePinSession(getSession().id)
             }
@@ -202,6 +205,7 @@ export function Sidebar() {
             id: 'rename',
             label: tr('thread.actions.rename'),
             icon: 'pencil',
+            symbol: 'pencil',
             onSelect: () => {
               renameTarget.set(getSession())
               renameDraft.set(getSession().title)
@@ -211,6 +215,7 @@ export function Sidebar() {
             id: 'delete',
             label: tr('thread.actions.delete'),
             icon: 'trash-2',
+            symbol: 'trash',
             destructive: true,
             separatorBefore: true,
             onSelect: () => deleteTarget.set(getSession())
@@ -223,8 +228,13 @@ export function Sidebar() {
           onPress={() => handleSelectSession(getSession())}
           class={
             isActive()
-              ? 'w-full flex-row items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-sidebar-border bg-card transition-colors duration-150 mb-0.5'
-              : 'w-full flex-row items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-transparent transition-colors duration-150 hover:bg-sidebar-accent mb-0.5'
+              ? nativeMaterialEnabled()
+                ? 'w-full flex-row items-center justify-between gap-2 px-2.5 py-2 rounded-lg border transition-colors duration-150 mb-0.5'
+                : 'w-full flex-row items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-sidebar-border bg-card transition-colors duration-150 mb-0.5'
+              : 'w-full flex-row items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-transparent transition-colors duration-150 hover:bg-sidebar-accent/70 mb-0.5'
+          }
+          style={
+            isActive() ? nativeSidebarActiveItemStyle() : { borderCurve: 'continuous' as const }
           }
         >
           <Text
@@ -252,7 +262,10 @@ export function Sidebar() {
   }
 
   return (
-    <View class="flex-1 bg-sidebar">
+    <View
+      class={nativeMaterialEnabled() ? 'flex-1' : 'flex-1 bg-sidebar'}
+      style={nativeMaterialEnabled() ? { backgroundColor: 'transparent' } : undefined}
+    >
       <If when={!sidebarOpen()}>
         <View class="flex-1 items-center px-1.5 py-1 gap-1.5">
           <BaseButton
@@ -400,7 +413,16 @@ export function Sidebar() {
             <BaseButton
               testID="sidebar-new-chat-btn"
               onPress={() => handleStartNewThread()}
-              class="h-9 w-full flex-row items-center gap-2 px-2.5 rounded-lg border border-input/70 bg-card hover:bg-accent"
+              class={
+                nativeMaterialEnabled()
+                  ? 'h-9 w-full flex-row items-center gap-2 px-2.5 rounded-lg border hover:opacity-90'
+                  : 'h-9 w-full flex-row items-center gap-2 px-2.5 rounded-lg border border-input/70 bg-card hover:bg-accent'
+              }
+              style={
+                nativeMaterialEnabled()
+                  ? nativeSidebarActiveItemStyle()
+                  : { borderCurve: 'continuous' as const }
+              }
             >
               <Icon name="square-pen" size={15} color={token('foreground')} />
               <Text class="text-sm font-medium text-foreground">{tr('common.newChat')}</Text>
@@ -625,87 +647,120 @@ export function Sidebar() {
                               </View>
                             }
                           >
-                            <View class="group flex-row items-center justify-between gap-1 px-1.5 py-1 rounded-md transition-colors duration-150 hover:bg-sidebar-accent">
-                              <BaseButton
-                                testID={`sidebar-workspace-row-${group().name}`}
-                                onPress={() =>
-                                  toggleWorkspaceGroup(
-                                    group().path,
-                                    group().sessions.length,
-                                    group().sessionCount
-                                  )
+                            <ContextMenu
+                              items={[
+                                {
+                                  id: 'new-in-workspace',
+                                  label: tr('common.newChat'),
+                                  icon: 'plus',
+                                  symbol: 'plus.bubble',
+                                  onSelect: () => handleStartNewThread(group().path)
+                                },
+                                {
+                                  id: 'open-folder',
+                                  label: tr('chat.sidebar.openWorkspaceFolder'),
+                                  icon: 'folder-open',
+                                  symbol: 'folder',
+                                  onSelect: () => void openWorkspaceDirectory(group().path)
+                                },
+                                {
+                                  id: 'manage',
+                                  label: tr('chat.sidebar.manageWorkspaces'),
+                                  icon: 'settings',
+                                  symbol: 'gearshape',
+                                  separatorBefore: true,
+                                  onSelect: () => openSettingsSection('environments')
                                 }
-                                class="flex-1 flex-row items-center gap-2 py-0.5 px-1"
+                              ]}
+                            >
+                              <View
+                                class="group flex-row items-center justify-between gap-1 px-1.5 py-1 rounded-md transition-colors duration-150 hover:bg-sidebar-accent/70"
+                                style={{ borderCurve: 'continuous' }}
                               >
-                                <Icon name="folder" size={15} color={token('muted-foreground')} />
-                                <Text class="text-xs font-medium text-muted-foreground flex-1 truncate">
-                                  {group().name}
-                                </Text>
-                                <If when={!group().exists}>
-                                  <Icon name="circle-alert" size={13} color={token('warning')} />
-                                </If>
-                              </BaseButton>
-                              <If when={group().exists}>
                                 <BaseButton
-                                  testID={`sidebar-workspace-new-${group().name}`}
-                                  accessibilityLabel={tr('common.newChat')}
-                                  tooltip={
-                                    <BaseTooltip
-                                      placement="top"
-                                      class="rounded-md bg-popover border border-border px-2 py-1"
-                                    >
-                                      <Text class="text-xs text-popover-foreground">
-                                        {tr('common.newChat')}
-                                      </Text>
-                                    </BaseTooltip>
+                                  testID={`sidebar-workspace-row-${group().name}`}
+                                  onPress={() =>
+                                    toggleWorkspaceGroup(
+                                      group().path,
+                                      group().sessions.length,
+                                      group().sessionCount
+                                    )
                                   }
-                                  onPress={() => handleStartNewThread(group().path)}
-                                  class={
-                                    isEmptyWorkspace()
-                                      ? 'h-6 w-6 rounded-md items-center justify-center transition-all duration-150 hover:bg-accent opacity-100'
-                                      : 'h-6 w-6 rounded-md items-center justify-center transition-all duration-150 hover:bg-accent opacity-60 hover:opacity-100 group-hover:opacity-100 focus-visible:opacity-100'
-                                  }
+                                  class="flex-1 flex-row items-center gap-2 py-0.5 px-1"
                                 >
-                                  <Icon name="plus" size={13} color={token('muted-foreground')} />
+                                  <Icon name="folder" size={15} color={token('muted-foreground')} />
+                                  <Text class="text-xs font-medium text-muted-foreground flex-1 truncate">
+                                    {group().name}
+                                  </Text>
+                                  <If when={!group().exists}>
+                                    <Icon name="circle-alert" size={13} color={token('warning')} />
+                                  </If>
                                 </BaseButton>
-                              </If>
-                              <DropdownMenu
-                                align="end"
-                                items={[
-                                  {
-                                    id: 'new-in-workspace',
-                                    label: tr('common.newChat'),
-                                    icon: 'plus',
-                                    onSelect: () => handleStartNewThread(group().path)
-                                  },
-                                  {
-                                    id: 'open-folder',
-                                    label: tr('chat.sidebar.openWorkspaceFolder'),
-                                    icon: 'folder-open',
-                                    onSelect: () => void openWorkspaceDirectory(group().path)
-                                  },
-                                  {
-                                    id: 'manage',
-                                    label: tr('chat.sidebar.manageWorkspaces'),
-                                    icon: 'settings',
-                                    separatorBefore: true,
-                                    onSelect: () => openSettingsSection('environments')
-                                  }
-                                ]}
-                                trigger={
-                                  <View
-                                    accessibilityLabel={tr('chat.sidebar.projectGroupActions')}
-                                    class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
+                                <If when={group().exists}>
+                                  <BaseButton
+                                    testID={`sidebar-workspace-new-${group().name}`}
+                                    accessibilityLabel={tr('common.newChat')}
+                                    tooltip={
+                                      <BaseTooltip
+                                        placement="top"
+                                        class="rounded-md bg-popover border border-border px-2 py-1"
+                                      >
+                                        <Text class="text-xs text-popover-foreground">
+                                          {tr('common.newChat')}
+                                        </Text>
+                                      </BaseTooltip>
+                                    }
+                                    onPress={() => handleStartNewThread(group().path)}
+                                    class={
+                                      isEmptyWorkspace()
+                                        ? 'h-6 w-6 rounded-md items-center justify-center transition-all duration-150 hover:bg-accent opacity-100'
+                                        : 'h-6 w-6 rounded-md items-center justify-center transition-all duration-150 hover:bg-accent opacity-60 hover:opacity-100 group-hover:opacity-100 focus-visible:opacity-100'
+                                    }
                                   >
-                                    <Icon
-                                      name="more-horizontal"
-                                      size={14}
-                                      color={token('muted-foreground')}
-                                    />
-                                  </View>
-                                }
-                              />
-                            </View>
+                                    <Icon name="plus" size={13} color={token('muted-foreground')} />
+                                  </BaseButton>
+                                </If>
+                                <DropdownMenu
+                                  align="end"
+                                  items={[
+                                    {
+                                      id: 'new-in-workspace',
+                                      label: tr('common.newChat'),
+                                      icon: 'plus',
+                                      symbol: 'plus.bubble',
+                                      onSelect: () => handleStartNewThread(group().path)
+                                    },
+                                    {
+                                      id: 'open-folder',
+                                      label: tr('chat.sidebar.openWorkspaceFolder'),
+                                      icon: 'folder-open',
+                                      symbol: 'folder',
+                                      onSelect: () => void openWorkspaceDirectory(group().path)
+                                    },
+                                    {
+                                      id: 'manage',
+                                      label: tr('chat.sidebar.manageWorkspaces'),
+                                      icon: 'settings',
+                                      symbol: 'gearshape',
+                                      separatorBefore: true,
+                                      onSelect: () => openSettingsSection('environments')
+                                    }
+                                  ]}
+                                  trigger={
+                                    <View
+                                      accessibilityLabel={tr('chat.sidebar.projectGroupActions')}
+                                      class="h-6 w-6 rounded-md items-center justify-center transition-colors duration-150 hover:bg-accent"
+                                    >
+                                      <Icon
+                                        name="more-horizontal"
+                                        size={14}
+                                        color={token('muted-foreground')}
+                                      />
+                                    </View>
+                                  }
+                                />
+                              </View>
+                            </ContextMenu>
                           </Collapsible>
                         </View>
                       )
@@ -778,8 +833,15 @@ export function Sidebar() {
               onPress={() => pluginsHubOpen.set(true)}
               class={
                 pluginsHubOpen()
-                  ? 'h-8 w-full flex-row items-center gap-2.5 px-2 rounded-md border border-sidebar-border bg-card'
-                  : 'h-8 w-full flex-row items-center gap-2.5 px-2 rounded-md hover:bg-sidebar-accent'
+                  ? nativeMaterialEnabled()
+                    ? 'h-8 w-full flex-row items-center gap-2.5 px-2 rounded-md border'
+                    : 'h-8 w-full flex-row items-center gap-2.5 px-2 rounded-md border border-sidebar-border bg-card'
+                  : 'h-8 w-full flex-row items-center gap-2.5 px-2 rounded-md hover:bg-sidebar-accent/70'
+              }
+              style={
+                pluginsHubOpen()
+                  ? nativeSidebarActiveItemStyle()
+                  : { borderCurve: 'continuous' as const }
               }
             >
               <Icon name="blocks" size={15} color={token('foreground')} />

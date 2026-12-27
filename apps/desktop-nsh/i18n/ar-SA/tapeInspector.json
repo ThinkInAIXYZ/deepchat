@@ -1,5 +1,5 @@
 {
-  "title": "مفتش الخط الزمني",
+  "title": "مفتش التتبع",
   "actions": {
     "apply": "تطبيق",
     "expand": "توسيع",
@@ -9,10 +9,13 @@
     "loadMore": "تحميل المزيد",
     "loadEvidence": "تحميل المزيد من طلبات النموذج",
     "loadMatchingEntries": "تحميل المدخلات المطابقة",
-    "openSession": "فتح مفتش الخط الزمني",
-    "openMessage": "فتح في مفتش الخط الزمني",
+    "openSession": "فتح مفتش التتبع",
+    "openMessage": "فتح في مفتش التتبع",
     "pause": "إيقاف مؤقت للتحديثات المباشرة",
-    "resume": "استئناف التحديثات المباشرة"
+    "resume": "استئناف التحديثات المباشرة",
+    "loadEarlier": "تحميل الأقدم",
+    "exportTrace": "تصدير التتبع",
+    "messageTrace": "تتبع الرسالة"
   },
   "columns": {
     "name": "الاسم",
@@ -30,7 +33,11 @@
   "filters": {
     "title": "المرشّحات",
     "allFamilies": "كل العائلات",
-    "errorsOnly": "الأخطاء فقط"
+    "errorsOnly": "الأخطاء فقط",
+    "all": "الكل",
+    "context": "السياق",
+    "event": "حدث",
+    "anchor": "مرساة"
   },
   "groups": {
     "run": "عملية التنفيذ",
@@ -113,7 +120,8 @@
     "matchingEntriesUnavailable": "استخدم ترتيب الخط الزمني وامسح مرشّحات المدخلات لتحميل السجل المطابق",
     "live": "مباشر",
     "paused": "متوقف مؤقتًا",
-    "liveUnavailable": "التحديثات المباشرة غير متاحة"
+    "liveUnavailable": "التحديثات المباشرة غير متاحة",
+    "traceExported": "تم تصدير تتبع الدعم"
   },
   "waterfall": {
     "sequence": "الموضع في الخط الزمني المحمّل",
@@ -181,5 +189,13 @@
     "load_failed": "تعذّر تحميل بيانات المفتش",
     "detail_failed": "تعذّر تحميل تفاصيل العنصر",
     "record_not_found": "لم يعد العنصر المحدد متاحًا"
+  },
+  "panel": {
+    "summary": "الجلسة: {sessionId} · {count} سجل",
+    "noSessionShort": "لا يوجد",
+    "emptyTitle": "لا توجد سجلات",
+    "emptyDescription": "لا توجد إدخالات تنفيذ تطابق عامل التصفية الحالي لهذه الجلسة.",
+    "noSessionTitle": "لا توجد جلسة نشطة",
+    "noSessionDescription": "افتح محادثة لفحص سجل التنفيذ الخاص بها."
   }
 }

@@ -2088,6 +2088,8 @@
       "loggingEnableDesc": "سيساعدنا تفعيل التسجيل في تشخيص المشكلات وتحسين التطبيق. قد تحتوي ملفات السجل على معلومات حساسة.",
       "loggingEnabled": "تفعيل التسجيل",
       "loggingRestartNotice": "سيؤدي تغيير هذا الإعداد إلى إعادة تشغيل التطبيق. هل تريد المتابعة؟",
+      "nativeMaterialEnabled": "الشفافية الأصلية والزجاج السائل",
+      "nativeMaterialEnabledDesc": "استخدم شفافية النوافذ الأصلية وLiquid Glass للشريط الجانبي ومربع الإدخال والقوائم المنبثقة. أوقفه للعودة إلى الأسطح المصمتة الكلاسيكية.",
       "navigationSearch": "البحث في الإعدادات",
       "navigationSearchEmpty": "لا توجد نتائج مطابقة",
       "notifications": "إشعارات النظام",
@@ -5624,12 +5626,15 @@
       "apply": "تطبيق",
       "collapse": "طي",
       "expand": "توسيع",
+      "exportTrace": "تصدير التتبع",
+      "loadEarlier": "تحميل الأقدم",
       "loadEvidence": "تحميل المزيد من طلبات النموذج",
       "loadMatchingEntries": "تحميل المدخلات المطابقة",
       "loadMore": "تحميل المزيد",
       "loadOlder": "تحميل أحداث الخط الزمني السابقة",
-      "openMessage": "فتح في مفتش الخط الزمني",
-      "openSession": "فتح مفتش الخط الزمني",
+      "messageTrace": "تتبع الرسالة",
+      "openMessage": "فتح في مفتش التتبع",
+      "openSession": "فتح مفتش التتبع",
       "pause": "إيقاف مؤقت للتحديثات المباشرة",
       "refresh": "تحديث",
       "resume": "استئناف التحديثات المباشرة"
@@ -5740,8 +5745,12 @@
       "traceId": "معرّف التتبع"
     },
     "filters": {
+      "all": "الكل",
       "allFamilies": "كل العائلات",
+      "anchor": "مرساة",
+      "context": "السياق",
       "errorsOnly": "الأخطاء فقط",
+      "event": "حدث",
       "title": "المرشّحات"
     },
     "groups": {
@@ -5759,6 +5768,14 @@
       "evidence": "طلب النموذج",
       "group": "مجموعة مشتقة",
       "lane": "مجموعة الطلبات"
+    },
+    "panel": {
+      "emptyDescription": "لا توجد إدخالات تنفيذ تطابق عامل التصفية الحالي لهذه الجلسة.",
+      "emptyTitle": "لا توجد سجلات",
+      "noSessionDescription": "افتح محادثة لفحص سجل التنفيذ الخاص بها.",
+      "noSessionShort": "لا يوجد",
+      "noSessionTitle": "لا توجد جلسة نشطة",
+      "summary": "الجلسة: %{sessionId} · %{count} سجل"
     },
     "search": {
       "loadedLabel": "البحث في أحداث الخط الزمني وطلبات النموذج المحمّلة",
@@ -5784,6 +5801,7 @@
       "timingInconsistent": "حدود التوقيت المسجّلة غير متسقة",
       "timingNotRecorded": "لا يحتوي هذا التسجيل على حدّي التوقيت كليهما",
       "timingPending": "لم تُقترن مدخلات البداية والنهاية",
+      "traceExported": "تم تصدير تتبع الدعم",
       "unknown": "غير معروف"
     },
     "timeline": {
@@ -5798,7 +5816,7 @@
       "title": "نظرة عامة",
       "tools": "الأدوات"
     },
-    "title": "مفتش الخط الزمني",
+    "title": "مفتش التتبع",
     "waterfall": {
       "point": "عنصر نقطة زمنية؛ المدة لا تنطبق",
       "sequence": "الموضع في الخط الزمني المحمّل"
@@ -5929,7 +5947,7 @@
     "loading": "جارٍ التحميل...",
     "manifestHash": "تجزئة البيان",
     "manifestUnavailable": "لا يوجد بيان عرض",
-    "manifestUnavailableDesc": "ليس لهذه الرسالة بيان عرض محفوظ في الشريط (Tape).",
+    "manifestUnavailableDesc": "ليس لهذه الرسالة بيان عرض محفوظ في سجل التتبع.",
     "mayNotMatch": "ملاحظة: أُعيد بناء هذه المعاينة من إعدادات المحادثة الحالية، وقد لا تطابق معاملات الطلب الفعلية تمامًا",
     "messageId": "معرّف الرسالة",
     "model": "النموذج",
@@ -6002,6 +6020,30 @@
       "title": "تم الإعداد بالكامل!"
     },
     "description": "سنرشدك خلال خطوات الإعداد.",
+    "nsh": {
+      "configureProviders": "إعداد الموفّرين",
+      "coreUnavailable": "بيئة تشغيل Core غير متاحة. يُرجى إعادة الاتصال بـ Core أولاً.",
+      "providerCardDescription": "سجّل الدخول مباشرة عبر ChatGPT OAuth أو قم بإعداد OpenAI أو Anthropic أو Google Gemini أو DeepSeek أو Ollama أو واجهات API المتوافقة مع OpenAI.",
+      "providerCardTitle": "إعداد أول موفّر نماذج لديك",
+      "signInWithChatGpt": "تسجيل الدخول باستخدام ChatGPT",
+      "skipToChat": "التخطي إلى المحادثة",
+      "starterPrompts": {
+        "codeReview": {
+          "prompt": "حلّل بنية مساحة العمل هذه وحدّد أولويات إعادة الهيكلة الأساسية.",
+          "title": "مراجعة تعديل أو قاعدة شيفرة"
+        },
+        "debug": {
+          "prompt": "ساعدني خطوة بخطوة في تشخيص سبب فشل البناء المحلي أو حزمة الاختبارات.",
+          "title": "تشخيص أمر فاشل"
+        },
+        "design": {
+          "prompt": "اكتب مسودة RFC موجزة تغطي الأهداف وثوابت البنية وخطة الإطلاق.",
+          "title": "صياغة تصميم تقني"
+        }
+      },
+      "subtitle": "سجّل الدخول باستخدام ChatGPT أو اربط موفّر نماذج LLM أو استخدم Ollama محليًا لبدء المحادثة.",
+      "tryPrompt": "جرّب المطالبة"
+    },
     "page": {
       "acpDescription": "Claude Code، Codex، Kimi، أو وكيلك الخاص",
       "acpTitle": "إعداد وكيل ACP",

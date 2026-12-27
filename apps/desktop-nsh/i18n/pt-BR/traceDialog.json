@@ -22,11 +22,11 @@
     "execution": "Auditoria de execução"
   },
   "empty": "Sem diagnósticos",
-  "emptyDesc": "Não há rastreamento de requisição, manifesto de visualização do Tape nem auditoria de execução aninhada disponível para esta mensagem",
+  "emptyDesc": "Não há rastreamento de requisição, manifesto de visualização nem auditoria de execução aninhada disponível para esta mensagem",
   "requestUnavailable": "Sem rastreamento de requisição",
   "requestUnavailableDesc": "Esta mensagem não tem rastreamento persistido da requisição ao provedor",
   "manifestUnavailable": "Sem manifesto de visualização",
-  "manifestUnavailableDesc": "Esta mensagem não tem manifesto de visualização do Tape persistido",
+  "manifestUnavailableDesc": "Esta mensagem não tem manifesto de visualização persistido",
   "execution": {
     "empty": "Nenhuma execução aninhada",
     "emptyDesc": "Nenhuma operação programática de ferramenta foi registrada para esta requisição",

@@ -2088,6 +2088,8 @@
       "loggingEnableDesc": "Aktivering af logning hjælper os med at diagnosticere problemer og forbedre appen. Logfiler kan indeholde følsomme oplysninger.",
       "loggingEnabled": "Aktivér logning",
       "loggingRestartNotice": "Denne ændring genstarter applikationen. Vil du fortsætte?",
+      "nativeMaterialEnabled": "Indbygget gennemsigtighed og glas",
+      "nativeMaterialEnabledDesc": "Brug systemets vinduesgennemsigtighed og Liquid Glass til sidebjælke, skrivefelt og popups. Slå fra for klassiske matte overflader.",
       "navigationSearch": "Søg i indstillinger",
       "navigationSearchEmpty": "Ingen matchende resultater",
       "notifications": "Systemmeddelelser",
@@ -5624,12 +5626,15 @@
       "apply": "Apply",
       "collapse": "Collapse",
       "expand": "Expand",
+      "exportTrace": "Eksporter sporing",
+      "loadEarlier": "Indlæs tidligere",
       "loadEvidence": "Load more model requests",
       "loadMatchingEntries": "Load matching Entries",
       "loadMore": "Indlæs flere",
       "loadOlder": "Load earlier timeline events",
-      "openMessage": "Open in Timeline Inspector",
-      "openSession": "Open Timeline Inspector",
+      "messageTrace": "Beskedsporing",
+      "openMessage": "Åbn i sporingsinspektør",
+      "openSession": "Åbn sporingsinspektør",
       "pause": "Pause live updates",
       "refresh": "Refresh",
       "resume": "Resume live updates"
@@ -5691,7 +5696,7 @@
     },
     "evidence": {
       "earlierHint": "These requests have an exact matching Entry outside the loaded range. Load bounded earlier pages to bring them into context.",
-      "earlierSummary": "Matching Entry is earlier in Tape",
+      "earlierSummary": "Matching Entry is earlier in trace history",
       "lanes": {
         "diagnostic": "Diagnostics (%{count})",
         "earlier": "Requests with earlier Entries (%{count})",
@@ -5740,8 +5745,12 @@
       "traceId": "Trace ID"
     },
     "filters": {
+      "all": "Alle",
       "allFamilies": "All families",
+      "anchor": "Anker",
+      "context": "Kontekst",
       "errorsOnly": "Errors only",
+      "event": "Hændelse",
       "title": "Filters"
     },
     "groups": {
@@ -5759,6 +5768,14 @@
       "evidence": "model request",
       "group": "derived group",
       "lane": "request collection"
+    },
+    "panel": {
+      "emptyDescription": "Ingen kørselsposter matcher det aktuelle filter for denne session.",
+      "emptyTitle": "Ingen poster",
+      "noSessionDescription": "Åbn en samtale for at inspicere dens kørselslog.",
+      "noSessionShort": "ingen",
+      "noSessionTitle": "Ingen aktiv session",
+      "summary": "Session: %{sessionId} · %{count} poster"
     },
     "search": {
       "loadedLabel": "Search loaded timeline events and model requests",
@@ -5784,6 +5801,7 @@
       "timingInconsistent": "Recorded timing boundaries are inconsistent",
       "timingNotRecorded": "This recording does not contain both timing boundaries",
       "timingPending": "Start and end Entries not paired",
+      "traceExported": "Supportsporing eksporteret",
       "unknown": "unknown"
     },
     "timeline": {
@@ -5798,7 +5816,7 @@
       "title": "Overview",
       "tools": "Tools"
     },
-    "title": "Timeline Inspector",
+    "title": "Sporingsinspektør",
     "waterfall": {
       "point": "Point-in-time item; duration does not apply",
       "sequence": "Position in the loaded timeline"
@@ -5893,7 +5911,7 @@
     "copySuccess": "Kopieret til udklipsholderen",
     "effectiveMaxTokens": "Effektive maks. tokens",
     "empty": "Ingen diagnostik",
-    "emptyDesc": "Der er ingen anmodningssporing, Tape-visningsmanifest eller revision af indlejrede udførelser for denne besked",
+    "emptyDesc": "Der er ingen anmodningssporing, visningsmanifest eller revision af indlejrede udførelser for denne besked",
     "endpoint": "API-endpoint",
     "entryId": "Post-id",
     "error": "Kunne ikke indlæse",
@@ -5929,7 +5947,7 @@
     "loading": "Indlæser...",
     "manifestHash": "Manifest-hash",
     "manifestUnavailable": "Intet visningsmanifest",
-    "manifestUnavailableDesc": "Denne besked har intet gemt Tape-visningsmanifest",
+    "manifestUnavailableDesc": "Denne besked har intet gemt visningsmanifest",
     "mayNotMatch": "Bemærk: Denne forhåndsvisning er rekonstrueret ud fra de nuværende samtaleindstillinger og matcher muligvis ikke de faktiske anmodningsparametre helt præcist",
     "messageId": "Besked-id",
     "model": "Model",
@@ -6002,6 +6020,30 @@
       "title": "Alt klaret!"
     },
     "description": "Vi guider dig gennem opsætningen.",
+    "nsh": {
+      "configureProviders": "Konfigurer udbydere",
+      "coreUnavailable": "Core-kørselsmiljøet er ikke tilgængeligt. Opret forbindelse til Core igen først.",
+      "providerCardDescription": "Log direkte ind med ChatGPT OAuth eller konfigurer OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama eller OpenAI-kompatible API’er.",
+      "providerCardTitle": "Konfigurer din første modeludbyder",
+      "signInWithChatGpt": "Log ind med ChatGPT",
+      "skipToChat": "Spring over til chat",
+      "starterPrompts": {
+        "codeReview": {
+          "prompt": "Analyser arkitekturen i dette arbejdsområde og fremhæv de vigtigste refaktoreringsprioriteter.",
+          "title": "Gennemgå en diff eller kodebase"
+        },
+        "debug": {
+          "prompt": "Hjælp mig trin for trin med at diagnosticere, hvorfor et lokalt build eller en testpakke fejler.",
+          "title": "Fejlfind en kommando der fejler"
+        },
+        "design": {
+          "prompt": "Skriv et kortfattet RFC om mål, arkitekturinvarianter og udrulningsplan.",
+          "title": "Udarbejd et teknisk design"
+        }
+      },
+      "subtitle": "Log ind med ChatGPT, tilslut en LLM-udbyder, eller brug lokal Ollama for at begynde at chatte.",
+      "tryPrompt": "Prøv prompt"
+    },
     "page": {
       "acpDescription": "Claude Code, Codex, Kimi eller din egen",
       "acpTitle": "Sæt en ACP-agent op",

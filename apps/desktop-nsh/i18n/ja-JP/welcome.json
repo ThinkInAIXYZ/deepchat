@@ -69,5 +69,29 @@
       "openrouter": "OpenRouter"
     },
     "importProviders": "他のエージェントからインポート"
+  },
+  "nsh": {
+    "subtitle": "ChatGPT でサインインするか、LLM プロバイダーを接続、またはローカルの Ollama を使ってチャットを始めましょう。",
+    "providerCardTitle": "最初のモデルプロバイダーを設定",
+    "providerCardDescription": "ChatGPT OAuth で直接サインインするか、OpenAI、Anthropic、Google Gemini、DeepSeek、Ollama、または OpenAI 互換 API を設定してください。",
+    "configureProviders": "プロバイダーを設定",
+    "signInWithChatGpt": "ChatGPT でサインイン",
+    "skipToChat": "スキップしてチャットへ",
+    "tryPrompt": "プロンプトを試す",
+    "coreUnavailable": "コアランタイムが利用できません。先にコアへ再接続してください。",
+    "starterPrompts": {
+      "codeReview": {
+        "title": "差分やコードベースをレビュー",
+        "prompt": "このワークスペースのアーキテクチャを分析し、優先すべきリファクタリング項目を挙げてください。"
+      },
+      "debug": {
+        "title": "失敗したコマンドをデバッグ",
+        "prompt": "ローカルのビルドやテストスイートが失敗する原因を順を追って診断してください。"
+      },
+      "design": {
+        "title": "技術設計書を下書き",
+        "prompt": "目標、アーキテクチャの不変条件、ロールアウト計画をまとめた簡潔な RFC を作成してください。"
+      }
+    }
   }
 }

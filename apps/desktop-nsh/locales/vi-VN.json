@@ -2088,6 +2088,8 @@
       "loggingEnableDesc": "Việc bật ghi nhật ký sẽ giúp chúng tôi chẩn đoán sự cố và cải thiện ứng dụng. Tệp nhật ký có thể chứa thông tin nhạy cảm.",
       "loggingEnabled": "Bật ghi nhật ký",
       "loggingRestartNotice": "Việc thay đổi cài đặt này sẽ khởi động lại ứng dụng. Bạn có muốn tiếp tục không?",
+      "nativeMaterialEnabled": "Độ trong mờ gốc & Liquid Glass",
+      "nativeMaterialEnabledDesc": "Sử dụng độ trong mờ cửa sổ gốc và Liquid Glass cho thanh bên, khung soạn thảo và cửa sổ bật lên. Tắt để dùng bề mặt đặc cổ điển.",
       "navigationSearch": "Tìm kiếm cài đặt",
       "navigationSearchEmpty": "Không có kết quả phù hợp",
       "notifications": "Thông báo hệ thống",
@@ -5624,12 +5626,15 @@
       "apply": "Apply",
       "collapse": "Collapse",
       "expand": "Expand",
+      "exportTrace": "Xuất dấu vết",
+      "loadEarlier": "Tải sớm hơn",
       "loadEvidence": "Load more model requests",
       "loadMatchingEntries": "Load matching Entries",
       "loadMore": "Tải thêm",
       "loadOlder": "Load earlier timeline events",
-      "openMessage": "Open in Timeline Inspector",
-      "openSession": "Open Timeline Inspector",
+      "messageTrace": "Dấu vết tin nhắn",
+      "openMessage": "Mở trong Trình kiểm tra dấu vết",
+      "openSession": "Mở Trình kiểm tra dấu vết",
       "pause": "Pause live updates",
       "refresh": "Refresh",
       "resume": "Resume live updates"
@@ -5691,7 +5696,7 @@
     },
     "evidence": {
       "earlierHint": "These requests have an exact matching Entry outside the loaded range. Load bounded earlier pages to bring them into context.",
-      "earlierSummary": "Matching Entry is earlier in Tape",
+      "earlierSummary": "Matching Entry is earlier in trace history",
       "lanes": {
         "diagnostic": "Diagnostics (%{count})",
         "earlier": "Requests with earlier Entries (%{count})",
@@ -5740,8 +5745,12 @@
       "traceId": "Trace ID"
     },
     "filters": {
+      "all": "Tất cả",
       "allFamilies": "All families",
+      "anchor": "Điểm neo",
+      "context": "Ngữ cảnh",
       "errorsOnly": "Errors only",
+      "event": "Sự kiện",
       "title": "Filters"
     },
     "groups": {
@@ -5759,6 +5768,14 @@
       "evidence": "model request",
       "group": "derived group",
       "lane": "request collection"
+    },
+    "panel": {
+      "emptyDescription": "Không có mục thực thi nào khớp với bộ lọc hiện tại cho phiên này.",
+      "emptyTitle": "Không có bản ghi",
+      "noSessionDescription": "Mở một cuộc trò chuyện để kiểm tra nhật ký thực thi.",
+      "noSessionShort": "không có",
+      "noSessionTitle": "Không có phiên đang hoạt động",
+      "summary": "Phiên: %{sessionId} · %{count} bản ghi"
     },
     "search": {
       "loadedLabel": "Search loaded timeline events and model requests",
@@ -5784,6 +5801,7 @@
       "timingInconsistent": "Recorded timing boundaries are inconsistent",
       "timingNotRecorded": "This recording does not contain both timing boundaries",
       "timingPending": "Start and end Entries not paired",
+      "traceExported": "Đã xuất dấu vết hỗ trợ",
       "unknown": "unknown"
     },
     "timeline": {
@@ -5798,7 +5816,7 @@
       "title": "Overview",
       "tools": "Tools"
     },
-    "title": "Timeline Inspector",
+    "title": "Trình kiểm tra dấu vết",
     "waterfall": {
       "point": "Point-in-time item; duration does not apply",
       "sequence": "Position in the loaded timeline"
@@ -5893,7 +5911,7 @@
     "copySuccess": "Đã sao chép vào bảng nhớ tạm",
     "effectiveMaxTokens": "Số token tối đa hiệu dụng",
     "empty": "Không có chẩn đoán",
-    "emptyDesc": "Không có vết yêu cầu, bản kê chế độ xem Tape hoặc kiểm tra thực thi lồng nhau cho tin nhắn này",
+    "emptyDesc": "Không có vết yêu cầu, bản kê chế độ xem hoặc kiểm tra thực thi lồng nhau cho tin nhắn này",
     "endpoint": "Điểm cuối API",
     "entryId": "ID mục",
     "error": "Không tải được",
@@ -5929,7 +5947,7 @@
     "loading": "Đang tải...",
     "manifestHash": "Hash bản kê",
     "manifestUnavailable": "Không có bản kê chế độ xem",
-    "manifestUnavailableDesc": "Tin nhắn này không có bản kê chế độ xem Tape đã lưu",
+    "manifestUnavailableDesc": "Tin nhắn này không có bản kê chế độ xem đã lưu",
     "mayNotMatch": "Lưu ý: Bản xem trước này được xây dựng lại từ cài đặt cuộc trò chuyện hiện tại và có thể không khớp chính xác với các tham số yêu cầu thực tế",
     "messageId": "ID tin nhắn",
     "model": "người mẫu",
@@ -6002,6 +6020,30 @@
       "title": "Tất cả đã hoàn tất!"
     },
     "description": "Hãy hướng dẫn bạn cách thiết lập.",
+    "nsh": {
+      "configureProviders": "Cấu hình nhà cung cấp",
+      "coreUnavailable": "Môi trường chạy Core hiện không khả dụng. Vui lòng kết nối lại Core trước.",
+      "providerCardDescription": "Đăng nhập trực tiếp bằng ChatGPT OAuth hoặc cấu hình OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama hoặc API tương thích OpenAI.",
+      "providerCardTitle": "Cấu hình nhà cung cấp mô hình đầu tiên",
+      "signInWithChatGpt": "Đăng nhập bằng ChatGPT",
+      "skipToChat": "Bỏ qua để vào trò chuyện",
+      "starterPrompts": {
+        "codeReview": {
+          "prompt": "Phân tích kiến trúc của không gian làm việc này và nêu các ưu tiên tái cấu trúc chính.",
+          "title": "Xem xét diff hoặc mã nguồn"
+        },
+        "debug": {
+          "prompt": "Giúp tôi chẩn đoán từng bước lý do bản dựng cục bộ hoặc bộ kiểm thử đang thất bại.",
+          "title": "Gỡ lỗi lệnh bị thất bại"
+        },
+        "design": {
+          "prompt": "Soạn một bản RFC ngắn gọn gồm mục tiêu, các bất biến kiến trúc và kế hoạch triển khai.",
+          "title": "Soạn thảo thiết kế kỹ thuật"
+        }
+      },
+      "subtitle": "Đăng nhập bằng ChatGPT, kết nối nhà cung cấp LLM hoặc dùng Ollama cục bộ để bắt đầu trò chuyện.",
+      "tryPrompt": "Thử gợi ý"
+    },
     "page": {
       "acpDescription": "Claude Code, Codex, Kimi hoặc của riêng bạn",
       "acpTitle": "Thiết lập đại lý ACP",

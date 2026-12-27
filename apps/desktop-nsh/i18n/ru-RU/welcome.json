@@ -69,5 +69,29 @@
       "openrouter": "OpenRouter"
     },
     "importProviders": "Импорт из других агентов"
+  },
+  "nsh": {
+    "subtitle": "Войдите через ChatGPT, подключите провайдера LLM или используйте локальную Ollama, чтобы начать общение.",
+    "providerCardTitle": "Настройте первого провайдера моделей",
+    "providerCardDescription": "Войдите напрямую через ChatGPT OAuth или настройте OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama или OpenAI-совместимые API.",
+    "configureProviders": "Настроить провайдеров",
+    "signInWithChatGpt": "Войти через ChatGPT",
+    "skipToChat": "Перейти в чат",
+    "tryPrompt": "Попробовать промпт",
+    "coreUnavailable": "Среда выполнения Core недоступна. Сначала переподключите Core.",
+    "starterPrompts": {
+      "codeReview": {
+        "title": "Проверить diff или кодовую базу",
+        "prompt": "Проанализируй архитектуру этого рабочего пространства и выдели ключевые приоритеты рефакторинга."
+      },
+      "debug": {
+        "title": "Отладить упавшую команду",
+        "prompt": "Помоги пошагово выяснить, почему падает локальная сборка или набор тестов."
+      },
+      "design": {
+        "title": "Набросать технический дизайн",
+        "prompt": "Составь краткий RFC с целями, архитектурными инвариантами и планом внедрения."
+      }
+    }
   }
 }

@@ -22,11 +22,11 @@
     "execution": "Udførelsesrevision"
   },
   "empty": "Ingen diagnostik",
-  "emptyDesc": "Der er ingen anmodningssporing, Tape-visningsmanifest eller revision af indlejrede udførelser for denne besked",
+  "emptyDesc": "Der er ingen anmodningssporing, visningsmanifest eller revision af indlejrede udførelser for denne besked",
   "requestUnavailable": "Ingen anmodningssporing",
   "requestUnavailableDesc": "Denne besked har ingen gemt udbyderanmodningssporing",
   "manifestUnavailable": "Intet visningsmanifest",
-  "manifestUnavailableDesc": "Denne besked har intet gemt Tape-visningsmanifest",
+  "manifestUnavailableDesc": "Denne besked har intet gemt visningsmanifest",
   "execution": {
     "empty": "Ingen indlejrede udførelser",
     "emptyDesc": "Der er ikke registreret nogen programmatisk værktøjsoperation for denne anmodning",

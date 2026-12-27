@@ -68,6 +68,91 @@ interface NpmRegistrySnapshot {
   autoDetectEnabled: boolean
 }
 
+interface BuiltinCredentialSpec {
+  envKey: string
+  aliasKeys?: string[]
+  label: string
+  placeholder: string
+  testTool: string
+  testArgs: Record<string, unknown>
+}
+
+const BUILTIN_CREDENTIAL_SPECS: Record<string, BuiltinCredentialSpec> = {
+  braveSearch: {
+    envKey: 'apiKey',
+    aliasKeys: ['BRAVE_API_KEY'],
+    label: 'Brave Search API Key (env.apiKey)',
+    placeholder: 'BSA...',
+    testTool: 'brave_web_search',
+    testArgs: { query: 'deepchat', count: 1 }
+  },
+  bochaSearch: {
+    envKey: 'apiKey',
+    aliasKeys: ['BOCHA_API_KEY'],
+    label: 'Bocha Search API Key (env.apiKey)',
+    placeholder: 'sk-...',
+    testTool: 'bocha_web_search',
+    testArgs: { query: 'deepchat', count: 1 }
+  },
+  contextSearch: {
+    envKey: 'apiKey',
+    aliasKeys: ['CONTEXT_API_KEY'],
+    label: 'Context Search API Key (env.apiKey)',
+    placeholder: 'ctx_...',
+    testTool: 'context_web_search',
+    testArgs: { query: 'deepchat' }
+  },
+  'deepchat-inmemory/deep-research-server': {
+    envKey: 'BOCHA_API_KEY',
+    aliasKeys: ['apiKey'],
+    label: 'Deep Research API Key (env.BOCHA_API_KEY)',
+    placeholder: 'sk-...',
+    testTool: 'deep_research',
+    testArgs: { query: 'deepchat', count: 1 }
+  }
+}
+
+function isPlaceholderApiKey(raw: unknown): boolean {
+  if (typeof raw !== 'string') return true
+  const trimmed = raw.trim()
+  if (!trimmed) return true
+  const lower = trimmed.toLowerCase()
+  return (
+    lower.startsWith('your_') ||
+    lower.startsWith('your-') ||
+    lower === 'placeholder' ||
+    lower === 'changeme' ||
+    lower === 'change-me' ||
+    lower === 'replace_me' ||
+    lower === 'replace-me' ||
+    lower === 'xxx' ||
+    lower === 'api_key' ||
+    lower === 'apikey' ||
+    lower === '<api_key>' ||
+    lower === '<your_api_key>'
+  )
+}
+
+function readConfiguredBuiltinKey(
+  env: Record<string, unknown> | undefined,
+  spec: BuiltinCredentialSpec
+): string {
+  if (!env) return ''
+  for (const key of [spec.envKey, ...(spec.aliasKeys ?? [])]) {
+    const val = env[key]
+    if (typeof val === 'string' && !isPlaceholderApiKey(val)) {
+      return val.trim()
+    }
+  }
+  return ''
+}
+
+function redactSecretFromMessage(message: string, secret: string): string {
+  const trimmed = secret.trim()
+  if (!trimmed || trimmed.length < 4) return message
+  return message.split(trimmed).join('[redacted]')
+}
+
 const FALLBACK_SERVERS: McpServerItem[] = [
   {
     name: 'filesystem-local',
@@ -136,6 +221,10 @@ export function McpSettingsPage() {
   const formAuthIssuer = signal('')
   const formAuthProtectedResource = signal('')
   const formAuthClientMetadataUrl = signal('')
+  const formBuiltinApiKey = signal('')
+  const formBuiltinKeyConfigured = signal(false)
+  const builtinVerifyBusy = signal(false)
+  const builtinVerifyResult = signal<{ ok: boolean; message: string } | null>(null)
   const formError = signal<string | null>(null)
   const saving = signal(false)
 
@@ -210,6 +299,19 @@ export function McpSettingsPage() {
     formAuthIssuer.set(cfg.authorization?.authorizationServerIssuer ?? '')
     formAuthProtectedResource.set(cfg.authorization?.protectedResourceUrl ?? '')
     formAuthClientMetadataUrl.set(cfg.authorization?.clientMetadataUrl ?? '')
+    const credSpec = BUILTIN_CREDENTIAL_SPECS[item.name]
+    if (credSpec) {
+      const configuredKey = readConfiguredBuiltinKey(
+        cfg.env as Record<string, unknown> | undefined,
+        credSpec
+      )
+      formBuiltinApiKey.set(configuredKey)
+      formBuiltinKeyConfigured.set(configuredKey.length > 0)
+    } else {
+      formBuiltinApiKey.set('')
+      formBuiltinKeyConfigured.set(false)
+    }
+    builtinVerifyResult.set(null)
     formError.set(null)
     toolResult.set(null)
     promptResult.set(null)
@@ -267,14 +369,20 @@ export function McpSettingsPage() {
           const rec = cfg as MCPServerConfig & { managedByPlugin?: boolean }
           return !(rec.ownerPluginId || rec.source === 'plugin' || rec.managedByPlugin)
         })
-        .map(([name, cfg]) => ({
-          name,
-          config: cfg,
-          running: runningNames.has(name),
-          isBuiltIn:
-            cfg.type === 'inmemory' || cfg.source === 'deepchat' || cfg.source === 'builtin',
-          isManaged: cfg.source === 'deepchat' || cfg.source === 'builtin'
-        }))
+        .map(([name, cfg]) => {
+          const rec = cfg as MCPServerConfig & { managedByPlugin?: boolean }
+          const isPluginManaged = Boolean(
+            rec.ownerPluginId || rec.source === 'plugin' || rec.managedByPlugin
+          )
+          return {
+            name,
+            config: cfg,
+            running: runningNames.has(name),
+            isBuiltIn:
+              cfg.type === 'inmemory' || cfg.source === 'deepchat' || cfg.source === 'builtin',
+            isManaged: isPluginManaged
+          }
+        })
         .sort((a, b) => {
           if (a.running !== b.running) return a.running ? -1 : 1
           const aEnabled = a.config.enabled !== false
@@ -420,6 +528,13 @@ export function McpSettingsPage() {
   }
 
   const isSelectedReadOnly = () => Boolean(selectedItem()?.isManaged)
+  const isSelectedBuiltIn = () => Boolean(selectedItem()?.isBuiltIn)
+  const isSelectedIdentityLocked = () => isSelectedReadOnly() || isSelectedBuiltIn()
+  const selectedCredentialSpec = () => {
+    const item = selectedItem()
+    if (!item || !item.isBuiltIn) return null
+    return BUILTIN_CREDENTIAL_SPECS[item.name] ?? null
+  }
   const isBuildInFileSystem = () =>
     formType() === 'inmemory' && selectedName() === 'buildInFileSystem'
   const isRemoteType = () => formType() === 'http' || formType() === 'sse'
@@ -493,32 +608,102 @@ export function McpSettingsPage() {
     }
   }
 
-  const handleSaveServer = async () => {
+  const handleSaveServer = async (): Promise<boolean> => {
     const item = selectedItem()
-    if (!item || item.isManaged) return
+    if (!item || item.isManaged) return false
     formError.set(null)
+
+    const credSpec = item.isBuiltIn ? (BUILTIN_CREDENTIAL_SPECS[item.name] ?? null) : null
+    if (item.isBuiltIn) {
+      let nextEnv: Record<string, unknown>
+      if (credSpec) {
+        const draftKey = formBuiltinApiKey().trim()
+        if (draftKey && isPlaceholderApiKey(draftKey)) {
+          formError.set(
+            `Invalid API key: replace placeholder value with a real key for env.${credSpec.envKey}.`
+          )
+          return false
+        }
+        if (draftKey && /\s/.test(draftKey)) {
+          formError.set(`Invalid API key: env.${credSpec.envKey} must not contain whitespace.`)
+          return false
+        }
+        const existingEnv =
+          item.config.env && typeof item.config.env === 'object' ? { ...item.config.env } : {}
+        for (const aliasKey of credSpec.aliasKeys ?? []) {
+          delete existingEnv[aliasKey]
+        }
+        existingEnv[credSpec.envKey] = draftKey
+        nextEnv = existingEnv
+      } else {
+        const parsedEnv = parseEnvJson(formEnvJson())
+        if (!parsedEnv.valid) {
+          formError.set(tr('settings.mcp.serverForm.envInvalid'))
+          return false
+        }
+        nextEnv = parsedEnv.env
+      }
+
+      const nextConfig: Partial<MCPServerConfig> = {
+        icons: formIcon().trim() || '🔌',
+        descriptions: formDescriptions().trim(),
+        enabled: item.config.enabled,
+        env: nextEnv
+      }
+      if (isBuildInFileSystem()) {
+        nextConfig.args = formFolders().filter((f) => f.trim().length > 0)
+      }
+
+      saving.set(true)
+      try {
+        if (coreStatus().state === 'ready') {
+          await createMcpClient().updateMcpServer(item.name, nextConfig)
+          await refreshMcp(item.name)
+        } else {
+          servers.update((list) =>
+            list.map((s) =>
+              s.name === item.name ? { ...s, config: { ...s.config, ...nextConfig } } : s
+            )
+          )
+          if (credSpec) {
+            const savedKey = String(nextEnv[credSpec.envKey] ?? '')
+            formBuiltinApiKey.set(savedKey)
+            formBuiltinKeyConfigured.set(savedKey.length > 0)
+          }
+        }
+        markSettingsDirty(false)
+        pushToast({ title: tr('settings.mcp.saveSuccess'), tone: 'success', durationMs: 2000 })
+        return true
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : tr('settings.mcp.saveFailed')
+        formError.set(credSpec ? redactSecretFromMessage(msg, formBuiltinApiKey()) : msg)
+        return false
+      } finally {
+        saving.set(false)
+      }
+    }
 
     const type = formType()
     const remote = type === 'http' || type === 'sse'
     if (remote && !formBaseUrl().trim()) {
       formError.set(tr('settings.mcp.serverForm.baseUrlPlaceholder'))
-      return
+      return false
     }
     if (!remote && type === 'stdio' && !formCommand().trim()) {
       formError.set(tr('settings.mcp.serverForm.commandRequired'))
-      return
+      return false
     }
 
     const parsedEnv = parseEnvJson(formEnvJson())
     if (!remote && !parsedEnv.valid) {
       formError.set(tr('settings.mcp.serverForm.envInvalid'))
-      return
+      return false
     }
 
     const parsedHeaders = parseKeyValueHeaders(formCustomHeaders())
     if (remote && !parsedHeaders.valid) {
       formError.set(tr('settings.mcp.serverForm.invalidKeyValueFormat'))
-      return
+      return false
     }
 
     const nextArgs = isBuildInFileSystem()
@@ -578,10 +763,134 @@ export function McpSettingsPage() {
       }
       markSettingsDirty(false)
       pushToast({ title: tr('settings.mcp.saveSuccess'), tone: 'success', durationMs: 2000 })
+      return true
+    } catch (error) {
+      formError.set(error instanceof Error ? error.message : tr('settings.mcp.saveFailed'))
+      return false
+    } finally {
+      saving.set(false)
+    }
+  }
+
+  const handleClearBuiltinKey = async () => {
+    const item = selectedItem()
+    const spec = selectedCredentialSpec()
+    if (!item || !spec) return
+    formError.set(null)
+    builtinVerifyResult.set(null)
+    const nextEnv =
+      item.config.env && typeof item.config.env === 'object' ? { ...item.config.env } : {}
+    for (const aliasKey of spec.aliasKeys ?? []) {
+      delete nextEnv[aliasKey]
+    }
+    nextEnv[spec.envKey] = ''
+
+    saving.set(true)
+    try {
+      if (coreStatus().state === 'ready') {
+        await createMcpClient().updateMcpServer(item.name, { env: nextEnv })
+        await refreshMcp(item.name)
+      } else {
+        servers.update((list) =>
+          list.map((s) =>
+            s.name === item.name ? { ...s, config: { ...s.config, env: nextEnv } } : s
+          )
+        )
+      }
+      formBuiltinApiKey.set('')
+      formBuiltinKeyConfigured.set(false)
+      markSettingsDirty(false)
+      pushToast({ title: tr('settings.mcp.saveSuccess'), tone: 'info', durationMs: 2000 })
     } catch (error) {
       formError.set(error instanceof Error ? error.message : tr('settings.mcp.saveFailed'))
     } finally {
       saving.set(false)
+    }
+  }
+
+  const handleVerifyBuiltinSearch = async () => {
+    const item = selectedItem()
+    const spec = selectedCredentialSpec()
+    if (!item || !spec) return
+    builtinVerifyResult.set(null)
+
+    const draftKey = formBuiltinApiKey().trim()
+    const savedKey = readConfiguredBuiltinKey(
+      item.config.env as Record<string, unknown> | undefined,
+      spec
+    )
+    if (draftKey !== savedKey) {
+      const savedOk = await handleSaveServer()
+      if (!savedOk) return
+    }
+
+    const activeKey = formBuiltinApiKey().trim()
+    if (!activeKey || isPlaceholderApiKey(activeKey)) {
+      builtinVerifyResult.set({
+        ok: false,
+        message: `API key required (env.${spec.envKey})`
+      })
+      return
+    }
+
+    if (coreStatus().state !== 'ready') {
+      builtinVerifyResult.set({
+        ok: false,
+        message: tr('common.error.operationFailed')
+      })
+      return
+    }
+
+    builtinVerifyBusy.set(true)
+    let startedTemporarily = false
+    try {
+      const client = createMcpClient()
+      const current = selectedItem()
+      if (current && !current.running) {
+        await client.startServer(item.name)
+        startedTemporarily = !current.config.enabled
+      }
+      const res = await client.callTool({
+        id: `nsh-verify-${Date.now()}`,
+        type: 'function',
+        function: {
+          name: spec.testTool,
+          arguments: JSON.stringify(spec.testArgs)
+        },
+        server: {
+          name: item.name,
+          icons: item.config.icons || '',
+          description: item.config.descriptions || ''
+        }
+      })
+      const isErr = Boolean(
+        res && typeof res === 'object' && 'rawData' in res && res.rawData?.isError
+      )
+      if (isErr) {
+        const text =
+          res && typeof res === 'object' && 'content' in res && typeof res.content === 'string'
+            ? redactSecretFromMessage(res.content, activeKey)
+            : tr('common.error.operationFailed')
+        builtinVerifyResult.set({ ok: false, message: text })
+      } else {
+        builtinVerifyResult.set({
+          ok: true,
+          message: `${tr('settings.mcp.serverForm.credentialConfigured')} (${spec.testTool})`
+        })
+      }
+    } catch (error) {
+      const rawMsg = error instanceof Error ? error.message : String(error)
+      builtinVerifyResult.set({
+        ok: false,
+        message: redactSecretFromMessage(rawMsg, activeKey)
+      })
+    } finally {
+      if (startedTemporarily) {
+        await createMcpClient()
+          .stopServer(item.name)
+          .catch(() => {})
+      }
+      builtinVerifyBusy.set(false)
     }
   }
 
@@ -1333,6 +1642,117 @@ export function McpSettingsPage() {
                                 </View>
                               </If>
 
+                              <If when={selectedCredentialSpec()}>
+                                {(spec) => (
+                                  <SettingsSectionCard
+                                    title={tr('settings.knowledgeBase.apiKey')}
+                                    action={
+                                      <Badge
+                                        label={
+                                          formBuiltinKeyConfigured()
+                                            ? tr('settings.mcp.serverForm.credentialConfigured')
+                                            : `API key required (env.${spec().envKey})`
+                                        }
+                                        variant={formBuiltinKeyConfigured() ? 'success' : 'warning'}
+                                      />
+                                    }
+                                  >
+                                    <If when={!formBuiltinKeyConfigured()}>
+                                      <View
+                                        testID="mcp-builtin-apikey-missing-hint"
+                                        class="rounded-md border border-warning bg-muted/40 px-3 py-2 flex-row items-center gap-2"
+                                      >
+                                        <Icon
+                                          name="alert-triangle"
+                                          size={14}
+                                          color={token('warning')}
+                                        />
+                                        <Text class="text-xs text-foreground flex-1">
+                                          {`API key required (env.${spec().envKey})`}
+                                        </Text>
+                                      </View>
+                                    </If>
+
+                                    <Input
+                                      testID="mcp-builtin-apikey-input"
+                                      label={spec().label}
+                                      value={formBuiltinApiKey()}
+                                      placeholder={spec().placeholder}
+                                      masked
+                                      onChange={(v) => {
+                                        formBuiltinApiKey.set(v)
+                                        builtinVerifyResult.set(null)
+                                        markSettingsDirty(true)
+                                      }}
+                                    />
+
+                                    <View class="flex-row items-center gap-2 flex-wrap">
+                                      <Button
+                                        testID="mcp-builtin-apikey-save-btn"
+                                        variant="primary"
+                                        size="sm"
+                                        icon="save"
+                                        label={tr('common.save')}
+                                        loading={saving()}
+                                        onPress={() => void handleSaveServer()}
+                                      />
+                                      <Button
+                                        testID="mcp-builtin-apikey-test-btn"
+                                        variant="outline"
+                                        size="sm"
+                                        icon="play"
+                                        label={tr('settings.provider.verifyKey')}
+                                        loading={builtinVerifyBusy()}
+                                        onPress={() => void handleVerifyBuiltinSearch()}
+                                      />
+                                      <Button
+                                        testID="mcp-builtin-apikey-clear-btn"
+                                        variant="ghost"
+                                        size="sm"
+                                        icon="x"
+                                        label={tr('common.clear')}
+                                        disabled={
+                                          saving() ||
+                                          (!formBuiltinKeyConfigured() &&
+                                            !formBuiltinApiKey().trim())
+                                        }
+                                        onPress={() => void handleClearBuiltinKey()}
+                                      />
+                                    </View>
+
+                                    <If when={builtinVerifyResult()}>
+                                      {(res) => (
+                                        <View
+                                          testID="mcp-builtin-apikey-verify-result"
+                                          class={
+                                            res().ok
+                                              ? 'rounded-md border border-success bg-muted/30 px-3 py-2 flex-row items-center gap-2'
+                                              : 'rounded-md border border-destructive bg-card px-3 py-2 flex-row items-center gap-2'
+                                          }
+                                        >
+                                          <Icon
+                                            name={res().ok ? 'check-circle-2' : 'alert-circle'}
+                                            size={14}
+                                            color={
+                                              res().ok ? token('success') : token('destructive')
+                                            }
+                                          />
+                                          <Text
+                                            class={
+                                              res().ok
+                                                ? 'text-xs text-foreground flex-1'
+                                                : 'text-xs text-destructive flex-1'
+                                            }
+                                          >
+                                            {res().message}
+                                          </Text>
+                                        </View>
+                                      )}
+                                    </If>
+                                  </SettingsSectionCard>
+                                )}
+                              </If>
+
                               <SettingsSectionCard
                                 title={tr('settings.mcp.editServerDialog.title')}
                               >
@@ -1371,7 +1791,7 @@ export function McpSettingsPage() {
                                 <Select
                                   label={tr('settings.mcp.serverForm.type')}
                                   value={formType()}
-                                  disabled={isSelectedReadOnly() || formType() === 'inmemory'}
+                                  disabled={isSelectedIdentityLocked() || formType() === 'inmemory'}
                                   items={[
                                     {
                                       value: 'stdio',
@@ -1398,13 +1818,13 @@ export function McpSettingsPage() {
 
                               <If when={!isRemoteType()}>
                                 <SettingsSectionCard title={tr('settings.mcp.localProcess')}>
-                                  <If when={formType() === 'stdio'}>
+                                  <If when={formType() === 'stdio' || isSelectedBuiltIn()}>
                                     <Input
                                       testID="mcp-detail-command-input"
                                       label={tr('settings.mcp.serverForm.command')}
                                       value={formCommand()}
                                       placeholder={tr('settings.mcp.serverForm.commandPlaceholder')}
-                                      readonly={isSelectedReadOnly()}
+                                      readonly={isSelectedIdentityLocked()}
                                       onChange={(v) => {
                                         formCommand.set(v)
                                         markSettingsDirty(true)
@@ -1455,13 +1875,13 @@ export function McpSettingsPage() {
                                     </View>
                                   </If>
 
-                                  <If when={!isBuildInFileSystem()}>
+                                  <If when={!isBuildInFileSystem() && !isSelectedBuiltIn()}>
                                     <TextArea
                                       testID="mcp-detail-args-input"
                                       label={tr('settings.mcp.serverForm.args')}
                                       value={formArgsText()}
                                       placeholder={tr('settings.mcp.serverForm.argsPlaceholder')}
-                                      readonly={isSelectedReadOnly()}
+                                      readonly={isSelectedIdentityLocked()}
                                       minHeight={84}
                                       onChange={(v) => {
                                         formArgsText.set(v)
@@ -1470,18 +1890,20 @@ export function McpSettingsPage() {
                                     />
                                   </If>
 
-                                  <TextArea
-                                    testID="mcp-detail-env-input"
-                                    label={tr('settings.mcp.serverForm.env')}
-                                    value={formEnvJson()}
-                                    placeholder={tr('settings.mcp.serverForm.envPlaceholder')}
-                                    readonly={isSelectedReadOnly()}
-                                    minHeight={92}
-                                    onChange={(v) => {
-                                      formEnvJson.set(v)
-                                      markSettingsDirty(true)
-                                    }}
-                                  />
+                                  <If when={!selectedCredentialSpec()}>
+                                    <TextArea
+                                      testID="mcp-detail-env-input"
+                                      label={tr('settings.mcp.serverForm.env')}
+                                      value={formEnvJson()}
+                                      placeholder={tr('settings.mcp.serverForm.envPlaceholder')}
+                                      readonly={isSelectedReadOnly()}
+                                      minHeight={92}
+                                      onChange={(v) => {
+                                        formEnvJson.set(v)
+                                        markSettingsDirty(true)
+                                      }}
+                                    />
+                                  </If>
 
                                   <If when={showNpmRegistryField()}>
                                     <Input

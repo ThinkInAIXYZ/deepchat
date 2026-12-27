@@ -20,6 +20,8 @@ import {
   Button as BaseButton,
   Collapsible,
   TextView,
+  type TextViewCustomNode,
+  type TextViewInline,
   type TextViewRange,
   type TextViewRef
 } from 'nsh/base'
@@ -621,6 +623,41 @@ const MARKDOWN_EXTENSIONS = [
   { name: 'mermaid', language: 'mermaid' },
   { name: 'infographic', language: 'infographic' }
 ]
+
+function extractInlineNodesText(inlines: TextViewInline[]): string {
+  return inlines
+    .map((inline) => {
+      if (inline.type === 'text' || inline.type === 'keyboard') return inline.text
+      if (inline.type === 'code') return inline.code
+      if (inline.type === 'math') return inline.tex
+      if (inline.type === 'break') return '\n'
+      if (inline.type === 'custom') return extractCustomFenceCode(inline)
+      if ('content' in inline && Array.isArray(inline.content)) {
+        return extractInlineNodesText(inline.content)
+      }
+      return ''
+    })
+    .join('')
+}
+
+/**
+ * NSH 0.10.1+ provides fenced custom block bodies in `node.text` while `node.content`
+ * is an optional inline node array. Preserve exact newlines and indentation, falling
+ * back to legacy string `content` or inline nodes only when `text` is absent (U01).
+ */
+function extractCustomFenceCode(node: TextViewCustomNode): string {
+  if (typeof node.text === 'string') {
+    return node.text
+  }
+  const legacyContent = (node as { content?: unknown }).content
+  if (typeof legacyContent === 'string') {
+    return legacyContent
+  }
+  if (Array.isArray(node.content)) {
+    return extractInlineNodesText(node.content)
+  }
+  return ''
+}
 const STREAMING_MD_OPTIONS = { streaming: true, math: true, alerts: true }
 const FINAL_MD_OPTIONS = { streaming: false, math: true, alerts: true }
 const THINK_STREAMING_MD_OPTIONS = { streaming: true, math: true }
@@ -1252,10 +1289,7 @@ function ContentBlock(props: {
       searchMatches={searchRanges()}
       currentSearchMatch={currentSearchMatch()}
       renderCustom={(node) =>
-        props.renderCustomFence(
-          node.name || 'mermaid',
-          typeof node.content === 'string' ? node.content : ''
-        )
+        props.renderCustomFence(node.name || 'mermaid', extractCustomFenceCode(node))
       }
       selectable
       onLinkPress={(ev) => {

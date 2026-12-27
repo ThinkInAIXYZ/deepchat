@@ -3,6 +3,10 @@ import { shellInfo } from 'nsh/updater'
 import { coreStatus, createConfigClient, createDeviceClient, getHostArch } from '../../../api'
 import { Badge, Button, Select, tr } from '../../../ui'
 import {
+  resolveDefaultUpdateChannel,
+  resolveEffectiveUpdateChannel
+} from '../../updater/UpdateManager'
+import {
   SettingsFieldRow,
   SettingsPageShell,
   SettingsSectionCard
@@ -24,19 +28,19 @@ function readInitialAppVersion(): string {
 
 export function AboutPage() {
   const initialVersion = readInitialAppVersion()
-  const channel = signal<'stable' | 'beta'>(initialVersion.includes('-') ? 'beta' : 'stable')
+  const channel = signal<'stable' | 'beta'>(resolveDefaultUpdateChannel(initialVersion))
   const appVersion = signal<string>(initialVersion)
   let hydrated = false
+  let userSelectedChannel = false
 
   effect(() => {
     const ready = coreStatus().state === 'ready'
     if (ready && !hydrated) {
       hydrated = true
       queueMicrotask(() => {
-        void createConfigClient()
-          .getUpdateChannel()
-          .then((val) => {
-            if (val === 'stable' || val === 'beta') channel.set(val)
+        void resolveEffectiveUpdateChannel(initialVersion)
+          .then((resolved) => {
+            if (!userSelectedChannel) channel.set(resolved)
           })
           .catch(() => {})
         void createDeviceClient()
@@ -100,6 +104,7 @@ export function AboutPage() {
                 ]}
                 onChange={(val) => {
                   const next = (val === 'stable' ? 'stable' : 'beta') as 'stable' | 'beta'
+                  userSelectedChannel = true
                   channel.set(next)
                   if (coreStatus().state === 'ready') {
                     void createConfigClient()

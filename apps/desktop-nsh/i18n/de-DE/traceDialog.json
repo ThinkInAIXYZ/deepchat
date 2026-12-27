@@ -22,11 +22,11 @@
     "execution": "Ausführungsprüfung"
   },
   "empty": "Keine Diagnosedaten",
-  "emptyDesc": "Für diese Nachricht ist kein Anfrage-Trace, Tape-Ansichtsmanifest oder Audit verschachtelter Ausführungen verfügbar",
+  "emptyDesc": "Für diese Nachricht ist kein Anfrage-Trace, Ansichtsmanifest oder Audit verschachtelter Ausführungen verfügbar",
   "requestUnavailable": "Kein Anfrage-Trace",
   "requestUnavailableDesc": "Für diese Nachricht ist kein persistierter Anbieter-Anfrage-Trace vorhanden",
   "manifestUnavailable": "Kein Ansichtsmanifest",
-  "manifestUnavailableDesc": "Für diese Nachricht ist kein persistiertes Tape-Ansichtsmanifest vorhanden",
+  "manifestUnavailableDesc": "Für diese Nachricht ist kein persistiertes Ansichtsmanifest vorhanden",
   "execution": {
     "empty": "Keine verschachtelten Ausführungen",
     "emptyDesc": "Für diese Anfrage wurde kein programmatischer Werkzeugvorgang aufgezeichnet",

@@ -109,7 +109,9 @@
     "defaultModel": {
       "title": "Standardmodel",
       "chatModel": "Standard chatmodel"
-    }
+    },
+    "nativeMaterialEnabled": "Indbygget gennemsigtighed og glas",
+    "nativeMaterialEnabledDesc": "Brug systemets vinduesgennemsigtighed og Liquid Glass til sidebjælke, skrivefelt og popups. Slå fra for klassiske matte overflader."
   },
   "data": {
     "title": "Dataindstillinger",

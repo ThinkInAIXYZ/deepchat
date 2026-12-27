@@ -109,7 +109,9 @@
     "defaultModel": {
       "title": "Default Model",
       "chatModel": "Default Chat Model"
-    }
+    },
+    "nativeMaterialEnabled": "Native vibrancy & glass",
+    "nativeMaterialEnabledDesc": "Use native window translucency and Liquid Glass for the sidebar, composer, and popovers. Turn off for classic solid surfaces."
   },
   "ocr": {
     "description": "Automatically extract text from images when the selected model cannot view them. Recognition stays on this device.",

@@ -2088,6 +2088,8 @@
       "loggingEnableDesc": "로그를 활성화하면 문제 진단 및 애플리케이션 개선에 도움이 됩니다. 로그 파일에는 민감한 정보가 포함될 수 있습니다.",
       "loggingEnabled": "로그 활성화",
       "loggingRestartNotice": "이 설정을 변경하면 프로그램이 재시작됩니다. 계속하시겠습니까?",
+      "nativeMaterialEnabled": "네이티브 반투명 및 Liquid Glass",
+      "nativeMaterialEnabledDesc": "사이드바, 입력창, 팝오버에 네이티브 창 반투명과 Liquid Glass를 사용합니다. 끄면 클래식한 불투명 표면으로 전환됩니다.",
       "navigationSearch": "설정 검색",
       "navigationSearchEmpty": "일치하는 결과가 없습니다",
       "notifications": "시스템 알림",
@@ -5624,12 +5626,15 @@
       "apply": "Apply",
       "collapse": "Collapse",
       "expand": "Expand",
+      "exportTrace": "추적 내보내기",
+      "loadEarlier": "이전 항목 불러오기",
       "loadEvidence": "Load more model requests",
       "loadMatchingEntries": "Load matching Entries",
       "loadMore": "더 불러오기",
       "loadOlder": "Load earlier timeline events",
-      "openMessage": "Open in Timeline Inspector",
-      "openSession": "Open Timeline Inspector",
+      "messageTrace": "메시지 추적",
+      "openMessage": "추적 검사기에서 열기",
+      "openSession": "추적 검사기 열기",
       "pause": "Pause live updates",
       "refresh": "Refresh",
       "resume": "Resume live updates"
@@ -5691,7 +5696,7 @@
     },
     "evidence": {
       "earlierHint": "These requests have an exact matching Entry outside the loaded range. Load bounded earlier pages to bring them into context.",
-      "earlierSummary": "Matching Entry is earlier in Tape",
+      "earlierSummary": "Matching Entry is earlier in trace history",
       "lanes": {
         "diagnostic": "Diagnostics (%{count})",
         "earlier": "Requests with earlier Entries (%{count})",
@@ -5740,8 +5745,12 @@
       "traceId": "Trace ID"
     },
     "filters": {
+      "all": "전체",
       "allFamilies": "All families",
+      "anchor": "앵커",
+      "context": "컨텍스트",
       "errorsOnly": "Errors only",
+      "event": "이벤트",
       "title": "Filters"
     },
     "groups": {
@@ -5759,6 +5768,14 @@
       "evidence": "model request",
       "group": "derived group",
       "lane": "request collection"
+    },
+    "panel": {
+      "emptyDescription": "현재 필터와 일치하는 실행 기록이 없습니다.",
+      "emptyTitle": "실행 기록 없음",
+      "noSessionDescription": "대화를 열어 실행 기록을 확인하세요.",
+      "noSessionShort": "없음",
+      "noSessionTitle": "활성 세션 없음",
+      "summary": "세션: %{sessionId} · %{count}개 기록"
     },
     "search": {
       "loadedLabel": "Search loaded timeline events and model requests",
@@ -5784,6 +5801,7 @@
       "timingInconsistent": "Recorded timing boundaries are inconsistent",
       "timingNotRecorded": "This recording does not contain both timing boundaries",
       "timingPending": "Start and end Entries not paired",
+      "traceExported": "지원 추적을 내보냈습니다",
       "unknown": "unknown"
     },
     "timeline": {
@@ -5798,7 +5816,7 @@
       "title": "Overview",
       "tools": "Tools"
     },
-    "title": "Timeline Inspector",
+    "title": "추적 검사기",
     "waterfall": {
       "point": "Point-in-time item; duration does not apply",
       "sequence": "Position in the loaded timeline"
@@ -5893,7 +5911,7 @@
     "copySuccess": "클립보드에 복사되었습니다",
     "effectiveMaxTokens": "유효 최대 토큰",
     "empty": "진단 없음",
-    "emptyDesc": "이 메시지에는 요청 추적, Tape 보기 매니페스트 또는 중첩 실행 감사가 없습니다",
+    "emptyDesc": "이 메시지에는 요청 추적, 보기 매니페스트 또는 중첩 실행 감사가 없습니다",
     "endpoint": "API 엔드포인트",
     "entryId": "항목 ID",
     "error": "로드 실패",
@@ -5929,7 +5947,7 @@
     "loading": "로드 중...",
     "manifestHash": "매니페스트 해시",
     "manifestUnavailable": "보기 매니페스트 없음",
-    "manifestUnavailableDesc": "이 메시지에는 저장된 Tape 보기 매니페스트가 없습니다",
+    "manifestUnavailableDesc": "이 메시지에는 저장된 보기 매니페스트가 없습니다",
     "mayNotMatch": "참고: 이 미리보기는 현재 세션 설정을 기반으로 재구성되었으며, 실제 전송 시 매개변수와 완전히 일치하지 않을 수 있습니다.",
     "messageId": "메시지 ID",
     "model": "모델",
@@ -6002,6 +6020,30 @@
       "title": "모두 완료!"
     },
     "description": "설정 과정을 완료합시다",
+    "nsh": {
+      "configureProviders": "제공자 구성",
+      "coreUnavailable": "코어 런타임을 사용할 수 없습니다. 먼저 코어를 다시 연결해 주세요.",
+      "providerCardDescription": "ChatGPT OAuth로 바로 로그인하거나 OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama 또는 OpenAI 호환 API를 구성하세요.",
+      "providerCardTitle": "첫 번째 모델 제공자 구성",
+      "signInWithChatGpt": "ChatGPT로 로그인",
+      "skipToChat": "건너뛰고 채팅으로 이동",
+      "starterPrompts": {
+        "codeReview": {
+          "prompt": "이 워크스페이스의 아키텍처를 분석하고 우선적으로 리팩터링할 핵심 항목을 정리해 주세요.",
+          "title": "변경 사항 또는 코드베이스 검토"
+        },
+        "debug": {
+          "prompt": "로컬 빌드나 테스트 스위트가 실패하는 원인을 단계별로 진단할 수 있게 도와주세요.",
+          "title": "실패한 명령 디버깅"
+        },
+        "design": {
+          "prompt": "목표, 아키텍처 불변 조건, 배포 계획을 담은 간결한 RFC 초안을 작성해 주세요.",
+          "title": "기술 설계 초안 작성"
+        }
+      },
+      "subtitle": "ChatGPT로 로그인하거나 LLM 제공자를 연결하거나 로컬 Ollama를 사용하여 대화를 시작하세요.",
+      "tryPrompt": "프롬프트 사용해 보기"
+    },
     "page": {
       "acpDescription": "Claude Code, Codex, Kimi 또는 직접 만든 에이전트",
       "acpTitle": "ACP 에이전트 설정",

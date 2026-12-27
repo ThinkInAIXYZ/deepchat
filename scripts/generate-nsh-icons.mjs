@@ -1,5 +1,3 @@
-#!/usr/bin/env node
-
 /**
  * Generates static SVG icon assets for `apps/desktop-nsh/assets/icons/` from
  * `@iconify-json/lucide` plus a typed static registry in

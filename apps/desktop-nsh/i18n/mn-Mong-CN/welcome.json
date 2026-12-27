@@ -69,5 +69,29 @@
       "openrouter": "OpenRouter"
     },
     "importProviders": "ᠠᠴᠠ ᠣᠷᠣᠭᠤᠯᠬᠤ Agent"
+  },
+  "nsh": {
+    "subtitle": "ChatGPT ᠪᠡᠷ ᠨᠡᠪᠲᠡᠷᠡᠬᠦ᠂ LLM ᠦᠢᠯᠡᠴᠢᠯᠡᠭᠴᠢ ᠬᠣᠯᠪᠣᠬᠤ ᠪᠤᠶᠤ Ollama ᠠᠰᠢᠭᠯᠠᠨ ᠶᠠᠷᠢᠯᠴᠠᠭ᠎ᠠ ᠡᠬᠢᠯᠡᠭᠦᠯᠦᠭᠡᠷᠡᠢ᠃",
+    "providerCardTitle": "ᠡᠩ ᠲᠦᠷᠦᠭᠦᠨ ᠮᠣᠳ᠋ᠧᠯ ᠦᠢᠯᠡᠴᠢᠯᠡᠭᠴᠢ ᠲᠣᠬᠢᠷᠠᠭᠤᠯᠬᠤ",
+    "providerCardDescription": "ChatGPT OAuth ᠪᠡᠷ ᠰᠢᠭᠤᠳ ᠨᠡᠪᠲᠡᠷᠡᠬᠦ ᠪᠤᠶᠤ OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama ᠪᠣᠯᠣᠨ OpenAI API ᠲᠣᠬᠢᠷᠠᠭᠤᠯᠤᠭᠠᠷᠡᠢ᠃",
+    "configureProviders": "ᠦᠢᠯᠡᠴᠢᠯᠡᠭᠴᠢ ᠲᠣᠬᠢᠷᠠᠭᠤᠯᠬᠤ",
+    "signInWithChatGpt": "ChatGPT ᠪᠡᠷ ᠨᠡᠪᠲᠡᠷᠡᠬᠦ",
+    "skipToChat": "ᠠᠯᠭᠠᠰᠠᠵᠤ ᠶᠠᠷᠢᠯᠴᠠᠭ᠎ᠠ ᠣᠷᠣᠬᠤ",
+    "tryPrompt": "ᠵᠢᠰᠢᠶ᠎ᠡ ᠲᠤᠷᠰᠢᠬᠤ",
+    "coreUnavailable": "Core ᠠᠵᠢᠯᠯᠠᠭ᠎ᠠ ᠪᠣᠯᠣᠮᠵᠢᠭᠦᠢ ᠪᠠᠢᠨ᠎ᠠ᠃ ᠡᠬᠢᠯᠡᠭᠡᠳ Core ᠢ ᠳᠠᠬᠢᠨ ᠬᠣᠯᠪᠣᠭᠠᠷᠡᠢ᠃",
+    "starterPrompts": {
+      "codeReview": {
+        "title": "ᠺᠣᠳ᠋ ᠥᠭᠡᠷᠡᠴᠢᠯᠡᠯᠲᠡ ᠰᠢᠯᠭᠠᠬᠤ",
+        "prompt": "ᠡᠨᠡ ᠠᠵᠢᠯ ᠤᠨ ᠣᠷᠴᠢᠨ ᠤ ᠪᠦᠲᠦᠴᠡ ᠶᠢ ᠰᠢᠨᠵᠢᠯᠡᠵᠦ ᠳᠠᠬᠢᠨ ᠵᠠᠰᠠᠬᠤ ᠭᠣᠣᠯ ᠴᠢᠭᠯᠡᠯ ᠢ ᠭᠠᠷᠭᠠᠭᠠᠷᠡᠢ᠃"
+      },
+      "debug": {
+        "title": "ᠠᠯᠳᠠᠭᠠᠲᠠᠢ ᠲᠤᠰᠢᠶᠠᠯ ᠰᠢᠯᠭᠠᠬᠤ",
+        "prompt": "ᠣᠷᠣᠨ ᠨᠤᠲᠤᠭ ᠤᠨ ᠪᠦᠲᠦᠭᠡᠯ ᠪᠤᠶᠤ ᠰᠣᠷᠢᠯᠲᠠ ᠶᠠᠭᠠᠬᠢᠵᠤ ᠠᠯᠳᠠᠭ᠎ᠠ ᠭᠠᠷᠭᠠᠵᠤ ᠪᠠᠢᠭ᠎ᠠ ᠶᠢ ᠠᠯᠬᠤᠮ ᠳᠠᠷᠠᠭᠠᠯᠠᠨ ᠣᠨᠣᠰᠢᠯᠠᠭᠠᠷᠡᠢ᠃"
+      },
+      "design": {
+        "title": "ᠲᠧᠺᠨᠢᠺ ᠵᠣᠬᠢᠶᠠᠨ ᠪᠦᠲᠦᠭᠡᠯ ᠲᠥᠯᠥᠪᠯᠡᠬᠦ",
+        "prompt": "ᠵᠣᠷᠢᠯᠭ᠎ᠠ᠂ ᠪᠦᠲᠦᠴᠡ ᠶᠢᠨ ᠨᠥᠬᠥᠴᠡᠯ ᠪᠣᠯᠣᠨ ᠨᠡᠪᠲᠡᠷᠡᠭᠦᠯᠬᠦ ᠲᠥᠯᠥᠪᠯᠡᠭᠡᠲᠡᠢ ᠲᠣᠪᠴᠢ RFC ᠪᠢᠴᠢᠭᠡᠷᠡᠢ᠃"
+      }
+    }
   }
 }

@@ -22,11 +22,11 @@
     "execution": "Audit d’exécution"
   },
   "empty": "Aucun diagnostic",
-  "emptyDesc": "Aucune trace de requête, aucun manifeste de vue Tape ni aucun audit d’exécution imbriquée n’est disponible pour ce message",
+  "emptyDesc": "Aucune trace de requête, aucun manifeste de vue ni aucun audit d’exécution imbriquée n’est disponible pour ce message",
   "requestUnavailable": "Aucune trace de requête",
   "requestUnavailableDesc": "Ce message ne possède aucune trace de requête fournisseur persistée",
   "manifestUnavailable": "Aucun manifeste de vue",
-  "manifestUnavailableDesc": "Ce message ne possède aucun manifeste de vue Tape persisté",
+  "manifestUnavailableDesc": "Ce message ne possède aucun manifeste de vue persisté",
   "execution": {
     "empty": "Aucune exécution imbriquée",
     "emptyDesc": "Aucune opération d’outil programmatique n’est enregistrée pour cette requête",

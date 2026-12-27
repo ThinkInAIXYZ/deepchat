@@ -599,6 +599,15 @@ function isPackagedExecutable(relativePath, file, targetPlatform) {
       path.posix.extname(relativePath).toLowerCase()
     )
   }
+  if (process.platform === 'win32') {
+    return (
+      (file.mode & 0o111) !== 0 ||
+      relativePath === runtimeBinaryPath(targetPlatform) ||
+      ['.bat', '.cmd', '.com', '.exe', '.ps1', '.sh'].includes(
+        path.posix.extname(relativePath).toLowerCase()
+      )
+    )
+  }
   return (file.mode & 0o111) !== 0
 }
 

@@ -109,7 +109,9 @@
     "defaultModel": {
       "title": "Domyślny model",
       "chatModel": "Domyślny model czatu"
-    }
+    },
+    "nativeMaterialEnabled": "Natywna przezroczystość i Liquid Glass",
+    "nativeMaterialEnabledDesc": "Używaj natywnej półprzezroczystości okna i Liquid Glass dla paska bocznego, pola wpisywania i okienek. Wyłącz, aby używać klasycznych jednolitych powierzchni."
   },
   "ocr": {
     "description": "Automatycznie wyodrębniaj tekst z obrazów, gdy wybrany model nie może ich zobaczyć. Rozpoznawanie odbywa się wyłącznie na tym urządzeniu.",

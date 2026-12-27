@@ -688,7 +688,7 @@ export async function toggleActiveAgentTool(
   const current = sessionId
     ? (sessionDisabledAgentToolsById()[sessionId] ?? defaultAgentDisabledTools)
     : draftDisabledAgentTools()
-  const nextSet = new Set(current)
+  const nextSet = new Set(normalizeDisabledAgentToolNames(current))
   if (nextSet.has(normalizedTarget)) {
     nextSet.delete(normalizedTarget)
   } else {
@@ -707,7 +707,8 @@ export async function setActiveAgentToolGroupEnabled(
   const current = sessionId
     ? (sessionDisabledAgentToolsById()[sessionId] ?? defaultAgentDisabledTools)
     : draftDisabledAgentTools()
-  const nextSet = new Set(current)
+  const normalizedCurrent = normalizeDisabledAgentToolNames(current)
+  const nextSet = new Set(normalizedCurrent)
   for (const name of groupTools) {
     if (enabled) {
       nextSet.delete(name)
@@ -716,7 +717,7 @@ export async function setActiveAgentToolGroupEnabled(
     }
   }
   const nextList = normalizeDisabledAgentToolNames(Array.from(nextSet))
-  if (nextList.join('\n') === normalizeDisabledAgentToolNames(current).join('\n')) {
+  if (nextList.join('\n') === normalizedCurrent.join('\n')) {
     return true
   }
   return await setActiveDisabledAgentTools(nextList, sessionId, groupTools)

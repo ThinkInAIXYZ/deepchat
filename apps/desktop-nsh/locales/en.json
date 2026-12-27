@@ -2088,6 +2088,8 @@
       "loggingEnableDesc": "Enabling logging will help us diagnose issues and improve the application. Log files may contain sensitive information.",
       "loggingEnabled": "Enable Logging",
       "loggingRestartNotice": "Changing this setting will restart the application. Do you want to continue?",
+      "nativeMaterialEnabled": "Native vibrancy & glass",
+      "nativeMaterialEnabledDesc": "Use native window translucency and Liquid Glass for the sidebar, composer, and popovers. Turn off for classic solid surfaces.",
       "navigationSearch": "Search settings",
       "navigationSearchEmpty": "No matching results",
       "notifications": "System Notifications",
@@ -5624,12 +5626,15 @@
       "apply": "Apply",
       "collapse": "Collapse",
       "expand": "Expand",
+      "exportTrace": "Export Trace",
+      "loadEarlier": "Load Earlier",
       "loadEvidence": "Load more model requests",
       "loadMatchingEntries": "Load matching Entries",
       "loadMore": "Load more",
       "loadOlder": "Load earlier timeline events",
-      "openMessage": "Open in Timeline Inspector",
-      "openSession": "Open Timeline Inspector",
+      "messageTrace": "Message Trace",
+      "openMessage": "Open in Trace Inspector",
+      "openSession": "Open Trace Inspector",
       "pause": "Pause live updates",
       "refresh": "Refresh",
       "resume": "Resume live updates"
@@ -5740,8 +5745,12 @@
       "traceId": "Trace ID"
     },
     "filters": {
+      "all": "All",
       "allFamilies": "All families",
+      "anchor": "Anchor",
+      "context": "Context",
       "errorsOnly": "Errors only",
+      "event": "Event",
       "title": "Filters"
     },
     "groups": {
@@ -5759,6 +5768,14 @@
       "evidence": "model request",
       "group": "derived group",
       "lane": "request collection"
+    },
+    "panel": {
+      "emptyDescription": "No execution trace entries match the current filter for this session.",
+      "emptyTitle": "No trace records",
+      "noSessionDescription": "Open a conversation to inspect its execution trace.",
+      "noSessionShort": "none",
+      "noSessionTitle": "No active session",
+      "summary": "Session: %{sessionId} · %{count} records"
     },
     "search": {
       "loadedLabel": "Search loaded timeline events and model requests",
@@ -5784,6 +5801,7 @@
       "timingInconsistent": "Recorded timing boundaries are inconsistent",
       "timingNotRecorded": "This recording does not contain both timing boundaries",
       "timingPending": "Start and end Entries not paired",
+      "traceExported": "Support trace exported",
       "unknown": "unknown"
     },
     "timeline": {
@@ -5798,7 +5816,7 @@
       "title": "Overview",
       "tools": "Tools"
     },
-    "title": "Timeline Inspector",
+    "title": "Trace Inspector",
     "waterfall": {
       "point": "Point-in-time item; duration does not apply",
       "sequence": "Position in the loaded timeline"
@@ -5929,7 +5947,7 @@
     "loading": "Loading...",
     "manifestHash": "Manifest hash",
     "manifestUnavailable": "No view manifest",
-    "manifestUnavailableDesc": "This message has no persisted Tape view manifest",
+    "manifestUnavailableDesc": "This message has no persisted view manifest",
     "mayNotMatch": "Note: This preview is reconstructed from current conversation settings and may not exactly match the actual request parameters",
     "messageId": "Message ID",
     "model": "Model",
@@ -6002,6 +6020,30 @@
       "title": "All Done!"
     },
     "description": "Let's walk you through the setup.",
+    "nsh": {
+      "configureProviders": "Configure Providers",
+      "coreUnavailable": "Core runtime is unavailable. Please reconnect Core first.",
+      "providerCardDescription": "Sign in directly with ChatGPT OAuth or configure OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama, or OpenAI-compatible APIs.",
+      "providerCardTitle": "Configure Your First Model Provider",
+      "signInWithChatGpt": "Sign in with ChatGPT",
+      "skipToChat": "Skip to Chat",
+      "starterPrompts": {
+        "codeReview": {
+          "prompt": "Analyze the architecture of this workspace and highlight key refactoring priorities.",
+          "title": "Review a diff or codebase"
+        },
+        "debug": {
+          "prompt": "Help me diagnose why a local build or test suite is failing step by step.",
+          "title": "Debug a failing command"
+        },
+        "design": {
+          "prompt": "Draft a concise RFC covering goals, architecture invariants, and rollout plan.",
+          "title": "Draft a technical design"
+        }
+      },
+      "subtitle": "Sign in with ChatGPT, connect an LLM provider, or use local Ollama to start chatting.",
+      "tryPrompt": "Try prompt"
+    },
     "page": {
       "acpDescription": "Claude Code, Codex, Kimi, or your own",
       "acpTitle": "Set up an ACP agent",

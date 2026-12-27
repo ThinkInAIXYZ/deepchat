@@ -69,5 +69,29 @@
       "openrouter": "OpenRouter"
     },
     "importProviders": "從其他 Agent 匯入"
+  },
+  "nsh": {
+    "subtitle": "使用 ChatGPT 登入、連接模型服務商，或使用本機 Ollama 即可開始對話。",
+    "providerCardTitle": "設定你的第一個模型服務商",
+    "providerCardDescription": "直接使用 ChatGPT OAuth 登入，或設定 OpenAI、Anthropic、Google Gemini、DeepSeek、Ollama 及 OpenAI 相容 API。",
+    "configureProviders": "設定服務商",
+    "signInWithChatGpt": "使用 ChatGPT 登入",
+    "skipToChat": "略過並開始對話",
+    "tryPrompt": "試用範例",
+    "coreUnavailable": "核心執行環境目前無法使用，請先重新連線核心服務。",
+    "starterPrompts": {
+      "codeReview": {
+        "title": "審查程式碼變更或專案結構",
+        "prompt": "分析目前工作區的架構，並列出最值得優先重構的重點。"
+      },
+      "debug": {
+        "title": "排查失敗的指令或測試",
+        "prompt": "請一步步協助我診斷本機建置或測試套件失敗的原因。"
+      },
+      "design": {
+        "title": "起草技術設計方案",
+        "prompt": "起草一份簡潔的 RFC，涵蓋目標、架構不變量與上線計畫。"
+      }
+    }
   }
 }

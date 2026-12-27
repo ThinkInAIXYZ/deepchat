@@ -1,8 +1,14 @@
-import { UrlScheme, effect, wakeCount } from 'nsh'
-import { Application, Tray, Window, isAvailable } from 'nsh/desktop'
+import { Notifications, UrlScheme, effect, wakeCount } from 'nsh'
+import { Application, Tray, Window, isAvailable, type WindowRef } from 'nsh/desktop'
 import { getContextMenuLabels } from '@shared/i18n'
 import { CoreBridge, coreStatus, shutdownNshCore } from '../api'
 import { currentLocale, openSettingsSection } from '../stores/app'
+import {
+  activePendingInteractions,
+  isSubmittingNewTurn,
+  pendingApprovals,
+  streamingSessionIds
+} from '../stores/chatStreamStore'
 import { startNewThread } from '../stores/sessionStore'
 import { pushToast } from '../ui'
 import trayIcon from '../../assets/tray-icon.svg'
@@ -129,6 +135,103 @@ export function installDesktopIntegration(options: DesktopIntegrationOptions = {
     }
   } catch {
     // wakeCount / effect unavailable outside reactive desktop runtime
+  }
+
+  // Sync native Dock / Taskbar progress indicator with active chat streaming state
+  try {
+    let lastProgress: { win: WindowRef; busy: boolean } | null = null
+    effect(() => {
+      const mainWin = Window.get('main')
+      const busy = isSubmittingNewTurn() || Object.values(streamingSessionIds()).some(Boolean)
+      if (!mainWin) {
+        lastProgress = null
+        return
+      }
+      if (lastProgress && lastProgress.win === mainWin && lastProgress.busy === busy) return
+      lastProgress = { win: mainWin, busy }
+      try {
+        mainWin.set({ progress: busy ? { state: 'indeterminate' } : null })
+      } catch {
+        // ignore when progress indicator is unavailable
+      }
+    })
+    cleanups.push(() => {
+      try {
+        Window.get('main')?.set({ progress: null })
+      } catch {
+        // ignore
+      }
+    })
+  } catch {
+    // ignore outside reactive desktop runtime
+  }
+
+  // Request native Dock attention & update app badge when pending tool/question approvals arrive while unfocused
+  try {
+    let knownPendingKeys = new Set<string>()
+    let lastBadgeCount = -1
+    effect(() => {
+      const mainWin = Window.get('main')
+      const interactions = activePendingInteractions()
+      const approvals = pendingApprovals()
+      const currentKeys = new Set<string>([
+        ...interactions.map((item) => `interaction:${item.key}`),
+        ...approvals.map((item) => `approval:${item.id}`)
+      ])
+
+      let hasNewPending = false
+      for (const key of currentKeys) {
+        if (!knownPendingKeys.has(key)) {
+          hasNewPending = true
+          break
+        }
+      }
+      knownPendingKeys = currentKeys
+
+      const winFocused = Boolean(mainWin?.state()?.focused)
+      const count = currentKeys.size
+
+      if (count === 0 || winFocused) {
+        if (lastBadgeCount !== 0) {
+          lastBadgeCount = 0
+          try {
+            void Notifications.setBadge(0).catch(() => {})
+          } catch {
+            // ignore in capability-restricted/test environments
+          }
+        }
+        return
+      }
+
+      if (lastBadgeCount !== count) {
+        lastBadgeCount = count
+        try {
+          void Notifications.setBadge(count).catch(() => {})
+        } catch {
+          // ignore
+        }
+      }
+
+      if (hasNewPending && mainWin) {
+        try {
+          mainWin.requestAttention({ critical: false })
+        } catch {
+          // ignore
+        }
+      }
+    })
+    cleanups.push(() => {
+      if (lastBadgeCount > 0) {
+        lastBadgeCount = 0
+        try {
+          void Notifications.setBadge(0).catch(() => {})
+        } catch {
+          // ignore
+        }
+      }
+    })
+  } catch {
+    // ignore outside reactive desktop runtime
   }
 
   // Application lifecycle hooks

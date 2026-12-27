@@ -29,12 +29,18 @@ function resolveDefaultProfilePath(
   homeDirectory: string
 ): string {
   if (platform === 'darwin') {
-    return path.join(homeDirectory, 'Library', 'Application Support', 'DeepChat')
+    return path.posix.join(homeDirectory, 'Library', 'Application Support', 'DeepChat')
   }
   if (platform === 'win32') {
-    return path.join(env.APPDATA ?? path.join(homeDirectory, 'AppData', 'Roaming'), 'DeepChat')
+    return path.win32.join(
+      env.APPDATA ?? path.win32.join(homeDirectory, 'AppData', 'Roaming'),
+      'DeepChat'
+    )
   }
-  return path.join(env.XDG_CONFIG_HOME ?? path.join(homeDirectory, '.config'), 'DeepChat')
+  return path.posix.join(
+    env.XDG_CONFIG_HOME ?? path.posix.join(homeDirectory, '.config'),
+    'DeepChat'
+  )
 }
 
 export function resolveCliUserDataPath(options: CliDiscoveryOptions = {}): string {

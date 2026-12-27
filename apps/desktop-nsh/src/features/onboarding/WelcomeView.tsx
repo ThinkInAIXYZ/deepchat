@@ -1,5 +1,4 @@
 import { cleanup, effect, signal, Text, View } from 'nsh'
-import { t } from 'nsh/i18n'
 import type { ChatGPTAuthStatus } from '@shared/contracts/routes'
 import { coreStatus, createOAuthClient } from '../../api'
 import { openSettingsSection } from '../../stores/app'
@@ -8,27 +7,29 @@ import {
   loadModelCatalog,
   onboardingRequired
 } from '../../stores/modelCatalogStore'
-import { sendChatMessage } from '../../stores/chatStreamStore'
-import { Badge, Button, Icon, InlineError, pushToast, SectionCard, Spinner } from '../../ui'
+import { selectedAgentId } from '../../stores/projectStore'
+import { activeSessionId, updateComposerDraft } from '../../stores/sessionStore'
+import { Badge, Button, Icon, InlineError, pushToast, SectionCard, Spinner, tr } from '../../ui'
+import { focusChatComposerInput } from '../composer/ChatComposer'
 
 const STARTER_PROMPTS = [
   {
     id: 'code-review',
     icon: 'code' as const,
-    title: 'Review a diff or codebase',
-    prompt: 'Analyze the architecture of this workspace and highlight key refactoring priorities.'
+    titleKey: 'welcome.nsh.starterPrompts.codeReview.title',
+    promptKey: 'welcome.nsh.starterPrompts.codeReview.prompt'
   },
   {
     id: 'debug',
     icon: 'terminal' as const,
-    title: 'Debug a failing command',
-    prompt: 'Help me diagnose why a local build or test suite is failing step by step.'
+    titleKey: 'welcome.nsh.starterPrompts.debug.title',
+    promptKey: 'welcome.nsh.starterPrompts.debug.prompt'
   },
   {
     id: 'summarize',
     icon: 'book-open' as const,
-    title: 'Draft a technical design',
-    prompt: 'Draft a concise RFC covering goals, architecture invariants, and rollout plan.'
+    titleKey: 'welcome.nsh.starterPrompts.design.title',
+    promptKey: 'welcome.nsh.starterPrompts.design.prompt'
   }
 ]
 
@@ -44,7 +45,7 @@ export function WelcomeView() {
     } else if (status.state === 'authenticated') {
       oauthError.set(null)
       pushToast({
-        title: 'Connected to ChatGPT',
+        title: tr('chatgpt.connected'),
         description: status.email || undefined,
         tone: 'success'
       })
@@ -78,7 +79,7 @@ export function WelcomeView() {
 
   const startChatGptSignIn = async () => {
     if (coreStatus().state !== 'ready') {
-      oauthError.set('Core runtime is unavailable. Please reconnect Core first.')
+      oauthError.set(tr('welcome.nsh.coreUnavailable'))
       return
     }
     oauthBusy.set(true)
@@ -117,31 +118,29 @@ export function WelcomeView() {
   const isWaitingOAuth = () => oauthStatus()?.state === 'pending-browser'
 
   return (
-    <View class="flex-1 items-center justify-center p-8 bg-background">
+    <View testID="welcome-view" class="flex-1 items-center justify-center p-8 bg-background">
       <View class="w-full max-w-2xl gap-6">
         <View class="items-center gap-2">
           <View class="w-12 h-12 rounded-2xl bg-primary items-center justify-center">
             <Icon name="sparkles" size={24} color="#ffffff" />
           </View>
-          <Text class="text-2xl font-semibold text-foreground">Welcome to DeepChat</Text>
+          <Text class="text-2xl font-semibold text-foreground">{tr('welcome.title')}</Text>
           <Text class="text-sm text-muted-foreground text-center">
-            {onboardingRequired()
-              ? 'Sign in with ChatGPT, connect an LLM provider, or use local Ollama to start chatting.'
-              : t('common.newChat')}
+            {onboardingRequired() ? tr('welcome.nsh.subtitle') : tr('common.newChat')}
           </Text>
         </View>
 
         <If when={onboardingRequired()}>
           <SectionCard
-            title="Configure Your First Model Provider"
-            description="Sign in directly with ChatGPT OAuth or configure OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama, or OpenAI-compatible APIs."
+            title={tr('welcome.nsh.providerCardTitle')}
+            description={tr('welcome.nsh.providerCardDescription')}
             action={
               <Button
                 testID="onboarding-open-providers-btn"
                 variant="primary"
                 size="sm"
                 icon="settings"
-                label="Configure Providers"
+                label={tr('welcome.nsh.configureProviders')}
                 onPress={() => openSettingsSection('providers')}
               />
             }
@@ -154,7 +153,7 @@ export function WelcomeView() {
                     variant="outline"
                     size="sm"
                     icon="sparkles"
-                    label="Sign in with ChatGPT"
+                    label={tr('welcome.nsh.signInWithChatGpt')}
                     loading={oauthBusy()}
                     onPress={() => void startChatGptSignIn()}
                   />
@@ -162,27 +161,29 @@ export function WelcomeView() {
                 <If when={isWaitingOAuth()}>
                   <View class="flex-row items-center gap-2">
                     <Spinner size={14} />
-                    <Text class="text-xs text-muted-foreground">
-                      Waiting for browser sign-in...
-                    </Text>
+                    <Text class="text-xs text-muted-foreground">{tr('chatgpt.waiting')}</Text>
                     <Button
                       variant="outline"
                       size="sm"
                       icon="external-link"
-                      label="Reopen Browser"
+                      label={tr('chatgpt.reopenBrowser')}
                       onPress={() => void reopenBrowser()}
                     />
                     <Button
                       variant="ghost"
                       size="sm"
-                      label="Cancel"
+                      label={tr('common.cancel')}
                       onPress={() => void cancelSignIn()}
                     />
                   </View>
                 </If>
                 <If when={oauthStatus()?.state === 'authenticated'}>
                   <Badge
-                    label={`Connected${oauthStatus()?.email ? ` (${oauthStatus()?.email})` : ''}`}
+                    label={
+                      oauthStatus()?.email
+                        ? tr('chatgpt.connectedAs', { email: oauthStatus()!.email! })
+                        : tr('chatgpt.connected')
+                    }
                     variant="success"
                   />
                 </If>
@@ -190,7 +191,7 @@ export function WelcomeView() {
                   testID="onboarding-skip-btn"
                   variant="ghost"
                   size="sm"
-                  label="Skip to Chat"
+                  label={tr('welcome.nsh.skipToChat')}
                   onPress={() => void dismissOnboarding()}
                 />
               </View>
@@ -204,14 +205,21 @@ export function WelcomeView() {
             {(item) => (
               <View class="flex-1 rounded-xl border border-border bg-card p-3.5 gap-2">
                 <Icon name={item().icon} size={18} />
-                <Text class="text-sm font-medium text-card-foreground">{item().title}</Text>
+                <Text class="text-sm font-medium text-card-foreground">{tr(item().titleKey)}</Text>
                 <Button
+                  testID={`onboarding-starter-prompt-${item().id}`}
                   variant="ghost"
                   size="sm"
-                  label="Try prompt"
+                  label={tr('welcome.nsh.tryPrompt')}
                   onPress={() => {
+                    const promptText = tr(item().promptKey)
+                    updateComposerDraft(
+                      activeSessionId(),
+                      (prev) => ({ ...prev, text: promptText }),
+                      selectedAgentId() || 'deepchat'
+                    )
                     void dismissOnboarding()
-                    void sendChatMessage(item().prompt)
+                    queueMicrotask(() => focusChatComposerInput())
                   }}
                 />
               </View>

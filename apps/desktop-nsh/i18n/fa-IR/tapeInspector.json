@@ -1,5 +1,5 @@
 {
-  "title": "Timeline Inspector",
+  "title": "بازرس ردگیری",
   "actions": {
     "apply": "Apply",
     "expand": "Expand",
@@ -9,10 +9,13 @@
     "loadMore": "بارگذاری بیشتر",
     "loadEvidence": "Load more model requests",
     "loadMatchingEntries": "Load matching Entries",
-    "openSession": "Open Timeline Inspector",
-    "openMessage": "Open in Timeline Inspector",
+    "openSession": "باز کردن بازرس ردگیری",
+    "openMessage": "باز کردن در بازرس ردگیری",
     "pause": "Pause live updates",
-    "resume": "Resume live updates"
+    "resume": "Resume live updates",
+    "loadEarlier": "بارگذاری قبلی‌ها",
+    "exportTrace": "خروجی ردیابی",
+    "messageTrace": "ردیابی پیام"
   },
   "columns": {
     "name": "Name",
@@ -27,7 +30,15 @@
     "loadedPlaceholder": "Search loaded timeline events and model requests",
     "loadedScope": "Text search only covers the loaded range"
   },
-  "filters": { "title": "Filters", "allFamilies": "All families", "errorsOnly": "Errors only" },
+  "filters": {
+    "title": "Filters",
+    "allFamilies": "All families",
+    "errorsOnly": "Errors only",
+    "all": "همه",
+    "context": "زمینه",
+    "event": "رویداد",
+    "anchor": "لنگر"
+  },
   "groups": {
     "run": "Execution run",
     "request": "Model request",
@@ -59,11 +70,15 @@
     "toolResult": "Tool result",
     "memorySelection": "{selected} selected · {dropped} dropped",
     "tokenUse": "{used} / {budget} tokens",
-    "relations": { "input": "Input", "output": "Observed result", "later": "Later activity" }
+    "relations": {
+      "input": "Input",
+      "output": "Observed result",
+      "later": "Later activity"
+    }
   },
   "evidence": {
     "request": "Model request",
-    "earlierSummary": "Matching Entry is earlier in Tape",
+    "earlierSummary": "Matching Entry is earlier in trace history",
     "standaloneSummary": "No matching completed Entry is available",
     "earlierHint": "These requests have an exact matching Entry outside the loaded range. Load bounded earlier pages to bring them into context.",
     "standaloneHint": "These requests are diagnostics, are still being recorded, or do not contain an exact attempt identity. They remain visible without guessing a match.",
@@ -81,7 +96,11 @@
       "not_recorded": "no completion Entry yet"
     }
   },
-  "kinds": { "evidence": "model request", "lane": "request collection", "group": "derived group" },
+  "kinds": {
+    "evidence": "model request",
+    "lane": "request collection",
+    "group": "derived group"
+  },
   "states": {
     "unknown": "unknown",
     "statusPending": "Outcome Entry not loaded",
@@ -101,7 +120,8 @@
     "matchingEntriesUnavailable": "Use timeline order and clear Entry filters to load matching history",
     "live": "Live",
     "paused": "Paused",
-    "liveUnavailable": "Live updates unavailable"
+    "liveUnavailable": "Live updates unavailable",
+    "traceExported": "ردیابی پشتیبانی خروجی گرفته شد"
   },
   "waterfall": {
     "sequence": "Position in the loaded timeline",
@@ -160,10 +180,22 @@
     "identity": "Identity",
     "records": "Items"
   },
-  "integrity": { "valid": "valid", "invalid": "invalid", "unverified": "unverified" },
+  "integrity": {
+    "valid": "valid",
+    "invalid": "invalid",
+    "unverified": "unverified"
+  },
   "errors": {
     "load_failed": "Unable to load Inspector data",
     "detail_failed": "Unable to load item details",
     "record_not_found": "The selected item is no longer available"
+  },
+  "panel": {
+    "summary": "نشست: {sessionId} · {count} رکورد",
+    "noSessionShort": "ندارد",
+    "emptyTitle": "رکوردی وجود ندارد",
+    "emptyDescription": "هیچ رکورد اجرایی با فیلتر فعلی این نشست مطابقت ندارد.",
+    "noSessionTitle": "نشست فعالی وجود ندارد",
+    "noSessionDescription": "یک گفتگو باز کنید تا گزارش اجرای آن را بررسی کنید."
   }
 }

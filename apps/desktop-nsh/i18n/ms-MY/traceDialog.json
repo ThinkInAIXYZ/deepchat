@@ -22,11 +22,11 @@
     "execution": "Audit pelaksanaan"
   },
   "empty": "Tiada diagnostik",
-  "emptyDesc": "Tiada jejak permintaan, manifes paparan Tape atau audit pelaksanaan bersarang tersedia untuk mesej ini",
+  "emptyDesc": "Tiada jejak permintaan, manifes paparan atau audit pelaksanaan bersarang tersedia untuk mesej ini",
   "requestUnavailable": "Tiada jejak permintaan",
   "requestUnavailableDesc": "Mesej ini tiada jejak permintaan penyedia yang disimpan",
   "manifestUnavailable": "Tiada manifes paparan",
-  "manifestUnavailableDesc": "Mesej ini tiada manifes paparan Tape yang disimpan",
+  "manifestUnavailableDesc": "Mesej ini tiada manifes paparan yang disimpan",
   "execution": {
     "empty": "Tiada pelaksanaan bersarang",
     "emptyDesc": "Tiada operasi alat berprogram direkodkan untuk permintaan ini",

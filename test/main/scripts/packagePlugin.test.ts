@@ -379,4 +379,25 @@ describe('package-plugin', () => {
     ).toEqual([])
   })
 
+  it('recognizes Linux cua-driver on Windows hosts where POSIX execute bits are unavailable', async () => {
+    const fixture = await createCuaPluginFixture()
+    const { writeComputerUseRuntimeIntegrityDescriptor } = await loadPackagePlugin()
+    const linuxBinary = path.join(fixture.pluginDir, 'runtime', 'linux', 'x64', 'cua-driver')
+    await chmod(linuxBinary, 0o644)
+
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    try {
+      const { descriptor } = writeComputerUseRuntimeIntegrityDescriptor(fixture.pluginDir, {
+        targetPlatform: 'linux',
+        targetArch: 'x64'
+      })
+      expect(descriptor.executablePaths).toEqual(['cua-driver'])
+    } finally {
+      if (originalPlatform) {
+        Object.defineProperty(process, 'platform', originalPlatform)
+      }
+    }
+  })
+
 })

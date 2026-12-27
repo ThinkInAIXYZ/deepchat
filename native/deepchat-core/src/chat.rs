@@ -1,3 +1,7 @@
+use crate::acp::{
+    AcpPermissionDecision, AcpPermissionOption, AcpPermissionPrompt, AcpPromptOutcome,
+    AcpPromptStatus, AcpSessionPromptRequest,
+};
 use crate::files::{detect_mime_type, extract_document};
 use crate::llm::{
     ChatMessageInput, LlmStreamChunk, NativeLlmEngine, ToolCallPayload, ToolDefinition,
@@ -29,7 +33,7 @@ pub type ToolExecutorCallback = Arc<
         + Sync,
 >;
 
-pub type ToolListerCallback = Arc<dyn Fn(&str) -> Vec<ToolDefinition> + Send + Sync>;
+pub type ToolListerCallback = Arc<dyn Fn(&str, &str) -> Vec<ToolDefinition> + Send + Sync>;
 pub type SystemPromptBuilder = Arc<dyn Fn(&str, &str) -> String + Send + Sync>;
 pub type MemoryRecallCallback = Arc<
     dyn Fn(String, String, String) -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send>>
@@ -38,7 +42,9 @@ pub type MemoryRecallCallback = Arc<
 >;
 pub type OcrExtractorCallback = Arc<dyn Fn(&Path) -> Result<String, String> + Send + Sync>;
 pub type AcpTurnRunner = Arc<
-    dyn Fn(String, String, String, Value) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>>
+    dyn Fn(
+            AcpSessionPromptRequest,
+        ) -> Pin<Box<dyn Future<Output = Result<AcpPromptOutcome, String>> + Send>>
         + Send
         + Sync,
 >;
@@ -48,10 +54,14 @@ pub struct ToolInteractionDecision {
     pub approved: bool,
     pub remember_for_session: bool,
     pub response_text: Option<String>,
+    pub answers: Option<Value>,
+    pub cancelled: bool,
 }
 
 struct PendingInteractionEntry {
     session_id: String,
+    tool_call_id: String,
+    kind: String, // "permission" | "question"
     remember_key: String,
     permission_request_id: String,
     tx: oneshot::Sender<ToolInteractionDecision>,
@@ -252,8 +262,12 @@ impl ChatService {
             .as_str()
             .unwrap_or("full_access")
             .to_string();
+        let project_dir = session
+            .get("projectDir")
+            .and_then(Value::as_str)
+            .map(String::from);
         let gen_settings = session["generationSettings"].clone();
-        let disabled_tools: HashSet<String> = session
+        let raw_disabled_tools: Vec<String> = session
             .get("disabledAgentTools")
             .and_then(Value::as_array)
             .map(|arr| {
@@ -263,6 +277,12 @@ impl ChatService {
                     .collect()
             })
             .unwrap_or_default();
+        let disabled_tools: HashSet<String> =
+            crate::tools::canonicalize_disabled_tool_names(&raw_disabled_tools)
+                .into_iter()
+                .collect();
+        // Resolve effective tool mode ONCE per turn: session override -> model config -> fallback ("agent")
+        let (effective_tool_mode, _) = self.sessions.resolve_effective_tool_mode(session_id);
 
         // Step 1: Causal persistence BEFORE any UI projection!
         let mut emitted_messages: Vec<Value> = Vec::new();
@@ -318,16 +338,20 @@ impl ChatService {
             }),
         );
 
-        // Resolve available tools from argument or injected tool_lister, filtering disabled tools
+        // Resolve available tools from argument or injected tool_lister (for effective_tool_mode),
+        // filtering canonically disabled tools
         let effective_tools: Vec<ToolDefinition> = if !provided_tools.is_empty() {
             provided_tools
         } else if let Some(lister) = self.tool_lister.read().ok().and_then(|g| g.clone()) {
-            lister(session_id)
+            lister(session_id, effective_tool_mode)
         } else {
             Vec::new()
         }
         .into_iter()
-        .filter(|t| !disabled_tools.contains(&t.name))
+        .filter(|t| {
+            let canon = crate::tools::canonicalize_tool_name(&t.name);
+            !disabled_tools.contains(&t.name) && !disabled_tools.contains(&canon)
+        })
         .collect();
 
         let effective_params = self.providers.resolve_effective_generation_params(
@@ -429,26 +453,101 @@ impl ChatService {
             let mut total_tool_calls = 0usize;
             let mut provider_rounds = 0usize;
 
-            // Optional ACP turn delegation path
+            // Optional ACP turn delegation path (A01–A04)
             if provider_id == "acp" {
                 if let Some(runner) = acp_runner {
-                    match runner(
+                    provider_rounds = 1;
+                    let acp_agent_id = resolve_acp_agent_id(&agent_id, &model_id);
+                    let acp_workdir = project_dir.clone().unwrap_or_default();
+                    let stream_state = Arc::new(Mutex::new(AcpStreamState::new()));
+
+                    let mut req = AcpSessionPromptRequest::new(
                         sid.clone(),
-                        agent_id.clone(),
+                        acp_agent_id,
+                        acp_workdir,
                         prompt_for_title.clone(),
-                        raw_content_owned,
-                    )
-                    .await
+                    );
+                    req.raw_content = Some(raw_content_owned);
+                    req.cancel = Some(cancel.clone());
+
+                    // Incremental streaming chunk callback -> live `chat.stream.updated` snapshots
                     {
-                        Ok(reply) => {
-                            let ts = now_ms();
-                            completed_blocks.push(json!({
-                                "id": format!("{msg_id_clone}-c-0"),
-                                "type": "content",
-                                "content": reply,
-                                "status": "success",
-                                "timestamp": ts,
+                        let state_cb = Arc::clone(&stream_state);
+                        let events_cb = Arc::clone(&events);
+                        let req_id_cb = req_id_clone.clone();
+                        let sid_cb = sid.clone();
+                        let mid_cb = msg_id_clone.clone();
+                        let pid_cb = provider_id.clone();
+                        let mod_cb = model_id.clone();
+                        let rev_cb = Arc::clone(&revision);
+                        req.on_chunk = Some(Arc::new(move |delta: &str| {
+                            if delta.is_empty() {
+                                return;
+                            }
+                            let snapshot = state_cb
+                                .lock()
+                                .ok()
+                                .map(|mut st| st.append_chunk(&mid_cb, delta));
+                            if let Some(blocks) = snapshot {
+                                emit_stream_snapshot(
+                                    &events_cb,
+                                    &req_id_cb,
+                                    &sid_cb,
+                                    &mid_cb,
+                                    &pid_cb,
+                                    &mod_cb,
+                                    &rev_cb,
+                                    blocks,
+                                );
+                            }
+                        }));
+                    }
+
+                    // Bidirectional `session/request_permission` bridge via `pending_interactions`
+                    {
+                        let pending_cb = Arc::clone(&pending_interactions);
+                        let state_cb = Arc::clone(&stream_state);
+                        let events_cb = Arc::clone(&events);
+                        let req_id_cb = req_id_clone.clone();
+                        let sid_cb = sid.clone();
+                        let mid_cb = msg_id_clone.clone();
+                        let pid_cb = provider_id.clone();
+                        let mod_cb = model_id.clone();
+                        let rev_cb = Arc::clone(&revision);
+                        let cancel_cb = cancel.clone();
+                        req.on_permission_request =
+                            Some(Arc::new(move |prompt: AcpPermissionPrompt| {
+                                let pending = Arc::clone(&pending_cb);
+                                let state = Arc::clone(&state_cb);
+                                let events = Arc::clone(&events_cb);
+                                let req_id = req_id_cb.clone();
+                                let sid = sid_cb.clone();
+                                let mid = mid_cb.clone();
+                                let pid = pid_cb.clone();
+                                let model = mod_cb.clone();
+                                let rev = Arc::clone(&rev_cb);
+                                let cancel = cancel_cb.clone();
+                                Box::pin(async move {
+                                    await_acp_permission_decision(
+                                        &pending, &state, &events, &req_id, &sid, &mid, &pid,
+                                        &model, &rev, prompt, &cancel,
+                                    )
+                                    .await
+                                })
                             }));
+                    }
+
+                    match runner(req).await {
+                        Ok(outcome) => {
+                            let (blocks, status, err) = finalize_acp_outcome_blocks(
+                                &stream_state,
+                                &msg_id_clone,
+                                turn_started_ms,
+                                &outcome,
+                            );
+                            completed_blocks = blocks;
+                            final_status = status;
+                            failure_error = err;
                             emit_stream_snapshot(
                                 &events,
                                 &req_id_clone,
@@ -461,15 +560,34 @@ impl ChatService {
                             );
                         }
                         Err(err) => {
+                            let mut blocks = stream_state
+                                .lock()
+                                .ok()
+                                .map(|mut st| {
+                                    st.finish_content_blocks();
+                                    st.blocks.clone()
+                                })
+                                .unwrap_or_default();
                             final_status = "error".into();
                             failure_error = Some(err.clone());
-                            completed_blocks.push(json!({
+                            blocks.push(json!({
                                 "id": format!("{msg_id_clone}-err"),
                                 "type": "error",
                                 "content": err,
                                 "status": "error",
                                 "timestamp": now_ms(),
                             }));
+                            completed_blocks = blocks;
+                            emit_stream_snapshot(
+                                &events,
+                                &req_id_clone,
+                                &sid,
+                                &msg_id_clone,
+                                &provider_id,
+                                &model_id,
+                                &revision,
+                                completed_blocks.clone(),
+                            );
                         }
                     }
                     finalize_turn(
@@ -723,6 +841,7 @@ impl ChatService {
                             tool_calls: completion.tool_calls.clone(),
                         });
 
+                        let mut turn_cancelled = false;
                         for (tc_idx, tc) in completion.tool_calls.iter().enumerate() {
                             total_tool_calls += 1;
                             let policy = tool_policy_checker
@@ -737,9 +856,271 @@ impl ChatService {
                                 .unwrap_or(false);
                             let block_id = format!("{msg_id_clone}-tc-{step}-{tc_idx}");
                             let tc_started_ts = now_ms();
+                            let tc_started_inst = std::time::Instant::now();
+
+                            // D01: Record lightweight redacted `tool_call` tape entry at dispatch
+                            let dispatch_summary =
+                                summarize_tool_dispatch_metadata(&tc.name, &tc.arguments);
+                            let _ = sessions.record_tool_tape_entry(
+                                &sid,
+                                "tool_call",
+                                &req_id_clone,
+                                &msg_id_clone,
+                                &tc.id,
+                                &tc.name,
+                                "dispatched",
+                                None,
+                                None,
+                                Some(&dispatch_summary),
+                            );
+
+                            // T05: Native structured `ask_user` interaction flow
+                            if tc.name == "ask_user" {
+                                match parse_ask_user_questions(&tc.arguments) {
+                                    Err(validation_err) => {
+                                        let dur_ms = tc_started_inst.elapsed().as_millis() as i64;
+                                        let err_out = format!("Invalid ask_user input: {validation_err}");
+                                        let _ = sessions.record_tool_tape_entry(
+                                            &sid,
+                                            "tool_result",
+                                            &req_id_clone,
+                                            &msg_id_clone,
+                                            &tc.id,
+                                            &tc.name,
+                                            "error",
+                                            Some(dur_ms),
+                                            Some(&err_out),
+                                            None,
+                                        );
+                                        completed_blocks.push(json!({
+                                            "id": block_id,
+                                            "type": "tool_call",
+                                            "status": "error",
+                                            "timestamp": tc_started_ts,
+                                            "tool_call": {
+                                                "id": tc.id,
+                                                "name": tc.name,
+                                                "params": tc.arguments,
+                                                "response": err_out,
+                                            }
+                                        }));
+                                        emit_stream_snapshot(
+                                            &events,
+                                            &req_id_clone,
+                                            &sid,
+                                            &msg_id_clone,
+                                            &provider_id,
+                                            &model_id,
+                                            &revision,
+                                            completed_blocks.clone(),
+                                        );
+                                        current_messages.push(ChatMessageInput {
+                                            role: "tool".into(),
+                                            content: err_out,
+                                            tool_call_id: Some(tc.id.clone()),
+                                            tool_calls: Vec::new(),
+                                        });
+                                        continue;
+                                    }
+                                    Ok(questions) => {
+                                        let decision = request_ask_user_interaction(
+                                            &pending_interactions,
+                                            &events,
+                                            &req_id_clone,
+                                            &sid,
+                                            &msg_id_clone,
+                                            &provider_id,
+                                            &model_id,
+                                            &revision,
+                                            &completed_blocks,
+                                            &block_id,
+                                            tc,
+                                            &questions,
+                                            &cancel,
+                                        )
+                                        .await;
+                                        let dur_ms = tc_started_inst.elapsed().as_millis() as i64;
+                                        let action_block_id = format!("{msg_id_clone}-q-{}", tc.id);
+                                        let q_texts = questions
+                                            .iter()
+                                            .filter_map(|q| q.get("question").and_then(Value::as_str))
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        let q_json = serde_json::to_string(&questions)
+                                            .unwrap_or_else(|_| "[]".into());
+                                        let first_q = questions.first();
+
+                                        if decision.approved {
+                                            let (answer_summary, response_json) =
+                                                format_ask_user_answer(&questions, &decision);
+                                            let _ = sessions.record_tool_tape_entry(
+                                                &sid,
+                                                "tool_result",
+                                                &req_id_clone,
+                                                &msg_id_clone,
+                                                &tc.id,
+                                                &tc.name,
+                                                "success",
+                                                Some(dur_ms),
+                                                None,
+                                                Some("User answered structured question"),
+                                            );
+                                            completed_blocks.push(json!({
+                                                "id": block_id,
+                                                "type": "tool_call",
+                                                "status": "success",
+                                                "timestamp": tc_started_ts,
+                                                "tool_call": {
+                                                    "id": tc.id,
+                                                    "name": tc.name,
+                                                    "params": tc.arguments,
+                                                    "response": response_json,
+                                                }
+                                            }));
+                                            completed_blocks.push(json!({
+                                                "id": action_block_id,
+                                                "type": "action",
+                                                "action_type": "question_request",
+                                                "status": "success",
+                                                "timestamp": tc_started_ts,
+                                                "content": q_texts,
+                                                "tool_call": {
+                                                    "id": tc.id,
+                                                    "name": "ask_user",
+                                                    "params": tc.arguments,
+                                                },
+                                                "extra": {
+                                                    "needsUserAction": false,
+                                                    "questionResolution": "replied",
+                                                    "dimRequestId": req_id_clone,
+                                                    "dimQuestions": q_json,
+                                                    "questionHeader": first_q.and_then(|q| q.get("header")).cloned().unwrap_or(Value::Null),
+                                                    "questionText": q_texts,
+                                                    "questionOptions": first_q.and_then(|q| q.get("options")).cloned().unwrap_or_else(|| json!([])),
+                                                    "questionMultiple": first_q.and_then(|q| q.get("multiSelect")).and_then(Value::as_bool).unwrap_or(false),
+                                                    "questionCustom": first_q.and_then(|q| q.get("allowCustom")).and_then(Value::as_bool).unwrap_or(true),
+                                                    "answerText": answer_summary,
+                                                }
+                                            }));
+                                            emit_stream_snapshot(
+                                                &events,
+                                                &req_id_clone,
+                                                &sid,
+                                                &msg_id_clone,
+                                                &provider_id,
+                                                &model_id,
+                                                &revision,
+                                                completed_blocks.clone(),
+                                            );
+                                            current_messages.push(ChatMessageInput {
+                                                role: "tool".into(),
+                                                content: response_json,
+                                                tool_call_id: Some(tc.id.clone()),
+                                                tool_calls: Vec::new(),
+                                            });
+                                            continue;
+                                        } else {
+                                            let is_turn_cancel = cancel.is_cancelled();
+                                            let cancel_json = json!({
+                                                "status": "cancelled",
+                                                "declined": true,
+                                                "answers": [],
+                                            })
+                                            .to_string();
+                                            let err_note = if is_turn_cancel {
+                                                "ask_user cancelled because turn stopped"
+                                            } else {
+                                                "User cancelled ask_user question"
+                                            };
+                                            let _ = sessions.record_tool_tape_entry(
+                                                &sid,
+                                                "tool_result",
+                                                &req_id_clone,
+                                                &msg_id_clone,
+                                                &tc.id,
+                                                &tc.name,
+                                                "cancelled",
+                                                Some(dur_ms),
+                                                Some(err_note),
+                                                None,
+                                            );
+                                            completed_blocks.push(json!({
+                                                "id": block_id,
+                                                "type": "tool_call",
+                                                "status": "denied",
+                                                "timestamp": tc_started_ts,
+                                                "tool_call": {
+                                                    "id": tc.id,
+                                                    "name": tc.name,
+                                                    "params": tc.arguments,
+                                                    "response": cancel_json,
+                                                }
+                                            }));
+                                            completed_blocks.push(json!({
+                                                "id": action_block_id,
+                                                "type": "action",
+                                                "action_type": "question_request",
+                                                "status": "rejected",
+                                                "timestamp": tc_started_ts,
+                                                "content": q_texts,
+                                                "tool_call": {
+                                                    "id": tc.id,
+                                                    "name": "ask_user",
+                                                    "params": tc.arguments,
+                                                },
+                                                "extra": {
+                                                    "needsUserAction": false,
+                                                    "questionResolution": "rejected",
+                                                    "dimRequestId": req_id_clone,
+                                                    "dimQuestions": q_json,
+                                                    "questionHeader": first_q.and_then(|q| q.get("header")).cloned().unwrap_or(Value::Null),
+                                                    "questionText": q_texts,
+                                                    "questionOptions": first_q.and_then(|q| q.get("options")).cloned().unwrap_or_else(|| json!([])),
+                                                    "questionMultiple": first_q.and_then(|q| q.get("multiSelect")).and_then(Value::as_bool).unwrap_or(false),
+                                                    "questionCustom": first_q.and_then(|q| q.get("allowCustom")).and_then(Value::as_bool).unwrap_or(true),
+                                                }
+                                            }));
+                                            emit_stream_snapshot(
+                                                &events,
+                                                &req_id_clone,
+                                                &sid,
+                                                &msg_id_clone,
+                                                &provider_id,
+                                                &model_id,
+                                                &revision,
+                                                completed_blocks.clone(),
+                                            );
+                                            if is_turn_cancel {
+                                                turn_cancelled = true;
+                                                break;
+                                            }
+                                            current_messages.push(ChatMessageInput {
+                                                role: "tool".into(),
+                                                content: cancel_json,
+                                                tool_call_id: Some(tc.id.clone()),
+                                                tool_calls: Vec::new(),
+                                            });
+                                            continue;
+                                        }
+                                    }
+                                }
+                            }
 
                             if policy.as_deref() == Some("deny") {
                                 let denied_msg = "Tool call denied by plugin policy".to_string();
+                                let dur_ms = tc_started_inst.elapsed().as_millis() as i64;
+                                let _ = sessions.record_tool_tape_entry(
+                                    &sid,
+                                    "tool_result",
+                                    &req_id_clone,
+                                    &msg_id_clone,
+                                    &tc.id,
+                                    &tc.name,
+                                    "denied",
+                                    Some(dur_ms),
+                                    Some(&denied_msg),
+                                    None,
+                                );
                                 completed_blocks.push(json!({
                                     "id": block_id,
                                     "type": "tool_call",
@@ -776,13 +1157,13 @@ impl ChatService {
                                 Some("ask") => permission_mode == "default" && !already_remembered,
                                 _ => {
                                     permission_mode == "default"
-                                        && !is_read_only_tool(&tc.name)
+                                        && !is_read_only_tool_call(&tc.name, &tc.arguments)
                                         && !already_remembered
                                 }
                             };
 
-                            let approved = if !needs_approval {
-                                true
+                            let (approved, cancelled_at_approval) = if !needs_approval {
+                                (true, false)
                             } else {
                                 let decision = request_tool_approval(
                                     &pending_interactions,
@@ -792,6 +1173,7 @@ impl ChatService {
                                     &msg_id_clone,
                                     &provider_id,
                                     &model_id,
+                                    project_dir.as_deref(),
                                     &revision,
                                     &completed_blocks,
                                     tc,
@@ -805,11 +1187,28 @@ impl ChatService {
                                             .insert(remember_key.clone());
                                     }
                                 }
-                                decision.approved
+                                (decision.approved, decision.cancelled || cancel.is_cancelled())
                             };
 
                             if !approved {
-                                let denied_msg = "Tool call denied by user".to_string();
+                                let dur_ms = tc_started_inst.elapsed().as_millis() as i64;
+                                let (tape_st, denied_msg) = if cancelled_at_approval {
+                                    ("cancelled", "Tool call cancelled".to_string())
+                                } else {
+                                    ("denied", "Tool call denied by user".to_string())
+                                };
+                                let _ = sessions.record_tool_tape_entry(
+                                    &sid,
+                                    "tool_result",
+                                    &req_id_clone,
+                                    &msg_id_clone,
+                                    &tc.id,
+                                    &tc.name,
+                                    tape_st,
+                                    Some(dur_ms),
+                                    Some(&denied_msg),
+                                    None,
+                                );
                                 completed_blocks.push(json!({
                                     "id": block_id,
                                     "type": "tool_call",
@@ -832,6 +1231,10 @@ impl ChatService {
                                     &revision,
                                     completed_blocks.clone(),
                                 );
+                                if cancelled_at_approval {
+                                    turn_cancelled = true;
+                                    break;
+                                }
                                 current_messages.push(ChatMessageInput {
                                     role: "tool".into(),
                                     content: denied_msg,
@@ -865,21 +1268,57 @@ impl ChatService {
                                 running_snapshot,
                             );
 
-                            let (tool_status, tool_output) = if let Some(exec) = &tool_executor {
-                                let args_val: Value = serde_json::from_str(&tc.arguments)
-                                    .unwrap_or_else(|_| json!({}));
-                                match exec(sid.clone(), tc.id.clone(), tc.name.clone(), args_val)
-                                    .await
-                                {
-                                    Ok(out) => ("success", out),
-                                    Err(err) => ("error", format!("Tool error: {err}")),
-                                }
-                            } else {
+                            let (tool_status, tool_output, cancelled_during_exec) =
+                                if let Some(exec) = &tool_executor {
+                                    let args_val: Value = serde_json::from_str(&tc.arguments)
+                                        .unwrap_or_else(|_| json!({}));
+                                    let exec_fut = exec(
+                                        sid.clone(),
+                                        tc.id.clone(),
+                                        tc.name.clone(),
+                                        args_val,
+                                    );
+                                    tokio::select! {
+                                        _ = cancel.cancelled() => {
+                                            ("cancelled", "Tool execution cancelled".to_string(), true)
+                                        }
+                                        res = exec_fut => match res {
+                                            Ok(out) => ("success", out, false),
+                                            Err(err) => ("error", format!("Tool error: {err}"), false),
+                                        }
+                                    }
+                                } else {
+                                    (
+                                        "error",
+                                        format!(
+                                            "Tool `{}` is not registered in this runtime",
+                                            tc.name
+                                        ),
+                                        false,
+                                    )
+                                };
+
+                            let dur_ms = tc_started_inst.elapsed().as_millis() as i64;
+                            let (tape_err, tape_sum) = if tool_status == "success" {
                                 (
-                                    "error",
-                                    format!("Tool `{}` is not registered in this runtime", tc.name),
+                                    None,
+                                    Some(summarize_tool_result_metadata(&tc.name, &tool_output)),
                                 )
+                            } else {
+                                (Some(tool_output.as_str()), None)
                             };
+                            let _ = sessions.record_tool_tape_entry(
+                                &sid,
+                                "tool_result",
+                                &req_id_clone,
+                                &msg_id_clone,
+                                &tc.id,
+                                &tc.name,
+                                tool_status,
+                                Some(dur_ms),
+                                tape_err,
+                                tape_sum.as_deref(),
+                            );
 
                             let (display_output, llm_tool_content) =
                                 if tool_status == "success" {
@@ -909,21 +1348,125 @@ impl ChatService {
                                         (clean_text, note)
                                     }
                                 } else {
-                                    (tool_output.clone(), tool_output)
+                                    (tool_output.clone(), tool_output.clone())
                                 };
 
-                            completed_blocks.push(json!({
+                            let mut tc_obj = json!({
+                                "id": tc.id,
+                                "name": tc.name,
+                                "params": tc.arguments,
+                                "response": display_output,
+                            });
+                            let mut llm_tool_content = llm_tool_content;
+                            let mut extra_obj: Option<Value> = None;
+                            let mut generated_image_blocks: Vec<Value> = Vec::new();
+
+                            if tool_status == "success" {
+                                if tc.name == "html_render" {
+                                    if let Ok(parsed_out) = serde_json::from_str::<Value>(&tool_output)
+                                    {
+                                        if let Some(summary) =
+                                            parsed_out.get("summary").and_then(Value::as_str)
+                                        {
+                                            tc_obj["response"] = json!(summary);
+                                            llm_tool_content = summary.to_string();
+                                        }
+                                        if let Some(hr) = parsed_out.get("htmlRender") {
+                                            tc_obj["htmlRender"] = hr.clone();
+                                            extra_obj = Some(json!({
+                                                "htmlRender": hr,
+                                                "sections": [],
+                                            }));
+                                            if let Some(pid) =
+                                                hr.get("panelId").and_then(Value::as_str)
+                                            {
+                                                sessions.bind_html_render_panel_block(
+                                                    &sid,
+                                                    pid,
+                                                    &msg_id_clone,
+                                                    &block_id,
+                                                );
+                                            }
+                                        }
+                                    }
+                                } else if tc.name == "html_render_section" {
+                                    if let Ok(parsed_out) = serde_json::from_str::<Value>(&tool_output)
+                                    {
+                                        if let Some(summary) =
+                                            parsed_out.get("summary").and_then(Value::as_str)
+                                        {
+                                            tc_obj["response"] = json!(summary);
+                                            llm_tool_content = summary.to_string();
+                                        }
+                                        if let (Some(pid), Some(secs)) = (
+                                            parsed_out.get("panelId").and_then(Value::as_str),
+                                            parsed_out.get("sections").and_then(Value::as_array),
+                                        ) {
+                                            for prev in &mut completed_blocks {
+                                                if prev.pointer("/tool_call/htmlRender/panelId")
+                                                    .and_then(Value::as_str)
+                                                    == Some(pid)
+                                                {
+                                                    if let Some(obj) = prev.as_object_mut() {
+                                                        let ex = obj
+                                                            .entry("extra".to_string())
+                                                            .or_insert_with(|| json!({}));
+                                                        if let Some(ex_map) = ex.as_object_mut() {
+                                                            ex_map.insert(
+                                                                "sections".into(),
+                                                                Value::Array(secs.clone()),
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else if tc.name == "image_generate" {
+                                    if let Ok(parsed_out) = serde_json::from_str::<Value>(&tool_output)
+                                    {
+                                        if let Some(arts) =
+                                            parsed_out.get("artifacts").and_then(Value::as_array)
+                                        {
+                                            for (img_idx, art) in arts.iter().enumerate() {
+                                                if let Some(path) =
+                                                    art.get("path").and_then(Value::as_str)
+                                                {
+                                                    let mime = art
+                                                        .get("mimeType")
+                                                        .and_then(Value::as_str)
+                                                        .unwrap_or("image/png");
+                                                    let uri = format!("file://{path}");
+                                                    generated_image_blocks.push(json!({
+                                                        "id": format!("{block_id}-img-{img_idx}"),
+                                                        "type": "image",
+                                                        "status": "success",
+                                                        "timestamp": now_ms(),
+                                                        "mediaUri": uri,
+                                                        "image_data": {
+                                                            "data": uri,
+                                                            "mimeType": mime,
+                                                        }
+                                                    }));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            let mut blk = json!({
                                 "id": block_id,
                                 "type": "tool_call",
-                                "status": tool_status,
+                                "status": if cancelled_during_exec { "denied" } else { tool_status },
                                 "timestamp": tc_started_ts,
-                                "tool_call": {
-                                    "id": tc.id,
-                                    "name": tc.name,
-                                    "params": tc.arguments,
-                                    "response": display_output,
-                                }
-                            }));
+                                "tool_call": tc_obj,
+                            });
+                            if let Some(ex) = extra_obj {
+                                blk["extra"] = ex;
+                            }
+                            completed_blocks.push(blk);
+                            completed_blocks.extend(generated_image_blocks);
                             emit_stream_snapshot(
                                 &events,
                                 &req_id_clone,
@@ -935,12 +1478,22 @@ impl ChatService {
                                 completed_blocks.clone(),
                             );
 
+                            if cancelled_during_exec {
+                                turn_cancelled = true;
+                                break;
+                            }
+
                             current_messages.push(ChatMessageInput {
                                 role: "tool".into(),
                                 content: llm_tool_content,
                                 tool_call_id: Some(tc.id.clone()),
                                 tool_calls: Vec::new(),
                             });
+                        }
+
+                        if turn_cancelled {
+                            final_status = "sent".into();
+                            break;
                         }
 
                         // Drain any live user steering messages injected mid-turn and mark them read!
@@ -1197,73 +1750,133 @@ impl ChatService {
                 Some(Ok(json!({ "cancelled": cancelled })))
             }
             "chat.respondToolInteraction" => {
+                let req_sid = input
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 let tc_id = input.get("toolCallId").and_then(Value::as_str).unwrap_or("");
                 let resp = input.get("response").cloned().unwrap_or_else(|| json!({}));
                 let kind = resp.get("kind").and_then(Value::as_str).unwrap_or("");
                 let perm_req_id = resp.get("permissionRequestId").and_then(Value::as_str);
 
-                let (approved, remember, response_text, waiting_for_user) = match kind {
-                    "permission" => {
-                        let granted = resp
-                            .get("granted")
-                            .or_else(|| resp.get("approved"))
-                            .or_else(|| resp.get("allow"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        let rem = resp.get("remember").and_then(Value::as_bool).unwrap_or(false);
-                        (granted, rem, None, false)
-                    }
-                    "question_option" => {
-                        let txt = resp
-                            .get("answers")
-                            .map(|v| v.to_string())
-                            .or_else(|| {
-                                resp.get("optionLabel")
-                                    .and_then(Value::as_str)
-                                    .map(String::from)
-                            });
-                        (true, false, txt, false)
-                    }
-                    "question_custom" => {
-                        let txt = resp
-                            .get("answerText")
-                            .or_else(|| resp.get("text"))
-                            .and_then(Value::as_str)
-                            .map(String::from);
-                        (true, false, txt, false)
-                    }
-                    "question_other" => (false, false, None, true),
-                    "question_skip" => (false, false, None, false),
-                    _ => {
-                        let granted = resp
-                            .get("granted")
-                            .or_else(|| resp.get("approved"))
-                            .or_else(|| resp.get("allow"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(kind == "approve");
-                        let rem = resp.get("remember").and_then(Value::as_bool).unwrap_or(false);
-                        let txt = resp.get("text").and_then(Value::as_str).map(String::from);
-                        (granted, rem, txt, false)
-                    }
+                let (approved, remember, response_text, answers, waiting_for_user, cancelled) =
+                    match kind {
+                        "permission" => {
+                            let granted = resp
+                                .get("granted")
+                                .or_else(|| resp.get("approved"))
+                                .or_else(|| resp.get("allow"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let rem = resp.get("remember").and_then(Value::as_bool).unwrap_or(false);
+                            let option_id = resp
+                                .get("optionId")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(String::from);
+                            let cancelled = resp
+                                .get("cancelled")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            (granted, rem, option_id, None, false, cancelled)
+                        }
+                        "question_option" => {
+                            let ans = resp.get("answers").cloned();
+                            let txt = resp
+                                .get("optionLabel")
+                                .and_then(Value::as_str)
+                                .map(String::from)
+                                .or_else(|| ans.as_ref().map(|v| v.to_string()));
+                            (true, false, txt, ans, false, false)
+                        }
+                        "question_custom" => {
+                            let txt = resp
+                                .get("answerText")
+                                .or_else(|| resp.get("text"))
+                                .and_then(Value::as_str)
+                                .map(String::from);
+                            (true, false, txt, None, false, false)
+                        }
+                        "question_other" => (false, false, None, None, true, true),
+                        "question_skip" => (false, false, None, None, false, true),
+                        _ => {
+                            let granted = resp
+                                .get("granted")
+                                .or_else(|| resp.get("approved"))
+                                .or_else(|| resp.get("allow"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(kind == "approve");
+                            let rem = resp.get("remember").and_then(Value::as_bool).unwrap_or(false);
+                            let txt = resp.get("text").and_then(Value::as_str).map(String::from);
+                            let ans = resp.get("answers").cloned();
+                            (granted, rem, txt, ans, false, !granted)
+                        }
+                    };
+
+                // Enforce session ownership BEFORE consuming the single-use pending entry!
+                let lookup_res: Result<Option<PendingInteractionEntry>, String> =
+                    self.pending_interactions
+                        .lock()
+                        .map_err(|_| "pending interactions lock poisoned".to_string())
+                        .and_then(|mut g| {
+                            let target_key = perm_req_id
+                                .filter(|pid| !pid.is_empty())
+                                .and_then(|pid| {
+                                    g.iter()
+                                        .find(|(_, e)| e.permission_request_id == pid)
+                                        .map(|(k, _)| k.clone())
+                                })
+                                .or_else(|| {
+                                    if !tc_id.is_empty() {
+                                        if let Some(want_sid) = req_sid {
+                                            return g
+                                                .iter()
+                                                .find(|(k, e)| {
+                                                    e.session_id == want_sid
+                                                        && (k.as_str() == tc_id
+                                                            || e.tool_call_id == tc_id)
+                                                })
+                                                .map(|(k, _)| k.clone());
+                                        }
+                                    }
+                                    None
+                                })
+                                .or_else(|| {
+                                    if tc_id.is_empty() {
+                                        None
+                                    } else if g.contains_key(tc_id) {
+                                        Some(tc_id.to_string())
+                                    } else {
+                                        g.iter()
+                                            .find(|(_, e)| e.tool_call_id == tc_id)
+                                            .map(|(k, _)| k.clone())
+                                    }
+                                });
+                            let Some(key) = target_key else {
+                                return Ok(None);
+                            };
+                            if let Some(want_sid) = req_sid {
+                                if let Some(entry) = g.get(&key) {
+                                    if entry.session_id != want_sid {
+                                        return Err(
+                                            "Native interaction does not belong to this session"
+                                                .into(),
+                                        );
+                                    }
+                                }
+                            }
+                            Ok(g.remove(&key))
+                        });
+
+                let entry_opt = match lookup_res {
+                    Ok(opt) => opt,
+                    Err(e) => return Some(Err(e)),
                 };
 
-                let entry_opt = self.pending_interactions.lock().ok().and_then(|mut g| {
-                    if let Some(e) = g.remove(tc_id) {
-                        return Some(e);
-                    }
-                    if let Some(pid) = perm_req_id {
-                        let found_key = g
-                            .iter()
-                            .find(|(_, e)| e.permission_request_id == pid)
-                            .map(|(k, _)| k.clone());
-                        if let Some(k) = found_key {
-                            return g.remove(&k);
-                        }
-                    }
-                    None
-                });
-
                 let resumed = if let Some(entry) = entry_opt {
+                    let _ = &entry.kind;
                     if approved && remember {
                         if let Ok(mut g) = self.remembered_tools_by_session.lock() {
                             g.entry(entry.session_id)
@@ -1275,6 +1888,8 @@ impl ChatService {
                         approved,
                         remember_for_session: remember,
                         response_text,
+                        answers,
+                        cancelled,
                     });
                     true
                 } else {
@@ -1292,17 +1907,68 @@ impl ChatService {
                 Some(Ok(out))
             }
             "chat.dismissToolInteraction" => {
+                let req_sid = input
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 let tc_id = input.get("toolCallId").and_then(Value::as_str).unwrap_or("");
-                let dismissed = self
-                    .pending_interactions
-                    .lock()
-                    .ok()
-                    .and_then(|mut g| g.remove(tc_id))
+                let lookup_res: Result<Option<PendingInteractionEntry>, String> =
+                    self.pending_interactions
+                        .lock()
+                        .map_err(|_| "pending interactions lock poisoned".to_string())
+                        .and_then(|mut g| {
+                            let target_key = if !tc_id.is_empty() {
+                                if let Some(want_sid) = req_sid {
+                                    g.iter()
+                                        .find(|(k, e)| {
+                                            e.session_id == want_sid
+                                                && (k.as_str() == tc_id
+                                                    || e.tool_call_id == tc_id)
+                                        })
+                                        .map(|(k, _)| k.clone())
+                                } else {
+                                    None
+                                }
+                                .or_else(|| {
+                                    if g.contains_key(tc_id) {
+                                        Some(tc_id.to_string())
+                                    } else {
+                                        g.iter()
+                                            .find(|(_, e)| e.tool_call_id == tc_id)
+                                            .map(|(k, _)| k.clone())
+                                    }
+                                })
+                            } else {
+                                None
+                            };
+                            let Some(key) = target_key else {
+                                return Ok(None);
+                            };
+                            if let Some(want_sid) = req_sid {
+                                if let Some(entry) = g.get(&key) {
+                                    if entry.session_id != want_sid {
+                                        return Err(
+                                            "Native interaction does not belong to this session"
+                                                .into(),
+                                        );
+                                    }
+                                }
+                            }
+                            Ok(g.remove(&key))
+                        });
+                let entry_opt = match lookup_res {
+                    Ok(opt) => opt,
+                    Err(e) => return Some(Err(e)),
+                };
+                let dismissed = entry_opt
                     .map(|entry| {
                         let _ = entry.tx.send(ToolInteractionDecision {
                             approved: false,
                             remember_for_session: false,
                             response_text: None,
+                            answers: None,
+                            cancelled: true,
                         });
                         true
                     })
@@ -1567,6 +2233,70 @@ impl ChatService {
             }
         }
         Ok(json!({ "runs": runs }))
+    }
+
+    pub fn cancel_session_stream(&self, session_id: &str) -> bool {
+        if let Ok(mut g) = self.active_turns.lock() {
+            if let Some(t) = g.remove(session_id) {
+                t.cancel.cancel();
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn respond_child_permission_interaction(
+        &self,
+        child_session_id: &str,
+        tool_call_id: Option<&str>,
+        permission_request_id: Option<&str>,
+        approved: bool,
+        remember: bool,
+    ) -> bool {
+        let entry_opt = self.pending_interactions.lock().ok().and_then(|mut g| {
+            let key = if let Some(tid) = tool_call_id.filter(|s| !s.trim().is_empty()) {
+                g.get(tid)
+                    .filter(|e| e.session_id == child_session_id)
+                    .map(|_| tid.to_string())
+                    .or_else(|| {
+                        g.iter()
+                            .find(|(_, e)| {
+                                e.session_id == child_session_id && e.tool_call_id == tid
+                            })
+                            .map(|(k, _)| k.clone())
+                    })
+            } else if let Some(pid) = permission_request_id.filter(|s| !s.trim().is_empty()) {
+                g.iter()
+                    .find(|(_, e)| {
+                        e.session_id == child_session_id && e.permission_request_id == pid
+                    })
+                    .map(|(k, _)| k.clone())
+            } else {
+                g.iter()
+                    .find(|(_, e)| e.session_id == child_session_id && e.kind == "permission")
+                    .map(|(k, _)| k.clone())
+            };
+            key.and_then(|k| g.remove(&k))
+        });
+        if let Some(entry) = entry_opt {
+            if approved && remember {
+                if let Ok(mut g) = self.remembered_tools_by_session.lock() {
+                    g.entry(entry.session_id)
+                        .or_default()
+                        .insert(entry.remember_key);
+                }
+            }
+            let _ = entry.tx.send(ToolInteractionDecision {
+                approved,
+                remember_for_session: remember,
+                response_text: None,
+                answers: None,
+                cancelled: !approved,
+            });
+            true
+        } else {
+            false
+        }
     }
 
     fn handle_events_subscribe(&self, input: &Value) -> Result<Value, String> {
@@ -1891,6 +2621,506 @@ fn drain_and_mark_steered_inputs(
     true
 }
 
+struct AcpStreamState {
+    blocks: Vec<Value>,
+    content_block_seq: usize,
+    active_content_idx: Option<usize>,
+}
+
+impl AcpStreamState {
+    fn new() -> Self {
+        Self {
+            blocks: Vec::new(),
+            content_block_seq: 0,
+            active_content_idx: None,
+        }
+    }
+
+    fn append_chunk(&mut self, msg_id: &str, chunk: &str) -> Vec<Value> {
+        if chunk.is_empty() {
+            return self.blocks.clone();
+        }
+        if let Some(idx) = self.active_content_idx {
+            if let Some(blk) = self.blocks.get_mut(idx) {
+                if let Some(cur) = blk.get("content").and_then(Value::as_str) {
+                    let mut next = String::with_capacity(cur.len() + chunk.len());
+                    next.push_str(cur);
+                    next.push_str(chunk);
+                    blk["content"] = json!(next);
+                    return self.blocks.clone();
+                }
+            }
+        }
+        let seq = self.content_block_seq;
+        self.content_block_seq += 1;
+        let idx = self.blocks.len();
+        self.blocks.push(json!({
+            "id": format!("{msg_id}-c-{seq}"),
+            "type": "content",
+            "content": chunk,
+            "status": "loading",
+            "timestamp": now_ms(),
+        }));
+        self.active_content_idx = Some(idx);
+        self.blocks.clone()
+    }
+
+    fn push_permission_block(&mut self, action_block: Value) -> Vec<Value> {
+        if let Some(idx) = self.active_content_idx.take() {
+            if let Some(blk) = self.blocks.get_mut(idx) {
+                blk["status"] = json!("success");
+            }
+        }
+        self.blocks.push(action_block);
+        self.blocks.clone()
+    }
+
+    fn settle_permission_block(
+        &mut self,
+        block_id: &str,
+        status: &str,
+        resolution: &str,
+        selected_option_id: Option<&str>,
+    ) -> Vec<Value> {
+        if let Some(blk) = self
+            .blocks
+            .iter_mut()
+            .find(|b| b.get("id").and_then(Value::as_str) == Some(block_id))
+        {
+            blk["status"] = json!(status);
+            if let Some(extra) = blk.get_mut("extra").and_then(Value::as_object_mut) {
+                extra.insert("needsUserAction".into(), json!(false));
+                extra.insert("permissionResolution".into(), json!(resolution));
+                if let Some(opt_id) = selected_option_id {
+                    extra.insert("selectedOptionId".into(), json!(opt_id));
+                }
+            }
+        }
+        self.blocks.clone()
+    }
+
+    fn finish_content_blocks(&mut self) {
+        self.active_content_idx = None;
+        for blk in &mut self.blocks {
+            if blk.get("type").and_then(Value::as_str) == Some("content")
+                && blk.get("status").and_then(Value::as_str) == Some("loading")
+            {
+                blk["status"] = json!("success");
+            }
+        }
+    }
+
+    fn has_content_text(&self) -> bool {
+        self.blocks.iter().any(|b| {
+            b.get("type").and_then(Value::as_str) == Some("content")
+                && b.get("content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+        })
+    }
+}
+
+struct AcpPendingCleanupGuard {
+    pending: Arc<Mutex<HashMap<String, PendingInteractionEntry>>>,
+    pending_key: String,
+    stream_state: Arc<Mutex<AcpStreamState>>,
+    action_block_id: String,
+    armed: bool,
+}
+
+impl Drop for AcpPendingCleanupGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Ok(mut g) = self.pending.lock() {
+            g.remove(&self.pending_key);
+        }
+        if let Ok(mut st) = self.stream_state.lock() {
+            st.settle_permission_block(&self.action_block_id, "denied", "cancelled", None);
+        }
+    }
+}
+
+fn resolve_acp_agent_id(agent_id: &str, model_id: &str) -> String {
+    let aid = agent_id.trim();
+    let mid = model_id.trim();
+    if !aid.is_empty() && aid != "deepchat" && aid != "acp" {
+        aid.to_string()
+    } else if !mid.is_empty() && mid != "deepchat" && mid != "acp" {
+        mid.to_string()
+    } else if !aid.is_empty() {
+        aid.to_string()
+    } else {
+        mid.to_string()
+    }
+}
+
+fn format_acp_outcome_error(outcome: &AcpPromptOutcome, fallback: &str) -> String {
+    let base = outcome
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback);
+    match outcome
+        .stderr_summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(stderr) if !base.contains(stderr) => format!("{base}\n{stderr}"),
+        _ => base.to_string(),
+    }
+}
+
+fn finalize_acp_outcome_blocks(
+    stream_state: &Arc<Mutex<AcpStreamState>>,
+    msg_id: &str,
+    turn_started_ms: i64,
+    outcome: &AcpPromptOutcome,
+) -> (Vec<Value>, String, Option<String>) {
+    let (mut blocks, has_streamed_content) = stream_state
+        .lock()
+        .ok()
+        .map(|mut st| {
+            st.finish_content_blocks();
+            let has_text = st.has_content_text();
+            (st.blocks.clone(), has_text)
+        })
+        .unwrap_or_else(|| (Vec::new(), false));
+
+    if let Some(notice) = outcome
+        .resume_notice
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        blocks.insert(
+            0,
+            json!({
+                "id": format!("{msg_id}-acp-notice"),
+                "type": "content",
+                "content": format!("> {notice}"),
+                "status": "success",
+                "timestamp": turn_started_ms,
+                "extra": {
+                    "acpNotice": true,
+                    "noticeKind": "session_resume",
+                    "remoteSessionId": outcome.remote_session_id,
+                }
+            }),
+        );
+    }
+
+    if !has_streamed_content && !outcome.text.is_empty() {
+        blocks.push(json!({
+            "id": format!("{msg_id}-c-0"),
+            "type": "content",
+            "content": outcome.text,
+            "status": "success",
+            "timestamp": now_ms(),
+        }));
+    }
+
+    match outcome.status {
+        AcpPromptStatus::Completed => {
+            if !has_streamed_content && outcome.text.is_empty() && blocks.is_empty() {
+                blocks.push(json!({
+                    "id": format!("{msg_id}-c-0"),
+                    "type": "content",
+                    "content": "",
+                    "status": "success",
+                    "timestamp": now_ms(),
+                }));
+            }
+            (blocks, "sent".into(), None)
+        }
+        AcpPromptStatus::Refused => {
+            let err_msg = format_acp_outcome_error(outcome, "ACP agent refused the prompt");
+            blocks.push(json!({
+                "id": format!("{msg_id}-err"),
+                "type": "error",
+                "content": err_msg,
+                "status": "error",
+                "timestamp": now_ms(),
+                "extra": {
+                    "acpStatus": outcome.status.as_str(),
+                    "stopReason": outcome.stop_reason,
+                    "remoteSessionId": outcome.remote_session_id,
+                }
+            }));
+            (blocks, "error".into(), Some(err_msg))
+        }
+        AcpPromptStatus::Cancelled => {
+            let err_msg = format_acp_outcome_error(outcome, "ACP prompt was cancelled");
+            blocks.push(json!({
+                "id": format!("{msg_id}-err"),
+                "type": "error",
+                "content": err_msg,
+                "status": "error",
+                "timestamp": now_ms(),
+                "extra": {
+                    "acpStatus": outcome.status.as_str(),
+                    "stopReason": outcome.stop_reason,
+                    "remoteSessionId": outcome.remote_session_id,
+                }
+            }));
+            (blocks, "error".into(), Some(err_msg))
+        }
+        AcpPromptStatus::Error => {
+            let err_msg = format_acp_outcome_error(outcome, "ACP prompt failed");
+            blocks.push(json!({
+                "id": format!("{msg_id}-err"),
+                "type": "error",
+                "content": err_msg,
+                "status": "error",
+                "timestamp": now_ms(),
+                "extra": {
+                    "acpStatus": outcome.status.as_str(),
+                    "stopReason": outcome.stop_reason,
+                    "remoteSessionId": outcome.remote_session_id,
+                }
+            }));
+            (blocks, "error".into(), Some(err_msg))
+        }
+    }
+}
+
+fn map_interaction_decision_to_acp(
+    decision: &ToolInteractionDecision,
+    options: &[AcpPermissionOption],
+) -> AcpPermissionDecision {
+    if decision.cancelled {
+        return AcpPermissionDecision::Cancelled;
+    }
+    if let Some(opt_id) = decision
+        .response_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return AcpPermissionDecision::Selected {
+            option_id: opt_id.to_string(),
+        };
+    }
+    if decision.approved {
+        if decision.remember_for_session {
+            AcpPermissionDecision::AllowAlways
+        } else {
+            AcpPermissionDecision::AllowOnce
+        }
+    } else if decision.remember_for_session {
+        AcpPermissionDecision::RejectAlways
+    } else if options
+        .iter()
+        .any(|o| matches!(o.kind.as_str(), "reject_once" | "reject_always"))
+    {
+        AcpPermissionDecision::RejectOnce
+    } else {
+        AcpPermissionDecision::Cancelled
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn await_acp_permission_decision(
+    pending: &Arc<Mutex<HashMap<String, PendingInteractionEntry>>>,
+    stream_state: &Arc<Mutex<AcpStreamState>>,
+    events: &CoreEventSink,
+    request_id: &str,
+    session_id: &str,
+    message_id: &str,
+    provider_id: &str,
+    model_id: &str,
+    revision: &Arc<AtomicU64>,
+    prompt: AcpPermissionPrompt,
+    cancel: &CancellationToken,
+) -> AcpPermissionDecision {
+    let (tx, rx) = oneshot::channel();
+    let perm_req_id = format!("acp_perm_{}", uuid::Uuid::new_v4().simple());
+    let pending_key = format!("acp:{session_id}:{perm_req_id}");
+    let action_block_id = format!("{message_id}-acp-perm-{perm_req_id}");
+
+    if let Ok(mut g) = pending.lock() {
+        g.insert(
+            pending_key.clone(),
+            PendingInteractionEntry {
+                session_id: session_id.to_string(),
+                tool_call_id: prompt.tool_call_id.clone(),
+                kind: "permission".into(),
+                remember_key: format!("acp:{}:{}", prompt.agent_id, prompt.tool_call_id),
+                permission_request_id: perm_req_id.clone(),
+                tx,
+            },
+        );
+    }
+
+    let mut guard = AcpPendingCleanupGuard {
+        pending: Arc::clone(pending),
+        pending_key: pending_key.clone(),
+        stream_state: Arc::clone(stream_state),
+        action_block_id: action_block_id.clone(),
+        armed: true,
+    };
+
+    let perm_type = match prompt.kind.as_deref() {
+        Some("execute" | "command") => "command",
+        Some("read") => "read",
+        _ if prompt.command.is_some() => "command",
+        _ => "write",
+    };
+    let description = if let Some(ref cmd) = prompt.command {
+        if prompt.locations.is_empty() {
+            format!("{} · {cmd}", prompt.title)
+        } else {
+            format!("{} · {cmd} ({})", prompt.title, prompt.locations.join(", "))
+        }
+    } else if !prompt.locations.is_empty() {
+        format!("{} · {}", prompt.title, prompt.locations.join(", "))
+    } else {
+        prompt.title.clone()
+    };
+    let tool_params = if let Some(ref raw) = prompt.raw_input {
+        raw.to_string()
+    } else if let Some(ref cmd) = prompt.command {
+        json!({ "command": cmd }).to_string()
+    } else {
+        "{}".to_string()
+    };
+    let options_val = serde_json::to_value(&prompt.options).unwrap_or_else(|_| json!([]));
+    let perm_request_meta = json!({
+        "toolName": prompt.title,
+        "toolCallId": prompt.tool_call_id,
+        "agentId": prompt.agent_id,
+        "requestId": prompt.request_id,
+        "kind": prompt.kind,
+        "command": prompt.command,
+        "locations": prompt.locations,
+        "permissionType": perm_type,
+        "options": options_val,
+    });
+    let rememberable = prompt.options.iter().any(|o| o.kind == "allow_always");
+
+    let action_block = json!({
+        "id": action_block_id,
+        "type": "action",
+        "action_type": "tool_call_permission",
+        "status": "pending",
+        "timestamp": now_ms(),
+        "content": description,
+        "tool_call": {
+            "id": prompt.tool_call_id,
+            "name": prompt.title,
+            "params": tool_params,
+        },
+        "extra": {
+            "needsUserAction": true,
+            "permissionRequestId": perm_req_id,
+            "permissionRequest": perm_request_meta.to_string(),
+            "toolName": prompt.title,
+            "toolSource": "acp",
+            "agentId": prompt.agent_id,
+            "acpRequestId": prompt.request_id,
+            "acpOptions": options_val,
+            "permissionType": perm_type,
+            "rememberable": rememberable,
+        }
+    });
+
+    if let Ok(mut st) = stream_state.lock() {
+        let live_blocks = st.push_permission_block(action_block);
+        emit_stream_snapshot(
+            events,
+            request_id,
+            session_id,
+            message_id,
+            provider_id,
+            model_id,
+            revision,
+            live_blocks,
+        );
+    }
+
+    let decision = tokio::select! {
+        _ = cancel.cancelled() => {
+            if let Ok(mut g) = pending.lock() {
+                g.remove(&pending_key);
+            }
+            ToolInteractionDecision {
+                approved: false,
+                remember_for_session: false,
+                response_text: None,
+                answers: None,
+                cancelled: true,
+            }
+        }
+        res = rx => res.unwrap_or(ToolInteractionDecision {
+            approved: false,
+            remember_for_session: false,
+            response_text: None,
+            answers: None,
+            cancelled: true,
+        }),
+    };
+
+    guard.armed = false;
+    let acp_decision = map_interaction_decision_to_acp(&decision, &prompt.options);
+    let (block_status, resolution, selected_opt) = match &acp_decision {
+        AcpPermissionDecision::AllowOnce => {
+            let ok = prompt
+                .options
+                .iter()
+                .any(|o| matches!(o.kind.as_str(), "allow_once" | "allow_always"));
+            (
+                if ok { "granted" } else { "denied" },
+                if ok { "allow_once" } else { "cancelled" },
+                None,
+            )
+        }
+        AcpPermissionDecision::AllowAlways => {
+            let ok = prompt
+                .options
+                .iter()
+                .any(|o| matches!(o.kind.as_str(), "allow_always" | "allow_once"));
+            (
+                if ok { "granted" } else { "denied" },
+                if ok { "allow_always" } else { "cancelled" },
+                None,
+            )
+        }
+        AcpPermissionDecision::RejectOnce => ("denied", "reject_once", None),
+        AcpPermissionDecision::RejectAlways => ("denied", "reject_always", None),
+        AcpPermissionDecision::Selected { option_id } => {
+            let st = match prompt.options.iter().find(|o| o.option_id == *option_id) {
+                Some(opt) if opt.kind.starts_with("allow") => "granted",
+                Some(opt) if opt.kind.starts_with("reject") => "denied",
+                Some(_) if decision.approved => "granted",
+                _ => "denied",
+            };
+            (st, "selected", Some(option_id.as_str()))
+        }
+        AcpPermissionDecision::Cancelled => ("denied", "cancelled", None),
+        AcpPermissionDecision::Error { .. } => ("denied", "error", None),
+    };
+
+    if let Ok(mut st) = stream_state.lock() {
+        let updated_blocks =
+            st.settle_permission_block(&action_block_id, block_status, resolution, selected_opt);
+        emit_stream_snapshot(
+            events,
+            request_id,
+            session_id,
+            message_id,
+            provider_id,
+            model_id,
+            revision,
+            updated_blocks,
+        );
+    }
+
+    acp_decision
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn request_tool_approval(
     pending: &Arc<Mutex<HashMap<String, PendingInteractionEntry>>>,
@@ -1900,6 +3130,7 @@ async fn request_tool_approval(
     message_id: &str,
     provider_id: &str,
     model_id: &str,
+    project_dir: Option<&str>,
     revision: &Arc<AtomicU64>,
     prior_blocks: &[Value],
     tc: &ToolCallPayload,
@@ -1912,12 +3143,17 @@ async fn request_tool_approval(
             tc.id.clone(),
             PendingInteractionEntry {
                 session_id: session_id.to_string(),
+                tool_call_id: tc.id.clone(),
+                kind: "permission".into(),
                 remember_key: tool_approval_remember_key(&tc.name, &tc.arguments),
                 permission_request_id: perm_req_id.clone(),
                 tx,
             },
         );
     }
+
+    let (perm_description, perm_request_meta) =
+        build_permission_confirmation_context(&tc.name, &tc.arguments, project_dir);
 
     let mut live_blocks = prior_blocks.to_vec();
     live_blocks.push(json!({
@@ -1926,6 +3162,7 @@ async fn request_tool_approval(
         "action_type": "tool_call_permission",
         "status": "pending",
         "timestamp": now_ms(),
+        "content": perm_description,
         "tool_call": {
             "id": tc.id,
             "name": tc.name,
@@ -1934,10 +3171,11 @@ async fn request_tool_approval(
         "extra": {
             "needsUserAction": true,
             "permissionRequestId": perm_req_id,
+            "permissionRequest": perm_request_meta.to_string(),
             "toolName": tc.name,
             "toolSource": "agent",
             "permissionType": if tc.name == "exec" { "command" } else { "write" },
-            "rememberable": true,
+            "rememberable": !matches!(tc.name.as_str(), "schedule" | "wait" | "wakeup" | "image_generate"),
         }
     }));
     emit_stream_snapshot(
@@ -1960,18 +3198,450 @@ async fn request_tool_approval(
                 approved: false,
                 remember_for_session: false,
                 response_text: None,
+                answers: None,
+                cancelled: true,
             }
         }
         res = rx => res.unwrap_or(ToolInteractionDecision {
             approved: false,
             remember_for_session: false,
             response_text: None,
+            answers: None,
+            cancelled: true,
         }),
     }
 }
 
-fn is_read_only_tool(name: &str) -> bool {
-    matches!(
+#[allow(clippy::too_many_arguments)]
+async fn request_ask_user_interaction(
+    pending: &Arc<Mutex<HashMap<String, PendingInteractionEntry>>>,
+    events: &CoreEventSink,
+    request_id: &str,
+    session_id: &str,
+    message_id: &str,
+    provider_id: &str,
+    model_id: &str,
+    revision: &Arc<AtomicU64>,
+    prior_blocks: &[Value],
+    tool_block_id: &str,
+    tc: &ToolCallPayload,
+    questions: &[Value],
+    cancel: &CancellationToken,
+) -> ToolInteractionDecision {
+    let (tx, rx) = oneshot::channel();
+    let req_key = format!("q_{}", uuid::Uuid::new_v4().simple());
+    if let Ok(mut g) = pending.lock() {
+        g.insert(
+            tc.id.clone(),
+            PendingInteractionEntry {
+                session_id: session_id.to_string(),
+                tool_call_id: tc.id.clone(),
+                kind: "question".into(),
+                remember_key: String::new(),
+                permission_request_id: req_key,
+                tx,
+            },
+        );
+    }
+
+    let q_texts = questions
+        .iter()
+        .filter_map(|q| q.get("question").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let q_json = serde_json::to_string(questions).unwrap_or_else(|_| "[]".into());
+    let first_q = questions.first();
+
+    let mut live_blocks = prior_blocks.to_vec();
+    live_blocks.push(json!({
+        "id": tool_block_id,
+        "type": "tool_call",
+        "status": "loading",
+        "timestamp": now_ms(),
+        "tool_call": {
+            "id": tc.id,
+            "name": tc.name,
+            "params": tc.arguments,
+        }
+    }));
+    live_blocks.push(json!({
+        "id": format!("{message_id}-q-{}", tc.id),
+        "type": "action",
+        "action_type": "question_request",
+        "status": "pending",
+        "timestamp": now_ms(),
+        "content": q_texts,
+        "tool_call": {
+            "id": tc.id,
+            "name": "ask_user",
+            "params": tc.arguments,
+        },
+        "extra": {
+            "needsUserAction": true,
+            "questionResolution": "asked",
+            "dimRequestId": request_id,
+            "dimQuestions": q_json,
+            "questionHeader": first_q.and_then(|q| q.get("header")).cloned().unwrap_or(Value::Null),
+            "questionText": q_texts,
+            "questionOptions": first_q.and_then(|q| q.get("options")).cloned().unwrap_or_else(|| json!([])),
+            "questionMultiple": first_q.and_then(|q| q.get("multiSelect")).and_then(Value::as_bool).unwrap_or(false),
+            "questionCustom": first_q.and_then(|q| q.get("allowCustom")).and_then(Value::as_bool).unwrap_or(true),
+        }
+    }));
+    emit_stream_snapshot(
+        events,
+        request_id,
+        session_id,
+        message_id,
+        provider_id,
+        model_id,
+        revision,
+        live_blocks,
+    );
+
+    tokio::select! {
+        _ = cancel.cancelled() => {
+            if let Ok(mut g) = pending.lock() {
+                g.remove(&tc.id);
+            }
+            ToolInteractionDecision {
+                approved: false,
+                remember_for_session: false,
+                response_text: None,
+                answers: None,
+                cancelled: true,
+            }
+        }
+        res = rx => res.unwrap_or(ToolInteractionDecision {
+            approved: false,
+            remember_for_session: false,
+            response_text: None,
+            answers: None,
+            cancelled: true,
+        }),
+    }
+}
+
+pub(crate) fn parse_ask_user_questions(raw_args: &str) -> Result<Vec<Value>, String> {
+    let val: Value =
+        serde_json::from_str(raw_args).map_err(|e| format!("arguments must be valid JSON: {e}"))?;
+    let raw_list: Vec<Value> = if let Some(arr) = val.get("questions").and_then(Value::as_array) {
+        arr.clone()
+    } else if val.get("question").and_then(Value::as_str).is_some() {
+        vec![val.clone()]
+    } else {
+        return Err("questions must be an array of 1 to 4 structured questions".into());
+    };
+    if raw_list.is_empty() || raw_list.len() > 4 {
+        return Err("questions must contain between 1 and 4 items".into());
+    }
+    let mut seen_ids = HashSet::new();
+    let mut normalized = Vec::with_capacity(raw_list.len());
+    for (idx, item) in raw_list.iter().enumerate() {
+        let obj = item
+            .as_object()
+            .ok_or_else(|| format!("question #{idx} must be an object"))?;
+        let question = obj
+            .get("question")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("question #{idx} requires non-empty `question` text"))?;
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| (idx + 1).to_string());
+        if !seen_ids.insert(id.clone()) {
+            return Err(format!("duplicate question id `{id}`"));
+        }
+        let raw_opts = obj
+            .get("options")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut opts = Vec::with_capacity(raw_opts.len());
+        for opt in &raw_opts {
+            if let Some(s) = opt.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                opts.push(json!({ "label": s }));
+            } else if let Some(o) = opt.as_object() {
+                let label = o
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| format!("question `{id}` option requires non-empty label"))?;
+                let mut opt_json = json!({ "label": label });
+                if let Some(desc) = o
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    opt_json["description"] = json!(desc);
+                }
+                opts.push(opt_json);
+            } else {
+                return Err(format!("question `{id}` contains an invalid option"));
+            }
+        }
+        let multi_select = obj
+            .get("multiSelect")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let allow_custom = obj
+            .get("allowCustom")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let mut q_out = json!({
+            "id": id,
+            "question": question,
+            "options": opts,
+            "multiSelect": multi_select,
+            "allowCustom": allow_custom,
+        });
+        if let Some(header) = obj
+            .get("header")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            q_out["header"] = json!(header);
+        }
+        normalized.push(q_out);
+    }
+    Ok(normalized)
+}
+
+fn format_ask_user_answer(
+    questions: &[Value],
+    decision: &ToolInteractionDecision,
+) -> (String, String) {
+    let mut structured_answers: Vec<Value> = Vec::new();
+    let mut summary_lines: Vec<String> = Vec::new();
+
+    if let Some(Value::Array(ans_arr)) = &decision.answers {
+        for ans in ans_arr {
+            let qid = ans
+                .get("questionId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let q_text = questions
+                .iter()
+                .find(|q| q.get("id").and_then(Value::as_str) == Some(qid.as_str()))
+                .and_then(|q| q.get("question").and_then(Value::as_str))
+                .unwrap_or("");
+            let selected: Vec<String> = ans
+                .get("selected")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+                .unwrap_or_default();
+            let custom = ans
+                .get("custom")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let mut parts = selected.clone();
+            if let Some(ref c) = custom {
+                parts.push(c.clone());
+            }
+            if !parts.is_empty() {
+                summary_lines.push(parts.join(", "));
+            }
+            let mut item = json!({
+                "questionId": qid,
+                "question": q_text,
+                "selected": selected,
+            });
+            if let Some(c) = custom {
+                item["custom"] = json!(c);
+            }
+            structured_answers.push(item);
+        }
+    } else if let Some(ref txt) = decision.response_text {
+        let trimmed = txt.trim();
+        if let Some(first) = questions.first() {
+            let qid = first.get("id").and_then(Value::as_str).unwrap_or("1");
+            let q_text = first.get("question").and_then(Value::as_str).unwrap_or("");
+            let is_multi = first
+                .get("multiSelect")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let opt_labels: HashSet<&str> = first
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|o| o.get("label").and_then(Value::as_str))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let selected: Vec<String> = if is_multi {
+                trimmed
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && opt_labels.contains(*s))
+                    .map(String::from)
+                    .collect()
+            } else if opt_labels.contains(trimmed) {
+                vec![trimmed.to_string()]
+            } else {
+                Vec::new()
+            };
+            let custom = if selected.is_empty() && !trimmed.is_empty() {
+                Some(trimmed.to_string())
+            } else {
+                None
+            };
+            let mut item = json!({
+                "questionId": qid,
+                "question": q_text,
+                "selected": selected,
+            });
+            if let Some(c) = custom {
+                item["custom"] = json!(c);
+            }
+            structured_answers.push(item);
+        }
+        if !trimmed.is_empty() {
+            summary_lines.push(trimmed.to_string());
+        }
+    }
+
+    let summary = summary_lines.join("\n");
+    let response_json = json!({
+        "status": "answered",
+        "answers": structured_answers,
+        "summary": summary,
+    })
+    .to_string();
+    (summary, response_json)
+}
+
+fn build_permission_confirmation_context(
+    tool_name: &str,
+    raw_args: &str,
+    project_dir: Option<&str>,
+) -> (String, Value) {
+    let parsed: Value = serde_json::from_str(raw_args).unwrap_or_else(|_| json!({}));
+    let ws = parsed
+        .get("workspace")
+        .or_else(|| parsed.get("projectDir"))
+        .and_then(Value::as_str)
+        .or(project_dir)
+        .unwrap_or("(none)");
+    match tool_name {
+        "schedule" | "wait" | "wakeup" => {
+            let tz = parsed
+                .get("timezone")
+                .and_then(Value::as_str)
+                .unwrap_or("UTC");
+            let action = parsed
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("create");
+            let trigger_desc = if let Some(cron) = parsed
+                .get("cronExpr")
+                .or_else(|| parsed.get("schedule"))
+                .and_then(Value::as_str)
+            {
+                format!("cron `{cron}`")
+            } else if let Some(secs) = parsed.get("delaySeconds").and_then(Value::as_f64) {
+                format!("after {secs}s")
+            } else if let Some(ms) = parsed.get("delayMs").and_then(Value::as_i64) {
+                format!("after {ms}ms")
+            } else if let Some(ts) = parsed
+                .get("at")
+                .or_else(|| parsed.get("until"))
+                .or_else(|| parsed.get("triggerAt"))
+            {
+                format!("at {ts}")
+            } else {
+                action.to_string()
+            };
+            let desc = format!(
+                "{tool_name} ({action}) · trigger: {trigger_desc} · timezone: {tz} · workspace: {ws}"
+            );
+            let meta = json!({
+                "toolName": tool_name,
+                "permissionType": "write",
+                "action": action,
+                "timezone": tz,
+                "trigger": trigger_desc,
+                "workspace": ws,
+            });
+            (desc, meta)
+        }
+        "image_generate" => {
+            let size = parsed.get("size").and_then(Value::as_str).unwrap_or("default");
+            let quality = parsed
+                .get("quality")
+                .and_then(Value::as_str)
+                .unwrap_or("default");
+            let desc = format!(
+                "Generate image (may incur provider image generation cost) · size: {size} · quality: {quality}"
+            );
+            let meta = json!({
+                "toolName": tool_name,
+                "permissionType": "write",
+                "size": size,
+                "quality": quality,
+                "costConfirmation": true,
+            });
+            (desc, meta)
+        }
+        _ => (
+            String::new(),
+            json!({
+                "toolName": tool_name,
+                "permissionType": if tool_name == "exec" { "command" } else { "write" },
+            }),
+        ),
+    }
+}
+
+fn summarize_tool_dispatch_metadata(tool_name: &str, raw_args: &str) -> String {
+    let keys: Vec<String> = serde_json::from_str::<Value>(raw_args)
+        .ok()
+        .and_then(|v| v.as_object().map(|m| m.keys().take(8).cloned().collect()))
+        .unwrap_or_default();
+    if keys.is_empty() {
+        format!("{tool_name}()")
+    } else {
+        format!("{tool_name}({})", keys.join(", "))
+    }
+}
+
+fn summarize_tool_result_metadata(tool_name: &str, raw_output: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<Value>(raw_output) {
+        if let Some(sum) = v.get("summary").and_then(Value::as_str) {
+            return crate::sessions::redact_tape_text(sum, 180);
+        }
+        if let Some(pid) = v.get("panelId").and_then(Value::as_str) {
+            return format!("{tool_name} ok (panelId={pid})");
+        }
+        if let Some(jid) = v
+            .get("jobId")
+            .or_else(|| v.get("waitId"))
+            .or_else(|| v.get("wakeupId"))
+            .or_else(|| v.get("delegationId"))
+            .and_then(Value::as_str)
+        {
+            return format!("{tool_name} ok (id={jid})");
+        }
+        if let Some(cnt) = v.get("imageCount").and_then(Value::as_u64) {
+            return format!("{tool_name} generated {cnt} image(s)");
+        }
+    }
+    format!("{tool_name} succeeded ({} bytes)", raw_output.len())
+}
+
+fn is_read_only_tool_call(name: &str, raw_args: &str) -> bool {
+    if matches!(
         name,
         "read_file"
             | "list_dir"
@@ -1982,7 +3652,20 @@ fn is_read_only_tool(name: &str) -> bool {
             | "knowledge_search"
             | "yo_browser_screenshot"
             | "yo_browser_get_content"
-    )
+            | "html_render"
+            | "html_render_section"
+            | "ask_user"
+    ) {
+        return true;
+    }
+    if matches!(name, "schedule" | "wait" | "wakeup" | "agent" | "branch") {
+        if let Ok(v) = serde_json::from_str::<Value>(raw_args) {
+            if let Some(act) = v.get("action").and_then(Value::as_str) {
+                return matches!(act, "list" | "get" | "preview" | "inspect");
+            }
+        }
+    }
+    false
 }
 
 /// Unpacks tool-returned screenshots (Browser Use `yo_browser_screenshot` and MCP `CallToolResult`
@@ -2383,6 +4066,13 @@ pub(crate) fn tool_approval_remember_key(tool_name: &str, tool_args: &str) -> St
         let digest = sha256_hex(canonical.trim());
         return format!("exec:{digest}");
     }
+    if matches!(
+        tool_name,
+        "schedule" | "wait" | "wakeup" | "image_generate"
+    ) {
+        let digest = sha256_hex(tool_args.trim());
+        return format!("{tool_name}:{digest}");
+    }
     tool_name.to_string()
 }
 
@@ -2587,5 +4277,75 @@ mod tests {
             tool_approval_remember_key("write_file", r#"{"path":"a.txt"}"#),
             "write_file"
         );
+        // Schedule and image_generate keys are content-hashed so each distinct request is reviewed
+        assert!(
+            tool_approval_remember_key("schedule", r#"{"cronExpr":"0 9 * * *"}"#)
+                .starts_with("schedule:")
+        );
+        assert!(
+            tool_approval_remember_key("image_generate", r#"{"prompt":"cat"}"#)
+                .starts_with("image_generate:")
+        );
+    }
+
+    #[test]
+    fn ask_user_parsing_and_permission_confirmation_metadata() {
+        let parsed = parse_ask_user_questions(
+            &json!({
+                "questions": [
+                    {
+                        "id": "env",
+                        "header": "Environment",
+                        "question": "Pick target",
+                        "options": [{ "label": "Staging" }, { "label": "Prod" }],
+                        "multiSelect": false
+                    },
+                    {
+                        "id": "flags",
+                        "question": "Pick flags",
+                        "options": [{ "label": "Verbose" }, { "label": "DryRun" }],
+                        "multiSelect": true
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0]["id"], "env");
+        assert_eq!(parsed[1]["multiSelect"], true);
+
+        // Duplicate IDs or >4 questions rejected
+        assert!(
+            parse_ask_user_questions(
+                &json!({
+                    "questions": [
+                        { "id": "dup", "question": "A?", "options": [{ "label": "1" }] },
+                        { "id": "dup", "question": "B?", "options": [{ "label": "2" }] }
+                    ]
+                })
+                .to_string()
+            )
+            .is_err()
+        );
+
+        let (sched_desc, sched_meta) = build_permission_confirmation_context(
+            "schedule",
+            &json!({ "cronExpr": "0 9 * * *", "timezone": "Asia/Tokyo", "prompt": "hi" }).to_string(),
+            Some("/work/repo"),
+        );
+        assert!(sched_desc.contains("Asia/Tokyo"));
+        assert!(sched_desc.contains("0 9 * * *"));
+        assert!(sched_desc.contains("/work/repo"));
+        assert_eq!(sched_meta["timezone"], "Asia/Tokyo");
+        assert_eq!(sched_meta["workspace"], "/work/repo");
+
+        let (img_desc, img_meta) = build_permission_confirmation_context(
+            "image_generate",
+            &json!({ "prompt": "logo", "size": "1024x1024", "quality": "high" }).to_string(),
+            None,
+        );
+        assert!(img_desc.contains("cost"));
+        assert_eq!(img_meta["costConfirmation"], true);
     }
 }

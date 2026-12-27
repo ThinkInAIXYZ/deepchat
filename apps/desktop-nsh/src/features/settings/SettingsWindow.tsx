@@ -1,7 +1,13 @@
 import { cleanup, effect, Scroll, signal, Text, token, View, type JSX, type ViewRef } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
 import { currentWindow } from 'nsh/desktop'
-import { settingsActiveSection, settingsWindowOpen } from '../../stores/app'
+import {
+  nativeFloatingCanvasStyle,
+  nativeMaterialEnabled,
+  nativeSidebarActiveItemStyle,
+  settingsActiveSection,
+  settingsWindowOpen
+} from '../../stores/app'
 import { EmptyState, Icon, Input, tr, type IconName } from '../../ui'
 import {
   hasUnsavedSettingsChanges,
@@ -212,8 +218,19 @@ export function SettingsWindow() {
   }
 
   return (
-    <View testID="settings-window-root" class="flex-1 bg-sidebar">
-      <View class="h-9 w-full bg-sidebar flex-row items-center justify-end px-3">
+    <View
+      testID="settings-window-root"
+      class={nativeMaterialEnabled() ? 'flex-1' : 'flex-1 bg-sidebar'}
+      style={nativeMaterialEnabled() ? { backgroundColor: 'transparent' } : undefined}
+    >
+      <View
+        class={
+          nativeMaterialEnabled()
+            ? 'h-9 w-full flex-row items-center justify-end px-3'
+            : 'h-9 w-full bg-sidebar flex-row items-center justify-end px-3'
+        }
+        style={nativeMaterialEnabled() ? { backgroundColor: 'transparent' } : undefined}
+      >
         <BaseButton
           testID="settings-skip-to-content"
           accessibilityLabel={tr('common.skipToContent')}
@@ -225,7 +242,11 @@ export function SettingsWindow() {
       </View>
 
       <View class="flex-1 flex-row pb-2 pr-2">
-        <View testID="settings-navigation" class="w-56 bg-sidebar">
+        <View
+          testID="settings-navigation"
+          class={nativeMaterialEnabled() ? 'w-56' : 'w-56 bg-sidebar'}
+          style={nativeMaterialEnabled() ? { backgroundColor: 'transparent' } : undefined}
+        >
           <View class="px-3 pb-2.5 pt-0.5 gap-2">
             <BaseButton
               ref={(node) => {
@@ -268,8 +289,15 @@ export function SettingsWindow() {
                               onPress={() => requestNavigate(item().id)}
                               class={
                                 isActive()
-                                  ? 'w-full flex-row items-center gap-2 px-2.5 py-2 rounded-md border border-sidebar-border bg-card'
-                                  : 'w-full flex-row items-center gap-2 px-2.5 py-2 rounded-md border border-transparent hover:bg-sidebar-accent'
+                                  ? nativeMaterialEnabled()
+                                    ? 'w-full flex-row items-center gap-2 px-2.5 py-2 rounded-lg border'
+                                    : 'w-full flex-row items-center gap-2 px-2.5 py-2 rounded-md border border-sidebar-border bg-card'
+                                  : 'w-full flex-row items-center gap-2 px-2.5 py-2 rounded-lg border border-transparent hover:bg-sidebar-accent/70'
+                              }
+                              style={
+                                isActive()
+                                  ? nativeSidebarActiveItemStyle()
+                                  : { borderCurve: 'continuous' as const }
                               }
                             >
                               <Icon
@@ -307,6 +335,7 @@ export function SettingsWindow() {
         <View
           testID="settings-main-content"
           class="flex-1 rounded-xl border border-border bg-background overflow-hidden"
+          style={nativeFloatingCanvasStyle()}
         >
           <BaseButton
             ref={(node) => {

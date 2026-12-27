@@ -109,7 +109,9 @@
     "defaultModel": {
       "title": "מודל ברירת מחדל",
       "chatModel": "מודל צ'אט ברירת מחדל"
-    }
+    },
+    "nativeMaterialEnabled": "שקיפות מערכת וזכוכית נוזלית",
+    "nativeMaterialEnabledDesc": "שימוש בשקיפות חלון מקורית וב-Liquid Glass לסרגל הצד, לשדה הכתיבה ולחלוניות קופצות. כבה עבור משטחים אטומים קלאסיים."
   },
   "notificationsHooks": {
     "title": "Hooks",

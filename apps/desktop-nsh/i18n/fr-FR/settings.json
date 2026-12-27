@@ -109,7 +109,9 @@
     "defaultModel": {
       "title": "Modèle par défaut",
       "chatModel": "Modèle de chat par défaut"
-    }
+    },
+    "nativeMaterialEnabled": "Transparence native et Liquid Glass",
+    "nativeMaterialEnabledDesc": "Utilise la translucidité native des fenêtres et Liquid Glass pour la barre latérale, la zone de saisie et les popovers. Désactivez pour un rendu opaque classique."
   },
   "notificationsHooks": {
     "title": "Hooks",

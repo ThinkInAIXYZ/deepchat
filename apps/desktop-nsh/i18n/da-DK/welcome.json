@@ -69,5 +69,29 @@
       "openrouter": "OpenRouter"
     },
     "importProviders": "Importer fra andre agenter"
+  },
+  "nsh": {
+    "subtitle": "Log ind med ChatGPT, tilslut en LLM-udbyder, eller brug lokal Ollama for at begynde at chatte.",
+    "providerCardTitle": "Konfigurer din første modeludbyder",
+    "providerCardDescription": "Log direkte ind med ChatGPT OAuth eller konfigurer OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama eller OpenAI-kompatible API’er.",
+    "configureProviders": "Konfigurer udbydere",
+    "signInWithChatGpt": "Log ind med ChatGPT",
+    "skipToChat": "Spring over til chat",
+    "tryPrompt": "Prøv prompt",
+    "coreUnavailable": "Core-kørselsmiljøet er ikke tilgængeligt. Opret forbindelse til Core igen først.",
+    "starterPrompts": {
+      "codeReview": {
+        "title": "Gennemgå en diff eller kodebase",
+        "prompt": "Analyser arkitekturen i dette arbejdsområde og fremhæv de vigtigste refaktoreringsprioriteter."
+      },
+      "debug": {
+        "title": "Fejlfind en kommando der fejler",
+        "prompt": "Hjælp mig trin for trin med at diagnosticere, hvorfor et lokalt build eller en testpakke fejler."
+      },
+      "design": {
+        "title": "Udarbejd et teknisk design",
+        "prompt": "Skriv et kortfattet RFC om mål, arkitekturinvarianter og udrulningsplan."
+      }
+    }
   }
 }

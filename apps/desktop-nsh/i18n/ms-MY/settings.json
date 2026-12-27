@@ -109,7 +109,9 @@
     "defaultModel": {
       "title": "Model lalai",
       "chatModel": "Model sembang lalai"
-    }
+    },
+    "nativeMaterialEnabled": "Lut cahaya natif & Liquid Glass",
+    "nativeMaterialEnabledDesc": "Gunakan lut cahaya tetingkap natif dan Liquid Glass untuk bar sisi, ruang input dan popover. Matikan untuk permukaan pepejal klasik."
   },
   "ocr": {
     "description": "Ekstrak teks daripada imej secara automatik apabila model yang dipilih tidak dapat melihatnya. Pengecaman hanya dilakukan pada peranti ini.",

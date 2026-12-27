@@ -2088,6 +2088,8 @@
       "loggingEnableDesc": "Attivare i log ci aiuta a diagnosticare problemi e migliorare l'applicazione. I file di log potrebbero contenere informazioni sensibili.",
       "loggingEnabled": "Attiva log",
       "loggingRestartNotice": "Cambiare questa impostazione riavvierà l'applicazione. Continuare?",
+      "nativeMaterialEnabled": "Trasparenza nativa e Liquid Glass",
+      "nativeMaterialEnabledDesc": "Usa la traslucenza nativa della finestra e Liquid Glass per barra laterale, compositore e popover. Disattiva per superfici opache classiche.",
       "navigationSearch": "Cerca nelle impostazioni",
       "navigationSearchEmpty": "Nessun risultato",
       "notifications": "Notifiche di sistema",
@@ -5624,12 +5626,15 @@
       "apply": "Apply",
       "collapse": "Collapse",
       "expand": "Expand",
+      "exportTrace": "Esporta traccia",
+      "loadEarlier": "Carica precedenti",
       "loadEvidence": "Load more model requests",
       "loadMatchingEntries": "Load matching Entries",
       "loadMore": "Carica altro",
       "loadOlder": "Load earlier timeline events",
-      "openMessage": "Open in Timeline Inspector",
-      "openSession": "Open Timeline Inspector",
+      "messageTrace": "Traccia messaggio",
+      "openMessage": "Apri in Ispettore tracce",
+      "openSession": "Apri Ispettore tracce",
       "pause": "Pause live updates",
       "refresh": "Refresh",
       "resume": "Resume live updates"
@@ -5691,7 +5696,7 @@
     },
     "evidence": {
       "earlierHint": "These requests have an exact matching Entry outside the loaded range. Load bounded earlier pages to bring them into context.",
-      "earlierSummary": "Matching Entry is earlier in Tape",
+      "earlierSummary": "Matching Entry is earlier in trace history",
       "lanes": {
         "diagnostic": "Diagnostics (%{count})",
         "earlier": "Requests with earlier Entries (%{count})",
@@ -5740,8 +5745,12 @@
       "traceId": "Trace ID"
     },
     "filters": {
+      "all": "Tutti",
       "allFamilies": "All families",
+      "anchor": "Ancora",
+      "context": "Contesto",
       "errorsOnly": "Errors only",
+      "event": "Evento",
       "title": "Filters"
     },
     "groups": {
@@ -5759,6 +5768,14 @@
       "evidence": "model request",
       "group": "derived group",
       "lane": "request collection"
+    },
+    "panel": {
+      "emptyDescription": "Nessuna voce di esecuzione corrisponde al filtro corrente.",
+      "emptyTitle": "Nessun record",
+      "noSessionDescription": "Apri una conversazione per ispezionare il registro di esecuzione.",
+      "noSessionShort": "nessuna",
+      "noSessionTitle": "Nessuna sessione attiva",
+      "summary": "Sessione: %{sessionId} · %{count} record"
     },
     "search": {
       "loadedLabel": "Search loaded timeline events and model requests",
@@ -5784,6 +5801,7 @@
       "timingInconsistent": "Recorded timing boundaries are inconsistent",
       "timingNotRecorded": "This recording does not contain both timing boundaries",
       "timingPending": "Start and end Entries not paired",
+      "traceExported": "Traccia di supporto esportata",
       "unknown": "unknown"
     },
     "timeline": {
@@ -5798,7 +5816,7 @@
       "title": "Overview",
       "tools": "Tools"
     },
-    "title": "Timeline Inspector",
+    "title": "Ispettore tracce",
     "waterfall": {
       "point": "Point-in-time item; duration does not apply",
       "sequence": "Position in the loaded timeline"
@@ -5893,7 +5911,7 @@
     "copySuccess": "Copiato negli appunti",
     "effectiveMaxTokens": "Token massimi effettivi",
     "empty": "Nessuna diagnostica",
-    "emptyDesc": "Per questo messaggio non sono disponibili tracce della richiesta, manifesti della vista Tape o audit delle esecuzioni annidate",
+    "emptyDesc": "Per questo messaggio non sono disponibili tracce della richiesta, manifesti della vista o audit delle esecuzioni annidate",
     "endpoint": "API Endpoint",
     "entryId": "ID voce",
     "error": "Caricamento non riuscito",
@@ -5929,7 +5947,7 @@
     "loading": "Caricamento...",
     "manifestHash": "Hash del manifesto",
     "manifestUnavailable": "Nessun manifesto della vista",
-    "manifestUnavailableDesc": "Questo messaggio non ha un manifesto della vista Tape persistito",
+    "manifestUnavailableDesc": "Questo messaggio non ha un manifesto della vista persistito",
     "mayNotMatch": "Nota: questa anteprima è ricostruita dalle impostazioni correnti della sessione e potrebbe non corrispondere esattamente ai parametri inviati",
     "messageId": "ID messaggio",
     "model": "Modello",
@@ -6002,6 +6020,30 @@
       "title": "Tutto completato!"
     },
     "description": "Completiamo insieme la configurazione",
+    "nsh": {
+      "configureProviders": "Configura provider",
+      "coreUnavailable": "Il runtime Core non è disponibile. Riconnetti prima Core.",
+      "providerCardDescription": "Accedi direttamente con ChatGPT OAuth oppure configura OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama o API compatibili con OpenAI.",
+      "providerCardTitle": "Configura il tuo primo provider di modelli",
+      "signInWithChatGpt": "Accedi con ChatGPT",
+      "skipToChat": "Vai alla chat",
+      "starterPrompts": {
+        "codeReview": {
+          "prompt": "Analizza l’architettura di questo workspace ed evidenzia le priorità principali di refactoring.",
+          "title": "Rivedi un diff o il codebase"
+        },
+        "debug": {
+          "prompt": "Aiutami a diagnosticare passo dopo passo perché una build locale o una suite di test fallisce.",
+          "title": "Debug di un comando fallito"
+        },
+        "design": {
+          "prompt": "Scrivi una RFC concisa che copra obiettivi, invarianti architetturali e piano di rilascio.",
+          "title": "Abbozza un design tecnico"
+        }
+      },
+      "subtitle": "Accedi con ChatGPT, collega un provider LLM o usa Ollama in locale per iniziare a chattare.",
+      "tryPrompt": "Prova prompt"
+    },
     "page": {
       "acpDescription": "Claude Code, Codex, Kimi o il tuo Agent",
       "acpTitle": "Configura ACP Agent",

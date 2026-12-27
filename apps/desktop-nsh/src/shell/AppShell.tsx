@@ -13,6 +13,11 @@ import {
 } from '../api'
 import {
   hydrateAppearanceFromCore,
+  hydrateNativeMaterialPreference,
+  nativeFloatingCanvasStyle,
+  nativeMaterialEnabled,
+  nativeWindowShellMacos,
+  nativeWindowShellStyle,
   openSettingsSection,
   settingsWindowOpen,
   traceDebugEnabled,
@@ -142,7 +147,7 @@ export function AppShell(props: AppShellProps) {
 
   registerSidebarAnimator(() => {
     if (!reduceMotion()) {
-      sidebarContainerRef?.animateLayout({ type: 'easeInEaseOut', duration: 200 })
+      sidebarContainerRef?.animateLayout({ type: 'spring', stiffness: 360, damping: 32 })
     }
   })
 
@@ -170,6 +175,7 @@ export function AppShell(props: AppShellProps) {
           onDeepLink: handleIncomingDeepLink
         })
 
+  void hydrateNativeMaterialPreference()
   void hydrateSidebarGroupMode()
   void hydrateComposerDrafts()
   void loadAndApplyShortcuts()
@@ -264,7 +270,7 @@ export function AppShell(props: AppShellProps) {
       ? [
           {
             id: 'open-inspector',
-            label: 'Tape Inspector',
+            label: tr('tapeInspector.title'),
             group: tr('chat.spotlight.kind.action')
           }
         ]
@@ -402,11 +408,17 @@ export function AppShell(props: AppShellProps) {
         defaultSize={{ width: 1200, height: 800 }}
         minSize={{ width: 880, height: 600 }}
         titleBar={{ style: 'hidden' }}
+        backdrop={nativeMaterialEnabled() ? 'sidebar' : 'none'}
+        transparent={nativeMaterialEnabled()}
         onFocusChange={(e) => {
           if (e.focused) setActiveToastWindow('main')
         }}
       >
-        <View class="flex-1 bg-sidebar">
+        <View
+          class={nativeMaterialEnabled() ? 'flex-1' : 'flex-1 bg-sidebar'}
+          macos={nativeWindowShellMacos()}
+          style={nativeWindowShellStyle()}
+        >
           <TitleBar />
           <View class="flex-1 flex-row pb-2 pr-2">
             <View
@@ -418,7 +430,10 @@ export function AppShell(props: AppShellProps) {
               <Sidebar />
             </View>
 
-            <View class="flex-1 rounded-xl border border-border bg-background overflow-hidden flex-row">
+            <View
+              class="flex-1 rounded-xl border border-border bg-background overflow-hidden flex-row"
+              style={nativeFloatingCanvasStyle()}
+            >
               <If when={!sidePanelOpen()}>{renderMainStage()}</If>
 
               <If when={sidePanelOpen()}>
@@ -487,7 +502,7 @@ export function AppShell(props: AppShellProps) {
             {(render) => (
               <Dialog
                 open={tapeInspectorOpen()}
-                title="Tape Inspector"
+                title={tr('tapeInspector.title')}
                 width={920}
                 onClose={() => tapeInspectorOpen.set(false)}
               >
@@ -512,6 +527,8 @@ export function AppShell(props: AppShellProps) {
         defaultSize={{ width: 980, height: 680 }}
         minSize={{ width: 760, height: 520 }}
         titleBar={{ style: 'hidden' }}
+        backdrop={nativeMaterialEnabled() ? 'sidebar' : 'none'}
+        transparent={nativeMaterialEnabled()}
         closeOnPress={!hasUnsavedSettingsChanges()}
         onClosePress={() => requestCloseSettingsWindow()}
         onFocusChange={(e) => {
@@ -525,7 +542,11 @@ export function AppShell(props: AppShellProps) {
           settingsWindowOpen.set(ev.open)
         }}
       >
-        <View class="flex-1 bg-sidebar">
+        <View
+          class={nativeMaterialEnabled() ? 'flex-1' : 'flex-1 bg-sidebar'}
+          macos={nativeWindowShellMacos()}
+          style={nativeWindowShellStyle()}
+        >
           <If when={settingsWindowOpen() && Boolean(settingsWindowSlot())}>
             <View class="flex-1">{settingsWindowSlot()?.()}</View>
           </If>

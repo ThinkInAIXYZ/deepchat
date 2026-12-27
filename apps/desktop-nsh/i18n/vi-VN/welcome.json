@@ -69,5 +69,29 @@
       "openrouter": "Bộ định tuyến mở"
     },
     "importProviders": "Nhập từ đại lý khác"
+  },
+  "nsh": {
+    "subtitle": "Đăng nhập bằng ChatGPT, kết nối nhà cung cấp LLM hoặc dùng Ollama cục bộ để bắt đầu trò chuyện.",
+    "providerCardTitle": "Cấu hình nhà cung cấp mô hình đầu tiên",
+    "providerCardDescription": "Đăng nhập trực tiếp bằng ChatGPT OAuth hoặc cấu hình OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama hoặc API tương thích OpenAI.",
+    "configureProviders": "Cấu hình nhà cung cấp",
+    "signInWithChatGpt": "Đăng nhập bằng ChatGPT",
+    "skipToChat": "Bỏ qua để vào trò chuyện",
+    "tryPrompt": "Thử gợi ý",
+    "coreUnavailable": "Môi trường chạy Core hiện không khả dụng. Vui lòng kết nối lại Core trước.",
+    "starterPrompts": {
+      "codeReview": {
+        "title": "Xem xét diff hoặc mã nguồn",
+        "prompt": "Phân tích kiến trúc của không gian làm việc này và nêu các ưu tiên tái cấu trúc chính."
+      },
+      "debug": {
+        "title": "Gỡ lỗi lệnh bị thất bại",
+        "prompt": "Giúp tôi chẩn đoán từng bước lý do bản dựng cục bộ hoặc bộ kiểm thử đang thất bại."
+      },
+      "design": {
+        "title": "Soạn thảo thiết kế kỹ thuật",
+        "prompt": "Soạn một bản RFC ngắn gọn gồm mục tiêu, các bất biến kiến trúc và kế hoạch triển khai."
+      }
+    }
   }
 }

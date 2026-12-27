@@ -2088,6 +2088,8 @@
       "loggingEnableDesc": "Włączenie logowania pomoże nam diagnozować problemy i ulepszać aplikację. Pliki dziennika mogą zawierać poufne informacje.",
       "loggingEnabled": "Włącz rejestrowanie",
       "loggingRestartNotice": "Zmiana tego ustawienia spowoduje ponowne uruchomienie aplikacji. Czy chcesz kontynuować?",
+      "nativeMaterialEnabled": "Natywna przezroczystość i Liquid Glass",
+      "nativeMaterialEnabledDesc": "Używaj natywnej półprzezroczystości okna i Liquid Glass dla paska bocznego, pola wpisywania i okienek. Wyłącz, aby używać klasycznych jednolitych powierzchni.",
       "navigationSearch": "Szukaj w ustawieniach",
       "navigationSearchEmpty": "Brak pasujących wyników",
       "notifications": "Powiadomienia systemowe",
@@ -5624,12 +5626,15 @@
       "apply": "Apply",
       "collapse": "Collapse",
       "expand": "Expand",
+      "exportTrace": "Eksportuj ślad",
+      "loadEarlier": "Załaduj wcześniejsze",
       "loadEvidence": "Load more model requests",
       "loadMatchingEntries": "Load matching Entries",
       "loadMore": "Wczytaj więcej",
       "loadOlder": "Load earlier timeline events",
-      "openMessage": "Open in Timeline Inspector",
-      "openSession": "Open Timeline Inspector",
+      "messageTrace": "Ślad wiadomości",
+      "openMessage": "Otwórz w inspektorze śladów",
+      "openSession": "Otwórz inspektor śladów",
       "pause": "Pause live updates",
       "refresh": "Refresh",
       "resume": "Resume live updates"
@@ -5691,7 +5696,7 @@
     },
     "evidence": {
       "earlierHint": "These requests have an exact matching Entry outside the loaded range. Load bounded earlier pages to bring them into context.",
-      "earlierSummary": "Matching Entry is earlier in Tape",
+      "earlierSummary": "Matching Entry is earlier in trace history",
       "lanes": {
         "diagnostic": "Diagnostics (%{count})",
         "earlier": "Requests with earlier Entries (%{count})",
@@ -5740,8 +5745,12 @@
       "traceId": "Trace ID"
     },
     "filters": {
+      "all": "Wszystkie",
       "allFamilies": "All families",
+      "anchor": "Kotwica",
+      "context": "Kontekst",
       "errorsOnly": "Errors only",
+      "event": "Zdarzenie",
       "title": "Filters"
     },
     "groups": {
@@ -5759,6 +5768,14 @@
       "evidence": "model request",
       "group": "derived group",
       "lane": "request collection"
+    },
+    "panel": {
+      "emptyDescription": "Brak wpisów wykonania pasujących do bieżącego filtra.",
+      "emptyTitle": "Brak rekordów",
+      "noSessionDescription": "Otwórz rozmowę, aby sprawdzić jej dziennik wykonania.",
+      "noSessionShort": "brak",
+      "noSessionTitle": "Brak aktywnej sesji",
+      "summary": "Sesja: %{sessionId} · %{count} rekordów"
     },
     "search": {
       "loadedLabel": "Search loaded timeline events and model requests",
@@ -5784,6 +5801,7 @@
       "timingInconsistent": "Recorded timing boundaries are inconsistent",
       "timingNotRecorded": "This recording does not contain both timing boundaries",
       "timingPending": "Start and end Entries not paired",
+      "traceExported": "Wyeksportowano ślad diagnostyczny",
       "unknown": "unknown"
     },
     "timeline": {
@@ -5798,7 +5816,7 @@
       "title": "Overview",
       "tools": "Tools"
     },
-    "title": "Timeline Inspector",
+    "title": "Inspektor śladów",
     "waterfall": {
       "point": "Point-in-time item; duration does not apply",
       "sequence": "Position in the loaded timeline"
@@ -5893,7 +5911,7 @@
     "copySuccess": "Skopiowano do schowka",
     "effectiveMaxTokens": "Efektywne maks. tokeny",
     "empty": "Brak diagnostyki",
-    "emptyDesc": "Dla tej wiadomości nie ma śladu żądania, manifestu widoku Tape ani audytu zagnieżdżonych wykonań",
+    "emptyDesc": "Dla tej wiadomości nie ma śladu żądania, manifestu widoku ani audytu zagnieżdżonych wykonań",
     "endpoint": "Punkt końcowy API",
     "entryId": "ID wpisu",
     "error": "Nie udało się załadować",
@@ -5929,7 +5947,7 @@
     "loading": "Ładowanie...",
     "manifestHash": "Hash manifestu",
     "manifestUnavailable": "Brak manifestu widoku",
-    "manifestUnavailableDesc": "Ta wiadomość nie ma zapisanego manifestu widoku Tape",
+    "manifestUnavailableDesc": "Ta wiadomość nie ma zapisanego manifestu widoku",
     "mayNotMatch": "Uwaga: ten podgląd jest rekonstruowany na podstawie bieżących ustawień konwersacji i może nie odpowiadać dokładnie rzeczywistym parametrom żądania",
     "messageId": "ID wiadomości",
     "model": "Modelka",
@@ -6002,6 +6020,30 @@
       "title": "Wszystko gotowe!"
     },
     "description": "Przeprowadzimy Cię przez konfigurację.",
+    "nsh": {
+      "configureProviders": "Konfiguruj dostawców",
+      "coreUnavailable": "Środowisko Core jest niedostępne. Najpierw połącz się ponownie z Core.",
+      "providerCardDescription": "Zaloguj się bezpośrednio przez ChatGPT OAuth albo skonfiguruj OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama lub API zgodne z OpenAI.",
+      "providerCardTitle": "Skonfiguruj pierwszego dostawcę modeli",
+      "signInWithChatGpt": "Zaloguj się przez ChatGPT",
+      "skipToChat": "Przejdź do czatu",
+      "starterPrompts": {
+        "codeReview": {
+          "prompt": "Przeanalizuj architekturę tego obszaru roboczego i wskaż najważniejsze priorytety refaktoryzacji.",
+          "title": "Przejrzyj diff lub bazę kodu"
+        },
+        "debug": {
+          "prompt": "Pomóż mi krok po kroku zdiagnozować, dlaczego lokalny build lub zestaw testów kończy się błędem.",
+          "title": "Zdebuguj nieudane polecenie"
+        },
+        "design": {
+          "prompt": "Napisz zwięzłe RFC obejmujące cele, niezmienniki architektury i plan wdrożenia.",
+          "title": "Przygotuj projekt techniczny"
+        }
+      },
+      "subtitle": "Zaloguj się przez ChatGPT, podłącz dostawcę LLM lub użyj lokalnej Ollamy, aby rozpocząć czat.",
+      "tryPrompt": "Wypróbuj prompt"
+    },
     "page": {
       "acpDescription": "Claude Code, Codex, Kimi lub własne",
       "acpTitle": "Skonfiguruj agenta ACP",

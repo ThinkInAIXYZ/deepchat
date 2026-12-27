@@ -109,7 +109,9 @@
     "defaultModel": {
       "title": "Модель по умолчанию",
       "chatModel": "Модель чата по умолчанию"
-    }
+    },
+    "nativeMaterialEnabled": "Нативная прозрачность и Liquid Glass",
+    "nativeMaterialEnabledDesc": "Использовать системную полупрозрачность окна и Liquid Glass для боковой панели, поля ввода и всплывающих окон. Отключите для классических матовых поверхностей."
   },
   "notificationsHooks": {
     "title": "Хуки",

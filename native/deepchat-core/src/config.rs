@@ -487,13 +487,17 @@ impl ConfigWorkspaceService {
                     .map(|result| json!({ "result": result })),
             ),
             "config.getUpdateChannel" => Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                let ch = get_app_setting(conn, "updateChannel")
-                    .and_then(|v| v.as_str().map(String::from))
-                    .unwrap_or_else(|| "stable".into());
+                let saved = get_app_setting(conn, "updateChannel")
+                    .and_then(|v| v.as_str().map(String::from));
+                let ch = self.resolve_update_channel(saved.as_deref());
                 Ok(json!({ "channel": ch }))
             })),
             "config.setUpdateChannel" => Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                let ch = input.get("channel").and_then(Value::as_str).unwrap_or("stable");
+                let ch = match input.get("channel").and_then(Value::as_str).map(str::trim) {
+                    Some("beta") => "beta",
+                    Some("stable") => "stable",
+                    _ => default_update_channel_for_version(&self.ctx.app_version),
+                };
                 set_app_setting(conn, "updateChannel", &json!(ch), false)?;
                 Ok(json!({ "channel": ch }))
             })),
@@ -2041,6 +2045,14 @@ impl ConfigWorkspaceService {
         }))
     }
 
+    fn resolve_update_channel(&self, saved: Option<&str>) -> String {
+        match saved.map(str::trim) {
+            Some("stable") => "stable".to_string(),
+            Some("beta") => "beta".to_string(),
+            _ => default_update_channel_for_version(&self.ctx.app_version).to_string(),
+        }
+    }
+
     async fn ws_git_status(&self, input: &Value) -> Result<Value, String> {
         let ws = input.get("workspacePath").and_then(Value::as_str).unwrap_or("").to_string();
         if ws.is_empty() || !Path::new(&ws).exists() {
@@ -2051,14 +2063,22 @@ impl ConfigWorkspaceService {
             let Some(repo_root) = resolve_safe_git_repo_root(&ws_canon) else {
                 return Ok(json!({ "state": Value::Null }));
             };
+            let canon_repo_root = canonicalize_existing_or_missing_dir(&repo_root)
+                .unwrap_or_else(|_| repo_root.clone());
+            let ws_rel_prefix = ws_canon
+                .strip_prefix(&canon_repo_root)
+                .map(Path::to_path_buf)
+                .unwrap_or_default();
+
             let status_out = run_hardened_git_command(
                 &ws_canon,
                 &[
                     "status",
                     "--ignore-submodules=all",
-                    "--porcelain=v1",
-                    "-b",
+                    "--porcelain=v2",
+                    "--branch",
                     "-z",
+                    "-uall",
                 ],
             );
             let Ok(out) = status_out else {
@@ -2067,11 +2087,18 @@ impl ConfigWorkspaceService {
             if !out.status.success() {
                 return Ok(json!({ "state": Value::Null }));
             }
+
             let tokens: Vec<&[u8]> = out.stdout.split(|&b| b == 0).collect();
             let mut branch: Option<String> = None;
+            let mut detached = false;
+            let mut unborn = false;
+            let mut upstream: Option<String> = None;
+            let mut has_ab = false;
             let mut ahead: i64 = 0;
             let mut behind: i64 = 0;
             let mut changes = Vec::new();
+
+            let logical_ws_root = Path::new(&ws);
             let mut i = 0usize;
             while i < tokens.len() {
                 let tok = tokens[i];
@@ -2080,43 +2107,132 @@ impl ConfigWorkspaceService {
                     continue;
                 }
                 let s = String::from_utf8_lossy(tok);
-                if let Some(rest) = s.strip_prefix("## ") {
-                    let b_part = rest.split("...").next().unwrap_or(rest).trim();
-                    if !b_part.is_empty() && !b_part.starts_with("No commits") {
-                        branch = Some(b_part.to_string());
+                if let Some(oid) = s.strip_prefix("# branch.oid ") {
+                    unborn = oid.trim() == "(initial)";
+                    i += 1;
+                    continue;
+                }
+                if let Some(head) = s.strip_prefix("# branch.head ") {
+                    let head = head.trim();
+                    if head == "(detached)" {
+                        detached = true;
+                        branch = None;
+                    } else if !head.is_empty() {
+                        detached = false;
+                        branch = Some(head.to_string());
                     }
-                    if let Some(br) = rest.find('[') {
-                        let inner = &rest[br + 1..rest.len().saturating_sub(1)];
-                        for seg in inner.split(',') {
-                            let seg = seg.trim();
-                            if let Some(a) = seg.strip_prefix("ahead ") {
-                                ahead = a.trim().parse().unwrap_or(0);
-                            } else if let Some(b) = seg.strip_prefix("behind ") {
-                                behind = b.trim().parse().unwrap_or(0);
-                            }
+                    i += 1;
+                    continue;
+                }
+                if let Some(up) = s.strip_prefix("# branch.upstream ") {
+                    let up = up.trim();
+                    if !up.is_empty() {
+                        upstream = Some(up.to_string());
+                    }
+                    i += 1;
+                    continue;
+                }
+                if let Some(ab) = s.strip_prefix("# branch.ab ") {
+                    has_ab = true;
+                    for part in ab.split_whitespace() {
+                        if let Some(a) = part.strip_prefix('+') {
+                            ahead = a.parse::<i64>().unwrap_or(0).abs();
+                        } else if let Some(b) = part.strip_prefix('-') {
+                            behind = b.parse::<i64>().unwrap_or(0).abs();
                         }
                     }
                     i += 1;
                     continue;
                 }
-                if s.len() >= 4 {
-                    let x = &s[0..1];
-                    let y = &s[1..2];
-                    let rel = s[3..].to_string();
-                    let mut prev_path: Option<String> = None;
-                    if matches!(x, "R" | "C") || matches!(y, "R" | "C") {
-                        if i + 1 < tokens.len() {
-                            prev_path = Some(String::from_utf8_lossy(tokens[i + 1]).to_string());
-                            i += 1;
+                if s.starts_with("# ") {
+                    i += 1;
+                    continue;
+                }
+
+                let parsed_entry: Option<(String, String, String, Option<String>)> =
+                    if s.starts_with("1 ") {
+                        let parts: Vec<&str> = s.splitn(9, ' ').collect();
+                        if parts.len() == 9 && parts[1].len() >= 2 {
+                            let x = parts[1][0..1].to_string();
+                            let y = parts[1][1..2].to_string();
+                            Some((x, y, parts[8].to_string(), None))
+                        } else {
+                            None
+                        }
+                    } else if s.starts_with("2 ") {
+                        let parts: Vec<&str> = s.splitn(10, ' ').collect();
+                        if parts.len() == 10 && parts[1].len() >= 2 {
+                            let x = parts[1][0..1].to_string();
+                            let y = parts[1][1..2].to_string();
+                            let prev = if i + 1 < tokens.len() {
+                                i += 1;
+                                Some(String::from_utf8_lossy(tokens[i]).to_string())
+                            } else {
+                                None
+                            };
+                            Some((x, y, parts[9].to_string(), prev))
+                        } else {
+                            None
+                        }
+                    } else if s.starts_with("u ") {
+                        let parts: Vec<&str> = s.splitn(11, ' ').collect();
+                        if parts.len() == 11 && parts[1].len() >= 2 {
+                            let x = parts[1][0..1].to_string();
+                            let y = parts[1][1..2].to_string();
+                            Some((x, y, parts[10].to_string(), None))
+                        } else {
+                            None
+                        }
+                    } else if let Some(untracked) = s.strip_prefix("? ") {
+                        Some(("?".to_string(), "?".to_string(), untracked.to_string(), None))
+                    } else {
+                        None
+                    };
+
+                if let Some((x_raw, y_raw, rel_raw, prev_path)) = parsed_entry {
+                    let rel = rel_raw.trim_end_matches('/').replace('\\', "/");
+                    if rel.is_empty() {
+                        i += 1;
+                        continue;
+                    }
+                    // Map repo-relative entries inside the opened workspace back onto the logical
+                    // workspace alias root, and scope out entries outside a selected subdirectory
+                    // workspace so counts, changes list, and file tree badges stay consistent.
+                    let rel_to_ws = if ws_rel_prefix.as_os_str().is_empty() {
+                        PathBuf::from(&rel)
+                    } else {
+                        match Path::new(&rel).strip_prefix(&ws_rel_prefix) {
+                            Ok(sub_rel) => sub_rel.to_path_buf(),
+                            Err(_) => {
+                                i += 1;
+                                continue;
+                            }
+                        }
+                    };
+                    let mut display_path = logical_ws_root.to_path_buf();
+                    for comp in rel_to_ws.components() {
+                        if let std::path::Component::Normal(seg) = comp {
+                            display_path.push(seg);
                         }
                     }
-                    let change_type = classify_git_change(x, y);
-                    let staged_status = if x == " " || x == "?" { Value::Null } else { json!(x) };
-                    let unstaged_status = if y == " " { Value::Null } else { json!(y) };
+
+                    let x_norm = if x_raw == "." { " " } else { x_raw.as_str() };
+                    let y_norm = if y_raw == "." { " " } else { y_raw.as_str() };
+                    let change_type = classify_git_change(x_norm, y_norm);
+                    let staged_status = if x_norm == " " || x_norm == "?" {
+                        Value::Null
+                    } else {
+                        json!(x_norm)
+                    };
+                    let unstaged_status = if y_norm == " " {
+                        Value::Null
+                    } else {
+                        json!(y_norm)
+                    };
                     changes.push(json!({
-                        "path": repo_root.join(&rel).display().to_string(),
+                        "path": display_path.display().to_string(),
                         "relativePath": rel,
-                        "previousPath": prev_path,
+                        "previousPath": prev_path.map(|p| p.replace('\\', "/")),
                         "stagedStatus": staged_status,
                         "unstagedStatus": unstaged_status,
                         "type": change_type,
@@ -2124,10 +2240,15 @@ impl ConfigWorkspaceService {
                 }
                 i += 1;
             }
+
+            let upstream_gone = upstream.is_some() && !has_ab && !unborn;
             Ok(json!({
                 "state": {
                     "workspacePath": ws,
                     "branch": branch,
+                    "detached": detached,
+                    "upstream": upstream,
+                    "upstreamGone": upstream_gone,
                     "ahead": ahead,
                     "behind": behind,
                     "changes": changes,
@@ -2149,27 +2270,50 @@ impl ConfigWorkspaceService {
             let Some(repo_root) = resolve_safe_git_repo_root(&ws_canon) else {
                 return Ok(json!({ "diff": Value::Null }));
             };
-            let canon_repo_root =
-                canonicalize_allowing_missing_leaf(&repo_root).unwrap_or_else(|_| repo_root.clone());
-            let rel_path = file_path.as_ref().map(|fp| {
-                let p = Path::new(fp);
-                let stripped = p
-                    .strip_prefix(&repo_root)
-                    .map(Path::to_path_buf)
-                    .or_else(|_| p.strip_prefix(&canon_repo_root).map(Path::to_path_buf))
-                    .or_else(|_| {
-                        canonicalize_allowing_missing_leaf(p)
-                            .ok()
-                            .and_then(|c_fp| c_fp.strip_prefix(&canon_repo_root).ok().map(Path::to_path_buf))
-                            .ok_or(())
-                    })
-                    .unwrap_or_else(|_| p.to_path_buf());
-                stripped.to_string_lossy().replace('\\', "/")
-            });
-            // `rel_path` is relative to `repo_root`, so Git must run there when a file is selected
-            // even if `ws` is a subfolder of the repository (#2785).
+            let canon_repo_root = canonicalize_existing_or_missing_dir(&repo_root)
+                .unwrap_or_else(|_| repo_root.clone());
+            let rel_path = match file_path.as_ref() {
+                Some(fp) => {
+                    let candidate = if Path::new(fp).is_absolute() {
+                        PathBuf::from(fp)
+                    } else {
+                        Path::new(&ws).join(fp)
+                    };
+                    // Separate workspace boundary validation from Git path calculation:
+                    // resolve only ancestor directories so the leaf symlink entry name (`120000`)
+                    // is preserved, then separately verify that any symlink target stays within
+                    // the authorized workspace.
+                    let canonical_entry_path = resolve_path_preserving_leaf(&candidate)?;
+                    if !canonical_entry_path.starts_with(&ws_canon) {
+                        return Err(format!(
+                            "workspace access denied: path is outside workspace ({fp})"
+                        ));
+                    }
+                    let access_target = resolve_symlink_target_for_access(&canonical_entry_path)?;
+                    if !access_target.starts_with(&ws_canon) {
+                        return Err(format!(
+                            "workspace access denied: symlink target escapes workspace ({fp})"
+                        ));
+                    }
+                    let stripped = canonical_entry_path
+                        .strip_prefix(&canon_repo_root)
+                        .map_err(|_| {
+                            format!(
+                                "cannot resolve repo-relative path for `{fp}` under repository root"
+                            )
+                        })?;
+                    let rel = stripped.to_string_lossy().replace('\\', "/");
+                    if rel.is_empty() || Path::new(&rel).is_absolute() {
+                        return Err(format!("invalid repo-relative path resolved for `{fp}`"));
+                    }
+                    Some(rel)
+                }
+                None => None,
+            };
+            // `rel_path` is relative to `canon_repo_root`, so Git must run there when a file is
+            // selected even if `ws` is a subfolder or symlink alias of the repository (#2785).
             let cwd = if rel_path.is_some() {
-                repo_root.as_path()
+                canon_repo_root.as_path()
             } else {
                 ws_canon.as_path()
             };
@@ -2344,6 +2488,160 @@ impl ConfigWorkspaceService {
         let rel = resolved.strip_prefix(closest).ok()?;
         Some(rel.to_string_lossy().replace('\\', "/"))
     }
+}
+
+fn default_update_channel_for_version(version: &str) -> &'static str {
+    let core_and_pre = version.trim().split('+').next().unwrap_or("");
+    if core_and_pre
+        .split_once('-')
+        .is_some_and(|(_, pre)| !pre.trim().is_empty())
+    {
+        "beta"
+    } else {
+        "stable"
+    }
+}
+
+fn canonicalize_existing_or_missing_dir(dir: &Path) -> Result<PathBuf, String> {
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = dir.to_path_buf();
+    loop {
+        match fs::symlink_metadata(&cur) {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let Some(name) = cur.file_name() else {
+                    return Err(format!("cannot resolve ancestor for {}", dir.display()));
+                };
+                if name == ".." {
+                    return Err("parent traversal not allowed in non-existent path".into());
+                }
+                tail.push(name.to_os_string());
+                let Some(parent) = cur.parent() else {
+                    return Err(format!("cannot resolve ancestor for {}", dir.display()));
+                };
+                if parent == cur {
+                    return Err(format!("cannot resolve ancestor for {}", dir.display()));
+                }
+                cur = parent.to_path_buf();
+            }
+            Err(e) => {
+                return Err(format!("failed inspecting ancestor `{}`: {e}", cur.display()));
+            }
+        }
+    }
+    let mut resolved = fs::canonicalize(&cur)
+        .map_err(|e| format!("failed resolving ancestor `{}`: {e}", cur.display()))?;
+    for part in tail.into_iter().rev() {
+        for comp in Path::new(&part).components() {
+            match comp {
+                std::path::Component::Normal(c) => resolved.push(c),
+                _ => return Err("invalid path component".into()),
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+/// Resolves ancestor directory symlinks (e.g. `/tmp` -> `/private/tmp` or custom workspace alias)
+/// while preserving the final path entry name so tracked symlinks are diffed as `120000` entries
+/// rather than dereferenced to their target file.
+fn resolve_path_preserving_leaf(path: &Path) -> Result<PathBuf, String> {
+    let last_normal = match path.components().next_back() {
+        Some(std::path::Component::Normal(seg)) => seg,
+        _ => return Err(format!("invalid file path leaf: {}", path.display())),
+    };
+    let Some(parent) = path.parent() else {
+        return Err(format!("path has no parent directory: {}", path.display()));
+    };
+    if parent == path || parent.as_os_str().is_empty() {
+        return Err(format!("path has no resolvable parent directory: {}", path.display()));
+    }
+    let canon_parent = canonicalize_existing_or_missing_dir(parent)?;
+    Ok(canon_parent.join(last_normal))
+}
+
+fn resolve_target_with_missing_tail(base_dir: &Path, raw_target: &Path) -> Result<PathBuf, String> {
+    let mut cur = if raw_target.is_absolute() {
+        PathBuf::new()
+    } else {
+        base_dir.to_path_buf()
+    };
+    for comp in raw_target.components() {
+        match comp {
+            std::path::Component::Prefix(p) => cur.push(p.as_os_str()),
+            std::path::Component::RootDir => cur.push(std::path::MAIN_SEPARATOR_STR),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if let Ok(canon) = fs::canonicalize(&cur) {
+                    cur = canon;
+                }
+                cur.pop();
+            }
+            std::path::Component::Normal(seg) => {
+                cur.push(seg);
+                if fs::symlink_metadata(&cur)
+                    .is_ok_and(|m| m.file_type().is_symlink())
+                {
+                    if let Ok(canon) = fs::canonicalize(&cur) {
+                        cur = canon;
+                    }
+                }
+            }
+        }
+    }
+    canonicalize_existing_or_missing_dir(&cur)
+}
+
+/// Resolves a canonical entry path's ultimate symlink target (handling both existing and dangling
+/// symlinks) for workspace boundary verification. Deleted non-symlink entries return themselves.
+fn resolve_symlink_target_for_access(canonical_entry_path: &Path) -> Result<PathBuf, String> {
+    match fs::symlink_metadata(canonical_entry_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(canonical_entry_path.to_path_buf());
+        }
+        Err(e) => {
+            return Err(format!(
+                "failed inspecting `{}`: {e}",
+                canonical_entry_path.display()
+            ));
+        }
+        Ok(meta) if !meta.file_type().is_symlink() => {
+            return Ok(canonical_entry_path.to_path_buf());
+        }
+        Ok(_) => {}
+    }
+
+    let mut probe = canonical_entry_path.to_path_buf();
+    let mut seen = HashSet::new();
+    for _ in 0..8 {
+        if let Ok(real) = fs::canonicalize(&probe) {
+            return Ok(real);
+        }
+        if !seen.insert(probe.clone()) {
+            return Err(format!("symlink cycle detected at {}", probe.display()));
+        }
+        match fs::symlink_metadata(&probe) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let raw_target = fs::read_link(&probe)
+                    .map_err(|e| format!("failed reading symlink `{}`: {e}", probe.display()))?;
+                let base_dir = probe
+                    .parent()
+                    .ok_or_else(|| format!("symlink has no parent: {}", probe.display()))?;
+                probe = resolve_target_with_missing_tail(base_dir, &raw_target)?;
+            }
+            Ok(_) => return canonicalize_existing_or_missing_dir(&probe),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return canonicalize_existing_or_missing_dir(&probe);
+            }
+            Err(e) => {
+                return Err(format!("failed inspecting symlink target `{}`: {e}", probe.display()));
+            }
+        }
+    }
+    Err(format!(
+        "too many symlink hops while resolving {}",
+        canonical_entry_path.display()
+    ))
 }
 
 fn canonicalize_allowing_missing_leaf(path: &Path) -> Result<PathBuf, String> {
@@ -2673,7 +2971,10 @@ mod tests {
     use crate::runtime_ctx::{CoreRuntimeContext, StandaloneHostBridge};
     use crate::schema::open_main_db_handle;
 
-    fn make_test_config_service(tmp: &Path) -> ConfigWorkspaceService {
+    fn make_test_config_service_with_version(
+        tmp: &Path,
+        app_version: &str,
+    ) -> ConfigWorkspaceService {
         let storage = Arc::new(
             StorageRuntime::start_in_process(tmp.to_path_buf()).expect("start test storage"),
         );
@@ -2688,7 +2989,7 @@ mod tests {
             tmp.to_path_buf(),
             tmp.to_path_buf(),
             tmp.to_path_buf(),
-            "0.0.0-test".into(),
+            app_version.into(),
             None,
             Arc::new(|_, _| {}),
             Arc::new(StandaloneHostBridge),
@@ -2705,6 +3006,10 @@ mod tests {
             oauth,
         ));
         ConfigWorkspaceService::new(storage, handle, infra, ctx, providers)
+    }
+
+    fn make_test_config_service(tmp: &Path) -> ConfigWorkspaceService {
+        make_test_config_service_with_version(tmp, "0.0.0-test")
     }
 
     #[test]
@@ -2835,20 +3140,18 @@ mod tests {
         svc.ws_register(&json!({ "workspacePath": sub.to_str().unwrap() }))
             .unwrap();
 
-        // 1. Subfolder status resolves paths relative to repo_root (not duplicated subfolder!)
+        // 1. Subfolder status maps paths back onto the logical workspace root (`sub`)
         let status = svc
             .ws_git_status(&json!({ "workspacePath": sub.to_str().unwrap() }))
             .await
             .unwrap();
         let changes = status["state"]["changes"].as_array().unwrap();
-        let tracked_canon = fs::canonicalize(&tracked).unwrap();
-        let untracked_canon = fs::canonicalize(&untracked).unwrap();
         let paths: Vec<PathBuf> = changes
             .iter()
             .filter_map(|c| c["path"].as_str().map(PathBuf::from))
             .collect();
-        assert!(paths.contains(&tracked_canon), "expected {tracked_canon:?} in {paths:?}");
-        assert!(paths.contains(&untracked_canon), "expected {untracked_canon:?} in {paths:?}");
+        assert!(paths.contains(&tracked), "expected {tracked:?} in {paths:?}");
+        assert!(paths.contains(&untracked), "expected {untracked:?} in {paths:?}");
 
         // 2. Subfolder tracked & untracked diffs work cleanly (#2785)
         let tracked_diff = svc
@@ -2890,5 +3193,487 @@ mod tests {
             .await
             .unwrap();
         assert!(blocked_status["state"].is_null());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn g01_git_diff_preserves_symlink_120000_under_real_system_and_custom_aliases() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let real_repo = fs::canonicalize(tmp.path()).unwrap().join("real-repo");
+        let outside = fs::canonicalize(tmp.path()).unwrap().join("outside");
+        let alias_dir = tmp.path().join("alias-dir");
+        fs::create_dir_all(&real_repo).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(&alias_dir).unwrap();
+
+        let git = |args: &[&str]| {
+            let st = Command::new("git")
+                .current_dir(&real_repo)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "QA")
+                .env("GIT_AUTHOR_EMAIL", "qa@example.com")
+                .env("GIT_COMMITTER_NAME", "QA")
+                .env("GIT_COMMITTER_EMAIL", "qa@example.com")
+                .status()
+                .expect("git must run");
+            assert!(st.success(), "git {:?} failed", args);
+        };
+
+        git(&["init", "-b", "main"]);
+        fs::write(real_repo.join("first.txt"), "FIRST\n").unwrap();
+        fs::write(real_repo.join("second.txt"), "SECOND\n").unwrap();
+        fs::write(real_repo.join("removed.txt"), "DELETED_MARKER\n").unwrap();
+        fs::create_dir_all(real_repo.join("gone-dir")).unwrap();
+        fs::write(real_repo.join("gone-dir/child.txt"), "GONE_DIR_MARKER\n").unwrap();
+        symlink("first.txt", real_repo.join("active.txt")).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-m", "init"]);
+
+        // Create system-style alias (via uncanonicalized tempdir /var/... or /tmp) & custom symlink
+        let custom_root_link = alias_dir.join("repo-alias");
+        symlink(&real_repo, &custom_root_link).unwrap();
+        let system_alias_root = tmp.path().join("real-repo");
+
+        // Outside files & escaping symlinks for security boundary checks
+        let outside_secret = outside.join("secret.txt");
+        fs::write(&outside_secret, "SECRET\n").unwrap();
+        symlink(&outside_secret, real_repo.join("escape-existing.txt")).unwrap();
+        symlink(outside.join("missing.txt"), real_repo.join("escape-dangling.txt")).unwrap();
+
+        let svc = make_test_config_service(tmp.path());
+        svc.ws_register(&json!({ "workspacePath": real_repo.to_str().unwrap() }))
+            .unwrap();
+        svc.ws_register(&json!({ "workspacePath": custom_root_link.to_str().unwrap() }))
+            .unwrap();
+
+        // 1. Retarget active.txt -> second.txt; verify real path, system alias, and custom symlink
+        fs::remove_file(real_repo.join("active.txt")).unwrap();
+        symlink("second.txt", real_repo.join("active.txt")).unwrap();
+
+        for root in [&real_repo, &system_alias_root, &custom_root_link] {
+            let res = svc
+                .ws_git_diff(&json!({
+                    "workspacePath": root.to_str().unwrap(),
+                    "filePath": root.join("active.txt").to_str().unwrap(),
+                }))
+                .await
+                .expect("diff through alias must succeed");
+            assert_eq!(res["diff"]["relativePath"], "active.txt");
+            let patch = res["diff"]["unstaged"].as_str().unwrap();
+            assert!(patch.contains("120000"), "expected 120000 symlink mode in patch: {patch}");
+            assert!(patch.contains("-first.txt"), "expected -first.txt: {patch}");
+            assert!(patch.contains("+second.txt"), "expected +second.txt: {patch}");
+        }
+
+        // 2. Simultaneously modify target second.txt -> active.txt diff must NOT bleed OTHER_FILE_CONTENT
+        fs::write(real_repo.join("second.txt"), "SECOND\nOTHER_FILE_CONTENT\n").unwrap();
+        let dirty_target = svc
+            .ws_git_diff(&json!({
+                "workspacePath": custom_root_link.to_str().unwrap(),
+                "filePath": custom_root_link.join("active.txt").to_str().unwrap(),
+            }))
+            .await
+            .unwrap();
+        assert_eq!(dirty_target["diff"]["relativePath"], "active.txt");
+        let dirty_patch = dirty_target["diff"]["unstaged"].as_str().unwrap();
+        assert!(dirty_patch.contains("120000"));
+        assert!(dirty_patch.contains("+second.txt"));
+        assert!(!dirty_patch.contains("OTHER_FILE_CONTENT"));
+
+        // 3. Stage both -> active.txt staged diff still shows only 120000 link change
+        git(&["add", "active.txt", "second.txt"]);
+        let staged_link = svc
+            .ws_git_diff(&json!({
+                "workspacePath": custom_root_link.to_str().unwrap(),
+                "filePath": custom_root_link.join("active.txt").to_str().unwrap(),
+            }))
+            .await
+            .unwrap();
+        assert_eq!(staged_link["diff"]["relativePath"], "active.txt");
+        let staged_patch = staged_link["diff"]["staged"].as_str().unwrap();
+        assert!(staged_patch.contains("120000"));
+        assert!(staged_patch.contains("+second.txt"));
+        assert!(!staged_patch.contains("OTHER_FILE_CONTENT"));
+
+        // 4. Dangling symlink inside repo -> still diffed as 120000 with repo-relative path (NEVER absolute!)
+        fs::remove_file(real_repo.join("active.txt")).unwrap();
+        symlink("missing-in-repo.txt", real_repo.join("active.txt")).unwrap();
+        let dangling = svc
+            .ws_git_diff(&json!({
+                "workspacePath": custom_root_link.to_str().unwrap(),
+                "filePath": custom_root_link.join("active.txt").to_str().unwrap(),
+            }))
+            .await
+            .unwrap();
+        assert_eq!(dangling["diff"]["relativePath"], "active.txt");
+        assert!(!Path::new(dangling["diff"]["relativePath"].as_str().unwrap()).is_absolute());
+        assert!(
+            dangling["diff"]["unstaged"]
+                .as_str()
+                .unwrap()
+                .contains("+missing-in-repo.txt")
+        );
+
+        // 5. Deleted file and deleted directory via symlinked workspace root
+        fs::remove_file(real_repo.join("removed.txt")).unwrap();
+        fs::remove_dir_all(real_repo.join("gone-dir")).unwrap();
+        let del_file = svc
+            .ws_git_diff(&json!({
+                "workspacePath": custom_root_link.to_str().unwrap(),
+                "filePath": custom_root_link.join("removed.txt").to_str().unwrap(),
+            }))
+            .await
+            .unwrap();
+        assert_eq!(del_file["diff"]["relativePath"], "removed.txt");
+        assert!(del_file["diff"]["unstaged"].as_str().unwrap().contains("-DELETED_MARKER"));
+
+        let del_dir = svc
+            .ws_git_diff(&json!({
+                "workspacePath": custom_root_link.to_str().unwrap(),
+                "filePath": custom_root_link.join("gone-dir/child.txt").to_str().unwrap(),
+            }))
+            .await
+            .unwrap();
+        assert_eq!(del_dir["diff"]["relativePath"], "gone-dir/child.txt");
+        assert!(del_dir["diff"]["unstaged"].as_str().unwrap().contains("-GONE_DIR_MARKER"));
+
+        // 6. Security boundaries: escaping symlinks (existing & dangling) and outside paths return Err
+        assert!(
+            svc.ws_git_diff(&json!({
+                "workspacePath": custom_root_link.to_str().unwrap(),
+                "filePath": custom_root_link.join("escape-existing.txt").to_str().unwrap(),
+            }))
+            .await
+            .is_err()
+        );
+        assert!(
+            svc.ws_git_diff(&json!({
+                "workspacePath": custom_root_link.to_str().unwrap(),
+                "filePath": custom_root_link.join("escape-dangling.txt").to_str().unwrap(),
+            }))
+            .await
+            .is_err()
+        );
+        assert!(
+            svc.ws_git_diff(&json!({
+                "workspacePath": custom_root_link.to_str().unwrap(),
+                "filePath": outside_secret.to_str().unwrap(),
+            }))
+            .await
+            .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn g02_git_status_maps_alias_paths_and_scopes_subdir_workspaces() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let real_repo = fs::canonicalize(tmp.path()).unwrap().join("repo");
+        let sub = real_repo.join("sub");
+        let alias_dir = tmp.path().join("aliases");
+        fs::create_dir_all(&sub).unwrap();
+        fs::create_dir_all(&alias_dir).unwrap();
+
+        let git = |args: &[&str]| {
+            let st = Command::new("git")
+                .current_dir(&real_repo)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "QA")
+                .env("GIT_AUTHOR_EMAIL", "qa@example.com")
+                .env("GIT_COMMITTER_NAME", "QA")
+                .env("GIT_COMMITTER_EMAIL", "qa@example.com")
+                .status()
+                .expect("git must run");
+            assert!(st.success(), "git {:?} failed", args);
+        };
+
+        git(&["init", "-b", "main"]);
+        fs::write(real_repo.join("root-only.txt"), "ROOT\n").unwrap();
+        fs::write(sub.join("file.txt"), "BASE\n").unwrap();
+        fs::write(sub.join("delete-me.txt"), "TO_DELETE\n").unwrap();
+        fs::write(sub.join("old-name.txt"), "RENAME_PAYLOAD_UNIQUE_12345\n").unwrap();
+        fs::write(sub.join("revert-me.txt"), "ORIGINAL\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-m", "init"]);
+
+        let root_link = alias_dir.join("repo-root-link");
+        let nested_link = alias_dir.join("nested");
+        symlink(&real_repo, &root_link).unwrap();
+        symlink(&sub, &nested_link).unwrap();
+
+        // Create modifications across root and sub
+        fs::write(real_repo.join("root-only.txt"), "ROOT_MODIFIED\n").unwrap();
+        fs::write(sub.join("file.txt"), "BASE\nSTAGED_LINE\n").unwrap();
+        git(&["add", "sub/file.txt"]);
+        fs::write(sub.join("file.txt"), "BASE\nSTAGED_LINE\nUNSTAGED_LINE\n").unwrap();
+        fs::write(sub.join("untracked.txt"), "NEW\n").unwrap();
+        fs::remove_file(sub.join("delete-me.txt")).unwrap();
+        git(&["mv", "sub/old-name.txt", "sub/renamed.txt"]);
+        fs::write(sub.join("revert-me.txt"), "TEMP\n").unwrap();
+        git(&["checkout", "--", "sub/revert-me.txt"]);
+
+        let svc = make_test_config_service(tmp.path());
+        svc.ws_register(&json!({ "workspacePath": root_link.to_str().unwrap() }))
+            .unwrap();
+        svc.ws_register(&json!({ "workspacePath": nested_link.to_str().unwrap() }))
+            .unwrap();
+
+        // 1. Root symlink maps ALL entries under `root_link`
+        let root_status = svc
+            .ws_git_status(&json!({ "workspacePath": root_link.to_str().unwrap() }))
+            .await
+            .unwrap();
+        let root_changes = root_status["state"]["changes"].as_array().unwrap();
+        let find_root = |rel: &str| {
+            root_changes
+                .iter()
+                .find(|c| c["relativePath"].as_str() == Some(rel))
+                .cloned()
+        };
+        assert_eq!(
+            find_root("root-only.txt").unwrap()["path"],
+            root_link.join("root-only.txt").display().to_string()
+        );
+        assert_eq!(
+            find_root("sub/untracked.txt").unwrap()["path"],
+            root_link.join("sub/untracked.txt").display().to_string()
+        );
+        assert_eq!(find_root("sub/untracked.txt").unwrap()["unstagedStatus"], "?");
+        assert!(find_root("sub/revert-me.txt").is_none());
+
+        // 2. Renamed subdirectory symlink (`nested` -> `sub`) scopes to `sub` and maps paths to `nested/...`
+        let nested_status = svc
+            .ws_git_status(&json!({ "workspacePath": nested_link.to_str().unwrap() }))
+            .await
+            .unwrap();
+        let nested_changes = nested_status["state"]["changes"].as_array().unwrap();
+        // `root-only.txt` outside `sub` MUST be excluded so count matches tree & clickable scope
+        assert!(
+            nested_changes
+                .iter()
+                .all(|c| c["relativePath"].as_str().unwrap().starts_with("sub/")),
+            "unexpected outside-workspace change in {nested_changes:?}"
+        );
+        assert_eq!(nested_changes.len(), 4);
+
+        let find_nested = |rel: &str| {
+            nested_changes
+                .iter()
+                .find(|c| c["relativePath"].as_str() == Some(rel))
+                .cloned()
+                .unwrap_or_else(|| panic!("missing {rel} in {nested_changes:?}"))
+        };
+
+        let mod_entry = find_nested("sub/file.txt");
+        assert_eq!(mod_entry["path"], nested_link.join("file.txt").display().to_string());
+        assert_eq!(mod_entry["stagedStatus"], "M");
+        assert_eq!(mod_entry["unstagedStatus"], "M");
+        assert_eq!(mod_entry["type"], "modified");
+
+        let untracked_entry = find_nested("sub/untracked.txt");
+        assert_eq!(
+            untracked_entry["path"],
+            nested_link.join("untracked.txt").display().to_string()
+        );
+        assert_eq!(untracked_entry["unstagedStatus"], "?");
+        assert_eq!(untracked_entry["type"], "untracked");
+
+        let del_entry = find_nested("sub/delete-me.txt");
+        assert_eq!(
+            del_entry["path"],
+            nested_link.join("delete-me.txt").display().to_string()
+        );
+        assert_eq!(del_entry["unstagedStatus"], "D");
+        assert_eq!(del_entry["type"], "deleted");
+
+        let ren_entry = find_nested("sub/renamed.txt");
+        assert_eq!(
+            ren_entry["path"],
+            nested_link.join("renamed.txt").display().to_string()
+        );
+        assert_eq!(ren_entry["previousPath"], "sub/old-name.txt");
+        assert_eq!(ren_entry["stagedStatus"], "R");
+        assert_eq!(ren_entry["type"], "renamed");
+
+        // Diff opened using the mapped `nested/file.txt` path resolves to `sub/file.txt`
+        let nested_diff = svc
+            .ws_git_diff(&json!({
+                "workspacePath": nested_link.to_str().unwrap(),
+                "filePath": mod_entry["path"].as_str().unwrap(),
+            }))
+            .await
+            .unwrap();
+        assert_eq!(nested_diff["diff"]["relativePath"], "sub/file.txt");
+        assert!(nested_diff["diff"]["staged"].as_str().unwrap().contains("+STAGED_LINE"));
+        assert!(nested_diff["diff"]["unstaged"].as_str().unwrap().contains("+UNSTAGED_LINE"));
+    }
+
+    #[tokio::test]
+    async fn g03_git_status_parses_unborn_slash_branch_detached_head_and_upstream_states() {
+        let tmp = tempfile::tempdir().unwrap();
+        let remote = tmp.path().join("remote.git");
+        let repo = tmp.path().join("repo");
+        let peer = tmp.path().join("peer");
+        fs::create_dir_all(&repo).unwrap();
+
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let st = Command::new("git")
+                .current_dir(cwd)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "QA")
+                .env("GIT_AUTHOR_EMAIL", "qa@example.com")
+                .env("GIT_COMMITTER_NAME", "QA")
+                .env("GIT_COMMITTER_EMAIL", "qa@example.com")
+                .status()
+                .expect("git must run");
+            assert!(st.success(), "git {:?} failed in {:?}", args, cwd);
+        };
+
+        run_git(tmp.path(), &["init", "--bare", remote.to_str().unwrap()]);
+        run_git(&repo, &["init", "-b", "topic/example"]);
+        fs::write(repo.join("hello.txt"), "v1\n").unwrap();
+
+        let svc = make_test_config_service(tmp.path());
+        svc.ws_register(&json!({ "workspacePath": repo.to_str().unwrap() }))
+            .unwrap();
+
+        // 1. Before first commit: unborn branch with slash must be reported cleanly
+        let unborn = svc
+            .ws_git_status(&json!({ "workspacePath": repo.to_str().unwrap() }))
+            .await
+            .unwrap();
+        assert_eq!(unborn["state"]["branch"], "topic/example");
+        assert_eq!(unborn["state"]["detached"], false);
+        assert_eq!(unborn["state"]["ahead"], 0);
+        assert_eq!(unborn["state"]["behind"], 0);
+
+        // 2. After first commit on `topic/example`
+        run_git(&repo, &["add", "."]);
+        run_git(&repo, &["commit", "-m", "initial"]);
+        let committed = svc
+            .ws_git_status(&json!({ "workspacePath": repo.to_str().unwrap() }))
+            .await
+            .unwrap();
+        assert_eq!(committed["state"]["branch"], "topic/example");
+        assert_eq!(committed["state"]["detached"], false);
+
+        // 3. Push upstream, diverge with ahead=2 and behind=1
+        run_git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        run_git(&repo, &["push", "-u", "origin", "topic/example"]);
+
+        run_git(
+            tmp.path(),
+            &["clone", "-b", "topic/example", remote.to_str().unwrap(), peer.to_str().unwrap()],
+        );
+        fs::write(peer.join("remote.txt"), "from-remote\n").unwrap();
+        run_git(&peer, &["add", "."]);
+        run_git(&peer, &["commit", "-m", "remote commit"]);
+        run_git(&peer, &["push", "origin", "topic/example"]);
+
+        fs::write(repo.join("local1.txt"), "1\n").unwrap();
+        run_git(&repo, &["add", "."]);
+        run_git(&repo, &["commit", "-m", "local 1"]);
+        fs::write(repo.join("local2.txt"), "2\n").unwrap();
+        run_git(&repo, &["add", "."]);
+        run_git(&repo, &["commit", "-m", "local 2"]);
+        run_git(&repo, &["fetch", "origin"]);
+
+        let diverged = svc
+            .ws_git_status(&json!({ "workspacePath": repo.to_str().unwrap() }))
+            .await
+            .unwrap();
+        assert_eq!(diverged["state"]["branch"], "topic/example");
+        assert_eq!(diverged["state"]["detached"], false);
+        assert_eq!(diverged["state"]["upstream"], "origin/topic/example");
+        assert_eq!(diverged["state"]["upstreamGone"], false);
+        assert_eq!(diverged["state"]["ahead"], 2);
+        assert_eq!(diverged["state"]["behind"], 1);
+
+        // 4. Gone upstream: delete remote branch and prune
+        run_git(&peer, &["push", "origin", ":topic/example"]);
+        run_git(&repo, &["fetch", "--prune"]);
+        let gone = svc
+            .ws_git_status(&json!({ "workspacePath": repo.to_str().unwrap() }))
+            .await
+            .unwrap();
+        assert_eq!(gone["state"]["branch"], "topic/example");
+        assert_eq!(gone["state"]["detached"], false);
+        assert_eq!(gone["state"]["upstream"], "origin/topic/example");
+        assert_eq!(gone["state"]["upstreamGone"], true);
+        assert_eq!(gone["state"]["ahead"], 0);
+        assert_eq!(gone["state"]["behind"], 0);
+
+        // 5. Detached HEAD: detached=true and branch=null (never "HEAD (no branch)")
+        run_git(&repo, &["checkout", "--detach", "HEAD"]);
+        let detached = svc
+            .ws_git_status(&json!({ "workspacePath": repo.to_str().unwrap() }))
+            .await
+            .unwrap();
+        assert_eq!(detached["state"]["detached"], true);
+        assert!(detached["state"]["branch"].is_null());
+    }
+
+    #[tokio::test]
+    async fn u03_update_channel_defaults_from_app_version_and_honors_explicit_overrides() {
+        // 1. Clean beta build (`1.2.1-beta.8`) defaults to "beta"
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let svc = make_test_config_service_with_version(tmp.path(), "1.2.1-beta.8");
+            let res = svc
+                .handle_route("config.getUpdateChannel", &json!({}))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(res["channel"], "beta");
+
+            // Explicit override to "stable" on a beta build is preserved
+            let set_res = svc
+                .handle_route("config.setUpdateChannel", &json!({ "channel": "stable" }))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(set_res["channel"], "stable");
+            let read_back = svc
+                .handle_route("config.getUpdateChannel", &json!({}))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(read_back["channel"], "stable");
+        }
+
+        // 2. Clean stable build (`1.2.1`) defaults to "stable"
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let svc = make_test_config_service_with_version(tmp.path(), "1.2.1");
+            let res = svc
+                .handle_route("config.getUpdateChannel", &json!({}))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(res["channel"], "stable");
+
+            // Explicit override to "beta" on a stable build is preserved
+            let set_res = svc
+                .handle_route("config.setUpdateChannel", &json!({ "channel": "beta" }))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(set_res["channel"], "beta");
+            let read_back = svc
+                .handle_route("config.getUpdateChannel", &json!({}))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(read_back["channel"], "beta");
+        }
+
+        // 3. Other SemVer prerelease formats & build metadata
+        assert_eq!(default_update_channel_for_version("1.3.0-alpha.1"), "beta");
+        assert_eq!(default_update_channel_for_version("1.3.0-rc.2+build.9"), "beta");
+        assert_eq!(default_update_channel_for_version("1.3.0+build.9"), "stable");
     }
 }

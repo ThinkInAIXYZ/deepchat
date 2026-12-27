@@ -109,7 +109,9 @@
     "defaultModel": {
       "title": "Model bawaan",
       "chatModel": "Model obrolan bawaan"
-    }
+    },
+    "nativeMaterialEnabled": "Transparansi native & Liquid Glass",
+    "nativeMaterialEnabledDesc": "Gunakan translusensi jendela native dan Liquid Glass untuk bilah samping, kolom input, dan popover. Matikan untuk permukaan solid klasik."
   },
   "ocr": {
     "description": "Ekstrak teks dari gambar secara otomatis saat model yang dipilih tidak dapat melihatnya. Pengenalan hanya dilakukan di perangkat ini.",

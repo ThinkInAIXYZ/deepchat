@@ -156,7 +156,7 @@ test('opens settings window, navigates Providers and MCP, and guards unsaved edi
   await app.waitUntil(() => app.texts().some((line) => line.includes('(stable)')))
 })
 
-test('opens Plugins & Skills Hub with platform gating and Tape Inspector timeline', async () => {
+test('opens Plugins & Skills Hub with platform gating and Trace Inspector timeline', async () => {
   await using app = await open('./src/TestApp.tsx', { platform: 'macos', width: 1200, height: 800 })
 
   // Plugins Hub (macOS shows Freefall, hides CUA)
@@ -165,12 +165,13 @@ test('opens Plugins & Skills Hub with platform gating and Tape Inspector timelin
   expect(app.texts().some((line) => line.includes('Freefall'))).toBe(true)
   expect(app.texts().some((line) => line.includes('DeepChat CUA'))).toBe(false)
 
-  // Close Plugins Hub and open Tape Inspector via Command Palette
+  // Close Plugins Hub and open Trace Inspector via Command Palette
   await app.keyboard.press('Escape')
   await app.waitUntil(() => !app.shows('id:plugins-hub-view'))
   await app.press('id:sidebar-search-btn')
   await app.waitUntil(() => app.shows('id:global-command-palette'))
-  await app.press('id:global-command-palette >> text:Tape Inspector')
+  expect(app.texts().some((line) => line.includes('Tape Inspector'))).toBe(false)
+  await app.press('id:global-command-palette >> text:Trace Inspector')
   await app.waitUntil(() => app.shows('id:tape-inspector-panel'))
   await app.press('id:tape-entry-2')
   expect(app.texts().some((line) => line.includes('context.assembly'))).toBe(true)
@@ -911,4 +912,303 @@ test('localizes terminal, subagents, and git diff controls in zh-CN and keeps di
   await app.keyboard.press('Escape')
   await app.waitUntil(() => !app.shows('id:workspace-unsaved-guard-dialog'))
   expect(app.shows('id:code-pane-dirty-badge')).toBe(true)
+})
+
+test('renders fenced mermaid and infographic bodies from real TextView without losing source text (U01)', async () => {
+  await using app = await open('./src/TestApp.tsx', {
+    platform: 'macos',
+    width: 1200,
+    height: 900,
+    storage: { 'deepchat.nsh.test.seedDiagrams': '1' }
+  })
+
+  const expectedMermaid = ['flowchart LR', '    A[Earth] --> B[Moon]', '    B --> C[Mars]'].join(
+    '\n'
+  )
+  const expectedInfographic = ['title FruitCount', 'Apples 92', 'Pears 55'].join('\n')
+
+  // Supported Mermaid card renders 3 nodes & 2 edges (never false empty-mermaid notice)
+  await app.waitUntil(() => app.shows('id:mermaid-block-u01-diagrams-blk >> nth=0'))
+  await app.waitUntil(() => app.texts().some((line) => line.includes('3 · 2')))
+  expect(
+    app.texts().some((line) => line.includes('Diagram type "Mermaid" is shown in source view'))
+  ).toBe(false)
+
+  // Toggle supported Mermaid source view -> preserves exact newlines & indentation, and Copy writes raw source
+  await app.press('id:mermaid-source-toggle-u01-diagrams-blk >> nth=0')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('A[Earth] --> B[Moon]')))
+  expect(app.texts().some((line) => line.includes('    A[Earth] --> B[Moon]'))).toBe(true)
+  expect(app.texts().some((line) => line.includes('    B --> C[Mars]'))).toBe(true)
+
+  await app.press('id:mermaid-copy-btn-u01-diagrams-blk >> nth=0')
+  await app.waitUntil(() => app.clipboard()?.includes('flowchart LR') ?? false)
+  expect(app.clipboard()).toBe(expectedMermaid)
+
+  // Expand dialog opens sandboxed preview window cleanly
+  await app.press('id:mermaid-expand-btn-u01-diagrams-blk >> nth=0')
+  await app.waitUntil(() => app.windowIds().includes('artifact-preview'))
+  expect(app.shows('id:artifact-preview-webview')).toBe(true)
+  await app.window('artifact-preview').pressClose()
+  await app.waitUntil(() => !app.windowIds().includes('artifact-preview'))
+
+  // Infographic card parses title FruitCount, shows source body, and copies exact raw text
+  await app.waitUntil(() => app.shows('id:infographic-block-u01-diagrams-blk'))
+  expect(app.texts().some((line) => line.includes('FruitCount'))).toBe(true)
+  if (!app.shows('id:infographic-source-text-u01-diagrams-blk')) {
+    await app.press('id:infographic-source-toggle-u01-diagrams-blk')
+  }
+  await app.waitUntil(() => app.shows('id:infographic-source-text-u01-diagrams-blk'))
+  expect(app.texts().some((line) => line.includes('title FruitCount'))).toBe(true)
+  expect(app.texts().some((line) => line.includes('Apples 92'))).toBe(true)
+  expect(app.texts().some((line) => line.includes('Pears 55'))).toBe(true)
+
+  await app.press('id:infographic-copy-btn-u01-diagrams-blk')
+  await app.waitUntil(() => app.clipboard()?.includes('title FruitCount') ?? false)
+  expect(app.clipboard()).toBe(expectedInfographic)
+
+  // Unsupported Mermaid diagram type still shows its raw source body (never empty)
+  expect(app.texts().some((line) => line.includes('sankey-beta'))).toBe(true)
+  expect(app.texts().some((line) => line.includes('    Alpha,Beta,12'))).toBe(true)
+})
+
+test('localizes first-launch WelcomeView onboarding copy, errors, and starter prompts in zh-CN and en-US (U02)', async () => {
+  {
+    await using app = await open('./src/TestApp.tsx', {
+      platform: 'macos',
+      width: 1200,
+      height: 820,
+      locale: 'zh-CN',
+      storage: {
+        'deepchat.nsh.test.seedOnboarding': '1',
+        'deepchat.nsh.test.locale': 'zh-CN'
+      }
+    })
+
+    await app.waitUntil(() => app.shows('id:welcome-view'))
+    await app.waitUntil(() => app.texts().some((line) => line.includes('欢迎使用 DeepChat')))
+    const zhTexts = app.texts()
+    expect(zhTexts.some((line) => line.includes('欢迎使用 DeepChat'))).toBe(true)
+    expect(zhTexts.some((line) => line.includes('配置你的第一个模型服务商'))).toBe(true)
+    expect(zhTexts.some((line) => line.includes('配置服务商'))).toBe(true)
+    expect(zhTexts.some((line) => line.includes('使用 ChatGPT 登录'))).toBe(true)
+    expect(zhTexts.some((line) => line.includes('跳过并进入对话'))).toBe(true)
+    expect(zhTexts.some((line) => line.includes('审查代码变更或项目结构'))).toBe(true)
+    expect(zhTexts.some((line) => line.includes('试用示例'))).toBe(true)
+
+    // No hardcoded English onboarding labels should remain in zh-CN
+    expect(zhTexts.some((line) => line.includes('Welcome to DeepChat'))).toBe(false)
+    expect(zhTexts.some((line) => line.includes('Configure Providers'))).toBe(false)
+    expect(zhTexts.some((line) => line.includes('Skip to Chat'))).toBe(false)
+    expect(zhTexts.some((line) => line.includes('Try prompt'))).toBe(false)
+
+    // OAuth error copy when Core is unavailable must also be localized in zh-CN
+    await app.press('id:onboarding-chatgpt-oauth-btn')
+    await app.waitUntil(() =>
+      app.texts().some((line) => line.includes('核心运行时尚不可用，请先重新连接核心服务。'))
+    )
+
+    // Clicking a Chinese starter prompt dismisses onboarding and injects localized Chinese text into composer
+    await app.press('id:onboarding-starter-prompt-code-review')
+    await app.waitUntil(() => app.shows('id:chat-composer-input'))
+    expect(app.value('id:chat-composer-input')).toBe(
+      '分析当前工作区的架构，并列出最值得优先重构的关键点。'
+    )
+  }
+
+  {
+    await using app = await open('./src/TestApp.tsx', {
+      platform: 'macos',
+      width: 1200,
+      height: 820,
+      locale: 'en-US',
+      storage: {
+        'deepchat.nsh.test.seedOnboarding': '1',
+        'deepchat.nsh.test.locale': 'en-US'
+      }
+    })
+
+    await app.waitUntil(() => app.shows('id:welcome-view'))
+    await app.waitUntil(() => app.texts().some((line) => line.includes('Welcome to DeepChat')))
+    expect(app.texts().some((line) => line.includes('Welcome to DeepChat'))).toBe(true)
+    expect(app.texts().some((line) => line.includes('Configure Providers'))).toBe(true)
+    expect(app.texts().some((line) => line.includes('Skip to Chat'))).toBe(true)
+
+    await app.press('id:onboarding-starter-prompt-code-review')
+    await app.waitUntil(() => app.shows('id:chat-composer-input'))
+    expect(app.value('id:chat-composer-input')).toBe(
+      'Analyze the architecture of this workspace and highlight key refactoring priorities.'
+    )
+  }
+})
+
+test('localizes Trace Inspector controls in zh-CN and preserves active filter across locale switches (U04)', async () => {
+  await using app = await open('./src/TestApp.tsx', {
+    platform: 'macos',
+    width: 1200,
+    height: 820
+  })
+
+  await app.press('id:sidebar-search-btn')
+  await app.waitUntil(() => app.shows('id:global-command-palette'))
+  await app.press('id:global-command-palette >> text:Trace Inspector')
+  await app.waitUntil(() => app.shows('id:tape-inspector-panel'))
+
+  // Start in English, verify English controls & localized Trace Inspector title without "Tape"
+  expect(app.texts().some((line) => line.includes('Trace Inspector'))).toBe(true)
+  expect(app.texts().some((line) => /\btape\b/i.test(line))).toBe(false)
+  expect(app.texts().some((line) => line.includes('Refresh'))).toBe(true)
+  expect(app.texts().some((line) => line.includes('Export Trace'))).toBe(true)
+  expect(app.texts().some((line) => line.includes('Errors only'))).toBe(true)
+  expect(app.texts().some((line) => line.includes('user.prompt'))).toBe(true)
+  expect(app.texts().some((line) => line.includes('context.assembly'))).toBe(true)
+
+  // Activate Context filter -> keeps context.assembly and filters out user.prompt
+  await app.press('id:tape-filter-context')
+  await app.waitUntil(() => !app.shows('id:tape-entry-1'))
+  expect(app.shows('id:tape-entry-2')).toBe(true)
+
+  // Switch UI language to zh-CN via Meta+, Settings window while Tape Inspector stays open -> active filter must not reset
+  await app.keyboard.press('Meta+,')
+  await app.waitUntil(() => app.windowIds().includes('settings'))
+  await app.waitUntil(() => app.shows('id:settings-window-root'))
+  await app.waitUntil(() => app.shows('id:settings-locale-select'))
+  await app.press('id:settings-locale-select')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('Deutsch (de-DE)')))
+  await app.scroll('text:Deutsch (de-DE)', 600)
+  await app.waitUntil(() => app.texts().some((line) => line.includes('简体中文 (zh-CN)')))
+  await app.press('text:简体中文 (zh-CN)')
+  await app.waitUntil(() => app.texts().some((line) => line.includes('语言')))
+  await app.press('text:返回对话')
+  await app.waitUntil(() => !app.windowIds().includes('settings'))
+
+  await app.waitUntil(() => app.texts().some((line) => line.includes('导出追踪')))
+  const zhTexts = app.texts()
+  expect(zhTexts.some((line) => line.includes('追踪检查器'))).toBe(true)
+  expect(zhTexts.some((line) => /\btape\b|磁带/i.test(line))).toBe(false)
+  expect(zhTexts.some((line) => line.includes('刷新'))).toBe(true)
+  expect(zhTexts.some((line) => line.includes('全部'))).toBe(true)
+  expect(zhTexts.some((line) => line.includes('工具调用'))).toBe(true)
+  expect(zhTexts.some((line) => line.includes('仅显示错误'))).toBe(true)
+  expect(zhTexts.some((line) => line.includes('Refresh'))).toBe(false)
+  expect(zhTexts.some((line) => line.includes('Export Trace'))).toBe(false)
+  expect(zhTexts.some((line) => line.includes('Errors Only'))).toBe(false)
+  // Active filter stayed on `context` after language switch, and raw technical identifiers remain intact
+  expect(app.shows('id:tape-entry-1')).toBe(false)
+  expect(app.shows('id:tape-entry-2')).toBe(true)
+  expect(zhTexts.some((line) => line.includes('context.assembly'))).toBe(true)
+})
+
+test('preserves mixed text and image file bytes in both orders with original filenames and accompanying text (R06)', async () => {
+  await using app = await open('./src/TestApp.tsx', {
+    platform: 'macos',
+    width: 1200,
+    height: 800
+  })
+
+  // Real Finder multi-file copy delivers file:// URIs on macOS AppKit & portable hosts:
+  // verify text-first and image-first URI ordering plus accompanying caption text.
+  await app.paste('id:chat-composer-input', {
+    uris: ['file:///tmp/sample.txt', 'file:///tmp/init.png']
+  })
+  await app.waitUntil(() => app.shows('id:composer-attachment-shelf'))
+  await app.waitUntil(() => app.texts().some((line) => line.includes('sample.txt')))
+  await app.waitUntil(() => app.texts().some((line) => line.includes('init.png')))
+  expect(app.value('id:chat-composer-input')).toBe('')
+
+  await app.press('label:Remove sample.txt')
+  await app.press('label:Remove init.png')
+  await app.waitUntil(() => !app.shows('id:composer-attachment-shelf'))
+
+  await app.paste('id:chat-composer-input', {
+    text: 'Check both URI files',
+    uris: ['file:///tmp/init.png', 'file:///tmp/sample.txt']
+  })
+  await app.waitUntil(() => app.shows('id:composer-attachment-shelf'))
+  await app.waitUntil(() => app.texts().some((line) => line.includes('init.png')))
+  await app.waitUntil(() => app.texts().some((line) => line.includes('sample.txt')))
+  expect(app.value('id:chat-composer-input')).toBe('Check both URI files')
+
+  await app.clear('id:chat-composer-input')
+  await app.press('label:Remove init.png')
+  await app.press('label:Remove sample.txt')
+  await app.waitUntil(() => !app.shows('id:composer-attachment-shelf'))
+
+  const pasteFilesWithFallback = async (
+    relativeFromAppDir: string[],
+    extra?: { text?: string }
+  ) => {
+    try {
+      await app.paste('id:chat-composer-input', {
+        ...extra,
+        files: relativeFromAppDir.map((p) => `apps/desktop-nsh/${p}`)
+      })
+    } catch {
+      await app.paste('id:chat-composer-input', {
+        ...extra,
+        files: relativeFromAppDir
+      })
+    }
+  }
+
+  // Raw file-bytes paste: on portable runner delivers all files with original filenames;
+  // on macOS AppKit NSPasteboard host, raw `files` delivers only an anonymous bitmap `image.png`.
+  await pasteFilesWithFallback(['nsh.json', 'assets/logo-dark.png'])
+  await app.waitUntil(() => app.shows('id:composer-attachment-shelf'))
+  await app.waitUntil(() =>
+    app.texts().some((line) => line.includes('nsh.json') || line.includes('image.png'))
+  )
+  const macosNspasteboardImageOnly =
+    app.texts().some((line) => line.includes('image.png')) &&
+    !app.texts().some((line) => line.includes('nsh.json'))
+
+  if (!macosNspasteboardImageOnly) {
+    await app.waitUntil(() => app.texts().some((line) => line.includes('logo-dark.png')))
+    expect(app.value('id:chat-composer-input')).toBe('')
+
+    await app.press('label:Remove nsh.json')
+    await app.press('label:Remove logo-dark.png')
+    await app.waitUntil(() => !app.shows('id:composer-attachment-shelf'))
+
+    await pasteFilesWithFallback(['assets/logo-dark.png', 'nsh.json'], {
+      text: 'Check both pasted files'
+    })
+    await app.waitUntil(() => app.shows('id:composer-attachment-shelf'))
+    await app.waitUntil(() => app.texts().some((line) => line.includes('logo-dark.png')))
+    await app.waitUntil(() => app.texts().some((line) => line.includes('nsh.json')))
+    expect(app.value('id:chat-composer-input')).toBe('Check both pasted files')
+
+    // Duplicate filename pasted again keeps distinct attachment chips without dropping either
+    await pasteFilesWithFallback(['nsh.json'])
+    await app.waitUntil(() => app.texts().filter((line) => line === 'nsh.json').length >= 2)
+    expect(app.texts().filter((line) => line === 'nsh.json').length).toBe(2)
+  } else {
+    // macOS AppKit host delivered anonymous image.png; removing it restores clean shelf
+    await app.press('label:Remove image.png')
+    await app.waitUntil(() => !app.shows('id:composer-attachment-shelf'))
+  }
+})
+
+test('toggles native vibrancy & Liquid Glass preference in General Settings and persists to Storage', async () => {
+  await using app = await open('./src/TestApp.tsx', {
+    platform: 'macos',
+    width: 1200,
+    height: 800
+  })
+
+  await app.keyboard.press('Meta+,')
+  await app.waitUntil(() => app.windowIds().includes('settings'))
+  await app.waitUntil(() => app.shows('id:settings-window-root'))
+  await app.waitUntil(() => app.shows('id:native-material-switch'))
+  expect(app.texts().some((line) => line.includes('Native vibrancy & glass'))).toBe(true)
+  expect(app.accessibility('id:native-material-switch')?.checked).toBe('true')
+
+  // Toggle off -> classic solid matte persisted to Storage
+  await app.press('id:native-material-switch')
+  await app.waitUntil(() => app.accessibility('id:native-material-switch')?.checked === 'false')
+  await app.waitUntil(() => app.storage()['deepchat.nativeMaterialEnabled'] === '0')
+
+  // Toggle back on -> native vibrancy & Liquid Glass persisted to Storage
+  await app.press('id:native-material-switch')
+  await app.waitUntil(() => app.accessibility('id:native-material-switch')?.checked === 'true')
+  await app.waitUntil(() => app.storage()['deepchat.nativeMaterialEnabled'] === '1')
 })

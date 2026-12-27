@@ -405,7 +405,8 @@ impl SessionService {
                 );
             }
             if let Some(disabled) = disabled_tools {
-                let enc = serde_json::to_string(disabled).unwrap_or_else(|_| "[]".into());
+                let canonical = crate::tools::canonicalize_disabled_tool_names(disabled);
+                let enc = serde_json::to_string(&canonical).unwrap_or_else(|_| "[]".into());
                 let _ = conn.execute(
                     "UPDATE new_sessions SET disabled_agent_tools = ?1, updated_at = ?2 WHERE id = ?3",
                     params![enc, now, session_id],
@@ -1391,16 +1392,18 @@ impl SessionService {
                         )
                         .unwrap_or_else(|_| "[]".into());
                     let arr: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
-                    Ok(json!({ "disabledAgentTools": arr }))
+                    let canonical = crate::tools::canonicalize_disabled_tool_names(&arr);
+                    Ok(json!({ "disabledAgentTools": canonical }))
                 }))
             }
             "sessions.updateDisabledAgentTools" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                let tools: Vec<String> = input
+                let raw_tools: Vec<String> = input
                     .get("disabledAgentTools")
                     .and_then(Value::as_array)
                     .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
                     .unwrap_or_default();
+                let tools = crate::tools::canonicalize_disabled_tool_names(&raw_tools);
                 let encoded = serde_json::to_string(&tools).unwrap_or_else(|_| "[]".into());
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
                     conn.execute(
@@ -1413,10 +1416,9 @@ impl SessionService {
             }
             "sessions.setToolMode" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                let ovr = input
-                    .get("override")
-                    .and_then(Value::as_str)
-                    .filter(|s| matches!(*s, "agent" | "prompt"));
+                let ovr = normalize_tool_mode_override(
+                    input.get("override").and_then(Value::as_str),
+                );
                 Some((|| {
                     with_main_db(&self.storage, &self.main_db_handle, |conn| {
                         conn.execute(
@@ -2117,21 +2119,21 @@ impl SessionService {
                 }
             }
         }
-        let disabled_tools: Vec<String> = input
+        let raw_disabled_tools: Vec<String> = input
             .get("disabledAgentTools")
             .and_then(Value::as_array)
             .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
             .unwrap_or_default();
+        let disabled_tools = crate::tools::canonicalize_disabled_tool_names(&raw_disabled_tools);
         let orch_policy = normalize_orchestration_policy(
             input
                 .get("orchestrationPolicy")
                 .and_then(Value::as_str)
                 .unwrap_or("explicit"),
         );
-        let tool_mode_override = input
-            .get("toolModeOverride")
-            .and_then(Value::as_str)
-            .filter(|s| matches!(*s, "agent" | "prompt"));
+        let tool_mode_override = normalize_tool_mode_override(
+            input.get("toolModeOverride").and_then(Value::as_str),
+        );
         let title = input
             .get("title")
             .and_then(Value::as_str)
@@ -2567,14 +2569,17 @@ impl SessionService {
 
         // Clone generation settings, active skills, disabled tools, permission mode
         let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let normalized_tmode = normalize_tool_mode_override(
+                src.get("toolModeOverride").and_then(Value::as_str),
+            );
             let _ = conn.execute(
                 "UPDATE new_sessions
                  SET active_skills = (SELECT active_skills FROM new_sessions WHERE id = ?1),
                      disabled_agent_tools = (SELECT disabled_agent_tools FROM new_sessions WHERE id = ?1),
                      orchestration_policy = (SELECT orchestration_policy FROM new_sessions WHERE id = ?1),
-                     tool_mode_override = (SELECT tool_mode_override FROM new_sessions WHERE id = ?1)
+                     tool_mode_override = ?3
                  WHERE id = ?2",
-                params![src_id, new_id],
+                params![src_id, new_id, normalized_tmode],
             );
             let _ = conn.execute(
                 "UPDATE deepchat_sessions
@@ -3387,6 +3392,55 @@ impl SessionService {
         let mode = input.get("mode").and_then(Value::as_str).unwrap_or("tail");
         let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(50).clamp(1, 200) as usize;
         let cursor_eid = input.pointer("/cursor/entryId").and_then(Value::as_i64);
+        let filters = input.get("filters");
+
+        let filter_kinds: Option<HashSet<String>> = filters
+            .and_then(|f| f.get("kinds"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .filter(|s: &HashSet<String>| !s.is_empty());
+        let filter_families: Option<HashSet<String>> = filters
+            .and_then(|f| f.get("families"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .filter(|s: &HashSet<String>| !s.is_empty());
+        let filter_name = filters
+            .and_then(|f| f.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let filter_name_prefix = filters
+            .and_then(|f| f.get("namePrefix"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let filter_fact_status = filters
+            .and_then(|f| f.get("factStatus"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let filter_errors_only = filters
+            .and_then(|f| f.get("errorsOnly"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let filter_message_id = filters
+            .and_then(|f| f.get("messageId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let filter_request_seq = filters
+            .and_then(|f| f.get("requestSeq"))
+            .and_then(Value::as_i64);
 
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let (incarnation, max_entry_id) = tape_incarnation_and_max(conn, sid);
@@ -3443,6 +3497,60 @@ impl SessionService {
                         &meta,
                         created_at,
                     )
+                })
+                .filter(|rec| {
+                    let rec_kind = rec.get("kind").and_then(Value::as_str).unwrap_or("");
+                    let rec_family = rec.get("family").and_then(Value::as_str).unwrap_or("");
+                    let rec_name = rec.get("name").and_then(Value::as_str).unwrap_or("");
+                    let is_err = rec
+                        .pointer("/facts/isError")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if let Some(ref kinds) = filter_kinds {
+                        let matched_kind = kinds.contains(rec_kind)
+                            || (kinds.contains("error") && is_err);
+                        if !matched_kind {
+                            return false;
+                        }
+                    }
+                    if let Some(ref families) = filter_families {
+                        if !families.contains(rec_family) {
+                            return false;
+                        }
+                    }
+                    if let Some(want_name) = filter_name {
+                        if rec_name != want_name {
+                            return false;
+                        }
+                    }
+                    if let Some(prefix) = filter_name_prefix {
+                        if !rec_name.starts_with(prefix) {
+                            return false;
+                        }
+                    }
+                    if let Some(want_status) = filter_fact_status {
+                        let got = rec
+                            .pointer("/facts/status")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if got != want_status {
+                            return false;
+                        }
+                    }
+                    if filter_errors_only && !is_err {
+                        return false;
+                    }
+                    if let Some(want_mid) = filter_message_id {
+                        if rec.get("messageId").and_then(Value::as_str) != Some(want_mid) {
+                            return false;
+                        }
+                    }
+                    if let Some(want_seq) = filter_request_seq {
+                        if rec.get("requestSeq").and_then(Value::as_i64) != Some(want_seq) {
+                            return false;
+                        }
+                    }
+                    true
                 })
                 .collect();
 
@@ -4320,22 +4428,33 @@ impl SessionService {
     }
 
     // === Orchestration handlers (strict Zod match!) ===
-    fn compute_orchestration_capability(&self, session_id: Option<&str>, agent_id: Option<&str>) -> Value {
+    pub fn compute_orchestration_capability(
+        &self,
+        session_id: Option<&str>,
+        agent_id: Option<&str>,
+    ) -> Value {
         if let Some(sid) = session_id {
             let row = with_main_db(&self.storage, &self.main_db_handle, |conn| {
                 conn.query_row(
-                    "SELECT s.session_kind, s.agent_id, COALESCE(a.agent_type, 'deepchat')
+                    "SELECT s.session_kind, s.agent_id, COALESCE(a.agent_type, 'deepchat'), a.config_json
                      FROM new_sessions s LEFT JOIN agents a ON a.id = s.agent_id
                      WHERE s.id = ?1",
                     params![sid],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                        ))
+                    },
                 )
                 .optional()
                 .map_err(|e| e.to_string())
             })
             .ok()
             .flatten();
-            let Some((kind, _aid, atype)) = row else {
+            let Some((kind, _aid, atype, cfg_raw)) = row else {
                 return json!({ "available": false, "reason": "session_unavailable" });
             };
             if kind == "subagent" {
@@ -4344,25 +4463,31 @@ impl SessionService {
             if atype != "deepchat" {
                 return json!({ "available": false, "reason": "deepchat_agent_required" });
             }
+            if agent_config_disables_subagents(cfg_raw.as_deref()) {
+                return json!({ "available": false, "reason": "subagents_disabled" });
+            }
             return json!({ "available": true });
         }
         if let Some(aid) = agent_id {
-            let atype = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let row = with_main_db(&self.storage, &self.main_db_handle, |conn| {
                 conn.query_row(
-                    "SELECT agent_type FROM agents WHERE id = ?1",
+                    "SELECT agent_type, config_json FROM agents WHERE id = ?1",
                     params![aid],
-                    |r| r.get::<_, String>(0),
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
                 )
                 .optional()
                 .map_err(|e| e.to_string())
             })
             .ok()
             .flatten();
-            let Some(t) = atype else {
+            let Some((t, cfg_raw)) = row else {
                 return json!({ "available": false, "reason": "agent_unavailable" });
             };
             if t != "deepchat" {
                 return json!({ "available": false, "reason": "deepchat_agent_required" });
+            }
+            if agent_config_disables_subagents(cfg_raw.as_deref()) {
+                return json!({ "available": false, "reason": "subagents_disabled" });
             }
             return json!({ "available": true });
         }
@@ -4935,6 +5060,1445 @@ impl SessionService {
         self.transcribe_audio_bytes(provider_id, model_id, mime_type, filename, &bytes)
             .await
     }
+
+    // === T01: Unified effective toolMode resolution (session override -> model config -> fallback) ===
+    pub fn resolve_effective_tool_mode(&self, session_id: &str) -> (&'static str, &'static str) {
+        let row = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let sess_row: Option<(Option<String>, String, String)> = conn
+                .query_row(
+                    "SELECT s.tool_mode_override, COALESCE(d.provider_id, ''), COALESCE(d.model_id, '')
+                     FROM new_sessions s
+                     LEFT JOIN deepchat_sessions d ON d.id = s.id
+                     WHERE s.id = ?1",
+                    params![session_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some((raw_override, pid, mid)) = sess_row else {
+                return Ok(None);
+            };
+            if let Some(m) = normalize_tool_mode_override(raw_override.as_deref()) {
+                return Ok(Some((m, "session")));
+            }
+            // Check model config default in `model_configs` then `provider_models`
+            if !pid.is_empty() && !mid.is_empty() {
+                let mc_raw: Option<String> = conn
+                    .query_row(
+                        "SELECT config_json FROM model_configs WHERE provider_id = ?1 AND model_id = ?2 LIMIT 1",
+                        params![pid, mid],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten();
+                if let Some(m) = mc_raw
+                    .as_deref()
+                    .and_then(extract_default_tool_mode_from_json_str)
+                {
+                    return Ok(Some((m, "model-catalog")));
+                }
+                let pm_raw: Option<String> = conn
+                    .query_row(
+                        "SELECT model_json FROM provider_models WHERE provider_id = ?1 AND model_id = ?2 LIMIT 1",
+                        params![pid, mid],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten();
+                if let Some(m) = pm_raw
+                    .as_deref()
+                    .and_then(extract_default_tool_mode_from_json_str)
+                {
+                    return Ok(Some((m, "model-catalog")));
+                }
+            }
+            Ok(Some(("__check_provider__", "")))
+        })
+        .ok()
+        .flatten();
+
+        match row {
+            Some(("__check_provider__", _)) => {
+                if let (Ok(Some(sess)), Some(providers)) = (
+                    self.get_session(session_id),
+                    self.providers.read().ok().and_then(|g| g.clone()),
+                ) {
+                    let pid = sess["providerId"].as_str().unwrap_or("");
+                    let mid = sess["modelId"].as_str().unwrap_or("");
+                    if !pid.is_empty() && !mid.is_empty() {
+                        let caps_json = providers.build_full_model_capabilities_json(pid, mid);
+                        if let Some(m) = normalize_tool_mode_override(
+                            caps_json
+                                .get("defaultToolMode")
+                                .or_else(|| caps_json.get("default_tool_mode"))
+                                .and_then(Value::as_str),
+                        ) {
+                            return (m, "model-catalog");
+                        }
+                    }
+                }
+                ("agent", "fallback")
+            }
+            Some((mode, source)) => (mode, source),
+            None => ("agent", "fallback"),
+        }
+    }
+
+    // === D01: Idempotent, lightweight, redacted tool_call & tool_result tape recording ===
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_tool_tape_entry(
+        &self,
+        session_id: &str,
+        kind: &str,
+        run_id: &str,
+        message_id: &str,
+        tool_call_id: &str,
+        tool_name: &str,
+        status: &str,
+        duration_ms: Option<i64>,
+        error_summary: Option<&str>,
+        summary: Option<&str>,
+    ) -> Result<i64, String> {
+        let norm_kind = if kind == "tool_result" {
+            "tool_result"
+        } else {
+            "tool_call"
+        };
+        let norm_status = match status {
+            "dispatched" | "success" | "error" | "denied" | "cancelled" => status,
+            _ => {
+                if norm_kind == "tool_call" {
+                    "dispatched"
+                } else {
+                    "success"
+                }
+            }
+        };
+        let is_error = matches!(norm_status, "error" | "denied" | "cancelled");
+        let prov_key = format!("tool:{session_id}:{run_id}:{tool_call_id}:{norm_kind}");
+        let entry_name = format!("{norm_kind}.{tool_name}");
+        let now = now_ms();
+
+        let mut payload = Map::new();
+        payload.insert("toolName".into(), json!(tool_name));
+        payload.insert("toolCallId".into(), json!(tool_call_id));
+        payload.insert("runId".into(), json!(run_id));
+        if !message_id.is_empty() {
+            payload.insert("messageId".into(), json!(message_id));
+        }
+        payload.insert("status".into(), json!(norm_status));
+        payload.insert("isError".into(), json!(is_error));
+        if let Some(dur) = duration_ms {
+            payload.insert("durationMs".into(), json!(dur.max(0)));
+        }
+        if let Some(err) = error_summary.map(str::trim).filter(|s| !s.is_empty()) {
+            payload.insert("errorSummary".into(), json!(redact_tape_text(err, 240)));
+        }
+        if let Some(sum) = summary.map(str::trim).filter(|s| !s.is_empty()) {
+            payload.insert("summary".into(), json!(redact_tape_text(sum, 240)));
+        }
+        let meta = json!({
+            "runId": run_id,
+            "messageId": message_id,
+            "toolCallId": tool_call_id,
+            "toolName": tool_name,
+        });
+
+        let (entry_id, inserted) = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let existing: Option<i64> = conn
+                .query_row(
+                    "SELECT entry_id FROM deepchat_tape_entries WHERE session_id = ?1 AND provenance_key = ?2 LIMIT 1",
+                    params![session_id, prov_key],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some(eid) = existing {
+                return Ok((eid, false));
+            }
+            let next_tape_id: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(MAX(entry_id), 0) + 1 FROM deepchat_tape_entries WHERE session_id = ?1",
+                    params![session_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(1);
+            conn.execute(
+                "INSERT INTO deepchat_tape_entries
+                 (session_id, entry_id, kind, name, source_type, source_id, provenance_key, payload_json, meta_json, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    session_id,
+                    next_tape_id,
+                    norm_kind,
+                    entry_name,
+                    norm_kind,
+                    tool_call_id,
+                    prov_key,
+                    Value::Object(payload).to_string(),
+                    meta.to_string(),
+                    now,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok((next_tape_id, true))
+        })?;
+        if inserted {
+            self.notify_tape_head_if_subscribed(session_id);
+        }
+        Ok(entry_id)
+    }
+
+    // === T04: Sandboxed HTML Render Panel & Section Persistence ===
+    pub fn save_html_render_panel(
+        &self,
+        session_id: &str,
+        requested_panel_id: Option<&str>,
+        title: &str,
+        html: &str,
+        height: Option<i64>,
+    ) -> Result<Value, String> {
+        if session_id.trim().is_empty() {
+            return Err("html_render requires an active session".into());
+        }
+        let clean_title = title.trim();
+        if clean_title.is_empty() || clean_title.chars().count() > 200 {
+            return Err("html_render title must be 1 to 200 characters".into());
+        }
+        validate_renderable_html(html, false)?;
+        let clamped_height = match height {
+            Some(h) if !(80..=4000).contains(&h) => {
+                return Err("html_render height must be between 80 and 4000 pixels".into());
+            }
+            other => other,
+        };
+        let panel_id = if let Some(pid) = requested_panel_id.map(str::trim).filter(|s| !s.is_empty())
+        {
+            if !is_valid_html_render_id(pid) {
+                return Err(
+                    "html_render panelId must match ^[A-Za-z0-9_-]{1,64}$".into(),
+                );
+            }
+            pid.to_string()
+        } else {
+            format!("pnl_{}", &uuid::Uuid::new_v4().simple().to_string()[..12])
+        };
+
+        let now = now_ms();
+        let replaced = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            ensure_html_render_panels_table(conn)?;
+            let existing: Option<(String, Option<String>, Option<String>)> = conn
+                .query_row(
+                    "SELECT session_id, message_id, block_id FROM deepchat_html_render_panels WHERE panel_id = ?1",
+                    params![panel_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some((owner_sid, prev_mid, prev_bid)) = existing {
+                if owner_sid != session_id {
+                    return Err(format!(
+                        "Access denied: panel `{panel_id}` belongs to another session"
+                    ));
+                }
+                conn.execute(
+                    "UPDATE deepchat_html_render_panels
+                     SET title = ?1, html = ?2, height = ?3, sections_json = '[]', updated_at = ?4
+                     WHERE panel_id = ?5 AND session_id = ?6",
+                    params![clean_title, html, clamped_height, now, panel_id, session_id],
+                )
+                .map_err(|e| e.to_string())?;
+                if let (Some(mid), Some(bid)) = (prev_mid.as_deref(), prev_bid.as_deref()) {
+                    let _ = update_message_html_render_block(
+                        conn,
+                        session_id,
+                        mid,
+                        bid,
+                        clean_title,
+                        Some(html),
+                        clamped_height,
+                        &[],
+                        now,
+                    );
+                }
+                Ok(true)
+            } else {
+                conn.execute(
+                    "INSERT INTO deepchat_html_render_panels
+                     (panel_id, session_id, message_id, block_id, title, html, height, sections_json, created_at, updated_at)
+                     VALUES (?1, ?2, NULL, NULL, ?3, ?4, ?5, '[]', ?6, ?6)",
+                    params![panel_id, session_id, clean_title, html, clamped_height, now],
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(false)
+            }
+        })?;
+
+        let mut descriptor = json!({
+            "schemaVersion": 1,
+            "title": clean_title,
+            "panelId": panel_id,
+        });
+        if let Some(h) = clamped_height {
+            descriptor["height"] = json!(h);
+        }
+        Ok(json!({
+            "ok": true,
+            "panelId": panel_id,
+            "replaced": replaced,
+            "title": clean_title,
+            "htmlRender": descriptor,
+            "summary": format!("html_render succeeded. panelId: {panel_id}"),
+        }))
+    }
+
+    pub fn upsert_html_render_section(
+        &self,
+        session_id: &str,
+        panel_id: &str,
+        section_id: &str,
+        html: &str,
+    ) -> Result<Value, String> {
+        if session_id.trim().is_empty() {
+            return Err("html_render_section requires an active session".into());
+        }
+        let pid = panel_id.trim();
+        let sid = section_id.trim();
+        if !is_valid_html_render_id(pid) {
+            return Err("html_render_section panelId is invalid".into());
+        }
+        if !is_valid_html_render_id(sid) {
+            return Err("html_render_section sectionId must match ^[A-Za-z0-9_-]{1,64}$".into());
+        }
+        validate_renderable_html(html, true)?;
+
+        let now = now_ms();
+        let (sections, replaced) = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            ensure_html_render_panels_table(conn)?;
+            let row: Option<(String, Option<String>, Option<String>, String, String, Option<i64>, String)> = conn
+                .query_row(
+                    "SELECT session_id, message_id, block_id, title, html, height, sections_json
+                     FROM deepchat_html_render_panels WHERE panel_id = ?1",
+                    params![pid],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some((owner_sid, msg_id, blk_id, title, shell_html, height, sections_raw)) = row else {
+                return Err(format!(
+                    "No panel `{pid}` in this session. Create one with html_render and use its panelId."
+                ));
+            };
+            if owner_sid != session_id {
+                return Err(format!(
+                    "Access denied: panel `{pid}` belongs to another session"
+                ));
+            }
+            let mut sections: Vec<Value> =
+                serde_json::from_str(&sections_raw).unwrap_or_default();
+            let mut replaced = false;
+            for item in &mut sections {
+                if item.get("id").and_then(Value::as_str) == Some(sid) {
+                    *item = json!({ "id": sid, "html": html });
+                    replaced = true;
+                    break;
+                }
+            }
+            if !replaced {
+                sections.push(json!({ "id": sid, "html": html }));
+            }
+            let total_bytes: usize = shell_html.len()
+                + sections
+                    .iter()
+                    .filter_map(|s| s.get("html").and_then(Value::as_str))
+                    .map(str::len)
+                    .sum::<usize>();
+            if total_bytes > 2 * 1024 * 1024 {
+                return Err(
+                    "The panel would exceed 2 MB. Start a new panel with html_render.".into(),
+                );
+            }
+            let encoded = serde_json::to_string(&sections).unwrap_or_else(|_| "[]".into());
+            conn.execute(
+                "UPDATE deepchat_html_render_panels SET sections_json = ?1, updated_at = ?2 WHERE panel_id = ?3",
+                params![encoded, now, pid],
+            )
+            .map_err(|e| e.to_string())?;
+            if let (Some(mid), Some(bid)) = (msg_id.as_deref(), blk_id.as_deref()) {
+                let _ = update_message_html_render_block(
+                    conn,
+                    session_id,
+                    mid,
+                    bid,
+                    &title,
+                    None,
+                    height,
+                    &sections,
+                    now,
+                );
+            }
+            Ok((sections, replaced))
+        })?;
+
+        Ok(json!({
+            "ok": true,
+            "panelId": pid,
+            "sectionId": sid,
+            "replaced": replaced,
+            "sectionCount": sections.len(),
+            "sections": sections,
+            "summary": format!("html_render_section succeeded. panelId: {pid}; sectionId: {sid}"),
+        }))
+    }
+
+    pub fn bind_html_render_panel_block(
+        &self,
+        session_id: &str,
+        panel_id: &str,
+        message_id: &str,
+        block_id: &str,
+    ) {
+        let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            ensure_html_render_panels_table(conn)?;
+            let _ = conn.execute(
+                "UPDATE deepchat_html_render_panels
+                 SET message_id = ?1, block_id = ?2, updated_at = ?3
+                 WHERE panel_id = ?4 AND session_id = ?5",
+                params![message_id, block_id, now_ms(), panel_id, session_id],
+            );
+            Ok(())
+        });
+    }
+
+    pub fn get_html_render_panel(
+        &self,
+        session_id: &str,
+        panel_id: &str,
+    ) -> Result<Option<Value>, String> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            ensure_html_render_panels_table(conn)?;
+            let row = conn
+                .query_row(
+                    "SELECT panel_id, session_id, message_id, block_id, title, html, height, sections_json, created_at, updated_at
+                     FROM deepchat_html_render_panels WHERE panel_id = ?1 AND session_id = ?2",
+                    params![panel_id, session_id],
+                    |r| {
+                        let sections: Value = serde_json::from_str(&r.get::<_, String>(7)?)
+                            .unwrap_or_else(|_| json!([]));
+                        Ok(json!({
+                            "panelId": r.get::<_, String>(0)?,
+                            "sessionId": r.get::<_, String>(1)?,
+                            "messageId": r.get::<_, Option<String>>(2)?,
+                            "blockId": r.get::<_, Option<String>>(3)?,
+                            "title": r.get::<_, String>(4)?,
+                            "html": r.get::<_, String>(5)?,
+                            "height": r.get::<_, Option<i64>>(6)?,
+                            "sections": sections,
+                            "createdAt": r.get::<_, i64>(8)?,
+                            "updatedAt": r.get::<_, i64>(9)?,
+                        }))
+                    },
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            Ok(row)
+        })
+    }
+
+    // === T07: Built-in Orchestration Policy & Live Delegation Execution ===
+    pub fn is_orchestration_allowed(
+        &self,
+        session_id: &str,
+        effective_tool_mode: &str,
+    ) -> Result<(), String> {
+        let cap = self.compute_orchestration_capability(Some(session_id), None);
+        if !cap["available"].as_bool().unwrap_or(false) {
+            let reason = cap["reason"].as_str().unwrap_or("session_unavailable");
+            return Err(format!("Orchestration is forbidden for this session ({reason})"));
+        }
+        if effective_tool_mode == "minimal" {
+            return Err("Orchestration tools are not available in minimal mode".into());
+        }
+        if effective_tool_mode == "code" {
+            return Ok(());
+        }
+        let subagent_en = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let en: i64 = conn
+                .query_row(
+                    "SELECT subagent_enabled FROM new_sessions WHERE id = ?1",
+                    params![session_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            Ok(en != 0)
+        })
+        .unwrap_or(false);
+        if subagent_en {
+            Ok(())
+        } else {
+            Err("Orchestration tools require Code mode or enabled subagent orchestration".into())
+        }
+    }
+
+    pub fn execute_agent_delegation_tool(
+        &self,
+        parent_session_id: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let (eff_mode, _) = self.resolve_effective_tool_mode(parent_session_id);
+        self.is_orchestration_allowed(parent_session_id, eff_mode)?;
+
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| {
+                if args
+                    .get("delegationId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
+                    "send"
+                } else {
+                    "spawn"
+                }
+            });
+
+        match action {
+            "list" => self.handle_orchestration_list_delegations(&json!({
+                "parentSessionId": parent_session_id,
+                "limit": 50,
+            })),
+            "inspect" => {
+                let did = args
+                    .get("delegationId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "agent inspect requires delegationId".to_string())?;
+                self.handle_orchestration_inspect_delegation(&json!({
+                    "parentSessionId": parent_session_id,
+                    "delegationId": did,
+                }))
+            }
+            "cancel" => {
+                let did = args
+                    .get("delegationId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "agent cancel requires delegationId".to_string())?;
+                self.handle_orchestration_interrupt_delegation(&json!({
+                    "parentSessionId": parent_session_id,
+                    "delegationId": did,
+                }))
+            }
+            "send" => {
+                let did = args
+                    .get("delegationId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "agent send requires delegationId".to_string())?;
+                let prompt = args
+                    .get("prompt")
+                    .or_else(|| args.get("task"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "agent send requires non-empty prompt".to_string())?;
+                let (_, child_sid) = self.resolve_delegation_for_parent(parent_session_id, did)?;
+                let now = now_ms();
+                let (turn_seq, summary_val) =
+                    with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        let next_seq: i64 = conn
+                            .query_row(
+                                "SELECT COALESCE(MAX(seq), 0) + 1 FROM live_delegation_turns WHERE delegation_id = ?1",
+                                params![did],
+                                |r| r.get(0),
+                            )
+                            .unwrap_or(1);
+                        conn.execute(
+                            "INSERT INTO live_delegation_turns (delegation_id, seq, status, payload_json, created_at, updated_at)
+                             VALUES (?1, ?2, 'queued', ?3, ?4, ?4)",
+                            params![did, next_seq, json!({ "prompt": prompt }).to_string(), now],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        conn.execute(
+                            "UPDATE live_delegations
+                             SET status = 'queued', last_turn_seq = ?1, revision = revision + 1, updated_at = ?2
+                             WHERE delegation_id = ?3 AND parent_session_id = ?4",
+                            params![next_seq, now, did, parent_session_id],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        let _ = conn.execute(
+                            "INSERT INTO live_delegation_events (delegation_id, parent_session_id, direction, kind, content, created_at)
+                             VALUES (?1, ?2, 'outbound', 'turn_sent', ?3, ?4)",
+                            params![did, parent_session_id, prompt, now],
+                        );
+                        let summary = conn
+                            .query_row(
+                                "SELECT delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id,
+                                        title, status, last_turn_seq, last_summary, last_error, created_at, updated_at, revision
+                                 FROM live_delegations WHERE delegation_id = ?1",
+                                params![did],
+                                map_live_delegation_summary,
+                            )
+                            .map_err(|e| e.to_string())?;
+                        Ok((next_seq, summary))
+                    })?;
+
+                let status = self.dispatch_child_delegation_prompt(
+                    did,
+                    &child_sid,
+                    turn_seq,
+                    prompt,
+                );
+                let final_summary = self
+                    .load_delegation_summary(did)
+                    .unwrap_or(summary_val);
+                self.emit(
+                    "orchestration.liveDelegation.changed",
+                    json!({
+                        "schemaVersion": 1,
+                        "parentSessionId": parent_session_id,
+                        "delegation": &final_summary,
+                    }),
+                );
+                Ok(json!({
+                    "delegationId": did,
+                    "parentSessionId": parent_session_id,
+                    "childSessionId": child_sid,
+                    "turnSeq": turn_seq,
+                    "status": status,
+                    "delegation": final_summary,
+                }))
+            }
+            "spawn" => {
+                let prompt = args
+                    .get("prompt")
+                    .or_else(|| args.get("task"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "agent spawn requires non-empty prompt".to_string())?;
+                let parent = self
+                    .get_session(parent_session_id)?
+                    .ok_or_else(|| format!("Session not found: {parent_session_id}"))?;
+                let target_agent_id = args
+                    .get("targetAgentId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| parent["agentId"].as_str().unwrap_or("deepchat"));
+                let slot_id = args
+                    .get("slotId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("default");
+                let title = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| derive_title_from_message(prompt));
+                let project_dir = parent["projectDir"].as_str();
+                let provider_id = parent["providerId"].as_str().unwrap_or("");
+                let model_id = parent["modelId"].as_str().unwrap_or("");
+                let perm_mode = parent["permissionMode"].as_str().unwrap_or("full_access");
+
+                let delegation_id = format!("del_{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
+                let child_sid = format!("sess-sub-{}", uuid::Uuid::new_v4());
+                let now = now_ms();
+                let sub_meta = json!({
+                    "delegationId": delegation_id,
+                    "slotId": slot_id,
+                    "title": title,
+                    "kind": "agent",
+                });
+
+                let summary_val = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    conn.execute(
+                        "INSERT INTO new_sessions
+                         (id, agent_id, title, project_dir, is_pinned, is_draft, session_kind, parent_session_id, subagent_meta_json, orchestration_policy, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, 0, 0, 'subagent', ?5, ?6, 'explicit', ?7, ?7)",
+                        params![
+                            child_sid,
+                            target_agent_id,
+                            title,
+                            project_dir,
+                            parent_session_id,
+                            sub_meta.to_string(),
+                            now,
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    conn.execute(
+                        "INSERT INTO deepchat_sessions (id, provider_id, model_id, permission_mode)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![child_sid, provider_id, model_id, perm_mode],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    conn.execute(
+                        "INSERT INTO live_delegations
+                         (delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id, title, status, last_turn_seq, created_at, updated_at, revision)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued', 1, ?7, ?7, 1)",
+                        params![
+                            delegation_id,
+                            parent_session_id,
+                            child_sid,
+                            slot_id,
+                            target_agent_id,
+                            title,
+                            now,
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    conn.execute(
+                        "INSERT INTO live_delegation_turns (delegation_id, seq, status, payload_json, created_at, updated_at)
+                         VALUES (?1, 1, 'queued', ?2, ?3, ?3)",
+                        params![delegation_id, json!({ "prompt": prompt }).to_string(), now],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let _ = conn.execute(
+                        "INSERT INTO live_delegation_events (delegation_id, parent_session_id, direction, kind, content, created_at)
+                         VALUES (?1, ?2, 'outbound', 'spawn', ?3, ?4)",
+                        params![delegation_id, parent_session_id, prompt, now],
+                    );
+                    conn.query_row(
+                        "SELECT delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id,
+                                title, status, last_turn_seq, last_summary, last_error, created_at, updated_at, revision
+                         FROM live_delegations WHERE delegation_id = ?1",
+                        params![delegation_id],
+                        map_live_delegation_summary,
+                    )
+                    .map_err(|e| e.to_string())
+                })?;
+
+                let status = self.dispatch_child_delegation_prompt(
+                    &delegation_id,
+                    &child_sid,
+                    1,
+                    prompt,
+                );
+                let final_summary = self
+                    .load_delegation_summary(&delegation_id)
+                    .unwrap_or(summary_val);
+                self.emit(
+                    "orchestration.liveDelegation.changed",
+                    json!({
+                        "schemaVersion": 1,
+                        "parentSessionId": parent_session_id,
+                        "delegation": &final_summary,
+                    }),
+                );
+                Ok(json!({
+                    "delegationId": delegation_id,
+                    "parentSessionId": parent_session_id,
+                    "childSessionId": child_sid,
+                    "slotId": slot_id,
+                    "targetAgentId": target_agent_id,
+                    "title": title,
+                    "turnSeq": 1,
+                    "status": status,
+                    "delegation": final_summary,
+                }))
+            }
+            other => Err(format!("Unsupported agent action: {other}")),
+        }
+    }
+
+    pub fn execute_branch_tool(
+        &self,
+        parent_session_id: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let (eff_mode, _) = self.resolve_effective_tool_mode(parent_session_id);
+        self.is_orchestration_allowed(parent_session_id, eff_mode)?;
+
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("create");
+        match action {
+            "list" => {
+                let all = self.handle_orchestration_list_delegations(&json!({
+                    "parentSessionId": parent_session_id,
+                    "limit": 50,
+                }))?;
+                let branches: Vec<Value> = all["delegations"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| {
+                        d.get("slotId")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| s.starts_with("branch:"))
+                    })
+                    .collect();
+                Ok(json!({ "branches": branches }))
+            }
+            "cancel" => {
+                let did = args
+                    .get("delegationId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "branch cancel requires delegationId".to_string())?;
+                self.handle_orchestration_interrupt_delegation(&json!({
+                    "parentSessionId": parent_session_id,
+                    "delegationId": did,
+                }))
+            }
+            "create" => {
+                let parent = self
+                    .get_session(parent_session_id)?
+                    .ok_or_else(|| format!("Session not found: {parent_session_id}"))?;
+                let raw_name = args
+                    .get("name")
+                    .or_else(|| args.get("title"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("branch");
+                let slug: String = raw_name
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+                    .take(48)
+                    .collect();
+                let slot_id = format!("branch:{}", if slug.is_empty() { "default" } else { &slug });
+                let title = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("Branch: {raw_name}"));
+                let from_msg_id = args.get("fromMessageId").and_then(Value::as_str);
+                let prompt = args
+                    .get("prompt")
+                    .or_else(|| args.get("goal"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+
+                let forked = self.handle_fork_session(&json!({
+                    "sourceSessionId": parent_session_id,
+                    "targetMessageId": from_msg_id,
+                    "newTitle": title,
+                }))?;
+                let child_sid = forked["session"]["id"]
+                    .as_str()
+                    .ok_or_else(|| "failed creating branch session".to_string())?
+                    .to_string();
+                let delegation_id =
+                    format!("del_{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
+                let agent_id = parent["agentId"].as_str().unwrap_or("deepchat");
+                let now = now_ms();
+                let sub_meta = json!({
+                    "delegationId": delegation_id,
+                    "slotId": slot_id,
+                    "title": title,
+                    "kind": "branch",
+                });
+
+                let summary_val = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    conn.execute(
+                        "UPDATE new_sessions
+                         SET session_kind = 'subagent', parent_session_id = ?1, subagent_meta_json = ?2, updated_at = ?3
+                         WHERE id = ?4",
+                        params![parent_session_id, sub_meta.to_string(), now, child_sid],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let initial_status = if prompt.is_some() { "queued" } else { "idle" };
+                    let seq = if prompt.is_some() { 1 } else { 0 };
+                    conn.execute(
+                        "INSERT INTO live_delegations
+                         (delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id, title, status, last_turn_seq, created_at, updated_at, revision)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, 1)",
+                        params![
+                            delegation_id,
+                            parent_session_id,
+                            child_sid,
+                            slot_id,
+                            agent_id,
+                            title,
+                            initial_status,
+                            seq,
+                            now,
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    if let Some(p) = prompt {
+                        conn.execute(
+                            "INSERT INTO live_delegation_turns (delegation_id, seq, status, payload_json, created_at, updated_at)
+                             VALUES (?1, 1, 'queued', ?2, ?3, ?3)",
+                            params![delegation_id, json!({ "prompt": p }).to_string(), now],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        let _ = conn.execute(
+                            "INSERT INTO live_delegation_events (delegation_id, parent_session_id, direction, kind, content, created_at)
+                             VALUES (?1, ?2, 'outbound', 'branch_created', ?3, ?4)",
+                            params![delegation_id, parent_session_id, p, now],
+                        );
+                    }
+                    conn.query_row(
+                        "SELECT delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id,
+                                title, status, last_turn_seq, last_summary, last_error, created_at, updated_at, revision
+                         FROM live_delegations WHERE delegation_id = ?1",
+                        params![delegation_id],
+                        map_live_delegation_summary,
+                    )
+                    .map_err(|e| e.to_string())
+                })?;
+
+                let status = if let Some(p) = prompt {
+                    self.dispatch_child_delegation_prompt(&delegation_id, &child_sid, 1, p)
+                } else {
+                    "idle".to_string()
+                };
+                let final_summary = self
+                    .load_delegation_summary(&delegation_id)
+                    .unwrap_or(summary_val);
+                self.emit(
+                    "orchestration.liveDelegation.changed",
+                    json!({
+                        "schemaVersion": 1,
+                        "parentSessionId": parent_session_id,
+                        "delegation": &final_summary,
+                    }),
+                );
+                Ok(json!({
+                    "delegationId": delegation_id,
+                    "parentSessionId": parent_session_id,
+                    "branchSessionId": child_sid,
+                    "childSessionId": child_sid,
+                    "slotId": slot_id,
+                    "title": title,
+                    "status": status,
+                    "delegation": final_summary,
+                }))
+            }
+            other => Err(format!("Unsupported branch action: {other}")),
+        }
+    }
+
+    pub fn execute_goal_update_tool(
+        &self,
+        parent_session_id: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let (eff_mode, _) = self.resolve_effective_tool_mode(parent_session_id);
+        self.is_orchestration_allowed(parent_session_id, eff_mode)?;
+
+        let goal = args
+            .get("goal")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "goal_update requires non-empty goal".to_string())?;
+        let status = match args.get("status").and_then(Value::as_str).unwrap_or("in_progress") {
+            "completed" => "completed",
+            "blocked" => "blocked",
+            "cancelled" => "cancelled",
+            _ => "in_progress",
+        };
+        let summary_text = args
+            .get("summary")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("{goal} — {s}"))
+            .unwrap_or_else(|| goal.to_string());
+        let delegation_id = args
+            .get("delegationId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let now = now_ms();
+
+        if let Some(did) = delegation_id {
+            let _ = self.resolve_delegation_for_parent(parent_session_id, did)?;
+            let updated = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                let del_status = match status {
+                    "completed" => "idle",
+                    "cancelled" => "interrupted",
+                    "blocked" => "waiting_permission",
+                    _ => "running",
+                };
+                conn.execute(
+                    "UPDATE live_delegations
+                     SET last_summary = ?1, status = ?2, revision = revision + 1, updated_at = ?3
+                     WHERE delegation_id = ?4 AND parent_session_id = ?5",
+                    params![summary_text, del_status, now, did, parent_session_id],
+                )
+                .map_err(|e| e.to_string())?;
+                let _ = conn.execute(
+                    "INSERT INTO live_delegation_events (delegation_id, parent_session_id, direction, kind, content, created_at)
+                     VALUES (?1, ?2, 'internal', 'goal_update', ?3, ?4)",
+                    params![did, parent_session_id, summary_text, now],
+                );
+                conn.query_row(
+                    "SELECT delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id,
+                            title, status, last_turn_seq, last_summary, last_error, created_at, updated_at, revision
+                     FROM live_delegations WHERE delegation_id = ?1",
+                    params![did],
+                    map_live_delegation_summary,
+                )
+                .map_err(|e| e.to_string())
+            })?;
+            self.emit(
+                "orchestration.liveDelegation.changed",
+                json!({
+                    "schemaVersion": 1,
+                    "parentSessionId": parent_session_id,
+                    "delegation": &updated,
+                }),
+            );
+            return Ok(json!({
+                "ok": true,
+                "parentSessionId": parent_session_id,
+                "delegationId": did,
+                "goal": goal,
+                "status": status,
+                "summary": summary_text,
+                "delegation": updated,
+            }));
+        }
+
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let _ = conn.execute(
+                "INSERT INTO live_delegation_events (delegation_id, parent_session_id, direction, kind, content, created_at)
+                 VALUES (?1, ?2, 'internal', 'goal_update', ?3, ?4)",
+                params![format!("session:{parent_session_id}"), parent_session_id, summary_text, now],
+            );
+            append_tape_entry(
+                conn,
+                parent_session_id,
+                "event",
+                Some("orchestration.goal_update"),
+                Some("subagent"),
+                Some(parent_session_id),
+                &json!({ "goal": goal, "status": status, "summary": summary_text }),
+                now,
+            );
+            Ok(())
+        })?;
+        self.notify_tape_head_if_subscribed(parent_session_id);
+        Ok(json!({
+            "ok": true,
+            "parentSessionId": parent_session_id,
+            "goal": goal,
+            "status": status,
+            "summary": summary_text,
+        }))
+    }
+
+    pub fn resolve_delegation_for_parent(
+        &self,
+        parent_session_id: &str,
+        delegation_id: &str,
+    ) -> Result<(String, String), String> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let row: Option<(String, Option<String>)> = conn
+                .query_row(
+                    "SELECT delegation_id, child_session_id FROM live_delegations
+                     WHERE delegation_id = ?1 AND parent_session_id = ?2",
+                    params![delegation_id, parent_session_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some((did, child_opt)) = row else {
+                return Err(format!(
+                    "Delegation `{delegation_id}` not found in parent session `{parent_session_id}`"
+                ));
+            };
+            let child_sid = child_opt
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("Delegation `{did}` has no child session"))?;
+            Ok((did, child_sid))
+        })
+    }
+
+    pub fn record_member_approval_event(
+        &self,
+        parent_session_id: &str,
+        delegation_id: &str,
+        approved: bool,
+        reason: Option<&str>,
+    ) -> Result<Value, String> {
+        let now = now_ms();
+        let next_status = if approved { "running" } else { "interrupted" };
+        let kind = if approved {
+            "member_approval_allow"
+        } else {
+            "member_approval_reject"
+        };
+        let note = reason
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(if approved {
+                "Approved by parent orchestrator"
+            } else {
+                "Rejected by parent orchestrator"
+            });
+        let updated = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let ch = conn
+                .execute(
+                    "UPDATE live_delegations
+                     SET status = ?1, last_error = ?2, revision = revision + 1, updated_at = ?3
+                     WHERE delegation_id = ?4 AND parent_session_id = ?5",
+                    params![
+                        next_status,
+                        if approved { None } else { Some(note) },
+                        now,
+                        delegation_id,
+                        parent_session_id,
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            if ch == 0 {
+                return Err(format!("Delegation not found: {delegation_id}"));
+            }
+            let _ = conn.execute(
+                "INSERT INTO live_delegation_events (delegation_id, parent_session_id, direction, kind, content, created_at)
+                 VALUES (?1, ?2, 'outbound', ?3, ?4, ?5)",
+                params![delegation_id, parent_session_id, kind, note, now],
+            );
+            conn.query_row(
+                "SELECT delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id,
+                        title, status, last_turn_seq, last_summary, last_error, created_at, updated_at, revision
+                 FROM live_delegations WHERE delegation_id = ?1",
+                params![delegation_id],
+                map_live_delegation_summary,
+            )
+            .map_err(|e| e.to_string())
+        })?;
+        self.emit(
+            "orchestration.liveDelegation.changed",
+            json!({
+                "schemaVersion": 1,
+                "parentSessionId": parent_session_id,
+                "delegation": &updated,
+            }),
+        );
+        Ok(updated)
+    }
+
+    fn load_delegation_summary(&self, delegation_id: &str) -> Option<Value> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            conn.query_row(
+                "SELECT delegation_id, parent_session_id, child_session_id, slot_id, target_agent_id,
+                        title, status, last_turn_seq, last_summary, last_error, created_at, updated_at, revision
+                 FROM live_delegations WHERE delegation_id = ?1",
+                params![delegation_id],
+                map_live_delegation_summary,
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+        })
+        .ok()
+        .flatten()
+    }
+
+    fn dispatch_child_delegation_prompt(
+        &self,
+        delegation_id: &str,
+        child_session_id: &str,
+        turn_seq: i64,
+        prompt: &str,
+    ) -> String {
+        let can_trigger = self
+            .get_session(child_session_id)
+            .ok()
+            .flatten()
+            .is_some_and(|s| {
+                !s["providerId"].as_str().unwrap_or("").is_empty()
+                    && !s["modelId"].as_str().unwrap_or("").is_empty()
+            })
+            && tokio::runtime::Handle::try_current().is_ok();
+
+        if can_trigger {
+            if let Some(trigger) = self.chat_trigger.read().ok().and_then(|g| g.clone()) {
+                if trigger(child_session_id.to_string(), json!({ "text": prompt })).is_ok() {
+                    let now = now_ms();
+                    let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        let _ = conn.execute(
+                            "UPDATE live_delegations SET status = 'running', revision = revision + 1, updated_at = ?1 WHERE delegation_id = ?2",
+                            params![now, delegation_id],
+                        );
+                        let _ = conn.execute(
+                            "UPDATE live_delegation_turns SET status = 'running', updated_at = ?1 WHERE delegation_id = ?2 AND seq = ?3",
+                            params![now, delegation_id, turn_seq],
+                        );
+                        Ok(())
+                    });
+                    return "running".into();
+                }
+            }
+        }
+        // Offline / unconfigured-provider path: persist prompt in isolated child session only
+        let _ = self.append_message(
+            child_session_id,
+            "user",
+            &json!({ "text": prompt }).to_string(),
+            "sent",
+            &json!({ "delegationId": delegation_id, "turnSeq": turn_seq }),
+        );
+        "queued".into()
+    }
+
+    // === T08: Image Generation Capability Detection & Tool Execution ===
+    pub fn resolve_image_generation_target(
+        &self,
+        session_id: Option<&str>,
+    ) -> Option<(String, String)> {
+        let providers = self.providers.read().ok().and_then(|g| g.clone());
+        let provider_ready = |pid: &str| -> bool {
+            if pid.is_empty() {
+                return false;
+            }
+            if let Some(ref p) = providers {
+                if let Ok(Some(rec)) = p.get_provider(pid) {
+                    return rec.enable && !rec.base_url.trim().is_empty();
+                }
+                return false;
+            }
+            true
+        };
+
+        // 1. Agent config (`agents.config_json.imageGenerationModel` / `defaultImageGenerationModel`)
+        if let Some(sid) = session_id {
+            let sess_info = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                conn.query_row(
+                    "SELECT s.agent_id, COALESCE(d.provider_id, ''), COALESCE(d.model_id, ''), a.config_json
+                     FROM new_sessions s
+                     LEFT JOIN deepchat_sessions d ON d.id = s.id
+                     LEFT JOIN agents a ON a.id = s.agent_id
+                     WHERE s.id = ?1",
+                    params![sid],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|e| e.to_string())
+            })
+            .ok()
+            .flatten();
+
+            if let Some((_aid, pid, mid, cfg_raw)) = sess_info {
+                if let Some((cfg_pid, cfg_mid)) = cfg_raw
+                    .as_deref()
+                    .and_then(extract_image_model_pair_from_json_str)
+                {
+                    if provider_ready(&cfg_pid) {
+                        return Some((cfg_pid, cfg_mid));
+                    }
+                }
+                // 2. Active session's own model supports image generation
+                if !pid.is_empty() && !mid.is_empty() && provider_ready(&pid) {
+                    if let Some(ref p) = providers {
+                        let caps = p.resolve_model_capabilities(&pid, &mid);
+                        let full = p.build_full_model_capabilities_json(&pid, &mid);
+                        if caps.model_type == "imageGeneration"
+                            || full.pointer("/mediaSettings/image").and_then(Value::as_bool)
+                                == Some(true)
+                        {
+                            return Some((pid, mid));
+                        }
+                    } else if looks_like_image_model_id(&mid) {
+                        return Some((pid, mid));
+                    }
+                }
+            }
+        }
+
+        // 3. Global app_settings (`imageGenerationModel` / `defaultImageGenerationModel`)
+        let app_pair = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            for key in ["imageGenerationModel", "defaultImageGenerationModel"] {
+                if let Some(val) = get_app_setting(conn, key) {
+                    if let Some(pair) = extract_image_model_pair_from_value(&val) {
+                        return Ok(Some(pair));
+                    }
+                }
+            }
+            Ok(None)
+        })
+        .ok()
+        .flatten();
+        if let Some((pid, mid)) = app_pair {
+            if provider_ready(&pid) {
+                return Some((pid, mid));
+            }
+        }
+
+        // 4. Any enabled provider with an enabled image-generation model in DB
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT p.id, ms.model_id, p.base_url, p.api_key, p.api_type
+                     FROM providers p
+                     JOIN model_status ms ON ms.provider_id = p.id AND ms.enabled = 1
+                     WHERE p.enabled = 1
+                     ORDER BY p.sort_order ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for (pid, mid, base_url, api_key, api_type) in rows.flatten() {
+                if base_url.trim().is_empty() {
+                    continue;
+                }
+                let has_auth_or_local = !api_key.trim().is_empty()
+                    || api_type == "ollama"
+                    || base_url.starts_with("http://127.0.0.1")
+                    || base_url.starts_with("http://localhost");
+                if !has_auth_or_local {
+                    continue;
+                }
+                let is_img = if let Some(ref p) = providers {
+                    let caps = p.resolve_model_capabilities(&pid, &mid);
+                    let full = p.build_full_model_capabilities_json(&pid, &mid);
+                    caps.model_type == "imageGeneration"
+                        || full.pointer("/mediaSettings/image").and_then(Value::as_bool)
+                            == Some(true)
+                } else {
+                    looks_like_image_model_id(&mid)
+                };
+                if is_img {
+                    return Ok(Some((pid, mid)));
+                }
+            }
+            Ok(None)
+        })
+        .ok()
+        .flatten()
+    }
+
+    pub async fn execute_image_generate_tool(
+        &self,
+        session_id: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let prompt = args
+            .get("prompt")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "image_generate requires a non-empty prompt".to_string())?;
+        if prompt.chars().count() > 8000 {
+            return Err("image_generate prompt must be at most 8000 characters".into());
+        }
+        let Some((provider_id, model_id)) = self.resolve_image_generation_target(
+            if session_id.trim().is_empty() {
+                None
+            } else {
+                Some(session_id)
+            },
+        ) else {
+            return Err(
+                "Image generation is unavailable: no image generation model is configured for this session or provider"
+                    .into(),
+            );
+        };
+
+        // Merge session default imageGeneration options with per-call overrides
+        let mut opts = Map::new();
+        if !session_id.trim().is_empty() {
+            if let Ok(Some(sess)) = self.get_session(session_id) {
+                if let Some(defaults) = sess
+                    .pointer("/generationSettings/imageGeneration")
+                    .and_then(Value::as_object)
+                {
+                    for (k, v) in defaults {
+                        opts.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        for key in ["size", "quality", "outputFormat", "background", "moderation"] {
+            if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
+                opts.insert(key.into(), v.clone());
+            }
+        }
+
+        let generated = self
+            .handle_images_generate(&json!({
+                "providerId": provider_id,
+                "modelId": model_id,
+                "prompt": prompt,
+                "options": Value::Object(opts),
+            }))
+            .await?;
+
+        let gen_dir = self.artifacts_dir().join("generated");
+        let _ = fs::create_dir_all(&gen_dir);
+        let mut enriched_artifacts = Vec::new();
+        if let Some(arr) = generated.get("artifacts").and_then(Value::as_array) {
+            for art in arr {
+                let mut item = art.clone();
+                if let Some(id) = art.get("id").and_then(Value::as_str) {
+                    let mime = art
+                        .get("mimeType")
+                        .and_then(Value::as_str)
+                        .unwrap_or("image/png");
+                    let ext = match mime {
+                        "image/jpeg" => "jpg",
+                        "image/webp" => "webp",
+                        _ => "png",
+                    };
+                    let out_path = gen_dir.join(format!("{id}.{ext}"));
+                    if let Ok((_, bytes)) = self.read_artifact_bytes(id) {
+                        let _ = fs::write(&out_path, &bytes);
+                    }
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.insert("path".into(), json!(out_path.display().to_string()));
+                    }
+                }
+                enriched_artifacts.push(item);
+            }
+        }
+
+        Ok(json!({
+            "ok": true,
+            "providerId": provider_id,
+            "modelId": model_id,
+            "prompt": prompt,
+            "durationMs": generated["durationMs"],
+            "imageCount": enriched_artifacts.len(),
+            "artifacts": enriched_artifacts,
+        }))
+    }
 }
 
 // ======================== Helpers ========================
@@ -5174,7 +6738,10 @@ fn load_session_row(
             let is_pinned = r.get::<_, i64>(4)? != 0;
             let is_draft = r.get::<_, i64>(5)? != 0;
             let skills: Value = serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_else(|_| json!([]));
-            let disabled: Value = serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_else(|_| json!([]));
+            let raw_disabled: Vec<String> =
+                serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default();
+            let disabled: Value =
+                json!(crate::tools::canonicalize_disabled_tool_names(&raw_disabled));
             let subagent_en = r.get::<_, i64>(8)? != 0;
             let skind = r.get::<_, Option<String>>(9)?.unwrap_or_else(|| "regular".into());
             let parent_id: Option<String> = r.get(10)?;
@@ -5270,7 +6837,7 @@ fn build_session_with_state(
         "regular"
     };
     let norm_policy = normalize_orchestration_policy(orchestration_policy);
-    let norm_tmode = tool_mode_override.filter(|s| matches!(*s, "agent" | "prompt"));
+    let norm_tmode = normalize_tool_mode_override(tool_mode_override);
     let norm_status = match status {
         "generating" => "generating",
         "error" => "error",
@@ -5679,6 +7246,9 @@ fn build_tape_fact_record(
         "context" => "context",
         _ => "other",
     };
+    let parsed_payload = serde_json::from_str::<Value>(payload_json).ok();
+    let parsed_meta = serde_json::from_str::<Value>(meta_json).ok();
+
     let mut rec = json!({
         "recordType": "fact",
         "key": format!("entry:{}", entry_id.max(1)),
@@ -5710,11 +7280,90 @@ fn build_tape_fact_record(
     }) {
         rec["sourceType"] = json!(st);
     }
-    if let Some(sid) = source_id.filter(|s| !s.is_empty()) {
+    if let Some(ref sid) = source_id.as_ref().filter(|s| !s.is_empty()) {
         rec["sourceId"] = json!(sid);
+        if norm_kind == "message" {
+            rec["messageId"] = json!(sid);
+        }
     }
     if let Some(sq) = source_seq.filter(|&v| v >= 0) {
         rec["sourceSeq"] = json!(sq);
+    }
+
+    let run_id = parsed_payload
+        .as_ref()
+        .and_then(|v| v.get("runId"))
+        .or_else(|| parsed_meta.as_ref().and_then(|v| v.get("runId")))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    if let Some(rid) = run_id {
+        rec["runId"] = json!(rid);
+    }
+    let msg_id = parsed_payload
+        .as_ref()
+        .and_then(|v| v.get("messageId"))
+        .or_else(|| parsed_meta.as_ref().and_then(|v| v.get("messageId")))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    if let Some(mid) = msg_id {
+        rec["messageId"] = json!(mid);
+    }
+    let tc_id = parsed_payload
+        .as_ref()
+        .and_then(|v| v.get("toolCallId"))
+        .or_else(|| parsed_meta.as_ref().and_then(|v| v.get("toolCallId")))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    if let Some(tid) = tc_id {
+        rec["providerToolCallId"] = json!(tid);
+    }
+
+    let mut facts = Map::new();
+    if let Some(ref payload) = parsed_payload {
+        if let Some(tool_name) = payload.get("toolName").and_then(Value::as_str) {
+            facts.insert("toolName".into(), json!(tool_name));
+            facts.insert(
+                "toolSource".into(),
+                json!(
+                    payload
+                        .get("toolSource")
+                        .and_then(Value::as_str)
+                        .filter(|s| matches!(*s, "agent" | "mcp"))
+                        .unwrap_or("agent")
+                ),
+            );
+        }
+        if let Some(status) = payload.get("status").and_then(Value::as_str) {
+            facts.insert("status".into(), json!(status));
+        }
+        if let Some(is_err) = payload.get("isError").and_then(Value::as_bool) {
+            facts.insert("isError".into(), json!(is_err));
+        } else if let Some(status) = payload.get("status").and_then(Value::as_str) {
+            if matches!(status, "error" | "denied" | "cancelled") {
+                facts.insert("isError".into(), json!(true));
+            }
+        }
+        if let Some(preview) = payload
+            .get("summary")
+            .or_else(|| payload.get("errorSummary"))
+            .or_else(|| payload.get("contentPreview"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            facts.insert("contentPreview".into(), json!(redact_tape_text(preview, 240)));
+        } else if let Some(tool_name) = payload.get("toolName").and_then(Value::as_str) {
+            let st = payload.get("status").and_then(Value::as_str).unwrap_or(norm_kind);
+            facts.insert("contentPreview".into(), json!(format!("{tool_name} ({st})")));
+        }
+        if let Some(pid) = payload.get("providerId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            facts.insert("providerId".into(), json!(pid));
+        }
+        if let Some(mid) = payload.get("modelId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            facts.insert("modelId".into(), json!(mid));
+        }
+    }
+    if !facts.is_empty() {
+        rec["facts"] = Value::Object(facts);
     }
     rec
 }
@@ -5756,7 +7405,9 @@ fn build_tape_record_detail(
     if let Some(pk) = provenance_key.filter(|s| !s.is_empty()) {
         prov.insert("provenanceKey".into(), json!(pk));
     }
-    let parsed_data = serde_json::from_str::<Value>(payload_json).ok();
+    let parsed_data = serde_json::from_str::<Value>(payload_json)
+        .ok()
+        .map(|v| redact_tape_json_value(&v, 0));
     let mut detail = json!({
         "record": record,
         "disclosure": if parsed_data.is_some() { "structured" } else { "metadata_only" },
@@ -5925,6 +7576,316 @@ fn normalize_permission_mode(mode: &str) -> &'static str {
         "auto_approve" => "auto_approve",
         _ => "full_access",
     }
+}
+
+pub(crate) fn normalize_tool_mode_override(raw: Option<&str>) -> Option<&'static str> {
+    match raw.map(str::trim) {
+        Some("agent") => Some("agent"),
+        Some("code") => Some("code"),
+        Some("minimal") | Some("prompt") => Some("minimal"),
+        _ => None,
+    }
+}
+
+fn extract_default_tool_mode_from_json_str(raw: &str) -> Option<&'static str> {
+    let val = serde_json::from_str::<Value>(raw).ok()?;
+    normalize_tool_mode_override(
+        val.get("defaultToolMode")
+            .or_else(|| val.get("default_tool_mode"))
+            .and_then(Value::as_str),
+    )
+}
+
+fn agent_config_disables_subagents(cfg_raw: Option<&str>) -> bool {
+    cfg_raw
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .and_then(|v| v.get("subagentEnabled").and_then(Value::as_bool))
+        == Some(false)
+}
+
+fn extract_image_model_pair_from_value(val: &Value) -> Option<(String, String)> {
+    let pid = val.get("providerId").and_then(Value::as_str)?.trim();
+    let mid = val.get("modelId").and_then(Value::as_str)?.trim();
+    if pid.is_empty() || mid.is_empty() {
+        return None;
+    }
+    Some((pid.to_string(), mid.to_string()))
+}
+
+fn extract_image_model_pair_from_json_str(raw: &str) -> Option<(String, String)> {
+    let val = serde_json::from_str::<Value>(raw).ok()?;
+    for ptr in [
+        "/imageGenerationModel",
+        "/defaultImageGenerationModel",
+        "/media/imageModel",
+    ] {
+        if let Some(v) = val.pointer(ptr) {
+            if let Some(pair) = extract_image_model_pair_from_value(v) {
+                return Some(pair);
+            }
+        }
+    }
+    None
+}
+
+fn looks_like_image_model_id(model_id: &str) -> bool {
+    let lower = model_id.to_ascii_lowercase();
+    lower.contains("image")
+        || lower.contains("dall-e")
+        || lower.contains("flux")
+        || lower.contains("imagen")
+}
+
+pub(crate) fn redact_tape_text(raw: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(raw.len().min(max_chars + 16));
+    let mut tokens = raw.split_whitespace().peekable();
+    let mut first = true;
+    while let Some(tok) = tokens.next() {
+        if !first {
+            out.push(' ');
+        }
+        first = false;
+        let lower = tok.to_ascii_lowercase();
+        if lower == "bearer" || lower == "basic" {
+            out.push_str(tok);
+            if tokens.next().is_some() {
+                out.push_str(" [REDACTED]");
+            }
+            continue;
+        }
+        if let Some((k, v)) = tok.split_once('=') {
+            let kl = k.to_ascii_lowercase();
+            if kl.contains("key")
+                || kl.contains("token")
+                || kl.contains("secret")
+                || kl.contains("password")
+                || kl.contains("passwd")
+                || kl.contains("auth")
+                || v.starts_with("sk-")
+                || v.starts_with("ghp_")
+            {
+                out.push_str(k);
+                out.push_str("=[REDACTED]");
+                continue;
+            }
+        }
+        if let Some((k, _)) = tok.split_once(':') {
+            let kl = k.to_ascii_lowercase();
+            if matches!(kl.as_str(), "authorization" | "x-api-key" | "api-key" | "apikey") {
+                out.push_str(k);
+                out.push_str(":[REDACTED]");
+                continue;
+            }
+        }
+        if tok.starts_with("sk-")
+            || tok.starts_with("ghp_")
+            || tok.starts_with("gho_")
+            || tok.starts_with("AKIA")
+            || tok.starts_with("dcn1:")
+        {
+            out.push_str("[REDACTED]");
+            continue;
+        }
+        out.push_str(tok);
+        if out.chars().count() >= max_chars {
+            break;
+        }
+    }
+    if out.chars().count() > max_chars {
+        let truncated: String = out.chars().take(max_chars.saturating_sub(3)).collect();
+        format!("{truncated}...")
+    } else {
+        out
+    }
+}
+
+fn redact_tape_json_value(val: &Value, depth: usize) -> Value {
+    if depth > 6 {
+        return json!("[TRUNCATED]");
+    }
+    match val {
+        Value::String(s) => json!(redact_tape_text(s, 320)),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .take(32)
+                .map(|v| redact_tape_json_value(v, depth + 1))
+                .collect(),
+        ),
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (k, v) in map {
+                let kl = k.to_ascii_lowercase();
+                if kl.contains("secret")
+                    || kl.contains("password")
+                    || kl.contains("apikey")
+                    || kl.contains("api_key")
+                    || kl.contains("token")
+                    || kl == "authorization"
+                {
+                    out.insert(k.clone(), json!("[REDACTED]"));
+                } else {
+                    out.insert(k.clone(), redact_tape_json_value(v, depth + 1));
+                }
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+fn ensure_html_render_panels_table(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS deepchat_html_render_panels (
+            panel_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            message_id TEXT,
+            block_id TEXT,
+            title TEXT NOT NULL,
+            html TEXT NOT NULL,
+            height INTEGER,
+            sections_json TEXT NOT NULL DEFAULT '[]',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_html_render_panels_session
+            ON deepchat_html_render_panels(session_id, updated_at DESC);",
+    )
+    .map_err(|e| format!("failed ensuring deepchat_html_render_panels table: {e}"))
+}
+
+fn is_valid_html_render_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn validate_renderable_html(html: &str, is_section: bool) -> Result<(), String> {
+    if html.trim().is_empty() {
+        return Err("html cannot be empty".into());
+    }
+    if html.len() > 512 * 1024 {
+        return Err("html must be at most 512 KB".into());
+    }
+    if html.contains("[omitted from context:") {
+        return Err(
+            "The html value is a context omission marker. Send the complete HTML instead.".into(),
+        );
+    }
+    let lower = html.to_ascii_lowercase();
+    if is_section {
+        for forbidden in ["<!doctype", "<html", "<head", "<body"] {
+            if lower.contains(forbidden) {
+                return Err(
+                    "Section html must be a fragment without doctype, html, head, or body tags."
+                        .into(),
+                );
+            }
+        }
+    }
+    for attr in ["src=", "href=", "url("] {
+        let mut rest = lower.as_str();
+        while let Some(pos) = rest.find(attr) {
+            let after = rest[pos + attr.len()..]
+                .trim_start()
+                .trim_start_matches(['"', '\'']);
+            if after.starts_with("http://")
+                || after.starts_with("https://")
+                || after.starts_with("//")
+            {
+                return Err(
+                    "Remote external resources (http://, https://, //) are blocked in sandboxed html_render. Inline styles/scripts or use /lib/echarts.js."
+                        .into(),
+                );
+            }
+            rest = &rest[pos + attr.len()..];
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_message_html_render_block(
+    conn: &Connection,
+    session_id: &str,
+    message_id: &str,
+    block_id: &str,
+    title: &str,
+    new_html: Option<&str>,
+    height: Option<i64>,
+    sections: &[Value],
+    now: i64,
+) -> Result<(), String> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT content FROM deepchat_messages WHERE id = ?1 AND session_id = ?2",
+            params![message_id, session_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some(content_str) = raw else {
+        return Ok(());
+    };
+    let Ok(Value::Array(mut blocks)) = serde_json::from_str::<Value>(&content_str) else {
+        return Ok(());
+    };
+    let mut changed = false;
+    for blk in &mut blocks {
+        let matches = blk.get("id").and_then(Value::as_str) == Some(block_id)
+            || blk.pointer("/tool_call/id").and_then(Value::as_str) == Some(block_id);
+        if !matches {
+            continue;
+        }
+        if let Some(h) = new_html {
+            if let Some(tc) = blk.get_mut("tool_call").and_then(Value::as_object_mut) {
+                let mut params_obj = tc
+                    .get("params")
+                    .and_then(Value::as_str)
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+                params_obj.insert("title".into(), json!(title));
+                params_obj.insert("html".into(), json!(h));
+                if let Some(ht) = height {
+                    params_obj.insert("height".into(), json!(ht));
+                }
+                tc.insert("params".into(), json!(Value::Object(params_obj).to_string()));
+                if let Some(hr) = tc.get_mut("htmlRender").and_then(Value::as_object_mut) {
+                    hr.insert("title".into(), json!(title));
+                    if let Some(ht) = height {
+                        hr.insert("height".into(), json!(ht));
+                    }
+                }
+            }
+        }
+        let extra = blk
+            .as_object_mut()
+            .map(|obj| {
+                obj.entry("extra".to_string())
+                    .or_insert_with(|| json!({}))
+            });
+        if let Some(Value::Object(ex)) = extra {
+            ex.insert("sections".into(), Value::Array(sections.to_vec()));
+            if let Some(h) = new_html {
+                ex.insert("html".into(), json!(h));
+            }
+        }
+        changed = true;
+        break;
+    }
+    if changed {
+        let serialized = serde_json::to_string(&blocks).unwrap_or(content_str);
+        conn.execute(
+            "UPDATE deepchat_messages SET content = ?1, updated_at = ?2 WHERE id = ?3",
+            params![serialized, now, message_id],
+        )
+        .map_err(|e| e.to_string())?;
+        sync_assistant_blocks(conn, message_id, &serialized, now);
+    }
+    Ok(())
 }
 
 fn normalize_orchestration_policy(policy: &str) -> &'static str {
@@ -6484,6 +8445,417 @@ mod tests {
         assert_eq!(
             forked_unset_gs["settings"]["derivedMaxTokens"],
             json!(true)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn tool_mode_persistence_fork_isolation_and_resolution_hierarchy() {
+        let dir = std::env::temp_dir().join(format!("deepchat-t01-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Arc::new(StorageRuntime::start_in_process(dir.clone()).unwrap());
+        let handle = crate::schema::open_main_db_handle(&storage, None, None).unwrap();
+        let events: CoreEventSink = Arc::new(|_, _| {});
+        let svc = SessionService::new(Arc::clone(&storage), handle.clone(), events);
+
+        // 1. Create sessions with code, minimal, legacy prompt -> minimal, and unset
+        let s_code = svc
+            .handle_route(
+                "sessions.create",
+                &json!({ "title": "Code Sess", "toolModeOverride": "code" }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let sid_code = s_code["session"]["id"].as_str().unwrap().to_string();
+        assert_eq!(s_code["session"]["toolModeOverride"], json!("code"));
+        assert_eq!(svc.resolve_effective_tool_mode(&sid_code), ("code", "session"));
+
+        let s_min = svc
+            .handle_route(
+                "sessions.create",
+                &json!({ "title": "Min Sess", "toolModeOverride": "minimal" }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let sid_min = s_min["session"]["id"].as_str().unwrap().to_string();
+        assert_eq!(s_min["session"]["toolModeOverride"], json!("minimal"));
+        assert_eq!(svc.resolve_effective_tool_mode(&sid_min), ("minimal", "session"));
+
+        let s_legacy = svc
+            .handle_route(
+                "sessions.create",
+                &json!({ "title": "Legacy Prompt", "toolModeOverride": "prompt" }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(s_legacy["session"]["toolModeOverride"], json!("minimal"));
+
+        // 2. Switching mode on session A never pollutes session B
+        let updated_code = svc
+            .handle_route(
+                "sessions.setToolMode",
+                &json!({ "sessionId": sid_code, "override": "minimal" }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated_code["session"]["toolModeOverride"], json!("minimal"));
+        let updated_min = svc
+            .handle_route(
+                "sessions.setToolMode",
+                &json!({ "sessionId": sid_min, "override": "code" }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated_min["session"]["toolModeOverride"], json!("code"));
+        assert_eq!(
+            svc.get_session(&sid_code).unwrap().unwrap()["toolModeOverride"],
+            json!("minimal")
+        );
+
+        // 3. Fork preserves code/minimal override cleanly
+        let forked = svc
+            .handle_route("sessions.fork", &json!({ "sourceSessionId": sid_min }), 1)
+            .await
+            .unwrap()
+            .unwrap();
+        let forked_id = forked["session"]["id"].as_str().unwrap().to_string();
+        assert_eq!(forked["session"]["toolModeOverride"], json!("code"));
+        assert_eq!(svc.resolve_effective_tool_mode(&forked_id), ("code", "session"));
+
+        // 4. Restoring model default clears tool_mode_override = NULL and falls back to model config / "agent"
+        let reset = svc
+            .handle_route(
+                "sessions.setToolMode",
+                &json!({ "sessionId": sid_min, "override": Value::Null }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(reset["session"]["toolModeOverride"].is_null());
+        assert_eq!(svc.resolve_effective_tool_mode(&sid_min), ("agent", "fallback"));
+
+        // Model config default takes precedence over fallback when session override is NULL
+        with_main_db(&storage, &handle, |conn| {
+            conn.execute(
+                "UPDATE deepchat_sessions SET provider_id = 'p1', model_id = 'm-code' WHERE id = ?1",
+                params![sid_min],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO model_configs (cache_key, provider_id, model_id, source, config_json, created_at, updated_at)
+                 VALUES ('p1:m-code', 'p1', 'm-code', 'user', '{\"defaultToolMode\":\"code\"}', 1, 1)",
+                [],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            svc.resolve_effective_tool_mode(&sid_min),
+            ("code", "model-catalog")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn tape_tool_entries_are_idempotent_redacted_and_filterable() {
+        let dir = std::env::temp_dir().join(format!("deepchat-d01-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Arc::new(StorageRuntime::start_in_process(dir.clone()).unwrap());
+        let handle = crate::schema::open_main_db_handle(&storage, None, None).unwrap();
+        let events: CoreEventSink = Arc::new(|_, _| {});
+        let svc = SessionService::new(Arc::clone(&storage), handle.clone(), events);
+
+        let sess = svc
+            .create_session("deepchat", "Tape QA", None, "openai", "gpt-4o", false)
+            .unwrap();
+        let sid = sess["id"].as_str().unwrap().to_string();
+
+        // Idempotent writes: calling twice with same (session, run, call, kind) creates 1 row
+        let e1 = svc
+            .record_tool_tape_entry(
+                &sid,
+                "tool_call",
+                "run-1",
+                "msg-1",
+                "tc-1",
+                "read_file",
+                "dispatched",
+                None,
+                None,
+                Some("read_file(path) Authorization:Bearer sk-supersecret123456"),
+            )
+            .unwrap();
+        let e1_dup = svc
+            .record_tool_tape_entry(
+                &sid,
+                "tool_call",
+                "run-1",
+                "msg-1",
+                "tc-1",
+                "read_file",
+                "dispatched",
+                None,
+                None,
+                Some("read_file(path)"),
+            )
+            .unwrap();
+        assert_eq!(e1, e1_dup);
+
+        svc.record_tool_tape_entry(
+            &sid,
+            "tool_result",
+            "run-1",
+            "msg-1",
+            "tc-1",
+            "read_file",
+            "success",
+            Some(12),
+            None,
+            Some("read_file succeeded (42 bytes)"),
+        )
+        .unwrap();
+        svc.record_tool_tape_entry(
+            &sid,
+            "tool_call",
+            "run-1",
+            "msg-1",
+            "tc-2",
+            "exec",
+            "dispatched",
+            None,
+            None,
+            Some("exec(command)"),
+        )
+        .unwrap();
+        svc.record_tool_tape_entry(
+            &sid,
+            "tool_result",
+            "run-1",
+            "msg-1",
+            "tc-2",
+            "exec",
+            "denied",
+            Some(5),
+            Some("Tool call denied by user; api_key=sk-secret999"),
+            None,
+        )
+        .unwrap();
+
+        // Filter tool_call
+        let calls_page = svc
+            .handle_route(
+                "sessions.listTapeInspectorPage",
+                &json!({ "sessionId": sid, "mode": "tail", "filters": { "kinds": ["tool_call"] } }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let calls = calls_page["records"].as_array().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls.iter().all(|r| r["kind"] == "tool_call"));
+        assert!(
+            !calls[0]["facts"]["contentPreview"]
+                .as_str()
+                .unwrap_or("")
+                .contains("sk-supersecret123456"),
+            "secret must be redacted from tape preview"
+        );
+
+        // Filter tool_result
+        let results_page = svc
+            .handle_route(
+                "sessions.listTapeInspectorPage",
+                &json!({ "sessionId": sid, "mode": "tail", "filters": { "kinds": ["tool_result"] } }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(results_page["records"].as_array().unwrap().len(), 2);
+
+        // Filter errorsOnly / kinds=["error"]
+        let err_page = svc
+            .handle_route(
+                "sessions.listTapeInspectorPage",
+                &json!({ "sessionId": sid, "mode": "tail", "filters": { "errorsOnly": true } }),
+                1,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let errs = err_page["records"].as_array().unwrap();
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0]["providerToolCallId"], "tc-2");
+        assert!(
+            !errs[0]["facts"]["contentPreview"]
+                .as_str()
+                .unwrap_or("")
+                .contains("sk-secret999")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn html_render_and_orchestration_enforce_ownership_and_policies() {
+        let dir = std::env::temp_dir().join(format!("deepchat-t04-t07-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Arc::new(StorageRuntime::start_in_process(dir.clone()).unwrap());
+        let handle = crate::schema::open_main_db_handle(&storage, None, None).unwrap();
+        let events: CoreEventSink = Arc::new(|_, _| {});
+        let svc = SessionService::new(Arc::clone(&storage), handle.clone(), events);
+
+        let s1 = svc
+            .create_session("deepchat", "Sess A", None, "openai", "gpt-4o", false)
+            .unwrap();
+        let sid1 = s1["id"].as_str().unwrap().to_string();
+        let s2 = svc
+            .create_session("deepchat", "Sess B", None, "openai", "gpt-4o", false)
+            .unwrap();
+        let sid2 = s2["id"].as_str().unwrap().to_string();
+
+        // T04: create, replace same ID, append/replace section, reject cross-session & remote resource
+        let created = svc
+            .save_html_render_panel(
+                &sid1,
+                None,
+                "Dashboard",
+                "<!doctype html><html><body><div data-dc-sections></div></body></html>",
+                Some(320),
+            )
+            .unwrap();
+        let panel_id = created["panelId"].as_str().unwrap().to_string();
+
+        let replaced = svc
+            .save_html_render_panel(
+                &sid1,
+                Some(&panel_id),
+                "Dashboard v2",
+                "<!doctype html><html><body><h1>V2</h1><div data-dc-sections></div></body></html>",
+                Some(400),
+            )
+            .unwrap();
+        assert_eq!(replaced["replaced"], true);
+
+        // Cross-session replace & section append MUST be rejected
+        assert!(
+            svc.save_html_render_panel(&sid2, Some(&panel_id), "Hijack", "<html></html>", None)
+                .is_err()
+        );
+        assert!(
+            svc.upsert_html_render_section(&sid2, &panel_id, "s1", "<p>hijack</p>")
+                .is_err()
+        );
+        // Remote resource & full document wrapper in section MUST be rejected
+        assert!(
+            svc.save_html_render_panel(
+                &sid1,
+                None,
+                "Bad",
+                "<script src=\"https://evil.example/a.js\"></script>",
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            svc.upsert_html_render_section(&sid1, &panel_id, "bad", "<html><body>no</body></html>")
+                .is_err()
+        );
+
+        let sec1 = svc
+            .upsert_html_render_section(&sid1, &panel_id, "kpi", "<section>KPI 1</section>")
+            .unwrap();
+        assert_eq!(sec1["sectionCount"], 1);
+        let sec1_upd = svc
+            .upsert_html_render_section(&sid1, &panel_id, "kpi", "<section>KPI 2</section>")
+            .unwrap();
+        assert_eq!(sec1_upd["replaced"], true);
+        assert_eq!(sec1_upd["sectionCount"], 1);
+        let loaded = svc.get_html_render_panel(&sid1, &panel_id).unwrap().unwrap();
+        assert_eq!(loaded["sections"][0]["html"], "<section>KPI 2</section>");
+
+        // T07: orchestration rejected in agent/minimal mode, allowed in code mode
+        assert!(
+            svc.execute_agent_delegation_tool(&sid1, &json!({ "prompt": "Work" }))
+                .is_err()
+        );
+        svc.handle_route(
+            "sessions.setToolMode",
+            &json!({ "sessionId": sid1, "override": "code" }),
+            1,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let spawned = svc
+            .execute_agent_delegation_tool(
+                &sid1,
+                &json!({ "action": "spawn", "title": "Subtask", "prompt": "Check logs" }),
+            )
+            .unwrap();
+        let did = spawned["delegationId"].as_str().unwrap().to_string();
+        let child_sid = spawned["childSessionId"].as_str().unwrap().to_string();
+        assert_ne!(child_sid, sid1);
+        // Parent messages remain isolated from child prompt
+        assert!(svc.list_messages(&sid1, 20).unwrap().is_empty());
+        assert_eq!(svc.list_messages(&child_sid, 20).unwrap().len(), 1);
+        // Subagent child session cannot spawn further delegations
+        assert!(
+            svc.execute_agent_delegation_tool(&child_sid, &json!({ "prompt": "Nested" }))
+                .is_err()
+        );
+
+        let branch = svc
+            .execute_branch_tool(
+                &sid1,
+                &json!({ "action": "create", "name": "exp", "prompt": "Try alt" }),
+            )
+            .unwrap();
+        assert!(branch["slotId"].as_str().unwrap().starts_with("branch:"));
+
+        let goal = svc
+            .execute_goal_update_tool(
+                &sid1,
+                &json!({ "delegationId": did, "goal": "Audit complete", "status": "completed" }),
+            )
+            .unwrap();
+        assert_eq!(goal["ok"], true);
+
+        // Cross-session delegation approval rejected
+        assert!(svc.resolve_delegation_for_parent(&sid2, &did).is_err());
+
+        // Agent with subagentEnabled: false forbids orchestration even in code mode
+        with_main_db(&storage, &handle, |conn| {
+            conn.execute(
+                "UPDATE agents SET config_json = '{\"subagentEnabled\":false}' WHERE id = 'deepchat'",
+                [],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let cap = svc.compute_orchestration_capability(Some(&sid1), None);
+        assert_eq!(cap["available"], false);
+        assert_eq!(cap["reason"], "subagents_disabled");
+        assert!(
+            svc.execute_agent_delegation_tool(&sid1, &json!({ "prompt": "Blocked" }))
+                .is_err()
         );
 
         let _ = std::fs::remove_dir_all(&dir);

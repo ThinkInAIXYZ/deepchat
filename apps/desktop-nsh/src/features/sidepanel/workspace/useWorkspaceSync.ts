@@ -315,6 +315,10 @@ export const gitStatusByPath = computed<Record<string, WorkspaceGitFileChange>>(
   const map: Record<string, WorkspaceGitFileChange> = {}
   for (const ch of state.changes) {
     map[ch.path] = ch
+    const normalized = normalizeWorkspaceKey(ch.path)
+    if (normalized && normalized !== ch.path) {
+      map[normalized] = ch
+    }
   }
   return map
 })
@@ -919,13 +923,20 @@ export async function openWorkspaceFile(
 ): Promise<void> {
   updateSessionState(sessionKey, (prev) => ({ ...prev, selectedPath: filePath }))
   const name = filePath.split(/[\\/]/).pop() || filePath
-  const existing = getSessionState(sessionKey).openTabs.find((t) => t.path === filePath)
+  const targetKey = normalizeWorkspaceKey(filePath)
+  const existing = getSessionState(sessionKey).openTabs.find(
+    (t) =>
+      t.path === filePath || (targetKey !== null && normalizeWorkspaceKey(t.path) === targetKey)
+  )
   if (existing) {
     updateSessionState(sessionKey, (prev) => ({
       ...prev,
-      activeTabPath: filePath,
+      selectedPath: existing.path,
+      activeTabPath: existing.path,
       openTabs: preferredMode
-        ? prev.openTabs.map((t) => (t.path === filePath ? { ...t, viewMode: preferredMode } : t))
+        ? prev.openTabs.map((t) =>
+            t.path === existing.path ? { ...t, viewMode: preferredMode } : t
+          )
         : prev.openTabs
     }))
     return
@@ -992,22 +1003,32 @@ export async function openWorkspaceFile(
   try {
     const client = createWorkspaceClient()
     const root = getSessionState(sessionKey).rootPath
-    const [preview, diffRes] = await Promise.all([
-      client.readFilePreview(filePath),
+    const [previewOutcome, diffRes] = await Promise.all([
+      client.readFilePreview(filePath).then(
+        (value) => ({ ok: true as const, value }),
+        (err) => ({ ok: false as const, error: err instanceof Error ? err.message : String(err) })
+      ),
       fetchGitDiffSafe(client, root, filePath)
     ])
+    const preview = previewOutcome.ok ? previewOutcome.value : null
+    const previewError = previewOutcome.ok ? null : previewOutcome.error
+    const hasDiffContent = Boolean(diffRes.diff?.staged || diffRes.diff?.unstaged)
     const resolvedViewMode =
       preferredMode ??
-      (preview &&
-      (preview.kind === 'markdown' ||
-        preview.kind === 'html' ||
-        preview.kind === 'pdf' ||
-        preview.kind === 'svg' ||
-        preview.kind === 'image')
-        ? 'preview'
-        : preview?.kind === 'text'
-          ? 'code'
-          : initialMode)
+      (!preview && hasDiffContent
+        ? 'diff'
+        : preview &&
+            (preview.kind === 'markdown' ||
+              preview.kind === 'html' ||
+              preview.kind === 'pdf' ||
+              preview.kind === 'svg' ||
+              preview.kind === 'image')
+          ? 'preview'
+          : preview?.kind === 'text'
+            ? 'code'
+            : initialMode)
+    const effectiveTabError =
+      previewError && resolvedViewMode !== 'diff' && !hasDiffContent ? previewError : null
     updateSessionState(sessionKey, (prev) => ({
       ...prev,
       openTabs: prev.openTabs.map((t) =>
@@ -1017,6 +1038,7 @@ export async function openWorkspaceFile(
               preview,
               diff: diffRes.diff,
               diffError: diffRes.diffError,
+              error: effectiveTabError,
               loading: false,
               viewMode: t.viewMode === initialMode ? resolvedViewMode : t.viewMode
             }

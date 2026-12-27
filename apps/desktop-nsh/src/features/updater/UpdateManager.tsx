@@ -7,7 +7,13 @@ import {
   shellInfo,
   type AppUpdate
 } from 'nsh/updater'
-import { coreStatus, createConfigClient, createUpgradeClient, offlinePreviewMode } from '../../api'
+import {
+  coreStatus,
+  createConfigClient,
+  createDeviceClient,
+  createUpgradeClient,
+  offlinePreviewMode
+} from '../../api'
 import { currentLocale, openSettingsSection } from '../../stores/app'
 import { Badge, Button, InlineError, pushToast, tr } from '../../ui'
 
@@ -15,6 +21,37 @@ const GITHUB_RELEASES_URL = 'https://github.com/ThinkInAIXYZ/deepchat/releases'
 const STARTUP_CHECK_DELAY_MS = 4000
 
 export type UpdateChannel = 'stable' | 'beta'
+
+export function resolveDefaultUpdateChannel(version: string | null | undefined): UpdateChannel {
+  const coreAndPre = (version ?? '').trim().split('+')[0] ?? ''
+  const dashIdx = coreAndPre.indexOf('-')
+  return dashIdx !== -1 && coreAndPre.slice(dashIdx + 1).trim().length > 0 ? 'beta' : 'stable'
+}
+
+export async function resolveEffectiveUpdateChannel(
+  fallbackVersion?: string
+): Promise<UpdateChannel> {
+  if (coreStatus().state === 'ready') {
+    try {
+      const resolved = await createConfigClient().getUpdateChannel()
+      if (resolved === 'stable' || resolved === 'beta') {
+        return resolved
+      }
+    } catch {
+      // fall through to host app version
+    }
+    try {
+      const appVersion = await createDeviceClient().getAppVersion()
+      if (appVersion && appVersion.trim()) {
+        return resolveDefaultUpdateChannel(appVersion)
+      }
+    } catch {
+      // fall through to shellInfo/fallbackVersion
+    }
+  }
+  const info = readNativeUpdaterInfo()
+  return resolveDefaultUpdateChannel(fallbackVersion || info.version)
+}
 
 export interface UpdateManagerProps {
   channel?: UpdateChannel | (() => UpdateChannel)
@@ -163,32 +200,23 @@ export function scheduleStartupUpdateCheck(): void {
 
   setTimeout(() => {
     void (async () => {
-      let channel: UpdateChannel = version.includes('-') ? 'beta' : 'stable'
-      try {
-        if (coreStatus().state === 'ready') {
-          const saved = await createConfigClient().getUpdateChannel()
-          if (saved === 'stable' || saved === 'beta') {
-            channel = saved
-          }
-        }
-      } catch {
-        // fall back to build-inferred channel
-      }
+      const channel = await resolveEffectiveUpdateChannel(version)
       await runUpdateCheck({ channel, silent: true })
     })()
   }, STARTUP_CHECK_DELAY_MS)
 }
 
 export function UpdateManager(props: UpdateManagerProps = {}) {
-  const { runtimeLabel } = readNativeUpdaterInfo()
+  const { runtimeLabel, version } = readNativeUpdaterInfo()
 
-  const resolveChannel = (): UpdateChannel => {
+  const resolveChannel = async (): Promise<UpdateChannel> => {
     const raw = typeof props.channel === 'function' ? props.channel() : props.channel
-    return raw === 'stable' || raw === 'beta' ? raw : 'stable'
+    if (raw === 'stable' || raw === 'beta') return raw
+    return await resolveEffectiveUpdateChannel(version)
   }
 
   const handleCheck = async () => {
-    await runUpdateCheck({ channel: resolveChannel(), silent: false })
+    await runUpdateCheck({ channel: await resolveChannel(), silent: false })
   }
 
   const handleDownload = async () => {

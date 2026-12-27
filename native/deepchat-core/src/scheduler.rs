@@ -205,14 +205,30 @@ impl CronSchedulerService {
                 now - scheduled_at <= DEFAULT_DUE_GRACE_MS
             };
             let next_run = Self::compute_next_run_at_in_tz(&expr, &timezone, now).ok();
-            let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                let _ = conn.execute(
-                    "UPDATE cron_jobs SET next_run_at = ?1, updated_at = ?2 WHERE id = ?3",
-                    params![next_run, now, job_id],
-                );
-                Ok(())
-            });
-            if should_fire {
+            let claimed = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                let changed = conn
+                    .execute(
+                        "UPDATE cron_jobs SET next_run_at = ?1, updated_at = ?2 WHERE id = ?3 AND next_run_at = ?4",
+                        params![next_run, now, job_id, scheduled_at],
+                    )
+                    .unwrap_or(0);
+                if changed == 0 {
+                    return Ok(false);
+                }
+                let already_ran: bool = conn
+                    .query_row(
+                        "SELECT 1 FROM cron_job_runs WHERE job_id = ?1 AND scheduled_at = ?2 LIMIT 1",
+                        params![job_id, scheduled_at],
+                        |_| Ok(true),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false);
+                Ok(!already_ran)
+            })
+            .unwrap_or(false);
+            if should_fire && claimed {
                 // Strictly use Zod-valid enum value `"scheduled"` (never `"catch_up"`).
                 if self
                     .record_and_trigger_run(&job_id, scheduled_at, "scheduled", &prompt)
@@ -222,7 +238,714 @@ impl CronSchedulerService {
                 }
             }
         }
+        triggered += self.reconcile_due_triggers(now).unwrap_or(0);
         Ok(triggered)
+    }
+
+    pub fn reconcile_due_triggers(&self, now: i64) -> Result<usize, String> {
+        let due_ids: Vec<(String, String, String, String)> =
+            with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                ensure_scheduled_triggers_table(conn)?;
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT id, kind, session_id, prompt
+                         FROM scheduled_triggers
+                         WHERE status = 'pending' AND trigger_at <= ?1
+                         ORDER BY trigger_at ASC",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map(params![now], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                        ))
+                    })
+                    .map_err(|e| e.to_string())?
+                    .flatten()
+                    .collect();
+                Ok(rows)
+            })?;
+
+        let mut dispatched = 0usize;
+        for (trigger_id, kind, session_id, prompt) in due_ids {
+            if self.claim_and_dispatch_trigger(&trigger_id, &kind, &session_id, &prompt, now)? {
+                dispatched += 1;
+            }
+        }
+        Ok(dispatched)
+    }
+
+    fn claim_and_dispatch_trigger(
+        &self,
+        trigger_id: &str,
+        kind: &str,
+        session_id: &str,
+        prompt: &str,
+        now: i64,
+    ) -> Result<bool, String> {
+        let claimed = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            ensure_scheduled_triggers_table(conn)?;
+            let changed = conn
+                .execute(
+                    "UPDATE scheduled_triggers
+                     SET status = 'dispatched', dispatched_at = ?1, updated_at = ?1
+                     WHERE id = ?2 AND status = 'pending'",
+                    params![now, trigger_id],
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(changed == 1)
+        })?;
+        if !claimed {
+            return Ok(false);
+        }
+
+        let mut run_id: Option<String> = None;
+        let mut final_status = "completed";
+        let mut err_msg: Option<String> = None;
+
+        if kind == "wakeup" && !session_id.is_empty() {
+            let wake_text = if prompt.trim().is_empty() {
+                format!("[Scheduled wakeup {trigger_id}]")
+            } else {
+                prompt.trim().to_string()
+            };
+            let sess_ready = self
+                .sessions
+                .get_session(session_id)
+                .ok()
+                .flatten()
+                .is_some_and(|s| {
+                    !s["providerId"].as_str().unwrap_or("").is_empty()
+                        && !s["modelId"].as_str().unwrap_or("").is_empty()
+                })
+                && tokio::runtime::Handle::try_current().is_ok();
+            if sess_ready {
+                match self
+                    .chat
+                    .send_message(session_id, &json!({ "text": wake_text }), Vec::new())
+                {
+                    Ok(sent) => {
+                        run_id = sent
+                            .get("requestId")
+                            .and_then(Value::as_str)
+                            .map(String::from);
+                    }
+                    Err(e) => {
+                        final_status = "failed";
+                        err_msg = Some(e);
+                    }
+                }
+            } else if self.sessions.get_session(session_id).ok().flatten().is_some() {
+                let _ = self.sessions.append_message(
+                    session_id,
+                    "user",
+                    &json!({ "text": wake_text }).to_string(),
+                    "sent",
+                    &json!({ "wakeupId": trigger_id }),
+                );
+            }
+        }
+
+        let done_at = now_ms();
+        let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            let _ = conn.execute(
+                "UPDATE scheduled_triggers
+                 SET status = ?1, completed_at = ?2, run_id = ?3, error = ?4, updated_at = ?2
+                 WHERE id = ?5",
+                params![final_status, done_at, run_id, err_msg, trigger_id],
+            );
+            Ok(())
+        });
+
+        if let Some(ctx) = self.ctx.get() {
+            let ev_name = if kind == "wakeup" {
+                "scheduler.wakeup.triggered"
+            } else {
+                "scheduler.wait.completed"
+            };
+            ctx.emit(
+                ev_name,
+                json!({
+                    "id": trigger_id,
+                    "kind": kind,
+                    "sessionId": session_id,
+                    "status": final_status,
+                    "runId": run_id,
+                    "completedAt": done_at,
+                }),
+            );
+        }
+        Ok(true)
+    }
+
+    // === T06: Built-in `schedule`, `wait`, `wakeup` tools ===
+    pub async fn execute_schedule_tool(
+        &self,
+        session_id: &str,
+        project_dir: Option<&str>,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("create");
+        let job_id_opt = args
+            .get("jobId")
+            .or_else(|| args.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        match action {
+            "list" => {
+                let res = self
+                    .handle_route("cronJobs.list", &json!({}))
+                    .await
+                    .ok_or_else(|| "cronJobs.list unavailable".to_string())??;
+                Ok(res)
+            }
+            "get" => {
+                let id = job_id_opt.ok_or_else(|| "schedule get requires jobId".to_string())?;
+                self.handle_route("cronJobs.get", &json!({ "id": id }))
+                    .await
+                    .ok_or_else(|| "cronJobs.get unavailable".to_string())?
+            }
+            "preview" => {
+                let expr = args
+                    .get("cronExpr")
+                    .or_else(|| args.get("schedule"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "schedule preview requires cronExpr".to_string())?;
+                let tz = args
+                    .get("timezone")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("UTC");
+                let count = args.get("count").and_then(Value::as_u64).unwrap_or(5) as usize;
+                let runs = Self::preview_schedule_in_tz(expr, tz, count, now_ms())?;
+                Ok(json!({
+                    "ok": true,
+                    "cronExpr": expr,
+                    "timezone": tz,
+                    "workspace": project_dir,
+                    "runs": runs,
+                }))
+            }
+            "cancel" => {
+                let id = job_id_opt.ok_or_else(|| "schedule cancel requires jobId".to_string())?;
+                let res = self
+                    .handle_route("cronJobs.toggle", &json!({ "id": id, "enabled": false }))
+                    .await
+                    .ok_or_else(|| "cronJobs.toggle unavailable".to_string())??;
+                Ok(json!({
+                    "ok": true,
+                    "jobId": id,
+                    "cancelled": true,
+                    "job": res["job"],
+                }))
+            }
+            "delete" => {
+                let id = job_id_opt.ok_or_else(|| "schedule delete requires jobId".to_string())?;
+                let _ = self
+                    .handle_route("cronJobs.delete", &json!({ "id": id }))
+                    .await
+                    .ok_or_else(|| "cronJobs.delete unavailable".to_string())??;
+                Ok(json!({
+                    "ok": true,
+                    "jobId": id,
+                    "deleted": true,
+                }))
+            }
+            "toggle" => {
+                let id = job_id_opt.ok_or_else(|| "schedule toggle requires jobId".to_string())?;
+                let enabled = args
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| "schedule toggle requires boolean enabled".to_string())?;
+                self.handle_route("cronJobs.toggle", &json!({ "id": id, "enabled": enabled }))
+                    .await
+                    .ok_or_else(|| "cronJobs.toggle unavailable".to_string())?
+            }
+            "run_now" => {
+                let id = job_id_opt.ok_or_else(|| "schedule run_now requires jobId".to_string())?;
+                self.handle_route("cronJobs.runNow", &json!({ "id": id }))
+                    .await
+                    .ok_or_else(|| "cronJobs.runNow unavailable".to_string())?
+            }
+            "create" => {
+                let expr = args
+                    .get("cronExpr")
+                    .or_else(|| args.get("schedule"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "schedule create requires cronExpr".to_string())?;
+                let tz = args
+                    .get("timezone")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("UTC");
+                let prompt = args
+                    .get("prompt")
+                    .or_else(|| args.get("taskPrompt"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "schedule create requires non-empty prompt".to_string())?;
+                // Validate cron expression & timezone strictly up front
+                let upcoming = Self::preview_schedule_in_tz(expr, tz, 3, now_ms())?;
+                let dedup_key = args
+                    .get("dedupKey")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+
+                // Duplicate-dispatch / duplicate-creation protection by dedupKey
+                if let Some(dk) = dedup_key {
+                    let existing = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        let mut stmt = conn
+                            .prepare(
+                                "SELECT id, agent_snapshot_json FROM cron_jobs WHERE enabled = 1",
+                            )
+                            .map_err(|e| e.to_string())?;
+                        let rows = stmt
+                            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))
+                            .map_err(|e| e.to_string())?;
+                        for (jid, snap) in rows.flatten() {
+                            if let Some(s) = snap {
+                                if let Ok(v) = serde_json::from_str::<Value>(&s) {
+                                    if v.get("dedupKey").and_then(Value::as_str) == Some(dk)
+                                        && v.get("sessionId").and_then(Value::as_str) == Some(session_id)
+                                    {
+                                        return Ok(Some(jid));
+                                    }
+                                }
+                            }
+                        }
+                        Ok(None)
+                    })?;
+                    if let Some(existing_id) = existing {
+                        if let Some(job) = self.load_job(&existing_id)? {
+                            return Ok(json!({
+                                "ok": true,
+                                "jobId": existing_id,
+                                "deduplicated": true,
+                                "timezone": tz,
+                                "cronExpr": expr,
+                                "workspace": project_dir,
+                                "nextRunAt": job["nextRunAt"],
+                                "upcomingRuns": upcoming,
+                                "job": job,
+                            }));
+                        }
+                    }
+                }
+
+                let name = args
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Scheduled Task");
+                let enabled = args.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                let session_mode = args
+                    .get("sessionMode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("new_session");
+                let misfire_policy = args
+                    .get("misfirePolicy")
+                    .and_then(Value::as_str)
+                    .unwrap_or("skip");
+                let workspace = args
+                    .get("workspace")
+                    .or_else(|| args.get("projectDir"))
+                    .and_then(Value::as_str)
+                    .or(project_dir);
+                let mut snap = json!({
+                    "sessionId": session_id,
+                    "workspace": workspace,
+                });
+                if let Some(dk) = dedup_key {
+                    snap["dedupKey"] = json!(dk);
+                }
+
+                let mut upsert_payload = json!({
+                    "name": name,
+                    "enabled": enabled,
+                    "cronExpr": expr,
+                    "timezone": tz,
+                    "taskPrompt": prompt,
+                    "sessionMode": session_mode,
+                    "misfirePolicy": misfire_policy,
+                    "agentSnapshot": snap,
+                });
+                if let Some(id) = job_id_opt {
+                    upsert_payload["id"] = json!(id);
+                }
+                if session_mode == "reuse_session" && !session_id.is_empty() {
+                    upsert_payload["reuseSessionId"] = json!(session_id);
+                }
+                let res = self
+                    .handle_route("cronJobs.upsert", &upsert_payload)
+                    .await
+                    .ok_or_else(|| "cronJobs.upsert unavailable".to_string())??;
+                let job = res["job"].clone();
+                Ok(json!({
+                    "ok": true,
+                    "jobId": job["id"],
+                    "deduplicated": false,
+                    "timezone": tz,
+                    "cronExpr": expr,
+                    "workspace": workspace,
+                    "nextRunAt": job["nextRunAt"],
+                    "upcomingRuns": upcoming,
+                    "job": job,
+                }))
+            }
+            other => Err(format!("Unsupported schedule action: {other}")),
+        }
+    }
+
+    pub async fn execute_wait_tool(
+        &self,
+        session_id: &str,
+        project_dir: Option<&str>,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("create");
+        let wait_id_opt = args
+            .get("waitId")
+            .or_else(|| args.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        match action {
+            "list" => self.list_scheduled_triggers("wait", session_id),
+            "get" => {
+                let id = wait_id_opt.ok_or_else(|| "wait get requires waitId".to_string())?;
+                self.get_scheduled_trigger("wait", id)
+            }
+            "cancel" => {
+                let id = wait_id_opt.ok_or_else(|| "wait cancel requires waitId".to_string())?;
+                self.cancel_scheduled_trigger("wait", id)
+            }
+            "create" => {
+                let now = now_ms();
+                let tz = args
+                    .get("timezone")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("UTC");
+                let _ = resolve_timezone_offset(tz, now)?;
+                let trigger_at = resolve_trigger_timestamp_ms(args, now)?;
+                let reason = args
+                    .get("reason")
+                    .or_else(|| args.get("prompt"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let dedup_key = args
+                    .get("dedupKey")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let workspace = args
+                    .get("workspace")
+                    .or_else(|| args.get("projectDir"))
+                    .and_then(Value::as_str)
+                    .or(project_dir);
+
+                let (record, deduplicated) = self.create_scheduled_trigger(
+                    "wait",
+                    session_id,
+                    workspace,
+                    tz,
+                    trigger_at,
+                    reason,
+                    dedup_key,
+                    now,
+                )?;
+                let id = record["id"].as_str().unwrap_or("").to_string();
+
+                let should_block = args.get("block").and_then(Value::as_bool).unwrap_or(false);
+                if should_block && !deduplicated {
+                    let remaining = (trigger_at - now_ms()).max(0) as u64;
+                    if remaining <= 30_000 {
+                        if remaining > 0 {
+                            tokio::time::sleep(Duration::from_millis(remaining)).await;
+                        }
+                        let _ = self.claim_and_dispatch_trigger(
+                            &id,
+                            "wait",
+                            session_id,
+                            reason,
+                            now_ms(),
+                        )?;
+                        let updated = self.get_scheduled_trigger("wait", &id)?;
+                        return Ok(json!({
+                            "ok": true,
+                            "waitId": id,
+                            "deduplicated": false,
+                            "waitedInline": true,
+                            "wait": updated["trigger"],
+                        }));
+                    }
+                }
+
+                Ok(json!({
+                    "ok": true,
+                    "waitId": id,
+                    "deduplicated": deduplicated,
+                    "timezone": tz,
+                    "triggerAt": trigger_at,
+                    "workspace": workspace,
+                    "wait": record,
+                }))
+            }
+            other => Err(format!("Unsupported wait action: {other}")),
+        }
+    }
+
+    pub async fn execute_wakeup_tool(
+        &self,
+        session_id: &str,
+        project_dir: Option<&str>,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("create");
+        let wakeup_id_opt = args
+            .get("wakeupId")
+            .or_else(|| args.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        match action {
+            "list" => self.list_scheduled_triggers("wakeup", session_id),
+            "get" => {
+                let id = wakeup_id_opt.ok_or_else(|| "wakeup get requires wakeupId".to_string())?;
+                self.get_scheduled_trigger("wakeup", id)
+            }
+            "cancel" => {
+                let id =
+                    wakeup_id_opt.ok_or_else(|| "wakeup cancel requires wakeupId".to_string())?;
+                self.cancel_scheduled_trigger("wakeup", id)
+            }
+            "trigger" => {
+                let id =
+                    wakeup_id_opt.ok_or_else(|| "wakeup trigger requires wakeupId".to_string())?;
+                let existing = self.get_scheduled_trigger("wakeup", id)?;
+                let trig = &existing["trigger"];
+                let target_sid = trig["sessionId"].as_str().unwrap_or(session_id);
+                let prompt = trig["prompt"].as_str().unwrap_or("");
+                let fired =
+                    self.claim_and_dispatch_trigger(id, "wakeup", target_sid, prompt, now_ms())?;
+                let updated = self.get_scheduled_trigger("wakeup", id)?;
+                Ok(json!({
+                    "ok": true,
+                    "wakeupId": id,
+                    "dispatched": fired,
+                    "wakeup": updated["trigger"],
+                }))
+            }
+            "create" => {
+                let now = now_ms();
+                let tz = args
+                    .get("timezone")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("UTC");
+                let _ = resolve_timezone_offset(tz, now)?;
+                let trigger_at = resolve_trigger_timestamp_ms(args, now)?;
+                let prompt = args
+                    .get("prompt")
+                    .or_else(|| args.get("message"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "wakeup create requires non-empty prompt".to_string())?;
+                let dedup_key = args
+                    .get("dedupKey")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let workspace = args
+                    .get("workspace")
+                    .or_else(|| args.get("projectDir"))
+                    .and_then(Value::as_str)
+                    .or(project_dir);
+
+                let (record, deduplicated) = self.create_scheduled_trigger(
+                    "wakeup",
+                    session_id,
+                    workspace,
+                    tz,
+                    trigger_at,
+                    prompt,
+                    dedup_key,
+                    now,
+                )?;
+                Ok(json!({
+                    "ok": true,
+                    "wakeupId": record["id"],
+                    "deduplicated": deduplicated,
+                    "timezone": tz,
+                    "triggerAt": trigger_at,
+                    "workspace": workspace,
+                    "wakeup": record,
+                }))
+            }
+            other => Err(format!("Unsupported wakeup action: {other}")),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_scheduled_trigger(
+        &self,
+        kind: &str,
+        session_id: &str,
+        workspace: Option<&str>,
+        timezone: &str,
+        trigger_at: i64,
+        prompt: &str,
+        dedup_key: Option<&str>,
+        now: i64,
+    ) -> Result<(Value, bool), String> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            ensure_scheduled_triggers_table(conn)?;
+            if let Some(dk) = dedup_key {
+                let existing: Option<Value> = conn
+                    .query_row(
+                        "SELECT id, kind, session_id, workspace, timezone, trigger_at, prompt, status,
+                                dedup_key, dispatched_at, completed_at, run_id, error, created_at, updated_at
+                         FROM scheduled_triggers
+                         WHERE kind = ?1 AND session_id = ?2 AND dedup_key = ?3 AND status = 'pending'
+                         LIMIT 1",
+                        params![kind, session_id, dk],
+                        row_to_scheduled_trigger_json,
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                if let Some(found) = existing {
+                    return Ok((found, true));
+                }
+            }
+            let prefix = if kind == "wakeup" { "wake" } else { "wait" };
+            let id = format!("{prefix}-{}", uuid::Uuid::new_v4());
+            conn.execute(
+                "INSERT INTO scheduled_triggers
+                 (id, kind, session_id, workspace, timezone, trigger_at, prompt, status, dedup_key, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?9)",
+                params![id, kind, session_id, workspace, timezone, trigger_at, prompt, dedup_key, now],
+            )
+            .map_err(|e| e.to_string())?;
+            let rec = conn
+                .query_row(
+                    "SELECT id, kind, session_id, workspace, timezone, trigger_at, prompt, status,
+                            dedup_key, dispatched_at, completed_at, run_id, error, created_at, updated_at
+                     FROM scheduled_triggers WHERE id = ?1",
+                    params![id],
+                    row_to_scheduled_trigger_json,
+                )
+                .map_err(|e| e.to_string())?;
+            Ok((rec, false))
+        })
+    }
+
+    fn list_scheduled_triggers(&self, kind: &str, session_id: &str) -> Result<Value, String> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            ensure_scheduled_triggers_table(conn)?;
+            let mut stmt = if session_id.trim().is_empty() {
+                conn.prepare(
+                    "SELECT id, kind, session_id, workspace, timezone, trigger_at, prompt, status,
+                            dedup_key, dispatched_at, completed_at, run_id, error, created_at, updated_at
+                     FROM scheduled_triggers WHERE kind = ?1 ORDER BY trigger_at ASC LIMIT 100",
+                )
+            } else {
+                conn.prepare(
+                    "SELECT id, kind, session_id, workspace, timezone, trigger_at, prompt, status,
+                            dedup_key, dispatched_at, completed_at, run_id, error, created_at, updated_at
+                     FROM scheduled_triggers WHERE kind = ?1 AND session_id = ?2 ORDER BY trigger_at ASC LIMIT 100",
+                )
+            }
+            .map_err(|e| e.to_string())?;
+            let items: Vec<Value> = if session_id.trim().is_empty() {
+                stmt.query_map(params![kind], row_to_scheduled_trigger_json)
+                    .map_err(|e| e.to_string())?
+                    .flatten()
+                    .collect()
+            } else {
+                stmt.query_map(params![kind, session_id], row_to_scheduled_trigger_json)
+                    .map_err(|e| e.to_string())?
+                    .flatten()
+                    .collect()
+            };
+            Ok(json!({ "ok": true, "triggers": items }))
+        })
+    }
+
+    fn get_scheduled_trigger(&self, kind: &str, id: &str) -> Result<Value, String> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            ensure_scheduled_triggers_table(conn)?;
+            let item = conn
+                .query_row(
+                    "SELECT id, kind, session_id, workspace, timezone, trigger_at, prompt, status,
+                            dedup_key, dispatched_at, completed_at, run_id, error, created_at, updated_at
+                     FROM scheduled_triggers WHERE id = ?1 AND kind = ?2",
+                    params![id, kind],
+                    row_to_scheduled_trigger_json,
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("{kind} not found: {id}"))?;
+            Ok(json!({ "ok": true, "trigger": item }))
+        })
+    }
+
+    fn cancel_scheduled_trigger(&self, kind: &str, id: &str) -> Result<Value, String> {
+        let now = now_ms();
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            ensure_scheduled_triggers_table(conn)?;
+            let changed = conn
+                .execute(
+                    "UPDATE scheduled_triggers SET status = 'cancelled', updated_at = ?1
+                     WHERE id = ?2 AND kind = ?3 AND status = 'pending'",
+                    params![now, id, kind],
+                )
+                .map_err(|e| e.to_string())?;
+            let item = conn
+                .query_row(
+                    "SELECT id, kind, session_id, workspace, timezone, trigger_at, prompt, status,
+                            dedup_key, dispatched_at, completed_at, run_id, error, created_at, updated_at
+                     FROM scheduled_triggers WHERE id = ?1 AND kind = ?2",
+                    params![id, kind],
+                    row_to_scheduled_trigger_json,
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("{kind} not found: {id}"))?;
+            Ok(json!({
+                "ok": true,
+                "id": id,
+                "cancelled": changed > 0,
+                "trigger": item,
+            }))
+        })
     }
 
     fn resolve_execution_model(&self, agent_id: &str) -> (String, String) {
@@ -1052,6 +1775,83 @@ impl CronSchedulerService {
     }
 }
 
+fn ensure_scheduled_triggers_table(conn: &rusqlite::Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS scheduled_triggers (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            workspace TEXT,
+            timezone TEXT NOT NULL DEFAULT 'UTC',
+            trigger_at INTEGER NOT NULL,
+            prompt TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            dedup_key TEXT,
+            dispatched_at INTEGER,
+            completed_at INTEGER,
+            run_id TEXT,
+            error TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_scheduled_triggers_due
+            ON scheduled_triggers(status, trigger_at ASC);
+        CREATE INDEX IF NOT EXISTS idx_scheduled_triggers_session
+            ON scheduled_triggers(session_id, kind, status);",
+    )
+    .map_err(|e| format!("failed ensuring scheduled_triggers table: {e}"))
+}
+
+fn resolve_trigger_timestamp_ms(args: &Value, now: i64) -> Result<i64, String> {
+    if let Some(delay_ms) = args.get("delayMs").and_then(Value::as_i64) {
+        if delay_ms < 0 {
+            return Err("delayMs must be non-negative".into());
+        }
+        return Ok(now.saturating_add(delay_ms));
+    }
+    if let Some(delay_secs) = args.get("delaySeconds").and_then(Value::as_f64) {
+        if !delay_secs.is_finite() || delay_secs < 0.0 {
+            return Err("delaySeconds must be a non-negative finite number".into());
+        }
+        return Ok(now.saturating_add((delay_secs * 1000.0).round() as i64));
+    }
+    if let Some(ts_val) = args
+        .get("at")
+        .or_else(|| args.get("until"))
+        .or_else(|| args.get("triggerAt"))
+    {
+        if let Some(ms) = ts_val.as_i64() {
+            return Ok(ms);
+        }
+        if let Some(s) = ts_val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            let dt = DateTime::parse_from_rfc3339(s)
+                .map_err(|e| format!("Invalid RFC3339 timestamp `{s}`: {e}"))?;
+            return Ok(dt.timestamp_millis());
+        }
+    }
+    Err("Must specify delaySeconds, delayMs, or an ISO-8601 / epoch-ms target time".into())
+}
+
+fn row_to_scheduled_trigger_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id": r.get::<_, String>(0)?,
+        "kind": r.get::<_, String>(1)?,
+        "sessionId": r.get::<_, String>(2)?,
+        "workspace": r.get::<_, Option<String>>(3)?,
+        "timezone": r.get::<_, String>(4)?,
+        "triggerAt": r.get::<_, i64>(5)?,
+        "prompt": r.get::<_, String>(6)?,
+        "status": r.get::<_, String>(7)?,
+        "dedupKey": r.get::<_, Option<String>>(8)?,
+        "dispatchedAt": r.get::<_, Option<i64>>(9)?,
+        "completedAt": r.get::<_, Option<i64>>(10)?,
+        "runId": r.get::<_, Option<String>>(11)?,
+        "error": r.get::<_, Option<String>>(12)?,
+        "createdAt": r.get::<_, i64>(13)?,
+        "updatedAt": r.get::<_, i64>(14)?,
+    }))
+}
+
 fn record_delivery_receipts(
     conn: &rusqlite::Connection,
     job_id: &str,
@@ -1442,4 +2242,188 @@ fn row_to_delivery_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "createdAt": r.get::<_, i64>(8)?,
         "updatedAt": r.get::<_, i64>(9)?,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::NativeLlmEngine;
+    use crate::providers::ProviderCatalogService;
+    use crate::sessions::CoreEventSink;
+    use std::path::PathBuf;
+
+    fn make_temp_scheduler(dir: &Path) -> (Arc<CronSchedulerService>, Arc<SessionService>, Arc<StorageRuntime>, String) {
+        let storage = Arc::new(StorageRuntime::start_in_process(dir.to_path_buf()).unwrap());
+        let handle = crate::schema::open_main_db_handle(&storage, None, None).unwrap();
+        let events: CoreEventSink = Arc::new(|_, _| {});
+        let sessions = Arc::new(SessionService::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            Arc::clone(&events),
+        ));
+        let ctx = Arc::new(CoreRuntimeContext::new(
+            PathBuf::from(dir),
+            PathBuf::from(dir),
+            PathBuf::from(dir),
+            "1.2.1-test".into(),
+            None,
+            Arc::clone(&events),
+            Arc::new(crate::runtime_ctx::StandaloneHostBridge),
+        ));
+        let oauth = Arc::new(crate::oauth::OAuthManager::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            Arc::clone(&ctx),
+        ));
+        let providers = Arc::new(ProviderCatalogService::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            Arc::clone(&ctx),
+            oauth,
+        ));
+        let llm = Arc::new(NativeLlmEngine::new(Arc::clone(&providers)));
+        let chat = Arc::new(ChatService::new(
+            Arc::clone(&sessions),
+            providers,
+            llm,
+            events,
+        ));
+        let sched = Arc::new(CronSchedulerService::new(
+            Arc::clone(&storage),
+            handle.clone(),
+            Arc::clone(&sessions),
+            chat,
+        ));
+        (sched, sessions, storage, handle)
+    }
+
+    #[tokio::test]
+    async fn schedule_wait_wakeup_create_preview_cancel_dedup_and_restart_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sched, sessions, _storage, _handle) = make_temp_scheduler(dir.path());
+        let sess = sessions
+            .create_session("deepchat", "Sched QA", Some("/tmp/ws"), "", "", false)
+            .unwrap();
+        let sid = sess["id"].as_str().unwrap().to_string();
+
+        // 1. schedule preview + create + dedup + cancel
+        let preview = sched
+            .execute_schedule_tool(
+                &sid,
+                Some("/tmp/ws"),
+                &json!({ "action": "preview", "cronExpr": "0 9 * * *", "timezone": "Asia/Shanghai", "count": 3 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(preview["runs"].as_array().unwrap().len(), 3);
+        assert_eq!(preview["timezone"], "Asia/Shanghai");
+
+        let created = sched
+            .execute_schedule_tool(
+                &sid,
+                Some("/tmp/ws"),
+                &json!({
+                    "action": "create",
+                    "name": "Morning Digest",
+                    "cronExpr": "*/5 * * * *",
+                    "timezone": "UTC",
+                    "prompt": "Check alerts",
+                    "dedupKey": "digest-1"
+                }),
+            )
+            .await
+            .unwrap();
+        let job_id = created["jobId"].as_str().unwrap().to_string();
+        assert_eq!(created["deduplicated"], false);
+
+        // Duplicate create with same dedupKey returns existing job
+        let dup = sched
+            .execute_schedule_tool(
+                &sid,
+                Some("/tmp/ws"),
+                &json!({
+                    "action": "create",
+                    "name": "Morning Digest",
+                    "cronExpr": "*/5 * * * *",
+                    "timezone": "UTC",
+                    "prompt": "Check alerts",
+                    "dedupKey": "digest-1"
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dup["deduplicated"], true);
+        assert_eq!(dup["jobId"], job_id);
+
+        // Due cron job reconciles ONCE (duplicate-dispatch protection)
+        let due_ts = created["nextRunAt"].as_i64().unwrap();
+        let first_fire = sched.reconcile_due_jobs(due_ts + 1_000).unwrap();
+        assert_eq!(first_fire, 1);
+        let second_fire = sched.reconcile_due_jobs(due_ts + 1_000).unwrap();
+        assert_eq!(second_fire, 0);
+
+        // Cancel disables the job cleanly
+        let cancelled = sched
+            .execute_schedule_tool(&sid, Some("/tmp/ws"), &json!({ "action": "cancel", "jobId": job_id }))
+            .await
+            .unwrap();
+        assert_eq!(cancelled["cancelled"], true);
+        assert_eq!(cancelled["job"]["enabled"], false);
+
+        // 2. wait create + dedup + cancel
+        let w1 = sched
+            .execute_wait_tool(
+                &sid,
+                Some("/tmp/ws"),
+                &json!({ "action": "create", "delaySeconds": 60, "timezone": "UTC", "reason": "Hold on", "dedupKey": "w-1" }),
+            )
+            .await
+            .unwrap();
+        let wait_id = w1["waitId"].as_str().unwrap().to_string();
+        let w1_dup = sched
+            .execute_wait_tool(
+                &sid,
+                Some("/tmp/ws"),
+                &json!({ "action": "create", "delaySeconds": 60, "timezone": "UTC", "reason": "Hold on", "dedupKey": "w-1" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(w1_dup["deduplicated"], true);
+        assert_eq!(w1_dup["waitId"], wait_id);
+
+        let w_cancel = sched
+            .execute_wait_tool(&sid, Some("/tmp/ws"), &json!({ "action": "cancel", "waitId": wait_id }))
+            .await
+            .unwrap();
+        assert_eq!(w_cancel["cancelled"], true);
+        assert_eq!(w_cancel["trigger"]["status"], "cancelled");
+
+        // 3. wakeup create + restart recovery + single-dispatch protection
+        let wk = sched
+            .execute_wakeup_tool(
+                &sid,
+                Some("/tmp/ws"),
+                &json!({ "action": "create", "delaySeconds": 30, "timezone": "UTC", "prompt": "Resume task", "dedupKey": "wk-1" }),
+            )
+            .await
+            .unwrap();
+        let wakeup_id = wk["wakeupId"].as_str().unwrap().to_string();
+        let trigger_at = wk["triggerAt"].as_i64().unwrap();
+
+        // Simulate restart: build a brand-new CronSchedulerService against the same SQLite dir
+        drop(sched);
+        let (sched_restarted, sessions_restarted, _, _) = make_temp_scheduler(dir.path());
+        let fetched = sched_restarted
+            .execute_wakeup_tool(&sid, Some("/tmp/ws"), &json!({ "action": "get", "wakeupId": wakeup_id }))
+            .await
+            .unwrap();
+        assert_eq!(fetched["trigger"]["status"], "pending");
+
+        // Reconciling due wakeup fires exactly once and delivers the wakeup message
+        assert_eq!(sched_restarted.reconcile_due_jobs(trigger_at + 100).unwrap(), 1);
+        assert_eq!(sched_restarted.reconcile_due_jobs(trigger_at + 200).unwrap(), 0);
+        let msgs = sessions_restarted.list_messages(&sid, 20).unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert!(msgs[0]["content"].as_str().unwrap().contains("Resume task"));
+    }
 }

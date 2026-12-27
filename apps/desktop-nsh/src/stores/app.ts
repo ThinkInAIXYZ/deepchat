@@ -1,10 +1,20 @@
-import { colorScheme, setColorScheme, setTheme, signal } from 'nsh'
+import {
+  colorScheme,
+  platform,
+  reduceMotion,
+  setColorScheme,
+  setTheme,
+  signal,
+  Storage,
+  type MacOSProps,
+  type ViewStyle
+} from 'nsh'
 import { Window } from 'nsh/desktop'
 import { availableLocales, setLocale, type LocaleTag } from 'nsh/i18n'
 import type { SettingsChange, SettingsSnapshotValues } from '@shared/contracts/routes'
 import baseTheme from '../../theme.json'
 import { coreStatus, createConfigClient, createSettingsClient } from '../api'
-import { setActiveToastWindow } from '../ui'
+import { setActiveToastWindow } from '../ui/Toast'
 
 export type ThemePreference = 'system' | 'light' | 'dark'
 
@@ -20,10 +30,35 @@ export const traceDebugEnabled = signal<boolean>(false)
 export const privacyModeEnabled = signal<boolean>(false)
 export const launchAtLoginEnabled = signal<boolean>(false)
 export const thinkCollapsePreference = signal<boolean>(false)
+export const nativeMaterialEnabled = signal<boolean>(true)
 export const settingsWindowOpen = signal(false)
 export const settingsActiveSection = signal<string>('overview')
 export const unlockWindowOpen = signal(false)
 export const appReady = signal(false)
+
+const NATIVE_MATERIAL_STORAGE_KEY = 'deepchat.nativeMaterialEnabled'
+
+export function setNativeMaterialEnabled(enabled: boolean): void {
+  nativeMaterialEnabled.set(enabled)
+  try {
+    void Storage.setItem(NATIVE_MATERIAL_STORAGE_KEY, enabled ? '1' : '0').catch(() => {})
+  } catch {
+    // ignore in minimal environments without Storage
+  }
+}
+
+export async function hydrateNativeMaterialPreference(): Promise<void> {
+  try {
+    const saved = await Storage.getItem(NATIVE_MATERIAL_STORAGE_KEY)
+    if (saved === '0' || saved === 'false') {
+      nativeMaterialEnabled.set(false)
+    } else if (saved === '1' || saved === 'true') {
+      nativeMaterialEnabled.set(true)
+    }
+  } catch {
+    // ignore in minimal environments without Storage
+  }
+}
 
 const FONT_SIZE_LEVEL_SCALES = [0.85, 1.0, 1.12, 1.25, 1.4] as const
 
@@ -143,7 +178,205 @@ export function cycleThemePreference(): void {
 }
 
 export function isDarkAppearance(): boolean {
+  const pref = themePreference()
+  if (pref === 'dark') return true
+  if (pref === 'light') return false
   return colorScheme() === 'dark'
+}
+
+export function nativeSpringTransition(stiffness = 360, damping = 28): ViewStyle {
+  if (reduceMotion()) return {}
+  return {
+    transitionTimingFunction: `spring(${stiffness}, ${damping})`
+  }
+}
+
+export function nativeWindowShellMacos(): MacOSProps | undefined {
+  if (!nativeMaterialEnabled()) return undefined
+  return {
+    backdrop: {
+      material: 'sidebar',
+      blending: 'behindWindow',
+      state: 'followsWindowActiveState'
+    }
+  }
+}
+
+export function nativeWindowShellStyle(): ViewStyle | undefined {
+  if (!nativeMaterialEnabled()) return undefined
+  if (platform.os === 'macos') {
+    return { backgroundColor: 'transparent' }
+  }
+  const dark = isDarkAppearance()
+  return {
+    backgroundColor: dark ? 'rgba(21, 21, 22, 0.84)' : 'rgba(247, 247, 248, 0.86)'
+  }
+}
+
+export function nativeFloatingCanvasStyle(): ViewStyle {
+  if (!nativeMaterialEnabled()) {
+    return { borderCurve: 'continuous' }
+  }
+  const dark = isDarkAppearance()
+  return {
+    borderRadius: 14,
+    borderCurve: 'continuous',
+    borderColor: dark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.08)',
+    boxShadow: dark
+      ? [
+          { x: 0, y: 2, blur: 14, color: 'rgba(0, 0, 0, 0.34)' },
+          { x: 0, y: 0.5, blur: 0, color: 'rgba(255, 255, 255, 0.08)', inset: true }
+        ]
+      : [
+          { x: 0, y: 2, blur: 12, color: 'rgba(0, 0, 0, 0.07)' },
+          { x: 0, y: 0.5, blur: 0, color: 'rgba(255, 255, 255, 0.85)', inset: true }
+        ]
+  }
+}
+
+export function nativeSidebarActiveItemStyle(): ViewStyle {
+  if (!nativeMaterialEnabled()) {
+    return { borderCurve: 'continuous' }
+  }
+  const dark = isDarkAppearance()
+  return {
+    borderCurve: 'continuous',
+    backgroundColor: dark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.72)',
+    borderColor: dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.07)',
+    boxShadow: dark
+      ? [
+          { x: 0, y: 1, blur: 2, color: 'rgba(0, 0, 0, 0.18)' },
+          { x: 0, y: 0.5, blur: 0, color: 'rgba(255, 255, 255, 0.14)', inset: true }
+        ]
+      : [
+          { x: 0, y: 1, blur: 3, color: 'rgba(0, 0, 0, 0.05)' },
+          { x: 0, y: 0.5, blur: 0, color: 'rgba(255, 255, 255, 0.92)', inset: true }
+        ],
+    ...nativeSpringTransition(360, 28)
+  }
+}
+
+export function nativeComposerGlassStyle(): ViewStyle {
+  if (!nativeMaterialEnabled()) {
+    return { borderCurve: 'continuous' }
+  }
+  const dark = isDarkAppearance()
+  return {
+    glassEffect: 'regular',
+    backdropFilter: 'blur(24px)',
+    borderRadius: 20,
+    borderCurve: 'continuous',
+    backgroundColor: dark ? 'rgba(36, 38, 44, 0.74)' : 'rgba(255, 255, 255, 0.78)',
+    borderColor: dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.90)',
+    boxShadow: dark
+      ? [
+          { x: 0, y: 10, blur: 28, color: 'rgba(0, 0, 0, 0.36)' },
+          { x: 0, y: 0.5, blur: 0, color: 'rgba(255, 255, 255, 0.14)', inset: true }
+        ]
+      : [
+          { x: 0, y: 8, blur: 24, color: 'rgba(0, 0, 0, 0.10)' },
+          { x: 0, y: 1, blur: 2, color: 'rgba(0, 0, 0, 0.05)' },
+          { x: 0, y: 0.5, blur: 0, color: 'rgba(255, 255, 255, 0.95)', inset: true }
+        ],
+    ...nativeSpringTransition(360, 28)
+  }
+}
+
+export function nativeSubtlePillStyle(radius = 999): ViewStyle {
+  if (!nativeMaterialEnabled()) {
+    return { borderCurve: 'continuous' }
+  }
+  const dark = isDarkAppearance()
+  return {
+    borderCurve: 'continuous',
+    borderRadius: radius,
+    borderWidth: 1,
+    backgroundColor: dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.045)',
+    borderColor: dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.07)'
+  }
+}
+
+export function nativeGlassPillStyle(
+  options: {
+    interactive?: boolean
+    radius?: number
+    elevated?: boolean
+    borderColor?: string
+  } = {}
+): ViewStyle {
+  if (!nativeMaterialEnabled()) {
+    return { borderCurve: 'continuous' }
+  }
+  const dark = isDarkAppearance()
+  const interactive = Boolean(options.interactive)
+  return {
+    glassEffect: interactive ? 'regular interactive' : 'regular',
+    backdropFilter: 'blur(24px)',
+    borderCurve: 'continuous',
+    ...(options.radius !== undefined ? { borderRadius: options.radius } : {}),
+    borderWidth: 1,
+    backgroundColor: interactive
+      ? dark
+        ? 'rgba(255, 255, 255, 0.08)'
+        : 'rgba(255, 255, 255, 0.62)'
+      : dark
+        ? 'rgba(36, 38, 44, 0.76)'
+        : 'rgba(255, 255, 255, 0.80)',
+    borderColor:
+      options.borderColor ??
+      (interactive
+        ? dark
+          ? 'rgba(255, 255, 255, 0.12)'
+          : 'rgba(0, 0, 0, 0.07)'
+        : dark
+          ? 'rgba(255, 255, 255, 0.15)'
+          : 'rgba(255, 255, 255, 0.88)'),
+    ...(options.elevated
+      ? {
+          boxShadow: dark
+            ? [
+                { x: 0, y: 6, blur: 20, color: 'rgba(0, 0, 0, 0.34)' },
+                { x: 0, y: 0.5, blur: 0, color: 'rgba(255, 255, 255, 0.12)', inset: true }
+              ]
+            : [
+                { x: 0, y: 5, blur: 16, color: 'rgba(0, 0, 0, 0.09)' },
+                { x: 0, y: 1, blur: 2, color: 'rgba(0, 0, 0, 0.04)' },
+                { x: 0, y: 0.5, blur: 0, color: 'rgba(255, 255, 255, 0.92)', inset: true }
+              ]
+        }
+      : {})
+  }
+}
+
+export function nativePopoverMacos(): MacOSProps | undefined {
+  // Popovers and dialogs use `glassEffect: 'regular'` with `backdropFilter` fallback on earlier
+  // macOS/Windows/Linux; avoid stacking a second NSVisualEffectView on the same surface.
+  return undefined
+}
+
+export function nativePopoverGlassStyle(radius = 12): ViewStyle {
+  if (!nativeMaterialEnabled()) {
+    return { borderCurve: 'continuous' }
+  }
+  const dark = isDarkAppearance()
+  return {
+    glassEffect: 'regular',
+    backdropFilter: 'blur(24px)',
+    borderCurve: 'continuous',
+    borderRadius: radius,
+    backgroundColor: dark ? 'rgba(32, 34, 40, 0.78)' : 'rgba(255, 255, 255, 0.82)',
+    borderColor: dark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.08)',
+    boxShadow: dark
+      ? [
+          { x: 0, y: 12, blur: 32, color: 'rgba(0, 0, 0, 0.42)' },
+          { x: 0, y: 0.5, blur: 0, color: 'rgba(255, 255, 255, 0.12)', inset: true }
+        ]
+      : [
+          { x: 0, y: 10, blur: 28, color: 'rgba(0, 0, 0, 0.12)' },
+          { x: 0, y: 1, blur: 3, color: 'rgba(0, 0, 0, 0.05)' },
+          { x: 0, y: 0.5, blur: 0, color: 'rgba(255, 255, 255, 0.92)', inset: true }
+        ]
+  }
 }
 
 export function applyLocalePreference(locale: string | null): void {
@@ -164,6 +397,7 @@ export function applyLocalePreference(locale: string | null): void {
 let settingsSubscribed = false
 
 export async function hydrateAppearanceFromCore(): Promise<void> {
+  await hydrateNativeMaterialPreference()
   if (coreStatus().state !== 'ready') return
   const configClient = createConfigClient()
   const settingsClient = createSettingsClient()

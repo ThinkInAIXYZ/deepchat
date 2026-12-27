@@ -1,4 +1,15 @@
-import { cleanup, Clipboard, effect, Image, Scroll, signal, Text, View, WebView } from 'nsh'
+import {
+  cleanup,
+  Clipboard,
+  computed,
+  effect,
+  Image,
+  Scroll,
+  signal,
+  Text,
+  View,
+  WebView
+} from 'nsh'
 import { Window } from 'nsh/desktop'
 import { coreStatus, createFileClient, registerSandboxHtmlView, SandboxServer } from '../../api'
 import { isDarkAppearance } from '../../stores/app'
@@ -157,7 +168,7 @@ export function InteractiveArtifactPreviewWindow() {
 export function MermaidBlock(props: { code: string; blockId: string }) {
   const showSource = signal(false)
   const zoom = signal(1)
-  const rendered = () => renderMermaidDiagram(props.code, isDarkAppearance())
+  const rendered = computed(() => renderMermaidDiagram(props.code, isDarkAppearance()))
 
   const copyContent = async () => {
     try {
@@ -237,6 +248,7 @@ export function MermaidBlock(props: { code: string; blockId: string }) {
             />
           </If>
           <Button
+            testID={`mermaid-copy-btn-${props.blockId}`}
             variant="ghost"
             size="sm"
             icon="copy"
@@ -244,6 +256,7 @@ export function MermaidBlock(props: { code: string; blockId: string }) {
             onPress={() => void copyContent()}
           />
           <Button
+            testID={`mermaid-source-toggle-${props.blockId}`}
             variant="ghost"
             size="sm"
             icon={showSource() ? 'eye' : 'code'}
@@ -251,6 +264,7 @@ export function MermaidBlock(props: { code: string; blockId: string }) {
             onPress={() => showSource.update((v) => !v)}
           />
           <Button
+            testID={`mermaid-expand-btn-${props.blockId}`}
             variant="outline"
             size="sm"
             icon="maximize-2"
@@ -277,7 +291,12 @@ export function MermaidBlock(props: { code: string; blockId: string }) {
       </If>
 
       <If when={showSource() || !rendered().supported}>
-        <Text class="text-xs font-mono text-muted-foreground">{props.code}</Text>
+        <Text
+          testID={`mermaid-source-text-${props.blockId}`}
+          class="text-xs font-mono text-muted-foreground"
+        >
+          {props.code}
+        </Text>
       </If>
     </View>
   )
@@ -300,15 +319,15 @@ export function InfographicBlock(props: { code: string; blockId: string }) {
     }
   })
 
-  const built = () => buildInfographicHtml(props.code, isDarkAppearance())
-  const sandbox = () => {
+  const built = computed(() => buildInfographicHtml(props.code, isDarkAppearance()))
+  const sandbox = computed(() => {
     if (showSource() || renderFailed()) return null
     return registerSandboxHtmlView(
       viewId,
       built().html,
       "default-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'none'; connect-src 'none'; frame-ancestors 'none'"
     )
-  }
+  })
 
   return (
     <View
@@ -323,6 +342,7 @@ export function InfographicBlock(props: { code: string; blockId: string }) {
         </View>
         <View class="flex-row items-center gap-1">
           <Button
+            testID={`infographic-copy-btn-${props.blockId}`}
             variant="ghost"
             size="sm"
             icon="copy"
@@ -340,6 +360,7 @@ export function InfographicBlock(props: { code: string; blockId: string }) {
             }}
           />
           <Button
+            testID={`infographic-source-toggle-${props.blockId}`}
             variant="ghost"
             size="sm"
             icon={showSource() ? 'eye' : 'code'}
@@ -350,6 +371,7 @@ export function InfographicBlock(props: { code: string; blockId: string }) {
             }}
           />
           <Button
+            testID={`infographic-expand-btn-${props.blockId}`}
             variant="outline"
             size="sm"
             icon="maximize-2"
@@ -359,20 +381,27 @@ export function InfographicBlock(props: { code: string; blockId: string }) {
         </View>
       </View>
 
-      <If when={!showSource() && !renderFailed() && Boolean(sandbox())}>
-        <View class="rounded-lg border border-border overflow-hidden" style={{ height: 260 }}>
-          <WebView
-            src={sandbox()!.url}
-            allowOrigin={sandbox()!.origin}
-            incognito
-            class="flex-1"
-            onError={() => renderFailed.set(true)}
-          />
-        </View>
+      <If when={sandbox()}>
+        {(info) => (
+          <View class="rounded-lg border border-border overflow-hidden" style={{ height: 260 }}>
+            <WebView
+              src={info().url}
+              allowOrigin={info().origin}
+              incognito
+              class="flex-1"
+              onError={() => renderFailed.set(true)}
+            />
+          </View>
+        )}
       </If>
 
       <If when={showSource() || renderFailed() || !sandbox()}>
-        <Text class="text-xs font-mono text-muted-foreground">{props.code}</Text>
+        <Text
+          testID={`infographic-source-text-${props.blockId}`}
+          class="text-xs font-mono text-muted-foreground"
+        >
+          {props.code}
+        </Text>
       </If>
     </View>
   )

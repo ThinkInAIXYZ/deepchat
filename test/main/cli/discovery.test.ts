@@ -29,7 +29,14 @@ describe('CLI descriptor discovery', () => {
         homeDirectory: 'C:\\Users\\test',
         env: { APPDATA: 'D:\\Profiles' }
       })
-    ).toBe(path.join('D:\\Profiles', 'DeepChat'))
+    ).toBe('D:\\Profiles\\DeepChat')
+    expect(
+      resolveCliUserDataPath({
+        platform: 'win32',
+        homeDirectory: 'C:\\Users\\test',
+        env: {}
+      })
+    ).toBe('C:\\Users\\test\\AppData\\Roaming\\DeepChat')
     expect(
       resolveCliUserDataPath({
         env: { DEEPCHAT_E2E_USER_DATA_DIR: '  ./profile  ' },

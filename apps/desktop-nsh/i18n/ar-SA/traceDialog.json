@@ -26,7 +26,7 @@
   "requestUnavailable": "لا يوجد تتبّع للطلب",
   "requestUnavailableDesc": "ليس لهذه الرسالة تتبّع طلب محفوظ للمزوّد.",
   "manifestUnavailable": "لا يوجد بيان عرض",
-  "manifestUnavailableDesc": "ليس لهذه الرسالة بيان عرض محفوظ في الشريط (Tape).",
+  "manifestUnavailableDesc": "ليس لهذه الرسالة بيان عرض محفوظ في سجل التتبع.",
   "execution": {
     "empty": "لا توجد عمليات تنفيذ متداخلة",
     "emptyDesc": "لم تُسجَّل أي عملية أداة برمجية لهذا الطلب.",

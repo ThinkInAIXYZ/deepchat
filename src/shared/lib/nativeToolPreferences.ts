@@ -1,5 +1,5 @@
 const nativeNames: Readonly<Record<string, readonly string[]>> = {
-  process: ['exec_stop'],
+  exec_stop: ['process'],
   question: ['ask_user'],
   deepchat_question: ['ask_user'],
   cronjob: ['schedule'],

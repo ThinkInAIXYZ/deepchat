@@ -1,5 +1,3 @@
-#!/usr/bin/env node
-
 /**
  * Single-source i18n converter:
  * Reads `apps/desktop-nsh/i18n/<locale>/*.json` (24 locales) and emits

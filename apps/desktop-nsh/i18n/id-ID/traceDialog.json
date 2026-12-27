@@ -22,11 +22,11 @@
     "execution": "Audit eksekusi"
   },
   "empty": "Tidak ada diagnostik",
-  "emptyDesc": "Tidak ada jejak permintaan, manifes tampilan Tape, atau audit eksekusi bertingkat untuk pesan ini",
+  "emptyDesc": "Tidak ada jejak permintaan, manifes tampilan, atau audit eksekusi bertingkat untuk pesan ini",
   "requestUnavailable": "Tidak ada jejak permintaan",
   "requestUnavailableDesc": "Pesan ini tidak memiliki jejak permintaan penyedia yang tersimpan",
   "manifestUnavailable": "Tidak ada manifes tampilan",
-  "manifestUnavailableDesc": "Pesan ini tidak memiliki manifes tampilan Tape yang tersimpan",
+  "manifestUnavailableDesc": "Pesan ini tidak memiliki manifes tampilan yang tersimpan",
   "execution": {
     "empty": "Tidak ada eksekusi bertingkat",
     "emptyDesc": "Tidak ada operasi alat terprogram yang tercatat untuk permintaan ini",

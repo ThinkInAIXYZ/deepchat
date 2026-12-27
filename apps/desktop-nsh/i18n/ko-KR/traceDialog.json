@@ -22,11 +22,11 @@
     "execution": "실행 감사"
   },
   "empty": "진단 없음",
-  "emptyDesc": "이 메시지에는 요청 추적, Tape 보기 매니페스트 또는 중첩 실행 감사가 없습니다",
+  "emptyDesc": "이 메시지에는 요청 추적, 보기 매니페스트 또는 중첩 실행 감사가 없습니다",
   "requestUnavailable": "요청 추적 없음",
   "requestUnavailableDesc": "이 메시지에는 저장된 제공자 요청 추적이 없습니다",
   "manifestUnavailable": "보기 매니페스트 없음",
-  "manifestUnavailableDesc": "이 메시지에는 저장된 Tape 보기 매니페스트가 없습니다",
+  "manifestUnavailableDesc": "이 메시지에는 저장된 보기 매니페스트가 없습니다",
   "execution": {
     "empty": "중첩 실행 없음",
     "emptyDesc": "이 요청에 기록된 프로그래밍 방식의 도구 작업이 없습니다",

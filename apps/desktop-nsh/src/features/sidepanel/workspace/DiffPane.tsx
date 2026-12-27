@@ -22,8 +22,20 @@ export function DiffPane(props: DiffPaneProps) {
     return props.diff.unstaged || props.diff.staged || ''
   }
 
+  const hasInvalidRelativePath = () => {
+    const rel = props.diff?.relativePath?.trim()
+    return Boolean(rel && (rel.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(rel)))
+  }
+
+  const displayPath = () => {
+    const rel = props.diff?.relativePath?.trim()
+    if (rel && !hasInvalidRelativePath()) return rel
+    return props.filePath
+  }
+
   const effectiveError = () => {
     if (props.diffError) return props.diffError
+    if (hasInvalidRelativePath()) return tr('chat.workspace.git.loadFailed')
     if (!props.diff && props.hasGitChange) return tr('chat.workspace.git.loadFailed')
     return null
   }
@@ -76,18 +88,14 @@ export function DiffPane(props: DiffPaneProps) {
     >
       <If when={useStackedHeader()}>
         <View class="px-3 py-1.5 border-b border-border bg-card gap-1.5">
-          <Text class="text-xs text-muted-foreground truncate">
-            {props.diff?.relativePath ?? props.filePath}
-          </Text>
+          <Text class="text-xs text-muted-foreground truncate">{displayPath()}</Text>
           {renderControls()}
         </View>
       </If>
 
       <If when={!useStackedHeader()}>
         <View class="h-9 px-3 border-b border-border bg-card flex-row items-center justify-between gap-2">
-          <Text class="text-xs text-muted-foreground flex-1 min-w-0 truncate">
-            {props.diff?.relativePath ?? props.filePath}
-          </Text>
+          <Text class="text-xs text-muted-foreground flex-1 min-w-0 truncate">{displayPath()}</Text>
           {renderControls()}
         </View>
       </If>

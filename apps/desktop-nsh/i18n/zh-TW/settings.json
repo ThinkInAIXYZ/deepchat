@@ -109,7 +109,9 @@
     "defaultModel": {
       "title": "預設模型",
       "chatModel": "預設聊天模型"
-    }
+    },
+    "nativeMaterialEnabled": "原生毛玻璃與液態玻璃",
+    "nativeMaterialEnabledDesc": "為側邊欄、輸入框與彈出層啟用原生視窗毛玻璃與液態玻璃材質。關閉後切換為經典純色霧面介面。"
   },
   "notificationsHooks": {
     "title": "Hooks",

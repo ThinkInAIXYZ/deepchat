@@ -4,13 +4,13 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use futures_util::{SinkExt, StreamExt};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
+use std::time::{Duration, Instant};
+use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
 const DEFAULT_NAV_TIMEOUT_MS: u64 = 15_000;
@@ -19,6 +19,9 @@ const PREVIEW_INTERVAL_MS: u64 = 500;
 const MAX_PREVIEW_FRAME_BYTES: usize = 512 * 1024;
 const IMPORT_STAGE_TTL_MS: i64 = 5 * 60 * 1000;
 const CHROME_EPOCH_OFFSET_SECS: i64 = 11_644_473_600;
+const DESTROYED_TARGET_TTL_SECS: u64 = 60;
+const RECENT_WINDOW_OPEN_TTL_MS: u64 = 4_000;
+const REDACTED_VALUE: &str = "[redacted]";
 
 #[derive(Debug, Clone)]
 struct BrowserRuntime {
@@ -35,6 +38,15 @@ struct CdpConnection {
 }
 
 impl CdpConnection {
+    fn close(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        if let Ok(mut map) = self.pending.lock() {
+            for (_, resp_tx) in map.drain() {
+                let _ = resp_tx.send(Err("CDP connection closed".into()));
+            }
+        }
+    }
+
     async fn send_command(
         &self,
         method: &str,
@@ -80,10 +92,1109 @@ impl CdpConnection {
     }
 }
 
+// === B01: DOM-verified `yo_browser_type` snapshot & classification ===
+
+#[derive(Debug, Clone, Default)]
+struct TypeInputEvent {
+    input_type: String,
+    data: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+struct TypeBeforeSnapshot {
+    editable: bool,
+    tag: String,
+    kind: String, // "input" | "textarea" | "contenteditable"
+    input_type: String,
+    disabled: bool,
+    read_only: bool,
+    is_sensitive: bool,
+    cross_origin_frame: bool,
+    value: String,
+    sel_start: Option<usize>,
+    sel_end: Option<usize>,
+    max_length: Option<i64>,
+    bad_input: bool,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+struct TypeAfterSnapshot {
+    token_matched: bool,
+    connected: bool,
+    still_focused: bool,
+    value: String,
+    sel_start: Option<usize>,
+    sel_end: Option<usize>,
+    bad_input: bool,
+    input_fired: bool,
+    before_input_prevented: bool,
+    input_events: Vec<TypeInputEvent>,
+    value_at_input_capture: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TypeClassification {
+    ok: bool,
+    status: &'static str, // "written" | "not_written" | "partial" | "rewritten" | "unverifiable"
+    typed: usize,
+    requested_length: usize,
+    expected: Option<String>,
+    actual: Option<String>,
+    value_changed: bool,
+    page_modified: bool,
+    sensitive: bool,
+    whitespace_normalized: bool,
+    reason: Option<String>,
+    target_tag: String,
+}
+
+impl TypeClassification {
+    fn to_json(&self) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("ok".into(), json!(self.ok));
+        obj.insert("status".into(), json!(self.status));
+        obj.insert("typed".into(), json!(self.typed));
+        obj.insert("requestedLength".into(), json!(self.requested_length));
+        if let Some(ref exp) = self.expected {
+            obj.insert("expected".into(), json!(exp));
+        } else {
+            obj.insert("expected".into(), Value::Null);
+        }
+        if let Some(ref act) = self.actual {
+            obj.insert("actual".into(), json!(act));
+        } else {
+            obj.insert("actual".into(), Value::Null);
+        }
+        obj.insert("valueChanged".into(), json!(self.value_changed));
+        obj.insert("pageModified".into(), json!(self.page_modified));
+        obj.insert("sensitive".into(), json!(self.sensitive));
+        if self.sensitive {
+            obj.insert("redacted".into(), json!(true));
+        }
+        if self.whitespace_normalized {
+            obj.insert("whitespaceNormalized".into(), json!(true));
+        }
+        if let Some(ref reason) = self.reason {
+            obj.insert("reason".into(), json!(reason));
+        }
+        obj.insert("targetTag".into(), json!(self.target_tag));
+        Value::Object(obj)
+    }
+}
+
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+fn utf16_slice(s: &str, start: usize, end: usize) -> Option<String> {
+    let units: Vec<u16> = s.encode_utf16().collect();
+    if start > end || end > units.len() {
+        return None;
+    }
+    String::from_utf16(&units[start..end]).ok()
+}
+
+fn matches_with_optional_nbsp(expected: &str, actual: &str) -> bool {
+    if expected == actual {
+        return true;
+    }
+    let exp_chars: Vec<char> = expected.chars().collect();
+    let act_chars: Vec<char> = actual.chars().collect();
+    if exp_chars.len() != act_chars.len() {
+        return false;
+    }
+    exp_chars
+        .iter()
+        .zip(act_chars.iter())
+        .all(|(&e, &a)| e == a || (e == ' ' && a == '\u{00A0}') || (e == '\u{00A0}' && a == ' '))
+}
+
+fn starts_with_optional_nbsp(expected: &str, actual_prefix: &str, allow_nbsp: bool) -> bool {
+    if !allow_nbsp {
+        return expected.starts_with(actual_prefix);
+    }
+    let exp_chars: Vec<char> = expected.chars().collect();
+    let act_chars: Vec<char> = actual_prefix.chars().collect();
+    if act_chars.len() > exp_chars.len() {
+        return false;
+    }
+    exp_chars
+        .iter()
+        .zip(act_chars.iter())
+        .all(|(&e, &a)| e == a || (e == ' ' && a == '\u{00A0}') || (e == '\u{00A0}' && a == ' '))
+}
+
+fn extract_inserted_input_data(events: &[TypeInputEvent], is_multiline: bool) -> Option<String> {
+    let insert_events: Vec<&TypeInputEvent> = events
+        .iter()
+        .filter(|ev| ev.input_type.is_empty() || ev.input_type.starts_with("insert"))
+        .collect();
+    if insert_events.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    for ev in insert_events {
+        if let Some(ref data) = ev.data {
+            out.push_str(data);
+        } else if is_multiline
+            && matches!(
+                ev.input_type.as_str(),
+                "insertParagraph" | "insertLineBreak" | "insertText"
+            )
+        {
+            out.push('\n');
+        } else {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// Computes pure insertion diff when `after` preserves all characters of `before` (no deletions).
+/// Returns `None` if characters from `before` were deleted/replaced (prevents W17 false-positive
+/// suffix collisions like `"250"` -> `"100"` appearing to insert `"10"`).
+fn compute_pure_insertion_diff(before: &str, after: &str) -> Option<String> {
+    let b_chars: Vec<char> = before.chars().collect();
+    let a_chars: Vec<char> = after.chars().collect();
+    if a_chars.len() < b_chars.len() {
+        return None;
+    }
+    let mut lcp = 0usize;
+    while lcp < b_chars.len() && b_chars[lcp] == a_chars[lcp] {
+        lcp += 1;
+    }
+    let mut lcs = 0usize;
+    while lcs < b_chars.len() - lcp
+        && b_chars[b_chars.len() - 1 - lcs] == a_chars[a_chars.len() - 1 - lcs]
+    {
+        lcs += 1;
+    }
+    if lcp + lcs != b_chars.len() {
+        return None;
+    }
+    Some(a_chars[lcp..a_chars.len() - lcs].iter().collect())
+}
+
+fn classify_type_outcome(
+    requested_text: &str,
+    before: &TypeBeforeSnapshot,
+    after: Option<&TypeAfterSnapshot>,
+) -> TypeClassification {
+    let is_multiline = before.tag == "TEXTAREA" || before.kind == "contenteditable";
+    let expected_text = if is_multiline {
+        requested_text.replace("\r\n", "\n")
+    } else {
+        requested_text.to_string()
+    };
+    let requested_len = expected_text.chars().count();
+    let is_sensitive = before.is_sensitive;
+    let is_ce = before.kind == "contenteditable";
+
+    // Compute selection-aware prefix/suffix using UTF-16 code-unit offsets (matching JS selectionStart/End).
+    let before_utf16 = utf16_len(&before.value);
+    let sel_parts = match (before.sel_start, before.sel_end) {
+        (Some(start), Some(end)) if start <= end && end <= before_utf16 => {
+            match (
+                utf16_slice(&before.value, 0, start),
+                utf16_slice(&before.value, end, before_utf16),
+            ) {
+                (Some(prefix), Some(suffix)) => Some((start, end, prefix, suffix)),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+
+    let expected_full_raw = if let Some((_, _, ref prefix, ref suffix)) = sel_parts {
+        format!("{prefix}{expected_text}{suffix}")
+    } else if before.value.is_empty() {
+        expected_text.clone()
+    } else {
+        expected_text.clone()
+    };
+
+    let redact_opt = |val: Option<&str>| -> Option<String> {
+        if is_sensitive {
+            Some(REDACTED_VALUE.to_string())
+        } else {
+            val.map(String::from)
+        }
+    };
+
+    let make_res = |ok: bool,
+                    status: &'static str,
+                    typed: usize,
+                    actual_raw: Option<&str>,
+                    value_changed: bool,
+                    page_modified: bool,
+                    whitespace_normalized: bool,
+                    reason: Option<&str>| {
+        TypeClassification {
+            ok,
+            status,
+            typed,
+            requested_length: requested_len,
+            expected: redact_opt(Some(&expected_full_raw)),
+            actual: redact_opt(actual_raw),
+            value_changed,
+            page_modified,
+            sensitive: is_sensitive,
+            whitespace_normalized,
+            reason: reason.map(String::from),
+            target_tag: before.tag.clone(),
+        }
+    };
+
+    if before.cross_origin_frame {
+        return make_res(
+            false,
+            "unverifiable",
+            0,
+            None,
+            false,
+            false,
+            false,
+            Some("cross_origin_iframe"),
+        );
+    }
+
+    if before.disabled {
+        return make_res(
+            false,
+            "not_written",
+            0,
+            Some(&before.value),
+            false,
+            false,
+            false,
+            Some("disabled"),
+        );
+    }
+
+    if before.read_only {
+        return make_res(
+            false,
+            "not_written",
+            0,
+            Some(&before.value),
+            false,
+            false,
+            false,
+            Some("readonly"),
+        );
+    }
+
+    if requested_len == 0 {
+        let actual_ref = after.map(|a| a.value.as_str()).unwrap_or(&before.value);
+        return make_res(true, "written", 0, Some(actual_ref), false, false, false, None);
+    }
+
+    let Some(after) = after else {
+        return make_res(
+            false,
+            "unverifiable",
+            0,
+            None,
+            false,
+            false,
+            false,
+            Some("target_navigated_or_lost"),
+        );
+    };
+
+    if !after.token_matched {
+        return make_res(
+            false,
+            "unverifiable",
+            0,
+            None,
+            false,
+            false,
+            false,
+            Some("target_navigated_or_lost"),
+        );
+    }
+
+    if !after.connected {
+        return make_res(
+            false,
+            "unverifiable",
+            0,
+            None,
+            false,
+            false,
+            false,
+            Some("target_detached"),
+        );
+    }
+
+    if !after.still_focused {
+        return make_res(
+            false,
+            "unverifiable",
+            0,
+            Some(&after.value),
+            after.value != before.value,
+            false,
+            false,
+            Some("focus_moved"),
+        );
+    }
+
+    let value_changed = after.value != before.value;
+    let page_modified = after
+        .value_at_input_capture
+        .as_deref()
+        .is_some_and(|captured| captured != after.value);
+    let inserted_data = extract_inserted_input_data(&after.input_events, is_multiline);
+
+    if after.before_input_prevented && !after.input_fired {
+        if !value_changed {
+            return make_res(
+                false,
+                "not_written",
+                0,
+                Some(&after.value),
+                false,
+                false,
+                false,
+                Some("beforeinput_prevented"),
+            );
+        }
+        return make_res(
+            false,
+            "rewritten",
+            0,
+            Some(&after.value),
+            true,
+            true,
+            false,
+            Some("page_rewrote_value"),
+        );
+    }
+
+    // Branch A: Selection range known (`input[type=text|search|password|...]`, `textarea`, `contenteditable`).
+    if let Some((sel_start, sel_end, prefix, suffix)) = sel_parts {
+        let expected_full = format!("{prefix}{expected_text}{suffix}");
+        if after.value == expected_full {
+            if value_changed || after.input_fired {
+                return make_res(
+                    true,
+                    "written",
+                    requested_len,
+                    Some(&after.value),
+                    value_changed,
+                    false,
+                    false,
+                    None,
+                );
+            }
+            return make_res(
+                false,
+                "not_written",
+                0,
+                Some(&after.value),
+                false,
+                false,
+                false,
+                Some("unchanged_without_input"),
+            );
+        }
+
+        if is_ce
+            && matches_with_optional_nbsp(&expected_full, &after.value)
+            && (value_changed || after.input_fired)
+        {
+            return make_res(
+                true,
+                "written",
+                requested_len,
+                Some(&after.value),
+                value_changed,
+                false,
+                true,
+                None,
+            );
+        }
+
+        if !value_changed && !after.input_fired {
+            return make_res(
+                false,
+                "not_written",
+                0,
+                Some(&after.value),
+                false,
+                false,
+                false,
+                Some("unchanged_without_input"),
+            );
+        }
+
+        let after_chars: Vec<char> = after.value.chars().collect();
+        let prefix_chars_len = prefix.chars().count();
+        let suffix_chars_len = suffix.chars().count();
+        let affixes_match = if after_chars.len() >= prefix_chars_len + suffix_chars_len {
+            let after_prefix: String = after_chars[..prefix_chars_len].iter().collect();
+            let after_suffix: String =
+                after_chars[after_chars.len() - suffix_chars_len..].iter().collect();
+            let p_ok = after_prefix == prefix
+                || (is_ce && matches_with_optional_nbsp(&prefix, &after_prefix));
+            let s_ok = after_suffix == suffix
+                || (is_ce && matches_with_optional_nbsp(&suffix, &after_suffix));
+            p_ok && s_ok
+        } else {
+            false
+        };
+
+        if affixes_match {
+            let actual_inserted: String = after_chars
+                [prefix_chars_len..after_chars.len() - suffix_chars_len]
+                .iter()
+                .collect();
+            let inserted_chars = actual_inserted.chars().count();
+
+            if !value_changed {
+                if sel_start == sel_end {
+                    return make_res(
+                        false,
+                        "not_written",
+                        0,
+                        Some(&after.value),
+                        false,
+                        page_modified,
+                        false,
+                        Some("unchanged"),
+                    );
+                }
+                if inserted_data.as_deref() == Some(actual_inserted.as_str())
+                    && inserted_chars > 0
+                    && inserted_chars < requested_len
+                    && starts_with_optional_nbsp(&expected_text, &actual_inserted, is_ce)
+                {
+                    return make_res(
+                        false,
+                        "partial",
+                        inserted_chars,
+                        Some(&after.value),
+                        false,
+                        page_modified,
+                        false,
+                        Some("truncated"),
+                    );
+                }
+                if page_modified {
+                    return make_res(
+                        false,
+                        "rewritten",
+                        0,
+                        Some(&after.value),
+                        false,
+                        true,
+                        false,
+                        Some("page_rewrote_value"),
+                    );
+                }
+                return make_res(
+                    false,
+                    "not_written",
+                    0,
+                    Some(&after.value),
+                    false,
+                    false,
+                    false,
+                    Some("unchanged"),
+                );
+            }
+
+            // Here value_changed == true!
+            if inserted_chars == 0 {
+                // W19: selection deleted and page JS filtered out all inserted chars.
+                return make_res(
+                    false,
+                    "rewritten",
+                    0,
+                    Some(&after.value),
+                    true,
+                    true,
+                    false,
+                    Some("page_filtered_input"),
+                );
+            }
+
+            if actual_inserted == expected_text {
+                return make_res(
+                    true,
+                    "written",
+                    requested_len,
+                    Some(&after.value),
+                    true,
+                    false,
+                    false,
+                    None,
+                );
+            }
+
+            if is_ce && matches_with_optional_nbsp(&expected_text, &actual_inserted) {
+                return make_res(
+                    true,
+                    "written",
+                    requested_len,
+                    Some(&after.value),
+                    true,
+                    false,
+                    true,
+                    None,
+                );
+            }
+
+            if inserted_chars < requested_len
+                && starts_with_optional_nbsp(&expected_text, &actual_inserted, is_ce)
+            {
+                let max_len_hint = before
+                    .max_length
+                    .filter(|&m| m >= 0)
+                    .map(|_| "maxlength_or_truncated")
+                    .unwrap_or("truncated");
+                return make_res(
+                    false,
+                    "partial",
+                    inserted_chars,
+                    Some(&after.value),
+                    true,
+                    page_modified,
+                    false,
+                    Some(max_len_hint),
+                );
+            }
+
+            return make_res(
+                false,
+                "rewritten",
+                0,
+                Some(&after.value),
+                true,
+                true,
+                false,
+                Some("page_rewrote_value"),
+            );
+        }
+
+        // Prefix/suffix did not match: page JS rewrote value outside the selection.
+        return make_res(
+            false,
+            "rewritten",
+            0,
+            Some(&after.value),
+            value_changed,
+            true,
+            false,
+            Some("page_rewrote_value"),
+        );
+    }
+
+    // Branch B: Controls without selectionStart/selectionEnd (e.g. <input type="number">, <input type="email">).
+    if after.bad_input && (!value_changed || after.value.is_empty()) {
+        return make_res(
+            false,
+            "not_written",
+            0,
+            Some(&after.value),
+            value_changed,
+            false,
+            false,
+            Some("invalid_input_for_control"),
+        );
+    }
+
+    if !value_changed && !after.input_fired {
+        return make_res(
+            false,
+            "not_written",
+            0,
+            Some(&after.value),
+            false,
+            false,
+            false,
+            Some("rejected_by_control"),
+        );
+    }
+
+    if page_modified {
+        if after.value == expected_text && (before.value.is_empty() || value_changed) {
+            return make_res(
+                true,
+                "written",
+                requested_len,
+                Some(&after.value),
+                value_changed,
+                true,
+                false,
+                None,
+            );
+        }
+        return make_res(
+            false,
+            "rewritten",
+            0,
+            Some(&after.value),
+            value_changed,
+            true,
+            false,
+            Some("page_rewrote_value"),
+        );
+    }
+
+    if !value_changed {
+        if after.value == expected_text {
+            return make_res(
+                true,
+                "written",
+                requested_len,
+                Some(&after.value),
+                false,
+                false,
+                false,
+                None,
+            );
+        }
+        let after_len = after.value.chars().count();
+        if after_len > 0 && after_len < requested_len && expected_text.starts_with(&after.value) {
+            return make_res(
+                false,
+                "partial",
+                after_len,
+                Some(&after.value),
+                false,
+                false,
+                false,
+                Some("truncated"),
+            );
+        }
+        return make_res(
+            false,
+            "not_written",
+            0,
+            Some(&after.value),
+            false,
+            false,
+            false,
+            Some("unchanged"),
+        );
+    }
+
+    // value_changed == true && !page_modified
+    if after.value == expected_text {
+        return make_res(
+            true,
+            "written",
+            requested_len,
+            Some(&after.value),
+            true,
+            false,
+            false,
+            None,
+        );
+    }
+
+    if is_ce && matches_with_optional_nbsp(&expected_text, &after.value) {
+        return make_res(
+            true,
+            "written",
+            requested_len,
+            Some(&after.value),
+            true,
+            false,
+            true,
+            None,
+        );
+    }
+
+    if let Some(diff) = compute_pure_insertion_diff(&before.value, &after.value) {
+        if diff == expected_text {
+            return make_res(
+                true,
+                "written",
+                requested_len,
+                Some(&after.value),
+                true,
+                false,
+                false,
+                None,
+            );
+        }
+        if is_ce && matches_with_optional_nbsp(&expected_text, &diff) {
+            return make_res(
+                true,
+                "written",
+                requested_len,
+                Some(&after.value),
+                true,
+                false,
+                true,
+                None,
+            );
+        }
+        let diff_len = diff.chars().count();
+        if diff_len > 0
+            && diff_len < requested_len
+            && starts_with_optional_nbsp(&expected_text, &diff, is_ce)
+        {
+            return make_res(
+                false,
+                "partial",
+                diff_len,
+                Some(&after.value),
+                true,
+                false,
+                false,
+                Some("truncated"),
+            );
+        }
+    }
+
+    let after_len = after.value.chars().count();
+    if before.value.is_empty()
+        && after_len > 0
+        && after_len < requested_len
+        && starts_with_optional_nbsp(&expected_text, &after.value, is_ce)
+    {
+        return make_res(
+            false,
+            "partial",
+            after_len,
+            Some(&after.value),
+            true,
+            false,
+            false,
+            Some("truncated"),
+        );
+    }
+
+    make_res(
+        false,
+        "rewritten",
+        0,
+        Some(&after.value),
+        true,
+        true,
+        false,
+        Some("page_rewrote_value"),
+    )
+}
+
+// === B02 & B03: Target Ownership Graph ===
+
+#[derive(Debug, Default, Clone)]
+struct SessionTargets {
+    active_target_id: String,
+    owned_targets: HashSet<String>,
+    target_stack: Vec<String>,
+    opener_of: HashMap<String, String>,
+    popup_seq: u64,
+    destroying: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TargetCreatedAction {
+    Ignore,
+    CloseOrphan(String),
+    SwitchToPopup {
+        session_id: String,
+        new_target_id: String,
+        popup_seq: u64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TargetDestroyedAction {
+    Ignore,
+    BackgroundTargetRemoved { session_id: String },
+    FallbackToParent { session_id: String, target_id: String },
+    SessionLostAllTargets { session_id: String },
+}
+
+#[derive(Debug, Default)]
+struct TargetOwnershipGraph {
+    by_session: HashMap<String, SessionTargets>,
+    destroyed_targets: HashMap<String, Instant>,
+}
+
+impl TargetOwnershipGraph {
+    fn prune_destroyed(&mut self) {
+        let ttl = Duration::from_secs(DESTROYED_TARGET_TTL_SECS);
+        self.destroyed_targets
+            .retain(|_, ts| ts.elapsed() < ttl);
+    }
+
+    fn register_initial_target(&mut self, session_id: &str, target_id: &str) {
+        self.prune_destroyed();
+        self.destroyed_targets.remove(target_id);
+        let entry = self.by_session.entry(session_id.to_string()).or_default();
+        entry.destroying = false;
+        entry.active_target_id = target_id.to_string();
+        entry.owned_targets.insert(target_id.to_string());
+    }
+
+    fn is_known_owned_target(&self, target_id: &str) -> bool {
+        self.by_session.values().any(|st| {
+            !st.destroying && (st.active_target_id == target_id || st.owned_targets.contains(target_id))
+        })
+    }
+
+    fn find_session_by_owned_target(&self, target_id: &str) -> Option<String> {
+        self.by_session.iter().find_map(|(sid, st)| {
+            if !st.destroying
+                && (st.active_target_id == target_id || st.owned_targets.contains(target_id))
+            {
+                Some(sid.clone())
+            } else {
+                None
+            }
+        })
+    }
+
+    fn find_session_by_active_target(&self, target_id: &str) -> Option<String> {
+        self.by_session.iter().find_map(|(sid, st)| {
+            if !st.destroying && st.active_target_id == target_id {
+                Some(sid.clone())
+            } else {
+                None
+            }
+        })
+    }
+
+    fn active_target_of(&self, session_id: &str) -> Option<String> {
+        self.by_session
+            .get(session_id)
+            .filter(|st| !st.destroying && !st.active_target_id.is_empty())
+            .map(|st| st.active_target_id.clone())
+    }
+
+    fn popup_seq_of(&self, session_id: &str) -> u64 {
+        self.by_session
+            .get(session_id)
+            .map(|st| st.popup_seq)
+            .unwrap_or(0)
+    }
+
+    fn owned_targets_of(&self, session_id: &str) -> HashSet<String> {
+        self.by_session
+            .get(session_id)
+            .map(|st| st.owned_targets.clone())
+            .unwrap_or_default()
+    }
+
+    fn on_target_created(
+        &mut self,
+        target_id: &str,
+        opener_id: Option<&str>,
+        fallback_session_id: Option<&str>,
+    ) -> TargetCreatedAction {
+        if target_id.is_empty() {
+            return TargetCreatedAction::Ignore;
+        }
+        self.prune_destroyed();
+
+        if self.is_known_owned_target(target_id) {
+            return TargetCreatedAction::Ignore;
+        }
+
+        if let Some(oid) = opener_id {
+            let opener_is_destroying = self
+                .by_session
+                .values()
+                .any(|st| st.destroying && (st.active_target_id == oid || st.owned_targets.contains(oid)));
+            if self.destroyed_targets.contains_key(oid) || opener_is_destroying {
+                self.destroyed_targets
+                    .insert(target_id.to_string(), Instant::now());
+                return TargetCreatedAction::CloseOrphan(target_id.to_string());
+            }
+        }
+
+        let owner_sid = opener_id
+            .and_then(|oid| self.find_session_by_owned_target(oid))
+            .or_else(|| {
+                fallback_session_id.and_then(|sid| {
+                    self.by_session
+                        .get(sid)
+                        .filter(|st| !st.destroying)
+                        .map(|_| sid.to_string())
+                })
+            });
+
+        let Some(sid) = owner_sid else {
+            return TargetCreatedAction::Ignore;
+        };
+
+        let Some(entry) = self.by_session.get_mut(&sid) else {
+            return TargetCreatedAction::Ignore;
+        };
+        if entry.destroying {
+            self.destroyed_targets
+                .insert(target_id.to_string(), Instant::now());
+            return TargetCreatedAction::CloseOrphan(target_id.to_string());
+        }
+
+        if !entry.active_target_id.is_empty()
+            && entry.active_target_id != target_id
+            && entry.owned_targets.contains(&entry.active_target_id)
+        {
+            let prev = entry.active_target_id.clone();
+            entry.target_stack.retain(|id| id != &prev);
+            entry.target_stack.push(prev);
+        }
+        entry.owned_targets.insert(target_id.to_string());
+        if let Some(oid) = opener_id {
+            entry.opener_of.insert(target_id.to_string(), oid.to_string());
+        }
+        entry.active_target_id = target_id.to_string();
+        entry.popup_seq = entry.popup_seq.saturating_add(1);
+
+        TargetCreatedAction::SwitchToPopup {
+            session_id: sid,
+            new_target_id: target_id.to_string(),
+            popup_seq: entry.popup_seq,
+        }
+    }
+
+    fn on_target_destroyed(&mut self, target_id: &str) -> TargetDestroyedAction {
+        if target_id.is_empty() {
+            return TargetDestroyedAction::Ignore;
+        }
+        let owner_sid = self.by_session.iter().find_map(|(sid, st)| {
+            if st.active_target_id == target_id || st.owned_targets.contains(target_id) {
+                Some(sid.clone())
+            } else {
+                None
+            }
+        });
+
+        let Some(sid) = owner_sid else {
+            return TargetDestroyedAction::Ignore;
+        };
+        let Some(entry) = self.by_session.get_mut(&sid) else {
+            return TargetDestroyedAction::Ignore;
+        };
+
+        entry.owned_targets.remove(target_id);
+        entry.target_stack.retain(|id| id != target_id);
+        entry.opener_of.remove(target_id);
+
+        if entry.destroying {
+            return TargetDestroyedAction::Ignore;
+        }
+
+        if entry.active_target_id != target_id {
+            return TargetDestroyedAction::BackgroundTargetRemoved { session_id: sid };
+        }
+
+        while let Some(fallback_id) = entry.target_stack.pop() {
+            if entry.owned_targets.contains(&fallback_id) {
+                entry.active_target_id = fallback_id.clone();
+                return TargetDestroyedAction::FallbackToParent {
+                    session_id: sid,
+                    target_id: fallback_id,
+                };
+            }
+        }
+
+        entry.active_target_id.clear();
+        TargetDestroyedAction::SessionLostAllTargets { session_id: sid }
+    }
+
+    fn begin_destroy(&mut self, session_id: &str) -> Vec<String> {
+        self.prune_destroyed();
+        let Some(mut entry) = self.by_session.remove(session_id) else {
+            return Vec::new();
+        };
+        entry.destroying = true;
+
+        // Collect children before parents so closing order is cleanest.
+        let mut seen = HashSet::new();
+        let mut ordered = Vec::new();
+        if !entry.active_target_id.is_empty() && seen.insert(entry.active_target_id.clone()) {
+            ordered.push(entry.active_target_id.clone());
+        }
+        for id in entry.target_stack.iter().rev() {
+            if !id.is_empty() && seen.insert(id.clone()) {
+                ordered.push(id.clone());
+            }
+        }
+        for id in &entry.owned_targets {
+            if !id.is_empty() && seen.insert(id.clone()) {
+                ordered.push(id.clone());
+            }
+        }
+
+        let now = Instant::now();
+        for id in &ordered {
+            self.destroyed_targets.insert(id.clone(), now);
+        }
+        ordered
+    }
+}
+
+// === B04: Navigation Generation State Machine ===
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NavCommandKind {
+    Navigate,
+    Reload,
+    History,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NavOutcome {
+    Completed,
+    TimedOut,
+    Superseded,
+    Aborted,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NavEventEffect {
+    Ignored,
+    StateUpdated {
+        should_refresh_history_flags: bool,
+    },
+    LoadCompleted {
+        generation: u64,
+        settle_waiter: bool,
+        complete_reload_activity: bool,
+    },
+    LoadFailed {
+        generation: u64,
+        error_url: String,
+    },
+}
+
+#[derive(Debug, Clone, Default)]
+struct RefreshedMetadata {
+    url: Option<String>,
+    title: Option<String>,
+    ready_state: Option<String>,
+    can_go_back: Option<bool>,
+    can_go_forward: Option<bool>,
+    viewport: Option<(u32, u32)>,
+    mark_ready_if_complete: bool,
+}
+
 #[derive(Debug, Clone)]
 struct SessionSnapshot {
     page_id: String,
     target_id: String,
+    main_frame_id: Option<String>,
+    nav_generation: u64,
+    completed_generation: u64,
+    frame_loading: bool,
+    document_loading: bool,
+    cross_doc_committed: bool,
+    saw_commit: bool,
+    require_commit: bool,
+    pending_reload_gen: Option<u64>,
     url: String,
     title: Option<String>,
     favicon: Option<String>,
@@ -107,6 +1218,15 @@ impl SessionSnapshot {
         Self {
             page_id: String::new(),
             target_id: String::new(),
+            main_frame_id: None,
+            nav_generation: 0,
+            completed_generation: 0,
+            frame_loading: false,
+            document_loading: false,
+            cross_doc_committed: false,
+            saw_commit: false,
+            require_commit: false,
+            pending_reload_gen: None,
             url: String::new(),
             title: None,
             favicon: None,
@@ -123,6 +1243,307 @@ impl SessionSnapshot {
             created_at: now,
             updated_at: now,
         }
+    }
+
+    fn begin_navigation(&mut self, kind: NavCommandKind, tentative_url: Option<&str>) -> u64 {
+        self.nav_generation = self.nav_generation.saturating_add(1);
+        self.loading = true;
+        self.frame_loading = true;
+        self.document_loading = true;
+        self.cross_doc_committed = false;
+        self.saw_commit = false;
+        self.require_commit = true;
+        self.page_status = "loading".into();
+        self.title = None;
+        if let Some(u) = tentative_url {
+            self.url = u.to_string();
+        }
+        self.pending_reload_gen = if kind == NavCommandKind::Reload {
+            Some(self.nav_generation)
+        } else {
+            None
+        };
+        self.updated_at = now_ms();
+        self.nav_generation
+    }
+
+    fn on_target_switched(&mut self, new_target_id: &str, expected_url: Option<&str>) -> u64 {
+        self.nav_generation = self.nav_generation.saturating_add(1);
+        self.target_id = new_target_id.to_string();
+        self.main_frame_id = None;
+        self.title = None;
+        self.loading = false;
+        self.frame_loading = false;
+        self.document_loading = false;
+        self.cross_doc_committed = false;
+        self.saw_commit = false;
+        self.require_commit = false;
+        self.pending_reload_gen = None;
+        self.initialized = true;
+        self.page_status = "ready".into();
+        if let Some(u) = expected_url.filter(|s| !s.is_empty() && *s != "about:blank") {
+            self.url = u.to_string();
+        }
+        self.updated_at = now_ms();
+        self.nav_generation
+    }
+
+    fn on_frame_started_loading(
+        &mut self,
+        target_id: &str,
+        frame_id: Option<&str>,
+    ) -> NavEventEffect {
+        if self.target_id != target_id {
+            return NavEventEffect::Ignored;
+        }
+        if let (Some(main), Some(fid)) = (self.main_frame_id.as_deref(), frame_id) {
+            if main != fid {
+                return NavEventEffect::Ignored;
+            }
+        }
+        self.loading = true;
+        self.frame_loading = true;
+        self.page_status = "loading".into();
+        self.updated_at = now_ms();
+        NavEventEffect::StateUpdated {
+            should_refresh_history_flags: false,
+        }
+    }
+
+    fn on_frame_navigated(
+        &mut self,
+        target_id: &str,
+        frame_id: Option<&str>,
+        is_subframe: bool,
+        url: &str,
+        unreachable_url: Option<&str>,
+        nav_type: Option<&str>,
+    ) -> NavEventEffect {
+        if self.target_id != target_id || is_subframe {
+            return NavEventEffect::Ignored;
+        }
+        if let Some(fid) = frame_id.filter(|s| !s.is_empty()) {
+            self.main_frame_id = Some(fid.to_string());
+        }
+
+        let is_error = unreachable_url.is_some() || url.starts_with("chrome-error://");
+        if is_error {
+            let err_url = unreachable_url.unwrap_or(url).to_string();
+            self.url = err_url.clone();
+            self.saw_commit = true;
+            self.loading = false;
+            self.frame_loading = false;
+            self.document_loading = false;
+            self.cross_doc_committed = false;
+            self.require_commit = false;
+            self.page_status = "error".into();
+            self.pending_reload_gen = None;
+            self.completed_generation = self.nav_generation;
+            self.updated_at = now_ms();
+            return NavEventEffect::LoadFailed {
+                generation: self.nav_generation,
+                error_url: err_url,
+            };
+        }
+
+        if !url.is_empty() {
+            self.url = url.to_string();
+        }
+        self.saw_commit = true;
+
+        if nav_type == Some("BackForwardCacheRestore") {
+            self.loading = false;
+            self.frame_loading = false;
+            self.document_loading = false;
+            self.cross_doc_committed = false;
+            self.require_commit = false;
+            self.page_status = "ready".into();
+            self.completed_generation = self.nav_generation;
+            let complete_reload = self.pending_reload_gen.take() == Some(self.nav_generation);
+            self.updated_at = now_ms();
+            return NavEventEffect::LoadCompleted {
+                generation: self.nav_generation,
+                settle_waiter: true,
+                complete_reload_activity: complete_reload,
+            };
+        }
+
+        // Cross-document commit: if unsolicited (link click / script nav), bump generation.
+        if !self.loading {
+            self.nav_generation = self.nav_generation.saturating_add(1);
+            self.require_commit = false;
+        }
+        self.title = None;
+        self.loading = true;
+        self.frame_loading = true;
+        self.document_loading = true;
+        self.cross_doc_committed = true;
+        self.page_status = "loading".into();
+        self.updated_at = now_ms();
+        NavEventEffect::StateUpdated {
+            should_refresh_history_flags: true,
+        }
+    }
+
+    fn on_navigated_within_document(
+        &mut self,
+        target_id: &str,
+        frame_id: Option<&str>,
+        url: &str,
+    ) -> NavEventEffect {
+        if self.target_id != target_id {
+            return NavEventEffect::Ignored;
+        }
+        if let (Some(main), Some(fid)) = (self.main_frame_id.as_deref(), frame_id) {
+            if main != fid {
+                return NavEventEffect::Ignored;
+            }
+        }
+        if !url.is_empty() {
+            self.url = url.to_string();
+        }
+        self.saw_commit = true;
+        self.updated_at = now_ms();
+
+        // If a cross-document load is actively streaming resources (W11), keep loading=true.
+        if self.cross_doc_committed {
+            return NavEventEffect::StateUpdated {
+                should_refresh_history_flags: true,
+            };
+        }
+
+        // Same-document SPA navigation (pushState/popstate/hash): bump generation if not already in-flight.
+        if !self.loading {
+            self.nav_generation = self.nav_generation.saturating_add(1);
+        }
+        self.loading = false;
+        self.frame_loading = false;
+        self.document_loading = false;
+        self.require_commit = false;
+        if self.page_status != "error" {
+            self.page_status = "ready".into();
+        }
+        self.completed_generation = self.nav_generation;
+        self.updated_at = now_ms();
+        NavEventEffect::LoadCompleted {
+            generation: self.nav_generation,
+            settle_waiter: true,
+            complete_reload_activity: false,
+        }
+    }
+
+    fn on_dom_content_event_fired(&mut self, target_id: &str) -> NavEventEffect {
+        if self.target_id != target_id {
+            return NavEventEffect::Ignored;
+        }
+        // Keep loading=true until loadEventFired / frameStoppedLoading so slow images/subresources
+        // are not falsely reported complete.
+        NavEventEffect::Ignored
+    }
+
+    fn on_load_or_stop(
+        &mut self,
+        target_id: &str,
+        frame_id: Option<&str>,
+        is_frame_stopped: bool,
+    ) -> NavEventEffect {
+        if self.target_id != target_id {
+            return NavEventEffect::Ignored;
+        }
+        if is_frame_stopped {
+            if let (Some(main), Some(fid)) = (self.main_frame_id.as_deref(), frame_id) {
+                if main != fid {
+                    return NavEventEffect::Ignored;
+                }
+            }
+        }
+        // Ignore stale stop/load from previous document before new navigation commits.
+        if self.require_commit && !self.saw_commit {
+            return NavEventEffect::Ignored;
+        }
+        // Deduplicate back-to-back loadEventFired + frameStoppedLoading for same generation.
+        if !self.loading && self.completed_generation == self.nav_generation && self.nav_generation > 0 {
+            return NavEventEffect::Ignored;
+        }
+
+        self.loading = false;
+        self.frame_loading = false;
+        self.document_loading = false;
+        self.cross_doc_committed = false;
+        self.require_commit = false;
+        if self.page_status != "error" {
+            self.page_status = "ready".into();
+        }
+        self.completed_generation = self.nav_generation;
+        let complete_reload = self.pending_reload_gen.take() == Some(self.nav_generation);
+        self.updated_at = now_ms();
+        NavEventEffect::LoadCompleted {
+            generation: self.nav_generation,
+            settle_waiter: true,
+            complete_reload_activity: complete_reload,
+        }
+    }
+
+    fn on_stop_loading(&mut self) -> (u64, bool) {
+        let had_pending_reload = self.pending_reload_gen.take().is_some();
+        self.nav_generation = self.nav_generation.saturating_add(1);
+        self.loading = false;
+        self.frame_loading = false;
+        self.document_loading = false;
+        self.cross_doc_committed = false;
+        self.require_commit = false;
+        if self.page_status == "loading" {
+            self.page_status = "ready".into();
+        }
+        self.completed_generation = self.nav_generation;
+        self.updated_at = now_ms();
+        (self.nav_generation, had_pending_reload)
+    }
+
+    /// Applies refreshed DOM/history metadata ONLY if both `target_id` and `nav_generation` still match.
+    fn apply_refreshed_metadata(
+        &mut self,
+        expected_target_id: &str,
+        expected_generation: u64,
+        meta: RefreshedMetadata,
+    ) -> bool {
+        if self.target_id != expected_target_id || self.nav_generation != expected_generation {
+            return false;
+        }
+        if let Some(back) = meta.can_go_back {
+            self.can_go_back = back;
+        }
+        if let Some(fwd) = meta.can_go_forward {
+            self.can_go_forward = fwd;
+        }
+        if let Some(url) = meta.url {
+            if !url.is_empty() && (!url.starts_with("chrome-error://") || self.page_status == "error")
+            {
+                self.url = url;
+            }
+        }
+        if let Some(title) = meta.title {
+            self.title = if title.is_empty() { None } else { Some(title) };
+        }
+        if let Some((w, h)) = meta.viewport {
+            if w > 0 && h > 0 {
+                self.viewport_width = w.clamp(1, 1920);
+                self.viewport_height = h.clamp(1, 1200);
+            }
+        }
+        if meta.mark_ready_if_complete && meta.ready_state.as_deref() == Some("complete") {
+            self.loading = false;
+            self.frame_loading = false;
+            self.document_loading = false;
+            self.cross_doc_committed = false;
+            self.require_commit = false;
+            if self.page_status != "error" {
+                self.page_status = "ready".into();
+            }
+            self.completed_generation = self.nav_generation;
+        }
+        self.updated_at = now_ms();
+        true
     }
 
     fn to_status_json(&self) -> Value {
@@ -169,12 +1590,1191 @@ impl SessionSnapshot {
     }
 }
 
+struct NavWaiterEntry {
+    generation: u64,
+    target_id: String,
+    tx: Option<oneshot::Sender<NavOutcome>>,
+}
+
 struct BrowserSession {
+    session_id: String,
     state: Arc<Mutex<SessionSnapshot>>,
-    cdp: Option<CdpConnection>,
-    preview_stop: Option<oneshot::Sender<()>>,
-    preview_run_id: Option<String>,
+    cdp: Mutex<Option<CdpConnection>>,
+    nav_waiter: Mutex<Option<NavWaiterEntry>>,
+    preview_stop: Mutex<Option<oneshot::Sender<()>>>,
+    preview_run_id: Mutex<Option<String>>,
     preview_sequence: Arc<AtomicU64>,
+    switching_lock: AsyncMutex<()>,
+    switching_inflight: AtomicUsize,
+    switching_notify: Notify,
+}
+
+impl BrowserSession {
+    fn new(session_id: String, snap: SessionSnapshot) -> Self {
+        Self {
+            session_id,
+            state: Arc::new(Mutex::new(snap)),
+            cdp: Mutex::new(None),
+            nav_waiter: Mutex::new(None),
+            preview_stop: Mutex::new(None),
+            preview_run_id: Mutex::new(None),
+            preview_sequence: Arc::new(AtomicU64::new(0)),
+            switching_lock: AsyncMutex::new(()),
+            switching_inflight: AtomicUsize::new(0),
+            switching_notify: Notify::new(),
+        }
+    }
+
+    fn current_cdp(&self) -> Option<CdpConnection> {
+        self.cdp
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|c| c.alive.load(Ordering::SeqCst))
+    }
+
+    fn set_nav_waiter(&self, generation: u64, target_id: String) -> oneshot::Receiver<NavOutcome> {
+        let (tx, rx) = oneshot::channel();
+        if let Ok(mut guard) = self.nav_waiter.lock() {
+            if let Some(mut prev) = guard.take() {
+                if let Some(prev_tx) = prev.tx.take() {
+                    let _ = prev_tx.send(NavOutcome::Superseded);
+                }
+            }
+            *guard = Some(NavWaiterEntry {
+                generation,
+                target_id,
+                tx: Some(tx),
+            });
+        }
+        rx
+    }
+
+    fn settle_nav_waiter(&self, expected_target_id: Option<&str>, expected_gen: Option<u64>, outcome: NavOutcome) {
+        if let Ok(mut guard) = self.nav_waiter.lock() {
+            let matches = match guard.as_ref() {
+                Some(entry) => {
+                    expected_target_id.is_none_or(|tid| entry.target_id == tid)
+                        && expected_gen.is_none_or(|g| entry.generation == g)
+                }
+                None => false,
+            };
+            if matches {
+                if let Some(mut entry) = guard.take() {
+                    if let Some(tx) = entry.tx.take() {
+                        let _ = tx.send(outcome);
+                    }
+                }
+            }
+        }
+    }
+
+    async fn wait_for_switching_idle(&self, timeout_ms: u64) {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        while self.switching_inflight.load(Ordering::SeqCst) > 0 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let notified = self.switching_notify.notified();
+            if self.switching_inflight.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            let _ = tokio::time::timeout(remaining, notified).await;
+        }
+    }
+}
+
+struct SwitchingInflightGuard {
+    sess: Arc<BrowserSession>,
+}
+
+impl Drop for SwitchingInflightGuard {
+    fn drop(&mut self) {
+        self.sess.switching_inflight.fetch_sub(1, Ordering::SeqCst);
+        self.sess.switching_notify.notify_waiters();
+    }
+}
+
+#[derive(Debug, Clone)]
+struct RecentWindowOpen {
+    session_id: String,
+    url: String,
+    created_at: Instant,
+}
+
+#[derive(Default)]
+struct BrowserRegistry {
+    sessions: HashMap<String, Arc<BrowserSession>>,
+    ownership: TargetOwnershipGraph,
+    recent_window_opens: Vec<RecentWindowOpen>,
+    creating_isolated_target_count: usize,
+}
+
+impl BrowserRegistry {
+    fn prune_recent_window_opens(&mut self) {
+        let ttl = Duration::from_millis(RECENT_WINDOW_OPEN_TTL_MS);
+        self.recent_window_opens
+            .retain(|entry| entry.created_at.elapsed() < ttl);
+    }
+
+    fn record_window_open(&mut self, session_id: String, url: String) {
+        self.prune_recent_window_opens();
+        self.recent_window_opens.push(RecentWindowOpen {
+            session_id,
+            url,
+            created_at: Instant::now(),
+        });
+    }
+
+    fn has_recent_window_open(&mut self, session_id: &str) -> bool {
+        self.prune_recent_window_opens();
+        self.recent_window_opens
+            .iter()
+            .any(|e| e.session_id == session_id)
+    }
+
+    fn consume_matching_window_open(
+        &mut self,
+        target_url: &str,
+        restrict_session: Option<&str>,
+    ) -> Option<RecentWindowOpen> {
+        self.prune_recent_window_opens();
+        let idx = self.recent_window_opens.iter().position(|entry| {
+            if let Some(sid) = restrict_session {
+                if entry.session_id != sid {
+                    return false;
+                }
+            }
+            if target_url.is_empty() || target_url == "about:blank" {
+                return entry.created_at.elapsed() <= Duration::from_millis(2_000);
+            }
+            entry.url == target_url
+                || target_url.starts_with(&entry.url)
+                || entry.url.starts_with(target_url)
+        })?;
+        Some(self.recent_window_opens.remove(idx))
+    }
+}
+
+struct BrowserShared {
+    ctx: Arc<CoreRuntimeContext>,
+    runtime: Mutex<Option<BrowserRuntime>>,
+    browser_cdp: AsyncMutex<Option<(u16, CdpConnection)>>,
+    registry: Mutex<BrowserRegistry>,
+}
+
+struct CreatingTargetGuard {
+    shared: Arc<BrowserShared>,
+}
+
+impl Drop for CreatingTargetGuard {
+    fn drop(&mut self) {
+        if let Ok(mut reg) = self.shared.registry.lock() {
+            reg.creating_isolated_target_count =
+                reg.creating_isolated_target_count.saturating_sub(1);
+        }
+    }
+}
+
+impl BrowserShared {
+    fn debug_port(&self) -> Option<u16> {
+        self.runtime
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|r| r.debug_port))
+    }
+
+    fn emit_status_changed(&self, session_id: &str, reason: &str, status: Option<Value>) {
+        let visible = status
+            .as_ref()
+            .and_then(|s| s.get("visible"))
+            .and_then(Value::as_bool);
+        let mut payload = json!({
+            "sessionId": session_id,
+            "reason": reason,
+            "windowId": 1,
+            "status": status.unwrap_or(Value::Null),
+            "version": now_ms(),
+        });
+        if let Some(vis) = visible {
+            payload["visible"] = json!(vis);
+        }
+        self.ctx.emit("browser.status.changed", payload);
+    }
+
+    fn emit_activity(
+        &self,
+        session_id: &str,
+        page_id: Option<&str>,
+        kind: &str,
+        action: &str,
+        phase: &str,
+        extra: Option<Value>,
+    ) {
+        let mut payload = json!({
+            "id": format!("bact-{}", uuid::Uuid::new_v4()),
+            "sessionId": session_id,
+            "windowId": 1,
+            "kind": kind,
+            "action": action,
+            "phase": phase,
+            "timestamp": now_ms(),
+        });
+        if let Some(pid) = page_id.filter(|s| !s.is_empty()) {
+            payload["pageId"] = json!(pid);
+        }
+        if let Some(Value::Object(map)) = extra {
+            if let Some(obj) = payload.as_object_mut() {
+                for (k, v) in map {
+                    obj.insert(k, v);
+                }
+            }
+        }
+        self.ctx.emit("browser.activity.changed", payload);
+    }
+
+    fn is_session_current(&self, sess: &Arc<BrowserSession>) -> bool {
+        self.registry
+            .lock()
+            .ok()
+            .and_then(|reg| reg.sessions.get(&sess.session_id).cloned())
+            .is_some_and(|cur| Arc::ptr_eq(&cur, sess))
+    }
+
+    async fn close_target_best_effort(&self, target_id: &str) {
+        if target_id.is_empty() {
+            return;
+        }
+        let browser_conn = {
+            let guard = self.browser_cdp.lock().await;
+            guard
+                .as_ref()
+                .filter(|(_, c)| c.alive.load(Ordering::SeqCst))
+                .map(|(_, c)| c.clone())
+        };
+        let mut closed_via_cdp = false;
+        if let Some(conn) = browser_conn {
+            if conn
+                .send_command("Target.closeTarget", json!({ "targetId": target_id }), 2_000)
+                .await
+                .is_ok()
+            {
+                closed_via_cdp = true;
+            }
+        }
+        if !closed_via_cdp {
+            if let Some(port) = self.debug_port() {
+                let client = reqwest::Client::builder()
+                    .no_proxy()
+                    .timeout(Duration::from_secs(2))
+                    .build()
+                    .unwrap_or_default();
+                let url = format!("http://127.0.0.1:{port}/json/close/{target_id}");
+                let _ = client.get(&url).send().await;
+            }
+        }
+    }
+
+    async fn ensure_browser_cdp(self: &Arc<Self>, port: u16) -> Option<CdpConnection> {
+        {
+            let guard = self.browser_cdp.lock().await;
+            if let Some((p, ref conn)) = *guard {
+                if p == port && conn.alive.load(Ordering::SeqCst) {
+                    return Some(conn.clone());
+                }
+            }
+        }
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap_or_default();
+        let version_url = format!("http://127.0.0.1:{port}/json/version");
+        let version: Value = client.get(&version_url).send().await.ok()?.json().await.ok()?;
+        let ws_url = version
+            .get("webSocketDebuggerUrl")
+            .and_then(Value::as_str)?
+            .to_string();
+        if ws_url.is_empty() {
+            return None;
+        }
+
+        let (ws_stream, _) = tokio_tungstenite::connect_async(&ws_url).await.ok()?;
+        let (mut write, mut read) = ws_stream.split();
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let alive = Arc::new(AtomicBool::new(true));
+
+        let alive_writer = Arc::clone(&alive);
+        tokio::spawn(async move {
+            while let Some(msg) = rx.recv().await {
+                if write.send(Message::Text(msg.into())).await.is_err() {
+                    break;
+                }
+            }
+            alive_writer.store(false, Ordering::SeqCst);
+        });
+
+        let pending_reader = Arc::clone(&pending);
+        let alive_reader = Arc::clone(&alive);
+        let shared_reader = Arc::clone(self);
+        tokio::spawn(async move {
+            while let Some(frame) = read.next().await {
+                let text = match frame {
+                    Ok(Message::Text(t)) => t.to_string(),
+                    Ok(Message::Binary(b)) => match String::from_utf8(b.to_vec()) {
+                        Ok(s) => s,
+                        Err(_) => continue,
+                    },
+                    Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => continue,
+                    Ok(Message::Close(_)) | Err(_) => break,
+                    _ => continue,
+                };
+                let Ok(val) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                if let Some(id) = val.get("id").and_then(Value::as_u64) {
+                    let tx_opt = pending_reader.lock().ok().and_then(|mut g| g.remove(&id));
+                    if let Some(resp_tx) = tx_opt {
+                        if let Some(err) = val.get("error") {
+                            let msg = err
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or("CDP protocol error")
+                                .to_string();
+                            let _ = resp_tx.send(Err(msg));
+                        } else {
+                            let _ = resp_tx.send(Ok(val.get("result").cloned().unwrap_or(json!({}))));
+                        }
+                    }
+                    continue;
+                }
+                let Some(method) = val.get("method").and_then(Value::as_str) else {
+                    continue;
+                };
+                let params = val.get("params").unwrap_or(&Value::Null);
+                shared_reader.handle_browser_cdp_event(method, params);
+            }
+            alive_reader.store(false, Ordering::SeqCst);
+            if let Ok(mut map) = pending_reader.lock() {
+                for (_, resp_tx) in map.drain() {
+                    let _ = resp_tx.send(Err("Browser CDP connection closed".into()));
+                }
+            }
+        });
+
+        let conn = CdpConnection {
+            tx,
+            pending,
+            next_id: Arc::new(AtomicU64::new(1)),
+            alive,
+        };
+        let _ = conn
+            .send_command("Target.setDiscoverTargets", json!({ "discover": true }), 3_000)
+            .await;
+
+        {
+            let mut guard = self.browser_cdp.lock().await;
+            if let Some((_, old)) = guard.replace((port, conn.clone())) {
+                old.close();
+            }
+        }
+        Some(conn)
+    }
+
+    fn handle_browser_cdp_event(self: &Arc<Self>, method: &str, params: &Value) {
+        match method {
+            "Target.targetCreated" => {
+                let Some(info) = params.get("targetInfo") else {
+                    return;
+                };
+                if info.get("type").and_then(Value::as_str) != Some("page") {
+                    return;
+                }
+                let target_id = info.get("targetId").and_then(Value::as_str).unwrap_or("");
+                if target_id.is_empty() {
+                    return;
+                }
+                let opener_id = info
+                    .get("openerId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
+                let raw_url = info.get("url").and_then(Value::as_str).unwrap_or("");
+
+                let (action, expected_url, switch_sess) = {
+                    let Ok(mut reg) = self.registry.lock() else {
+                        return;
+                    };
+                    if reg.ownership.is_known_owned_target(target_id) {
+                        return;
+                    }
+                    let mut exp_url = raw_url.to_string();
+                    let mut fallback_sid: Option<String> = None;
+
+                    if let Some(oid) = opener_id {
+                        if let Some(owner_sid) = reg.ownership.find_session_by_owned_target(oid) {
+                            if let Some(matched) =
+                                reg.consume_matching_window_open(raw_url, Some(&owner_sid))
+                            {
+                                if exp_url.is_empty() || exp_url == "about:blank" {
+                                    exp_url = matched.url;
+                                }
+                            }
+                        }
+                    } else if reg.creating_isolated_target_count == 0 {
+                        if let Some(matched) = reg.consume_matching_window_open(raw_url, None) {
+                            fallback_sid = Some(matched.session_id);
+                            if exp_url.is_empty() || exp_url == "about:blank" {
+                                exp_url = matched.url;
+                            }
+                        }
+                    }
+
+                    let act = reg.ownership.on_target_created(
+                        target_id,
+                        opener_id,
+                        fallback_sid.as_deref(),
+                    );
+                    let sess_opt = match &act {
+                        TargetCreatedAction::SwitchToPopup { session_id, .. } => {
+                            let s = reg.sessions.get(session_id).cloned();
+                            if let Some(ref sess) = s {
+                                sess.switching_inflight.fetch_add(1, Ordering::SeqCst);
+                            }
+                            s
+                        }
+                        _ => None,
+                    };
+                    (act, exp_url, sess_opt)
+                };
+
+                match action {
+                    TargetCreatedAction::Ignore => {}
+                    TargetCreatedAction::CloseOrphan(orphan_id) => {
+                        let shared = Arc::clone(self);
+                        tokio::spawn(async move {
+                            shared.close_target_best_effort(&orphan_id).await;
+                        });
+                    }
+                    TargetCreatedAction::SwitchToPopup { new_target_id, .. } => {
+                        if let Some(sess) = switch_sess {
+                            let shared = Arc::clone(self);
+                            tokio::spawn(async move {
+                                let _guard = SwitchingInflightGuard {
+                                    sess: Arc::clone(&sess),
+                                };
+                                shared
+                                    .switch_session_to_target(
+                                        sess,
+                                        new_target_id,
+                                        Some(expected_url),
+                                        true,
+                                    )
+                                    .await;
+                            });
+                        }
+                    }
+                }
+            }
+            "Target.targetInfoChanged" => {
+                let Some(info) = params.get("targetInfo") else {
+                    return;
+                };
+                if info.get("type").and_then(Value::as_str) != Some("page") {
+                    return;
+                }
+                let target_id = info.get("targetId").and_then(Value::as_str).unwrap_or("");
+                let url = info.get("url").and_then(Value::as_str).unwrap_or("");
+                let title = info.get("title").and_then(Value::as_str);
+                if target_id.is_empty() || url.starts_with("chrome-error://") {
+                    return;
+                }
+
+                let refresh_args = {
+                    let Ok(reg) = self.registry.lock() else {
+                        return;
+                    };
+                    let Some(sid) = reg.ownership.find_session_by_active_target(target_id) else {
+                        return;
+                    };
+                    let Some(sess) = reg.sessions.get(&sid).cloned() else {
+                        return;
+                    };
+                    let cdp = sess.current_cdp();
+                    let snap_check = sess.state.lock().ok().and_then(|snap| {
+                        if snap.target_id != target_id
+                            || snap.loading
+                            || snap.page_status == "error"
+                        {
+                            return None;
+                        }
+                        let changed = title.is_some_and(|t| snap.title.as_deref() != Some(t));
+                        if changed {
+                            Some(snap.nav_generation)
+                        } else {
+                            None
+                        }
+                    });
+                    match (cdp, snap_check) {
+                        (Some(c), Some(nav_gen)) => Some((sess, c, target_id.to_string(), nav_gen)),
+                        _ => None,
+                    }
+                };
+
+                if let Some((sess, cdp, tid, nav_gen)) = refresh_args {
+                    let shared = Arc::clone(self);
+                    tokio::spawn(async move {
+                        shared
+                            .refresh_and_emit_for_generation(&sess, &cdp, &tid, nav_gen, false)
+                            .await;
+                    });
+                }
+            }
+            "Target.targetDestroyed" => {
+                let target_id = params.get("targetId").and_then(Value::as_str).unwrap_or("");
+                if target_id.is_empty() {
+                    return;
+                }
+                self.handle_target_destroyed(target_id);
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_target_destroyed(self: &Arc<Self>, target_id: &str) {
+        let (action, sess_opt) = {
+            let Ok(mut reg) = self.registry.lock() else {
+                return;
+            };
+            let act = reg.ownership.on_target_destroyed(target_id);
+            let sess = match &act {
+                TargetDestroyedAction::FallbackToParent { session_id, .. } => {
+                    let s = reg.sessions.get(session_id).cloned();
+                    if let Some(ref sess) = s {
+                        sess.switching_inflight.fetch_add(1, Ordering::SeqCst);
+                    }
+                    s
+                }
+                TargetDestroyedAction::SessionLostAllTargets { session_id } => {
+                    reg.sessions.get(session_id).cloned()
+                }
+                _ => None,
+            };
+            (act, sess)
+        };
+
+        match action {
+            TargetDestroyedAction::Ignore | TargetDestroyedAction::BackgroundTargetRemoved { .. } => {}
+            TargetDestroyedAction::FallbackToParent { target_id: fallback_id, .. } => {
+                if let Some(sess) = sess_opt {
+                    let shared = Arc::clone(self);
+                    tokio::spawn(async move {
+                        let _guard = SwitchingInflightGuard {
+                            sess: Arc::clone(&sess),
+                        };
+                        shared
+                            .switch_session_to_target(sess, fallback_id, None, false)
+                            .await;
+                    });
+                }
+            }
+            TargetDestroyedAction::SessionLostAllTargets { session_id } => {
+                if let Some(sess) = sess_opt {
+                    if let Ok(mut cdp_slot) = sess.cdp.lock() {
+                        if let Some(old) = cdp_slot.take() {
+                            old.close();
+                        }
+                    }
+                    sess.settle_nav_waiter(None, None, NavOutcome::Aborted);
+                    if let Ok(mut snap) = sess.state.lock() {
+                        snap.target_id.clear();
+                        snap.main_frame_id = None;
+                        snap.initialized = false;
+                        snap.loading = false;
+                        snap.frame_loading = false;
+                        snap.document_loading = false;
+                        snap.cross_doc_committed = false;
+                        snap.page_status = "closed".into();
+                        snap.updated_at = now_ms();
+                    }
+                }
+                self.emit_status_changed(&session_id, "closed", None);
+            }
+        }
+    }
+
+    async fn resolve_target_ws_url(&self, port: u16, target_id: &str) -> String {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap_or_default();
+        let list_url = format!("http://127.0.0.1:{port}/json/list");
+        let deadline = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < deadline {
+            if let Ok(resp) = client.get(&list_url).send().await {
+                if let Ok(items) = resp.json::<Vec<Value>>().await {
+                    for item in items {
+                        if item.get("id").and_then(Value::as_str) == Some(target_id) {
+                            if let Some(ws) = item
+                                .get("webSocketDebuggerUrl")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                            {
+                                return ws.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        format!("ws://127.0.0.1:{port}/devtools/page/{target_id}")
+    }
+
+    async fn connect_page_cdp_ws(
+        self: &Arc<Self>,
+        sess: Arc<BrowserSession>,
+        target_id: String,
+        ws_url: &str,
+    ) -> Result<CdpConnection, String> {
+        let (ws_stream, _) = tokio_tungstenite::connect_async(ws_url)
+            .await
+            .map_err(|e| format!("failed connecting CDP WebSocket {ws_url}: {e}"))?;
+        let (mut write, mut read) = ws_stream.split();
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let alive = Arc::new(AtomicBool::new(true));
+
+        let alive_writer = Arc::clone(&alive);
+        tokio::spawn(async move {
+            while let Some(msg) = rx.recv().await {
+                if write.send(Message::Text(msg.into())).await.is_err() {
+                    break;
+                }
+            }
+            alive_writer.store(false, Ordering::SeqCst);
+        });
+
+        let conn = CdpConnection {
+            tx,
+            pending: Arc::clone(&pending),
+            next_id: Arc::new(AtomicU64::new(1)),
+            alive: Arc::clone(&alive),
+        };
+
+        let conn_reader = conn.clone();
+        let pending_reader = Arc::clone(&pending);
+        let alive_reader = Arc::clone(&alive);
+        let shared_reader = Arc::clone(self);
+        let sess_reader = Arc::clone(&sess);
+        let tid_reader = target_id.clone();
+
+        tokio::spawn(async move {
+            while let Some(frame) = read.next().await {
+                let text = match frame {
+                    Ok(Message::Text(t)) => t.to_string(),
+                    Ok(Message::Binary(b)) => match String::from_utf8(b.to_vec()) {
+                        Ok(s) => s,
+                        Err(_) => continue,
+                    },
+                    Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => continue,
+                    Ok(Message::Close(_)) | Err(_) => break,
+                    _ => continue,
+                };
+
+                let Ok(val) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+
+                if let Some(id) = val.get("id").and_then(Value::as_u64) {
+                    let tx_opt = pending_reader.lock().ok().and_then(|mut g| g.remove(&id));
+                    if let Some(resp_tx) = tx_opt {
+                        if let Some(err) = val.get("error") {
+                            let msg = err
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or("CDP protocol error")
+                                .to_string();
+                            let _ = resp_tx.send(Err(msg));
+                        } else {
+                            let _ = resp_tx.send(Ok(val.get("result").cloned().unwrap_or(json!({}))));
+                        }
+                    }
+                    continue;
+                }
+
+                let Some(method) = val.get("method").and_then(Value::as_str) else {
+                    continue;
+                };
+                let params = val.get("params").unwrap_or(&Value::Null);
+
+                // Ignore events from superseded page WebSockets.
+                let is_current_conn = sess_reader
+                    .cdp
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|c| Arc::ptr_eq(&c.alive, &alive_reader)))
+                    .unwrap_or(false);
+                if !is_current_conn || !shared_reader.is_session_current(&sess_reader) {
+                    continue;
+                }
+
+                shared_reader.handle_page_cdp_event(
+                    &sess_reader,
+                    &conn_reader,
+                    &tid_reader,
+                    method,
+                    params,
+                );
+            }
+
+            alive_reader.store(false, Ordering::SeqCst);
+            if let Ok(mut map) = pending_reader.lock() {
+                for (_, resp_tx) in map.drain() {
+                    let _ = resp_tx.send(Err("CDP connection closed".into()));
+                }
+            }
+
+            // If this WS was still the session's active connection, treat as unexpected tab close.
+            let was_active = sess_reader
+                .cdp
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|c| Arc::ptr_eq(&c.alive, &alive_reader)))
+                .unwrap_or(false);
+            if was_active && shared_reader.is_session_current(&sess_reader) {
+                shared_reader.handle_target_destroyed(&tid_reader);
+            }
+        });
+
+        let _ = conn.send_command("Page.enable", json!({}), 5_000).await;
+        let _ = conn.send_command("Runtime.enable", json!({}), 5_000).await;
+        let _ = conn.send_command("Network.enable", json!({}), 5_000).await;
+
+        Ok(conn)
+    }
+
+    fn handle_page_cdp_event(
+        self: &Arc<Self>,
+        sess: &Arc<BrowserSession>,
+        cdp: &CdpConnection,
+        target_id: &str,
+        method: &str,
+        params: &Value,
+    ) {
+        if method == "Page.windowOpen" {
+            let url = params.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+            if let Ok(mut reg) = self.registry.lock() {
+                reg.record_window_open(sess.session_id.clone(), url);
+            }
+            return;
+        }
+
+        let (effect, status_after, page_id) = {
+            let Ok(mut snap) = sess.state.lock() else {
+                return;
+            };
+            let eff = match method {
+                "Page.frameStartedLoading" => {
+                    let fid = params.get("frameId").and_then(Value::as_str);
+                    snap.on_frame_started_loading(target_id, fid)
+                }
+                "Page.frameNavigated" => {
+                    let Some(frame) = params.get("frame") else {
+                        return;
+                    };
+                    let is_subframe = frame.get("parentId").is_some();
+                    let fid = frame.get("id").and_then(Value::as_str);
+                    let url = frame.get("url").and_then(Value::as_str).unwrap_or("");
+                    let unreachable = frame
+                        .get("unreachableUrl")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty());
+                    let nav_type = params.get("type").and_then(Value::as_str);
+                    snap.on_frame_navigated(target_id, fid, is_subframe, url, unreachable, nav_type)
+                }
+                "Page.navigatedWithinDocument" => {
+                    let fid = params.get("frameId").and_then(Value::as_str);
+                    let url = params.get("url").and_then(Value::as_str).unwrap_or("");
+                    snap.on_navigated_within_document(target_id, fid, url)
+                }
+                "Page.domContentEventFired" => snap.on_dom_content_event_fired(target_id),
+                "Page.loadEventFired" => snap.on_load_or_stop(target_id, None, false),
+                "Page.frameStoppedLoading" => {
+                    let fid = params.get("frameId").and_then(Value::as_str);
+                    snap.on_load_or_stop(target_id, fid, true)
+                }
+                _ => NavEventEffect::Ignored,
+            };
+            let st = match &eff {
+                NavEventEffect::Ignored => None,
+                _ => Some(snap.to_status_json()),
+            };
+            (eff, st, snap.page_id.clone())
+        };
+
+        match effect {
+            NavEventEffect::Ignored => {}
+            NavEventEffect::StateUpdated {
+                should_refresh_history_flags,
+            } => {
+                if let Some(st) = status_after {
+                    self.emit_status_changed(&sess.session_id, "updated", Some(st));
+                }
+                if should_refresh_history_flags {
+                    let shared = Arc::clone(self);
+                    let sess_c = Arc::clone(sess);
+                    let cdp_c = cdp.clone();
+                    let tid = target_id.to_string();
+                    let nav_gen = sess_c.state.lock().map(|s| s.nav_generation).unwrap_or(0);
+                    tokio::spawn(async move {
+                        shared
+                            .refresh_history_flags_only(&sess_c, &cdp_c, &tid, nav_gen)
+                            .await;
+                    });
+                }
+            }
+            NavEventEffect::LoadCompleted {
+                generation,
+                settle_waiter,
+                complete_reload_activity,
+            } => {
+                if settle_waiter {
+                    sess.settle_nav_waiter(Some(target_id), Some(generation), NavOutcome::Completed);
+                }
+                let shared = Arc::clone(self);
+                let sess_c = Arc::clone(sess);
+                let cdp_c = cdp.clone();
+                let tid = target_id.to_string();
+                tokio::spawn(async move {
+                    shared
+                        .refresh_and_emit_for_generation(
+                            &sess_c,
+                            &cdp_c,
+                            &tid,
+                            generation,
+                            complete_reload_activity,
+                        )
+                        .await;
+                });
+            }
+            NavEventEffect::LoadFailed {
+                generation,
+                error_url,
+            } => {
+                sess.settle_nav_waiter(
+                    Some(target_id),
+                    Some(generation),
+                    NavOutcome::Failed(format!("Failed to load {error_url}")),
+                );
+                if let Some(st) = status_after {
+                    self.emit_status_changed(&sess.session_id, "updated", Some(st));
+                }
+                let _ = page_id;
+            }
+        }
+    }
+
+    async fn switch_session_to_target(
+        self: &Arc<Self>,
+        sess: Arc<BrowserSession>,
+        next_target_id: String,
+        expected_url: Option<String>,
+        is_popup_open: bool,
+    ) {
+        let _switch_guard = sess.switching_lock.lock().await;
+
+        if !self.is_session_current(&sess) {
+            return;
+        }
+        let still_active_target = self
+            .registry
+            .lock()
+            .ok()
+            .and_then(|reg| reg.ownership.active_target_of(&sess.session_id))
+            .is_some_and(|tid| tid == next_target_id);
+        if !still_active_target {
+            return;
+        }
+
+        let Some(port) = self.debug_port() else {
+            return;
+        };
+        let ws_url = self.resolve_target_ws_url(port, &next_target_id).await;
+        let Ok(new_cdp) = self
+            .connect_page_cdp_ws(Arc::clone(&sess), next_target_id.clone(), &ws_url)
+            .await
+        else {
+            return;
+        };
+
+        // Re-check ownership after async connect; if destroyed or superseded, close new WS immediately.
+        let still_valid = self.is_session_current(&sess)
+            && self
+                .registry
+                .lock()
+                .ok()
+                .and_then(|reg| reg.ownership.active_target_of(&sess.session_id))
+                .is_some_and(|tid| tid == next_target_id);
+        if !still_valid {
+            new_cdp.close();
+            return;
+        }
+
+        let new_gen = sess
+            .state
+            .lock()
+            .map(|mut snap| snap.on_target_switched(&next_target_id, expected_url.as_deref()))
+            .unwrap_or(0);
+        sess.settle_nav_waiter(None, None, NavOutcome::Superseded);
+
+        // Swap active CDP connection BEFORE closing old WS so old WS close handler ignores disconnect.
+        let old_cdp = sess
+            .cdp
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.replace(new_cdp.clone()));
+        if let Some(old) = old_cdp {
+            old.close();
+        }
+
+        if is_popup_open {
+            let mut expect_real_url = expected_url
+                .as_deref()
+                .is_some_and(|u| !u.is_empty() && u != "about:blank");
+            let start = Instant::now();
+            let mut deadline = start + Duration::from_millis(if expect_real_url { 4_000 } else { 300 });
+            while Instant::now() < deadline {
+                if !self.is_session_current(&sess) || !new_cdp.alive.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Ok(eval) = new_cdp
+                    .send_command(
+                        "Runtime.evaluate",
+                        json!({
+                            "expression": "JSON.stringify({ href: location.href || '', readyState: document.readyState || '' })",
+                            "returnByValue": true,
+                        }),
+                        1_000,
+                    )
+                    .await
+                {
+                    if let Some(raw) = eval.pointer("/result/value").and_then(Value::as_str) {
+                        if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+                            let href = parsed.get("href").and_then(Value::as_str).unwrap_or("");
+                            let rs = parsed.get("readyState").and_then(Value::as_str).unwrap_or("");
+                            if !href.is_empty() && href != "about:blank" && !expect_real_url {
+                                expect_real_url = true;
+                                deadline = start + Duration::from_millis(4_000);
+                            }
+                            let href_ready = !expect_real_url || (!href.is_empty() && href != "about:blank");
+                            if href_ready && rs == "complete" {
+                                if expect_real_url || start.elapsed() >= Duration::from_millis(120) {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }
+
+        self.refresh_and_emit_for_generation(&sess, &new_cdp, &next_target_id, new_gen, false)
+            .await;
+    }
+
+    async fn query_live_metadata(&self, cdp: &CdpConnection) -> RefreshedMetadata {
+        let mut meta = RefreshedMetadata::default();
+        let mut history_url: Option<String> = None;
+        let mut history_title: Option<String> = None;
+
+        if let Ok(hist) = cdp
+            .send_command("Page.getNavigationHistory", json!({}), 3_000)
+            .await
+        {
+            let current_idx = hist.get("currentIndex").and_then(Value::as_i64).unwrap_or(0);
+            let entries = hist
+                .get("entries")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let first_real_idx = entries
+                .iter()
+                .position(|e| {
+                    e.get("url")
+                        .and_then(Value::as_str)
+                        .is_some_and(|u| !u.is_empty() && u != "about:blank")
+                })
+                .map(|i| i as i64)
+                .unwrap_or(0);
+            meta.can_go_back = Some(current_idx > first_real_idx);
+            meta.can_go_forward =
+                Some(current_idx >= 0 && ((current_idx as usize) + 1) < entries.len());
+            if let Some(cur) = entries.get(current_idx.max(0) as usize) {
+                history_url = cur
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                history_title = cur
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+            }
+        }
+
+        // Always query live DOM metadata (document.title, location.href, document.readyState, viewport)
+        // so dynamically updated titles (B04: "DONE") replace stale navigation-history titles.
+        if let Ok(eval) = cdp
+            .send_command(
+                "Runtime.evaluate",
+                json!({
+                    "expression": "JSON.stringify({ title: document.title || '', href: location.href || '', readyState: document.readyState || '', w: window.innerWidth || 0, h: window.innerHeight || 0 })",
+                    "returnByValue": true,
+                }),
+                3_000,
+            )
+            .await
+        {
+            if let Some(raw) = eval.pointer("/result/value").and_then(Value::as_str) {
+                if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+                    let dom_href = parsed
+                        .get("href")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
+                    let dom_title = parsed
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(String::from);
+                    let ready_state = parsed
+                        .get("readyState")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
+                    let vw = parsed.get("w").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let vh = parsed.get("h").and_then(Value::as_u64).unwrap_or(0) as u32;
+
+                    meta.url = dom_href.or(history_url);
+                    meta.title = match dom_title {
+                        Some(t) if !t.is_empty() => Some(t),
+                        Some(_) => history_title.or_else(|| Some(String::new())),
+                        None => history_title,
+                    };
+                    meta.ready_state = ready_state;
+                    if vw > 0 && vh > 0 {
+                        meta.viewport = Some((vw, vh));
+                    }
+                    return meta;
+                }
+            }
+        }
+
+        meta.url = history_url;
+        meta.title = history_title;
+        meta
+    }
+
+    async fn refresh_history_flags_only(
+        &self,
+        sess: &Arc<BrowserSession>,
+        cdp: &CdpConnection,
+        expected_target_id: &str,
+        expected_gen: u64,
+    ) {
+        if !self.is_session_current(sess) || !cdp.alive.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok(hist) = cdp
+            .send_command("Page.getNavigationHistory", json!({}), 3_000)
+            .await
+        else {
+            return;
+        };
+        let current_idx = hist.get("currentIndex").and_then(Value::as_i64).unwrap_or(0);
+        let entries = hist
+            .get("entries")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let first_real_idx = entries
+            .iter()
+            .position(|e| {
+                e.get("url")
+                    .and_then(Value::as_str)
+                    .is_some_and(|u| !u.is_empty() && u != "about:blank")
+            })
+            .map(|i| i as i64)
+            .unwrap_or(0);
+        let meta = RefreshedMetadata {
+            can_go_back: Some(current_idx > first_real_idx),
+            can_go_forward: Some(current_idx >= 0 && ((current_idx as usize) + 1) < entries.len()),
+            ..Default::default()
+        };
+        let updated_status = sess.state.lock().ok().and_then(|mut snap| {
+            if snap.apply_refreshed_metadata(expected_target_id, expected_gen, meta) {
+                Some(snap.to_status_json())
+            } else {
+                None
+            }
+        });
+        if let Some(st) = updated_status {
+            self.emit_status_changed(&sess.session_id, "updated", Some(st));
+        }
+    }
+
+    async fn refresh_and_emit_for_generation(
+        &self,
+        sess: &Arc<BrowserSession>,
+        cdp: &CdpConnection,
+        expected_target_id: &str,
+        expected_gen: u64,
+        complete_reload_activity: bool,
+    ) -> bool {
+        if !self.is_session_current(sess) || !cdp.alive.load(Ordering::SeqCst) {
+            return false;
+        }
+        let mut meta = self.query_live_metadata(cdp).await;
+        meta.mark_ready_if_complete = true;
+
+        let (applied, status_opt, page_id) = {
+            let Ok(mut snap) = sess.state.lock() else {
+                return false;
+            };
+            let ok = snap.apply_refreshed_metadata(expected_target_id, expected_gen, meta);
+            if ok {
+                (true, Some(snap.to_status_json()), snap.page_id.clone())
+            } else {
+                (false, None, String::new())
+            }
+        };
+
+        if !applied || !self.is_session_current(sess) {
+            return false;
+        }
+        if complete_reload_activity {
+            self.emit_activity(
+                &sess.session_id,
+                Some(&page_id),
+                "navigation",
+                "reload",
+                "completed",
+                None,
+            );
+        }
+        if let Some(st) = status_opt {
+            self.emit_status_changed(&sess.session_id, "updated", Some(st));
+        }
+        true
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -213,12 +2813,10 @@ struct StagedImport {
 /// speaks CDP directly over `tokio-tungstenite`, streams JPEG preview frames, and implements
 /// all 16 `browser.*` routes plus agent browser tool actions.
 pub struct BrowserService {
-    ctx: Arc<CoreRuntimeContext>,
+    shared: Arc<BrowserShared>,
     profile_dir: PathBuf,
     launch_lock: AsyncMutex<()>,
-    runtime: Mutex<Option<BrowserRuntime>>,
     child: Mutex<Option<Child>>,
-    sessions: Arc<AsyncMutex<HashMap<String, BrowserSession>>>,
     staged_imports: Mutex<HashMap<String, StagedImport>>,
 }
 
@@ -231,35 +2829,51 @@ impl Drop for BrowserService {
 impl BrowserService {
     pub fn new(ctx: Arc<CoreRuntimeContext>) -> Self {
         let profile_dir = ctx.user_data_dir.join("external-cdp-profile");
-        Self {
+        let shared = Arc::new(BrowserShared {
             ctx,
+            runtime: Mutex::new(None),
+            browser_cdp: AsyncMutex::new(None),
+            registry: Mutex::new(BrowserRegistry::default()),
+        });
+        Self {
+            shared,
             profile_dir,
             launch_lock: AsyncMutex::new(()),
-            runtime: Mutex::new(None),
             child: Mutex::new(None),
-            sessions: Arc::new(AsyncMutex::new(HashMap::new())),
             staged_imports: Mutex::new(HashMap::new()),
         }
     }
 
     /// Cleanly terminates any spawned external browser process and preview capture loops.
     pub fn shutdown(&self) {
-        if let Ok(mut sessions) = self.sessions.try_lock() {
-            for (_, sess) in sessions.iter_mut() {
-                if let Some(tx) = sess.preview_stop.take() {
-                    let _ = tx.send(());
+        if let Ok(mut reg) = self.shared.registry.lock() {
+            for (_, sess) in reg.sessions.drain() {
+                if let Ok(mut stop) = sess.preview_stop.lock() {
+                    if let Some(tx) = stop.take() {
+                        let _ = tx.send(());
+                    }
                 }
-                if let Some(ref cdp) = sess.cdp {
-                    cdp.alive.store(false, Ordering::SeqCst);
+                sess.settle_nav_waiter(None, None, NavOutcome::Aborted);
+                if let Ok(mut cdp_slot) = sess.cdp.lock() {
+                    if let Some(cdp) = cdp_slot.take() {
+                        cdp.close();
+                    }
                 }
             }
-            sessions.clear();
+            reg.ownership = TargetOwnershipGraph::default();
+            reg.recent_window_opens.clear();
+        }
+        if let Ok(mut bcdp) = self.shared.browser_cdp.try_lock() {
+            if let Some((_, conn)) = bcdp.take() {
+                conn.close();
+            }
         }
         self.kill_child_process();
     }
 
     fn kill_child_process(&self) {
         let should_kill = self
+            .shared
             .runtime
             .lock()
             .ok()
@@ -272,8 +2886,13 @@ impl BrowserService {
                     let _ = child.wait();
                 }
             }
+            if let Ok(mut bcdp) = self.shared.browser_cdp.try_lock() {
+                if let Some((_, conn)) = bcdp.take() {
+                    conn.close();
+                }
+            }
         }
-        if let Ok(mut rt) = self.runtime.lock() {
+        if let Ok(mut rt) = self.shared.runtime.lock() {
             *rt = None;
         }
     }
@@ -329,9 +2948,10 @@ impl BrowserService {
         let _guard = self.launch_lock.lock().await;
 
         // Check existing runtime health
-        let existing_port = self.runtime.lock().ok().and_then(|g| g.as_ref().map(|r| r.debug_port));
+        let existing_port = self.shared.debug_port();
         if let Some(port) = existing_port {
             if self.probe_cdp_port(port).await {
+                let _ = self.shared.ensure_browser_cdp(port).await;
                 return Ok(port);
             }
             self.kill_child_process();
@@ -344,12 +2964,13 @@ impl BrowserService {
                 if let Ok(parsed) = url::Url::parse(trimmed) {
                     if let Some(port) = parsed.port() {
                         if self.probe_cdp_port(port).await {
-                            if let Ok(mut rt) = self.runtime.lock() {
+                            if let Ok(mut rt) = self.shared.runtime.lock() {
                                 *rt = Some(BrowserRuntime {
                                     debug_port: port,
                                     owned_child: false,
                                 });
                             }
+                            let _ = self.shared.ensure_browser_cdp(port).await;
                             return Ok(port);
                         }
                     }
@@ -397,9 +3018,9 @@ impl BrowserService {
         }
 
         // Wait up to 10s for DevToolsActivePort to appear and /json/version to respond
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(10);
         let mut discovered_port: Option<u16> = None;
-        while std::time::Instant::now() < deadline {
+        while Instant::now() < deadline {
             if let Ok(raw) = std::fs::read_to_string(&port_file) {
                 if let Some(first_line) = raw.lines().next() {
                     if let Ok(port) = first_line.trim().parse::<u16>() {
@@ -418,12 +3039,13 @@ impl BrowserService {
             return Err("External Chromium browser started but DevTools CDP port did not become ready within 10s".into());
         };
 
-        if let Ok(mut rt) = self.runtime.lock() {
+        if let Ok(mut rt) = self.shared.runtime.lock() {
             *rt = Some(BrowserRuntime {
                 debug_port: port,
                 owned_child: true,
             });
         }
+        let _ = self.shared.ensure_browser_cdp(port).await;
         Ok(port)
     }
 
@@ -438,6 +3060,31 @@ impl BrowserService {
     }
 
     async fn create_cdp_target(&self, port: u16) -> Result<(String, String), String> {
+        // Prefer browser-level Target.createTarget when connected so new blank targets
+        // work across every modern Chromium version without relying on HTTP PUT quirks.
+        let browser_conn = {
+            let guard = self.shared.browser_cdp.lock().await;
+            guard
+                .as_ref()
+                .filter(|(p, c)| *p == port && c.alive.load(Ordering::SeqCst))
+                .map(|(_, c)| c.clone())
+        };
+        if let Some(conn) = browser_conn {
+            if let Ok(res) = conn
+                .send_command("Target.createTarget", json!({ "url": "about:blank" }), 5_000)
+                .await
+            {
+                if let Some(tid) = res
+                    .get("targetId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    let ws_url = self.shared.resolve_target_ws_url(port, tid).await;
+                    return Ok((tid.to_string(), ws_url));
+                }
+            }
+        }
+
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
@@ -468,26 +3115,52 @@ impl BrowserService {
             }
         }
 
-        // Fallback: inspect /json/list for an available page target
-        let list_url = format!("http://127.0.0.1:{port}/json/list");
-        let list: Vec<Value> = client
-            .get(&list_url)
-            .send()
-            .await
-            .map_err(|e| format!("failed querying CDP targets: {e}"))?
-            .json()
-            .await
-            .map_err(|e| format!("invalid CDP target list: {e}"))?;
-        for item in list {
-            if item.get("type").and_then(Value::as_str) == Some("page") {
-                let target_id = item.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                let ws_url = item
-                    .get("webSocketDebuggerUrl")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if !target_id.is_empty() && !ws_url.is_empty() {
-                    return Ok((target_id, ws_url));
+        // Only fall back to an existing blank page when we own the Chrome child process
+        // (never hijack a user's pre-existing external browser tab).
+        let owned_child = self
+            .shared
+            .runtime
+            .lock()
+            .ok()
+            .and_then(|r| r.as_ref().map(|x| x.owned_child))
+            .unwrap_or(false);
+        if owned_child {
+            let list_url = format!("http://127.0.0.1:{port}/json/list");
+            let list: Vec<Value> = client
+                .get(&list_url)
+                .send()
+                .await
+                .map_err(|e| format!("failed querying CDP targets: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("invalid CDP target list: {e}"))?;
+            let owned_already: HashSet<String> = self
+                .shared
+                .registry
+                .lock()
+                .ok()
+                .map(|reg| {
+                    reg.ownership
+                        .by_session
+                        .values()
+                        .flat_map(|st| st.owned_targets.iter().cloned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            for item in list {
+                if item.get("type").and_then(Value::as_str) == Some("page") {
+                    let target_id = item.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                    let ws_url = item
+                        .get("webSocketDebuggerUrl")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if !target_id.is_empty()
+                        && !ws_url.is_empty()
+                        && !owned_already.contains(&target_id)
+                    {
+                        return Ok((target_id, ws_url));
+                    }
                 }
             }
         }
@@ -495,194 +3168,56 @@ impl BrowserService {
         Err("No usable CDP page target available".into())
     }
 
-    async fn connect_cdp_ws(
-        &self,
-        session_id: String,
-        ws_url: &str,
-        state: Arc<Mutex<SessionSnapshot>>,
-    ) -> Result<CdpConnection, String> {
-        let (ws_stream, _) = tokio_tungstenite::connect_async(ws_url)
-            .await
-            .map_err(|e| format!("failed connecting CDP WebSocket {ws_url}: {e}"))?;
-        let (mut write, mut read) = ws_stream.split();
-
-        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
-        let alive = Arc::new(AtomicBool::new(true));
-
-        let alive_writer = Arc::clone(&alive);
-        tokio::spawn(async move {
-            while let Some(msg) = rx.recv().await {
-                if write.send(Message::Text(msg.into())).await.is_err() {
-                    break;
-                }
-            }
-            alive_writer.store(false, Ordering::SeqCst);
-        });
-
-        let pending_reader = Arc::clone(&pending);
-        let alive_reader = Arc::clone(&alive);
-        let ctx_reader = Arc::clone(&self.ctx);
-        tokio::spawn(async move {
-            while let Some(frame) = read.next().await {
-                let text = match frame {
-                    Ok(Message::Text(t)) => t.to_string(),
-                    Ok(Message::Binary(b)) => match String::from_utf8(b.to_vec()) {
-                        Ok(s) => s,
-                        Err(_) => continue,
-                    },
-                    Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => continue,
-                    Ok(Message::Close(_)) | Err(_) => break,
-                    _ => continue,
-                };
-
-                let Ok(val) = serde_json::from_str::<Value>(&text) else {
-                    continue;
-                };
-
-                if let Some(id) = val.get("id").and_then(Value::as_u64) {
-                    let tx_opt = pending_reader.lock().ok().and_then(|mut g| g.remove(&id));
-                    if let Some(resp_tx) = tx_opt {
-                        if let Some(err) = val.get("error") {
-                            let msg = err
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .unwrap_or("CDP protocol error")
-                                .to_string();
-                            let _ = resp_tx.send(Err(msg));
-                        } else {
-                            let _ = resp_tx.send(Ok(val.get("result").cloned().unwrap_or(json!({}))));
-                        }
-                    }
-                    continue;
-                }
-
-                // Handle asynchronous CDP page events
-                let Some(method) = val.get("method").and_then(Value::as_str) else {
-                    continue;
-                };
-                let params = val.get("params").unwrap_or(&Value::Null);
-                let mut should_emit = false;
-                let mut status_snapshot: Option<Value> = None;
-
-                if let Ok(mut snap) = state.lock() {
-                    match method {
-                        "Page.frameStartedLoading" => {
-                            snap.loading = true;
-                            snap.page_status = "loading".into();
-                            snap.updated_at = now_ms();
-                            should_emit = true;
-                            status_snapshot = Some(snap.to_status_json());
-                        }
-                        "Page.frameStoppedLoading" | "Page.loadEventFired" => {
-                            snap.loading = false;
-                            if snap.page_status != "error" {
-                                snap.page_status = "ready".into();
-                            }
-                            snap.updated_at = now_ms();
-                            should_emit = true;
-                            status_snapshot = Some(snap.to_status_json());
-                        }
-                        "Page.frameNavigated" => {
-                            if let Some(frame) = params.get("frame") {
-                                if frame.get("parentId").is_none() {
-                                    if let Some(u) = frame.get("url").and_then(Value::as_str) {
-                                        snap.url = u.to_string();
-                                        snap.updated_at = now_ms();
-                                        should_emit = true;
-                                        status_snapshot = Some(snap.to_status_json());
-                                    }
-                                }
-                            }
-                        }
-                        "Page.navigatedWithinDocument" => {
-                            if let Some(u) = params.get("url").and_then(Value::as_str) {
-                                snap.url = u.to_string();
-                                snap.updated_at = now_ms();
-                                should_emit = true;
-                                status_snapshot = Some(snap.to_status_json());
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-
-                if should_emit {
-                    if let Some(st) = status_snapshot {
-                        ctx_reader.emit(
-                            "browser.status.changed",
-                            json!({
-                                "sessionId": session_id,
-                                "reason": "updated",
-                                "windowId": 1,
-                                "status": st,
-                                "version": now_ms(),
-                            }),
-                        );
-                    }
-                }
-            }
-
-            alive_reader.store(false, Ordering::SeqCst);
-            if let Ok(mut map) = pending_reader.lock() {
-                for (_, resp_tx) in map.drain() {
-                    let _ = resp_tx.send(Err("CDP connection closed".into()));
-                }
-            }
-        });
-
-        let conn = CdpConnection {
-            tx,
-            pending,
-            next_id: Arc::new(AtomicU64::new(1)),
-            alive,
-        };
-
-        let _ = conn.send_command("Page.enable", json!({}), 5_000).await;
-        let _ = conn.send_command("Runtime.enable", json!({}), 5_000).await;
-        let _ = conn.send_command("Network.enable", json!({}), 5_000).await;
-
-        Ok(conn)
-    }
-
     async fn ensure_session_cdp(
         &self,
         session_id: &str,
         owner: Option<&str>,
-    ) -> Result<(CdpConnection, Arc<Mutex<SessionSnapshot>>), String> {
-        {
-            let sessions = self.sessions.lock().await;
-            if let Some(sess) = sessions.get(session_id) {
-                if let Some(ref cdp) = sess.cdp {
-                    if cdp.alive.load(Ordering::SeqCst) {
-                        return Ok((cdp.clone(), Arc::clone(&sess.state)));
-                    }
-                }
+    ) -> Result<(Arc<BrowserSession>, CdpConnection), String> {
+        let existing_sess = self
+            .shared
+            .registry
+            .lock()
+            .ok()
+            .and_then(|reg| reg.sessions.get(session_id).cloned());
+        if let Some(sess) = existing_sess {
+            sess.wait_for_switching_idle(4_000).await;
+            if let Some(cdp) = sess.current_cdp() {
+                return Ok((sess, cdp));
             }
         }
 
         let port = self.ensure_browser_running().await?;
+        {
+            if let Ok(mut reg) = self.shared.registry.lock() {
+                reg.creating_isolated_target_count += 1;
+            }
+        }
+        let _creating_guard = CreatingTargetGuard {
+            shared: Arc::clone(&self.shared),
+        };
         let (target_id, ws_url) = self.create_cdp_target(port).await?;
 
-        let state = {
-            let mut sessions = self.sessions.lock().await;
-            let entry = sessions.entry(session_id.to_string()).or_insert_with(|| {
-                let mut snap = SessionSnapshot::uninitialized();
-                snap.page_id = format!("page-{}", uuid::Uuid::new_v4());
-                BrowserSession {
-                    state: Arc::new(Mutex::new(snap)),
-                    cdp: None,
-                    preview_stop: None,
-                    preview_run_id: None,
-                    preview_sequence: Arc::new(AtomicU64::new(0)),
-                }
-            });
-            if let Ok(mut snap) = entry.state.lock() {
+        let sess = {
+            let mut reg = self
+                .shared
+                .registry
+                .lock()
+                .map_err(|_| "browser registry lock poisoned".to_string())?;
+            let sess = reg
+                .sessions
+                .entry(session_id.to_string())
+                .or_insert_with(|| {
+                    let mut snap = SessionSnapshot::uninitialized();
+                    snap.page_id = format!("page-{}", uuid::Uuid::new_v4());
+                    Arc::new(BrowserSession::new(session_id.to_string(), snap))
+                })
+                .clone();
+            if let Ok(mut snap) = sess.state.lock() {
                 if snap.page_id.is_empty() {
                     snap.page_id = format!("page-{}", uuid::Uuid::new_v4());
                 }
                 snap.target_id = target_id.clone();
+                snap.main_frame_id = None;
                 snap.initialized = true;
                 snap.page_status = "ready".into();
                 if let Some(o) = owner {
@@ -690,143 +3225,35 @@ impl BrowserService {
                 }
                 snap.updated_at = now_ms();
             }
-            Arc::clone(&entry.state)
+            reg.ownership
+                .register_initial_target(session_id, &target_id);
+            sess
         };
 
         let cdp = self
-            .connect_cdp_ws(session_id.to_string(), &ws_url, Arc::clone(&state))
+            .shared
+            .connect_page_cdp_ws(Arc::clone(&sess), target_id.clone(), &ws_url)
             .await?;
 
-        {
-            let mut sessions = self.sessions.lock().await;
-            if let Some(entry) = sessions.get_mut(session_id) {
-                entry.cdp = Some(cdp.clone());
+        if let Ok(mut slot) = sess.cdp.lock() {
+            if let Some(old) = slot.replace(cdp.clone()) {
+                old.close();
             }
         }
 
-        let status = state
+        let status = sess
+            .state
             .lock()
             .map(|s| s.to_status_json())
             .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json());
-        self.emit_status_changed(session_id, "created", Some(status));
+        self.shared
+            .emit_status_changed(session_id, "created", Some(status));
 
-        Ok((cdp, state))
-    }
-
-    async fn refresh_navigation_metadata(
-        &self,
-        cdp: &CdpConnection,
-        state: &Arc<Mutex<SessionSnapshot>>,
-    ) {
-        if let Ok(hist) = cdp
-            .send_command("Page.getNavigationHistory", json!({}), 5_000)
-            .await
-        {
-            let current_idx = hist.get("currentIndex").and_then(Value::as_i64).unwrap_or(0);
-            let entries = hist
-                .get("entries")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let current = entries.get(current_idx.max(0) as usize);
-            if let Ok(mut snap) = state.lock() {
-                snap.can_go_back = current_idx > 0;
-                snap.can_go_forward = current_idx >= 0 && ((current_idx as usize) + 1) < entries.len();
-                if let Some(cur) = current {
-                    if let Some(u) = cur.get("url").and_then(Value::as_str) {
-                        if !u.is_empty() {
-                            snap.url = u.to_string();
-                        }
-                    }
-                    if let Some(t) = cur.get("title").and_then(Value::as_str) {
-                        if !t.is_empty() {
-                            snap.title = Some(t.to_string());
-                        }
-                    }
-                }
-                snap.updated_at = now_ms();
-            }
-        }
-
-        // Fallback title check via Runtime.evaluate if title is still empty
-        let needs_title = state
-            .lock()
-            .map(|s| s.title.as_deref().unwrap_or("").is_empty())
-            .unwrap_or(false);
-        if needs_title {
-            if let Ok(eval) = cdp
-                .send_command(
-                    "Runtime.evaluate",
-                    json!({ "expression": "document.title || ''", "returnByValue": true }),
-                    3_000,
-                )
-                .await
-            {
-                if let Some(t) = eval
-                    .pointer("/result/value")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    if let Ok(mut snap) = state.lock() {
-                        snap.title = Some(t.to_string());
-                        snap.updated_at = now_ms();
-                    }
-                }
-            }
-        }
-    }
-
-    fn emit_status_changed(&self, session_id: &str, reason: &str, status: Option<Value>) {
-        let visible = status
-            .as_ref()
-            .and_then(|s| s.get("visible"))
-            .and_then(Value::as_bool);
-        let mut payload = json!({
-            "sessionId": session_id,
-            "reason": reason,
-            "windowId": 1,
-            "status": status.unwrap_or(Value::Null),
-            "version": now_ms(),
-        });
-        if let Some(vis) = visible {
-            payload["visible"] = json!(vis);
-        }
-        self.ctx.emit("browser.status.changed", payload);
-    }
-
-    fn emit_activity(
-        &self,
-        session_id: &str,
-        page_id: Option<&str>,
-        kind: &str,
-        action: &str,
-        phase: &str,
-        extra: Option<Value>,
-    ) {
-        let mut payload = json!({
-            "id": format!("bact-{}", uuid::Uuid::new_v4()),
-            "sessionId": session_id,
-            "windowId": 1,
-            "kind": kind,
-            "action": action,
-            "phase": phase,
-            "timestamp": now_ms(),
-        });
-        if let Some(pid) = page_id.filter(|s| !s.is_empty()) {
-            payload["pageId"] = json!(pid);
-        }
-        if let Some(Value::Object(map)) = extra {
-            if let Some(obj) = payload.as_object_mut() {
-                for (k, v) in map {
-                    obj.insert(k, v);
-                }
-            }
-        }
-        self.ctx.emit("browser.activity.changed", payload);
+        Ok((sess, cdp))
     }
 
     fn emit_open_requested(&self, session_id: &str, url: &str, source: &str) {
-        self.ctx.emit(
+        self.shared.ctx.emit(
             "browser.open.requested",
             json!({
                 "sessionId": session_id,
@@ -839,7 +3266,7 @@ impl BrowserService {
     }
 
     fn emit_preview_surface(&self, session_id: &str, run_id: &str, surface: &str) {
-        self.ctx.emit(
+        self.shared.ctx.emit(
             "browser.preview.surface.changed",
             json!({
                 "windowId": 1,
@@ -852,13 +3279,192 @@ impl BrowserService {
     }
 
     async fn get_status(&self, session_id: &str) -> Value {
-        let sessions = self.sessions.lock().await;
-        if let Some(sess) = sessions.get(session_id) {
+        let sess_opt = self
+            .shared
+            .registry
+            .lock()
+            .ok()
+            .and_then(|reg| reg.sessions.get(session_id).cloned());
+        if let Some(sess) = sess_opt {
+            sess.wait_for_switching_idle(2_000).await;
             if let Ok(snap) = sess.state.lock() {
                 return snap.to_status_json();
             }
         }
         SessionSnapshot::uninitialized().to_status_json()
+    }
+
+    async fn finalize_navigation_outcome(
+        &self,
+        sess: &Arc<BrowserSession>,
+        cdp: &CdpConnection,
+        target_id: &str,
+        nav_gen: u64,
+        outcome: NavOutcome,
+        activity_action: Option<&str>,
+    ) -> Result<Value, String> {
+        let page_id = sess.state.lock().ok().map(|s| s.page_id.clone());
+
+        if matches!(outcome, NavOutcome::Superseded | NavOutcome::Aborted) {
+            let status = sess
+                .state
+                .lock()
+                .map(|s| s.to_status_json())
+                .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json());
+            return Ok(status);
+        }
+
+        // Check whether generation/target already changed while awaiting.
+        let still_current = sess
+            .state
+            .lock()
+            .map(|s| s.target_id == target_id && s.nav_generation == nav_gen)
+            .unwrap_or(false);
+        if !still_current {
+            let status = sess
+                .state
+                .lock()
+                .map(|s| s.to_status_json())
+                .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json());
+            return Ok(status);
+        }
+
+        if let NavOutcome::Failed(err_msg) = outcome {
+            if let Ok(mut snap) = sess.state.lock() {
+                if snap.target_id == target_id && snap.nav_generation == nav_gen {
+                    snap.loading = false;
+                    snap.frame_loading = false;
+                    snap.document_loading = false;
+                    snap.cross_doc_committed = false;
+                    snap.require_commit = false;
+                    snap.page_status = "error".into();
+                    snap.pending_reload_gen = None;
+                    snap.updated_at = now_ms();
+                }
+            }
+            if let Some(act) = activity_action {
+                self.shared.emit_activity(
+                    &sess.session_id,
+                    page_id.as_deref(),
+                    "navigation",
+                    act,
+                    "failed",
+                    None,
+                );
+            }
+            let status = sess
+                .state
+                .lock()
+                .map(|s| s.to_status_json())
+                .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json());
+            self.shared
+                .emit_status_changed(&sess.session_id, "updated", Some(status));
+            return Err(err_msg);
+        }
+
+        let mut meta = self.shared.query_live_metadata(cdp).await;
+        if outcome == NavOutcome::TimedOut {
+            // B04: On timeout, check actual document.readyState. If still loading,
+            // keep loading=true and do NOT emit `completed` until the real load event fires!
+            let is_complete = meta.ready_state.as_deref() == Some("complete");
+            meta.mark_ready_if_complete = is_complete;
+            let (applied, status_opt, should_complete_reload) = {
+                let Ok(mut snap) = sess.state.lock() else {
+                    return Ok(SessionSnapshot::uninitialized().to_status_json());
+                };
+                let ok = snap.apply_refreshed_metadata(target_id, nav_gen, meta);
+                if ok {
+                    let complete_reload = if is_complete {
+                        snap.pending_reload_gen.take() == Some(nav_gen)
+                    } else {
+                        snap.loading = true;
+                        snap.page_status = "loading".into();
+                        false
+                    };
+                    (true, Some(snap.to_status_json()), complete_reload)
+                } else {
+                    (false, None, false)
+                }
+            };
+            if applied {
+                if is_complete {
+                    if let Some(act) = activity_action {
+                        if act != "reload" || should_complete_reload {
+                            self.shared.emit_activity(
+                                &sess.session_id,
+                                page_id.as_deref(),
+                                "navigation",
+                                act,
+                                "completed",
+                                None,
+                            );
+                        }
+                    }
+                }
+                if let Some(st) = status_opt {
+                    self.shared
+                        .emit_status_changed(&sess.session_id, "updated", Some(st.clone()));
+                    return Ok(st);
+                }
+            }
+            let status = sess
+                .state
+                .lock()
+                .map(|s| s.to_status_json())
+                .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json());
+            return Ok(status);
+        }
+
+        // NavOutcome::Completed: refresh live DOM title/URL/history flags and mark ready!
+        meta.mark_ready_if_complete = true;
+        let (applied, status_opt, should_complete_reload) = {
+            let Ok(mut snap) = sess.state.lock() else {
+                return Ok(SessionSnapshot::uninitialized().to_status_json());
+            };
+            let ok = snap.apply_refreshed_metadata(target_id, nav_gen, meta);
+            if ok {
+                snap.loading = false;
+                snap.frame_loading = false;
+                snap.document_loading = false;
+                snap.cross_doc_committed = false;
+                snap.require_commit = false;
+                if snap.page_status != "error" {
+                    snap.page_status = "ready".into();
+                }
+                snap.completed_generation = nav_gen;
+                let complete_reload = snap.pending_reload_gen.take() == Some(nav_gen);
+                (true, Some(snap.to_status_json()), complete_reload)
+            } else {
+                (false, None, false)
+            }
+        };
+
+        if applied {
+            if let Some(act) = activity_action {
+                if act != "reload" || should_complete_reload {
+                    self.shared.emit_activity(
+                        &sess.session_id,
+                        page_id.as_deref(),
+                        "navigation",
+                        act,
+                        "completed",
+                        None,
+                    );
+                }
+            }
+            if let Some(st) = status_opt {
+                self.shared
+                    .emit_status_changed(&sess.session_id, "updated", Some(st.clone()));
+                return Ok(st);
+            }
+        }
+
+        let status = sess
+            .state
+            .lock()
+            .map(|s| s.to_status_json())
+            .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json());
+        Ok(status)
     }
 
     async fn load_url(
@@ -869,29 +3475,39 @@ impl BrowserService {
         owner: Option<&str>,
     ) -> Result<Value, String> {
         let url = normalize_nav_url(raw_url)?;
-        self.emit_activity(session_id, None, "navigation", "navigate", "started", None);
+        self.shared
+            .emit_activity(session_id, None, "navigation", "navigate", "started", None);
         if owner == Some("agent") {
             self.emit_open_requested(session_id, &url, "agent");
         }
 
-        let (cdp, state) = match self.ensure_session_cdp(session_id, owner).await {
+        let (sess, cdp) = match self.ensure_session_cdp(session_id, owner).await {
             Ok(pair) => pair,
             Err(err) => {
-                self.emit_activity(session_id, None, "navigation", "navigate", "failed", None);
+                self.shared
+                    .emit_activity(session_id, None, "navigation", "navigate", "failed", None);
                 return Err(err);
             }
         };
 
-        let page_id = state.lock().ok().map(|s| s.page_id.clone());
-        if let Ok(mut snap) = state.lock() {
-            snap.url = url.clone();
-            snap.loading = true;
-            snap.page_status = "loading".into();
+        let (page_id, target_id, nav_gen, accepted_status) = {
+            let Ok(mut snap) = sess.state.lock() else {
+                return Err("session state poisoned".into());
+            };
             if let Some(o) = owner {
                 snap.owner = Some(o.to_string());
             }
-            snap.updated_at = now_ms();
-        }
+            let nav_gen = snap.begin_navigation(NavCommandKind::Navigate, Some(&url));
+            (
+                snap.page_id.clone(),
+                snap.target_id.clone(),
+                nav_gen,
+                snap.to_status_json(),
+            )
+        };
+        let nav_rx = sess.set_nav_waiter(nav_gen, target_id.clone());
+        self.shared
+            .emit_status_changed(session_id, "updated", Some(accepted_status));
 
         let nav_res = cdp
             .send_command("Page.navigate", json!({ "url": url }), timeout_ms)
@@ -900,105 +3516,69 @@ impl BrowserService {
         match nav_res {
             Ok(res) => {
                 if let Some(err_text) = res.get("errorText").and_then(Value::as_str) {
-                    if let Ok(mut snap) = state.lock() {
+                    sess.settle_nav_waiter(
+                        Some(&target_id),
+                        Some(nav_gen),
+                        NavOutcome::Failed(format!("Navigation failed: {err_text}")),
+                    );
+                    return self
+                        .finalize_navigation_outcome(
+                            &sess,
+                            &cdp,
+                            &target_id,
+                            nav_gen,
+                            NavOutcome::Failed(format!("Navigation failed: {err_text}")),
+                            Some("navigate"),
+                        )
+                        .await;
+                }
+
+                // If Page.navigate returns no loaderId, Chrome performed a same-document
+                // navigation (e.g. hash change) and will not emit loadEventFired.
+                let has_loader = res
+                    .get("loaderId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty());
+                let outcome = if !has_loader {
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    NavOutcome::Completed
+                } else {
+                    let wait_ms = timeout_ms.clamp(500, 30_000);
+                    match tokio::time::timeout(Duration::from_millis(wait_ms), nav_rx).await {
+                        Ok(Ok(out)) => out,
+                        Ok(Err(_)) => NavOutcome::Aborted,
+                        Err(_) => NavOutcome::TimedOut,
+                    }
+                };
+
+                self.finalize_navigation_outcome(
+                    &sess,
+                    &cdp,
+                    &target_id,
+                    nav_gen,
+                    outcome,
+                    Some("navigate"),
+                )
+                .await
+            }
+            Err(err) => {
+                sess.settle_nav_waiter(
+                    Some(&target_id),
+                    Some(nav_gen),
+                    NavOutcome::Failed(err.clone()),
+                );
+                if let Ok(mut snap) = sess.state.lock() {
+                    if snap.target_id == target_id && snap.nav_generation == nav_gen {
                         snap.loading = false;
+                        snap.frame_loading = false;
+                        snap.document_loading = false;
                         snap.page_status = "error".into();
                         snap.updated_at = now_ms();
                     }
-                    self.emit_activity(
-                        session_id,
-                        page_id.as_deref(),
-                        "navigation",
-                        "navigate",
-                        "failed",
-                        None,
-                    );
-                    let status = state
-                        .lock()
-                        .map(|s| s.to_status_json())
-                        .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json());
-                    self.emit_status_changed(session_id, "updated", Some(status.clone()));
-                    return Err(format!("Navigation failed: {err_text}"));
                 }
-
-                // Wait for DOM readyState (interactive/complete) with bounded timeout + short paint settle
-                let wait_deadline = std::time::Instant::now()
-                    + Duration::from_millis(timeout_ms.clamp(500, 6_000));
-                loop {
-                    if let Ok(eval) = cdp
-                        .send_command(
-                            "Runtime.evaluate",
-                            json!({
-                                "expression": "JSON.stringify({ readyState: document.readyState, href: location.href, w: window.innerWidth || 0, h: window.innerHeight || 0 })",
-                                "returnByValue": true,
-                            }),
-                            2_000,
-                        )
-                        .await
-                    {
-                        if let Some(raw) = eval.pointer("/result/value").and_then(Value::as_str) {
-                            if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
-                                let rs = parsed
-                                    .get("readyState")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("");
-                                let href = parsed.get("href").and_then(Value::as_str).unwrap_or("");
-                                let vw = parsed.get("w").and_then(Value::as_u64).unwrap_or(0) as u32;
-                                let vh = parsed.get("h").and_then(Value::as_u64).unwrap_or(0) as u32;
-                                if vw > 0 && vh > 0 {
-                                    if let Ok(mut snap) = state.lock() {
-                                        snap.viewport_width = vw.clamp(1, 1920);
-                                        snap.viewport_height = vh.clamp(1, 1200);
-                                    }
-                                }
-                                if href.starts_with("chrome-error://") {
-                                    break;
-                                }
-                                if (rs == "complete" || rs == "interactive")
-                                    && (href != "about:blank" || url == "about:blank")
-                                {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    if std::time::Instant::now() >= wait_deadline {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(120)).await;
-                }
-                tokio::time::sleep(Duration::from_millis(150)).await;
-                if let Ok(mut snap) = state.lock() {
-                    snap.loading = false;
-                    snap.page_status = "ready".into();
-                    snap.updated_at = now_ms();
-                }
-                self.refresh_navigation_metadata(&cdp, &state).await;
-
-                let status = state
-                    .lock()
-                    .map(|s| s.to_status_json())
-                    .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json());
-                self.emit_activity(
+                self.shared.emit_activity(
                     session_id,
-                    page_id.as_deref(),
-                    "navigation",
-                    "navigate",
-                    "completed",
-                    None,
-                );
-                self.emit_status_changed(session_id, "updated", Some(status.clone()));
-                Ok(status)
-            }
-            Err(err) => {
-                if let Ok(mut snap) = state.lock() {
-                    snap.loading = false;
-                    snap.page_status = "error".into();
-                    snap.updated_at = now_ms();
-                }
-                self.emit_activity(
-                    session_id,
-                    page_id.as_deref(),
+                    Some(&page_id),
                     "navigation",
                     "navigate",
                     "failed",
@@ -1009,20 +3589,28 @@ impl BrowserService {
         }
     }
 
-    async fn navigate_history(&self, session_id: &str, delta: isize) -> Result<Value, String> {
-        let (cdp, state) = {
-            let sessions = self.sessions.lock().await;
-            let Some(sess) = sessions.get(session_id) else {
-                return Ok(SessionSnapshot::uninitialized().to_status_json());
-            };
-            let Some(cdp) = sess.cdp.clone() else {
-                return Ok(sess
-                    .state
-                    .lock()
-                    .map(|s| s.to_status_json())
-                    .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json()));
-            };
-            (cdp, Arc::clone(&sess.state))
+    async fn navigate_history(
+        &self,
+        session_id: &str,
+        delta: isize,
+        timeout_ms: u64,
+    ) -> Result<Value, String> {
+        let sess_opt = self
+            .shared
+            .registry
+            .lock()
+            .ok()
+            .and_then(|reg| reg.sessions.get(session_id).cloned());
+        let Some(sess) = sess_opt else {
+            return Ok(SessionSnapshot::uninitialized().to_status_json());
+        };
+        sess.wait_for_switching_idle(4_000).await;
+        let Some(cdp) = sess.current_cdp() else {
+            return Ok(sess
+                .state
+                .lock()
+                .map(|s| s.to_status_json())
+                .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json()));
         };
 
         let hist = cdp
@@ -1034,59 +3622,140 @@ impl BrowserService {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        let first_real_idx = entries
+            .iter()
+            .position(|e| {
+                e.get("url")
+                    .and_then(Value::as_str)
+                    .is_some_and(|u| !u.is_empty() && u != "about:blank")
+            })
+            .map(|i| i as isize)
+            .unwrap_or(0);
         let target_idx = current_idx + delta;
-        if target_idx >= 0 && (target_idx as usize) < entries.len() {
-            if let Some(entry_id) = entries[target_idx as usize].get("id").and_then(Value::as_i64) {
-                let _ = cdp
-                    .send_command(
-                        "Page.navigateToHistoryEntry",
-                        json!({ "entryId": entry_id }),
-                        DEFAULT_NAV_TIMEOUT_MS,
-                    )
-                    .await?;
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
+
+        if target_idx < first_real_idx || target_idx >= entries.len() as isize {
+            let (target_id, nav_gen) = sess
+                .state
+                .lock()
+                .map(|s| (s.target_id.clone(), s.nav_generation))
+                .unwrap_or_default();
+            let _ = self
+                .shared
+                .refresh_and_emit_for_generation(&sess, &cdp, &target_id, nav_gen, false)
+                .await;
+            return Ok(sess
+                .state
+                .lock()
+                .map(|s| s.to_status_json())
+                .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json()));
         }
-        self.refresh_navigation_metadata(&cdp, &state).await;
-        let status = state
-            .lock()
-            .map(|s| s.to_status_json())
-            .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json());
-        self.emit_status_changed(session_id, "updated", Some(status.clone()));
-        Ok(status)
+
+        let Some(entry_id) = entries[target_idx as usize].get("id").and_then(Value::as_i64) else {
+            return Ok(sess
+                .state
+                .lock()
+                .map(|s| s.to_status_json())
+                .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json()));
+        };
+        let target_url = entries[target_idx as usize]
+            .get("url")
+            .and_then(Value::as_str);
+
+        let (target_id, nav_gen, accepted_status) = {
+            let Ok(mut snap) = sess.state.lock() else {
+                return Err("session state poisoned".into());
+            };
+            let nav_gen = snap.begin_navigation(NavCommandKind::History, target_url);
+            (snap.target_id.clone(), nav_gen, snap.to_status_json())
+        };
+        let nav_rx = sess.set_nav_waiter(nav_gen, target_id.clone());
+        self.shared
+            .emit_status_changed(session_id, "updated", Some(accepted_status));
+
+        cdp.send_command(
+            "Page.navigateToHistoryEntry",
+            json!({ "entryId": entry_id }),
+            timeout_ms,
+        )
+        .await?;
+
+        let wait_ms = timeout_ms.clamp(250, 30_000);
+        let outcome = match tokio::time::timeout(Duration::from_millis(wait_ms), nav_rx).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(_)) => NavOutcome::Aborted,
+            Err(_) => NavOutcome::TimedOut,
+        };
+
+        self.finalize_navigation_outcome(&sess, &cdp, &target_id, nav_gen, outcome, None)
+            .await
     }
 
-    async fn reload_session(&self, session_id: &str) -> Result<Value, String> {
-        let (cdp, state) = {
-            let sessions = self.sessions.lock().await;
-            let Some(sess) = sessions.get(session_id) else {
-                return Ok(SessionSnapshot::uninitialized().to_status_json());
-            };
-            let Some(cdp) = sess.cdp.clone() else {
-                return Ok(sess
-                    .state
-                    .lock()
-                    .map(|s| s.to_status_json())
-                    .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json()));
-            };
-            (cdp, Arc::clone(&sess.state))
+    async fn reload_session(&self, session_id: &str, timeout_ms: u64) -> Result<Value, String> {
+        let sess_opt = self
+            .shared
+            .registry
+            .lock()
+            .ok()
+            .and_then(|reg| reg.sessions.get(session_id).cloned());
+        let Some(sess) = sess_opt else {
+            return Ok(SessionSnapshot::uninitialized().to_status_json());
         };
-        let page_id = state.lock().ok().map(|s| s.page_id.clone());
-        self.emit_activity(
+        sess.wait_for_switching_idle(4_000).await;
+        let Some(cdp) = sess.current_cdp() else {
+            return Ok(sess
+                .state
+                .lock()
+                .map(|s| s.to_status_json())
+                .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json()));
+        };
+
+        let (page_id, target_id, nav_gen, accepted_status) = {
+            let Ok(mut snap) = sess.state.lock() else {
+                return Err("session state poisoned".into());
+            };
+            let nav_gen = snap.begin_navigation(NavCommandKind::Reload, None);
+            (
+                snap.page_id.clone(),
+                snap.target_id.clone(),
+                nav_gen,
+                snap.to_status_json(),
+            )
+        };
+        let nav_rx = sess.set_nav_waiter(nav_gen, target_id.clone());
+
+        self.shared.emit_activity(
             session_id,
-            page_id.as_deref(),
+            Some(&page_id),
             "navigation",
             "reload",
             "started",
             None,
         );
-        let res = cdp
-            .send_command("Page.reload", json!({}), DEFAULT_NAV_TIMEOUT_MS)
-            .await;
-        if let Err(err) = res {
-            self.emit_activity(
+        self.shared
+            .emit_status_changed(session_id, "updated", Some(accepted_status));
+
+        if let Err(err) = cdp
+            .send_command("Page.reload", json!({}), timeout_ms)
+            .await
+        {
+            sess.settle_nav_waiter(
+                Some(&target_id),
+                Some(nav_gen),
+                NavOutcome::Failed(err.clone()),
+            );
+            if let Ok(mut snap) = sess.state.lock() {
+                if snap.target_id == target_id && snap.nav_generation == nav_gen {
+                    snap.loading = false;
+                    snap.frame_loading = false;
+                    snap.document_loading = false;
+                    snap.pending_reload_gen = None;
+                    snap.page_status = "error".into();
+                    snap.updated_at = now_ms();
+                }
+            }
+            self.shared.emit_activity(
                 session_id,
-                page_id.as_deref(),
+                Some(&page_id),
                 "navigation",
                 "reload",
                 "failed",
@@ -1094,51 +3763,61 @@ impl BrowserService {
             );
             return Err(err);
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        self.refresh_navigation_metadata(&cdp, &state).await;
-        let status = state
-            .lock()
-            .map(|s| s.to_status_json())
-            .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json());
-        self.emit_activity(
-            session_id,
-            page_id.as_deref(),
-            "navigation",
-            "reload",
-            "completed",
-            None,
-        );
-        self.emit_status_changed(session_id, "updated", Some(status.clone()));
-        Ok(status)
+
+        let wait_ms = timeout_ms.clamp(250, 30_000);
+        let outcome = match tokio::time::timeout(Duration::from_millis(wait_ms), nav_rx).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(_)) => NavOutcome::Aborted,
+            Err(_) => NavOutcome::TimedOut,
+        };
+
+        self.finalize_navigation_outcome(
+            &sess,
+            &cdp,
+            &target_id,
+            nav_gen,
+            outcome,
+            Some("reload"),
+        )
+        .await
     }
 
     async fn stop_loading(&self, session_id: &str) -> Result<Value, String> {
-        let (cdp_opt, state_opt) = {
-            let sessions = self.sessions.lock().await;
-            match sessions.get(session_id) {
-                Some(s) => (s.cdp.clone(), Some(Arc::clone(&s.state))),
-                None => (None, None),
-            }
+        let sess_opt = self
+            .shared
+            .registry
+            .lock()
+            .ok()
+            .and_then(|reg| reg.sessions.get(session_id).cloned());
+        let Some(sess) = sess_opt else {
+            return Ok(SessionSnapshot::uninitialized().to_status_json());
         };
-        if let Some(cdp) = cdp_opt {
+        let cdp_opt = sess.current_cdp();
+        if let Some(ref cdp) = cdp_opt {
             let _ = cdp.send_command("Page.stopLoading", json!({}), 5_000).await;
         }
-        if let Some(state) = state_opt {
-            if let Ok(mut snap) = state.lock() {
-                snap.loading = false;
-                if snap.page_status == "loading" {
-                    snap.page_status = "ready".into();
-                }
-                snap.updated_at = now_ms();
-            }
-            let status = state
-                .lock()
-                .map(|s| s.to_status_json())
-                .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json());
-            self.emit_status_changed(session_id, "updated", Some(status.clone()));
-            return Ok(status);
+        sess.settle_nav_waiter(None, None, NavOutcome::Aborted);
+
+        let (page_id, had_pending_reload, status) = {
+            let Ok(mut snap) = sess.state.lock() else {
+                return Ok(SessionSnapshot::uninitialized().to_status_json());
+            };
+            let (_, had_reload) = snap.on_stop_loading();
+            (snap.page_id.clone(), had_reload, snap.to_status_json())
+        };
+        if had_pending_reload {
+            self.shared.emit_activity(
+                session_id,
+                Some(&page_id),
+                "navigation",
+                "reload",
+                "failed",
+                None,
+            );
         }
-        Ok(SessionSnapshot::uninitialized().to_status_json())
+        self.shared
+            .emit_status_changed(session_id, "updated", Some(status.clone()));
+        Ok(status)
     }
 
     async fn capture_screenshot(
@@ -1148,9 +3827,9 @@ impl BrowserService {
         format: &str,
         quality: Option<u8>,
     ) -> Result<Value, String> {
-        let (cdp, state) = self.ensure_session_cdp(session_id, None).await?;
-        let page_id = state.lock().ok().map(|s| s.page_id.clone());
-        self.emit_activity(
+        let (sess, cdp) = self.ensure_session_cdp(session_id, None).await?;
+        let page_id = sess.state.lock().ok().map(|s| s.page_id.clone());
+        self.shared.emit_activity(
             session_id,
             page_id.as_deref(),
             "vision",
@@ -1178,7 +3857,7 @@ impl BrowserService {
                     .ok_or_else(|| "CDP captureScreenshot returned no data".to_string())?
                     .to_string();
                 let mime = if format == "jpeg" { "image/jpeg" } else { "image/png" };
-                self.emit_activity(
+                self.shared.emit_activity(
                     session_id,
                     page_id.as_deref(),
                     "vision",
@@ -1193,7 +3872,7 @@ impl BrowserService {
                 }))
             }
             Err(err) => {
-                self.emit_activity(
+                self.shared.emit_activity(
                     session_id,
                     page_id.as_deref(),
                     "vision",
@@ -1217,52 +3896,55 @@ impl BrowserService {
             .map(String::from)
             .unwrap_or_else(|| format!("preview-{session_id}"));
 
+        let sess_opt = self
+            .shared
+            .registry
+            .lock()
+            .ok()
+            .and_then(|reg| reg.sessions.get(session_id).cloned());
+
         if mode == "stopped" {
-            let mut sessions = self.sessions.lock().await;
-            if let Some(sess) = sessions.get_mut(session_id) {
-                if let Some(tx) = sess.preview_stop.take() {
-                    let _ = tx.send(());
+            let emit_run = if let Some(sess) = sess_opt {
+                if let Ok(mut stop) = sess.preview_stop.lock() {
+                    if let Some(tx) = stop.take() {
+                        let _ = tx.send(());
+                    }
                 }
-                let emit_run = sess.preview_run_id.take().unwrap_or(run_id);
-                drop(sessions);
-                self.emit_preview_surface(session_id, &emit_run, "none");
+                sess.preview_run_id
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.take())
+                    .unwrap_or(run_id)
             } else {
-                drop(sessions);
-                self.emit_preview_surface(session_id, &run_id, "none");
-            }
+                run_id
+            };
+            self.emit_preview_surface(session_id, &emit_run, "none");
             return Ok(json!({ "updated": true, "surface": "none" }));
         }
 
         // "capturing" or "rendering"
-        let (cdp_opt, state_opt, seq_counter) = {
-            let mut sessions = self.sessions.lock().await;
-            let Some(sess) = sessions.get_mut(session_id) else {
-                return Ok(json!({ "updated": false, "surface": "none" }));
-            };
-            if let Some(tx) = sess.preview_stop.take() {
-                let _ = tx.send(());
-            }
-            sess.preview_run_id = Some(run_id.clone());
-            (
-                sess.cdp.clone(),
-                Some(Arc::clone(&sess.state)),
-                Arc::clone(&sess.preview_sequence),
-            )
-        };
-
-        let (Some(cdp), Some(state)) = (cdp_opt, state_opt) else {
+        let Some(sess) = sess_opt else {
             return Ok(json!({ "updated": false, "surface": "none" }));
         };
-
-        let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
-        {
-            let mut sessions = self.sessions.lock().await;
-            if let Some(sess) = sessions.get_mut(session_id) {
-                sess.preview_stop = Some(stop_tx);
+        if sess.current_cdp().is_none() {
+            return Ok(json!({ "updated": false, "surface": "none" }));
+        }
+        if let Ok(mut stop) = sess.preview_stop.lock() {
+            if let Some(tx) = stop.take() {
+                let _ = tx.send(());
             }
         }
+        if let Ok(mut rid) = sess.preview_run_id.lock() {
+            *rid = Some(run_id.clone());
+        }
 
-        let ctx_clone = Arc::clone(&self.ctx);
+        let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+        if let Ok(mut stop) = sess.preview_stop.lock() {
+            *stop = Some(stop_tx);
+        }
+
+        let ctx_clone = Arc::clone(&self.shared.ctx);
+        let sess_clone = Arc::clone(&sess);
         let sid_owned = session_id.to_string();
         let run_id_owned = run_id.clone();
 
@@ -1272,9 +3954,12 @@ impl BrowserService {
                 tokio::select! {
                     _ = &mut stop_rx => break,
                     _ = interval.tick() => {
-                        if !cdp.alive.load(Ordering::SeqCst) {
+                        let Some(cdp) = sess_clone.current_cdp() else {
+                            if sess_clone.switching_inflight.load(Ordering::SeqCst) > 0 {
+                                continue;
+                            }
                             break;
-                        }
+                        };
                         let cap = cdp
                             .send_command(
                                 "Page.captureScreenshot",
@@ -1286,7 +3971,8 @@ impl BrowserService {
                         let Some(b64) = val.get("data").and_then(Value::as_str) else { continue };
                         let Ok(raw_bytes) = BASE64.decode(b64) else { continue };
 
-                        let (default_w, default_h) = state
+                        let (default_w, default_h) = sess_clone
+                            .state
                             .lock()
                             .map(|s| (s.viewport_width.clamp(1, 1920), s.viewport_height.clamp(1, 1200)))
                             .unwrap_or((1280, 800));
@@ -1308,7 +3994,7 @@ impl BrowserService {
                             (b64.to_string(), mw, mh)
                         };
 
-                        let seq = seq_counter.fetch_add(1, Ordering::SeqCst);
+                        let seq = sess_clone.preview_sequence.fetch_add(1, Ordering::SeqCst);
                         ctx_clone.emit(
                             "browser.preview.frame",
                             json!({
@@ -1332,32 +4018,93 @@ impl BrowserService {
     }
 
     async fn destroy_session(&self, session_id: &str) -> bool {
-        let removed = {
-            let mut sessions = self.sessions.lock().await;
-            sessions.remove(session_id)
+        // B03: Atomically detach session from registry and mark all owned targets destroying
+        // so late CDP events cannot revive the session and any late child popups are auto-closed.
+        let (removed, targets_to_close) = {
+            let Ok(mut reg) = self.shared.registry.lock() else {
+                return true;
+            };
+            let sess = reg.sessions.remove(session_id);
+            let mut targets = reg.ownership.begin_destroy(session_id);
+            reg.recent_window_opens
+                .retain(|entry| entry.session_id != session_id);
+            if let Some(ref s) = sess {
+                if let Ok(snap) = s.state.lock() {
+                    if !snap.target_id.is_empty() && !targets.contains(&snap.target_id) {
+                        targets.push(snap.target_id.clone());
+                    }
+                }
+            }
+            (sess, targets)
         };
-        let Some(mut sess) = removed else {
-            self.emit_status_changed(session_id, "closed", None);
+
+        let Some(sess) = removed else {
+            self.shared.emit_status_changed(session_id, "closed", None);
             return true;
         };
 
-        if let Some(tx) = sess.preview_stop.take() {
-            let _ = tx.send(());
-        }
-        let target_id = sess.state.lock().ok().map(|s| s.target_id.clone()).unwrap_or_default();
-        if let Some(cdp) = sess.cdp.take() {
-            if !target_id.is_empty() && cdp.alive.load(Ordering::SeqCst) {
-                let _ = cdp
-                    .send_command("Target.closeTarget", json!({ "targetId": target_id }), 2_000)
-                    .await;
+        if let Ok(mut stop) = sess.preview_stop.lock() {
+            if let Some(tx) = stop.take() {
+                let _ = tx.send(());
             }
-            cdp.alive.store(false, Ordering::SeqCst);
+        }
+        sess.settle_nav_waiter(None, None, NavOutcome::Aborted);
+
+        let old_cdp = sess.cdp.lock().ok().and_then(|mut slot| slot.take());
+        // Close EVERY owned target (children + parent) via browser CDP Target.closeTarget
+        // (with fallback to page CDP / HTTP /json/close/<id>).
+        for target_id in &targets_to_close {
+            let mut closed = false;
+            if let Some(ref bcdp) = {
+                let guard = self.shared.browser_cdp.lock().await;
+                guard
+                    .as_ref()
+                    .filter(|(_, c)| c.alive.load(Ordering::SeqCst))
+                    .map(|(_, c)| c.clone())
+            } {
+                if bcdp
+                    .send_command("Target.closeTarget", json!({ "targetId": target_id }), 2_000)
+                    .await
+                    .is_ok()
+                {
+                    closed = true;
+                }
+            }
+            if !closed {
+                if let Some(ref cdp) = old_cdp {
+                    if cdp.alive.load(Ordering::SeqCst)
+                        && cdp
+                            .send_command(
+                                "Target.closeTarget",
+                                json!({ "targetId": target_id }),
+                                2_000,
+                            )
+                            .await
+                            .is_ok()
+                    {
+                        closed = true;
+                    }
+                }
+            }
+            if !closed {
+                self.shared.close_target_best_effort(target_id).await;
+            }
         }
 
-        self.emit_status_changed(session_id, "closed", None);
+        if let Some(cdp) = old_cdp {
+            cdp.close();
+        }
 
-        // If no sessions remain, cleanly stop owned Chrome process to save memory
-        let empty = self.sessions.lock().await.is_empty();
+        self.shared.emit_status_changed(session_id, "closed", None);
+
+        // If no sessions remain, cleanly stop owned Chrome process (never kill external user browser).
+        let empty = self
+            .shared
+            .registry
+            .lock()
+            .ok()
+            .map(|reg| reg.sessions.is_empty())
+            .unwrap_or(false);
         if empty {
             self.kill_child_process();
         }
@@ -1368,25 +4115,117 @@ impl BrowserService {
         &self,
         session_id: &str,
         tool_name: &str,
-    ) -> Result<(CdpConnection, Arc<Mutex<SessionSnapshot>>), String> {
-        let sessions = self.sessions.lock().await;
-        if let Some(sess) = sessions.get(session_id) {
-            if let Some(ref cdp) = sess.cdp {
-                if cdp.alive.load(Ordering::SeqCst) {
-                    let initialized = sess
-                        .state
-                        .lock()
-                        .map(|s| s.initialized && !s.url.is_empty() && s.url != "about:blank")
-                        .unwrap_or(false);
-                    if initialized {
-                        return Ok((cdp.clone(), Arc::clone(&sess.state)));
-                    }
+    ) -> Result<(Arc<BrowserSession>, CdpConnection), String> {
+        let sess_opt = self
+            .shared
+            .registry
+            .lock()
+            .ok()
+            .and_then(|reg| reg.sessions.get(session_id).cloned());
+        if let Some(sess) = sess_opt {
+            sess.wait_for_switching_idle(4_000).await;
+            if let Some(cdp) = sess.current_cdp() {
+                let initialized = sess
+                    .state
+                    .lock()
+                    .map(|s| s.initialized && !s.url.is_empty() && s.url != "about:blank")
+                    .unwrap_or(false);
+                if initialized {
+                    return Ok((sess, cdp));
                 }
             }
         }
         Err(format!(
             "No active webpage is open for this session. Call yo_browser_navigate first before calling {tool_name}."
         ))
+    }
+
+    async fn wait_for_click_popup_settle(
+        &self,
+        sess: &Arc<BrowserSession>,
+        before_popup_seq: u64,
+        before_target_id: &str,
+        existing_targets: &HashSet<String>,
+    ) {
+        let start = Instant::now();
+        let base_window = Duration::from_millis(150);
+        let extended_window = Duration::from_millis(650);
+
+        loop {
+            let popup_seq = self
+                .shared
+                .registry
+                .lock()
+                .ok()
+                .map(|reg| reg.ownership.popup_seq_of(&sess.session_id))
+                .unwrap_or(before_popup_seq);
+            let switching = sess.switching_inflight.load(Ordering::SeqCst) > 0;
+            if popup_seq > before_popup_seq || switching {
+                break;
+            }
+
+            let saw_window_open = self
+                .shared
+                .registry
+                .lock()
+                .ok()
+                .map(|mut reg| reg.has_recent_window_open(&sess.session_id))
+                .unwrap_or(false);
+            let limit = if saw_window_open {
+                extended_window
+            } else {
+                base_window
+            };
+            if start.elapsed() >= limit {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // Belt-and-suspenders: if browser WS didn't deliver Target.targetCreated yet, query
+        // Target.getTargets once for any new page whose openerId matches the clicked target.
+        let popup_seq_now = self
+            .shared
+            .registry
+            .lock()
+            .ok()
+            .map(|reg| reg.ownership.popup_seq_of(&sess.session_id))
+            .unwrap_or(before_popup_seq);
+        if popup_seq_now == before_popup_seq && sess.switching_inflight.load(Ordering::SeqCst) == 0 {
+            let browser_conn = {
+                let guard = self.shared.browser_cdp.lock().await;
+                guard
+                    .as_ref()
+                    .filter(|(_, c)| c.alive.load(Ordering::SeqCst))
+                    .map(|(_, c)| c.clone())
+            };
+            if let Some(bconn) = browser_conn {
+                if let Ok(res) = bconn.send_command("Target.getTargets", json!({}), 1_500).await {
+                    if let Some(infos) = res.get("targetInfos").and_then(Value::as_array) {
+                        for info in infos {
+                            if info.get("type").and_then(Value::as_str) != Some("page") {
+                                continue;
+                            }
+                            let tid = info.get("targetId").and_then(Value::as_str).unwrap_or("");
+                            let oid = info.get("openerId").and_then(Value::as_str);
+                            if !tid.is_empty()
+                                && !existing_targets.contains(tid)
+                                && oid == Some(before_target_id)
+                            {
+                                self.shared.handle_browser_cdp_event(
+                                    "Target.targetCreated",
+                                    &json!({ "targetInfo": info }),
+                                );
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Wait for any in-flight popup target handoff & initial load to complete.
+        sess.wait_for_switching_idle(5_000).await;
     }
 
     /// Helper invoked by Agent browser tools (`yo_browser_*`) to interact with external CDP pages.
@@ -1414,13 +4253,14 @@ impl BrowserService {
                     .map(str::trim)
                     .unwrap_or("");
                 let has_title = !title.is_empty();
-                let (vw, vh) = {
-                    let sessions = self.sessions.lock().await;
-                    sessions
-                        .get(session_id)
-                        .and_then(|s| s.state.lock().ok().map(|st| (st.viewport_width, st.viewport_height)))
-                        .unwrap_or((1280, 800))
-                };
+                let (vw, vh) = self
+                    .shared
+                    .registry
+                    .lock()
+                    .ok()
+                    .and_then(|reg| reg.sessions.get(session_id).cloned())
+                    .and_then(|s| s.state.lock().ok().map(|st| (st.viewport_width, st.viewport_height)))
+                    .unwrap_or((1280, 800));
                 let mut out = json!({
                     "status": status,
                     "snapshotAt": now_ms(),
@@ -1435,14 +4275,14 @@ impl BrowserService {
                 Ok(out)
             }
             "screenshot" | "yo_browser_screenshot" => {
-                let (cdp, state) = self
+                let (sess, cdp) = self
                     .require_active_session_cdp(session_id, action)
                     .await?;
                 let full_page = args.get("fullPage").and_then(Value::as_bool).unwrap_or(false);
                 let format = args.get("format").and_then(Value::as_str).unwrap_or("png");
                 let quality = args.get("quality").and_then(Value::as_u64).map(|q| q as u8);
-                let page_id = state.lock().ok().map(|s| s.page_id.clone());
-                self.emit_activity(
+                let page_id = sess.state.lock().ok().map(|s| s.page_id.clone());
+                self.shared.emit_activity(
                     session_id,
                     page_id.as_deref(),
                     "vision",
@@ -1474,12 +4314,12 @@ impl BrowserService {
                             .and_then(|bytes| deepchat_infra::imaging::read_metadata(&bytes).ok())
                             .map(|m| (m.width, m.height))
                             .unwrap_or_else(|| {
-                                state
+                                sess.state
                                     .lock()
                                     .map(|s| (s.viewport_width, s.viewport_height))
                                     .unwrap_or((1280, 800))
                             });
-                        self.emit_activity(
+                        self.shared.emit_activity(
                             session_id,
                             page_id.as_deref(),
                             "vision",
@@ -1496,7 +4336,7 @@ impl BrowserService {
                         }))
                     }
                     Err(err) => {
-                        self.emit_activity(
+                        self.shared.emit_activity(
                             session_id,
                             page_id.as_deref(),
                             "vision",
@@ -1513,11 +4353,11 @@ impl BrowserService {
                     .get("expression")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "browser evaluate requires `expression`".to_string())?;
-                let (cdp, state) = self
+                let (sess, cdp) = self
                     .require_active_session_cdp(session_id, action)
                     .await?;
-                let page_id = state.lock().ok().map(|s| s.page_id.clone());
-                self.emit_activity(
+                let page_id = sess.state.lock().ok().map(|s| s.page_id.clone());
+                self.shared.emit_activity(
                     session_id,
                     page_id.as_deref(),
                     "navigation",
@@ -1545,7 +4385,7 @@ impl BrowserService {
                                 .and_then(Value::as_str)
                                 .unwrap_or("JavaScript evaluation failed")
                                 .to_string();
-                            self.emit_activity(
+                            self.shared.emit_activity(
                                 session_id,
                                 page_id.as_deref(),
                                 "navigation",
@@ -1555,7 +4395,7 @@ impl BrowserService {
                             );
                             return Err(msg);
                         }
-                        self.emit_activity(
+                        self.shared.emit_activity(
                             session_id,
                             page_id.as_deref(),
                             "navigation",
@@ -1569,7 +4409,7 @@ impl BrowserService {
                         }))
                     }
                     Err(e) => {
-                        self.emit_activity(
+                        self.shared.emit_activity(
                             session_id,
                             page_id.as_deref(),
                             "navigation",
@@ -1590,12 +4430,12 @@ impl BrowserService {
                     .get("y")
                     .and_then(Value::as_f64)
                     .ok_or_else(|| "browser click requires numeric `y`".to_string())?;
-                let (cdp, state) = self
+                let (sess, cdp) = self
                     .require_active_session_cdp(session_id, action)
                     .await?;
-                let page_id = state.lock().ok().map(|s| s.page_id.clone());
+                let page_id = sess.state.lock().ok().map(|s| s.page_id.clone());
 
-                // Verify coordinates lie within current viewport bounds
+                // Verify coordinates lie within current viewport bounds before dispatching mouse events
                 if let Ok(vp_eval) = cdp
                     .send_command(
                         "Runtime.evaluate",
@@ -1620,7 +4460,29 @@ impl BrowserService {
                     }
                 }
 
-                self.emit_activity(
+                // B02: Record (session_id, current_target_id, popup_seq, existing_targets) BEFORE click
+                let (before_target_id, before_popup_seq, existing_targets) = self
+                    .shared
+                    .registry
+                    .lock()
+                    .ok()
+                    .map(|reg| {
+                        let tid = reg
+                            .ownership
+                            .active_target_of(session_id)
+                            .unwrap_or_else(|| {
+                                sess.state
+                                    .lock()
+                                    .map(|s| s.target_id.clone())
+                                    .unwrap_or_default()
+                            });
+                        let seq = reg.ownership.popup_seq_of(session_id);
+                        let owned = reg.ownership.owned_targets_of(session_id);
+                        (tid, seq, owned)
+                    })
+                    .unwrap_or_default();
+
+                self.shared.emit_activity(
                     session_id,
                     page_id.as_deref(),
                     "pointer",
@@ -1628,6 +4490,8 @@ impl BrowserService {
                     "started",
                     Some(json!({ "point": { "x": x, "y": y } })),
                 );
+
+                // Dispatch click ONCE (never replay mouse events if popup switches mid-click!).
                 let _ = cdp
                     .send_command(
                         "Input.dispatchMouseEvent",
@@ -1635,26 +4499,95 @@ impl BrowserService {
                         5_000,
                     )
                     .await;
-                cdp.send_command(
-                    "Input.dispatchMouseEvent",
-                    json!({ "type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1 }),
-                    5_000,
+                let press_res = cdp
+                    .send_command(
+                        "Input.dispatchMouseEvent",
+                        json!({ "type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1 }),
+                        5_000,
+                    )
+                    .await;
+                let click_res = match press_res {
+                    Ok(_) => {
+                        cdp.send_command(
+                            "Input.dispatchMouseEvent",
+                            json!({ "type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1 }),
+                            10_000,
+                        )
+                        .await
+                    }
+                    Err(e) => Err(e),
+                };
+
+                if let Err(err) = click_res {
+                    // W25 / B02: If the opener called window.open() then ran synchronous busy work
+                    // on its main thread, Target.targetCreated may switch the session to the popup
+                    // before mouseReleased resolves on the opener WS. Treat popup handoff as success
+                    // without replaying mouse events!
+                    let switched_to_popup = self
+                        .shared
+                        .registry
+                        .lock()
+                        .ok()
+                        .map(|reg| reg.ownership.popup_seq_of(session_id) > before_popup_seq)
+                        .unwrap_or(false)
+                        || sess.switching_inflight.load(Ordering::SeqCst) > 0;
+                    if !switched_to_popup {
+                        self.shared.emit_activity(
+                            session_id,
+                            page_id.as_deref(),
+                            "pointer",
+                            "mouse_click",
+                            "failed",
+                            Some(json!({ "point": { "x": x, "y": y } })),
+                        );
+                        return Err(err);
+                    }
+                }
+
+                self.wait_for_click_popup_settle(
+                    &sess,
+                    before_popup_seq,
+                    &before_target_id,
+                    &existing_targets,
                 )
-                .await?;
-                cdp.send_command(
-                    "Input.dispatchMouseEvent",
-                    json!({ "type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1 }),
-                    5_000,
-                )
-                .await?;
-                tokio::time::sleep(Duration::from_millis(150)).await;
-                self.refresh_navigation_metadata(&cdp, &state).await;
-                let status = state
+                .await;
+
+                let after_popup_seq = self
+                    .shared
+                    .registry
                     .lock()
-                    .map(|s| s.to_status_json())
-                    .unwrap_or_else(|_| SessionSnapshot::uninitialized().to_status_json());
-                self.emit_status_changed(session_id, "updated", Some(status.clone()));
-                self.emit_activity(
+                    .ok()
+                    .map(|reg| reg.ownership.popup_seq_of(session_id))
+                    .unwrap_or(before_popup_seq);
+                let opened_new_page = after_popup_seq > before_popup_seq;
+
+                // Refresh live metadata on the CURRENT active target (which is the new popup if opened!)
+                if let Some(active_cdp) = sess.current_cdp() {
+                    let (active_tid, active_gen) = sess
+                        .state
+                        .lock()
+                        .map(|s| (s.target_id.clone(), s.nav_generation))
+                        .unwrap_or_default();
+                    let _ = self
+                        .shared
+                        .refresh_and_emit_for_generation(
+                            &sess,
+                            &active_cdp,
+                            &active_tid,
+                            active_gen,
+                            false,
+                        )
+                        .await;
+                }
+
+                let (status, active_target_id) = sess
+                    .state
+                    .lock()
+                    .map(|s| (s.to_status_json(), s.target_id.clone()))
+                    .unwrap_or_else(|_| {
+                        (SessionSnapshot::uninitialized().to_status_json(), String::new())
+                    });
+                self.shared.emit_activity(
                     session_id,
                     page_id.as_deref(),
                     "pointer",
@@ -1664,10 +4597,12 @@ impl BrowserService {
                 );
                 Ok(json!({
                     "clicked": true,
+                    "openedNewPage": opened_new_page,
                     "x": x,
                     "y": y,
                     "url": status.pointer("/page/url").cloned().unwrap_or(Value::Null),
                     "title": status.pointer("/page/title").cloned().unwrap_or(Value::Null),
+                    "targetId": active_target_id,
                 }))
             }
             "type" | "yo_browser_type" => {
@@ -1675,35 +4610,59 @@ impl BrowserService {
                     .get("text")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "browser type requires `text`".to_string())?;
-                let (cdp, state) = self
+                let (sess, cdp) = self
                     .require_active_session_cdp(session_id, action)
                     .await?;
-                let page_id = state.lock().ok().map(|s| s.page_id.clone());
+                let page_id = sess.state.lock().ok().map(|s| s.page_id.clone());
 
-                if let Ok(focus_eval) = cdp
+                let probe_token = format!("dctype-{}", uuid::Uuid::new_v4());
+                let before_expr = build_type_before_probe_js(&probe_token);
+                let before_eval = cdp
                     .send_command(
                         "Runtime.evaluate",
                         json!({
-                            "expression": "(() => { const el = document.activeElement; if (!el) return JSON.stringify({ editable: false, tag: 'NONE' }); const tag = (el.tagName || '').toUpperCase(); const editable = tag === 'INPUT' || tag === 'TEXTAREA' || Boolean(el.isContentEditable); return JSON.stringify({ editable, tag }); })()",
+                            "expression": before_expr,
                             "returnByValue": true,
                         }),
-                        3_000,
+                        5_000,
                     )
                     .await
-                {
-                    if let Some(raw) = focus_eval.pointer("/result/value").and_then(Value::as_str) {
-                        if let Ok(info) = serde_json::from_str::<Value>(raw) {
-                            if info.get("editable").and_then(Value::as_bool) == Some(false) {
-                                let tag = info.get("tag").and_then(Value::as_str).unwrap_or("NONE");
-                                return Err(format!(
-                                    "No editable element is focused (activeElement: {tag}). Focus an input, textarea, or editable region with yo_browser_click before calling yo_browser_type."
-                                ));
-                            }
-                        }
-                    }
+                    .map_err(|e| format!("failed probing active editable element: {e}"))?;
+
+                let before_snap = parse_type_before_snapshot(&before_eval)?;
+                if before_snap.cross_origin_frame {
+                    self.shared.emit_activity(
+                        session_id,
+                        page_id.as_deref(),
+                        "keyboard",
+                        "key",
+                        "failed",
+                        None,
+                    );
+                    let outcome = classify_type_outcome(text, &before_snap, None);
+                    return Ok(outcome.to_json());
+                }
+                if !before_snap.editable {
+                    return Err(format!(
+                        "No editable element is focused (activeElement: {}). Focus an input, textarea, or editable region with yo_browser_click before calling yo_browser_type.",
+                        before_snap.tag
+                    ));
+                }
+                // B01: Immediately reject disabled/readonly targets without dispatching Input.insertText
+                if before_snap.disabled || before_snap.read_only {
+                    self.shared.emit_activity(
+                        session_id,
+                        page_id.as_deref(),
+                        "keyboard",
+                        "key",
+                        "failed",
+                        None,
+                    );
+                    let outcome = classify_type_outcome(text, &before_snap, None);
+                    return Ok(outcome.to_json());
                 }
 
-                self.emit_activity(
+                self.shared.emit_activity(
                     session_id,
                     page_id.as_deref(),
                     "keyboard",
@@ -1711,25 +4670,58 @@ impl BrowserService {
                     "started",
                     None,
                 );
-                cdp.send_command("Input.insertText", json!({ "text": text }), 5_000)
-                    .await?;
-                self.emit_activity(
+
+                // Dispatch Input.insertText ONCE (never repeat to mask failure!).
+                let insert_res = cdp
+                    .send_command("Input.insertText", json!({ "text": text }), 10_000)
+                    .await;
+
+                // Always run after-probe (rAF + macrotask settle) to clean up listeners & verify DOM!
+                let after_expr = build_type_after_probe_js(&probe_token);
+                let after_snap = cdp
+                    .send_command(
+                        "Runtime.evaluate",
+                        json!({
+                            "expression": after_expr,
+                            "returnByValue": true,
+                            "awaitPromise": true,
+                        }),
+                        5_000,
+                    )
+                    .await
+                    .ok()
+                    .and_then(|v| parse_type_after_snapshot(&v));
+
+                if let Err(err) = insert_res {
+                    self.shared.emit_activity(
+                        session_id,
+                        page_id.as_deref(),
+                        "keyboard",
+                        "key",
+                        "failed",
+                        None,
+                    );
+                    return Err(err);
+                }
+
+                let outcome = classify_type_outcome(text, &before_snap, after_snap.as_ref());
+                self.shared.emit_activity(
                     session_id,
                     page_id.as_deref(),
                     "keyboard",
                     "key",
-                    "completed",
+                    if outcome.ok { "completed" } else { "failed" },
                     None,
                 );
-                Ok(json!({ "typed": text.chars().count(), "status": "written" }))
+                Ok(outcome.to_json())
             }
             "scroll" | "yo_browser_scroll" => {
                 let dx = args.get("deltaX").and_then(Value::as_f64).unwrap_or(0.0);
                 let dy = args.get("deltaY").and_then(Value::as_f64).unwrap_or(400.0);
-                let (cdp, state) = self
+                let (sess, cdp) = self
                     .require_active_session_cdp(session_id, action)
                     .await?;
-                let page_id = state.lock().ok().map(|s| s.page_id.clone());
+                let page_id = sess.state.lock().ok().map(|s| s.page_id.clone());
                 let dir = if dy > 0.0 {
                     "down"
                 } else if dy < 0.0 {
@@ -1739,7 +4731,7 @@ impl BrowserService {
                 } else {
                     "left"
                 };
-                self.emit_activity(
+                self.shared.emit_activity(
                     session_id,
                     page_id.as_deref(),
                     "scroll",
@@ -1767,7 +4759,7 @@ impl BrowserService {
                     .ok()
                     .and_then(|v| v.pointer("/result/value").and_then(Value::as_str).map(String::from))
                     .and_then(|s| serde_json::from_str::<Value>(&s).ok());
-                self.emit_activity(
+                self.shared.emit_activity(
                     session_id,
                     page_id.as_deref(),
                     "scroll",
@@ -1783,20 +4775,38 @@ impl BrowserService {
                 }))
             }
             "getStatus" => Ok(json!({ "status": self.get_status(session_id).await })),
-            "goBack" => Ok(json!({ "status": self.navigate_history(session_id, -1).await? })),
-            "goForward" => Ok(json!({ "status": self.navigate_history(session_id, 1).await? })),
-            "reload" => Ok(json!({ "status": self.reload_session(session_id).await? })),
+            "goBack" => {
+                let timeout = args
+                    .get("timeoutMs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(DEFAULT_NAV_TIMEOUT_MS);
+                Ok(json!({ "status": self.navigate_history(session_id, -1, timeout).await? }))
+            }
+            "goForward" => {
+                let timeout = args
+                    .get("timeoutMs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(DEFAULT_NAV_TIMEOUT_MS);
+                Ok(json!({ "status": self.navigate_history(session_id, 1, timeout).await? }))
+            }
+            "reload" => {
+                let timeout = args
+                    .get("timeoutMs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(DEFAULT_NAV_TIMEOUT_MS);
+                Ok(json!({ "status": self.reload_session(session_id, timeout).await? }))
+            }
             "dom" | "getContent" | "yo_browser_get_content" => {
-                let (cdp, state) = self
+                let (sess, cdp) = self
                     .require_active_session_cdp(session_id, action)
                     .await?;
-                let page_id = state.lock().ok().map(|s| s.page_id.clone());
+                let page_id = sess.state.lock().ok().map(|s| s.page_id.clone());
                 let max_chars = args
                     .get("maxChars")
                     .and_then(Value::as_u64)
                     .unwrap_or(24_000)
                     .clamp(1_000, 64_000);
-                self.emit_activity(
+                self.shared.emit_activity(
                     session_id,
                     page_id.as_deref(),
                     "navigation",
@@ -1837,7 +4847,7 @@ impl BrowserService {
                     .await;
                 match eval_res {
                     Ok(v) => {
-                        self.emit_activity(
+                        self.shared.emit_activity(
                             session_id,
                             page_id.as_deref(),
                             "navigation",
@@ -1853,7 +4863,7 @@ impl BrowserService {
                         Ok(json!({ "value": v.pointer("/result/value").cloned().unwrap_or(Value::Null) }))
                     }
                     Err(err) => {
-                        self.emit_activity(
+                        self.shared.emit_activity(
                             session_id,
                             page_id.as_deref(),
                             "navigation",
@@ -2040,14 +5050,18 @@ impl BrowserService {
             .cloned()
             .collect();
         if !cdp_cookies.is_empty() {
-            let active_conns: Vec<CdpConnection> = {
-                let sessions = self.sessions.lock().await;
-                sessions
-                    .values()
-                    .filter_map(|s| s.cdp.clone())
-                    .filter(|c| c.alive.load(Ordering::SeqCst))
-                    .collect()
-            };
+            let active_conns: Vec<CdpConnection> = self
+                .shared
+                .registry
+                .lock()
+                .ok()
+                .map(|reg| {
+                    reg.sessions
+                        .values()
+                        .filter_map(|s| s.current_cdp())
+                        .collect()
+                })
+                .unwrap_or_default();
             for cdp in active_conns {
                 let _ = cdp
                     .send_command("Network.setCookies", json!({ "cookies": cdp_cookies }), 5_000)
@@ -2107,8 +5121,12 @@ impl BrowserService {
                 if session_id.is_empty() {
                     return Some(Err("browser.goBack requires sessionId".into()));
                 }
+                let timeout_ms = input
+                    .get("timeoutMs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(DEFAULT_NAV_TIMEOUT_MS);
                 Some(
-                    self.navigate_history(session_id, -1)
+                    self.navigate_history(session_id, -1, timeout_ms)
                         .await
                         .map(|status| json!({ "status": status })),
                 )
@@ -2117,8 +5135,12 @@ impl BrowserService {
                 if session_id.is_empty() {
                     return Some(Err("browser.goForward requires sessionId".into()));
                 }
+                let timeout_ms = input
+                    .get("timeoutMs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(DEFAULT_NAV_TIMEOUT_MS);
                 Some(
-                    self.navigate_history(session_id, 1)
+                    self.navigate_history(session_id, 1, timeout_ms)
                         .await
                         .map(|status| json!({ "status": status })),
                 )
@@ -2127,8 +5149,12 @@ impl BrowserService {
                 if session_id.is_empty() {
                     return Some(Err("browser.reload requires sessionId".into()));
                 }
+                let timeout_ms = input
+                    .get("timeoutMs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(DEFAULT_NAV_TIMEOUT_MS);
                 Some(
-                    self.reload_session(session_id)
+                    self.reload_session(session_id, timeout_ms)
                         .await
                         .map(|status| json!({ "status": status })),
                 )
@@ -2157,16 +5183,19 @@ impl BrowserService {
                     return Some(Err("browser.attachCurrentWindow requires sessionId".into()));
                 }
                 let status = {
-                    let mut sessions = self.sessions.lock().await;
-                    let entry = sessions.entry(session_id.to_string()).or_insert_with(|| {
-                        BrowserSession {
-                            state: Arc::new(Mutex::new(SessionSnapshot::uninitialized())),
-                            cdp: None,
-                            preview_stop: None,
-                            preview_run_id: None,
-                            preview_sequence: Arc::new(AtomicU64::new(0)),
-                        }
-                    });
+                    let mut reg = match self.shared.registry.lock() {
+                        Ok(g) => g,
+                        Err(_) => return Some(Err("browser registry lock poisoned".into())),
+                    };
+                    let entry = reg
+                        .sessions
+                        .entry(session_id.to_string())
+                        .or_insert_with(|| {
+                            Arc::new(BrowserSession::new(
+                                session_id.to_string(),
+                                SessionSnapshot::uninitialized(),
+                            ))
+                        });
                     if let Ok(mut snap) = entry.state.lock() {
                         snap.visible = true;
                         snap.updated_at = now_ms();
@@ -2175,7 +5204,8 @@ impl BrowserService {
                         SessionSnapshot::uninitialized().to_status_json()
                     }
                 };
-                self.emit_status_changed(session_id, "visibility", Some(status));
+                self.shared
+                    .emit_status_changed(session_id, "visibility", Some(status));
                 Some(Ok(json!({ "attached": true })))
             }
             "browser.updateCurrentWindowBounds" => {
@@ -2195,16 +5225,19 @@ impl BrowserService {
                     .unwrap_or(800);
 
                 let (cdp_opt, status) = {
-                    let mut sessions = self.sessions.lock().await;
-                    let entry = sessions.entry(session_id.to_string()).or_insert_with(|| {
-                        BrowserSession {
-                            state: Arc::new(Mutex::new(SessionSnapshot::uninitialized())),
-                            cdp: None,
-                            preview_stop: None,
-                            preview_run_id: None,
-                            preview_sequence: Arc::new(AtomicU64::new(0)),
-                        }
-                    });
+                    let mut reg = match self.shared.registry.lock() {
+                        Ok(g) => g,
+                        Err(_) => return Some(Err("browser registry lock poisoned".into())),
+                    };
+                    let entry = reg
+                        .sessions
+                        .entry(session_id.to_string())
+                        .or_insert_with(|| {
+                            Arc::new(BrowserSession::new(
+                                session_id.to_string(),
+                                SessionSnapshot::uninitialized(),
+                            ))
+                        });
                     let st = if let Ok(mut snap) = entry.state.lock() {
                         snap.visible = visible;
                         snap.viewport_width = width;
@@ -2214,26 +5247,25 @@ impl BrowserService {
                     } else {
                         SessionSnapshot::uninitialized().to_status_json()
                     };
-                    (entry.cdp.clone(), st)
+                    (entry.current_cdp(), st)
                 };
 
                 if let Some(cdp) = cdp_opt {
-                    if cdp.alive.load(Ordering::SeqCst) {
-                        let _ = cdp
-                            .send_command(
-                                "Emulation.setDeviceMetricsOverride",
-                                json!({
-                                    "width": width,
-                                    "height": height,
-                                    "deviceScaleFactor": 1,
-                                    "mobile": false,
-                                }),
-                                3_000,
-                            )
-                            .await;
-                    }
+                    let _ = cdp
+                        .send_command(
+                            "Emulation.setDeviceMetricsOverride",
+                            json!({
+                                "width": width,
+                                "height": height,
+                                "deviceScaleFactor": 1,
+                                "mobile": false,
+                            }),
+                            3_000,
+                        )
+                        .await;
                 }
-                self.emit_status_changed(session_id, "visibility", Some(status));
+                self.shared
+                    .emit_status_changed(session_id, "visibility", Some(status));
                 Some(Ok(json!({ "updated": true })))
             }
             "browser.detach" => {
@@ -2241,10 +5273,15 @@ impl BrowserService {
                     return Some(Err("browser.detach requires sessionId".into()));
                 }
                 let status = {
-                    let mut sessions = self.sessions.lock().await;
-                    if let Some(sess) = sessions.get_mut(session_id) {
-                        if let Some(tx) = sess.preview_stop.take() {
-                            let _ = tx.send(());
+                    let reg = match self.shared.registry.lock() {
+                        Ok(g) => g,
+                        Err(_) => return Some(Err("browser registry lock poisoned".into())),
+                    };
+                    if let Some(sess) = reg.sessions.get(session_id) {
+                        if let Ok(mut stop) = sess.preview_stop.lock() {
+                            if let Some(tx) = stop.take() {
+                                let _ = tx.send(());
+                            }
                         }
                         if let Ok(mut snap) = sess.state.lock() {
                             snap.visible = false;
@@ -2258,7 +5295,8 @@ impl BrowserService {
                     }
                 };
                 if let Some(st) = status {
-                    self.emit_status_changed(session_id, "visibility", Some(st));
+                    self.shared
+                        .emit_status_changed(session_id, "visibility", Some(st));
                 }
                 Some(Ok(json!({ "detached": true })))
             }
@@ -2274,23 +5312,25 @@ impl BrowserService {
                     return Some(Err("browser.focusContent requires sessionId".into()));
                 }
                 let (cdp_opt, status_opt) = {
-                    let sessions = self.sessions.lock().await;
-                    match sessions.get(session_id) {
+                    let reg = match self.shared.registry.lock() {
+                        Ok(g) => g,
+                        Err(_) => return Some(Err("browser registry lock poisoned".into())),
+                    };
+                    match reg.sessions.get(session_id) {
                         Some(s) => (
-                            s.cdp.clone(),
+                            s.current_cdp(),
                             s.state.lock().ok().filter(|st| st.initialized).map(|st| st.to_status_json()),
                         ),
                         None => (None, None),
                     }
                 };
                 if let Some(cdp) = cdp_opt {
-                    if cdp.alive.load(Ordering::SeqCst) {
-                        let _ = cdp.send_command("Page.bringToFront", json!({}), 3_000).await;
-                    }
+                    let _ = cdp.send_command("Page.bringToFront", json!({}), 3_000).await;
                 }
                 let focused = status_opt.is_some();
                 if let Some(st) = status_opt {
-                    self.emit_status_changed(session_id, "focused", Some(st));
+                    self.shared
+                        .emit_status_changed(session_id, "focused", Some(st));
                 }
                 Some(Ok(json!({ "focused": focused })))
             }
@@ -2314,18 +5354,15 @@ impl BrowserService {
                 Some(Ok(json!({ "dismissed": true })))
             }
             "browser.clearSandboxData" => {
-                {
-                    let mut sessions = self.sessions.lock().await;
-                    for (sid, sess) in sessions.iter_mut() {
-                        if let Some(tx) = sess.preview_stop.take() {
-                            let _ = tx.send(());
-                        }
-                        if let Some(ref cdp) = sess.cdp {
-                            cdp.alive.store(false, Ordering::SeqCst);
-                        }
-                        self.emit_status_changed(sid, "closed", None);
-                    }
-                    sessions.clear();
+                let sids: Vec<String> = self
+                    .shared
+                    .registry
+                    .lock()
+                    .ok()
+                    .map(|reg| reg.sessions.keys().cloned().collect())
+                    .unwrap_or_default();
+                for sid in sids {
+                    let _ = self.destroy_session(&sid).await;
                 }
                 self.kill_child_process();
                 if self.profile_dir.exists() {
@@ -2348,6 +5385,499 @@ impl BrowserService {
             _ => None,
         }
     }
+}
+
+fn build_type_before_probe_js(token: &str) -> String {
+    let token_json = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r#"(() => {{
+  const TOKEN = {token_json};
+  try {{
+    if (globalThis.__dcTypeProbe && typeof globalThis.__dcTypeProbe.cleanup === 'function') {{
+      globalThis.__dcTypeProbe.cleanup();
+    }}
+  }} catch (_) {{}}
+  delete globalThis.__dcTypeProbe;
+
+  const SENSITIVE_AUTOCOMPLETE = new Set([
+    'current-password', 'new-password', 'one-time-code',
+    'cc-number', 'cc-csc', 'cc-exp', 'cc-exp-month', 'cc-exp-year'
+  ]);
+  const NON_TEXT_INPUT_TYPES = new Set([
+    'button', 'submit', 'reset', 'checkbox', 'radio',
+    'file', 'image', 'hidden', 'range', 'color'
+  ]);
+  const BLOCK_TAGS = new Set([
+    'DIV', 'P', 'LI', 'BLOCKQUOTE', 'PRE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'TR'
+  ]);
+
+  function resolveDeepActive(doc) {{
+    let curDoc = doc;
+    let curWin = (doc && doc.defaultView) || window;
+    let el = curDoc ? curDoc.activeElement : null;
+    let depth = 0;
+    while (el && depth < 16) {{
+      depth += 1;
+      if (el.shadowRoot && el.shadowRoot.activeElement) {{
+        el = el.shadowRoot.activeElement;
+        continue;
+      }}
+      const tag = (el.tagName || '').toUpperCase();
+      if (tag === 'IFRAME' || tag === 'FRAME') {{
+        try {{
+          const innerDoc = el.contentDocument;
+          if (!innerDoc) {{
+            return {{ crossOriginFrame: true, el, doc: curDoc, win: curWin }};
+          }}
+          curDoc = innerDoc;
+          curWin = el.contentWindow || curWin;
+          el = innerDoc.activeElement;
+          continue;
+        }} catch (_) {{
+          return {{ crossOriginFrame: true, el, doc: curDoc, win: curWin }};
+        }}
+      }}
+      break;
+    }}
+    return {{ crossOriginFrame: false, el, doc: curDoc, win: curWin }};
+  }}
+
+  function findEditingHost(node) {{
+    let cur = node;
+    while (cur && cur.parentElement && cur.parentElement.isContentEditable) {{
+      cur = cur.parentElement;
+    }}
+    return cur;
+  }}
+
+  function readContentEditableText(root) {{
+    let out = '';
+    function walk(node, isBlock) {{
+      let hasInline = false;
+      let prevBlock = false;
+      const children = node.childNodes || [];
+      for (let i = 0; i < children.length; i += 1) {{
+        const child = children[i];
+        if (child.nodeType === 3) {{
+          const txt = child.nodeValue || '';
+          if (txt.length > 0) {{
+            if (prevBlock) {{ out += '\n'; prevBlock = false; }}
+            out += txt;
+            hasInline = true;
+          }}
+        }} else if (child.nodeType === 1) {{
+          const cTag = (child.tagName || '').toUpperCase();
+          if (cTag === 'BR') {{
+            const isPlaceholder = isBlock && i === children.length - 1 && !hasInline && !prevBlock;
+            if (!isPlaceholder) {{
+              if (prevBlock) {{ out += '\n'; prevBlock = false; }}
+              out += '\n';
+              hasInline = true;
+            }}
+          }} else if (BLOCK_TAGS.has(cTag)) {{
+            if (hasInline || prevBlock) out += '\n';
+            walk(child, true);
+            hasInline = false;
+            prevBlock = true;
+          }} else {{
+            if (prevBlock) {{ out += '\n'; prevBlock = false; }}
+            walk(child, false);
+            hasInline = true;
+          }}
+        }}
+      }}
+    }}
+    walk(root, true);
+    return out;
+  }}
+
+  function readContentEditableSelection(root, win) {{
+    try {{
+      const sel = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
+      if (!sel || sel.rangeCount === 0) return {{ selStart: null, selEnd: null }};
+      const range = sel.getRangeAt(0);
+      if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) {{
+        return {{ selStart: null, selEnd: null }};
+      }}
+      const doc = root.ownerDocument || document;
+      const preStart = doc.createRange();
+      preStart.selectNodeContents(root);
+      preStart.setEnd(range.startContainer, range.startOffset);
+      const startLen = readContentEditableText(preStart.cloneContents()).length;
+      const preEnd = doc.createRange();
+      preEnd.selectNodeContents(root);
+      preEnd.setEnd(range.endContainer, range.endOffset);
+      const endLen = readContentEditableText(preEnd.cloneContents()).length;
+      return {{ selStart: startLen, selEnd: Math.max(startLen, endLen) }};
+    }} catch (_) {{
+      return {{ selStart: null, selEnd: null }};
+    }}
+  }}
+
+  function readSnapshot(el, kind, win) {{
+    if (kind === 'contenteditable') {{
+      const value = readContentEditableText(el);
+      const sel = readContentEditableSelection(el, win);
+      return {{ value, selStart: sel.selStart, selEnd: sel.selEnd, badInput: false }};
+    }}
+    const value = typeof el.value === 'string' ? el.value : '';
+    let selStart = null;
+    let selEnd = null;
+    try {{
+      if (typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {{
+        selStart = el.selectionStart;
+        selEnd = el.selectionEnd;
+      }}
+    }} catch (_) {{}}
+    let badInput = false;
+    try {{
+      badInput = Boolean(el.validity && el.validity.badInput);
+    }} catch (_) {{}}
+    return {{ value, selStart, selEnd, badInput }};
+  }}
+
+  const resolved = resolveDeepActive(document);
+  if (resolved.crossOriginFrame) {{
+    return JSON.stringify({{
+      editable: false,
+      crossOriginFrame: true,
+      tag: 'IFRAME',
+      kind: '',
+      inputType: '',
+      disabled: false,
+      readOnly: false,
+      isSensitive: false,
+      value: '',
+      selStart: null,
+      selEnd: null,
+      maxLength: null,
+      badInput: false
+    }});
+  }}
+
+  let el = resolved.el;
+  const targetWin = resolved.win || window;
+  if (!el) {{
+    return JSON.stringify({{
+      editable: false,
+      crossOriginFrame: false,
+      tag: 'NONE',
+      kind: '',
+      inputType: '',
+      disabled: false,
+      readOnly: false,
+      isSensitive: false,
+      value: '',
+      selStart: null,
+      selEnd: null,
+      maxLength: null,
+      badInput: false
+    }});
+  }}
+
+  let tag = (el.tagName || '').toUpperCase();
+  let kind = '';
+  let inputType = '';
+  if (tag === 'INPUT') {{
+    inputType = String(el.getAttribute ? (el.getAttribute('type') || el.type || 'text') : (el.type || 'text')).toLowerCase();
+    if (NON_TEXT_INPUT_TYPES.has(inputType)) {{
+      return JSON.stringify({{
+        editable: false,
+        crossOriginFrame: false,
+        tag,
+        kind: '',
+        inputType,
+        disabled: Boolean(el.disabled),
+        readOnly: Boolean(el.readOnly),
+        isSensitive: false,
+        value: '',
+        selStart: null,
+        selEnd: null,
+        maxLength: null,
+        badInput: false
+      }});
+    }}
+    kind = 'input';
+  }} else if (tag === 'TEXTAREA') {{
+    kind = 'textarea';
+  }} else if (el.isContentEditable) {{
+    el = findEditingHost(el);
+    tag = (el.tagName || '').toUpperCase();
+    kind = 'contenteditable';
+  }} else {{
+    return JSON.stringify({{
+      editable: false,
+      crossOriginFrame: false,
+      tag,
+      kind: '',
+      inputType: '',
+      disabled: false,
+      readOnly: false,
+      isSensitive: false,
+      value: '',
+      selStart: null,
+      selEnd: null,
+      maxLength: null,
+      badInput: false
+    }});
+  }}
+
+  const disabled = Boolean(el.disabled) || Boolean(el.getAttribute && el.getAttribute('aria-disabled') === 'true');
+  const readOnly = Boolean(el.readOnly) || Boolean(el.getAttribute && el.getAttribute('aria-readonly') === 'true');
+  const acTokens = String(el.getAttribute ? (el.getAttribute('autocomplete') || '') : '')
+    .toLowerCase()
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const isSensitive =
+    (tag === 'INPUT' && inputType === 'password') ||
+    acTokens.some((tok) => SENSITIVE_AUTOCOMPLETE.has(tok));
+  const maxLength = typeof el.maxLength === 'number' && el.maxLength >= 0 ? el.maxLength : null;
+  const beforeSnap = readSnapshot(el, kind, targetWin);
+
+  if (!disabled && !readOnly) {{
+    const tracker = {{
+      token: TOKEN,
+      el,
+      elRef: typeof WeakRef === 'function' ? new WeakRef(el) : null,
+      kind,
+      win: targetWin,
+      resolveDeepActive,
+      readSnapshot,
+      inputFired: false,
+      beforeInputPrevented: false,
+      inputEvents: [],
+      valueAtInputCapture: null,
+      cleanup: () => {{}}
+    }};
+
+    const matchesTarget = (ev) => {{
+      if (ev.target === el) return true;
+      if (typeof ev.composedPath === 'function') {{
+        const path = ev.composedPath();
+        if (Array.isArray(path) && path.includes(el)) return true;
+      }}
+      if (kind === 'contenteditable' && ev.target && typeof el.contains === 'function') {{
+        try {{ return el.contains(ev.target); }} catch (_) {{}}
+      }}
+      return false;
+    }};
+
+    const onBeforeInput = (ev) => {{
+      if (matchesTarget(ev) && ev.defaultPrevented) {{
+        tracker.beforeInputPrevented = true;
+      }}
+    }};
+    const onInputCapture = (ev) => {{
+      if (matchesTarget(ev)) {{
+        tracker.valueAtInputCapture = readSnapshot(el, kind, targetWin).value;
+      }}
+    }};
+    const onInput = (ev) => {{
+      if (matchesTarget(ev)) {{
+        tracker.inputFired = true;
+        tracker.inputEvents.push({{
+          inputType: typeof ev.inputType === 'string' ? ev.inputType : '',
+          data: typeof ev.data === 'string' ? ev.data : null
+        }});
+      }}
+    }};
+
+    targetWin.addEventListener('input', onInputCapture, true);
+    targetWin.addEventListener('beforeinput', onBeforeInput, false);
+    el.addEventListener('beforeinput', onBeforeInput, false);
+    el.addEventListener('input', onInput, false);
+
+    tracker.cleanup = () => {{
+      targetWin.removeEventListener('input', onInputCapture, true);
+      targetWin.removeEventListener('beforeinput', onBeforeInput, false);
+      el.removeEventListener('beforeinput', onBeforeInput, false);
+      el.removeEventListener('input', onInput, false);
+    }};
+
+    globalThis.__dcTypeProbe = tracker;
+  }}
+
+  return JSON.stringify({{
+    editable: true,
+    crossOriginFrame: false,
+    tag,
+    kind,
+    inputType,
+    disabled,
+    readOnly,
+    isSensitive,
+    value: beforeSnap.value,
+    selStart: beforeSnap.selStart,
+    selEnd: beforeSnap.selEnd,
+    maxLength,
+    badInput: beforeSnap.badInput
+  }});
+}})()"#
+    )
+}
+
+fn build_type_after_probe_js(token: &str) -> String {
+    let token_json = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r#"(async () => {{
+  const TOKEN = {token_json};
+  await Promise.race([
+    new Promise((resolve) => {{
+      if (typeof requestAnimationFrame === 'function') {{
+        requestAnimationFrame(() => resolve());
+      }} else {{
+        setTimeout(resolve, 16);
+      }}
+    }}),
+    new Promise((resolve) => setTimeout(resolve, 50))
+  ]);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const tracker = globalThis.__dcTypeProbe;
+  if (!tracker || tracker.token !== TOKEN) {{
+    return JSON.stringify({{ tokenMatched: false }});
+  }}
+  try {{ tracker.cleanup(); }} catch (_) {{}}
+  delete globalThis.__dcTypeProbe;
+
+  const el = tracker.elRef && typeof tracker.elRef.deref === 'function'
+    ? (tracker.elRef.deref() || tracker.el)
+    : tracker.el;
+  const connected = Boolean(el && el.isConnected);
+  const activeRes = tracker.resolveDeepActive(document);
+  let stillFocused = false;
+  if (connected && !activeRes.crossOriginFrame && activeRes.el) {{
+    const curEl = activeRes.el;
+    if (curEl === el) {{
+      stillFocused = true;
+    }} else if (tracker.kind === 'contenteditable' && typeof el.contains === 'function') {{
+      try {{ stillFocused = el.contains(curEl); }} catch (_) {{}}
+    }}
+  }}
+
+  const snap = connected
+    ? tracker.readSnapshot(el, tracker.kind, tracker.win)
+    : {{ value: '', selStart: null, selEnd: null, badInput: false }};
+
+  return JSON.stringify({{
+    tokenMatched: true,
+    connected,
+    stillFocused,
+    value: snap.value,
+    selStart: snap.selStart,
+    selEnd: snap.selEnd,
+    badInput: snap.badInput,
+    inputFired: Boolean(tracker.inputFired),
+    beforeInputPrevented: Boolean(tracker.beforeInputPrevented),
+    inputEvents: Array.isArray(tracker.inputEvents) ? tracker.inputEvents : [],
+    valueAtInputCapture: typeof tracker.valueAtInputCapture === 'string' ? tracker.valueAtInputCapture : null
+  }});
+}})()"#
+    )
+}
+
+fn parse_type_before_snapshot(eval_res: &Value) -> Result<TypeBeforeSnapshot, String> {
+    let raw = eval_res
+        .pointer("/result/value")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "type pre-probe returned non-string result".to_string())?;
+    let val: Value =
+        serde_json::from_str(raw).map_err(|e| format!("invalid type pre-probe JSON: {e}"))?;
+    Ok(TypeBeforeSnapshot {
+        editable: val.get("editable").and_then(Value::as_bool).unwrap_or(false),
+        tag: val
+            .get("tag")
+            .and_then(Value::as_str)
+            .unwrap_or("NONE")
+            .to_string(),
+        kind: val
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        input_type: val
+            .get("inputType")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        disabled: val.get("disabled").and_then(Value::as_bool).unwrap_or(false),
+        read_only: val.get("readOnly").and_then(Value::as_bool).unwrap_or(false),
+        is_sensitive: val
+            .get("isSensitive")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        cross_origin_frame: val
+            .get("crossOriginFrame")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        value: val
+            .get("value")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        sel_start: val.get("selStart").and_then(Value::as_u64).map(|n| n as usize),
+        sel_end: val.get("selEnd").and_then(Value::as_u64).map(|n| n as usize),
+        max_length: val.get("maxLength").and_then(Value::as_i64),
+        bad_input: val.get("badInput").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+fn parse_type_after_snapshot(eval_res: &Value) -> Option<TypeAfterSnapshot> {
+    let raw = eval_res.pointer("/result/value").and_then(Value::as_str)?;
+    let val: Value = serde_json::from_str(raw).ok()?;
+    let input_events = val
+        .get("inputEvents")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|item| TypeInputEvent {
+                    input_type: item
+                        .get("inputType")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    data: item
+                        .get("data")
+                        .and_then(Value::as_str)
+                        .map(String::from),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Some(TypeAfterSnapshot {
+        token_matched: val
+            .get("tokenMatched")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        connected: val.get("connected").and_then(Value::as_bool).unwrap_or(false),
+        still_focused: val
+            .get("stillFocused")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        value: val
+            .get("value")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        sel_start: val.get("selStart").and_then(Value::as_u64).map(|n| n as usize),
+        sel_end: val.get("selEnd").and_then(Value::as_u64).map(|n| n as usize),
+        bad_input: val.get("badInput").and_then(Value::as_bool).unwrap_or(false),
+        input_fired: val
+            .get("inputFired")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        before_input_prevented: val
+            .get("beforeInputPrevented")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        input_events,
+        value_at_input_capture: val
+            .get("valueAtInputCapture")
+            .and_then(Value::as_str)
+            .map(String::from),
+    })
 }
 
 fn normalize_nav_url(raw: &str) -> Result<String, String> {
@@ -2464,4 +5994,1040 @@ fn inspect_cookie_snapshot(db_path: &Path) -> Result<(Vec<Value>, usize, usize),
     }
 
     Ok((cookies, skipped_expired, skipped_partitioned))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime_ctx::StandaloneHostBridge;
+    use crate::sessions::CoreEventSink;
+
+    fn make_text_before(value: &str, sel: Option<(usize, usize)>) -> TypeBeforeSnapshot {
+        TypeBeforeSnapshot {
+            editable: true,
+            tag: "INPUT".into(),
+            kind: "input".into(),
+            input_type: "text".into(),
+            disabled: false,
+            read_only: false,
+            is_sensitive: false,
+            cross_origin_frame: false,
+            value: value.into(),
+            sel_start: sel.map(|s| s.0),
+            sel_end: sel.map(|s| s.1),
+            max_length: None,
+            bad_input: false,
+        }
+    }
+
+    fn make_after(
+        value: &str,
+        input_fired: bool,
+        before_input_prevented: bool,
+        value_at_capture: Option<&str>,
+    ) -> TypeAfterSnapshot {
+        TypeAfterSnapshot {
+            token_matched: true,
+            connected: true,
+            still_focused: true,
+            value: value.into(),
+            sel_start: None,
+            sel_end: None,
+            bad_input: false,
+            input_fired,
+            before_input_prevented,
+            input_events: if input_fired {
+                vec![TypeInputEvent {
+                    input_type: "insertText".into(),
+                    data: Some(value.into()),
+                }]
+            } else {
+                vec![]
+            },
+            value_at_input_capture: value_at_capture.map(String::from),
+        }
+    }
+
+    // === B01 Unit Tests ===
+
+    #[test]
+    fn b01_classify_plain_maxlength_beforeinput_number_and_rewritten() {
+        // 1. Plain text input: "hello" -> written (5)
+        let before = make_text_before("", Some((0, 0)));
+        let after = make_after("hello", true, false, Some("hello"));
+        let res = classify_type_outcome("hello", &before, Some(&after));
+        assert!(res.ok);
+        assert_eq!(res.status, "written");
+        assert_eq!(res.typed, 5);
+        assert_eq!(res.expected.as_deref(), Some("hello"));
+        assert_eq!(res.actual.as_deref(), Some("hello"));
+
+        // 2. maxlength=2 truncating "12345" -> "12": partial (2)
+        let mut before_max = make_text_before("", Some((0, 0)));
+        before_max.max_length = Some(2);
+        let after_max = make_after("12", true, false, Some("12"));
+        let res_max = classify_type_outcome("12345", &before_max, Some(&after_max));
+        assert!(!res_max.ok);
+        assert_eq!(res_max.status, "partial");
+        assert_eq!(res_max.typed, 2);
+        assert_eq!(res_max.actual.as_deref(), Some("12"));
+
+        // 3. beforeinput.preventDefault(): "STOP" -> "" : not_written (0)
+        let after_prev = make_after("", false, true, None);
+        let res_prev = classify_type_outcome("STOP", &before, Some(&after_prev));
+        assert!(!res_prev.ok);
+        assert_eq!(res_prev.status, "not_written");
+        assert_eq!(res_prev.typed, 0);
+        assert_eq!(res_prev.actual.as_deref(), Some(""));
+        assert_eq!(res_prev.reason.as_deref(), Some("beforeinput_prevented"));
+
+        // 4. <input type="number"> rejecting "hello": not_written (0)
+        let mut before_num = make_text_before("", None);
+        before_num.input_type = "number".into();
+        let after_num = make_after("", false, false, None);
+        let res_num = classify_type_outcome("hello", &before_num, Some(&after_num));
+        assert!(!res_num.ok);
+        assert_eq!(res_num.status, "not_written");
+        assert_eq!(res_num.typed, 0);
+
+        // 4b. <input type="number"> with badInput (e.g. "-"): not_written (0)
+        let mut after_bad = make_after("", true, false, Some(""));
+        after_bad.bad_input = true;
+        let res_bad = classify_type_outcome("-", &before_num, Some(&after_bad));
+        assert!(!res_bad.ok);
+        assert_eq!(res_bad.status, "not_written");
+        assert_eq!(res_bad.typed, 0);
+
+        // 5. input event rewriting "11" -> "changed": rewritten (0)
+        let after_rw = make_after("changed", true, false, Some("11"));
+        let res_rw = classify_type_outcome("11", &before, Some(&after_rw));
+        assert!(!res_rw.ok);
+        assert_eq!(res_rw.status, "rewritten");
+        assert_eq!(res_rw.typed, 0);
+        assert!(res_rw.page_modified);
+        assert_eq!(res_rw.actual.as_deref(), Some("changed"));
+
+        // 5b. W17: number input clamping "250" -> "100" when typing "10" must be rewritten, NOT written!
+        let mut before_clamp = make_text_before("250", None);
+        before_clamp.input_type = "number".into();
+        let after_clamp = make_after("100", true, false, Some("100"));
+        let res_clamp = classify_type_outcome("10", &before_clamp, Some(&after_clamp));
+        assert!(!res_clamp.ok);
+        assert_eq!(res_clamp.status, "rewritten");
+        assert_eq!(res_clamp.typed, 0);
+    }
+
+    #[test]
+    fn b01_classify_selection_same_value_cjk_emoji_and_contenteditable() {
+        // 6. Selection replacement: "A-old-Z" [2..5] + "123" -> "A-123-Z"
+        let before_sel = make_text_before("A-old-Z", Some((2, 5)));
+        let after_sel = make_after("A-123-Z", true, false, Some("A-123-Z"));
+        let res_sel = classify_type_outcome("123", &before_sel, Some(&after_sel));
+        assert!(res_sel.ok);
+        assert_eq!(res_sel.status, "written");
+        assert_eq!(res_sel.typed, 3);
+
+        // 6b. W19: destructive selection filter ("A-old-Z" [2..5] + "123" -> "A--Z") is rewritten, not not_written
+        let after_filt = make_after("A--Z", true, false, Some("A-123-Z"));
+        let res_filt = classify_type_outcome("123", &before_sel, Some(&after_filt));
+        assert!(!res_filt.ok);
+        assert_eq!(res_filt.status, "rewritten");
+        assert!(res_filt.value_changed);
+        assert!(res_filt.page_modified);
+
+        // 7. Same-value replacement: "abc" [0..3] + "abc" -> "abc" with inputFired=true
+        let before_same = make_text_before("abc", Some((0, 3)));
+        let after_same = make_after("abc", true, false, Some("abc"));
+        let res_same = classify_type_outcome("abc", &before_same, Some(&after_same));
+        assert!(res_same.ok);
+        assert_eq!(res_same.status, "written");
+        assert_eq!(res_same.typed, 3);
+
+        // 7b. W08: Same-value maxlength truncation ("abc" [0..3] + "abcde" -> "abc", data="abc")
+        let mut after_same_trunc = make_after("abc", true, false, Some("abc"));
+        after_same_trunc.input_events = vec![TypeInputEvent {
+            input_type: "insertText".into(),
+            data: Some("abc".into()),
+        }];
+        let res_same_trunc = classify_type_outcome("abcde", &before_same, Some(&after_same_trunc));
+        assert!(!res_same_trunc.ok);
+        assert_eq!(res_same_trunc.status, "partial");
+        assert_eq!(res_same_trunc.typed, 3);
+
+        // 8. CJK insertion
+        let before_cjk = make_text_before("前缀", Some((2, 2)));
+        let after_cjk = make_after("前缀你好世界", true, false, Some("前缀你好世界"));
+        let res_cjk = classify_type_outcome("你好世界", &before_cjk, Some(&after_cjk));
+        assert!(res_cjk.ok);
+        assert_eq!(res_cjk.status, "written");
+        assert_eq!(res_cjk.typed, 4);
+
+        // 9. Emoji UTF-16 selection replacement: "a😀b" has UTF-16 offsets [1..3] for '😀'
+        let before_emoji = make_text_before("a😀b", Some((1, 3)));
+        let after_emoji = make_after("a🚀b", true, false, Some("a🚀b"));
+        let res_emoji = classify_type_outcome("🚀", &before_emoji, Some(&after_emoji));
+        assert!(res_emoji.ok);
+        assert_eq!(res_emoji.status, "written");
+        assert_eq!(res_emoji.typed, 1);
+        assert_eq!(res_emoji.actual.as_deref(), Some("a🚀b"));
+
+        // 10. Rich-text contenteditable NBSP space conversion
+        let mut before_ce = make_text_before("", Some((0, 0)));
+        before_ce.tag = "DIV".into();
+        before_ce.kind = "contenteditable".into();
+        let after_ce = make_after("a\u{00A0}b", true, false, Some("a\u{00A0}b"));
+        let res_ce = classify_type_outcome("a b", &before_ce, Some(&after_ce));
+        assert!(res_ce.ok);
+        assert_eq!(res_ce.status, "written");
+        assert_eq!(res_ce.typed, 3);
+        assert!(res_ce.whitespace_normalized);
+    }
+
+    #[test]
+    fn b01_classify_readonly_disabled_unverifiable_and_password_redacted() {
+        // 11. Disabled & ReadOnly rejected immediately
+        let mut before_dis = make_text_before("orig", Some((0, 0)));
+        before_dis.disabled = true;
+        let res_dis = classify_type_outcome("abc", &before_dis, None);
+        assert!(!res_dis.ok);
+        assert_eq!(res_dis.status, "not_written");
+        assert_eq!(res_dis.typed, 0);
+        assert_eq!(res_dis.reason.as_deref(), Some("disabled"));
+
+        let mut before_ro = make_text_before("orig", Some((0, 0)));
+        before_ro.read_only = true;
+        let res_ro = classify_type_outcome("abc", &before_ro, None);
+        assert!(!res_ro.ok);
+        assert_eq!(res_ro.status, "not_written");
+        assert_eq!(res_ro.typed, 0);
+        assert_eq!(res_ro.reason.as_deref(), Some("readonly"));
+
+        // 12. Focus moved away / detached / navigated / cross-origin iframe -> unverifiable
+        let before = make_text_before("", Some((0, 0)));
+        let mut after_blur = make_after("abc", true, false, Some("abc"));
+        after_blur.still_focused = false;
+        let res_blur = classify_type_outcome("abc", &before, Some(&after_blur));
+        assert!(!res_blur.ok);
+        assert_eq!(res_blur.status, "unverifiable");
+        assert_eq!(res_blur.reason.as_deref(), Some("focus_moved"));
+
+        let mut after_det = make_after("", false, false, None);
+        after_det.connected = false;
+        let res_det = classify_type_outcome("abc", &before, Some(&after_det));
+        assert!(!res_det.ok);
+        assert_eq!(res_det.status, "unverifiable");
+        assert_eq!(res_det.reason.as_deref(), Some("target_detached"));
+
+        let res_nav = classify_type_outcome("abc", &before, None);
+        assert!(!res_nav.ok);
+        assert_eq!(res_nav.status, "unverifiable");
+
+        let mut before_xorigin = make_text_before("", None);
+        before_xorigin.cross_origin_frame = true;
+        before_xorigin.tag = "IFRAME".into();
+        let res_xorigin = classify_type_outcome("abc", &before_xorigin, None);
+        assert!(!res_xorigin.ok);
+        assert_eq!(res_xorigin.status, "unverifiable");
+        assert_eq!(res_xorigin.reason.as_deref(), Some("cross_origin_iframe"));
+
+        // 13. Password / sensitive redaction: NEVER echo plaintext in any status!
+        let mut before_pw = make_text_before("", Some((0, 0)));
+        before_pw.input_type = "password".into();
+        before_pw.is_sensitive = true;
+
+        for (after_val, expected_status) in [
+            ("SuperSecret!42", "written"),
+            ("Super", "partial"),
+            ("mutated-secret", "rewritten"),
+            ("", "not_written"),
+        ] {
+            let after_pw = make_after(
+                after_val,
+                !after_val.is_empty(),
+                after_val.is_empty(),
+                Some("SuperSecret!42"),
+            );
+            let res_pw = classify_type_outcome("SuperSecret!42", &before_pw, Some(&after_pw));
+            assert_eq!(res_pw.status, expected_status);
+            assert!(res_pw.sensitive);
+            assert_eq!(res_pw.expected.as_deref(), Some(REDACTED_VALUE));
+            assert_eq!(res_pw.actual.as_deref(), Some(REDACTED_VALUE));
+            let serialized = res_pw.to_json().to_string();
+            assert!(!serialized.contains("SuperSecret"));
+            assert!(!serialized.contains("mutated-secret"));
+            assert!(serialized.contains(REDACTED_VALUE));
+        }
+    }
+
+    // === B02 & B03 Unit Tests ===
+
+    #[test]
+    fn b02_b03_target_ownership_popups_nested_destroy_orphan_and_manual_close() {
+        let mut graph = TargetOwnershipGraph::default();
+        graph.register_initial_target("sess-A", "t-A-root");
+        graph.register_initial_target("sess-B", "t-B-root");
+
+        // Pre-existing user tab (no opener, no fallback) must be ignored
+        assert_eq!(
+            graph.on_target_created("t-user-preexisting", None, None),
+            TargetCreatedAction::Ignore
+        );
+
+        // Popup opened by sess-A switches sess-A to child and preserves root on stack
+        assert_eq!(
+            graph.on_target_created("t-A-child1", Some("t-A-root"), None),
+            TargetCreatedAction::SwitchToPopup {
+                session_id: "sess-A".into(),
+                new_target_id: "t-A-child1".into(),
+                popup_seq: 1,
+            }
+        );
+        assert_eq!(graph.active_target_of("sess-A").as_deref(), Some("t-A-child1"));
+        assert_eq!(graph.active_target_of("sess-B").as_deref(), Some("t-B-root"));
+
+        // Nested popup opened by child1 (grandchild) inherits sess-A ownership
+        assert_eq!(
+            graph.on_target_created("t-A-grandchild", Some("t-A-child1"), None),
+            TargetCreatedAction::SwitchToPopup {
+                session_id: "sess-A".into(),
+                new_target_id: "t-A-grandchild".into(),
+                popup_seq: 2,
+            }
+        );
+        assert_eq!(
+            graph.owned_targets_of("sess-A"),
+            HashSet::from([
+                "t-A-root".to_string(),
+                "t-A-child1".to_string(),
+                "t-A-grandchild".to_string(),
+            ])
+        );
+
+        // Manual close of grandchild falls back cleanly to child1
+        assert_eq!(
+            graph.on_target_destroyed("t-A-grandchild"),
+            TargetDestroyedAction::FallbackToParent {
+                session_id: "sess-A".into(),
+                target_id: "t-A-child1".into(),
+            }
+        );
+        assert_eq!(graph.active_target_of("sess-A").as_deref(), Some("t-A-child1"));
+
+        // Open another nested popup, then manually close root (background parent) -> child2 stays active!
+        assert_eq!(
+            graph.on_target_created("t-A-child2", Some("t-A-child1"), None),
+            TargetCreatedAction::SwitchToPopup {
+                session_id: "sess-A".into(),
+                new_target_id: "t-A-child2".into(),
+                popup_seq: 3,
+            }
+        );
+        assert_eq!(
+            graph.on_target_destroyed("t-A-root"),
+            TargetDestroyedAction::BackgroundTargetRemoved {
+                session_id: "sess-A".into(),
+            }
+        );
+        assert_eq!(graph.active_target_of("sess-A").as_deref(), Some("t-A-child2"));
+
+        // Destroy sess-A returns ALL remaining owned targets (child2 + child1) and preserves sess-B!
+        let closed = graph.begin_destroy("sess-A");
+        assert_eq!(closed, vec!["t-A-child2".to_string(), "t-A-child1".to_string()]);
+        assert!(graph.active_target_of("sess-A").is_none());
+        assert_eq!(graph.active_target_of("sess-B").as_deref(), Some("t-B-root"));
+
+        // Repeated destroy is idempotent
+        assert!(graph.begin_destroy("sess-A").is_empty());
+
+        // Late orphan popup spawned by destroyed child2 must be immediately closed, NEVER reviving sess-A!
+        assert_eq!(
+            graph.on_target_created("t-A-late-orphan", Some("t-A-child2"), None),
+            TargetCreatedAction::CloseOrphan("t-A-late-orphan".into())
+        );
+        assert!(graph.active_target_of("sess-A").is_none());
+        // Even a nested popup spawned by that orphan is closed!
+        assert_eq!(
+            graph.on_target_created("t-A-late-orphan-child", Some("t-A-late-orphan"), None),
+            TargetCreatedAction::CloseOrphan("t-A-late-orphan-child".into())
+        );
+
+        // Session B remains completely functional (including noopener fallback & manual close)
+        assert_eq!(
+            graph.on_target_created("t-B-noopener", None, Some("sess-B")),
+            TargetCreatedAction::SwitchToPopup {
+                session_id: "sess-B".into(),
+                new_target_id: "t-B-noopener".into(),
+                popup_seq: 1,
+            }
+        );
+        assert_eq!(
+            graph.on_target_destroyed("t-B-noopener"),
+            TargetDestroyedAction::FallbackToParent {
+                session_id: "sess-B".into(),
+                target_id: "t-B-root".into(),
+            }
+        );
+        assert_eq!(
+            graph.on_target_destroyed("t-B-root"),
+            TargetDestroyedAction::SessionLostAllTargets {
+                session_id: "sess-B".into(),
+            }
+        );
+    }
+
+    // === B04 Unit Tests ===
+
+    #[test]
+    fn b04_navigation_generation_reload_goback_stale_guard_and_pushstate() {
+        let mut snap = SessionSnapshot::uninitialized();
+        snap.page_id = "page-1".into();
+        snap.target_id = "t-1".into();
+        snap.initialized = true;
+        snap.url = "http://127.0.0.1/slow".into();
+        snap.title = Some("/slow".into());
+        snap.page_status = "ready".into();
+
+        // 1. Reload increments generation, marks loading=true, clears stale title
+        let reload_gen = snap.begin_navigation(NavCommandKind::Reload, None);
+        assert_eq!(reload_gen, 1);
+        assert!(snap.loading);
+        assert_eq!(snap.page_status, "loading");
+        assert_eq!(snap.title, None);
+
+        // Stale frameStoppedLoading BEFORE frameNavigated commit is ignored!
+        assert_eq!(
+            snap.on_load_or_stop("t-1", Some("f-main"), true),
+            NavEventEffect::Ignored
+        );
+        assert!(snap.loading);
+
+        // Main frame commits -> still loading=true while slow script runs
+        assert_eq!(
+            snap.on_frame_navigated("t-1", Some("f-main"), false, "http://127.0.0.1/slow", None, None),
+            NavEventEffect::StateUpdated {
+                should_refresh_history_flags: true,
+            }
+        );
+        assert!(snap.loading);
+
+        // Subframe load stop is ignored
+        assert_eq!(
+            snap.on_load_or_stop("t-1", Some("f-iframe"), true),
+            NavEventEffect::Ignored
+        );
+        assert!(snap.loading);
+
+        // DOMContentLoaded keeps loading=true (slow image/resources may still be loading)
+        assert_eq!(snap.on_dom_content_event_fired("t-1"), NavEventEffect::Ignored);
+        assert!(snap.loading);
+
+        // Actual loadEventFired finishes generation 1 and triggers reload completed + final metadata refresh
+        assert_eq!(
+            snap.on_load_or_stop("t-1", None, false),
+            NavEventEffect::LoadCompleted {
+                generation: 1,
+                settle_waiter: true,
+                complete_reload_activity: true,
+            }
+        );
+        assert!(!snap.loading);
+
+        // Duplicate frameStoppedLoading right after loadEventFired is deduplicated
+        assert_eq!(
+            snap.on_load_or_stop("t-1", Some("f-main"), true),
+            NavEventEffect::Ignored
+        );
+
+        // Applying refreshed metadata for generation 1 sets final title "DONE"
+        assert!(snap.apply_refreshed_metadata(
+            "t-1",
+            1,
+            RefreshedMetadata {
+                url: Some("http://127.0.0.1/slow".into()),
+                title: Some("DONE".into()),
+                ready_state: Some("complete".into()),
+                can_go_back: Some(false),
+                can_go_forward: Some(false),
+                viewport: Some((1280, 800)),
+                mark_ready_if_complete: true,
+            },
+        ));
+        assert_eq!(snap.title.as_deref(), Some("DONE"));
+        assert!(!snap.loading);
+
+        // 2. Navigate to /other (gen 2), then goBack to /slow (gen 3), then switch to /fast (gen 4):
+        //    stale metadata from gen 3 MUST NOT overwrite /fast!
+        let _gen2 = snap.begin_navigation(NavCommandKind::Navigate, Some("http://127.0.0.1/other"));
+        let gen3 = snap.begin_navigation(NavCommandKind::History, Some("http://127.0.0.1/slow"));
+        assert_eq!(gen3, 3);
+        assert!(snap.loading);
+
+        let gen4 = snap.begin_navigation(NavCommandKind::Navigate, Some("http://127.0.0.1/fast"));
+        assert_eq!(gen4, 4);
+        snap.on_frame_navigated("t-1", Some("f-main"), false, "http://127.0.0.1/fast", None, None);
+        assert_eq!(
+            snap.on_load_or_stop("t-1", None, false),
+            NavEventEffect::LoadCompleted {
+                generation: 4,
+                settle_waiter: true,
+                complete_reload_activity: false,
+            }
+        );
+        assert!(snap.apply_refreshed_metadata(
+            "t-1",
+            4,
+            RefreshedMetadata {
+                url: Some("http://127.0.0.1/fast".into()),
+                title: Some("FAST".into()),
+                ready_state: Some("complete".into()),
+                ..Default::default()
+            },
+        ));
+
+        // Late/stale completion metadata from gen3 ("/slow") MUST be rejected!
+        assert!(!snap.apply_refreshed_metadata(
+            "t-1",
+            gen3,
+            RefreshedMetadata {
+                url: Some("http://127.0.0.1/slow".into()),
+                title: Some("STALE_DONE".into()),
+                ready_state: Some("complete".into()),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(snap.url, "http://127.0.0.1/fast");
+        assert_eq!(snap.title.as_deref(), Some("FAST"));
+
+        // 3. Same-document SPA pushState updates immediately
+        let spa_eff = snap.on_navigated_within_document("t-1", Some("f-main"), "http://127.0.0.1/fast#step2");
+        assert!(matches!(
+            spa_eff,
+            NavEventEffect::LoadCompleted {
+                settle_waiter: true,
+                complete_reload_activity: false,
+                ..
+            }
+        ));
+        assert_eq!(snap.url, "http://127.0.0.1/fast#step2");
+        assert!(!snap.loading);
+
+        // 4. Target switch invalidates events from old target
+        let gen_t2 = snap.on_target_switched("t-2", Some("http://127.0.0.1/popup"));
+        assert_eq!(
+            snap.on_load_or_stop("t-1", None, false),
+            NavEventEffect::Ignored
+        );
+        assert!(!snap.apply_refreshed_metadata(
+            "t-1",
+            gen_t2,
+            RefreshedMetadata {
+                title: Some("OLD_TAB".into()),
+                ..Default::default()
+            },
+        ));
+    }
+
+    // === Live Real-Chrome Integration Tests (B01, B02, B03, B04) ===
+
+    fn make_test_browser(tmp: &Path) -> (BrowserService, Arc<Mutex<Vec<(String, Value)>>>) {
+        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_c = Arc::clone(&events);
+        let sink: CoreEventSink = Arc::new(move |name, payload| {
+            if let Ok(mut g) = events_c.lock() {
+                g.push((name, payload));
+            }
+        });
+        let ctx = Arc::new(CoreRuntimeContext::new(
+            tmp.to_path_buf(),
+            tmp.to_path_buf(),
+            tmp.to_path_buf(),
+            "test".into(),
+            None,
+            sink,
+            Arc::new(StandaloneHostBridge),
+        ));
+        (BrowserService::new(ctx), events)
+    }
+
+    #[tokio::test]
+    async fn live_chrome_b01_type_verification_all_controls() {
+        if BrowserService::detect_chromium_binary().is_none() {
+            return;
+        }
+        use axum::routing::get;
+
+        let html = r#"<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>B01 Test</title></head>
+<body>
+  <input id="plain" type="text" />
+  <input id="max2" type="text" maxlength="2" />
+  <input id="prevented" type="text" onbeforeinput="event.preventDefault()" />
+  <input id="num" type="number" />
+  <input id="rewrite" type="text" oninput="this.value='changed'" />
+  <input id="delayed" type="text" oninput="setTimeout(() => { this.value='delayed-val'; }, 0)" />
+  <input id="sel" type="text" value="A-old-Z" />
+  <input id="same" type="text" value="abc" />
+  <input id="emoji" type="text" value="a😀b" />
+  <input id="ro" type="text" value="keep" readonly />
+  <input id="pw" type="password" />
+  <div id="ce" contenteditable="true" style="width:200px;height:40px"></div>
+</body>
+</html>"#;
+
+        let app = axum::Router::new().route(
+            "/",
+            get(move || async move { ([(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")], html) }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let url = format!("http://127.0.0.1:{port}/");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (browser, _) = make_test_browser(tmp.path());
+        let sid = "b01-live";
+        browser
+            .evaluate_or_action("yo_browser_navigate", &json!({ "sessionId": sid, "url": url }))
+            .await
+            .unwrap();
+
+        let focus_and_type = |focus_js: &'static str, text: &'static str| {
+            let b = &browser;
+            async move {
+                b.evaluate_or_action(
+                    "yo_browser_evaluate",
+                    &json!({ "sessionId": sid, "expression": focus_js }),
+                )
+                .await
+                .unwrap();
+                b.evaluate_or_action(
+                    "yo_browser_type",
+                    &json!({ "sessionId": sid, "text": text }),
+                )
+                .await
+                .unwrap()
+            }
+        };
+
+        // 1. Plain
+        let r1 = focus_and_type("document.getElementById('plain').focus()", "hello").await;
+        assert_eq!(r1["ok"], true);
+        assert_eq!(r1["status"], "written");
+        assert_eq!(r1["typed"], 5);
+        assert_eq!(r1["actual"], "hello");
+
+        // 2. maxlength=2
+        let r2 = focus_and_type("document.getElementById('max2').focus()", "12345").await;
+        assert_eq!(r2["ok"], false);
+        assert_eq!(r2["status"], "partial");
+        assert_eq!(r2["typed"], 2);
+        assert_eq!(r2["actual"], "12");
+
+        // 3. beforeinput preventDefault
+        let r3 = focus_and_type("document.getElementById('prevented').focus()", "STOP").await;
+        assert_eq!(r3["ok"], false);
+        assert_eq!(r3["status"], "not_written");
+        assert_eq!(r3["typed"], 0);
+        assert_eq!(r3["actual"], "");
+
+        // 4. number input rejecting "hello"
+        let r4 = focus_and_type("document.getElementById('num').focus()", "hello").await;
+        assert_eq!(r4["ok"], false);
+        assert_eq!(r4["status"], "not_written");
+        assert_eq!(r4["typed"], 0);
+
+        // 5. input event rewriting "11" -> "changed"
+        let r5 = focus_and_type("document.getElementById('rewrite').focus()", "11").await;
+        assert_eq!(r5["ok"], false);
+        assert_eq!(r5["status"], "rewritten");
+        assert_eq!(r5["typed"], 0);
+        assert_eq!(r5["actual"], "changed");
+
+        // 6. delayed setTimeout rewrite
+        let r6 = focus_and_type("document.getElementById('delayed').focus()", "init").await;
+        assert_eq!(r6["ok"], false);
+        assert_eq!(r6["status"], "rewritten");
+        assert_eq!(r6["actual"], "delayed-val");
+
+        // 7. selection replacement
+        let r7 = focus_and_type(
+            "(() => { const e = document.getElementById('sel'); e.focus(); e.setSelectionRange(2, 5); })()",
+            "123",
+        )
+        .await;
+        assert_eq!(r7["ok"], true);
+        assert_eq!(r7["status"], "written");
+        assert_eq!(r7["typed"], 3);
+        assert_eq!(r7["actual"], "A-123-Z");
+
+        // 8. same-value replacement
+        let r8 = focus_and_type(
+            "(() => { const e = document.getElementById('same'); e.focus(); e.select(); })()",
+            "abc",
+        )
+        .await;
+        assert_eq!(r8["ok"], true);
+        assert_eq!(r8["status"], "written");
+        assert_eq!(r8["typed"], 3);
+
+        // 9. Emoji UTF-16 selection replacement
+        let r9 = focus_and_type(
+            "(() => { const e = document.getElementById('emoji'); e.focus(); e.setSelectionRange(1, 3); })()",
+            "你好🚀",
+        )
+        .await;
+        assert_eq!(r9["ok"], true);
+        assert_eq!(r9["status"], "written");
+        assert_eq!(r9["typed"], 3);
+        assert_eq!(r9["actual"], "a你好🚀b");
+
+        // 10. readonly rejected without writing
+        let r10 = focus_and_type("document.getElementById('ro').focus()", "nope").await;
+        assert_eq!(r10["ok"], false);
+        assert_eq!(r10["status"], "not_written");
+        assert_eq!(r10["reason"], "readonly");
+        assert_eq!(r10["actual"], "keep");
+
+        // 11. password redacted
+        let r11 = focus_and_type("document.getElementById('pw').focus()", "TopSecret99!").await;
+        assert_eq!(r11["ok"], true);
+        assert_eq!(r11["status"], "written");
+        assert_eq!(r11["typed"], 12);
+        assert_eq!(r11["sensitive"], true);
+        assert_eq!(r11["expected"], REDACTED_VALUE);
+        assert_eq!(r11["actual"], REDACTED_VALUE);
+        assert!(!r11.to_string().contains("TopSecret99!"));
+
+        // 12. contenteditable
+        let r12 = focus_and_type("document.getElementById('ce').focus()", "hello 富文本").await;
+        assert_eq!(r12["ok"], true);
+        assert_eq!(r12["status"], "written");
+        assert_eq!(r12["typed"], 9);
+
+        browser.destroy_session(sid).await;
+    }
+
+    #[tokio::test]
+    async fn live_chrome_b02_b03_popup_handoff_busy_wait_and_clean_destroy() {
+        if BrowserService::detect_chromium_binary().is_none() {
+            return;
+        }
+        use axum::http::Uri;
+        use axum::routing::get;
+
+        let child_hits = Arc::new(AtomicUsize::new(0));
+        let child_hits_c = Arc::clone(&child_hits);
+
+        let app = axum::Router::new()
+            .route(
+                "/parent",
+                get(|uri: Uri| async move {
+                    let ms: u64 = uri
+                        .query()
+                        .unwrap_or("")
+                        .split('&')
+                        .find_map(|kv| kv.strip_prefix("ms="))
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0)
+                        .min(600);
+                    let html = format!(
+                        r#"<!doctype html><html><head><title>Parent</title></head>
+<body style="margin:0;padding:0">
+  <button id="open" style="width:180px;height:65px" onclick="window.open('/child'); const t = performance.now(); while (performance.now() - t < {ms}) {{}}">Open</button>
+</body></html>"#
+                    );
+                    ([(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")], html)
+                }),
+            )
+            .route(
+                "/child",
+                get(move || {
+                    let hits = Arc::clone(&child_hits_c);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        (
+                            [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                            "<!doctype html><html><head><title>Child Page</title></head><body><h1>Child</h1></body></html>",
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/other",
+                get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        "<!doctype html><html><head><title>Other B</title></head><body><h1>B</h1></body></html>",
+                    )
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://127.0.0.1:{port}");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (browser, _) = make_test_browser(tmp.path());
+
+        // Session B stays on /other the entire time
+        browser
+            .evaluate_or_action(
+                "yo_browser_navigate",
+                &json!({ "sessionId": "sess-b", "url": format!("{base}/other") }),
+            )
+            .await
+            .unwrap();
+
+        let debug_port = browser.shared.debug_port().expect("Chrome debug port");
+        let http_client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        for (idx, delay_ms) in [0u64, 50, 250, 500].iter().enumerate() {
+            let sid = format!("sess-a-{idx}");
+            let before_hits = child_hits.load(Ordering::SeqCst);
+            browser
+                .evaluate_or_action(
+                    "yo_browser_navigate",
+                    &json!({ "sessionId": sid, "url": format!("{base}/parent?ms={delay_ms}") }),
+                )
+                .await
+                .unwrap();
+
+            let click_res = browser
+                .evaluate_or_action(
+                    "yo_browser_click",
+                    &json!({ "sessionId": sid, "x": 22, "y": 25 }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(click_res["clicked"], true, "delay={delay_ms}");
+            assert_eq!(click_res["openedNewPage"], true, "delay={delay_ms}");
+            assert_eq!(click_res["title"], "Child Page", "delay={delay_ms}");
+            assert!(
+                click_res["url"].as_str().unwrap_or("").ends_with("/child"),
+                "delay={delay_ms} url={}",
+                click_res["url"]
+            );
+
+            // Must have fetched /child ONCE (never replayed click!)
+            assert_eq!(
+                child_hits.load(Ordering::SeqCst),
+                before_hits + 1,
+                "delay={delay_ms}"
+            );
+
+            // Subsequent evaluate operates on child page, NOT parent
+            let eval_a = browser
+                .evaluate_or_action(
+                    "yo_browser_evaluate",
+                    &json!({ "sessionId": sid, "expression": "location.pathname" }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(eval_a["value"], "/child", "delay={delay_ms}");
+
+            // B03: Destroy session A -> ALL targets (/parent + /child) must be closed while B survives!
+            assert!(browser.destroy_session(&sid).await);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+
+            let targets: Vec<Value> = http_client
+                .get(format!("http://127.0.0.1:{debug_port}/json/list"))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let leaked: Vec<String> = targets
+                .iter()
+                .filter(|t| t.get("type").and_then(Value::as_str) == Some("page"))
+                .filter_map(|t| t.get("url").and_then(Value::as_str).map(String::from))
+                .filter(|u| u.contains("/parent") || u.contains("/child"))
+                .collect();
+            assert!(
+                leaked.is_empty(),
+                "delay={delay_ms}: leaked targets after destroy: {leaked:?}"
+            );
+
+            // Session B still healthy on /other
+            let eval_b = browser
+                .evaluate_or_action(
+                    "yo_browser_evaluate",
+                    &json!({ "sessionId": "sess-b", "expression": "location.pathname" }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(eval_b["value"], "/other");
+        }
+
+        browser.destroy_session("sess-b").await;
+    }
+
+    #[tokio::test]
+    async fn live_chrome_b04_slow_reload_and_goback_final_title_done() {
+        if BrowserService::detect_chromium_binary().is_none() {
+            return;
+        }
+        use axum::routing::get;
+
+        let slow_hits = Arc::new(AtomicUsize::new(0));
+        let slow_hits_c = Arc::clone(&slow_hits);
+        let app = axum::Router::new()
+            .route(
+                "/slow",
+                get(|| async {
+                    (
+                        [
+                            (axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                            (axum::http::header::CACHE_CONTROL, "no-store"),
+                        ],
+                        r#"<!doctype html><html><head><title>/slow</title></head><body><h1>Slow</h1><script src="/slow.js"></script></body></html>"#,
+                    )
+                }),
+            )
+            .route(
+                "/slow.js",
+                get(move || {
+                    let h = Arc::clone(&slow_hits_c);
+                    async move {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(900)).await;
+                        (
+                            [
+                                (axum::http::header::CONTENT_TYPE, "application/javascript"),
+                                (axum::http::header::CACHE_CONTROL, "no-store"),
+                            ],
+                            "document.title = 'DONE';",
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/other",
+                get(|| async {
+                    (
+                        [
+                            (axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                            (axum::http::header::CACHE_CONTROL, "no-store"),
+                            (axum::http::header::SET_COOKIE, "b04_bust=1; Path=/"),
+                        ],
+                        r#"<!doctype html><html><head><title>OTHER</title></head><body><h1>Other</h1></body></html>"#,
+                    )
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://127.0.0.1:{port}");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (browser, events) = make_test_browser(tmp.path());
+        let sid = "b04-live";
+
+        // 1. Initial navigate to /slow -> DONE
+        let nav_st = browser
+            .load_url(sid, &format!("{base}/slow"), 10_000, Some("user"))
+            .await
+            .unwrap();
+        assert_eq!(nav_st["loading"], false);
+        assert_eq!(nav_st["page"]["title"], "DONE");
+
+        // 2. Reload /slow -> waits for slow script and returns DONE (not stale /slow!)
+        let rel_st = browser.reload_session(sid, 10_000).await.unwrap();
+        assert_eq!(rel_st["loading"], false);
+        assert_eq!(rel_st["page"]["title"], "DONE");
+        assert_eq!(browser.get_status(sid).await["page"]["title"], "DONE");
+
+        // 3. Reload /slow with SHORT timeout (300ms): returns loading=true WITHOUT reload completed,
+        //    then after slow script finishes, async completion refreshes title to DONE & loading=false!
+        events.lock().unwrap().clear();
+        let early_st = browser.reload_session(sid, 300).await.unwrap();
+        assert_eq!(early_st["loading"], true);
+        {
+            let evs = events.lock().unwrap();
+            let premature_completed = evs.iter().any(|(n, p)| {
+                n == "browser.activity.changed"
+                    && p["action"] == "reload"
+                    && p["phase"] == "completed"
+            });
+            assert!(
+                !premature_completed,
+                "reload must NOT emit completed while still loading!"
+            );
+        }
+
+        // Wait for async load completion to arrive and refresh final title "DONE"
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            let st = browser.get_status(sid).await;
+            if st["loading"] == false && st["page"]["title"] == "DONE" {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Expected async completion to refresh title to DONE, got: {st}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        {
+            let evs = events.lock().unwrap();
+            assert!(
+                evs.iter().any(|(n, p)| {
+                    n == "browser.activity.changed"
+                        && p["action"] == "reload"
+                        && p["phase"] == "completed"
+                }),
+                "Expected reload completed activity after actual load finished"
+            );
+        }
+
+        // 4. Navigate to /other then goBack to /slow (bfcache disabled via unload listener):
+        //    even with short 300ms timeout, async load completion must update getStatus to DONE!
+        let other_st = browser
+            .load_url(sid, &format!("{base}/other"), 10_000, Some("user"))
+            .await
+            .unwrap();
+        assert_eq!(other_st["page"]["title"], "OTHER");
+        assert_eq!(other_st["canGoBack"], true);
+
+        let hits_before_back = slow_hits.load(Ordering::SeqCst);
+        let early_back = browser.navigate_history(sid, -1, 300).await.unwrap();
+        assert_eq!(early_back["loading"], true);
+        let back_deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            let st = browser.get_status(sid).await;
+            if st["loading"] == false && st["page"]["title"] == "DONE" {
+                break;
+            }
+            assert!(
+                Instant::now() < back_deadline,
+                "Expected goBack async completion to refresh title to DONE, got: {st}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            slow_hits.load(Ordering::SeqCst) > hits_before_back,
+            "Expected non-bfcache slow goBack to re-fetch /slow.js"
+        );
+
+        // 5. goForward back to /other -> OTHER, then full-wait goBack to /slow -> DONE
+        let fwd_st = browser.navigate_history(sid, 1, 10_000).await.unwrap();
+        assert_eq!(fwd_st["loading"], false);
+        assert_eq!(fwd_st["page"]["title"], "OTHER");
+
+        let back_st = browser.navigate_history(sid, -1, 10_000).await.unwrap();
+        assert_eq!(back_st["loading"], false);
+        assert_eq!(back_st["page"]["title"], "DONE");
+        assert_eq!(browser.get_status(sid).await["page"]["title"], "DONE");
+
+        browser.destroy_session(sid).await;
+    }
 }

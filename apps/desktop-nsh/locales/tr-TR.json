@@ -2088,6 +2088,8 @@
       "loggingEnableDesc": "Günlüğe kaydetmeyi etkinleştirmek sorunları teşhis etmemize ve uygulamayı geliştirmemize yardımcı olacaktır. Günlük dosyaları hassas bilgiler içerebilir.",
       "loggingEnabled": "Günlük Kaydını Etkinleştir",
       "loggingRestartNotice": "Bu ayarın değiştirilmesi uygulamayı yeniden başlatacaktır. Devam etmek istiyor musun?",
+      "nativeMaterialEnabled": "Yerel yarı saydamlık ve Liquid Glass",
+      "nativeMaterialEnabledDesc": "Kenar çubuğu, mesaj yazma alanı ve açılır pencereler için yerel pencere yarı saydamlığı ve Liquid Glass kullanır. Klasik mat yüzeyler için kapatın.",
       "navigationSearch": "Ayarlarda ara",
       "navigationSearchEmpty": "Eşleşen sonuç yok",
       "notifications": "Sistem Bildirimleri",
@@ -5624,12 +5626,15 @@
       "apply": "Apply",
       "collapse": "Collapse",
       "expand": "Expand",
+      "exportTrace": "İzi Dışa Aktar",
+      "loadEarlier": "Daha Öncekini Yükle",
       "loadEvidence": "Load more model requests",
       "loadMatchingEntries": "Load matching Entries",
       "loadMore": "Daha fazla yükle",
       "loadOlder": "Load earlier timeline events",
-      "openMessage": "Open in Timeline Inspector",
-      "openSession": "Open Timeline Inspector",
+      "messageTrace": "Mesaj İzi",
+      "openMessage": "İz Denetçisinde Aç",
+      "openSession": "İz Denetçisini Aç",
       "pause": "Pause live updates",
       "refresh": "Refresh",
       "resume": "Resume live updates"
@@ -5691,7 +5696,7 @@
     },
     "evidence": {
       "earlierHint": "These requests have an exact matching Entry outside the loaded range. Load bounded earlier pages to bring them into context.",
-      "earlierSummary": "Matching Entry is earlier in Tape",
+      "earlierSummary": "Matching Entry is earlier in trace history",
       "lanes": {
         "diagnostic": "Diagnostics (%{count})",
         "earlier": "Requests with earlier Entries (%{count})",
@@ -5740,8 +5745,12 @@
       "traceId": "Trace ID"
     },
     "filters": {
+      "all": "Tümü",
       "allFamilies": "All families",
+      "anchor": "Çapa",
+      "context": "Bağlam",
       "errorsOnly": "Errors only",
+      "event": "Olay",
       "title": "Filters"
     },
     "groups": {
@@ -5759,6 +5768,14 @@
       "evidence": "model request",
       "group": "derived group",
       "lane": "request collection"
+    },
+    "panel": {
+      "emptyDescription": "Bu oturumda geçerli filtreyle eşleşen yürütme kaydı yok.",
+      "emptyTitle": "Kayıt yok",
+      "noSessionDescription": "Yürütme kaydını incelemek için bir konuşma açın.",
+      "noSessionShort": "yok",
+      "noSessionTitle": "Etkin oturum yok",
+      "summary": "Oturum: %{sessionId} · %{count} kayıt"
     },
     "search": {
       "loadedLabel": "Search loaded timeline events and model requests",
@@ -5784,6 +5801,7 @@
       "timingInconsistent": "Recorded timing boundaries are inconsistent",
       "timingNotRecorded": "This recording does not contain both timing boundaries",
       "timingPending": "Start and end Entries not paired",
+      "traceExported": "Destek izi dışa aktarıldı",
       "unknown": "unknown"
     },
     "timeline": {
@@ -5798,7 +5816,7 @@
       "title": "Overview",
       "tools": "Tools"
     },
-    "title": "Timeline Inspector",
+    "title": "İz Denetçisi",
     "waterfall": {
       "point": "Point-in-time item; duration does not apply",
       "sequence": "Position in the loaded timeline"
@@ -5893,7 +5911,7 @@
     "copySuccess": "Panoya kopyalandı",
     "effectiveMaxTokens": "Geçerli en fazla token",
     "empty": "Tanılama yok",
-    "emptyDesc": "Bu ileti için istek izi, Tape görünüm bildirimi veya iç içe yürütme denetimi yok",
+    "emptyDesc": "Bu ileti için istek izi, görünüm bildirimi veya iç içe yürütme denetimi yok",
     "endpoint": "API Uç nokta",
     "entryId": "Girdi kimliği",
     "error": "Yüklenemedi",
@@ -5929,7 +5947,7 @@
     "loading": "Yükleniyor...",
     "manifestHash": "Bildirim karması",
     "manifestUnavailable": "Görünüm bildirimi yok",
-    "manifestUnavailableDesc": "Bu iletinin kalıcı Tape görünüm bildirimi yok",
+    "manifestUnavailableDesc": "Bu iletinin kalıcı görünüm bildirimi yok",
     "mayNotMatch": "Not: Bu önizleme mevcut görüşme ayarlarından yeniden oluşturulmuştur ve gerçek istek parametreleriyle tam olarak eşleşmeyebilir",
     "messageId": "İleti kimliği",
     "model": "Modeli",
@@ -6002,6 +6020,30 @@
       "title": "Hepsi Bitti!"
     },
     "description": "Kurulum boyunca size yol gösterelim.",
+    "nsh": {
+      "configureProviders": "Sağlayıcıları Yapılandır",
+      "coreUnavailable": "Core çalışma zamanı kullanılamıyor. Lütfen önce Core bağlantısını yenileyin.",
+      "providerCardDescription": "Doğrudan ChatGPT OAuth ile giriş yapın veya OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama ya da OpenAI uyumlu API’leri yapılandırın.",
+      "providerCardTitle": "İlk Model Sağlayıcınızı Yapılandırın",
+      "signInWithChatGpt": "ChatGPT ile Giriş Yap",
+      "skipToChat": "Sohbete Geç",
+      "starterPrompts": {
+        "codeReview": {
+          "prompt": "Bu çalışma alanının mimarisini analiz et ve temel yeniden düzenleme önceliklerini vurgula.",
+          "title": "Bir diff veya kod tabanını incele"
+        },
+        "debug": {
+          "prompt": "Yerel bir derlemenin veya test paketinin neden başarısız olduğunu adım adım teşhis etmeme yardım et.",
+          "title": "Başarısız bir komutu hata ayıkla"
+        },
+        "design": {
+          "prompt": "Hedefleri, mimari değişmezleri ve yayına alma planını kapsayan özlü bir RFC taslağı yaz.",
+          "title": "Teknik tasarım taslağı hazırla"
+        }
+      },
+      "subtitle": "Sohbete başlamak için ChatGPT ile giriş yapın, bir LLM sağlayıcısı bağlayın veya yerel Ollama kullanın.",
+      "tryPrompt": "İstemi dene"
+    },
     "page": {
       "acpDescription": "Claude Kod, Kodeks, Kimi veya kendinize ait",
       "acpTitle": "Bir ACP agent kurun",

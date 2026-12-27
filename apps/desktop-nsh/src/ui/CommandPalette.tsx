@@ -5,6 +5,7 @@ import {
   Dialog as BaseDialog,
   type CommandItem
 } from 'nsh/base'
+import { nativeMaterialEnabled, nativePopoverGlassStyle, nativePopoverMacos } from '../stores/app'
 import { Icon } from './Icon'
 import { Spinner } from './Spinner'
 import { tr } from './i18n'
@@ -34,19 +35,29 @@ export function CommandPalette(props: CommandPaletteProps) {
       closeOnBackdropPress
       backdropClass="bg-black/25"
       backdropTestID={props.testID ? `${props.testID}-backdrop` : undefined}
-      class="rounded-xl border border-border bg-popover overflow-hidden shadow-lg"
+      class={
+        nativeMaterialEnabled()
+          ? 'rounded-2xl overflow-hidden shadow-lg'
+          : 'rounded-xl border border-border bg-popover overflow-hidden shadow-lg'
+      }
       style={{
         width: 640,
         maxWidth: '92%',
         alignSelf: 'center',
-        marginTop: 88
+        marginTop: 88,
+        borderCurve: 'continuous',
+        ...(nativeMaterialEnabled() ? { backgroundColor: 'transparent', borderRadius: 16 } : {})
       }}
       testID={props.testID}
       onOpenChange={(ev) => {
         if (!ev.open) props.onClose()
       }}
     >
-      <View class="w-full">
+      <View
+        class={nativeMaterialEnabled() ? 'w-full overflow-hidden border' : 'w-full'}
+        macos={nativePopoverMacos()}
+        style={nativeMaterialEnabled() ? nativePopoverGlassStyle(16) : undefined}
+      >
         <BaseCommand
           items={props.items}
           query={props.query}
@@ -93,7 +104,13 @@ export function CommandPalette(props: CommandPaletteProps) {
           }}
           onCancel={props.onClose}
         />
-        <View class="border-t border-border px-4 py-2 bg-popover">
+        <View
+          class={
+            nativeMaterialEnabled()
+              ? 'border-t border-border/60 px-4 py-2'
+              : 'border-t border-border px-4 py-2 bg-popover'
+          }
+        >
           <Text class="text-xs text-muted-foreground">{tr('chat.spotlight.hints')}</Text>
         </View>
       </View>

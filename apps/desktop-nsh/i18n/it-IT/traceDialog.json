@@ -22,11 +22,11 @@
     "execution": "Audit dell'esecuzione"
   },
   "empty": "Nessuna diagnostica",
-  "emptyDesc": "Per questo messaggio non sono disponibili tracce della richiesta, manifesti della vista Tape o audit delle esecuzioni annidate",
+  "emptyDesc": "Per questo messaggio non sono disponibili tracce della richiesta, manifesti della vista o audit delle esecuzioni annidate",
   "requestUnavailable": "Nessuna traccia della richiesta",
   "requestUnavailableDesc": "Questo messaggio non ha una traccia persistita della richiesta al provider",
   "manifestUnavailable": "Nessun manifesto della vista",
-  "manifestUnavailableDesc": "Questo messaggio non ha un manifesto della vista Tape persistito",
+  "manifestUnavailableDesc": "Questo messaggio non ha un manifesto della vista persistito",
   "execution": {
     "empty": "Nessuna esecuzione annidata",
     "emptyDesc": "Per questa richiesta non è registrata alcuna operazione programmatica degli strumenti",

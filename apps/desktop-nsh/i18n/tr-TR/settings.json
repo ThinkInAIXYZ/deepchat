@@ -109,7 +109,9 @@
     "defaultModel": {
       "title": "Varsayılan Model",
       "chatModel": "Varsayılan Sohbet Modeli"
-    }
+    },
+    "nativeMaterialEnabled": "Yerel yarı saydamlık ve Liquid Glass",
+    "nativeMaterialEnabledDesc": "Kenar çubuğu, mesaj yazma alanı ve açılır pencereler için yerel pencere yarı saydamlığı ve Liquid Glass kullanır. Klasik mat yüzeyler için kapatın."
   },
   "ocr": {
     "description": "Seçilen model görüntüleri göremediğinde görüntülerdeki metni otomatik olarak çıkarın. Tanıma yalnızca bu cihazda yapılır.",

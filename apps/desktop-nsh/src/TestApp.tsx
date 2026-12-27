@@ -3,7 +3,7 @@ import { offlinePreviewMode } from './api'
 import { registerNshFeatureSlots } from './bootstrapSlots'
 import { seedOfflineWorkspaceDemo } from './features/sidepanel/workspace/useWorkspaceSync'
 import { AppShell } from './shell/AppShell'
-import { thinkCollapsePreference } from './stores/app'
+import { applyLocalePreference, thinkCollapsePreference } from './stores/app'
 import { messagesBySession, streamingSessionIds } from './stores/chatStreamStore'
 import { permissionMode, seedOfflinePreviewCatalog } from './stores/modelCatalogStore'
 import { projectsLoaded } from './stores/projectStore'
@@ -178,6 +178,12 @@ void Storage.getItem('deepchat.nsh.test.seedStreamingProgress').then((flag) => {
     ]
   }))
   activeSessionId.set(sid)
+})
+
+void Storage.getItem('deepchat.nsh.test.locale').then((locale) => {
+  if (locale) {
+    applyLocalePreference(locale)
+  }
 })
 
 export function TestApp() {

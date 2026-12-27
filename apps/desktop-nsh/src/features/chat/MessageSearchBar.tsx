@@ -1,4 +1,5 @@
 import { cleanup, effect, keymap, Text, View, type InputRef } from 'nsh'
+import { nativeGlassPillStyle, nativeMaterialEnabled } from '../../stores/app'
 import {
   activeSearchMatches,
   chatSearchActiveIndex,
@@ -127,7 +128,14 @@ export function MessageSearchBar() {
     <If when={chatSearchOpen()}>
       <View
         testID="chat-search-bar"
-        class="flex-row items-center gap-1.5 px-4 py-2 border-b border-border bg-card"
+        class={
+          nativeMaterialEnabled()
+            ? 'flex-row items-center gap-1.5 mx-4 mt-2 mb-1 px-3 py-1.5 rounded-xl'
+            : 'flex-row items-center gap-1.5 px-4 py-2 border-b border-border bg-card'
+        }
+        style={
+          nativeMaterialEnabled() ? nativeGlassPillStyle({ radius: 14, elevated: true }) : undefined
+        }
       >
         <Input
           testID="chat-search-input"

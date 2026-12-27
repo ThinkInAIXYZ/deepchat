@@ -2,6 +2,7 @@ import { cleanup, effect, Image, Text, token, View } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
 import logoDark from '../../../assets/logo-dark.png'
 import { coreStatus } from '../../api'
+import { nativeGlassPillStyle, nativeMaterialEnabled } from '../../stores/app'
 import {
   activateNewThreadGenerationSettings,
   activateNewThreadPermissionMode,
@@ -109,8 +110,17 @@ export function NewThreadView() {
           onPress={() => toggleSidePanel('workspace')}
           class={
             sidePanelOpen()
-              ? 'h-8 w-8 rounded-md items-center justify-center bg-accent'
-              : 'h-8 w-8 rounded-md items-center justify-center hover:bg-accent'
+              ? nativeMaterialEnabled()
+                ? 'h-8 w-8 rounded-full items-center justify-center bg-accent'
+                : 'h-8 w-8 rounded-md items-center justify-center bg-accent'
+              : nativeMaterialEnabled()
+                ? 'h-8 w-8 rounded-full items-center justify-center hover:bg-accent'
+                : 'h-8 w-8 rounded-md items-center justify-center hover:bg-accent'
+          }
+          style={
+            nativeMaterialEnabled()
+              ? nativeGlassPillStyle({ interactive: true, radius: 999 })
+              : { borderCurve: 'continuous' as const }
           }
         >
           <Icon name="folder-tree" size={16} color={token('muted-foreground')} />
@@ -137,6 +147,7 @@ export function NewThreadView() {
                   <View
                     testID="new-thread-project-trigger"
                     class="h-7 px-2 rounded-md flex-row items-center gap-1.5 transition-colors duration-150 hover:bg-accent"
+                    style={{ borderCurve: 'continuous' }}
                   >
                     <Icon
                       name="folder"
@@ -171,6 +182,7 @@ export function NewThreadView() {
                   <View
                     testID="new-thread-agent-selector"
                     class="h-7 px-2 rounded-md flex-row items-center gap-1.5 transition-colors duration-150 hover:bg-accent"
+                    style={{ borderCurve: 'continuous' }}
                   >
                     <Image
                       src={logoDark}

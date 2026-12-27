@@ -22,11 +22,11 @@
     "execution": "実行監査"
   },
   "empty": "診断情報なし",
-  "emptyDesc": "このメッセージにはリクエストトレース、Tape ビューマニフェスト、ネストされた実行監査がありません",
+  "emptyDesc": "このメッセージにはリクエストトレース、ビューマニフェスト、ネストされた実行監査がありません",
   "requestUnavailable": "リクエストトレースなし",
   "requestUnavailableDesc": "このメッセージには保存済みのプロバイダーリクエストトレースがありません",
   "manifestUnavailable": "ビューマニフェストなし",
-  "manifestUnavailableDesc": "このメッセージには保存済みの Tape ビューマニフェストがありません",
+  "manifestUnavailableDesc": "このメッセージには保存済みの ビューマニフェストがありません",
   "execution": {
     "empty": "ネストされた実行はありません",
     "emptyDesc": "このリクエストにはプログラムによるツール操作が記録されていません",

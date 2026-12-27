@@ -69,5 +69,29 @@
       "openrouter": "OpenRouter"
     },
     "importProviders": "وارد کردن از سایر عامل‌ها"
+  },
+  "nsh": {
+    "subtitle": "برای شروع گفتگو، با ChatGPT وارد شوید، یک ارائه‌دهنده LLM متصل کنید یا از Ollama محلی استفاده کنید.",
+    "providerCardTitle": "پیکربندی نخستین ارائه‌دهنده مدل",
+    "providerCardDescription": "به‌طور مستقیم با ChatGPT OAuth وارد شوید یا OpenAI، Anthropic، Google Gemini، DeepSeek، Ollama یا APIهای سازگار با OpenAI را پیکربندی کنید.",
+    "configureProviders": "پیکربندی ارائه‌دهندگان",
+    "signInWithChatGpt": "ورود با ChatGPT",
+    "skipToChat": "رفتن به گفتگو",
+    "tryPrompt": "امتحان پرامپت",
+    "coreUnavailable": "محیط اجرای Core در دسترس نیست. لطفاً ابتدا دوباره به Core متصل شوید.",
+    "starterPrompts": {
+      "codeReview": {
+        "title": "بررسی diff یا کدبیس",
+        "prompt": "معماری این فضای کاری را تحلیل کن و اولویت‌های اصلی بازآرایی را مشخص کن."
+      },
+      "debug": {
+        "title": "اشکال‌زدایی دستور ناموفق",
+        "prompt": "گام‌به‌گام کمکم کن دلیل شکست خوردن بیلد محلی یا مجموعه تست‌ها را پیدا کنم."
+      },
+      "design": {
+        "title": "نگارش پیش‌نویس طراحی فنی",
+        "prompt": "یک RFC مختصر شامل اهداف، ثابت‌های معماری و برنامه انتشار بنویس."
+      }
+    }
   }
 }

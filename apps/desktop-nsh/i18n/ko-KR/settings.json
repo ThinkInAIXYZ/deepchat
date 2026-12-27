@@ -109,7 +109,9 @@
     "defaultModel": {
       "title": "기본 모델",
       "chatModel": "기본 채팅 모델"
-    }
+    },
+    "nativeMaterialEnabled": "네이티브 반투명 및 Liquid Glass",
+    "nativeMaterialEnabledDesc": "사이드바, 입력창, 팝오버에 네이티브 창 반투명과 Liquid Glass를 사용합니다. 끄면 클래식한 불투명 표면으로 전환됩니다."
   },
   "notificationsHooks": {
     "title": "훅",

@@ -2088,6 +2088,8 @@
       "loggingEnableDesc": "ログを有効にすると、問題の診断とアプリケーションの改善に役立ちます。ログファイルには機密情報が含まれる可能性があります。",
       "loggingEnabled": "ログを有効にする",
       "loggingRestartNotice": "この設定を変更するとアプリケーションが再起動します。続行しますか？",
+      "nativeMaterialEnabled": "ネイティブ透過と Liquid Glass",
+      "nativeMaterialEnabledDesc": "サイドバー、入力欄、ポップオーバーにネイティブのウィンドウ透過と Liquid Glass を使用します。オフにするとクラシックなマット表示になります。",
       "navigationSearch": "設定を検索",
       "navigationSearchEmpty": "一致する結果がありません",
       "notifications": "システム通知",
@@ -5624,12 +5626,15 @@
       "apply": "Apply",
       "collapse": "Collapse",
       "expand": "Expand",
+      "exportTrace": "トレースを書き出し",
+      "loadEarlier": "以前を読み込む",
       "loadEvidence": "Load more model requests",
       "loadMatchingEntries": "Load matching Entries",
       "loadMore": "さらに読み込む",
       "loadOlder": "Load earlier timeline events",
-      "openMessage": "Open in Timeline Inspector",
-      "openSession": "Open Timeline Inspector",
+      "messageTrace": "メッセージトレース",
+      "openMessage": "トレースインスペクターで開く",
+      "openSession": "トレースインスペクターを開く",
       "pause": "Pause live updates",
       "refresh": "Refresh",
       "resume": "Resume live updates"
@@ -5691,7 +5696,7 @@
     },
     "evidence": {
       "earlierHint": "These requests have an exact matching Entry outside the loaded range. Load bounded earlier pages to bring them into context.",
-      "earlierSummary": "Matching Entry is earlier in Tape",
+      "earlierSummary": "Matching Entry is earlier in trace history",
       "lanes": {
         "diagnostic": "Diagnostics (%{count})",
         "earlier": "Requests with earlier Entries (%{count})",
@@ -5740,8 +5745,12 @@
       "traceId": "Trace ID"
     },
     "filters": {
+      "all": "すべて",
       "allFamilies": "All families",
+      "anchor": "アンカー",
+      "context": "コンテキスト",
       "errorsOnly": "Errors only",
+      "event": "イベント",
       "title": "Filters"
     },
     "groups": {
@@ -5759,6 +5768,14 @@
       "evidence": "model request",
       "group": "derived group",
       "lane": "request collection"
+    },
+    "panel": {
+      "emptyDescription": "現在のフィルターに一致する実行記録はありません。",
+      "emptyTitle": "記録がありません",
+      "noSessionDescription": "会話を開いて実行記録を確認してください。",
+      "noSessionShort": "なし",
+      "noSessionTitle": "アクティブなセッションがありません",
+      "summary": "セッション: %{sessionId} · %{count} 件"
     },
     "search": {
       "loadedLabel": "Search loaded timeline events and model requests",
@@ -5784,6 +5801,7 @@
       "timingInconsistent": "Recorded timing boundaries are inconsistent",
       "timingNotRecorded": "This recording does not contain both timing boundaries",
       "timingPending": "Start and end Entries not paired",
+      "traceExported": "サポートトレースを書き出しました",
       "unknown": "unknown"
     },
     "timeline": {
@@ -5798,7 +5816,7 @@
       "title": "Overview",
       "tools": "Tools"
     },
-    "title": "Timeline Inspector",
+    "title": "トレースインスペクター",
     "waterfall": {
       "point": "Point-in-time item; duration does not apply",
       "sequence": "Position in the loaded timeline"
@@ -5893,7 +5911,7 @@
     "copySuccess": "クリップボードにコピーしました",
     "effectiveMaxTokens": "有効な最大トークン数",
     "empty": "診断情報なし",
-    "emptyDesc": "このメッセージにはリクエストトレース、Tape ビューマニフェスト、ネストされた実行監査がありません",
+    "emptyDesc": "このメッセージにはリクエストトレース、ビューマニフェスト、ネストされた実行監査がありません",
     "endpoint": "APIエンドポイント",
     "entryId": "エントリ ID",
     "error": "読み込みに失敗しました",
@@ -5929,7 +5947,7 @@
     "loading": "読み込み中...",
     "manifestHash": "マニフェストハッシュ",
     "manifestUnavailable": "ビューマニフェストなし",
-    "manifestUnavailableDesc": "このメッセージには保存済みの Tape ビューマニフェストがありません",
+    "manifestUnavailableDesc": "このメッセージには保存済みの ビューマニフェストがありません",
     "mayNotMatch": "注意：このプレビューは現在のセッション設定に基づいて再構築されたものであり、実際に送信時のパラメータと完全に一致しない場合があります。",
     "messageId": "メッセージ ID",
     "model": "モデル",
@@ -6002,6 +6020,30 @@
       "title": "すべて完了！"
     },
     "description": "セットアップを完了しましょう",
+    "nsh": {
+      "configureProviders": "プロバイダーを設定",
+      "coreUnavailable": "コアランタイムが利用できません。先にコアへ再接続してください。",
+      "providerCardDescription": "ChatGPT OAuth で直接サインインするか、OpenAI、Anthropic、Google Gemini、DeepSeek、Ollama、または OpenAI 互換 API を設定してください。",
+      "providerCardTitle": "最初のモデルプロバイダーを設定",
+      "signInWithChatGpt": "ChatGPT でサインイン",
+      "skipToChat": "スキップしてチャットへ",
+      "starterPrompts": {
+        "codeReview": {
+          "prompt": "このワークスペースのアーキテクチャを分析し、優先すべきリファクタリング項目を挙げてください。",
+          "title": "差分やコードベースをレビュー"
+        },
+        "debug": {
+          "prompt": "ローカルのビルドやテストスイートが失敗する原因を順を追って診断してください。",
+          "title": "失敗したコマンドをデバッグ"
+        },
+        "design": {
+          "prompt": "目標、アーキテクチャの不変条件、ロールアウト計画をまとめた簡潔な RFC を作成してください。",
+          "title": "技術設計書を下書き"
+        }
+      },
+      "subtitle": "ChatGPT でサインインするか、LLM プロバイダーを接続、またはローカルの Ollama を使ってチャットを始めましょう。",
+      "tryPrompt": "プロンプトを試す"
+    },
     "page": {
       "acpDescription": "Claude Code、Codex、Kimi、または独自のエージェント",
       "acpTitle": "ACP エージェントを設定",

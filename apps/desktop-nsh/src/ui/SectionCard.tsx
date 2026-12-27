@@ -13,7 +13,7 @@ export function SectionCard(props: SectionCardProps) {
   return (
     <View
       class={`rounded-xl border border-border bg-card p-4 gap-3 ${props.class ?? ''}`}
-      style={props.style}
+      style={[{ borderCurve: 'continuous' }, props.style]}
     >
       <View class="flex-row items-start justify-between gap-3">
         <View class="flex-1 gap-0.5">

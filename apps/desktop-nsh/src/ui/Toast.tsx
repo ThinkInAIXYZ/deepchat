@@ -1,6 +1,7 @@
 import { effect, Overlay, signal, Text, token, View } from 'nsh'
 import { Button as BaseButton, Toast as BaseToast, ToastStack } from 'nsh/base'
 import { currentWindow, focusedWindow, windows } from 'nsh/desktop'
+import { nativeMaterialEnabled, nativePopoverGlassStyle, nativePopoverMacos } from '../stores/app'
 import { Icon, type IconName } from './Icon'
 
 export type ToastTone = 'default' | 'success' | 'warning' | 'error' | 'info'
@@ -287,7 +288,13 @@ export function ToastViewport(props: ToastViewportProps) {
                 }
                 transitionStatus="present"
                 onDismissRequest={() => dismissToast(item().id)}
-                class="w-full rounded-lg border border-border bg-card p-3 shadow-md transition-[opacity,transform] duration-200 ease-out"
+                macos={nativePopoverMacos()}
+                class={
+                  nativeMaterialEnabled()
+                    ? 'w-full rounded-xl border p-3 shadow-md transition-[opacity,transform] duration-200 ease-out'
+                    : 'w-full rounded-lg border border-border bg-card p-3 shadow-md transition-[opacity,transform] duration-200 ease-out'
+                }
+                style={nativePopoverGlassStyle(12)}
                 startingClass="opacity-0 translate-y-2"
                 endingClass="opacity-0 translate-y-1"
               >

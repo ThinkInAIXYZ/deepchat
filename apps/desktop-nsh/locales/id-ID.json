@@ -2088,6 +2088,8 @@
       "loggingEnableDesc": "Mengaktifkan logging akan membantu kami mendiagnosis masalah dan meningkatkan aplikasi. File log mungkin berisi informasi sensitif.",
       "loggingEnabled": "Aktifkan pencatatan",
       "loggingRestartNotice": "Mengalihkan pengaturan ini akan menyebabkan program dimulai ulang. Apakah Anda yakin ingin melanjutkan?",
+      "nativeMaterialEnabled": "Transparansi native & Liquid Glass",
+      "nativeMaterialEnabledDesc": "Gunakan translusensi jendela native dan Liquid Glass untuk bilah samping, kolom input, dan popover. Matikan untuk permukaan solid klasik.",
       "navigationSearch": "Cari pengaturan",
       "navigationSearchEmpty": "Tidak ada hasil yang cocok",
       "notifications": "Pemberitahuan sistem",
@@ -5624,12 +5626,15 @@
       "apply": "Apply",
       "collapse": "Collapse",
       "expand": "Expand",
+      "exportTrace": "Ekspor Jejak",
+      "loadEarlier": "Muat Lebih Awal",
       "loadEvidence": "Load more model requests",
       "loadMatchingEntries": "Load matching Entries",
       "loadMore": "Muat lebih banyak",
       "loadOlder": "Load earlier timeline events",
-      "openMessage": "Open in Timeline Inspector",
-      "openSession": "Open Timeline Inspector",
+      "messageTrace": "Jejak Pesan",
+      "openMessage": "Buka di Inspektur Jejak",
+      "openSession": "Buka Inspektur Jejak",
       "pause": "Pause live updates",
       "refresh": "Refresh",
       "resume": "Resume live updates"
@@ -5691,7 +5696,7 @@
     },
     "evidence": {
       "earlierHint": "These requests have an exact matching Entry outside the loaded range. Load bounded earlier pages to bring them into context.",
-      "earlierSummary": "Matching Entry is earlier in Tape",
+      "earlierSummary": "Matching Entry is earlier in trace history",
       "lanes": {
         "diagnostic": "Diagnostics (%{count})",
         "earlier": "Requests with earlier Entries (%{count})",
@@ -5740,8 +5745,12 @@
       "traceId": "Trace ID"
     },
     "filters": {
+      "all": "Semua",
       "allFamilies": "All families",
+      "anchor": "Jangkar",
+      "context": "Konteks",
       "errorsOnly": "Errors only",
+      "event": "Acara",
       "title": "Filters"
     },
     "groups": {
@@ -5759,6 +5768,14 @@
       "evidence": "model request",
       "group": "derived group",
       "lane": "request collection"
+    },
+    "panel": {
+      "emptyDescription": "Tidak ada entri eksekusi yang cocok dengan filter saat ini.",
+      "emptyTitle": "Tidak ada catatan",
+      "noSessionDescription": "Buka percakapan untuk memeriksa catatan eksekusinya.",
+      "noSessionShort": "tidak ada",
+      "noSessionTitle": "Tidak ada sesi aktif",
+      "summary": "Sesi: %{sessionId} · %{count} catatan"
     },
     "search": {
       "loadedLabel": "Search loaded timeline events and model requests",
@@ -5784,6 +5801,7 @@
       "timingInconsistent": "Recorded timing boundaries are inconsistent",
       "timingNotRecorded": "This recording does not contain both timing boundaries",
       "timingPending": "Start and end Entries not paired",
+      "traceExported": "Jejak dukungan diekspor",
       "unknown": "unknown"
     },
     "timeline": {
@@ -5798,7 +5816,7 @@
       "title": "Overview",
       "tools": "Tools"
     },
-    "title": "Timeline Inspector",
+    "title": "Inspektur Jejak",
     "waterfall": {
       "point": "Point-in-time item; duration does not apply",
       "sequence": "Position in the loaded timeline"
@@ -5893,7 +5911,7 @@
     "copySuccess": "Disalin ke papan klip",
     "effectiveMaxTokens": "Token maksimum efektif",
     "empty": "Tidak ada diagnostik",
-    "emptyDesc": "Tidak ada jejak permintaan, manifes tampilan Tape, atau audit eksekusi bertingkat untuk pesan ini",
+    "emptyDesc": "Tidak ada jejak permintaan, manifes tampilan, atau audit eksekusi bertingkat untuk pesan ini",
     "endpoint": "API Endpoint",
     "entryId": "ID entri",
     "error": "Gagal memuat",
@@ -5929,7 +5947,7 @@
     "loading": "Memuat...",
     "manifestHash": "Hash manifes",
     "manifestUnavailable": "Tidak ada manifes tampilan",
-    "manifestUnavailableDesc": "Pesan ini tidak memiliki manifes tampilan Tape yang tersimpan",
+    "manifestUnavailableDesc": "Pesan ini tidak memiliki manifes tampilan yang tersimpan",
     "mayNotMatch": "Catatan: Pratinjau ini dibuat ulang berdasarkan pengaturan sesi saat ini dan mungkin tidak sama persis dengan parameter yang sebenarnya dikirim.",
     "messageId": "ID pesan",
     "model": "model",
@@ -6002,6 +6020,30 @@
       "title": "Semuanya selesai!"
     },
     "description": "Mari kita melalui proses penyiapan bersama",
+    "nsh": {
+      "configureProviders": "Konfigurasi Penyedia",
+      "coreUnavailable": "Runtime Core tidak tersedia. Silakan sambungkan kembali Core terlebih dahulu.",
+      "providerCardDescription": "Masuk langsung dengan ChatGPT OAuth atau konfigurasi OpenAI, Anthropic, Google Gemini, DeepSeek, Ollama, atau API yang kompatibel dengan OpenAI.",
+      "providerCardTitle": "Konfigurasi Penyedia Model Pertama Anda",
+      "signInWithChatGpt": "Masuk dengan ChatGPT",
+      "skipToChat": "Lewati ke Obrolan",
+      "starterPrompts": {
+        "codeReview": {
+          "prompt": "Analisis arsitektur ruang kerja ini dan soroti prioritas refaktorisasi utama.",
+          "title": "Tinjau diff atau basis kode"
+        },
+        "debug": {
+          "prompt": "Bantu saya mendiagnosis langkah demi langkah mengapa build lokal atau rangkaian pengujian gagal.",
+          "title": "Debug perintah yang gagal"
+        },
+        "design": {
+          "prompt": "Buat draf RFC ringkas yang mencakup tujuan, invarian arsitektur, dan rencana peluncuran.",
+          "title": "Buat draf desain teknis"
+        }
+      },
+      "subtitle": "Masuk dengan ChatGPT, hubungkan penyedia LLM, atau gunakan Ollama lokal untuk mulai mengobrol.",
+      "tryPrompt": "Coba prompt"
+    },
     "page": {
       "acpDescription": "Claude Code, Codex, Kimi, atau Agent Anda sendiri",
       "acpTitle": "Setel ACP Agent",

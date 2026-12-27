@@ -109,7 +109,9 @@
     "defaultModel": {
       "title": "Standardmodell",
       "chatModel": "Standard-Chatmodell"
-    }
+    },
+    "nativeMaterialEnabled": "Native Transparenz & Liquid Glass",
+    "nativeMaterialEnabledDesc": "Verwendet native Fenster-Transparenz und Liquid Glass für Seitenleiste, Eingabefeld und Popovers. Deaktivieren für klassische matte Flächen."
   },
   "ocr": {
     "description": "Text aus Bildern automatisch extrahieren, wenn das ausgewählte Modell sie nicht sehen kann. Die Erkennung erfolgt ausschließlich auf diesem Gerät.",

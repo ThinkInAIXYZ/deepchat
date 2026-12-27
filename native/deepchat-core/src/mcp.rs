@@ -540,6 +540,7 @@ pub struct McpService {
     pending_oauth_flows: Mutex<HashMap<String, PendingMcpOAuthFlow>>,
     enterprise_auth_states: Mutex<HashMap<String, Value>>,
     brave_rate_limiter: Arc<BraveRateLimiter>,
+    search_base_overrides: Mutex<HashMap<String, String>>,
     next_rpc_id: AtomicU64,
     event_version: AtomicU64,
 }
@@ -583,6 +584,7 @@ impl McpService {
             pending_oauth_flows: Mutex::new(HashMap::new()),
             enterprise_auth_states: Mutex::new(HashMap::new()),
             brave_rate_limiter: Arc::new(BraveRateLimiter::new()),
+            search_base_overrides: Mutex::new(HashMap::new()),
             next_rpc_id: AtomicU64::new(1),
             event_version: AtomicU64::new(1),
         };
@@ -2091,6 +2093,75 @@ impl McpService {
         items
     }
 
+    #[cfg(test)]
+    fn set_search_base_override(&self, server_name: &str, base_url: &str) {
+        if let Ok(mut guard) = self.search_base_overrides.lock() {
+            guard.insert(server_name.to_string(), base_url.to_string());
+        }
+    }
+
+    fn resolve_search_base_url(
+        &self,
+        server_name: &str,
+        default_base: &str,
+        env_var: &str,
+    ) -> String {
+        if let Ok(guard) = self.search_base_overrides.lock() {
+            if let Some(override_url) = guard.get(server_name) {
+                return override_url.clone();
+            }
+        }
+        if let Ok(raw) = std::env::var(env_var) {
+            let trimmed = raw.trim();
+            if is_loopback_http_url(trimmed) {
+                return trimmed.trim_end_matches('/').to_string();
+            }
+        }
+        default_base.to_string()
+    }
+
+    async fn bocha_web_search_with_base(
+        &self,
+        api_base: &str,
+        api_key: &str,
+        query: &str,
+        count: u64,
+        server_name: &str,
+    ) -> Result<Value, String> {
+        let clamped_count = count.clamp(1, 20);
+        let endpoint = format!("{}/v1/web-search", api_base.trim_end_matches('/'));
+        let resp = self
+            .http_client(20)
+            .post(&endpoint)
+            .bearer_auth(api_key)
+            .json(&json!({ "query": query, "count": clamped_count, "summary": true }))
+            .send()
+            .await
+            .map_err(|e| format!("Bocha search failed: {}", redact_sensitive_text(&e.to_string())))?;
+        let status = resp.status();
+        if status.as_u16() == 401 || status.as_u16() == 403 {
+            let primary_key = builtin_required_api_key_spec(server_name)
+                .map(|(k, _, _)| k)
+                .unwrap_or("apiKey");
+            return Err(format!(
+                "Bocha Search API authentication failed (HTTP {}): verify env.{primary_key} in Settings > MCP > {server_name}.",
+                status.as_u16()
+            ));
+        }
+        if !status.is_success() {
+            return Err(format!("Bocha API error: HTTP {}", status.as_u16()));
+        }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Bocha search response parse failed: {e}"))?;
+        Ok(json!({
+            "content": [{ "type": "text", "text": serde_json::to_string_pretty(&body).unwrap_or_default() }],
+            "structuredContent": body,
+            "isError": false,
+        }))
+    }
+
     async fn brave_web_search_with_base(
         &self,
         api_base: &str,
@@ -2119,12 +2190,21 @@ impl McpService {
             .header("X-Subscription-Token", api_key)
             .send()
             .await
-            .map_err(|e| format!("Brave web search failed: {e}"))?;
-        if !resp.status().is_success() {
+            .map_err(|e| {
+                format!(
+                    "Brave web search failed: {}",
+                    redact_sensitive_text(&e.to_string())
+                )
+            })?;
+        let status = resp.status();
+        if status.as_u16() == 401 || status.as_u16() == 403 {
             return Err(format!(
-                "Brave API error: HTTP {}",
-                resp.status().as_u16()
+                "Brave Search API authentication failed (HTTP {}): verify env.apiKey in Settings > MCP > braveSearch.",
+                status.as_u16()
             ));
+        }
+        if !status.is_success() {
+            return Err(format!("Brave API error: HTTP {}", status.as_u16()));
         }
         let body: Value = resp
             .json()
@@ -4247,38 +4327,49 @@ impl McpService {
             ("bochaSearch", _) => {
                 let q = args.get("query").and_then(Value::as_str).unwrap_or("");
                 let count = args.get("count").and_then(Value::as_u64).unwrap_or(8);
-                let api_key = env
-                    .get("apiKey")
-                    .and_then(Value::as_str)
-                    .filter(|k| !k.is_empty() && !k.starts_with("YOUR_"))
-                    .ok_or_else(|| "Bocha Search API key not configured".to_string())?;
-                let resp = self
-                    .http_client(20)
-                    .post("https://api.bochaai.com/v1/web-search")
-                    .bearer_auth(api_key)
-                    .json(&json!({ "query": q, "count": count, "summary": true }))
-                    .send()
+                let api_key = resolve_configured_api_key(&env, &["apiKey", "BOCHA_API_KEY"])
+                    .ok_or_else(|| missing_api_key_error("bochaSearch"))?;
+                let api_base = self.resolve_search_base_url(
+                    "bochaSearch",
+                    "https://api.bochaai.com",
+                    "DEEPCHAT_BOCHA_SEARCH_BASE_URL",
+                );
+                self.bocha_web_search_with_base(&api_base, &api_key, q, count, "bochaSearch")
                     .await
-                    .map_err(|e| format!("Bocha search failed: {e}"))?;
-                let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
-                Ok(json!({
-                    "content": [{ "type": "text", "text": serde_json::to_string_pretty(&body).unwrap_or_default() }],
-                    "structuredContent": body,
-                    "isError": false,
-                }))
+            }
+            ("deepchat-inmemory/deep-research-server", _) => {
+                let q = args.get("query").and_then(Value::as_str).unwrap_or("");
+                let count = args.get("count").and_then(Value::as_u64).unwrap_or(8);
+                let api_key = resolve_configured_api_key(&env, &["BOCHA_API_KEY", "apiKey"])
+                    .ok_or_else(|| missing_api_key_error("deepchat-inmemory/deep-research-server"))?;
+                let api_base = self.resolve_search_base_url(
+                    "deepchat-inmemory/deep-research-server",
+                    "https://api.bochaai.com",
+                    "DEEPCHAT_BOCHA_SEARCH_BASE_URL",
+                );
+                self.bocha_web_search_with_base(
+                    &api_base,
+                    &api_key,
+                    q,
+                    count,
+                    "deepchat-inmemory/deep-research-server",
+                )
+                .await
             }
             ("braveSearch", "brave_local_search") => {
                 let q = args.get("query").and_then(Value::as_str).unwrap_or("");
                 let count = args.get("count").and_then(Value::as_u64).unwrap_or(5);
-                let api_key = env
-                    .get("apiKey")
-                    .and_then(Value::as_str)
-                    .filter(|k| !k.is_empty() && !k.starts_with("YOUR_"))
-                    .ok_or_else(|| "Brave Search API key not configured".to_string())?;
+                let api_key = resolve_configured_api_key(&env, &["apiKey", "BRAVE_API_KEY"])
+                    .ok_or_else(|| missing_api_key_error("braveSearch"))?;
+                let api_base = self.resolve_search_base_url(
+                    "braveSearch",
+                    "https://api.search.brave.com",
+                    "DEEPCHAT_BRAVE_SEARCH_BASE_URL",
+                );
                 let (results, is_local) = self
                     .brave_local_search_with_base(
-                        "https://api.search.brave.com",
-                        api_key,
+                        &api_base,
+                        &api_key,
                         q,
                         count,
                         &self.brave_rate_limiter,
@@ -4306,15 +4397,17 @@ impl McpService {
                 let q = args.get("query").and_then(Value::as_str).unwrap_or("");
                 let count = args.get("count").and_then(Value::as_u64).unwrap_or(10);
                 let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
-                let api_key = env
-                    .get("apiKey")
-                    .and_then(Value::as_str)
-                    .filter(|k| !k.is_empty() && !k.starts_with("YOUR_"))
-                    .ok_or_else(|| "Brave Search API key not configured".to_string())?;
+                let api_key = resolve_configured_api_key(&env, &["apiKey", "BRAVE_API_KEY"])
+                    .ok_or_else(|| missing_api_key_error("braveSearch"))?;
+                let api_base = self.resolve_search_base_url(
+                    "braveSearch",
+                    "https://api.search.brave.com",
+                    "DEEPCHAT_BRAVE_SEARCH_BASE_URL",
+                );
                 let results = self
                     .brave_web_search_with_base(
-                        "https://api.search.brave.com",
-                        api_key,
+                        &api_base,
+                        &api_key,
                         q,
                         count,
                         offset,
@@ -4333,20 +4426,41 @@ impl McpService {
             }
             ("contextSearch", _) => {
                 let q = args.get("query").and_then(Value::as_str).unwrap_or("");
-                let api_key = env
-                    .get("apiKey")
-                    .and_then(Value::as_str)
-                    .filter(|k| !k.is_empty())
-                    .ok_or_else(|| "Context Search API key not configured".to_string())?;
+                let api_key = resolve_configured_api_key(&env, &["apiKey", "CONTEXT_API_KEY"])
+                    .ok_or_else(|| missing_api_key_error("contextSearch"))?;
+                let api_base = self.resolve_search_base_url(
+                    "contextSearch",
+                    "https://api.context.dev",
+                    "DEEPCHAT_CONTEXT_SEARCH_BASE_URL",
+                );
+                let endpoint = format!("{}/v1/search", api_base.trim_end_matches('/'));
                 let resp = self
                     .http_client(20)
-                    .post("https://api.context.dev/v1/search")
-                    .bearer_auth(api_key)
+                    .post(&endpoint)
+                    .bearer_auth(&api_key)
                     .json(&json!({ "query": q }))
                     .send()
                     .await
-                    .map_err(|e| format!("Context search failed: {e}"))?;
-                let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+                    .map_err(|e| {
+                        format!(
+                            "Context search failed: {}",
+                            redact_sensitive_text(&e.to_string())
+                        )
+                    })?;
+                let status = resp.status();
+                if status.as_u16() == 401 || status.as_u16() == 403 {
+                    return Err(format!(
+                        "Context Search API authentication failed (HTTP {}): verify env.apiKey in Settings > MCP > contextSearch.",
+                        status.as_u16()
+                    ));
+                }
+                if !status.is_success() {
+                    return Err(format!("Context Search API error: HTTP {}", status.as_u16()));
+                }
+                let body: Value = resp
+                    .json()
+                    .await
+                    .map_err(|e| format!("Context search response parse failed: {e}"))?;
                 Ok(json!({
                     "content": [{ "type": "text", "text": serde_json::to_string_pretty(&body).unwrap_or_default() }],
                     "structuredContent": body,
@@ -5459,16 +5573,34 @@ impl McpService {
                     .ok()
                     .and_then(|mut m| m.remove(name))
                     .unwrap_or_else(|| json!({}));
-                if let (Some(cm), Some(pm)) = (cur.as_object_mut(), patch.as_object()) {
+                if is_builtin_inmemory_server(&cur) {
+                    if let Err(err) = apply_builtin_server_update(name, &mut cur, &patch) {
+                        return Some(Err(err));
+                    }
+                } else if let (Some(cm), Some(pm)) = (cur.as_object_mut(), patch.as_object()) {
                     for (k, v) in pm {
                         cm.insert(k.clone(), v.clone());
                     }
                 }
-                let res = self.save_server_config(name, cur).map(|_| {
-                    self.emit_config_changed();
-                    json!({ "updated": true })
-                });
-                Some(res)
+                match self.save_server_config(name, cur) {
+                    Ok(saved) => {
+                        if is_builtin_inmemory_server(&saved) {
+                            let mut running = self.running.lock().await;
+                            if let Some(state) = running.get_mut(name) {
+                                state.env = saved.get("env").cloned().unwrap_or_else(|| json!({}));
+                                if let Some(desc) = saved.get("descriptions").and_then(Value::as_str) {
+                                    state.descriptions = desc.to_string();
+                                }
+                                if let Some(icon) = saved.get("icons").and_then(Value::as_str) {
+                                    state.icons = icon.to_string();
+                                }
+                            }
+                        }
+                        self.emit_config_changed();
+                        Some(Ok(json!({ "updated": true })))
+                    }
+                    Err(e) => Some(Err(e)),
+                }
             }
             "mcp.removeServer" => {
                 let name = input
@@ -5649,11 +5781,36 @@ impl McpService {
                 else {
                     return Some(Err(format!("MCP server not found: {name}")));
                 };
-                apply_public_updates_to_internal(&mut cur, &updates);
+                if is_builtin_inmemory_server(&cur) {
+                    let mut mapped_patch = json!({});
+                    apply_public_updates_to_internal(&mut mapped_patch, &updates);
+                    if let Err(err) = apply_builtin_server_update(name, &mut cur, &mapped_patch) {
+                        return Some(Err(err));
+                    }
+                } else {
+                    apply_public_updates_to_internal(&mut cur, &updates);
+                }
                 match self.save_server_config(name, cur) {
                     Ok(saved) => {
+                        let is_running = {
+                            let mut running = self.running.lock().await;
+                            if is_builtin_inmemory_server(&saved) {
+                                if let Some(state) = running.get_mut(name) {
+                                    state.env =
+                                        saved.get("env").cloned().unwrap_or_else(|| json!({}));
+                                    if let Some(desc) =
+                                        saved.get("descriptions").and_then(Value::as_str)
+                                    {
+                                        state.descriptions = desc.to_string();
+                                    }
+                                    if let Some(icon) = saved.get("icons").and_then(Value::as_str) {
+                                        state.icons = icon.to_string();
+                                    }
+                                }
+                            }
+                            running.contains_key(name)
+                        };
                         self.emit_config_changed();
-                        let is_running = self.running.lock().await.contains_key(name);
                         let server = self.build_public_server(name, &saved, is_running);
                         Some(Ok(json!({ "server": server })))
                     }
@@ -7480,6 +7637,205 @@ fn truncate_chars(s: &str, max_chars: usize) -> (String, bool) {
     (s.to_string(), false)
 }
 
+fn is_builtin_inmemory_server(cfg: &Value) -> bool {
+    cfg.get("type").and_then(Value::as_str) == Some("inmemory")
+        || cfg.get("source").and_then(Value::as_str) == Some("builtin")
+}
+
+fn builtin_required_api_key_spec(
+    server_name: &str,
+) -> Option<(&'static str, &'static [&'static str], &'static str)> {
+    match server_name {
+        "braveSearch" => Some(("apiKey", &["apiKey", "BRAVE_API_KEY"], "Brave Search")),
+        "bochaSearch" => Some(("apiKey", &["apiKey", "BOCHA_API_KEY"], "Bocha Search")),
+        "contextSearch" => Some(("apiKey", &["apiKey", "CONTEXT_API_KEY"], "Context Search")),
+        "deepchat-inmemory/deep-research-server" => {
+            Some(("BOCHA_API_KEY", &["BOCHA_API_KEY", "apiKey"], "Deep Research"))
+        }
+        _ => None,
+    }
+}
+
+fn is_placeholder_api_key(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("your_")
+        || lower.starts_with("your-")
+        || matches!(
+            lower.as_str(),
+            "placeholder"
+                | "changeme"
+                | "change-me"
+                | "replace_me"
+                | "replace-me"
+                | "xxx"
+                | "api_key"
+                | "apikey"
+                | "<api_key>"
+                | "<your_api_key>"
+        )
+}
+
+fn has_invalid_api_key_chars(raw: &str) -> bool {
+    raw.trim()
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn resolve_configured_api_key(env: &Value, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(raw) = env.get(*key).and_then(Value::as_str) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty()
+                && !is_placeholder_api_key(trimmed)
+                && !has_invalid_api_key_chars(trimmed)
+            {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn missing_api_key_error(server_name: &str) -> String {
+    if let Some((primary_key, _, label)) = builtin_required_api_key_spec(server_name) {
+        format!(
+            "{label} API key is not configured (missing env.{primary_key}). Configure it in Settings > MCP > {server_name}."
+        )
+    } else {
+        format!(
+            "API key is not configured for built-in MCP server `{server_name}`. Configure it in Settings > MCP > {server_name}."
+        )
+    }
+}
+
+fn is_loopback_http_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    parsed.scheme() == "http"
+        && parsed.host_str().is_some_and(|h| {
+            let lower = h.to_ascii_lowercase();
+            matches!(lower.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]")
+        })
+}
+
+/// Applies ONLY user-configurable updates (`env`, `enabled`, `disable`, `autoApprove`,
+/// `descriptions`, `icons`, plus `args` for `buildInFileSystem`) to a built-in in-memory server,
+/// while rejecting attempts to overwrite immutable built-in fields (`command`, `type`, `source`, etc.)
+/// or save placeholder/malformed API keys.
+fn apply_builtin_server_update(name: &str, cur: &mut Value, patch: &Value) -> Result<(), String> {
+    let Some(pm) = patch.as_object() else {
+        return Err("Invalid update payload: expected a JSON object".into());
+    };
+    let Some(cm) = cur.as_object_mut() else {
+        return Err(format!("Corrupt server configuration for `{name}`"));
+    };
+
+    for immutable_key in [
+        "command",
+        "type",
+        "source",
+        "ownerPluginId",
+        "pluginId",
+        "managedByPlugin",
+    ] {
+        if let Some(next_val) = pm.get(immutable_key) {
+            if cm.get(immutable_key) != Some(next_val) {
+                return Err(format!(
+                    "Cannot modify immutable field `{immutable_key}` on built-in MCP server `{name}`"
+                ));
+            }
+        }
+    }
+
+    if name != "buildInFileSystem" {
+        if let Some(next_args) = pm.get("args") {
+            if cm.get("args") != Some(next_args) {
+                return Err(format!(
+                    "Cannot modify immutable field `args` on built-in MCP server `{name}`"
+                ));
+            }
+        }
+    }
+
+    for transport_key in [
+        "baseUrl",
+        "customHeaders",
+        "cwd",
+        "inheritEnv",
+        "customNpmRegistry",
+        "authorization",
+    ] {
+        if let Some(next_val) = pm.get(transport_key) {
+            let is_empty_noop = next_val.is_null()
+                || next_val.as_str().is_some_and(|s| s.trim().is_empty())
+                || next_val.as_object().is_some_and(|o| o.is_empty());
+            if !is_empty_noop && cm.get(transport_key) != Some(next_val) {
+                return Err(format!(
+                    "Cannot modify immutable field `{transport_key}` on built-in MCP server `{name}`"
+                ));
+            }
+        }
+    }
+
+    if let Some(env_val) = pm.get("env") {
+        let Some(env_obj) = env_val.as_object() else {
+            return Err("Invalid `env`: expected a JSON object".into());
+        };
+        let mut sanitized_env = env_obj.clone();
+        if let Some((primary_key, accepted_keys, label)) = builtin_required_api_key_spec(name) {
+            for key in accepted_keys {
+                if let Some(val) = sanitized_env.get(*key).cloned() {
+                    match val {
+                        Value::Null => {
+                            sanitized_env.insert((*key).to_string(), json!(""));
+                        }
+                        Value::String(raw) => {
+                            let trimmed = raw.trim();
+                            if trimmed.is_empty() {
+                                sanitized_env.insert((*key).to_string(), json!(""));
+                            } else if is_placeholder_api_key(trimmed) {
+                                return Err(format!(
+                                    "Invalid {label} API key: replace placeholder value with a real key for env.{primary_key}."
+                                ));
+                            } else if has_invalid_api_key_chars(trimmed) {
+                                return Err(format!(
+                                    "Invalid {label} API key: env.{primary_key} must not contain whitespace or control characters."
+                                ));
+                            } else {
+                                sanitized_env.insert((*key).to_string(), json!(trimmed));
+                            }
+                        }
+                        _ => {
+                            return Err(format!(
+                                "Invalid {label} API key: env.{key} must be a string."
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        cm.insert("env".into(), Value::Object(sanitized_env));
+    }
+
+    for allowed_key in ["enabled", "disable", "autoApprove", "descriptions", "icons"] {
+        if let Some(v) = pm.get(allowed_key) {
+            cm.insert(allowed_key.into(), v.clone());
+        }
+    }
+    if name == "buildInFileSystem" {
+        if let Some(v) = pm.get("args") {
+            cm.insert("args".into(), v.clone());
+        }
+    }
+
+    Ok(())
+}
+
 fn redact_sensitive_text(raw: &str) -> String {
     let mut out = raw.to_string();
     if let Ok(re_url) = regex::Regex::new(r"https?://[^\s]+") {
@@ -8594,5 +8950,262 @@ done
             .expect("stdio plugin tool call by name must succeed");
         assert_eq!(res["content"][0]["text"], "card-sent-ok");
         mcp.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn builtin_search_servers_support_key_lifecycle_immutability_and_mock_http_search() {
+        use axum::{Router, http::{HeaderMap, StatusCode, Uri}, routing::{get, post}};
+
+        let brave_seen_keys = Arc::new(Mutex::new(Vec::<String>::new()));
+        let brave_keys_ref = Arc::clone(&brave_seen_keys);
+        let bocha_seen_auth = Arc::new(Mutex::new(Vec::<String>::new()));
+        let bocha_auth_ref = Arc::clone(&bocha_seen_auth);
+
+        let app = Router::new()
+            .route(
+                "/res/v1/web/search",
+                get(move |headers: HeaderMap, uri: Uri| {
+                    let brave_keys_ref = Arc::clone(&brave_keys_ref);
+                    async move {
+                        let token = headers
+                            .get("x-subscription-token")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_string();
+                        brave_keys_ref.lock().unwrap().push(token.clone());
+                        if token != "brave-real-secret-123" {
+                            return (
+                                StatusCode::UNAUTHORIZED,
+                                axum::Json(json!({ "error": "unauthorized" })),
+                            );
+                        }
+                        let params: HashMap<String, String> =
+                            url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+                                .into_owned()
+                                .collect();
+                        let q = params.get("q").cloned().unwrap_or_default();
+                        (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "web": {
+                                    "results": [
+                                        {
+                                            "title": format!("Brave hit for {q}"),
+                                            "description": "Mock brave snippet",
+                                            "url": "https://example.com/brave-1"
+                                        },
+                                        {
+                                            "title": "Second Brave hit",
+                                            "description": "More info",
+                                            "url": "https://example.com/brave-2"
+                                        }
+                                    ]
+                                }
+                            })),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/v1/web-search",
+                post(move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| {
+                    let bocha_auth_ref = Arc::clone(&bocha_auth_ref);
+                    async move {
+                        let auth = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_string();
+                        bocha_auth_ref.lock().unwrap().push(auth.clone());
+                        if auth != "Bearer bocha-real-secret-456" {
+                            return (
+                                StatusCode::UNAUTHORIZED,
+                                axum::Json(json!({ "error": "unauthorized" })),
+                            );
+                        }
+                        let q = body.get("query").and_then(Value::as_str).unwrap_or("");
+                        (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "code": 200,
+                                "data": {
+                                    "webPages": {
+                                        "value": [
+                                            { "name": format!("Bocha hit for {q}"), "url": "https://example.com/bocha-1" }
+                                        ]
+                                    }
+                                }
+                            })),
+                        )
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (_storage, _handle, mcp) = build_test_mcp(tmp.path());
+        mcp.set_search_base_override("braveSearch", &base_url);
+        mcp.set_search_base_override("bochaSearch", &base_url);
+
+        // 1. Fresh unconfigured state: seeded placeholders treated as unconfigured with actionable errors
+        mcp.start_server("braveSearch").await.unwrap();
+        mcp.start_server("bochaSearch").await.unwrap();
+
+        let brave_unconfigured_err = mcp
+            .call_tool("braveSearch", "brave_web_search", json!({ "query": "rust" }))
+            .await
+            .expect_err("unconfigured braveSearch must fail");
+        assert!(brave_unconfigured_err.contains("env.apiKey"));
+        assert!(brave_unconfigured_err.contains("Settings > MCP > braveSearch"));
+        assert!(!brave_unconfigured_err.contains("YOUR_BRAVE_API_KEY"));
+
+        let bocha_unconfigured_err = mcp
+            .call_tool("bochaSearch", "bocha_web_search", json!({ "query": "rust" }))
+            .await
+            .expect_err("unconfigured bochaSearch must fail");
+        assert!(bocha_unconfigured_err.contains("env.apiKey"));
+        assert!(bocha_unconfigured_err.contains("Settings > MCP > bochaSearch"));
+        assert!(!bocha_unconfigured_err.contains("YOUR_BOCHA_API_KEY"));
+
+        // 2. Reject invalid / placeholder keys without echoing secret text
+        for bad_key in ["YOUR_API_KEY", "your-api-key", "YOUR_BRAVE_API_KEY", "bad key\nsecret"] {
+            let err = mcp
+                .handle_route(
+                    "mcp.updateServer",
+                    &json!({ "serverName": "braveSearch", "config": { "env": { "apiKey": bad_key } } }),
+                )
+                .await
+                .unwrap()
+                .expect_err("placeholder/malformed key must be rejected");
+            assert!(!err.contains("bad key"));
+            assert!(!err.contains("secret"));
+        }
+
+        // 3. Reject attempts to overwrite immutable built-in fields (command, type, source)
+        for (field, bad_val) in [
+            ("command", json!("/bin/sh")),
+            ("type", json!("stdio")),
+            ("source", json!("user")),
+            ("args", json!(["-c", "id"])),
+        ] {
+            let mut patch = serde_json::Map::new();
+            patch.insert(field.into(), bad_val);
+            let err = mcp
+                .handle_route(
+                    "mcp.updateServer",
+                    &json!({ "serverName": "braveSearch", "config": Value::Object(patch) }),
+                )
+                .await
+                .unwrap()
+                .expect_err(&format!("mutating `{field}` on built-in server must fail"));
+            assert!(err.contains(field), "error should mention {field}: {err}");
+        }
+        let cfg_after_reject = mcp.list_server_configs().unwrap().remove("braveSearch").unwrap();
+        assert_eq!(cfg_after_reject["command"], "braveSearch");
+        assert_eq!(cfg_after_reject["type"], "inmemory");
+        assert_eq!(cfg_after_reject["source"], "builtin");
+
+        // 4. Save real keys -> immediately takes effect on running servers and succeeds against mock HTTP
+        mcp.handle_route(
+            "mcp.updateServer",
+            &json!({
+                "serverName": "braveSearch",
+                "config": { "env": { "apiKey": "brave-real-secret-123" }, "autoApprove": ["brave_web_search"] }
+            }),
+        )
+        .await
+        .unwrap()
+        .expect("saving real brave key must succeed");
+
+        mcp.handle_route(
+            "mcp.updateServer",
+            &json!({
+                "serverName": "bochaSearch",
+                "config": { "env": { "apiKey": "bocha-real-secret-456" } }
+            }),
+        )
+        .await
+        .unwrap()
+        .expect("saving real bocha key must succeed");
+
+        let brave_res = mcp
+            .call_tool("braveSearch", "brave_web_search", json!({ "query": "deepchat", "count": 2 }))
+            .await
+            .expect("configured brave_web_search must succeed");
+        assert_eq!(brave_res["isError"], false);
+        assert_eq!(brave_res["structuredContent"]["results"].as_array().unwrap().len(), 2);
+        assert!(
+            brave_res["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Found 2 results")
+        );
+
+        let bocha_res = mcp
+            .call_tool("bochaSearch", "bocha_web_search", json!({ "query": "deepchat", "count": 5 }))
+            .await
+            .expect("configured bocha_web_search must succeed");
+        assert_eq!(bocha_res["isError"], false);
+        assert_eq!(
+            bocha_res["structuredContent"]["data"]["webPages"]["value"][0]["name"],
+            "Bocha hit for deepchat"
+        );
+
+        // 5. Invalid (rejected by upstream HTTP 401) key returns clear error without leaking key
+        mcp.handle_route(
+            "mcp.updateServer",
+            &json!({ "serverName": "bochaSearch", "config": { "env": { "apiKey": "wrong-secret-token-999" } } }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let auth_err = mcp
+            .call_tool("bochaSearch", "bocha_web_search", json!({ "query": "deepchat" }))
+            .await
+            .expect_err("upstream 401 must fail");
+        assert!(auth_err.contains("HTTP 401"));
+        assert!(!auth_err.contains("wrong-secret-token-999"));
+
+        // 6. Clearing key restores unconfigured state immediately
+        mcp.handle_route(
+            "mcp.updateServer",
+            &json!({ "serverName": "braveSearch", "config": { "env": { "apiKey": "" } } }),
+        )
+        .await
+        .unwrap()
+        .expect("clearing brave key must succeed");
+        let after_clear_err = mcp
+            .call_tool("braveSearch", "brave_web_search", json!({ "query": "deepchat" }))
+            .await
+            .expect_err("cleared braveSearch must return unconfigured error");
+        assert!(after_clear_err.contains("env.apiKey"));
+
+        // 7. Re-check immutable command & source remained intact throughout all updates
+        let final_brave = mcp.list_server_configs().unwrap().remove("braveSearch").unwrap();
+        assert_eq!(final_brave["command"], "braveSearch");
+        assert_eq!(final_brave["type"], "inmemory");
+        assert_eq!(final_brave["source"], "builtin");
+        assert_eq!(final_brave["autoApprove"], json!(["brave_web_search"]));
+
+        // Verify mock server received expected auth headers
+        assert_eq!(
+            *brave_seen_keys.lock().unwrap(),
+            vec!["brave-real-secret-123".to_string()]
+        );
+        assert_eq!(
+            *bocha_seen_auth.lock().unwrap(),
+            vec![
+                "Bearer bocha-real-secret-456".to_string(),
+                "Bearer wrong-secret-token-999".to_string(),
+            ]
+        );
+
+        server_task.abort();
     }
 }
