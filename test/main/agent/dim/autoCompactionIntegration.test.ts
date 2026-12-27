@@ -17,6 +17,7 @@ vi.unmock('fs')
 vi.unmock('node:fs')
 
 type Json = Record<string, unknown>
+type ProviderMessage = { role?: string; content?: string | Json[] }
 type DimClient = { call<T>(method: string, params?: Json): Promise<T> }
 type ContextReply = {
   contextWindow: number
@@ -86,22 +87,32 @@ function titleRequest(text: string): boolean {
   )
 }
 
-it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([50, 80])(
-  'applies a custom plain text trigger and respects the next setting of %i',
-  async (nextPercent) => {
+const png =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
+  ['text', 50],
+  ['text', 80],
+  ['vision', 50],
+  ['vision', 80]
+] as const)(
+  'applies the %s compaction trigger and respects the next setting of %i',
+  async (mode, nextPercent) => {
+    const vision = mode === 'vision'
+    const mainBodies: ProviderMessage[][] = []
     const requests: Array<{ kind: string; status: number; usage: number; max: number }> = []
     const server = createServer(async (request, response) => {
       const chunks: Buffer[] = []
       for await (const chunk of request) chunks.push(Buffer.from(chunk))
       const raw = Buffer.concat(chunks).toString('utf8')
       const body = JSON.parse(raw) as {
-        messages?: Array<{ role?: string; content?: unknown }>
+        messages?: ProviderMessage[]
         max_tokens?: number
         max_completion_tokens?: number
       }
       const text = JSON.stringify(body.messages ?? [])
       const summary = summarises(text)
       const title = titleRequest(text)
+      if (vision && !summary && !title) mainBodies.push(body.messages ?? [])
       const max = body.max_tokens ?? body.max_completion_tokens ?? 0
       const bytes = Buffer.byteLength(raw, 'utf8')
       const usage = Math.max(1, Math.ceil(bytes / 4))
@@ -195,11 +206,11 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([50, 80])(
           displayName: 'Compaction',
           status: 'active',
           capabilities: {
-            modalities: ['text'],
+            modalities: vision ? ['text', 'image'] : ['text'],
             toolCalling: false,
             streaming: true,
             structuredOutput: false,
-            vision: false,
+            vision,
             audio: false,
             reasoning: false,
             contextWindow: 70_000,
@@ -226,13 +237,18 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([50, 80])(
         })
       }
       const context = () => controls.call<ContextReply>('context', ref)
-      const send = async (text: string) => {
+      const send = async (text: string, image?: string) => {
         await client.call('deepchat.host.input', {
           ...ref,
           mode: 'queue',
           submissionId: randomUUID(),
           rawBlocks: [],
-          content: [{ type: 'text', text }]
+          content: [
+            { type: 'text', text },
+            ...(image
+              ? [{ type: 'image', source: { type: 'base64', mediaType: 'image/png', data: image } }]
+              : [])
+          ]
         })
         await client.call('deepchat.host.idle', ref)
       }
@@ -244,6 +260,41 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([50, 80])(
         outputTokens: 4_000,
         thresholdTokens: 52_800
       })
+
+      if (vision) {
+        percent = nextPercent
+        await send('x'.repeat(60_000))
+        const text = 'y'.repeat(70_000)
+        await send(text, png)
+        const turns = await readEvents(client, ref)
+        const lastTurn = (events: HistoryEvent[]) =>
+          events.filter((event) => event.type === 'turn' && event.name === 'end').at(-1)?.data
+        expect(lastTurn(turns)?.status).toBe('completed')
+        expectCompactions(turns, percent === 50)
+        expect(mainBodies).toHaveLength(2)
+        const imageMessages = mainBodies[1].filter(
+          ({ content }) =>
+            Array.isArray(content) && content.some((part) => part.type === 'image_url')
+        )
+        expect(imageMessages).toMatchObject([
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text },
+              { type: 'image_url', image_url: { url: 'data:image/png;base64,' + png } }
+            ]
+          }
+        ])
+
+        // The current input alone exceeds the 66k budget. Never send an excerpt.
+        await send('z'.repeat(280_000), png)
+        expect(lastTurn(await readEvents(client, ref))).toMatchObject({
+          status: 'failed',
+          error: expect.stringContaining('input budget')
+        })
+        expect(mainBodies).toHaveLength(2)
+        return
+      }
 
       // 50% of the 66k effective input budget makes plain text compact earlier.
       percent = 50

@@ -241,7 +241,7 @@ struct OperatorInput {
     consumed: u64,
 }
 
-fn latest(through: u64, filter: Value) -> Result<TimelineQuery, RpcError> {
+pub(crate) fn latest(through: u64, filter: Value) -> Result<TimelineQuery, RpcError> {
     serde_json::from_value(json!({
         "scope":"branch","through":through,"include_publishing":true,
         "query":{"filter":filter,"order_by":[{"key":{"kind":"position"},"direction":"descending"}],"select":{"kind":"events"}},

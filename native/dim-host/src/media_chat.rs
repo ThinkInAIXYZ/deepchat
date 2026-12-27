@@ -8,8 +8,8 @@ use dim_agent_capabilities::{
 };
 use dim_agent_runtime::{AgentBuilder, Names};
 use dim_agent_types::{
-    ContentBlock, ImageSourceType, Message, MessageContent, MessagePart, ModelFailureKind, ModelId,
-    ModelRequest, ProviderOutputBudgetFacts, Role,
+    ContentBlock, ImageSourceType, MessageContent, MessagePart, ModelFailureKind, ModelId,
+    ModelRequest, ProviderOutputBudgetFacts,
 };
 use dim_modality::{
     ModalityTasks, TaskCancel, TaskResultQuery, TaskState, TaskStatus, TaskSubmit, TaskWait,
@@ -31,9 +31,10 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 const PREFIX: &str = "imgcache://dim_";
 /// Where the desktop staging puts the branch a request belongs to.
-const BRANCH_EXT: &str = "deepchatBranchId";
+pub(crate) const BRANCH_EXT: &str = "deepchatBranchId";
 type Shared = Arc<RwLock<Option<Arc<Ready>>>>;
 struct Ready {
+    lookup: Ctx,
     model: Arc<ModelHost>,
     auxiliary: Arc<AuxiliaryModelHost>,
     catalog: Arc<MediaCatalog>,
@@ -113,6 +114,7 @@ impl DynPlugin for Startup {
     fn apply<'a>(&'a self, ctx: &'a Ctx) -> BoxFuture<'a, rutis::Result<Effect>> {
         Box::pin(async move {
             let ready = Arc::new(Ready {
+                lookup: ctx.clone(),
                 model: ctx.require_at(&self.model)?,
                 auxiliary: ctx.require_at(&self.auxiliary)?,
                 catalog: ctx.require_at(&self.catalog)?,
@@ -581,6 +583,7 @@ impl ModelDriver for Driver {
                 model_id: request.model_id.clone(),
             };
             let Some(plan) = conversation(&state, &model)? else {
+                let request = crate::vision_pins::restore(&state.lookup, request, &cancel).await?;
                 let rewritten = rewrite(&state, request, &cancel).await?;
                 let mut current = anchor(&state, &rewritten);
                 let mut attempts = 0usize;
@@ -1164,6 +1167,9 @@ impl ResolveContextModel for MediaContext {
                         .as_ref()
                         .is_some_and(|snapshot| snapshot.capabilities.vision)
                     {
+                        if is_live_request {
+                            crate::vision_pins::check_input(&request, base.as_ref())?;
+                        }
                         match image_limit {
                             Some(limit) => Arc::new(
                                 crate::media_history::VisionContext::with_image_limit(
@@ -1188,23 +1194,9 @@ impl ResolveContextModel for MediaContext {
             measured.system = None;
             measured.tools = None;
             measured.messages.clear();
-            let parts = source
-                .content
-                .into_iter()
-                .map(|block| match block {
-                    ContentBlock::Text { text } => MessagePart::Text {
-                        provider_metadata: None,
-                        text,
-                        start_time: None,
-                        end_time: None,
-                    },
-                    ContentBlock::Image { source } => MessagePart::Image { source },
-                })
-                .collect();
-            measured.messages.push(Arc::new(Message {
-                role: Role::User,
-                content: MessageContent::Parts(parts),
-            }));
+            measured
+                .messages
+                .push(crate::vision_pins::user_message(source.content));
             let tokens = base.count_tokens(&measured);
             Ok(crate::compaction::apply(
                 Arc::new(MediaWindow { base, tokens }) as Arc<dyn ContextModel>,
@@ -1235,7 +1227,7 @@ impl ContextModel for MediaWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dim_agent_types::ImageSource;
+    use dim_agent_types::{ImageSource, Message, Role};
 
     fn img_part(label: &str) -> MessagePart {
         MessagePart::Image {

@@ -43,6 +43,7 @@ mod skill_catalog;
 mod storage;
 mod title_preferences;
 mod video_compat;
+mod vision_pins;
 static CONTEXT_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 static GATEWAY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 static GATEWAY_TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
