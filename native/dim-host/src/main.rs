@@ -136,6 +136,19 @@ fn main() {
             std::process::exit(2);
         }
         let _ = GATEWAY_TOKEN.set(String::from_utf8(token[..64].to_vec()).unwrap());
+        let _ = dim_app_server::mcp::server::MCP_AUTH_REJECTED.set(|lease| {
+            Box::pin(async move {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    gateway::request(
+                        serde_json::json!({"kind": "mcp_auth_rejected", "lease": lease}),
+                        tokio_util::sync::CancellationToken::new(),
+                        1024,
+                    ),
+                )
+                .await;
+            })
+        });
     }
     let _ = GATEWAY.set(gateway);
     if let Some(pair) = forwarded.windows(2).find(|pair| pair[0] == "--home") {

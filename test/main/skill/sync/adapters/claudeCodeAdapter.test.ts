@@ -113,6 +113,18 @@ description: Test`,
       expect(result.name).toBe('my-skill')
     })
 
+    it('should extract name from Windows folder path when not in frontmatter', () => {
+      const content = markdown('description: A skill without name', 'Content')
+
+      const result = adapter.parse(content, {
+        toolId: 'claude-code',
+        filePath: 'C:\\Users\\alice\\.claude\\skills\\my-skill\\SKILL.md',
+        folderPath: 'C:\\Users\\alice\\.claude\\skills\\my-skill\\'
+      })
+
+      expect(result.name).toBe('my-skill')
+    })
+
     it('should return unnamed-skill when no name available', () => {
       const content = markdown('description: No name skill', 'Content')
 

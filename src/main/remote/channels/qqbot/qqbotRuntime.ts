@@ -1,6 +1,7 @@
 import { getSnapshotDeliverySegments } from '../../delivery/segments'
 import {
-  FEISHU_CONVERSATION_POLL_TIMEOUT_MS,
+  QQBOT_REPLY_DEADLINE_MS,
+  QQBOT_REPLY_WINDOW_MS,
   TELEGRAM_STREAM_POLL_INTERVAL_MS,
   buildQQBotEndpointKey,
   type RemoteDeliverySegment,
@@ -21,7 +22,8 @@ import { QQBotParser } from './qqbotParser'
 
 const QQBOT_INBOUND_DEDUP_LIMIT = 500
 const QQBOT_INBOUND_DEDUP_TTL_MS = 10 * 60 * 1000
-const QQBOT_MAX_PASSIVE_REPLIES = 5
+// QQ refuses every further reply to the same message.
+const QQBOT_MAX_PASSIVE_REPLIES = { c2c: 4, group: 5 }
 const QQBOT_INTERNAL_ERROR_REPLY = 'An internal error occurred while processing your request.'
 const QQBOT_TIMEOUT_REPLY = 'The current conversation timed out before finishing. Please try again.'
 
@@ -61,6 +63,7 @@ type QQBotSendContext = {
   target: QQBotTransportTarget
   nextMsgSeq: number
   sentCount: number
+  receivedAt: number
 }
 
 export class QQBotRuntime {
@@ -176,14 +179,16 @@ export class QQBotRuntime {
       return
     }
 
+    // QQ counts its reply window from here, so the wait in the queue is part of it.
+    const receivedAt = Date.now()
     const endpointKey = buildQQBotEndpointKey(parsed.chatType, parsed.chatId)
     if (parsed.command?.name === 'stop') {
-      await this.processInboundMessage(parsed, runId)
+      await this.processInboundMessage(parsed, runId, receivedAt)
       return
     }
 
     this.endpointOperations.enqueue(endpointKey, runId, async () => {
-      await this.processInboundMessage(parsed, runId)
+      await this.processInboundMessage(parsed, runId, receivedAt)
     })
   }
 
@@ -220,7 +225,11 @@ export class QQBotRuntime {
     }
   }
 
-  private async processInboundMessage(parsed: QQBotInboundMessage, runId: number): Promise<void> {
+  private async processInboundMessage(
+    parsed: QQBotInboundMessage,
+    runId: number,
+    receivedAt: number = Date.now()
+  ): Promise<void> {
     if (!this.isCurrentRun(runId)) {
       return
     }
@@ -230,9 +239,18 @@ export class QQBotRuntime {
       openId: parsed.chatId,
       msgId: parsed.messageId
     }
-    const sendContext = this.createSendContext(target, parsed.messageSeq)
+    const sendContext = this.createSendContext(target, parsed.messageSeq, receivedAt)
 
     try {
+      const waitedMs = Date.now() - receivedAt
+      if (waitedMs >= QQBOT_REPLY_DEADLINE_MS) {
+        // The agent could not deliver its answer anymore, so it does not start.
+        if (waitedMs < QQBOT_REPLY_WINDOW_MS) {
+          await this.sendText(sendContext, QQBOT_TIMEOUT_REPLY)
+        }
+        return
+      }
+
       const routed = await this.deps.router.handleMessage(parsed)
       if (!this.isCurrentRun(runId)) {
         return
@@ -300,7 +318,6 @@ export class QQBotRuntime {
     execution: RemoteConversationExecution,
     runId: number
   ): Promise<void> {
-    const startedAt = Date.now()
     const endpointKey = buildQQBotEndpointKey(message.chatType, message.chatId)
     this.clearToolBuffer(endpointKey)
     this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
@@ -313,7 +330,7 @@ export class QQBotRuntime {
 
       const sourceMessageId = this.getConversationSourceMessageId(message, execution, snapshot)
       const deliverySegments = getSnapshotDeliverySegments(snapshot, sourceMessageId)
-      const timedOut = Date.now() - startedAt >= FEISHU_CONVERSATION_POLL_TIMEOUT_MS
+      const timedOut = Date.now() - sendContext.receivedAt >= QQBOT_REPLY_DEADLINE_MS
       this.syncToolBuffer(endpointKey, sourceMessageId, deliverySegments, {
         flushTrailingBatch: snapshot.completed || timedOut
       })
@@ -573,7 +590,7 @@ export class QQBotRuntime {
       }
 
       const reservedSlots = options.reserveTerminalSlot ? 1 : 0
-      if (sendContext.sentCount + reservedSlots >= QQBOT_MAX_PASSIVE_REPLIES) {
+      if (sendContext.sentCount + reservedSlots >= this.getReplyLimit(sendContext)) {
         retainedBatches.push(batch, ...state.pendingProcessSegments.slice(index + 1))
         state.pendingProcessSegments = retainedBatches
         return didFlushProcessOutput
@@ -658,17 +675,26 @@ export class QQBotRuntime {
     return fullText || text
   }
 
-  private createSendContext(target: QQBotTransportTarget, nextMsgSeq: number): QQBotSendContext {
+  private createSendContext(
+    target: QQBotTransportTarget,
+    nextMsgSeq: number,
+    receivedAt: number = Date.now()
+  ): QQBotSendContext {
     return {
       target,
       nextMsgSeq: Math.max(1, nextMsgSeq),
-      sentCount: 0
+      sentCount: 0,
+      receivedAt
     }
+  }
+
+  private getReplyLimit(sendContext: QQBotSendContext): number {
+    return QQBOT_MAX_PASSIVE_REPLIES[sendContext.target.chatType]
   }
 
   private async sendText(sendContext: QQBotSendContext, text: string): Promise<string | null> {
     const normalized = text.trim()
-    if (!normalized || sendContext.sentCount >= QQBOT_MAX_PASSIVE_REPLIES) {
+    if (!normalized || sendContext.sentCount >= this.getReplyLimit(sendContext)) {
       return null
     }
 
@@ -700,7 +726,7 @@ export class QQBotRuntime {
     snapshot: Awaited<ReturnType<RemoteConversationExecution['getSnapshot']>>
   ): Promise<void> {
     for (const asset of snapshot.generatedImages ?? []) {
-      if (sendContext.sentCount >= QQBOT_MAX_PASSIVE_REPLIES) {
+      if (sendContext.sentCount >= this.getReplyLimit(sendContext)) {
         return
       }
 

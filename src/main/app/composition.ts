@@ -1139,6 +1139,7 @@ export async function createMainProcessControl(dependencies: {
         throw new Error('Title model preference changed during admission')
       return model
     },
+    mcpAuthRejected: (lease) => mcpService.rejectNativeAuthorization(lease),
     mcp: async (id, signal) => {
       const scope = await dimScopes.owner(id, signal)
       authorizeDimScope(scope.binding)

@@ -81,7 +81,7 @@ async function runAndCapture(
   args: string[]
 ): Promise<{ code: number | null; stdout: string }> {
   return await new Promise((resolve) => {
-    let stdout = ''
+    const stdoutChunks: Buffer[] = []
     try {
       const child = spawn(command, args, {
         stdio: ['ignore', 'pipe', 'ignore'],
@@ -91,10 +91,12 @@ async function runAndCapture(
         ...(process.platform === 'win32' ? { windowsHide: true } : {})
       })
       child.stdout?.on('data', (chunk: Buffer | string) => {
-        stdout += chunk.toString()
+        stdoutChunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk)
       })
       child.on('error', () => resolve({ code: null, stdout: '' }))
-      child.on('close', (code) => resolve({ code, stdout }))
+      child.on('close', (code) =>
+        resolve({ code, stdout: Buffer.concat(stdoutChunks).toString('utf8') })
+      )
     } catch {
       resolve({ code: null, stdout: '' })
     }

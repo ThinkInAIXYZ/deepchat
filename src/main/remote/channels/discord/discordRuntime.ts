@@ -8,7 +8,6 @@ import {
 } from '../../delivery/segments'
 import {
   DISCORD_REMOTE_COMMANDS,
-  FEISHU_CONVERSATION_POLL_TIMEOUT_MS,
   TELEGRAM_STREAM_POLL_INTERVAL_MS,
   buildDiscordEndpointKey,
   type DiscordInboundMessage,
@@ -17,6 +16,7 @@ import {
   type RemoteDeliverySegment
 } from '../../types'
 import { EndpointOperationQueue } from '../endpointOperationQueue'
+import { chunkMarkdownText, deferPartialClosingFence } from '../markdownChunks'
 import { RemoteBindingStore, type RemoteDeliveryState } from '../../binding/store'
 import type { DiscordCommandRouteResult } from './commandRouter'
 import { DiscordCommandRouter } from './commandRouter'
@@ -58,29 +58,8 @@ type DiscordProcessedInboundEntry = {
 
 type DiscordRemoteDeliveryState = RemoteDeliveryState<string>
 
-const chunkDiscordText = (text: string, limit: number = DISCORD_OUTBOUND_TEXT_LIMIT): string[] => {
-  const normalized = text.trim() || '(No text output)'
-  if (normalized.length <= limit) {
-    return [normalized]
-  }
-
-  const chunks: string[] = []
-  let remaining = normalized
-
-  while (remaining.length > limit) {
-    const window = remaining.slice(0, limit)
-    const splitIndex = Math.max(window.lastIndexOf('\n\n'), window.lastIndexOf('\n'))
-    const nextIndex = splitIndex > Math.floor(limit * 0.55) ? splitIndex : limit
-    chunks.push(remaining.slice(0, nextIndex).trim())
-    remaining = remaining.slice(nextIndex).trim()
-  }
-
-  if (remaining) {
-    chunks.push(remaining)
-  }
-
-  return chunks
-}
+const chunkDiscordText = (text: string, limit: number = DISCORD_OUTBOUND_TEXT_LIMIT): string[] =>
+  chunkMarkdownText(text.trim() || '(No text output)', limit)
 
 const discordSlashCommands = (): DiscordSlashCommandDefinition[] => {
   const commandsWithArgs = new Set(['pair', 'new', 'use', 'model'])
@@ -304,7 +283,7 @@ export class DiscordRuntime {
         if (!this.isCurrentRun(runId)) {
           return
         }
-        await this.deps.client.sendMessage(target.channelId, reply)
+        await this.sendChunkedText(target, reply, runId)
       }
 
       if (routed.conversation) {
@@ -331,7 +310,7 @@ export class DiscordRuntime {
       }
 
       if (parsed.kind === 'interaction') {
-        await this.safeRespondToInteraction(parsed, [DISCORD_INTERNAL_ERROR_REPLY])
+        await this.safeRespondToInteraction(parsed, [DISCORD_INTERNAL_ERROR_REPLY], runId)
         return
       }
 
@@ -356,25 +335,43 @@ export class DiscordRuntime {
     }
 
     if (routed.conversation) {
-      await this.safeRespondToInteraction(message, [
-        'Slash commands do not support free-form prompts. Send a regular message to chat with DeepChat.'
-      ])
+      await this.safeRespondToInteraction(
+        message,
+        [
+          'Slash commands do not support free-form prompts. Send a regular message to chat with DeepChat.'
+        ],
+        runId
+      )
       return
     }
 
     const replies = routed.replies.length > 0 ? routed.replies : ['Done.']
-    await this.safeRespondToInteraction(message, replies)
+    await this.safeRespondToInteraction(message, replies, runId)
+  }
+
+  private async sendChunkedText(
+    target: DiscordTransportTarget,
+    text: string,
+    runId: number
+  ): Promise<void> {
+    for (const chunk of chunkDiscordText(text)) {
+      if (!this.isCurrentRun(runId)) {
+        return
+      }
+      await this.deps.client.sendMessage(target.channelId, chunk)
+    }
   }
 
   private async safeRespondToInteraction(
     message: DiscordInboundMessage,
-    replies: string[]
+    replies: string[],
+    runId: number
   ): Promise<void> {
     if (!message.applicationId || !message.interactionToken) {
       return
     }
 
-    const [firstReply, ...restReplies] = replies
+    const [firstReply, ...restReplies] = replies.flatMap((reply) => chunkDiscordText(reply))
     await this.deps.client.editOriginalInteractionResponse(
       message.applicationId,
       message.interactionToken,
@@ -382,11 +379,29 @@ export class DiscordRuntime {
     )
 
     for (const reply of restReplies) {
-      await this.deps.client.sendInteractionFollowup(
-        message.applicationId,
-        message.interactionToken,
-        reply
-      )
+      if (!this.isCurrentRun(runId)) {
+        return
+      }
+      try {
+        await this.deps.client.sendInteractionFollowup(
+          message.applicationId,
+          message.interactionToken,
+          reply
+        )
+      } catch (error) {
+        // The caller would replace the first reply, which has arrived, with the error.
+        console.error('[DiscordRuntime] Failed to send interaction follow-up:', error)
+        if (this.isCurrentRun(runId)) {
+          await this.deps.client
+            .sendInteractionFollowup(
+              message.applicationId,
+              message.interactionToken,
+              DISCORD_INTERNAL_ERROR_REPLY
+            )
+            .catch(() => undefined)
+        }
+        return
+      }
     }
   }
 
@@ -395,7 +410,6 @@ export class DiscordRuntime {
     execution: RemoteConversationExecution,
     runId: number
   ): Promise<void> {
-    const startedAt = Date.now()
     const endpointKey = buildDiscordEndpointKey(target.chatType, target.channelId)
 
     while (this.isCurrentRun(runId)) {
@@ -429,10 +443,15 @@ export class DiscordRuntime {
             )
           }
 
-          await this.deps.client.sendMessage(
-            target.channelId,
-            buildFeishuPendingInteractionText(snapshot.pendingInteraction)
+          await this.sendChunkedText(
+            target,
+            buildFeishuPendingInteractionText(snapshot.pendingInteraction),
+            runId
           )
+          // A reconnected chat may already keep its own state under this key.
+          if (!this.isCurrentRun(runId)) {
+            return
+          }
           this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
           return
         }
@@ -453,6 +472,9 @@ export class DiscordRuntime {
               deliverySegments
             )
           }
+          if (!this.isCurrentRun(runId)) {
+            return
+          }
           this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
         } else if (finalText) {
           await this.deps.client.sendMessage(target.channelId, finalText)
@@ -461,28 +483,13 @@ export class DiscordRuntime {
         return
       }
 
-      if (Date.now() - startedAt >= FEISHU_CONVERSATION_POLL_TIMEOUT_MS) {
-        const timeoutText = 'The current conversation timed out before finishing. Please try again.'
-        if (deliveryState) {
-          deliveryState = await this.syncDeliverySegments(
-            target,
-            endpointKey,
-            deliveryState,
-            appendTerminalDeliverySegment(deliverySegments, sourceMessageId, timeoutText)
-          )
-          this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
-        } else {
-          await this.deps.client.sendMessage(target.channelId, timeoutText)
-        }
-        return
-      }
-
       if (deliveryState && deliverySegments.length > 0) {
         deliveryState = await this.syncDeliverySegments(
           target,
           endpointKey,
           deliveryState,
-          deliverySegments
+          deliverySegments,
+          true
         )
       }
 
@@ -542,12 +549,14 @@ export class DiscordRuntime {
     target: DiscordTransportTarget,
     endpointKey: string,
     state: DiscordRemoteDeliveryState,
-    segments: RemoteDeliverySegment[]
+    segments: RemoteDeliverySegment[],
+    isStreaming = false
   ): Promise<DiscordRemoteDeliveryState> {
     if (segments.length === 0) {
       return state
     }
 
+    const runId = this.runId
     let nextState = state
     if (!isDeliveryStateCompatible(nextState, segments)) {
       this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
@@ -556,14 +565,21 @@ export class DiscordRuntime {
 
     const syncedSegments: DiscordRemoteDeliveryState['segments'] = []
     for (const [index, segment] of segments.entries()) {
+      if (!this.isCurrentRun(runId)) {
+        return nextState
+      }
       const syncedSegment = await this.syncDeliverySegment(
         target,
         nextState.segments[index] ?? null,
-        segment
+        segment,
+        isStreaming && index === segments.length - 1
       )
       syncedSegments.push(syncedSegment)
     }
 
+    if (!this.isCurrentRun(runId)) {
+      return nextState
+    }
     return this.rememberDeliveryState(endpointKey, {
       sourceMessageId: nextState.sourceMessageId,
       segments: syncedSegments
@@ -573,10 +589,14 @@ export class DiscordRuntime {
   private async syncDeliverySegment(
     target: DiscordTransportTarget,
     existing: DiscordRemoteDeliveryState['segments'][number] | null,
-    segment: RemoteDeliverySegment
+    segment: RemoteDeliverySegment,
+    canGrow: boolean
   ): Promise<DiscordRemoteDeliveryState['segments'][number]> {
     const normalized = segment.text.trim()
-    const nextChunks = chunkDiscordText(normalized)
+    const chunks = chunkDiscordText(normalized)
+    const nextChunks = canGrow
+      ? deferPartialClosingFence(chunks, existing?.messageIds.length ?? 0)
+      : chunks
 
     if (!existing) {
       const messageIds: string[] = []

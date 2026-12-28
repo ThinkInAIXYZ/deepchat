@@ -76,7 +76,7 @@ export async function snapshotPluginTree(
   return hash.digest('hex')
 }
 
-async function runGit(args: string[], cwd: string, signal: AbortSignal): Promise<string> {
+export async function runGit(args: string[], cwd: string, signal: AbortSignal): Promise<string> {
   signal.throwIfAborted()
   return await new Promise((resolve, reject) => {
     const child = spawn(
@@ -107,7 +107,7 @@ async function runGit(args: string[], cwd: string, signal: AbortSignal): Promise
         }
       }
     )
-    let output = ''
+    const outputChunks: Buffer[] = []
     let bytes = 0
     let settled = false
     let checkingSize = false
@@ -147,18 +147,20 @@ async function runGit(args: string[], cwd: string, signal: AbortSignal): Promise
       signal.removeEventListener('abort', abort)
       if (error) {
         void terminateProcessTree(child, { graceMs: 100 }).finally(() => reject(error))
-      } else resolve(output.trim())
+      } else resolve(Buffer.concat(outputChunks).toString('utf8').trim())
     }
     const abort = () => finish(new Error('Plugin source operation cancelled'))
     const timer = setTimeout(() => finish(new Error('Git operation timed out')), 60000)
     signal.addEventListener('abort', abort, { once: true })
-    child.stdout.on('data', (chunk: Buffer) => {
-      bytes += chunk.length
+    child.stdout.on('data', (chunk: Buffer | string) => {
+      const buffer = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
+      bytes += buffer.length
       if (bytes > 65536) finish(new Error('Git output exceeded its limit'))
-      else output += chunk.toString('utf8')
+      else outputChunks.push(buffer)
     })
-    child.stderr.on('data', (chunk: Buffer) => {
-      bytes += chunk.length
+    child.stderr.on('data', (chunk: Buffer | string) => {
+      const buffer = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
+      bytes += buffer.length
       if (bytes > 65536) finish(new Error('Git output exceeded its limit'))
     })
     child.on('error', (error) => finish(error))

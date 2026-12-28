@@ -37,6 +37,20 @@
           "sha256": "8a56205e7b79904f7406a4b85e90a3c03cf64901c12be07797da6f83b2658cb4"
         }
       ]
+    },
+    {
+      "path": "native/dim-patches/mcp-auth-rejection.patch",
+      "sha256": "00988d6bf43c75fc57f74ded1dc2a8e4b71b738b0cb36d59af26f60f7a875f56",
+      "files": [
+        {
+          "path": "crates/dim-app-server/src/mcp/server.rs",
+          "sha256": "a6c4e8df130ef5d818c0b07344b1b36c40b8a6bea15e4a967de308ee734363f9"
+        },
+        {
+          "path": "crates/dim-app-server/src/mcp/server/sse.rs",
+          "sha256": "8542ecdb477b74d238c4035f1292cc44393e7c13e936471f1e980c5035313173"
+        }
+      ]
     }
   ],
   "extensionPatches": [
@@ -101,8 +115,16 @@
       "sha256": "0b2935ace7207d3ac317275240e8d464d5c1eb349f8d0abb5d5bd725eb62610f"
     },
     {
+      "path": "resources/dim-sdk/context-usage.patch",
+      "sha256": "f904cafb4de8f7d45aae0b07af8fb05b6d715eb77fcef527ec78e0f049b4d564"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/src/context_usage.rs",
+      "sha256": "fa569ee9284c887c524d212e1507f484240791e48a7fb71e1233b887fedd1924"
+    },
+    {
       "path": "crates/dim-agent-capabilities/src/context_usage/sources.rs",
-      "sha256": "702cf65c63776d0fae594cd4b69304b421aa6963a6f5be81eee1e83904a108e6"
+      "sha256": "013d2befc3db4e76f9c4a03d7000a7de9d6c0a4042b428e2f936bb8ed8ee4f34"
     },
     {
       "path": "crates/dim-app-server/src/cli.rs",
@@ -121,8 +143,56 @@
       "sha256": "c68f0b9302e4f852fd02c78fcea8c3a051290736cee99e56cf3e46e31c2eadd6"
     },
     {
+      "path": "crates/dim-agent-aimux/src/stream.rs",
+      "sha256": "15e68936d8f0a518ec65150b8ebe1933dfbbb22550306ea2fc8bf3f3c1848b90"
+    },
+    {
       "path": "crates/dim-agent-capabilities/src/agent_loop.rs",
-      "sha256": "272ceab2bc2357804f3531e55ea32fa47600934e42c38d473acfe01b209c5dd8"
+      "sha256": "b2d882e35eca0c073c23f703a3e100a01949b836c80b21b6aa26fb6ce95973a9"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/src/context_policy.rs",
+      "sha256": "8f7b0233dd4c8d7168178fe6a4c8b05d3dcba988048e324500d41bc635436c80"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/src/context_preparation.rs",
+      "sha256": "7e4f3fae2357c3f6f87e03082ef7ec1974420f3e3dd44c15fdbb5d42af7fd096"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/src/host.rs",
+      "sha256": "4bf4284f188f5d9ed5bcd0a1b587d01733b3ebf6a900a33512dd62f6652b19d6"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/src/model_provider.rs",
+      "sha256": "af60ba0d4274eea736a02d52e5c0d38bd34da917e36e1f8557753a033d8fb494"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/src/model_provider/recovery.rs",
+      "sha256": "4cdc9e3f8a4a7e4ee026ed9b776f1e0402cfa5c17db36cf3b0d89b0976585725"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/src/output.rs",
+      "sha256": "21cebb200c97a3cd29bf86729fa66bc88b6ff14b0ef587ed3f748aeeef3ef3d4"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/src/summary_strategy.rs",
+      "sha256": "9f73e10cd80ab5f9f7f7cef1f05615a6f15d684d7dad0abf2d6b116cfb373ed7"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/tests/context_flow.rs",
+      "sha256": "f72dd9508b4ad473c7ddb347ae82e6421cd72a35f4f56c68f84e9c15a8e2ee3e"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/tests/context_flow/product_summary.rs",
+      "sha256": "1d1c3679b70e05ecc4102eaa7f82acee17f394c268b225ef3481cb76397dbe8b"
+    },
+    {
+      "path": "crates/dim-agent-capabilities/tests/host_flows.rs",
+      "sha256": "6b001f792ada90dbac6465e1f672584ee790e8d9e8160aee71d8be9ff9cad90f"
+    },
+    {
+      "path": "xtask/src/summary_eval.rs",
+      "sha256": "e9c418d781609dfc2d12bbb6591b7c21863b7d8639da9ff46ac43f2f8e652f89"
     },
     {
       "path": "crates/dim-agent-capabilities/src/input_queue.rs",

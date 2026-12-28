@@ -212,6 +212,20 @@ describe('ModelIcon', () => {
     expect(substringModel.get('img').attributes('alt')).toBe('default')
   })
 
+  it('gives HaryAI its monochrome mark while keeping model-family icons ahead of it', async () => {
+    const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
+    const haryaiIcon = (await import('@/assets/llm-icons/haryai.svg?url')).default
+    const deepseekIcon = (await import('@/assets/llm-icons/deepseek-color.svg?url')).default
+    const provider = mount(ModelIcon, { props: { modelId: 'haryai', isDark: true } })
+    const deepseekModel = mount(ModelIcon, { props: { modelId: 'haryai/deepseek-flash' } })
+    const substringModel = mount(ModelIcon, { props: { modelId: 'example-haryai-model' } })
+
+    expect(provider.get('img').attributes('src')).toBe(haryaiIcon)
+    expect(provider.get('img').classes()).toContain('invert')
+    expect(deepseekModel.get('img').attributes('src')).toBe(deepseekIcon)
+    expect(substringModel.get('img').attributes('alt')).toBe('default')
+  })
+
   it('gives Voight its monochrome mark while keeping model-family icons ahead of it', async () => {
     const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
     const voightIcon = (await import('@/assets/llm-icons/voight.svg?url')).default

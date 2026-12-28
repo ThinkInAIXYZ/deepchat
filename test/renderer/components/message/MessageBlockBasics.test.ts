@@ -51,11 +51,6 @@ const createBlock = (
 describe('MessageBlock basics', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
-    window.electron = {
-      ipcRenderer: {
-        invoke: vi.fn()
-      }
-    } as never
   })
 
   it('emits continue for needContinue action', async () => {
@@ -299,14 +294,25 @@ describe('MessageBlock basics', () => {
     )
   })
 
-  it('expands error details and explanation', async () => {
+  it.each([
+    'Rejected. Largest estimated parts: messages 24000 tokens, tools 401 tokens',
+    'Usage: 401 token'
+  ])('shows token counts without inferring HTTP errors from %s', async (content) => {
     const wrapper = mount(MessageBlockError, {
-      props: {
-        block: createBlock({
-          type: 'error',
-          content: 'HTTP 429 from upstream'
-        })
-      }
+      props: { block: createBlock({ type: 'error', content }) }
+    })
+    await wrapper.get('button').trigger('click')
+    expect(wrapper.text()).toContain(content)
+    expect(wrapper.text()).not.toContain('common.error.causeOfError')
+  })
+
+  it.each([
+    ['HTTP 429 from upstream', 'common.error.error429'],
+    ['HTTP 401 Token has expired', 'common.error.error401'],
+    ['401 Token has expired', 'common.error.error401']
+  ])('expands error details and explanation for %s', async (content, explanation) => {
+    const wrapper = mount(MessageBlockError, {
+      props: { block: createBlock({ type: 'error', content }) }
     })
 
     const trigger = wrapper.get('button')
@@ -316,7 +322,8 @@ describe('MessageBlock basics', () => {
     expect(trigger.attributes('aria-expanded')).toBe('true')
     expect(wrapper.text()).toContain('common.error.requestFailed')
     expect(wrapper.text()).toContain('common.error.causeOfError')
-    expect(wrapper.text()).toContain('common.error.error429')
+    expect(wrapper.text()).toContain(content)
+    expect(wrapper.text()).toContain(explanation)
   })
 })
 

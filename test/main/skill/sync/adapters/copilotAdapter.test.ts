@@ -51,6 +51,29 @@ description: Claude Code skill`,
       expect(result.name).toBe('my-prompt')
     })
 
+    it('should extract name from Windows file paths', () => {
+      const context: ParseContext = {
+        toolId: 'copilot',
+        filePath: 'C:\\Users\\alice\\project\\.github\\prompts\\code-review.prompt.md'
+      }
+
+      const result = adapter.parse(markdown('description: Test', 'Content'), context)
+
+      expect(result.name).toBe('code-review')
+    })
+
+    it('should strip only one suffix so similar names stay distinct', () => {
+      const names = ['review.prompt.md', 'review.md.prompt.md'].map(
+        (file) =>
+          adapter.parse(markdown('description: Test', 'Content'), {
+            toolId: 'copilot',
+            filePath: `C:\\Users\\alice\\project\\.github\\prompts\\${file}`
+          }).name
+      )
+
+      expect(names).toEqual(['review', 'review.md'])
+    })
+
     it('should map Copilot tools to DeepChat format', () => {
       const content = markdown(
         `description: Tool test

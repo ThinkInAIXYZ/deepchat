@@ -15,7 +15,7 @@ const server = (patch: Partial<MCPServerConfig> = {}): MCPServerConfig => ({
 })
 
 it('exports selected native transports and keeps product-owned services in the plugin bridge', async () => {
-  const authorization = vi.fn(async () => 'Bearer volatile-only')
+  const authorization = vi.fn(async () => ({ header: 'Bearer volatile-only', lease: 'opaque' }))
   const stdio = vi.fn(async () => ({
     type: 'stdio' as const,
     command: '/managed/node',
@@ -42,11 +42,13 @@ it('exports selected native transports and keeps product-owned services in the p
   })
   expect(Object.keys(result.servers)).toEqual(['oauth', 'fixed', 'local'])
   expect(result.servers.oauth).toMatchObject({
+    deepchatAuthLease: 'opaque',
     headers: { Authorization: 'Bearer volatile-only' }
   })
   expect(result.servers.fixed).toMatchObject({
     headers: { Authorization: 'Bearer configured-only' }
   })
+  expect(result.servers.fixed).not.toHaveProperty('deepchatAuthLease')
   expect(result.bridgeServerNames).toEqual(['plugin', 'desktop'])
   expect(authorization).toHaveBeenCalledTimes(1)
   expect(stdio).toHaveBeenCalledTimes(1)

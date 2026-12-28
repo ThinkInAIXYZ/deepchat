@@ -1,4 +1,4 @@
-import { permissionReplyHint } from '../../conversation/interaction'
+import { permissionReplyHint, questionBatchReplyHint } from '../../conversation/interaction'
 import type { FeishuInteractiveCardPayload, RemotePendingInteraction } from '../../types'
 
 const createMarkdownBlock = (content: string): Record<string, unknown> => ({
@@ -47,11 +47,13 @@ export const buildFeishuPendingInteractionText = (
         : `${index + 1}. ${option.label}`
     ) ?? []),
     '',
-    question?.multiple
-      ? 'Reply with your answer in plain text.'
-      : question?.custom !== false
-        ? 'Reply with the option number / label / your own answer.'
-        : 'Reply with the option number or exact label.'
+    question?.batch
+      ? questionBatchReplyHint(question.batch)
+      : question?.multiple
+        ? 'Reply with your answer in plain text.'
+        : question?.custom !== false
+          ? 'Reply with the option number / label / your own answer.'
+          : 'Reply with the option number or exact label.'
   ]
     .filter(Boolean)
     .join('\n')
@@ -84,11 +86,13 @@ export const buildFeishuPendingInteractionCard = (
   const instructions =
     interaction.type === 'permission'
       ? permissionReplyHint(interaction)
-      : question?.multiple
-        ? 'Reply in plain text with your answer.'
-        : question?.custom !== false
-          ? 'Reply with the option number, exact label, or your own answer.'
-          : 'Reply with the option number or exact label.'
+      : question?.batch
+        ? questionBatchReplyHint(question.batch)
+        : question?.multiple
+          ? 'Reply in plain text with your answer.'
+          : question?.custom !== false
+            ? 'Reply with the option number, exact label, or your own answer.'
+            : 'Reply with the option number or exact label.'
 
   return {
     config: {

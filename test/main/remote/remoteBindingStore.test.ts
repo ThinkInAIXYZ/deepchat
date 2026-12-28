@@ -348,7 +348,8 @@ describe('RemoteBindingStore', () => {
           key: 'msg-1:1:answer',
           kind: 'answer',
           messageIds: [101],
-          lastText: 'Draft answer'
+          lastText: 'Draft answer',
+          edits: { count: 3, editedAt: 1 }
         }
       ]
     })
@@ -366,7 +367,8 @@ describe('RemoteBindingStore', () => {
           key: 'msg-1:1:answer',
           kind: 'answer',
           messageIds: [101],
-          lastText: 'Draft answer'
+          lastText: 'Draft answer',
+          edits: { count: 3, editedAt: 1 }
         }
       ]
     })

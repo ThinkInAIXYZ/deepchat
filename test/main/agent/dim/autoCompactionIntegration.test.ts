@@ -5,6 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { DimRuntimeSupervisor } from '@/agent/dim/runtimeSupervisor'
+import type { DimPluginClient } from '@/agent/dim/pluginClient'
+import type { DimSessionRef } from '@/agent/dim/sessionConnection'
 import { DimModelBridge } from '@/agent/dim/modelBridge'
 import { DimSessionControls } from '@/agent/dim/sessionControls'
 import { DimProductGateway } from '@/agent/dim/productGateway'
@@ -18,7 +20,6 @@ vi.unmock('node:fs')
 
 type Json = Record<string, unknown>
 type ProviderMessage = { role?: string; content?: string | Json[] }
-type DimClient = { call<T>(method: string, params?: Json): Promise<T> }
 type ContextReply = {
   contextWindow: number
   outputTokens: number
@@ -33,7 +34,10 @@ type HistoryEvent = {
   data?: Json
 }
 
-async function readEvents(client: DimClient, ref: Json): Promise<HistoryEvent[]> {
+async function readEvents(
+  client: Pick<DimPluginClient, 'call'>,
+  ref: DimSessionRef
+): Promise<HistoryEvent[]> {
   const events: HistoryEvent[] = []
   let after = '0'
   for (let page = 0; page < 50; page += 1) {
@@ -97,21 +101,33 @@ function imageBlock(data: string) {
 }
 
 it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
+  ['recording', 80],
+  ['appended', 80],
   ['text', 50],
   ['text', 80],
   ['vision', 50],
   ['vision', 80],
   ['screenshot', 50],
+  ['restored', 50],
+  ['split', 50],
+  ['skipped', 50],
   ['short', 50],
   ['short', 80],
   ['boundary', 50],
-  ['budget', 80]
+  ['budget', 80],
+  ['calibrated', 80]
 ] as const)(
   'applies the %s compaction trigger and respects the next setting of %i',
   async (mode, nextPercent) => {
-    const vision = mode !== 'text'
-    const returnsImage = mode === 'screenshot' || mode === 'short'
-    const toolLimit = returnsImage ? 1 : mode === 'budget' ? 3 : 0
+    const appended = mode === 'appended'
+    const recording = mode === 'recording'
+    const vision = mode !== 'text' && !appended && !recording
+    let roots: string[] = []
+    const restoredInput = mode === 'restored' || mode === 'split'
+    const returnsImage = mode === 'screenshot' || mode === 'short' || restoredInput
+    const recoveryPieces: string[] = []
+    const toolBudget = mode === 'budget' || mode === 'calibrated'
+    const toolLimit = returnsImage ? 1 : toolBudget ? 3 : 0
     const executed: unknown[] = []
     let issued = 0
     const mainBodies: ProviderMessage[][] = []
@@ -132,7 +148,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
       if (vision && main) mainBodies.push(body.messages ?? [])
       const max = body.max_tokens ?? body.max_completion_tokens ?? 0
       const bytes = Buffer.byteLength(raw, 'utf8')
-      const usage = Math.max(1, Math.ceil(bytes / 4))
+      const usage = (appended || recording) && main ? 49_000 : Math.max(1, Math.ceil(bytes / 4))
       requests.push({ kind: summary ? 'summary' : title ? 'title' : 'main', status: 0, usage, max })
       const tooManyImages =
         returnsImage &&
@@ -140,7 +156,24 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
         (body.messages ?? [])
           .flatMap(({ content }) => (Array.isArray(content) ? content : []))
           .filter((part) => part.type === 'image_url').length > 1
-      if (tooManyImages || usage + max > 70_000) {
+      const rejectRestored =
+        main &&
+        ((restoredInput && mainBodies.length === 4) ||
+          (mode === 'skipped' && mainBodies.length === 2))
+      const split = mode === 'split' && summary && issued > 0
+      if (split) {
+        const content = body.messages?.at(-1)?.content
+        const transcript = Array.isArray(content) ? content[0]?.text : content
+        recoveryPieces.push(
+          String(transcript).split('<transcript>\n')[1]?.split('\n</transcript>')[0] ?? ''
+        )
+      }
+      if (
+        tooManyImages ||
+        rejectRestored ||
+        (split && recoveryPieces.length === 1) ||
+        usage + max > 70_000
+      ) {
         requests.at(-1)!.status = 400
         response.writeHead(400, { 'Content-Type': 'application/json' })
         response.end(
@@ -155,8 +188,16 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
         )
         return
       }
+      // Keep the physical limit and the earlier calibrated trigger independent of skill catalog size.
+      const reported = mode === 'calibrated' && main && issued > 0 ? 49_000 : usage
       const callTool = main && mainBodies.length > 1 && issued < toolLimit
       if (callTool) issued++
+      const summaryText =
+        mode === 'restored' && issued
+          ? 'Earlier screenshot. '.repeat(30)
+          : split
+            ? 'Short.'
+            : 'summary'
       const delta = callTool
         ? {
             role: 'assistant',
@@ -169,7 +210,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
               }
             ]
           }
-        : { role: 'assistant', content: summary ? 'summary' : title ? 'title' : 'ok' }
+        : { role: 'assistant', content: summary ? summaryText : title ? 'title' : 'ok' }
       requests.at(-1)!.status = 200
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       response.end(
@@ -184,7 +225,14 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
               finish_reason: callTool ? 'tool_calls' : 'stop'
             }
           ],
-          usage: { prompt_tokens: usage, completion_tokens: 1, total_tokens: usage + 1 }
+          usage:
+            mode === 'budget' && main
+              ? undefined
+              : {
+                  prompt_tokens: reported,
+                  completion_tokens: 1,
+                  total_tokens: reported + 1
+                }
         })}\n\ndata: [DONE]\n\n`
       )
     })
@@ -207,7 +255,13 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
       content: { latest: (...args) => new DimContent(supervisor).latest(...args) },
       resolve: scopes.context,
       authorize,
-      prepare: async () => ({ messages: [] })
+      ...(appended && { ownedPaths: async () => roots }),
+      prepare: async (_binding, request) => ({
+        messages: [],
+        ...(roots.length && {
+          receipts: [{ source: 'fixture', invocationId: request.requestId }]
+        })
+      })
     })
     const readTrigger = vi.fn((id: string, signal: AbortSignal) =>
       scopes.bound(id, signal) ? authorize().autoCompactionTriggerPercent : null
@@ -232,6 +286,9 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
           : [],
         execute: async (call) => {
           executed.push(call.arguments.step)
+          if (restoredInput) {
+            return { content: [{ type: 'text', text: 'screen' }, imageBlock(screenshot)] }
+          }
           const result =
             'result' + call.arguments.step + 'R'.repeat(mode === 'short' ? 52_000 : 28_000)
           if (mode === 'short') {
@@ -253,7 +310,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
           ...(process.platform === 'win32' ? ['node.exe'] : ['bin', 'node'])
         ),
         nativePlugins: true,
-        contextBridge: true,
+        contextBridge: !recording,
         gateway
       })
       let client = await supervisor.start()
@@ -312,17 +369,102 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
 
       // 80 leaves the native 70k/4k threshold untouched.
       await configure()
+      if (recording) {
+        // Only requestId changes during preparation. Do not prime usage with a context read.
+        await send('first')
+        await send('second')
+        const events = await readEvents(client, ref)
+        const budgets = events.filter((event) => event.name === 'budget').map((event) => event.data)
+        expect(budgets).toMatchObject([
+          { baselineSource: 'full_estimate' },
+          { baselineSource: 'provider_baseline', baselinePromptTokens: 49_000 }
+        ])
+        expect(budgets[1]?.request_id).not.toBe(budgets[0]?.request_id)
+        expect(requests.filter((request) => request.kind === 'main')).toHaveLength(2)
+        return
+      }
       expect(await context()).toMatchObject({
         contextWindow: 70_000,
         outputTokens: 4_000,
         thresholdTokens: 52_800
       })
 
+      if (appended) {
+        // Ordinary calibration is branch-scoped. Appends start their own
+        // sample even when every desktop receipt has a new invocation ID.
+        await send('first')
+        await send('second')
+        roots = [path.join(profile, 'dimcode.sqlite.session-files', randomUUID())]
+        await send('a'.repeat(100_000))
+        await send('b'.repeat(44_000))
+        await send('after compaction')
+        const events = await readEvents(client, ref)
+        const budgets = events.filter((event) => event.name === 'budget').map((event) => event.data)
+        expect(budgets.map((budget) => budget?.baselineSource)).toEqual([
+          'full_estimate',
+          'provider_baseline',
+          'full_estimate',
+          'provider_baseline',
+          'full_estimate'
+        ])
+        expect(budgets[1]?.baselinePromptTokens).toBe(49_000)
+        expect(budgets[3]?.baselinePromptTokens).toBe(49_000)
+        const growth = Number(budgets[3]?.deltaTokens)
+        expect(Number(budgets[2]?.estimatedInputTokens) + growth).toBeLessThan(52_800)
+        expect(budgets[3]?.estimatedInputTokens).toBe(49_000 + growth)
+        expect(budgets[3]?.estimatedInputTokens).toBeGreaterThan(52_800)
+        expect(
+          events.filter((event) => event.name === 'compaction-start').map((event) => event.data)
+        ).toMatchObject([{ request_id: budgets[3]?.request_id, trigger: 'threshold' }])
+        expect(events.find((event) => event.name === 'compaction')?.data?.status).toBe('completed')
+        expect(requests.filter((request) => request.kind === 'main')).toHaveLength(5)
+        return
+      }
+
       if (vision) {
         if (toolLimit) await client.call('session.deepchat_tools.refresh', ref)
         percent = nextPercent
         const lastTurn = (events: HistoryEvent[]) =>
           events.filter((event) => event.type === 'turn' && event.name === 'end').at(-1)?.data
+        if (restoredInput || mode === 'skipped') {
+          // Automatic compaction stores an excerpt. Recovery must measure the
+          // original user message restored at dispatch, even after pruning a screenshot.
+          if (!restoredInput) await configure(28_000)
+          await send('x'.repeat(restoredInput ? 60_000 : 20_000), screenshot)
+          const text = 'y'.repeat(restoredInput ? 70_000 : 26_000)
+          await send(text, png)
+          const events = await readEvents(client, ref)
+          expect(events.filter((e) => e.name === 'compaction').map((e) => e.data?.status)).toEqual([
+            'completed',
+            mode === 'split' ? 'completed' : restoredInput ? 'failed' : 'skipped'
+          ])
+          expect(executed).toEqual(restoredInput ? [1] : [])
+          expect(mainBodies).toHaveLength(mode === 'split' ? 5 : restoredInput ? 4 : 2)
+          for (const body of mainBodies.slice(restoredInput ? 3 : 1)) {
+            const sent = JSON.stringify(body)
+            expect(sent).toContain(text)
+            expect(sent).toContain(png)
+            expect(sent).not.toContain(screenshot)
+          }
+          const end = lastTurn(events)
+          if (mode === 'split') {
+            const [rejected, ...accepted] = recoveryPieces
+            expect(accepted.length).toBeGreaterThan(1)
+            expect(rejected).toContain('screen')
+            expect(accepted.join('')).toBe(rejected)
+            const retry = JSON.stringify(mainBodies[4])
+            expect(retry).toContain('Short.')
+            expect(retry.length).toBeLessThan(JSON.stringify(mainBodies[3]).length)
+            expect(end?.status).toBe('completed')
+            return
+          }
+          expect(end?.status).toBe('failed')
+          const error = String(end?.error)
+          expect(error).toContain(restoredInput ? 'does not reduce input' : 'nothing_to_compact')
+          const messages = /messages (\d+) tokens/.exec(error)
+          expect(Number(messages?.[1])).toBeGreaterThanOrEqual(text.length / 4 + 1600)
+          return
+        }
         if (mode === 'boundary') {
           // The input fits on its own, but the compacted prefix leaves no room
           // and there is no retained history to summarize a second time.
@@ -340,16 +482,28 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
           return
         }
         await send('x'.repeat(60_000))
-        const text = 'y'.repeat(mode === 'short' ? 2_500 : mode === 'budget' ? 138_000 : 70_000)
+        const text = 'y'.repeat(mode === 'short' ? 2_500 : toolBudget ? 138_000 : 70_000)
         await send(text, png)
         const turns = await readEvents(client, ref)
         expect(lastTurn(turns)?.status).toBe('completed')
-        if (mode === 'budget') {
+        if (toolBudget) {
           expect(
             turns
               .filter((event) => event.name === 'compaction-start')
               .map((event) => event.data?.trigger)
-          ).toEqual(['threshold', 'provider_output_budget_exhausted'])
+          ).toEqual([
+            'threshold',
+            mode === 'budget' ? 'provider_output_budget_exhausted' : 'threshold'
+          ])
+          if (mode === 'calibrated') {
+            const last = turns.filter((event) => event.name === 'budget').at(-1)?.data
+            expect(last).toMatchObject({
+              baselineSource: 'provider_baseline',
+              baselinePromptTokens: 49_000
+            })
+            expect(last?.estimatedInputTokens).toBeGreaterThan(52_800)
+            expect(last?.estimatedInputTokens).toBeLessThan(66_000)
+          }
           expect(executed).toEqual([1, 2, 3])
           expect(JSON.stringify(mainBodies.at(-1)).match(/result[1-3]/g)).toEqual([
             'result2',

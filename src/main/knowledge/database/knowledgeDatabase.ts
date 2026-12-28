@@ -9,6 +9,7 @@ import type {
   KnowledgeQueryOptions,
   KnowledgeVectorInsert,
   KnowledgeFileMessage,
+  KnowledgeFileMetadata,
   KnowledgeChunkMessage,
   KnowledgeTaskStatus,
   QueryResult
@@ -423,6 +424,37 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
     })
   }
 
+  private parseFileMetadata(raw: unknown): KnowledgeFileMetadata {
+    const fallback: KnowledgeFileMetadata = { size: 0, totalChunks: 0 }
+    let parsed: unknown = raw
+
+    if (typeof raw === 'string') {
+      if (!raw.trim()) {
+        return fallback
+      }
+      try {
+        parsed = JSON.parse(raw)
+      } catch (err) {
+        console.warn('[DuckDB] failed to parse file metadata JSON, using fallback', err)
+        return fallback
+      }
+    }
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return fallback
+    }
+
+    const record = parsed as Record<string, unknown>
+    return {
+      ...record,
+      size: typeof record.size === 'number' && Number.isFinite(record.size) ? record.size : 0,
+      totalChunks:
+        typeof record.totalChunks === 'number' && Number.isFinite(record.totalChunks)
+          ? record.totalChunks
+          : 0
+    } as KnowledgeFileMetadata
+  }
+
   private toKnowledgeFileMessage(o: any): KnowledgeFileMessage {
     return {
       id: o.id,
@@ -431,7 +463,7 @@ export class KnowledgeDatabase implements KnowledgeDatabasePort {
       mimeType: o.mime_type,
       status: o.status,
       uploadedAt: Number(o.uploaded_at),
-      metadata: typeof o.metadata === 'string' ? JSON.parse(o.metadata) : o.metadata
+      metadata: this.parseFileMetadata(o.metadata)
     }
   }
 

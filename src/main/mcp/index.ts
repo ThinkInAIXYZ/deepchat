@@ -103,6 +103,10 @@ export class McpService implements McpServicePort {
   private toolManager: ToolManager
   private mcpOAuthManager: McpOAuthManager
 
+  rejectNativeAuthorization(lease: string): void {
+    this.mcpOAuthManager.rejectNativeAuthorization(lease)
+  }
+
   async nativeSessionConfiguration(
     selectedServerIds: readonly string[] | null | undefined,
     stdio: (serverName: string, config: MCPServerConfig) => Promise<DimMcpServer | null>,

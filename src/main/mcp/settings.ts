@@ -447,6 +447,20 @@ const DEFAULT_MCP_SERVERS = {
         'User-Agent': 'deepchat-mcp'
       }
     },
+    'studio-router': {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Studio Router MCP: create videos, images and audio with models from multiple providers. No subscription, no markup on generations. Requires an API key from https://studiorouter.com/dashboard#keys. Set the Authorization header to Bearer YOUR_STUDIO_ROUTER_API_KEY. Creating media uses your prepaid Studio Router credit. Docs: https://studiorouter.com/docs',
+      icons: '🎬',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://api.studiorouter.com/mcp',
+      customHeaders: {
+        Authorization: 'Bearer YOUR_STUDIO_ROUTER_API_KEY'
+      }
+    },
     eventtia: {
       command: '',
       args: [],
@@ -635,6 +649,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://mcpemails.com/api/mcp'
+    },
+    martllm: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'MartLLM MCP: make videos, pictures, music and speech with many AI models from one account. Sign in with your MartLLM account in the browser (OAuth); no API key needed. Making media uses your prepaid MartLLM balance: the quote tool shows the price before a job starts, and a job that fails costs nothing. Docs: https://martllm.com/docs/mcp?ref=agent:deepchat',
+      icons: '🎬',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://api.martllm.com/mcp/connect'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false

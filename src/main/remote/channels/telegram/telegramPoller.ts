@@ -14,6 +14,7 @@ import {
   TELEGRAM_TYPING_DELAY_MS,
   type RemoteDeliverySegment,
   type RemotePendingInteraction,
+  type TelegramInboundEvent,
   type TelegramInboundMessage,
   type TelegramInlineKeyboardMarkup,
   type TelegramOutboundAction,
@@ -27,7 +28,9 @@ import {
   type RemoteCommandRouteResult
 } from '../../conversation/commandRouter'
 import type { RemoteConversationExecution } from '../../conversation/runner'
+import { EndpointOperationQueue } from '../endpointOperationQueue'
 import { chunkTelegramText } from './telegramOutbound'
+import { deferPartialClosingFence } from '../markdownChunks'
 import { convertMarkdownToTelegramHtml } from './telegramMarkdown'
 import { buildTelegramPendingInteractionPrompt } from './telegramInteractionPrompt'
 import { TelegramApiRequestError, TelegramClient, type TelegramRawUpdate } from './telegramClient'
@@ -74,6 +77,9 @@ export class TelegramPoller {
   private activePollController: AbortController | null = null
   private runId = 0
   private readonly backgroundTasks = new Set<Promise<void>>()
+  private readonly endpointOperations = new EndpointOperationQueue((runId) =>
+    this.isCurrentRun(runId)
+  )
   private statusSnapshot: TelegramPollerStatusSnapshot = {
     state: 'stopped',
     lastError: null,
@@ -108,6 +114,7 @@ export class TelegramPoller {
       await loop
     }
     this.backgroundTasks.clear()
+    this.endpointOperations.clear()
     this.setStatus({
       state: 'stopped'
     })
@@ -173,19 +180,49 @@ export class TelegramPoller {
         this.deps.bindingStore.setPollOffset(update.update_id + 1)
 
         try {
-          await this.handleRawUpdate(update, runId)
+          this.acceptUpdate(update, runId)
         } catch (error) {
-          if (!this.isCurrentRun(runId)) {
-            return
-          }
-
-          console.warn('[TelegramPoller] Failed to handle update:', {
-            updateId: update.update_id,
-            error
-          })
+          this.reportUpdateError(update.update_id, runId, error)
         }
       }
     }
+  }
+
+  // An answer can take minutes, so it must not keep the loop from reading /stop or other chats.
+  private acceptUpdate(update: TelegramRawUpdate, runId: number): void {
+    const parsed = this.deps.parser.parseUpdate(update)
+    if (!parsed) {
+      return
+    }
+
+    const handle = async (onRouted?: () => void): Promise<void> => {
+      try {
+        await this.handleUpdate(parsed, runId, onRouted)
+      } catch (error) {
+        this.reportUpdateError(update.update_id, runId, error)
+      }
+    }
+
+    const endpointKey = this.deps.bindingStore.getEndpointKey(parsed)
+    if (parsed.kind === 'message' && parsed.command?.name === 'stop') {
+      this.endpointOperations.enqueueStop(
+        endpointKey,
+        runId,
+        async () => await handle(),
+        async () => await this.deps.router.isTurnRunning(endpointKey)
+      )
+      return
+    }
+
+    this.endpointOperations.enqueue(endpointKey, runId, handle)
+  }
+
+  private reportUpdateError(updateId: number, runId: number, error: unknown): void {
+    if (!this.isCurrentRun(runId)) {
+      return
+    }
+
+    console.warn('[TelegramPoller] Failed to handle update:', { updateId, error })
   }
 
   private createPollSignal(): AbortSignal {
@@ -205,12 +242,11 @@ export class TelegramPoller {
     })
   }
 
-  private async handleRawUpdate(update: TelegramRawUpdate, runId: number): Promise<void> {
-    const parsed = this.deps.parser.parseUpdate(update)
-    if (!parsed) {
-      return
-    }
-
+  private async handleUpdate(
+    parsed: TelegramInboundEvent,
+    runId: number,
+    onRouted?: () => void
+  ): Promise<void> {
     const target: TelegramTransportTarget = {
       chatId: parsed.chatId,
       messageThreadId: parsed.messageThreadId
@@ -222,16 +258,23 @@ export class TelegramPoller {
 
     const messageForRouting =
       parsed.kind === 'message' ? await this.resolveMessageAttachments(parsed) : parsed
+    if (!this.isCurrentRun(runId)) {
+      return
+    }
 
     let routed: Awaited<ReturnType<RemoteCommandRouter['handleMessage']>>
     try {
-      routed = await this.deps.router.handleMessage(messageForRouting)
+      routed = await this.deps.router.handleMessage(messageForRouting, () =>
+        this.isCurrentRun(runId)
+      )
     } catch (error) {
       if (callbackAcknowledger) {
         await callbackAcknowledger.answer()
       }
       throw error
     }
+    // The agent is running from here on, so /stop can cancel it.
+    onRouted?.()
 
     if (callbackAcknowledger) {
       await callbackAcknowledger.answer(routed.callbackAnswer)
@@ -372,6 +415,10 @@ export class TelegramPoller {
 
     while (this.isCurrentRun(runId)) {
       const snapshot = await execution.getSnapshot()
+      if (!this.isCurrentRun(runId)) {
+        return
+      }
+
       const sourceMessageId = snapshot.messageId ?? execution.eventId ?? null
       let deliveryState = this.getStoredDeliveryState(endpointKey)
       deliveryState = await prepareDeliveryStateForSource(
@@ -429,7 +476,8 @@ export class TelegramPoller {
           target,
           endpointKey,
           deliveryState,
-          deliverySegments
+          deliverySegments,
+          true
         )
       }
 
@@ -494,7 +542,8 @@ export class TelegramPoller {
     target: TelegramTransportTarget,
     endpointKey: string,
     state: TelegramRemoteDeliveryState,
-    segments: RemoteDeliverySegment[]
+    segments: RemoteDeliverySegment[],
+    isStreaming = false
   ): Promise<TelegramRemoteDeliveryState> {
     if (segments.length === 0) {
       return state
@@ -512,7 +561,8 @@ export class TelegramPoller {
       const syncedSegment = await this.syncDeliverySegment(
         target,
         nextState.segments[index] ?? null,
-        segment
+        segment,
+        isStreaming && index === segments.length - 1
       )
       syncedSegments.push(syncedSegment)
     }
@@ -526,10 +576,14 @@ export class TelegramPoller {
   private async syncDeliverySegment(
     target: TelegramTransportTarget,
     existing: TelegramRemoteDeliveryState['segments'][number] | null,
-    segment: RemoteDeliverySegment
+    segment: RemoteDeliverySegment,
+    canGrow: boolean
   ): Promise<TelegramRemoteDeliveryState['segments'][number]> {
     const normalized = segment.text.trim()
-    const nextChunks = chunkTelegramText(normalized)
+    const chunks = chunkTelegramText(normalized)
+    const nextChunks = canGrow
+      ? deferPartialClosingFence(chunks, existing?.messageIds.length ?? 0)
+      : chunks
 
     if (!existing) {
       const messageIds: number[] = []

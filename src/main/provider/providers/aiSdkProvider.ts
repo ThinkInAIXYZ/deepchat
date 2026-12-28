@@ -1308,6 +1308,8 @@ export class AiSdkProvider extends BaseLLMProvider {
         }
         return models
       }
+      case 'haryai':
+        return this.fetchHaryAiModels()
       case 'runcrate':
         return this.fetchRuncrateModels()
       case 'topxai':
@@ -2058,6 +2060,32 @@ export class AiSdkProvider extends BaseLLMProvider {
           type: ModelType.Chat
         } satisfies MODEL_META
       })
+  }
+
+  // The list also holds image, video and audio models, which need other endpoints.
+  private async fetchHaryAiModels(): Promise<MODEL_META[]> {
+    const records = await this.fetchOpenAIModelRecords({ timeout: this.getModelFetchTimeout() })
+    const models: MODEL_META[] = []
+    for (const model of records) {
+      if (typeof model.id !== 'string' || !model.id.trim() || model.model_type !== 'text') {
+        continue
+      }
+      const contextLength = toPositiveFiniteNumber(model.contextTokens)
+      models.push({
+        id: model.id,
+        name:
+          typeof model.display_name === 'string' && model.display_name.trim()
+            ? model.display_name.trim()
+            : model.id,
+        group: 'default',
+        providerId: this.provider.id,
+        isCustom: false,
+        type: ModelType.Chat,
+        ...(contextLength !== undefined ? { contextLength } : {}),
+        ...(typeof model.readsImages === 'boolean' ? { vision: model.readsImages } : {})
+      })
+    }
+    return models
   }
 
   private async fetchAmuxModels(): Promise<MODEL_META[]> {

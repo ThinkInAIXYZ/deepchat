@@ -455,16 +455,14 @@ describe('MCP interactive OAuth', () => {
       ...config
     } as MCPServerConfig
 
-    const freshBatch = await Promise.all(
-      Array.from({ length: 16 }, () => manager.nativeAuthorization('example', completeConfig))
-    )
+    const nativeHeader = async () =>
+      (await manager.nativeAuthorization('example', completeConfig))?.header
+    const freshBatch = await Promise.all(Array.from({ length: 16 }, nativeHeader))
     expect(freshBatch).toEqual(Array(16).fill('Bearer access-1'))
     expect(tokenRequests).toHaveLength(1)
     expect(discoveryCount).toBe(discoveryAfterAuth + 1)
 
-    await expect(manager.nativeAuthorization('example', completeConfig)).resolves.toBe(
-      'Bearer access-1'
-    )
+    await expect(nativeHeader()).resolves.toBe('Bearer access-1')
     expect(discoveryCount).toBe(discoveryAfterAuth + 1)
     expect(tokenRequests).toHaveLength(1)
 
@@ -474,9 +472,7 @@ describe('MCP interactive OAuth', () => {
     })!
     store.saveEntry(stored.key, { tokenExpiresAt: Date.now() + 30_000 })
 
-    const refreshBatchPromise = Promise.all(
-      Array.from({ length: 16 }, () => manager.nativeAuthorization('example', completeConfig))
-    )
+    const refreshBatchPromise = Promise.all(Array.from({ length: 16 }, nativeHeader))
     await refreshObserved
     releaseRefresh()
 
@@ -550,26 +546,21 @@ describe('MCP interactive OAuth', () => {
       ...config
     } as MCPServerConfig
 
-    await expect(manager.nativeAuthorization('example', completeConfig)).resolves.toBe(
-      'Bearer access-1'
-    )
+    const nativeHeader = async () =>
+      (await manager.nativeAuthorization('example', completeConfig))?.header
+    await expect(nativeHeader()).resolves.toBe('Bearer access-1')
     expect(tokenRequests).toHaveLength(1)
 
     expect(
       manager.handleConnectionError('example', completeConfig, new Error('401 unauthorized'))
     ).toBe(true)
 
-    const recovered = await Promise.all([
-      manager.nativeAuthorization('example', completeConfig),
-      manager.nativeAuthorization('example', completeConfig)
-    ])
+    const recovered = await Promise.all([nativeHeader(), nativeHeader()])
     expect(recovered).toEqual(['Bearer access-2', 'Bearer access-2'])
     expect(tokenRequests).toHaveLength(2)
     expect(tokenRequests[1].get('grant_type')).toBe('refresh_token')
 
-    await expect(manager.nativeAuthorization('example', completeConfig)).resolves.toBe(
-      'Bearer access-2'
-    )
+    await expect(nativeHeader()).resolves.toBe('Bearer access-2')
     expect(tokenRequests).toHaveLength(2)
 
     const stored = store.findInteractiveCredential({
@@ -585,12 +576,12 @@ describe('MCP interactive OAuth', () => {
       refreshStarted = resolve
     })
 
-    const inflightRefresh = manager.nativeAuthorization('example', completeConfig)
+    const inflightRefresh = nativeHeader()
     await refreshObserved
     expect(
       manager.handleConnectionError('example', completeConfig, new Error('401 unauthorized'))
     ).toBe(true)
-    const concurrentDuringError = manager.nativeAuthorization('example', completeConfig)
+    const concurrentDuringError = nativeHeader()
     releaseRefresh()
 
     await expect(Promise.all([inflightRefresh, concurrentDuringError])).resolves.toEqual([
@@ -599,9 +590,7 @@ describe('MCP interactive OAuth', () => {
     ])
     expect(tokenRequests).toHaveLength(3)
 
-    await expect(manager.nativeAuthorization('example', completeConfig)).resolves.toBe(
-      'Bearer access-3'
-    )
+    await expect(nativeHeader()).resolves.toBe('Bearer access-3')
     expect(tokenRequests).toHaveLength(3)
 
     const updated = store.findInteractiveCredential({
@@ -616,14 +605,14 @@ describe('MCP interactive OAuth', () => {
       refreshStarted = resolve
     })
 
-    const preLogout = manager.nativeAuthorization('example', completeConfig)
+    const preLogout = nativeHeader()
     await refreshObserved
     manager.logout('example', completeConfig)
 
-    await expect(manager.nativeAuthorization('example', completeConfig)).resolves.toBeUndefined()
+    await expect(nativeHeader()).resolves.toBeUndefined()
     releaseRefresh()
     await expect(preLogout).resolves.toBeUndefined()
     expect(store.findInteractiveCredential({ ...identity, endpoint })).toBeNull()
-    await expect(manager.nativeAuthorization('example', completeConfig)).resolves.toBeUndefined()
+    await expect(nativeHeader()).resolves.toBeUndefined()
   })
 })

@@ -145,4 +145,20 @@ describe('LinkNode', () => {
       viewMode: 'preview'
     })
   })
+
+  it('scrolls to anchor fragments containing malformed percent sequences without throwing', async () => {
+    const target = document.createElement('div')
+    target.id = '100%-done'
+    const scrollIntoView = vi.fn()
+    target.scrollIntoView = scrollIntoView
+    document.body.appendChild(target)
+
+    const { wrapper } = await setup({
+      href: '#100%-done'
+    })
+
+    await wrapper.get('a').trigger('click')
+
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' })
+  })
 })

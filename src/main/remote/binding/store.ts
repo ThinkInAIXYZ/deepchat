@@ -45,6 +45,8 @@ export interface RemoteDeliveryState<MessageId = string | number | null> {
     kind: 'process' | 'answer' | 'terminal'
     messageIds: MessageId[]
     lastText: string
+    /** Edits of the last message, for channels that allow only a number of them. */
+    edits?: { count: number; editedAt: number }
   }>
 }
 
@@ -55,7 +57,8 @@ function copyDeliveryState(state: RemoteDeliveryState): RemoteDeliveryState {
       key: segment.key,
       kind: segment.kind,
       messageIds: [...segment.messageIds],
-      lastText: segment.lastText
+      lastText: segment.lastText,
+      ...(segment.edits ? { edits: { ...segment.edits } } : {})
     }))
   }
 }

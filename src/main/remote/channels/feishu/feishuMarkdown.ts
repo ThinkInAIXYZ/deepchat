@@ -88,7 +88,7 @@ function removeInvalidImages(text: string, masked: string): string | null {
 function stripInvalidImageKeys(text: string): string {
   if (!text.includes('![')) return text
   const result = removeInvalidImages(text, maskCode(text))
-  // Longer text is split without regard to code, and removing an image can change what is code.
+  // Splitting longer text can cut inline code, and removing an image can change what is code.
   const keepsCode =
     result !== null &&
     result.trim().length <= FEISHU_OUTBOUND_TEXT_LIMIT &&

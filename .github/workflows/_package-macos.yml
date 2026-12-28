@@ -48,7 +48,7 @@ jobs:
   package:
     name: package-macos(${{ inputs.arch }}, ${{ inputs.artifact-purpose }})
     runs-on: ${{ inputs.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
       contents: read
     env:
