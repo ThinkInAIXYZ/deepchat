@@ -59,3 +59,57 @@ it('treats a native not-pending reply as stale only for the acknowledged questio
   await expect(answer('second')).rejects.toBe(notPending)
   await expect(answer('first')).rejects.toThrow(staleDimInteractionMessages.noLongerPending)
 })
+
+it('handles malformed or non-object stored metadata and content without crashing', async () => {
+  const controls = { call: vi.fn() } as unknown as DimSessionControls
+  const makeInteractions = (metadata: string, content: string) =>
+    new DimInteractions(
+      {
+        dimSessionBindingsTable: {
+          get: () => ({ dimSessionId: 'native', branchId: 'main' })
+        },
+        deepchatMessagesTable: {
+          get: () => ({
+            role: 'assistant',
+            session_id: 'session',
+            status: 'pending',
+            metadata,
+            content
+          })
+        }
+      } as unknown as SessionDatabase,
+      controls
+    )
+
+  const response = { kind: 'question_option' as const, optionLabel: 'Yes' }
+  await expect(
+    makeInteractions('{invalid', '[]').respondToolInteraction('session', 'msg', 'call-1', response)
+  ).rejects.toThrow(staleDimInteractionMessages.replacedScope)
+  await expect(
+    makeInteractions('[]', '[]').respondToolInteraction('session', 'msg', 'call-1', response)
+  ).rejects.toThrow(staleDimInteractionMessages.replacedScope)
+
+  const validMeta = JSON.stringify({ dim: { sessionId: 'native', branchId: 'main' } })
+  await expect(
+    makeInteractions(validMeta, '{invalid').respondToolInteraction(
+      'session',
+      'msg',
+      'call-1',
+      response
+    )
+  ).rejects.toThrow(staleDimInteractionMessages.noLongerPending)
+  await expect(
+    makeInteractions(validMeta, '{}').respondToolInteraction('session', 'msg', 'call-1', response)
+  ).rejects.toThrow(staleDimInteractionMessages.noLongerPending)
+  await expect(
+    makeInteractions(validMeta, '[null]').respondToolInteraction(
+      'session',
+      'msg',
+      'call-1',
+      response
+    )
+  ).rejects.toThrow(staleDimInteractionMessages.noLongerPending)
+  await expect(
+    makeInteractions(validMeta, '[{}]').respondToolInteraction('session', 'msg', 'call-1', response)
+  ).rejects.toThrow(staleDimInteractionMessages.noLongerPending)
+})

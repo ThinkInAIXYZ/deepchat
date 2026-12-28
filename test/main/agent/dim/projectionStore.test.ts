@@ -578,3 +578,166 @@ it('projects dim compaction start, completed summary, failure, and skipped/cance
   })
   expect(pinnedOnlyMetadata.compactionSummary).toBeUndefined()
 })
+
+it.each([
+  ['malformed JSON', '{bad'],
+  ['non-object array entry', '[null]'],
+  ['object missing required block fields', '[{}]'],
+  ['unknown block type', '[{"type":"bogus","status":"loading","timestamp":1}]'],
+  ['unknown block status', '[{"type":"content","status":"bogus","timestamp":1}]'],
+  [
+    'mixed array with invalid entries',
+    JSON.stringify([
+      null,
+      {},
+      { type: 'content', content: 'partial', status: 'loading', timestamp: 1 }
+    ])
+  ]
+])(
+  'recovers normalized assistant blocks when stored content has %s before turn/end',
+  (_label, corruptedContent) => {
+    const { data, sqlite, binding, projection } = database()
+    projection.apply(binding, event(1, 'turn', 'start', { turn_id: 'turn' }))
+    projection.apply(
+      binding,
+      event(2, 'step', 'text', { turn_id: 'turn', request_id: 'req', delta: 'answer' })
+    )
+    const [message] = data.deepchatMessagesTable.getBySession('app')
+    sqlite
+      .prepare('UPDATE deepchat_messages SET content = ? WHERE id = ?')
+      .run(corruptedContent, message.id)
+
+    projection.apply(
+      binding,
+      event(3, 'turn', 'end', { turn_id: 'turn', status: 'completed', reason: 'end_turn' })
+    )
+
+    expect(data.dimSessionBindingsTable.get('app')).toMatchObject({
+      cursor: '3',
+      status: 'idle'
+    })
+    const updated = data.deepchatMessagesTable.get(message.id)
+    expect(JSON.parse(updated!.content)).toMatchObject([{ content: 'answer', status: 'success' }])
+    expect(data.deepchatAssistantBlocksTable.listByMessageId(message.id)).toMatchObject([
+      { text_content: 'answer', status: 'success' }
+    ])
+  }
+)
+
+it('keeps valid siblings and handles unpersistable entries when normalized block rows are absent', () => {
+  const mixed = database()
+  mixed.projection.apply(mixed.binding, event(1, 'turn', 'start', { turn_id: 'turn' }))
+  mixed.projection.apply(
+    mixed.binding,
+    event(2, 'step', 'text', { turn_id: 'turn', request_id: 'req', delta: 'answer' })
+  )
+  const [mixedMessage] = mixed.data.deepchatMessagesTable.getBySession('app')
+  mixed.data.deepchatAssistantBlocksTable.delete(mixedMessage.id)
+  mixed.sqlite
+    .prepare('UPDATE deepchat_messages SET content = ? WHERE id = ?')
+    .run(
+      JSON.stringify([
+        null,
+        {},
+        { type: 'content', content: { bad: true }, status: 'loading' },
+        { type: 'content', content: 'sibling', status: 'loading', timestamp: 1 }
+      ]),
+      mixedMessage.id
+    )
+
+  mixed.projection.apply(
+    mixed.binding,
+    event(3, 'turn', 'end', { turn_id: 'turn', status: 'completed', reason: 'end_turn' })
+  )
+
+  expect(mixed.data.dimSessionBindingsTable.get('app')).toMatchObject({
+    cursor: '3',
+    status: 'idle'
+  })
+  const updatedMixed = mixed.data.deepchatMessagesTable.get(mixedMessage.id)
+  expect(JSON.parse(updatedMixed!.content)).toMatchObject([
+    { type: 'content', content: 'sibling', status: 'success' }
+  ])
+  expect(mixed.data.deepchatAssistantBlocksTable.listByMessageId(mixedMessage.id)).toMatchObject([
+    { text_content: 'sibling', status: 'success' }
+  ])
+
+  const unusable = database()
+  unusable.projection.apply(unusable.binding, event(1, 'turn', 'start', { turn_id: 'turn' }))
+  unusable.projection.apply(
+    unusable.binding,
+    event(2, 'step', 'text', { turn_id: 'turn', request_id: 'req', delta: 'answer' })
+  )
+  const [unusableMessage] = unusable.data.deepchatMessagesTable.getBySession('app')
+  unusable.data.deepchatAssistantBlocksTable.delete(unusableMessage.id)
+  unusable.sqlite
+    .prepare('UPDATE deepchat_messages SET content = ? WHERE id = ?')
+    .run('[{}]', unusableMessage.id)
+
+  unusable.projection.apply(
+    unusable.binding,
+    event(3, 'turn', 'end', { turn_id: 'turn', status: 'completed', reason: 'end_turn' })
+  )
+
+  expect(unusable.data.dimSessionBindingsTable.get('app')).toMatchObject({
+    cursor: '3',
+    status: 'idle'
+  })
+  expect(JSON.parse(unusable.data.deepchatMessagesTable.get(unusableMessage.id)!.content)).toEqual(
+    []
+  )
+  expect(unusable.data.deepchatAssistantBlocksTable.listByMessageId(unusableMessage.id)).toEqual([])
+})
+
+it('preserves a valid empty block array instead of recovering stale block rows', () => {
+  const { data, sqlite, binding, projection } = database()
+  projection.apply(binding, event(1, 'turn', 'start', { turn_id: 'turn' }))
+  projection.apply(
+    binding,
+    event(2, 'step', 'text', { turn_id: 'turn', request_id: 'req', delta: 'answer' })
+  )
+  const [message] = data.deepchatMessagesTable.getBySession('app')
+  sqlite.prepare('UPDATE deepchat_messages SET content = ? WHERE id = ?').run('[]', message.id)
+
+  projection.apply(
+    binding,
+    event(3, 'turn', 'end', { turn_id: 'turn', status: 'completed', reason: 'end_turn' })
+  )
+
+  expect(data.dimSessionBindingsTable.get('app')).toMatchObject({
+    cursor: '3',
+    status: 'idle'
+  })
+  expect(JSON.parse(data.deepchatMessagesTable.get(message.id)!.content)).toEqual([])
+  expect(data.deepchatAssistantBlocksTable.listByMessageId(message.id)).toEqual([])
+})
+
+it('recovers normalized assistant blocks when extra_json is null', () => {
+  const { data, sqlite, binding, projection } = database()
+  projection.apply(binding, event(1, 'turn', 'start', { turn_id: 'turn' }))
+  projection.apply(
+    binding,
+    event(2, 'step', 'text', { turn_id: 'turn', request_id: 'req', delta: 'answer' })
+  )
+  const [message] = data.deepchatMessagesTable.getBySession('app')
+  sqlite.prepare('UPDATE deepchat_messages SET content = ? WHERE id = ?').run('{bad', message.id)
+  sqlite
+    .prepare('UPDATE deepchat_assistant_blocks SET extra_json = ? WHERE message_id = ?')
+    .run('null', message.id)
+
+  projection.apply(
+    binding,
+    event(3, 'turn', 'end', { turn_id: 'turn', status: 'completed', reason: 'end_turn' })
+  )
+
+  expect(data.dimSessionBindingsTable.get('app')).toMatchObject({
+    cursor: '3',
+    status: 'idle'
+  })
+  expect(JSON.parse(data.deepchatMessagesTable.get(message.id)!.content)).toMatchObject([
+    { content: 'answer', status: 'success' }
+  ])
+  expect(data.deepchatAssistantBlocksTable.listByMessageId(message.id)).toMatchObject([
+    { text_content: 'answer', status: 'success' }
+  ])
+})
