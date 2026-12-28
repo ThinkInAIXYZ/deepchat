@@ -42,6 +42,7 @@ const createHarness = async (options?: {
   logger?: { error: (...params: unknown[]) => void }
   enableStreamingCards?: boolean
   onDeliveryError?: (message: string) => void
+  previous?: { client: any; router: any; bindingStore: any }
 }) => {
   let onMessage: ((event: unknown) => Promise<void>) | null = null
   const streamHandlers: Array<(event: unknown) => Promise<void>> = []
@@ -103,11 +104,15 @@ const createHarness = async (options?: {
     })
   }
 
+  // A reconnect builds a new runtime on the same store.
+  const deps = { client, router, bindingStore }
+  Object.assign(deps, options?.previous)
+  deps.client.startMessageStream = client.startMessageStream
   const runtime = new FeishuRuntime({
-    client: client as any,
+    client: deps.client as any,
     parser: parser as any,
-    router: router as any,
-    bindingStore: bindingStore as any,
+    router: deps.router as any,
+    bindingStore: deps.bindingStore as any,
     enableStreamingCards: options?.enableStreamingCards,
     logger: options?.logger,
     onDeliveryError: options?.onDeliveryError
@@ -116,10 +121,8 @@ const createHarness = async (options?: {
 
   return {
     runtime,
-    client,
+    ...deps,
     parser,
-    router,
-    bindingStore,
     onMessage: onMessage!,
     emitMessage: async (event: unknown) => {
       await onMessage?.(event)
@@ -211,47 +214,99 @@ describe('FeishuRuntime', () => {
       }
     })
 
-    it('sends the text again when a resumed turn has no edits left', async () => {
+    it.each([false, true])(
+      'sends the text again when a resumed turn has no edits left (after a reconnect: %s)',
+      async (reconnect) => {
+        vi.useFakeTimers()
+        try {
+          const firstText = `${'word '.repeat(400)}Pick one.`
+          const { harness, shown, getSnapshot } = await setup(4 * 60_000, firstText)
+          const stream = getSnapshot.getMockImplementation()!
+          getSnapshot.mockImplementation(async () => {
+            const snapshot = await stream()
+            return snapshot.completed
+              ? {
+                  ...snapshot,
+                  pendingInteraction: {
+                    type: 'permission',
+                    messageId: 'msg-1',
+                    toolCallId: 'call-1',
+                    toolName: 'exec',
+                    toolArgs: '{}'
+                  }
+                }
+              : snapshot
+          })
+          await harness.onMessage({ parsed: createParsedMessage() })
+          await vi.advanceTimersByTimeAsync(4 * 60_000 + 1_000)
+          expect([...shown.values()]).toEqual([firstText])
+
+          let current = harness
+          if (reconnect) {
+            await harness.runtime.stop()
+            current = await createHarness({ previous: harness })
+          }
+
+          let completed = false
+          const resumedText = `${firstText} THE END`
+          getSnapshot.mockImplementation(async () => ({
+            ...(await stream()),
+            text: resumedText,
+            deliverySegments: [
+              { key: 'msg-1:0:answer', kind: 'answer', text: resumedText, sourceMessageId: 'msg-1' }
+            ],
+            finalText: completed ? resumedText : '',
+            completed
+          }))
+          await current.onMessage({
+            parsed: createParsedMessage({ eventId: 'evt-2', messageId: 'om_2', text: 'allow' })
+          })
+          await vi.advanceTimersByTimeAsync(1_000)
+          // The new message comes while the turn still runs.
+          expect([...shown.values()]).toEqual([firstText, resumedText])
+
+          completed = true
+          await vi.advanceTimersByTimeAsync(1_000)
+          expect([...shown.values()]).toEqual([firstText, resumedText])
+          expect(harness.client.sendText).not.toHaveBeenCalled()
+          await current.runtime.stop()
+        } finally {
+          vi.useRealTimers()
+        }
+      }
+    )
+
+    it('completes an answer before the tool work that follows it is shown', async () => {
       vi.useFakeTimers()
       try {
-        const firstText = `${'word '.repeat(400)}Pick one.`
-        const { harness, shown, getSnapshot } = await setup(4 * 60_000, firstText)
+        const answer = 'word '.repeat(400).trim()
+        const { harness, shown, getSnapshot } = await setup(60_000, answer)
         const stream = getSnapshot.getMockImplementation()!
+        const startedAt = Date.now()
         getSnapshot.mockImplementation(async () => {
           const snapshot = await stream()
-          return snapshot.completed
-            ? {
+          return Date.now() - startedAt < 20_000
+            ? snapshot
+            : {
                 ...snapshot,
-                pendingInteraction: {
-                  type: 'permission',
-                  messageId: 'msg-1',
-                  toolCallId: 'call-1',
-                  toolName: 'exec',
-                  toolArgs: '{}'
-                }
+                completed: false,
+                finalText: '',
+                deliverySegments: [
+                  { key: 'msg-1:0:answer', kind: 'answer', text: answer, sourceMessageId: 'msg-1' },
+                  {
+                    key: 'msg-1:1:process',
+                    kind: 'process',
+                    text: 'exec',
+                    sourceMessageId: 'msg-1'
+                  }
+                ]
               }
-            : snapshot
         })
+
         await harness.onMessage({ parsed: createParsedMessage() })
-        await vi.advanceTimersByTimeAsync(4 * 60_000 + 1_000)
-        expect([...shown.values()]).toEqual([firstText])
+        await vi.advanceTimersByTimeAsync(20_500)
 
-        const resumedText = `${firstText} THE END`
-        getSnapshot.mockImplementation(async () => ({
-          ...(await stream()),
-          text: resumedText,
-          deliverySegments: [
-            { key: 'msg-1:0:answer', kind: 'answer', text: resumedText, sourceMessageId: 'msg-1' }
-          ],
-          finalText: resumedText
-        }))
-        await harness.onMessage({
-          parsed: createParsedMessage({ eventId: 'evt-2', messageId: 'om_2', text: 'allow' })
-        })
-        await vi.advanceTimersByTimeAsync(1_000)
-
-        expect([...shown.values()].at(-1)).toBe(resumedText)
-        expect(harness.client.sendText).not.toHaveBeenCalled()
+        expect([...shown.values()]).toEqual([answer, 'exec'])
         await harness.runtime.stop()
       } finally {
         vi.useRealTimers()

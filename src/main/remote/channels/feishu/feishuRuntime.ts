@@ -42,7 +42,6 @@ const safeErrorMessage = (error: unknown): string =>
 // Feishu rejects every edit after the 20th one of a message.
 const FEISHU_MESSAGE_EDIT_LIMIT = 20
 const FEISHU_LIVE_EDIT_BACKOFF_MS = 1_000
-const FEISHU_TRACKED_MESSAGE_LIMIT = 256
 const FEISHU_INTERNAL_ERROR_REPLY = 'An internal error occurred while processing your request.'
 const FEISHU_INBOUND_MESSAGE_ERROR = 'Failed to handle inbound message.'
 const FEISHU_REPLY_DELIVERY_ERROR = 'Failed to deliver reply to Feishu.'
@@ -89,7 +88,6 @@ export class FeishuRuntime {
   }
   private readonly processedInboundByMessage = new Map<string, FeishuProcessedInboundEntry>()
   private readonly processedEventToMessage = new Map<string, string>()
-  private readonly messageEdits = new Map<string, { count: number; editedAt: number }>()
   private readonly endpointOperations = new EndpointOperationQueue((runId) =>
     this.isCurrentRun(runId)
   )
@@ -785,7 +783,8 @@ export class FeishuRuntime {
           (messageId): messageId is string | null =>
             typeof messageId === 'string' || messageId === null
         ),
-        lastText: segment.lastText
+        lastText: segment.lastText,
+        edits: segment.edits
       }))
     }
   }
@@ -842,8 +841,7 @@ export class FeishuRuntime {
         target,
         nextState.segments[index] ?? null,
         segment,
-        isStreaming && index === segments.length - 1,
-        isStreaming
+        isStreaming && index === segments.length - 1
       )
       syncedSegments.push(syncedSegment)
     }
@@ -858,8 +856,7 @@ export class FeishuRuntime {
     target: FeishuTransportTarget,
     existing: FeishuRemoteDeliveryState['segments'][number] | null,
     segment: RemoteDeliverySegment,
-    canGrow: boolean,
-    live: boolean
+    canGrow: boolean
   ): Promise<FeishuRemoteDeliveryState['segments'][number]> {
     const normalized = segment.text.trim()
     const optimized = optimizeMarkdownForFeishu(normalized)
@@ -910,6 +907,7 @@ export class FeishuRuntime {
     const messageIds = [...existing.messageIds]
     const editableIndex = Math.max(0, messageIds.length - 1)
     const retainedCount = Math.min(messageIds.length, nextChunks.length)
+    let edits = existing.edits
 
     for (let index = editableIndex; index < retainedCount; index += 1) {
       if (previousChunks[index] === nextChunks[index]) {
@@ -921,30 +919,33 @@ export class FeishuRuntime {
         continue
       }
 
-      const edits = this.messageEdits.get(messageId)
-      if (live && index === nextChunks.length - 1 && edits && !this.canEditLive(edits)) {
-        return existing
-      }
-
       if (edits && edits.count >= FEISHU_MESSAGE_EDIT_LIMIT) {
         messageIds[index] = await this.deps.client.sendMarkdown(target, nextChunks[index])
+        edits = undefined
         continue
       }
 
+      // Text that can no longer grow is completed at once, before anything that follows it.
+      if (canGrow && index === nextChunks.length - 1 && edits && !this.canEditLive(edits)) {
+        return existing
+      }
+
       await this.deps.client.updateMarkdown(messageId, nextChunks[index])
-      this.rememberMessageEdit(messageId, (edits?.count ?? 0) + 1)
+      edits = { count: (edits?.count ?? 0) + 1, editedAt: Date.now() }
     }
 
     for (let index = messageIds.length; index < nextChunks.length; index += 1) {
       const messageId = await this.deps.client.sendMarkdown(target, nextChunks[index])
       messageIds.push(messageId ?? null)
+      edits = undefined
     }
 
     return {
       key: segment.key,
       kind: segment.kind,
       messageIds,
-      lastText: normalized
+      lastText: normalized,
+      edits
     }
   }
 
@@ -954,15 +955,6 @@ export class FeishuRuntime {
       edits.count < FEISHU_MESSAGE_EDIT_LIMIT - 1 &&
       Date.now() - edits.editedAt >= edits.count * FEISHU_LIVE_EDIT_BACKOFF_MS
     )
-  }
-
-  private rememberMessageEdit(messageId: string, count: number): void {
-    this.messageEdits.delete(messageId)
-    this.messageEdits.set(messageId, { count, editedAt: Date.now() })
-    if (this.messageEdits.size > FEISHU_TRACKED_MESSAGE_LIMIT) {
-      const [oldestId] = this.messageEdits.keys()
-      this.messageEdits.delete(oldestId)
-    }
   }
 
   private setBotUser(botUser: FeishuBotIdentity): void {
