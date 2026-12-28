@@ -447,6 +447,20 @@ const DEFAULT_MCP_SERVERS = {
         'User-Agent': 'deepchat-mcp'
       }
     },
+    'studio-router': {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Studio Router MCP: create videos, images and audio with models from multiple providers. No subscription, no markup on generations. Requires an API key from https://studiorouter.com/dashboard#keys. Set the Authorization header to Bearer YOUR_STUDIO_ROUTER_API_KEY. Creating media uses your prepaid Studio Router credit. Docs: https://studiorouter.com/docs',
+      icons: '🎬',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://api.studiorouter.com/mcp',
+      customHeaders: {
+        Authorization: 'Bearer YOUR_STUDIO_ROUTER_API_KEY'
+      }
+    },
     eventtia: {
       command: '',
       args: [],
