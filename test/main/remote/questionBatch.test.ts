@@ -226,6 +226,7 @@ describe('long question batches on Discord', () => {
   )
 
   const createRuntime = (routed?: unknown) => {
+    const states = new Map<string, unknown>()
     const client = {
       sendMessage: vi.fn().mockResolvedValue('discord-msg-1'),
       deferInteractionResponse: vi.fn(),
@@ -236,12 +237,13 @@ describe('long question batches on Discord', () => {
       client,
       router: { handleMessage: vi.fn().mockResolvedValue(routed) },
       bindingStore: {
-        getRemoteDeliveryState: () => null,
-        clearRemoteDeliveryState: vi.fn()
+        getRemoteDeliveryState: (key: string) => states.get(key) ?? null,
+        rememberRemoteDeliveryState: (key: string, state: unknown) => states.set(key, state),
+        clearRemoteDeliveryState: (key: string) => states.delete(key)
       }
     } as any) as any
     Object.assign(runtime, { runId: 1, started: true, stopRequested: false })
-    return { client, runtime }
+    return { client, runtime, states }
   }
 
   const expectWholeBatch = (parts: string[]) => {
@@ -331,6 +333,48 @@ describe('long question batches on Discord', () => {
 
       expect(first).toHaveBeenCalledOnce()
       expect(client.sendInteractionFollowup).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    ['a question', [], longInteraction],
+    ['the text before a question', ['Working on it.', 'Almost there.'], longInteraction],
+    ['a final answer', ['Working on it.', 'Done.'], null]
+  ])(
+    'leaves the state of a reconnected chat alone while it sends %s',
+    async (_name, texts, pendingInteraction) => {
+      const { client, runtime, states } = createRuntime()
+      const newState = { sourceMessageId: 'msg-2', segments: [] }
+      client.sendMessage.mockImplementationOnce(async () => {
+        runtime.stopRequested = true
+        runtime.runId += 1
+        states.set('discord:dm:channel-1', newState)
+        return 'discord-msg-1'
+      })
+
+      await runtime.deliverConversation(
+        { chatType: 'dm', channelId: 'channel-1' },
+        {
+          sessionId: 'session-1',
+          eventId: 'msg-1',
+          getSnapshot: async () => ({
+            messageId: 'msg-1',
+            text: '',
+            deliverySegments: texts.map((text, index) => ({
+              key: `msg-1:${index}:answer`,
+              kind: 'answer',
+              text,
+              sourceMessageId: 'msg-1'
+            })),
+            completed: true,
+            pendingInteraction
+          })
+        },
+        1
+      )
+
+      expect(client.sendMessage).toHaveBeenCalledOnce()
+      expect(states.get('discord:dm:channel-1')).toBe(newState)
     }
   )
 

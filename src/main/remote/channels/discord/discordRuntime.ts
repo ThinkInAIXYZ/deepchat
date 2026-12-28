@@ -450,6 +450,10 @@ export class DiscordRuntime {
             buildFeishuPendingInteractionText(snapshot.pendingInteraction),
             runId
           )
+          // A reconnected chat may already keep its own state under this key.
+          if (!this.isCurrentRun(runId)) {
+            return
+          }
           this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
           return
         }
@@ -469,6 +473,9 @@ export class DiscordRuntime {
               deliveryState,
               deliverySegments
             )
+          }
+          if (!this.isCurrentRun(runId)) {
+            return
           }
           this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
         } else if (finalText) {
@@ -567,6 +574,7 @@ export class DiscordRuntime {
       return state
     }
 
+    const runId = this.runId
     let nextState = state
     if (!isDeliveryStateCompatible(nextState, segments)) {
       this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
@@ -575,6 +583,9 @@ export class DiscordRuntime {
 
     const syncedSegments: DiscordRemoteDeliveryState['segments'] = []
     for (const [index, segment] of segments.entries()) {
+      if (!this.isCurrentRun(runId)) {
+        return nextState
+      }
       const syncedSegment = await this.syncDeliverySegment(
         target,
         nextState.segments[index] ?? null,
@@ -584,6 +595,9 @@ export class DiscordRuntime {
       syncedSegments.push(syncedSegment)
     }
 
+    if (!this.isCurrentRun(runId)) {
+      return nextState
+    }
     return this.rememberDeliveryState(endpointKey, {
       sourceMessageId: nextState.sourceMessageId,
       segments: syncedSegments
