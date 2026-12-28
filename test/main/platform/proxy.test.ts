@@ -207,6 +207,10 @@ describe('custom proxy URL validation', () => {
     'http://[::1]:',
     'http://user:pass@localhost:',
     'http://localhost:7890 extra',
+    'http://localhost:7890?x=1',
+    'http://localhost:7890/#part',
+    'http://[::1]:7890/path',
+    'http://localhost:7890//',
     'http://:7890',
     'http://-invalid:7890',
     'http://localhost:99999',
@@ -215,6 +219,15 @@ describe('custom proxy URL validation', () => {
   ])('rejects invalid proxy URL %s', (url) => {
     const config = new ProxyConfig()
     expect(config.isValidProxyUrl(url)).toBe(false)
+  })
+
+  it('uses only the proxy origin in Chromium rules and keeps credentials for the dispatcher', async () => {
+    const config = new ProxyConfig()
+    const url = 'http://user:pass@[::1]:7890/'
+    config.initFromConfig(ProxyMode.CUSTOM, url)
+    await config.whenReady()
+    expect(electronMocks.setProxy).toHaveBeenCalledWith({ proxyRules: 'http://[::1]:7890' })
+    expect(config.getProxyUrl()).toBe(url)
   })
 
   it('keeps custom mode in initFromConfig for localhost and IPv6 proxy URLs', () => {

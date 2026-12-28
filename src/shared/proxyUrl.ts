@@ -14,9 +14,8 @@ export function isValidProxyUrl(url: string): boolean {
   }
 
   const rest = url.slice(schemeMatch[0].length)
-  const authorityEnd = rest.search(/[/?#]/)
-  const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd)
-  if (!authority) {
+  const authority = rest.endsWith('/') ? rest.slice(0, -1) : rest
+  if (!authority || /[/?#]/.test(authority)) {
     return false
   }
 

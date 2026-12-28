@@ -86,7 +86,7 @@ export class ProxyConfig {
         logger.info('clear proxy')
         return false
       } else if (mode === ProxyMode.CUSTOM && customProxyUrl) {
-        logger.info('proxy url', customProxyUrl)
+        logger.info('proxy url', new URL(customProxyUrl).origin)
         await this.setCustomProxy(customProxyUrl)
         return false
       }
@@ -151,7 +151,8 @@ export class ProxyConfig {
   }
 
   private async setCustomProxy(proxyUrl: string): Promise<void> {
-    await session.defaultSession.setProxy({ proxyRules: proxyUrl })
+    // Chromium proxy rules only accept the scheme and endpoint.
+    await session.defaultSession.setProxy({ proxyRules: new URL(proxyUrl).origin })
     const mergedNoProxy = mergeNoProxy(NO_PROXY, this.inheritedNoProxy)
     setGlobalDispatcher(
       createGlobalFetchDispatcher({
@@ -187,7 +188,7 @@ export class ProxyConfig {
     if (this.isValidProxyUrl(url) || url.trim() === '') {
       this.customProxyUrl = url
     } else {
-      console.warn('Invalid proxy URL format:', url)
+      console.warn('Invalid proxy URL format')
     }
   }
 
