@@ -609,7 +609,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
     if (commandName === 'compact') {
       if (!sid || coreStatus().state !== 'ready') {
         pushToast({
-          title: 'Open an active conversation before running /compact',
+          title: tr('tapeInspector.panel.noSessionTitle'),
           tone: 'warning',
           durationMs: 2400
         })
@@ -618,7 +618,7 @@ export function ChatComposer(props: ChatComposerProps = {}) {
       try {
         const res = await createSessionClient().compactSession(sid)
         pushToast({
-          title: res.compacted ? 'Conversation context compacted' : 'No compaction needed',
+          title: res.compacted ? tr('chat.compaction.compacted') : tr('chat.compaction.noopTitle'),
           tone: 'success',
           durationMs: 2400
         })

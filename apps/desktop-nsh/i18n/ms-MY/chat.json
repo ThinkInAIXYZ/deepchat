@@ -13,6 +13,14 @@
     "targetChangedDescription": "Draf berubah sebelum rujukan sedia. Tambahkannya semula."
   },
   "input": {
+    "reviewDraft": "Semak draf daripada pautan sebelum menghantar.",
+    "invalidLink": "Pautan tidak sah atau tidak disokong",
+    "reviewSettings": "Semak tetapan pautan sebelum menggunakannya. Nilai sensitif disembunyikan.",
+    "transcribeFile": "Transkripsi fail audio",
+    "noSpeech": "Tiada pertuturan dikesan",
+    "selectTranscriptionModel": "Pilih model transkripsi dahulu.",
+    "recording": "Merakam…",
+    "invalidCompaction": "Gunakan ambang 5–95 dan jumlah pasangan dalam nombor bulat bukan negatif.",
     "suggestions": "Cadangan",
     "placeholder": "Hantar mesej kepada DeepChat, {'@'} boleh merujuk fail, / boleh menggunakan arahan",
     "fileArea": "kawasan fail",

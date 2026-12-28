@@ -101,8 +101,7 @@ function handleStartDeepLink(params: URLSearchParams): void {
     }
   }
   pushToast({
-    title: 'Draft prepared from deep link',
-    description: msg ? 'Review the message in the composer before sending.' : undefined,
+    title: msg ? tr('chat.input.reviewDraft') : tr('dialog.agentTransfer.sampleState.draft'),
     tone: 'info',
     durationMs: 2800
   })
@@ -112,8 +111,8 @@ function handleProviderInstallDeepLink(params: URLSearchParams): void {
   const version = params.get('v') ?? ''
   if (version !== PROVIDER_INSTALL_VERSION) {
     pushToast({
-      title: 'Unsupported provider deep link',
-      description: `Version "${version || 'missing'}" is not supported.`,
+      title: tr('common.notifications.providerDeeplinkFailed.title'),
+      description: tr('common.notifications.providerDeeplinkFailed.reasons.unsupported-version'),
       tone: 'error'
     })
     return
@@ -122,8 +121,8 @@ function handleProviderInstallDeepLink(params: URLSearchParams): void {
   const encoded = params.get('data')?.trim()
   if (!encoded) {
     pushToast({
-      title: 'Invalid provider deep link',
-      description: 'Missing payload.',
+      title: tr('common.notifications.providerDeeplinkFailed.title'),
+      description: tr('common.notifications.providerDeeplinkFailed.reasons.invalid-payload'),
       tone: 'error'
     })
     return
@@ -132,7 +131,7 @@ function handleProviderInstallDeepLink(params: URLSearchParams): void {
   try {
     const raw = JSON.parse(decodeBase64Utf8(encoded)) as Record<string, unknown>
     if (!raw || typeof raw !== 'object') {
-      throw new Error('Provider payload must be an object.')
+      throw new Error(tr('common.notifications.providerDeeplinkFailed.reasons.invalid-payload'))
     }
     const id = typeof raw.id === 'string' ? raw.id.trim() : ''
     const type = typeof raw.type === 'string' ? raw.type.trim() : ''
@@ -141,10 +140,12 @@ function handleProviderInstallDeepLink(params: URLSearchParams): void {
     const apiKey = typeof raw.apiKey === 'string' ? raw.apiKey.trim() : ''
 
     if (!baseUrl || !apiKey) {
-      throw new Error('Provider link must include baseUrl and apiKey.')
+      throw new Error(tr('mcp.errors.invalidParameters', { params: 'baseUrl, apiKey' }))
     }
     if (id.toLowerCase() === 'acp' || type.toLowerCase() === 'acp') {
-      throw new Error('ACP provider deep links are not supported.')
+      throw new Error(
+        tr('common.notifications.providerDeeplinkFailed.reasons.unsupported-provider')
+      )
     }
 
     let preview: ProviderInstallPreview
@@ -169,15 +170,20 @@ function handleProviderInstallDeepLink(params: URLSearchParams): void {
         iconModelId: type
       }
     } else {
-      throw new Error('Invalid provider identifier or unsupported custom provider type.')
+      throw new Error(
+        tr('common.notifications.providerDeeplinkFailed.reasons.unsupported-provider')
+      )
     }
 
     deepLinkError.set(null)
     pendingDeepLink.set({ kind: 'provider', preview })
   } catch (error) {
     pushToast({
-      title: 'Invalid provider deep link',
-      description: error instanceof Error ? error.message : 'Failed to parse provider payload.',
+      title: tr('common.notifications.providerDeeplinkFailed.title'),
+      description:
+        error instanceof Error
+          ? error.message
+          : tr('common.notifications.providerDeeplinkFailed.reasons.invalid-payload'),
       tone: 'error'
     })
   }
@@ -187,8 +193,8 @@ function handleMcpInstallDeepLink(params: URLSearchParams): void {
   const code = params.get('code')?.trim()
   if (!code) {
     pushToast({
-      title: 'Invalid MCP deep link',
-      description: 'Missing code payload.',
+      title: tr('chat.input.invalidLink'),
+      description: tr('settings.provider.modelscope.mcpSync.invalidServerData'),
       tone: 'error'
     })
     return
@@ -199,7 +205,7 @@ function handleMcpInstallDeepLink(params: URLSearchParams): void {
       mcpServers?: Record<string, Record<string, unknown>>
     }
     if (!parsed || typeof parsed !== 'object' || !parsed.mcpServers) {
-      throw new Error('Missing mcpServers object.')
+      throw new Error(tr('settings.provider.modelscope.mcpSync.invalidServerData'))
     }
 
     const servers: McpServerPreviewEntry[] = []
@@ -279,14 +285,17 @@ function handleMcpInstallDeepLink(params: URLSearchParams): void {
     }
 
     if (servers.length === 0) {
-      throw new Error('No valid MCP server definitions found in link.')
+      throw new Error(tr('settings.provider.modelscope.mcpSync.invalidServerData'))
     }
     deepLinkError.set(null)
     pendingDeepLink.set({ kind: 'mcp', servers })
   } catch (error) {
     pushToast({
-      title: 'Invalid MCP deep link',
-      description: error instanceof Error ? error.message : 'Failed to parse MCP payload.',
+      title: tr('chat.input.invalidLink'),
+      description:
+        error instanceof Error
+          ? error.message
+          : tr('settings.provider.modelscope.mcpSync.invalidServerData'),
       tone: 'error'
     })
   }
@@ -297,7 +306,7 @@ export function handleIncomingDeepLink(rawUrl: string): void {
     const parsed = new URL(rawUrl)
     if (parsed.protocol !== 'deepchat:') {
       pushToast({
-        title: 'Unsupported deep link protocol',
+        title: tr('chat.input.invalidLink'),
         description: redactDeepLinkUrl(rawUrl),
         tone: 'error'
       })
@@ -320,13 +329,13 @@ export function handleIncomingDeepLink(rawUrl: string): void {
     }
 
     pushToast({
-      title: 'Unsupported deep link route',
+      title: tr('chat.input.invalidLink'),
       description: redactDeepLinkUrl(rawUrl),
       tone: 'error'
     })
   } catch {
     pushToast({
-      title: 'Malformed deep link',
+      title: tr('chat.input.invalidLink'),
       description: redactDeepLinkUrl(rawUrl),
       tone: 'error'
     })
@@ -338,7 +347,7 @@ export function DeepLinkConfirmationDialog() {
     const action = pendingDeepLink()
     if (!action) return
     if (coreStatus().state !== 'ready') {
-      deepLinkError.set('Core runtime is unavailable. Please reconnect Core before applying.')
+      deepLinkError.set(tr('welcome.nsh.coreUnavailable'))
       return
     }
 
@@ -370,7 +379,7 @@ export function DeepLinkConfirmationDialog() {
         pendingDeepLink.set(null)
         openSettingsSection('providers')
         pushToast({
-          title: 'Provider configured from deep link',
+          title: tr('settings.provider.toast.importSuccessTitle'),
           tone: 'success',
           windowId: 'settings'
         })
@@ -382,7 +391,9 @@ export function DeepLinkConfirmationDialog() {
         pendingDeepLink.set(null)
         openSettingsSection('mcp')
         pushToast({
-          title: `Added ${action.servers.length} MCP server(s)`,
+          title: tr('settings.provider.modelscope.mcpSync.imported', {
+            count: action.servers.length
+          }),
           tone: 'success',
           windowId: 'settings'
         })
@@ -399,10 +410,10 @@ export function DeepLinkConfirmationDialog() {
       open={Boolean(pendingDeepLink())}
       title={
         pendingDeepLink()?.kind === 'provider'
-          ? 'Install Model Provider?'
-          : 'Install MCP Server Configuration?'
+          ? tr('settings.provider.dialog.providerDeeplinkImport.title')
+          : tr('mcp.addServerDialog.title')
       }
-      description="Review the deep link details carefully before applying changes. Sensitive keys are masked."
+      description={tr('chat.input.reviewSettings')}
       width={500}
       onClose={() => {
         if (!applyingDeepLink()) pendingDeepLink.set(null)
@@ -437,13 +448,17 @@ export function DeepLinkConfirmationDialog() {
                     {prev.kind === 'builtin' ? prev.id : prev.name}
                   </Text>
                   <Badge
-                    label={prev.kind === 'builtin' ? 'Built-in' : prev.type}
+                    label={
+                      prev.kind === 'builtin' ? tr('settings.deepchatAgents.builtIn') : prev.type
+                    }
                     variant="outline"
                   />
                 </View>
-                <Text class="text-xs text-muted-foreground">Base URL: {prev.baseUrl}</Text>
+                <Text class="text-xs text-muted-foreground">
+                  {tr('settings.mcp.serverForm.baseUrl')} {prev.baseUrl}
+                </Text>
                 <Text class="text-xs font-mono text-muted-foreground">
-                  API Key: {prev.maskedApiKey}
+                  {tr('welcome.apiKey')} {prev.maskedApiKey}
                 </Text>
               </View>
             )
@@ -475,12 +490,12 @@ export function DeepLinkConfirmationDialog() {
                       </If>
                       <If when={srv().envKeys.length > 0}>
                         <Text class="text-xs text-muted-foreground">
-                          Env keys (values masked): {srv().envKeys.join(', ')}
+                          {tr('mcp.serverForm.env')} {srv().envKeys.join(', ')}
                         </Text>
                       </If>
                       <If when={srv().headerKeys.length > 0}>
                         <Text class="text-xs text-muted-foreground">
-                          Header keys (values masked): {srv().headerKeys.join(', ')}
+                          {tr('traceDialog.headers')} {srv().headerKeys.join(', ')}
                         </Text>
                       </If>
                     </View>

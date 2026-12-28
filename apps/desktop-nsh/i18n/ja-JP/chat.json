@@ -13,6 +13,14 @@
     "targetChangedDescription": "参照の準備中に下書きが変更されました。現在の下書きでもう一度追加してください。"
   },
   "input": {
+    "reviewDraft": "送信前にリンクから作成した下書きを確認してください。",
+    "invalidLink": "無効または未対応のリンク",
+    "reviewSettings": "適用前にリンクの設定を確認してください。機密情報は非表示です。",
+    "transcribeFile": "音声ファイルを文字起こし",
+    "noSpeech": "音声が検出されませんでした",
+    "selectTranscriptionModel": "先に文字起こしモデルを選択してください。",
+    "recording": "録音中…",
+    "invalidCompaction": "しきい値は 5～95、保持するペア数は 0 以上の整数を指定してください。",
     "suggestions": "候補",
     "placeholder": "DeepChat に何でも聞いてください。{'@'} でファイルをメンション、/ でコマンドを使用できます",
     "fileArea": "ファイルエリア",

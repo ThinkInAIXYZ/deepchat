@@ -2591,7 +2591,8 @@ export async function retryAssistantMessage(
   try {
     markPendingTurnAck(sessionId)
     setSessionGeneratingState(sessionId, true, 'generating')
-    await createSessionClient().retryMessage(sessionId, messageId)
+    const result = await createSessionClient().retryMessage(sessionId, messageId)
+    if (!result.accepted || !result.retried) throw new Error(tr('common.error.operationFailed'))
     return true
   } catch (error) {
     clearPendingTurnAck(sessionId)

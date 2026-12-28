@@ -83,7 +83,18 @@ const ALL_EFFORT_OPTIONS: Array<{
   { value: 'max', labelKey: 'settings.model.modelConfig.reasoningEffort.options.max' }
 ]
 
-const VOICE_RECORDER_HTML = `<!doctype html><html><head><meta charset="utf-8"><style>
+function voiceRecorderHtml() {
+  const labels = JSON.stringify({
+    start: tr('chat.input.voiceInput'),
+    cancel: tr('common.cancel'),
+    stop: tr('chat.input.voiceInputStop'),
+    cancelled: tr('chat.toolCall.subagents.status.cancelled'),
+    unsupported: tr('chat.input.voiceRecognitionUnsupportedTitle'),
+    denied: tr('chat.input.voiceRecognitionPermissionDeniedTitle'),
+    loading: tr('common.loading'),
+    recording: tr('chat.input.recording')
+  }).replaceAll('<', '\\u003c')
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
 body{margin:0;padding:12px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;background:transparent;color:#333;display:flex;flex-direction:column;gap:8px}
 button{padding:6px 12px;border-radius:6px;border:1px solid #d4d4d8;background:#fff;cursor:pointer;font-size:12px}
 button.primary{background:#18181b;color:#fff;border-color:#18181b}
@@ -92,21 +103,24 @@ button.danger{background:#dc2626;color:#fff;border-color:#dc2626}
 #status{color:#71717a;font-size:11px}
 </style></head><body>
 <div class="row">
-  <button id="rec" class="primary">Start Recording</button>
-  <button id="cancel" style="display:none">Cancel</button>
+  <button id="rec" class="primary"></button>
+  <button id="cancel" style="display:none"></button>
 </div>
-<div id="status">Ready to record microphone audio.</div>
+<div id="status"></div>
 <script>
 let recorder=null,chunks=[],stream=null,cancelled=false;
 const recBtn=document.getElementById('rec');
 const cancelBtn=document.getElementById('cancel');
 const statusEl=document.getElementById('status');
+const labels=${labels};
+recBtn.textContent=labels.start;
+cancelBtn.textContent=labels.cancel;
 function post(obj){try{window.nsh&&window.nsh.postMessage(JSON.stringify(obj))}catch{}}
 recBtn.onclick=async()=>{
   if(recorder&&recorder.state==='recording'){recorder.stop();return;}
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
-    statusEl.textContent='Microphone API unavailable in this view.';
-    post({type:'error',code:'unsupported',message:'Microphone capture unavailable'});
+    statusEl.textContent=labels.unsupported;
+    post({type:'error',code:'unsupported',message:labels.unsupported});
     return;
   }
   try{
@@ -117,9 +131,9 @@ recBtn.onclick=async()=>{
     recorder.ondataavailable=e=>{if(e.data&&e.data.size>0)chunks.push(e.data)};
     recorder.onstop=async()=>{
       stream.getTracks().forEach(t=>t.stop());
-      recBtn.textContent='Start Recording';recBtn.className='primary';cancelBtn.style.display='none';
-      if(cancelled||chunks.length===0){statusEl.textContent='Recording cancelled.';return;}
-      statusEl.textContent='Transcribing...';
+      recBtn.textContent=labels.start;recBtn.className='primary';cancelBtn.style.display='none';
+      if(cancelled||chunks.length===0){statusEl.textContent=labels.cancelled;return;}
+      statusEl.textContent=labels.loading;
       const blob=new Blob(chunks,{type:mime});
       const buf=await blob.arrayBuffer();
       const bytes=new Uint8Array(buf);let bin='';
@@ -127,16 +141,17 @@ recBtn.onclick=async()=>{
       post({type:'audio',mimeType:mime,base64:btoa(bin),filename:mime.includes('webm')?'voice.webm':'voice.m4a'});
     };
     recorder.start();
-    recBtn.textContent='Stop & Transcribe';recBtn.className='danger';cancelBtn.style.display='inline-block';
-    statusEl.textContent='Recording... click Stop when finished.';
+    recBtn.textContent=labels.stop;recBtn.className='danger';cancelBtn.style.display='inline-block';
+    statusEl.textContent=labels.recording;
   }catch(err){
     const name=(err&&err.name)||'error';
-    statusEl.textContent='Microphone access denied or unavailable.';
+    statusEl.textContent=labels.denied;
     post({type:'error',code:name==='NotAllowedError'?'not-allowed':'audio-capture',message:String(err&&err.message||name)});
   }
 };
 cancelBtn.onclick=()=>{cancelled=true;if(recorder&&recorder.state==='recording')recorder.stop();post({type:'cancelled'});};
 </script></body></html>`
+}
 
 const POPOVER_EDGE_MARGIN = 8
 const CONFIG_POPOVER_MIN_SCROLL = 100
@@ -391,7 +406,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
     const providerId = selectedProviderId()
     const modelId = selectedModelId()
     if (!providerId || !modelId || coreStatus().state !== 'ready') {
-      voiceError.set('Select an enabled transcription model with Core connected.')
+      voiceError.set(tr('chat.input.selectTranscriptionModel'))
       return
     }
     voiceTranscribing.set(true)
@@ -408,7 +423,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
         props.onInsertVoiceTranscript?.(text.trim())
         voiceOpen.set(false)
       } else {
-        voiceError.set('No speech detected in recording.')
+        voiceError.set(tr('chat.input.noSpeech'))
       }
     } catch (error) {
       voiceError.set(error instanceof Error ? error.message : String(error))
@@ -419,9 +434,14 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
 
   const handleTranscribeAudioFile = async () => {
     const picked = await showNativeOpenDialog({
-      title: 'Select Audio File to Transcribe',
+      title: tr('chat.input.transcribeFile'),
       properties: ['openFile'],
-      filters: [{ name: 'Audio', extensions: ['wav', 'mp3', 'm4a', 'webm', 'ogg', 'flac'] }]
+      filters: [
+        {
+          name: tr('mcp.sampling.contentType.audio'),
+          extensions: ['wav', 'mp3', 'm4a', 'webm', 'ogg', 'flac']
+        }
+      ]
     })
     if (picked.canceled || !picked.filePaths[0]) return
     const filePath = picked.filePaths[0]
@@ -450,7 +470,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
     if (!voiceOpen()) return null
     return registerSandboxHtmlView(
       'composer-voice-recorder',
-      VOICE_RECORDER_HTML,
+      voiceRecorderHtml(),
       "default-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'none'; frame-ancestors 'none'"
     )
   }
@@ -520,7 +540,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                 class="h-6 px-2 rounded-md border border-destructive/40 bg-destructive/10 flex-row items-center gap-1"
               >
                 <Icon name="circle-alert" size={12} color={token('destructive')} />
-                <Text class="text-xs text-destructive">Retry ACP</Text>
+                <Text class="text-xs text-destructive">{tr('common.retry')} ACP</Text>
               </BaseButton>
             </If>
             <Each of={acpConfigOptions()}>
@@ -843,7 +863,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
             trigger={
               <View
                 testID="composer-voice-btn"
-                accessibilityLabel="Voice input"
+                accessibilityLabel={tr('chat.input.voiceInput')}
                 class={
                   nativeMaterialEnabled()
                     ? 'h-7 w-7 rounded-full items-center justify-center transition-colors duration-150 hover:bg-accent'
@@ -865,7 +885,9 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
           >
             <View testID="composer-voice-popover" class="w-64 p-1 gap-2">
               <View class="flex-row items-center justify-between">
-                <Text class="text-xs font-semibold text-popover-foreground">Voice Input</Text>
+                <Text class="text-xs font-semibold text-popover-foreground">
+                  {tr('chat.input.voiceInput')}
+                </Text>
                 <If when={voiceTranscribing()}>
                   <Spinner size={12} color={token('primary')} />
                 </If>
@@ -896,11 +918,11 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                         } else if (msg.type === 'error') {
                           const errMsg =
                             msg.code === 'not-allowed'
-                              ? 'Microphone permission denied. Grant microphone access in system settings or pick an audio file.'
-                              : msg.message || 'Voice recording failed.'
+                              ? tr('chat.input.voiceRecognitionPermissionDeniedDescription')
+                              : msg.message || tr('chat.input.voiceRecognitionErrorDescription')
                           voiceError.set(errMsg)
                           pushToast({
-                            title: 'Voice input unavailable',
+                            title: tr('chat.input.voiceRecognitionUnsupportedTitle'),
                             description: errMsg,
                             tone: 'error'
                           })
@@ -918,7 +940,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                 variant="outline"
                 size="sm"
                 icon="upload"
-                label="Transcribe Audio File..."
+                label={tr('chat.input.transcribeFile')}
                 disabled={voiceTranscribing()}
                 onPress={() => void handleTranscribeAudioFile()}
               />

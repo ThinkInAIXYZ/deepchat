@@ -5,6 +5,7 @@ import {
   createDefaultDeepChatSubagentSlots,
   normalizeDeepChatSubagentSlots
 } from '@shared/lib/deepchatSubagents'
+import { resolveAutoCompactionTriggerPercent } from '@shared/autoCompaction'
 import type { Agent, DeepChatSubagentSlot } from '@shared/types/agent-interface'
 import logoDark from '../../../../assets/logo-dark.png'
 import { coreStatus, createConfigClient } from '../../../api'
@@ -114,6 +115,8 @@ export function DeepChatAgentsPage() {
   )
   const subagentsTouched = signal(false)
   const formAutoCompaction = signal(true)
+  const compactionThreshold = signal('80')
+  const retainPairs = signal('2')
   const formMemoryEnabled = signal(false)
   const formPersonaEvolution = signal(false)
 
@@ -260,6 +263,11 @@ export function DeepChatAgentsPage() {
       formSubagents.set(loadedSlots)
       subagentsTouched.set(false)
       formAutoCompaction.set(cfg?.autoCompactionEnabled !== false)
+      compactionThreshold.set(
+        String(resolveAutoCompactionTriggerPercent(cfg?.autoCompactionTriggerThreshold))
+      )
+      const pairs = cfg?.autoCompactionRetainRecentPairs ?? 2
+      retainPairs.set(String(Number.isSafeInteger(pairs) && pairs >= 0 ? pairs : 2))
       formMemoryEnabled.set(Boolean(cfg?.memoryEnabled))
       formPersonaEvolution.set(Boolean(cfg?.personaEvolutionEnabled))
     } catch (error) {
@@ -332,6 +340,8 @@ export function DeepChatAgentsPage() {
     formSubagents.set(normalizeDeepChatSubagentSlots(createDefaultDeepChatSubagentSlots()))
     subagentsTouched.set(true)
     formAutoCompaction.set(true)
+    compactionThreshold.set('80')
+    retainPairs.set('2')
     formMemoryEnabled.set(false)
     formPersonaEvolution.set(false)
     markSettingsDirty(true)
@@ -348,6 +358,22 @@ export function DeepChatAgentsPage() {
   const handleSave = async () => {
     const trimmedName = formName().trim()
     if (!trimmedName) return
+    const threshold = Number(compactionThreshold())
+    const pairs = Number(retainPairs())
+    if (
+      formAutoCompaction() &&
+      (threshold !== resolveAutoCompactionTriggerPercent(threshold) ||
+        !retainPairs().trim() ||
+        !Number.isSafeInteger(pairs) ||
+        pairs < 0)
+    ) {
+      pushToast({
+        title: tr('chat.input.invalidCompaction'),
+        tone: 'warning',
+        windowId: 'settings'
+      })
+      return
+    }
     saving.set(true)
     try {
       const creating = isCreating() || !selectedId()
@@ -367,6 +393,9 @@ export function DeepChatAgentsPage() {
           : 'explicit') as 'proactive' | 'explicit',
         ...(creating || subagentsTouched() ? { subagents: normalizedSlots } : {}),
         autoCompactionEnabled: formAutoCompaction(),
+        autoCompactionTriggerThreshold: resolveAutoCompactionTriggerPercent(threshold),
+        autoCompactionRetainRecentPairs:
+          retainPairs().trim() && Number.isSafeInteger(pairs) && pairs >= 0 ? pairs : 2,
         memoryEnabled: formMemoryEnabled(),
         personaEvolutionEnabled: formPersonaEvolution()
       }
@@ -928,6 +957,32 @@ export function DeepChatAgentsPage() {
                   />
                 }
               />
+              <View class="flex-row gap-3">
+                <View class="flex-1">
+                  <Input
+                    testID="agent-compaction-threshold"
+                    label={`${tr('settings.deepchatAgents.compactionThreshold')} (%)`}
+                    value={compactionThreshold()}
+                    readonly={!formAutoCompaction()}
+                    onChange={(v) => {
+                      compactionThreshold.set(v)
+                      markSettingsDirty(true)
+                    }}
+                  />
+                </View>
+                <View class="flex-1">
+                  <Input
+                    testID="agent-compaction-retain"
+                    label={tr('settings.deepchatAgents.compactionRetainPairs')}
+                    value={retainPairs()}
+                    readonly={!formAutoCompaction()}
+                    onChange={(v) => {
+                      retainPairs.set(v)
+                      markSettingsDirty(true)
+                    }}
+                  />
+                </View>
+              </View>
               <SettingsFieldRow
                 label={tr('settings.deepchatAgents.memoryEnabled')}
                 description={tr('settings.deepchatAgents.memoryDescription')}

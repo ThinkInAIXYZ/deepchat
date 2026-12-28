@@ -13,6 +13,14 @@
     "targetChangedDescription": "El borrador cambió antes de que la referencia estuviera lista. Añádela de nuevo."
   },
   "input": {
+    "reviewDraft": "Revisa el borrador del enlace antes de enviarlo.",
+    "invalidLink": "Enlace no válido o no compatible",
+    "reviewSettings": "Revisa los ajustes del enlace antes de aplicarlos. Los datos confidenciales están ocultos.",
+    "transcribeFile": "Transcribir archivo de audio",
+    "noSpeech": "No se detectó voz",
+    "selectTranscriptionModel": "Selecciona primero un modelo de transcripción.",
+    "recording": "Grabando…",
+    "invalidCompaction": "Usa un umbral de 5 a 95 y un número entero de pares mayor o igual a cero.",
     "suggestions": "Sugerencias",
     "placeholder": "Envía un mensaje a DeepChat, {'@'} para mencionar archivos, / para comandos",
     "fileArea": "Área de archivos",

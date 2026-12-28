@@ -13,6 +13,14 @@
     "targetChangedDescription": "Wersja robocza zmieniła się przed przygotowaniem odwołania. Dodaj je ponownie."
   },
   "input": {
+    "reviewDraft": "Sprawdź szkic z linku przed wysłaniem.",
+    "invalidLink": "Nieprawidłowy lub nieobsługiwany link",
+    "reviewSettings": "Przed zastosowaniem sprawdź ustawienia z linku. Dane poufne są ukryte.",
+    "transcribeFile": "Transkrybuj plik audio",
+    "noSpeech": "Nie wykryto mowy",
+    "selectTranscriptionModel": "Najpierw wybierz model transkrypcji.",
+    "recording": "Nagrywanie…",
+    "invalidCompaction": "Podaj próg od 5 do 95 i nieujemną całkowitą liczbę par.",
     "suggestions": "Sugestie",
     "placeholder": "Zapytaj DeepChat o cokolwiek, {'@'} o wzmiankę o plikach, / o polecenia",
     "fileArea": "Obszar pliku",

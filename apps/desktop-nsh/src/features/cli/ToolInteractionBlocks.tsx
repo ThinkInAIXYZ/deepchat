@@ -872,7 +872,8 @@ export function NativeQuestionRequestCard(props: NativeQuestionRequestCardProps)
       if (props.onRetry) {
         await props.onRetry()
       } else if (coreStatus().state === 'ready') {
-        await createSessionClient().retryMessage(props.sessionId, props.messageId)
+        const result = await createSessionClient().retryMessage(props.sessionId, props.messageId)
+        if (!result.accepted || !result.retried) throw new Error(tr('common.error.operationFailed'))
       }
     } catch (error) {
       errorMsg.set(error instanceof Error ? error.message : String(error))

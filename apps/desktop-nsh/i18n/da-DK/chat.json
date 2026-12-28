@@ -21,6 +21,14 @@
     "modeChanged": "Tilstand skiftet til: {mode}"
   },
   "input": {
+    "reviewDraft": "Gennemgå kladden fra linket før afsendelse.",
+    "invalidLink": "Ugyldigt eller ikke understøttet link",
+    "reviewSettings": "Gennemgå linkets indstillinger før brug. Følsomme værdier er skjult.",
+    "transcribeFile": "Transskriber lydfil",
+    "noSpeech": "Ingen tale registreret",
+    "selectTranscriptionModel": "Vælg først en transskriptionsmodel.",
+    "recording": "Optager…",
+    "invalidCompaction": "Brug en tærskel på 5–95 og et helt antal par på mindst nul.",
     "suggestions": "Forslag",
     "acpWorkdir": "arbejdskatalog",
     "acpWorkdirCurrent": "Nuværende arbejdsmappe: {path}",

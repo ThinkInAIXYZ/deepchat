@@ -13,6 +13,14 @@
     "targetChangedDescription": "Başvuru hazır olmadan taslak değişti. Geçerli taslağa yeniden ekleyin."
   },
   "input": {
+    "reviewDraft": "Göndermeden önce bağlantıdan gelen taslağı inceleyin.",
+    "invalidLink": "Geçersiz veya desteklenmeyen bağlantı",
+    "reviewSettings": "Uygulamadan önce bağlantıdaki ayarları inceleyin. Gizli değerler gösterilmez.",
+    "transcribeFile": "Ses dosyasını yazıya dök",
+    "noSpeech": "Konuşma algılanmadı",
+    "selectTranscriptionModel": "Önce bir yazıya dökme modeli seçin.",
+    "recording": "Kaydediliyor…",
+    "invalidCompaction": "Eşik 5 ile 95 arasında, çift sayısı negatif olmayan bir tam sayı olmalıdır.",
     "suggestions": "Öneriler",
     "placeholder": "DeepChat'ye herhangi bir şey sor, {'@'}'a dosyalardan bahsetmesini ve / komutlarını sor",
     "fileArea": "Dosya Alanı",

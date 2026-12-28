@@ -712,6 +712,9 @@ export const AcpAgentConfigSchema = z.looseObject({
 })
 
 export const DeepChatAgentConfigSchema = z.looseObject({
+  autoCompactionEnabled: z.boolean().optional().catch(undefined),
+  autoCompactionTriggerThreshold: z.number().finite().optional().catch(undefined),
+  autoCompactionRetainRecentPairs: z.number().int().optional().catch(undefined),
   defaultModelPreset: DeepChatAgentModelPresetSchema.nullable().optional(),
   assistantModel: ModelSelectionSchema.nullable().optional(),
   judgmentModel: ModelSelectionSchema.nullable().optional(),

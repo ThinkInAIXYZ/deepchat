@@ -13,6 +13,14 @@
     "targetChangedDescription": "O rascunho mudou antes de a referência ficar pronta. Adicione-a novamente."
   },
   "input": {
+    "reviewDraft": "Confira o rascunho do link antes de enviar.",
+    "invalidLink": "Link inválido ou incompatível",
+    "reviewSettings": "Confira as configurações do link antes de aplicar. Os dados confidenciais estão ocultos.",
+    "transcribeFile": "Transcrever arquivo de áudio",
+    "noSpeech": "Nenhuma fala detectada",
+    "selectTranscriptionModel": "Selecione um modelo de transcrição primeiro.",
+    "recording": "Gravando…",
+    "invalidCompaction": "Use um limite de 5 a 95 e um número inteiro não negativo de pares.",
     "suggestions": "Sugestões",
     "placeholder": "Pergunte qualquer coisa ao DeepChat, {'@'} para mencionar arquivos, / para comandos",
     "fileArea": "Área de Arquivos",

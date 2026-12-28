@@ -13,6 +13,14 @@
     "targetChangedDescription": "Bản nháp đã thay đổi trước khi tham chiếu sẵn sàng. Hãy thêm lại."
   },
   "input": {
+    "reviewDraft": "Kiểm tra bản nháp từ liên kết trước khi gửi.",
+    "invalidLink": "Liên kết không hợp lệ hoặc không được hỗ trợ",
+    "reviewSettings": "Kiểm tra cài đặt từ liên kết trước khi áp dụng. Các giá trị nhạy cảm đã được ẩn.",
+    "transcribeFile": "Chuyển tệp âm thanh thành văn bản",
+    "noSpeech": "Không phát hiện giọng nói",
+    "selectTranscriptionModel": "Hãy chọn mô hình nhận dạng giọng nói trước.",
+    "recording": "Đang ghi âm…",
+    "invalidCompaction": "Nhập ngưỡng từ 5 đến 95 và số cặp là số nguyên không âm.",
     "suggestions": "Gợi ý",
     "placeholder": "Hỏi DeepChat bất cứ điều gì, {'@'} đề cập đến các tập tin, / cho các lệnh",
     "fileArea": "Vùng tệp",

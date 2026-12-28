@@ -13,6 +13,14 @@
     "targetChangedDescription": "引用準備完成前草稿已變更，請在目前草稿重新加入。"
   },
   "input": {
+    "reviewDraft": "傳送前請檢查連結產生的草稿。",
+    "invalidLink": "連結無效或不支援",
+    "reviewSettings": "套用前請核對連結中的設定。敏感值已隱藏。",
+    "transcribeFile": "轉錄音訊檔案",
+    "noSpeech": "未偵測到語音",
+    "selectTranscriptionModel": "請先選擇語音轉錄模型。",
+    "recording": "錄音中…",
+    "invalidCompaction": "閾值應為 5–95，保留的訊息對數應為非負整數。",
     "suggestions": "補全建議",
     "placeholder": "向 DeepChat 傳送訊息，{'@'} 可引用檔案，/ 可使用指令",
     "fileArea": "檔案區域",

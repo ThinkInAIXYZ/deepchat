@@ -13,6 +13,14 @@
     "targetChangedDescription": "The draft changed before the reference was ready. Add it again in the current draft."
   },
   "input": {
+    "reviewDraft": "Review the draft from the link before sending.",
+    "invalidLink": "Invalid or unsupported link",
+    "reviewSettings": "Review the settings from the link before applying them. Secret values are hidden.",
+    "transcribeFile": "Transcribe audio file",
+    "noSpeech": "No speech detected",
+    "selectTranscriptionModel": "Select a transcription model first.",
+    "recording": "Recording…",
+    "invalidCompaction": "Use a threshold of 5–95 and a non-negative whole number of pairs.",
     "suggestions": "Suggestions",
     "placeholder": "Ask DeepChat anything, {'@'} to mention files, / for commands",
     "fileArea": "File Area",

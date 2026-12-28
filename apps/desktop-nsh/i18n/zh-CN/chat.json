@@ -13,6 +13,14 @@
     "targetChangedDescription": "引用就绪前草稿已更改，请在当前草稿中重新添加。"
   },
   "input": {
+    "reviewDraft": "请在发送前检查链接生成的草稿。",
+    "invalidLink": "链接无效或不受支持",
+    "reviewSettings": "请在应用前核对链接中的配置。敏感值已隐藏。",
+    "transcribeFile": "转写音频文件",
+    "noSpeech": "未检测到语音",
+    "selectTranscriptionModel": "请先选择语音转写模型。",
+    "recording": "正在录音…",
+    "invalidCompaction": "阈值应为 5–95，保留的消息对数应为非负整数。",
     "suggestions": "补全建议",
     "placeholder": "向 DeepChat 发送消息，{'@'} 可引用文件，/ 可使用命令",
     "fileArea": "文件区域",

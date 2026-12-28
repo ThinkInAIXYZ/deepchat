@@ -13,6 +13,14 @@
     "targetChangedDescription": "Draf berubah sebelum referensi siap. Tambahkan lagi ke draf saat ini."
   },
   "input": {
+    "reviewDraft": "Periksa draf dari tautan sebelum mengirim.",
+    "invalidLink": "Tautan tidak valid atau tidak didukung",
+    "reviewSettings": "Periksa pengaturan dari tautan sebelum menerapkannya. Data sensitif disembunyikan.",
+    "transcribeFile": "Transkripsikan berkas audio",
+    "noSpeech": "Ucapan tidak terdeteksi",
+    "selectTranscriptionModel": "Pilih model transkripsi terlebih dahulu.",
+    "recording": "Merekam…",
+    "invalidCompaction": "Gunakan ambang 5–95 dan jumlah pasangan berupa bilangan bulat nonnegatif.",
     "suggestions": "Saran",
     "placeholder": "Kirim pesan ke DeepChat, {'@'} bisa referensi filenya, / bisa pakai perintah",
     "fileArea": "wilayah berkas",

@@ -13,6 +13,14 @@
     "targetChangedDescription": "La bozza è cambiata prima che il riferimento fosse pronto. Aggiungilo di nuovo."
   },
   "input": {
+    "reviewDraft": "Controlla la bozza del link prima di inviarla.",
+    "invalidLink": "Link non valido o non supportato",
+    "reviewSettings": "Verifica le impostazioni del link prima di applicarle. I dati riservati sono nascosti.",
+    "transcribeFile": "Trascrivi file audio",
+    "noSpeech": "Nessuna voce rilevata",
+    "selectTranscriptionModel": "Seleziona prima un modello di trascrizione.",
+    "recording": "Registrazione…",
+    "invalidCompaction": "Usa una soglia tra 5 e 95 e un numero intero non negativo di coppie.",
     "suggestions": "Suggerimenti",
     "placeholder": "Invia un messaggio a DeepChat, {'@'} per citare file, / per usare comandi",
     "fileArea": "Area file",

@@ -13,6 +13,14 @@
     "targetChangedDescription": "Der Entwurf wurde geändert, bevor die Referenz bereit war. Fügen Sie sie erneut hinzu."
   },
   "input": {
+    "reviewDraft": "Prüfe vor dem Senden den Entwurf aus dem Link.",
+    "invalidLink": "Ungültiger oder nicht unterstützter Link",
+    "reviewSettings": "Prüfe die Einstellungen aus dem Link vor der Übernahme. Vertrauliche Werte sind ausgeblendet.",
+    "transcribeFile": "Audiodatei transkribieren",
+    "noSpeech": "Keine Sprache erkannt",
+    "selectTranscriptionModel": "Wähle zuerst ein Transkriptionsmodell.",
+    "recording": "Aufnahme läuft…",
+    "invalidCompaction": "Der Schwellenwert muss zwischen 5 und 95 liegen, die Paarzahl muss ganzzahlig und mindestens 0 sein.",
     "suggestions": "Vorschläge",
     "placeholder": "Nachricht an DeepChat senden, {'@'} zum Verweisen auf Dateien, / für Befehle",
     "fileArea": "Dateibereich",

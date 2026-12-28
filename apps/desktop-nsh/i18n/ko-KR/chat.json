@@ -13,6 +13,14 @@
     "targetChangedDescription": "참조를 준비하는 동안 초안이 변경되었습니다. 현재 초안에 다시 추가하세요."
   },
   "input": {
+    "reviewDraft": "보내기 전에 링크로 만든 초안을 확인하세요.",
+    "invalidLink": "잘못되었거나 지원하지 않는 링크",
+    "reviewSettings": "적용하기 전에 링크의 설정을 확인하세요. 민감한 값은 숨겨져 있습니다.",
+    "transcribeFile": "오디오 파일 받아쓰기",
+    "noSpeech": "음성이 감지되지 않았습니다",
+    "selectTranscriptionModel": "먼저 받아쓰기 모델을 선택하세요.",
+    "recording": "녹음 중…",
+    "invalidCompaction": "임계값은 5~95, 보관할 쌍 수는 0 이상의 정수로 입력하세요.",
     "suggestions": "추천",
     "placeholder": "DeepChat에 무엇이든 물어보세요. {'@'}로 파일을 언급하고 /로 명령을 사용할 수 있습니다",
     "fileArea": "파일 영역",

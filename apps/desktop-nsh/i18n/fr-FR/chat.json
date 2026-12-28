@@ -13,6 +13,14 @@
     "targetChangedDescription": "Le brouillon a changé avant que la référence soit prête. Ajoutez-la de nouveau."
   },
   "input": {
+    "reviewDraft": "Vérifiez le brouillon issu du lien avant tout envoi.",
+    "invalidLink": "Lien non valide ou non pris en charge",
+    "reviewSettings": "Vérifiez les paramètres du lien avant de les appliquer. Les données sensibles sont masquées.",
+    "transcribeFile": "Transcrire un fichier audio",
+    "noSpeech": "Aucune voix détectée",
+    "selectTranscriptionModel": "Sélectionnez un modèle de transcription.",
+    "recording": "Enregistrement…",
+    "invalidCompaction": "Utilisez un seuil de 5 à 95 et un nombre entier positif ou nul de paires.",
     "suggestions": "Suggestions",
     "placeholder": "Demandez n'importe quoi à DeepChat, {'@'} pour mentionner des fichiers, / pour les commandes",
     "fileArea": "Zone de fichiers",
