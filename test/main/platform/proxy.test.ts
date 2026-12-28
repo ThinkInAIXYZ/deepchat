@@ -164,3 +164,78 @@ describe('process-wide fetch dispatcher', () => {
     expect(config.getProxyUrl()).toBe('http://127.0.0.1:7891')
   })
 })
+
+describe('custom proxy URL validation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    electronMocks.setProxy.mockResolvedValue(undefined)
+    electronMocks.resolveProxy.mockResolvedValue('DIRECT')
+  })
+
+  it.each([
+    'http://localhost:7890',
+    'https://localhost:8443',
+    'http://localhost',
+    'http://localhost:80',
+    'https://localhost:443',
+    'http://user:pass@localhost:7890',
+    'http://[::1]',
+    'http://[::1]:7890',
+    'https://[2001:db8::1]:8080',
+    'http://user:pass@[::1]:7890',
+    'http://proxy:8080',
+    'http://127.0.0.1:7890',
+    'http://proxy.example.com:8080'
+  ])('accepts valid proxy URL %s', (url) => {
+    const config = new ProxyConfig()
+    expect(config.isValidProxyUrl(url)).toBe(true)
+  })
+
+  it.each([
+    '',
+    '   ',
+    'ftp://localhost:7890',
+    'socks5://127.0.0.1:1080',
+    'http:localhost:7890',
+    'http:/localhost:7890',
+    'https:proxy.example:8080',
+    'https:/proxy.example:8080',
+    'http:///localhost:7890',
+    'http://\\localhost:7890',
+    'http://localhost:',
+    'http://localhost:/',
+    'http://[::1]:',
+    'http://user:pass@localhost:',
+    'http://localhost:7890 extra',
+    'http://localhost:7890?x=1',
+    'http://localhost:7890/#part',
+    'http://[::1]:7890/path',
+    'http://localhost:7890//',
+    'http://:7890',
+    'http://-invalid:7890',
+    'http://localhost:99999',
+    'http://localhost:0',
+    'not-a-url'
+  ])('rejects invalid proxy URL %s', (url) => {
+    const config = new ProxyConfig()
+    expect(config.isValidProxyUrl(url)).toBe(false)
+  })
+
+  it('uses only the proxy origin in Chromium rules and keeps credentials for the dispatcher', async () => {
+    const config = new ProxyConfig()
+    const url = 'http://user:pass@[::1]:7890/'
+    config.initFromConfig(ProxyMode.CUSTOM, url)
+    await config.whenReady()
+    expect(electronMocks.setProxy).toHaveBeenCalledWith({ proxyRules: 'http://[::1]:7890' })
+    expect(config.getProxyUrl()).toBe(url)
+  })
+
+  it('keeps custom mode in initFromConfig for localhost and IPv6 proxy URLs', () => {
+    for (const url of ['http://localhost:7890', 'http://[::1]:7890']) {
+      const config = new ProxyConfig()
+      config.initFromConfig(ProxyMode.CUSTOM, url)
+      expect(config.getProxyMode()).toBe(ProxyMode.CUSTOM)
+      expect(config.getCustomProxyUrl()).toBe(url)
+    }
+  })
+})

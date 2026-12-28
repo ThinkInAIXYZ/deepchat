@@ -58,6 +58,7 @@ import { onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Icon } from '@iconify/vue'
 import { createConfigClient } from '@api/ConfigClient'
+import { isValidProxyUrl } from '@shared/proxyUrl'
 import { Input } from '@shadcn/components/ui/input'
 import {
   Select,
@@ -92,10 +93,7 @@ const validateProxyUrl = () => {
     return
   }
 
-  const urlPattern =
-    /^(http|https):\/\/(?:([^:@/]+)(?::([^@/]*))?@)?([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(:[0-9]+)?(\/[^\s]*)?$/
-
-  const isValid = urlPattern.test(customProxyUrl.value)
+  const isValid = isValidProxyUrl(customProxyUrl.value)
 
   showUrlError.value = !isValid
 
