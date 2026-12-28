@@ -694,6 +694,27 @@ impl Transport {
                 json!(encrypt_secret(svc.master_key(), &m.context)),
             )?;
         }
+        // Do not replace the endpoint that owns a running turn or its queued follow-ups.
+        if m.text == "/new"
+            && let Some(binding) = svc
+                .load_bindings(self.channel)
+                .into_iter()
+                .find(|b| b.endpoint_key == endpoint)
+        {
+            let sid = binding.session_id;
+            let waiting = self.queues.lock().unwrap().get(&sid).is_some_and(|queue| {
+                queue.len() > 1 || queue.front().is_some_and(|head| head.assistant.is_none())
+            });
+            if waiting || svc.sessions.has_active_run(&sid) {
+                self.reply(
+                    svc,
+                    m,
+                    sid,
+                    "Finish the current turn or use /stop before starting a new session. Use /pending to review a question.".into(),
+                );
+                return Ok(());
+            }
+        }
         let sid = svc.bind(
             self.channel,
             &endpoint,
@@ -710,23 +731,53 @@ impl Transport {
                 svc.save_bindings(self.channel, &bindings)?;
             }
         }
-        if let Some(reply) = self.control(svc, &sid, &m) {
+        let reply = match m.text.as_str() {
+            "/start" | "/help" => {
+                Some("DeepChat · /new /stop /pending /status /model /agent /help".into())
+            }
+            "/new" => Some(format!("New session: {sid}")),
+            "/status" | "/model" | "/agent" => {
+                let session = svc
+                    .sessions
+                    .get_session(&sid)?
+                    .ok_or("Session unavailable")?;
+                Some(format!(
+                    "{} · {} · {} · {}",
+                    sid,
+                    field(&session, "agentId"),
+                    field(&session, "modelId"),
+                    svc.sessions.get_session_status(&sid)
+                ))
+            }
+            _ => self.control(svc, &sid, &m),
+        };
+        if let Some(reply) = reply {
             if !reply.is_empty() {
-                let t = self.clone();
-                let service = svc.clone();
-                tokio::spawn(async move {
-                    tokio::select! {
-                        _ = t.cancel.cancelled() => {},
-                        result = t.send(&service, &m, Some(&sid), &reply) => {
-                            if let Err(error) = result { t.error(&service, error); }
-                        }
-                    }
-                });
+                self.reply(svc, m, sid, reply);
             }
         } else {
             self.queue(svc, sid, m);
         }
         Ok(())
+    }
+
+    fn reply(
+        self: &Arc<Self>,
+        svc: &Arc<RemoteControlService>,
+        m: Inbound,
+        sid: String,
+        reply: String,
+    ) {
+        let t = self.clone();
+        let service = svc.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = t.cancel.cancelled() => {},
+                result = t.send(&service, &m, Some(&sid), &reply) => {
+                    if let Err(error) = result { t.error(&service, error); }
+                }
+            }
+        });
     }
 
     // A stop or answer must bypass the work that is waiting for it, but never target a later turn.
@@ -758,7 +809,7 @@ impl Transport {
             });
         }
         let (key, batch) = head.question.as_ref()?;
-        if head.stopped || m.text.starts_with('/') {
+        if head.stopped {
             return None;
         }
         if !owns {
@@ -844,29 +895,6 @@ impl Transport {
             )
             .await?;
             return Err("QQ reply deadline reached".into());
-        }
-        let reply = match m.text.as_str() {
-            "/start" | "/help" => {
-                Some("DeepChat · /new /stop /pending /status /model /agent /help".into())
-            }
-            "/new" => Some(format!("New session: {sid}")),
-            "/status" | "/model" | "/agent" => {
-                let session = svc
-                    .sessions
-                    .get_session(sid)?
-                    .ok_or("Session unavailable")?;
-                Some(format!(
-                    "{} · {} · {} · {}",
-                    sid,
-                    field(&session, "agentId"),
-                    field(&session, "modelId"),
-                    svc.sessions.get_session_status(sid)
-                ))
-            }
-            _ => None,
-        };
-        if let Some(text) = reply {
-            return self.send(svc, m, Some(sid), &text).await.map(|_| ());
         }
         let id = if let Some(id) = &m.resume {
             id.clone()

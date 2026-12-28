@@ -626,14 +626,16 @@ async fn remote_questions_and_stop_bypass_the_waiting_turn_without_consuming_the
             let text = field(last,"content");
             let frame = if text == "ask" {
                 let args=json!({"questions":[
-                    {"question":"Targets?", "options":["Logs","Caches"], "multiSelect":true,"allowCustom":false},
+                    {"question":"Targets?", "options":["Logs","Caches","/tmp/a","/tmp/b"], "multiSelect":true,"allowCustom":false},
                     {"question":"Back up?", "options":["Yes","No"]}
                 ]}).to_string();
                 json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"same","type":"function",
                     "function":{"name":"ask_user","arguments":args}}]},"finish_reason":"tool_calls"}]})
             } else {
                 let result = if last["role"]=="tool" && text.contains("Logs") && text.contains("Caches")
-                    && text.contains("only logs") {"answered"} else { text };
+                    && text.contains("only logs") {"answered"}
+                    else if last["role"]=="tool" && text.contains("/tmp/a") && text.contains("Yes") {"path answered"}
+                    else { text };
                 json!({"choices":[{"delta":{"content":result},"finish_reason":"stop"}]})
             };
             format!("data: {frame}\n\ndata: [DONE]\n\n")
@@ -675,6 +677,12 @@ async fn remote_questions_and_stop_bypass_the_waiting_turn_without_consuming_the
             prompt.contains("Question 1: Targets?") && prompt.contains("Question 2: Back up?"),
             "{prompt}"
         );
+        let original = svc.load_bindings("telegram")[0].session_id.clone();
+        send(10, "/new");
+        assert!(rx.recv().await.unwrap().contains("/stop"));
+        assert_eq!(svc.load_bindings("telegram")[0].session_id, original);
+        send(11, "/status");
+        assert!(rx.recv().await.unwrap().contains(&original));
         send(2, "/pending");
         assert_eq!(rx.recv().await.unwrap(), prompt);
         send(3, "1");
@@ -683,6 +691,11 @@ async fn remote_questions_and_stop_bypass_the_waiting_turn_without_consuming_the
         assert_eq!(rx.recv().await.unwrap(), "answered");
         send(5, "ask");
         assert_eq!(rx.recv().await.unwrap(), prompt);
+        send(12, "/tmp/a\nYes");
+        send(12, "/tmp/a\nYes");
+        assert_eq!(rx.recv().await.unwrap(), "path answered");
+        send(13, "ask");
+        assert_eq!(rx.recv().await.unwrap(), prompt);
         send(6, "next");
         assert_eq!(rx.recv().await.unwrap(), prompt);
         send(7, "/stop");
@@ -690,6 +703,10 @@ async fn remote_questions_and_stop_bypass_the_waiting_turn_without_consuming_the
         let mut replies = [rx.recv().await.unwrap(), rx.recv().await.unwrap()];
         replies.sort();
         assert_eq!(replies, ["Stop requested.", "next"]);
+        send(14, "/new");
+        assert!(rx.recv().await.unwrap().starts_with("New session:"));
+        assert_ne!(svc.load_bindings("telegram")[0].session_id, original);
+        assert!(rx.try_recv().is_err());
     })
     .await
     .unwrap();
