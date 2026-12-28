@@ -28,6 +28,7 @@ import {
   buildFeishuPendingInteractionText
 } from './feishuInteractionPrompt'
 import { chunkFeishuText, FeishuClient, type FeishuBotIdentity } from './feishuClient'
+import { deferPartialClosingFence } from '../markdownChunks'
 import { optimizeMarkdownForFeishu } from './feishuMarkdown'
 import { FeishuParser } from './feishuParser'
 
@@ -517,7 +518,8 @@ export class FeishuRuntime {
           target,
           endpointKey,
           deliveryState,
-          deliverySegments
+          deliverySegments,
+          true
         )
       }
 
@@ -815,7 +817,8 @@ export class FeishuRuntime {
     target: FeishuTransportTarget,
     endpointKey: string,
     state: FeishuRemoteDeliveryState,
-    segments: RemoteDeliverySegment[]
+    segments: RemoteDeliverySegment[],
+    isStreaming = false
   ): Promise<FeishuRemoteDeliveryState> {
     if (segments.length === 0) {
       return state
@@ -833,7 +836,8 @@ export class FeishuRuntime {
       const syncedSegment = await this.syncDeliverySegment(
         target,
         nextState.segments[index] ?? null,
-        segment
+        segment,
+        isStreaming && index === segments.length - 1
       )
       syncedSegments.push(syncedSegment)
     }
@@ -847,11 +851,15 @@ export class FeishuRuntime {
   private async syncDeliverySegment(
     target: FeishuTransportTarget,
     existing: FeishuRemoteDeliveryState['segments'][number] | null,
-    segment: RemoteDeliverySegment
+    segment: RemoteDeliverySegment,
+    canGrow: boolean
   ): Promise<FeishuRemoteDeliveryState['segments'][number]> {
     const normalized = segment.text.trim()
     const optimized = optimizeMarkdownForFeishu(normalized)
-    const nextChunks = chunkFeishuText(optimized)
+    const chunks = chunkFeishuText(optimized)
+    const nextChunks = canGrow
+      ? deferPartialClosingFence(chunks, existing?.messageIds.length ?? 0)
+      : chunks
 
     if (!existing) {
       const messageIds: Array<string | null> = []

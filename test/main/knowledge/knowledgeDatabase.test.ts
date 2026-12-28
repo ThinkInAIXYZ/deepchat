@@ -156,3 +156,104 @@ describe('KnowledgeDatabase initialization', () => {
     expect(fs.readFileSync(`${dbPath}.wal`, 'utf8')).toBe('orphan-wal')
   })
 })
+
+describe('KnowledgeDatabase file metadata parsing', () => {
+  function createDatabaseWithRows(rows: Array<Record<string, unknown>>) {
+    const database = new KnowledgeDatabase('/tmp/mock-knowledge.duckdb')
+    const runAndReadAll = vi.fn(async () => ({
+      getRowObjectsJson: () => rows
+    }))
+    ;(database as unknown as { connection: { runAndReadAll: typeof runAndReadAll } }).connection = {
+      runAndReadAll
+    }
+    return { database, runAndReadAll }
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('listFiles returns all files when a row has corrupt or empty metadata JSON', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { database } = createDatabaseWithRows([
+      {
+        id: 'file-corrupt',
+        name: 'broken.txt',
+        path: '/tmp/broken.txt',
+        mime_type: 'text/plain',
+        status: 'completed',
+        uploaded_at: '1700000000000',
+        metadata: '{corrupt-json'
+      },
+      {
+        id: 'file-empty',
+        name: 'empty.txt',
+        path: '/tmp/empty.txt',
+        mime_type: 'text/plain',
+        status: 'completed',
+        uploaded_at: '1700000000001',
+        metadata: ''
+      },
+      {
+        id: 'file-valid',
+        name: 'good.txt',
+        path: '/tmp/good.txt',
+        mime_type: 'text/plain',
+        status: 'completed',
+        uploaded_at: '1700000000002',
+        metadata: JSON.stringify({ size: 256, totalChunks: 4, errorReason: 'none' })
+      }
+    ])
+
+    const files = await database.listFiles()
+
+    expect(files).toHaveLength(3)
+    expect(files[0].metadata).toEqual({ size: 0, totalChunks: 0 })
+    expect(files[1].metadata).toEqual({ size: 0, totalChunks: 0 })
+    expect(files[2].metadata).toEqual({ size: 256, totalChunks: 4, errorReason: 'none' })
+    expect(warnSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('queryFiles and queryFile fall back safely for corrupt, null, or non-object metadata', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { database } = createDatabaseWithRows([
+      {
+        id: 'file-null-json',
+        name: 'null.txt',
+        path: '/tmp/null.txt',
+        mime_type: 'text/plain',
+        status: 'error',
+        uploaded_at: '1700000000003',
+        metadata: 'null'
+      },
+      {
+        id: 'file-array-json',
+        name: 'array.txt',
+        path: '/tmp/array.txt',
+        mime_type: 'text/plain',
+        status: 'error',
+        uploaded_at: '1700000000004',
+        metadata: '[]'
+      },
+      {
+        id: 'file-null',
+        name: 'missing.txt',
+        path: '/tmp/missing.txt',
+        mime_type: 'text/plain',
+        status: 'error',
+        uploaded_at: '1700000000005',
+        metadata: null
+      }
+    ])
+
+    const queried = await database.queryFiles({ status: 'error' })
+    expect(queried.map((f) => f.metadata)).toEqual([
+      { size: 0, totalChunks: 0 },
+      { size: 0, totalChunks: 0 },
+      { size: 0, totalChunks: 0 }
+    ])
+
+    const single = await database.queryFile('file-null-json')
+    expect(single?.metadata).toEqual({ size: 0, totalChunks: 0 })
+  })
+})

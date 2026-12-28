@@ -130,6 +130,20 @@ Second instruction.`
 
       expect(result.description).toBe('')
     })
+
+    it('should extract name from Windows file paths', () => {
+      const context: ParseContext = {
+        toolId: 'antigravity',
+        filePath: 'C:\\Users\\alice\\project\\.agent\\workflows\\build.md.deploy.md'
+      }
+
+      const result = adapter.parse(
+        markdown('description: Test', '## Steps\n\n### 1. Step'),
+        context
+      )
+
+      expect(result.name).toBe('build.md.deploy')
+    })
   })
 
   describe('serialize', () => {

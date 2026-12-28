@@ -19,6 +19,14 @@ function buildSafeAttributeSelector(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
 }
 
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
 export function useMarkdownLinkNavigation(options: UseMarkdownLinkNavigationOptions = {}) {
   const sessionStore = useSessionStore()
   const sidepanelStore = useSidepanelStore()
@@ -51,7 +59,7 @@ export function useMarkdownLinkNavigation(options: UseMarkdownLinkNavigationOpti
   }
 
   const scrollToFragment = (fragment: string): boolean => {
-    const decodedFragment = decodeURIComponent(fragment)
+    const decodedFragment = safeDecodeURIComponent(fragment)
     if (!decodedFragment) {
       return true
     }

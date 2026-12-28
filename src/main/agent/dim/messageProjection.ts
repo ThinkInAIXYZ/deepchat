@@ -7,7 +7,7 @@ import type {
 } from '@shared/types/agent-interface'
 import type { HtmlRenderDescriptor, ToolCallImagePreview } from '@shared/types/core/mcp'
 import type { DimSessionBinding } from '@/session/data/tables/dimSessionBindings'
-import { dimSequence, type DimEvent } from './sessionConnection'
+import { dimSequence, isDimRecoveryAttempt, type DimEvent } from './sessionConnection'
 import { dimQuestions } from '@shared/dimQuestions'
 import { projectDimHistory } from './historyImport'
 import { isNativeSchedulerBlocks, isNativeSchedulerSubmission } from './provenance'
@@ -546,7 +546,7 @@ export function projectDimEvent(
     changed = true
   } else if (key === 'step/tool-use-start' || key === 'step/tool-use') {
     settleModelOutput()
-  } else if (key === 'step/model-output-end') {
+  } else if (key === 'step/model-output-end' && !isDimRecoveryAttempt(event)) {
     const status = event.data.status
     settleModelOutput(status === 'failed' || status === 'cancelled' ? 'error' : 'success')
   } else if (key === 'step/tool-call' && Array.isArray(event.data.calls)) {

@@ -1,4 +1,5 @@
 import { parseSkillFrontmatter as matter } from '@/skill/frontmatter'
+import { baseNameFromPath } from './markdown'
 import { serializeFrontmatter } from './yamlFrontmatter'
 import type {
   IFormatAdapter,
@@ -115,8 +116,8 @@ export class CopilotAdapter implements IFormatAdapter {
   }
 
   private extractName(context: ParseContext): string {
-    const filename = context.filePath.split('/').pop() || ''
-    return filename.replace(/\.prompt\.md$/, '').replace(/\.md$/, '')
+    const filename = baseNameFromPath(context.filePath)
+    return filename.replace(/(?:\.prompt)?\.md$/, '')
   }
 
   private mapCopilotTools(tools: unknown): string[] | undefined {

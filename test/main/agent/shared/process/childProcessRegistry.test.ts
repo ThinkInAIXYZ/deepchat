@@ -367,6 +367,55 @@ describe('ChildProcessRegistry', () => {
     expect(terminate).not.toHaveBeenCalled()
   })
 
+  it('decodes multi-byte UTF-8 sequences split across stdout chunks during observation', async () => {
+    const { EventEmitter } = await import('node:events')
+    const startedAtMs = Date.parse('Mon Dec 22 10:00:00 2025 GMT')
+    const commandLine = '/usr/bin/node /tmp/测试/app.js'
+    const record = makeRecord({
+      subsystem: 'mcp-stdio',
+      pid: process.ppid,
+      commandLine: ['/usr/bin/node', '/tmp/测试/app.js'],
+      recordedAt: startedAtMs + 2_000,
+      startedAtMs
+    })
+    writeRecord('mcp-stdio', record)
+
+    const payload =
+      process.platform === 'win32'
+        ? JSON.stringify({
+            CommandLine: commandLine,
+            CreationDate: new Date(startedAtMs).toISOString()
+          })
+        : `Mon Dec 22 10:00:00 2025 ${commandLine}\n`
+    const fullBuffer = Buffer.from(payload, 'utf8')
+    const splitIndex = fullBuffer.indexOf(Buffer.from('测试', 'utf8')) + 1
+
+    vi.mocked(spawn).mockImplementationOnce(() => {
+      const child = new EventEmitter() as ReturnType<typeof spawn>
+      const stdout = new EventEmitter()
+      Object.assign(child, { stdout })
+      queueMicrotask(() => {
+        stdout.emit('data', fullBuffer.subarray(0, splitIndex))
+        stdout.emit('data', fullBuffer.subarray(splitIndex))
+        child.emit('close', 0)
+      })
+      return child
+    })
+
+    const splitChunkRegistry = new ChildProcessRegistry({
+      rootDir,
+      now: () => startedAtMs + 60_000,
+      isAlive: (pid) => pid === record.pid,
+      terminate,
+      log: () => {}
+    })
+
+    const result = await splitChunkRegistry.reapStale('mcp-stdio')
+
+    expect(result.reaped).toEqual([record.recordId])
+    expect(terminate).toHaveBeenCalledWith(record.pid, expect.anything())
+  })
+
   it('never terminates the current process', async () => {
     const record = makeRecord({ pid: process.pid })
     writeRecord('background-exec', record)

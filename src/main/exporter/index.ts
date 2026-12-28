@@ -177,12 +177,35 @@ export class ConversationExporterService implements IConversationExporter {
       console.error('Failed to parse metadata', error)
     }
 
-    const content = JSON.parse(row.content)
+    let content: Message['content']
+    try {
+      const parsed = JSON.parse(row.content)
+      content =
+        parsed ??
+        (row.role === 'user' ? { text: '', files: [], links: [], search: false, think: false } : [])
+    } catch (error) {
+      console.error('Failed to parse message content', error)
+      content =
+        row.role === 'user' ? { text: '', files: [], links: [], search: false, think: false } : []
+    }
+
     if (row.role === 'user') {
-      const userContent = content as UserMessageContent
-      if (Array.isArray(userContent.content)) {
-        userContent.text = this.formatLegacyUserContent(userContent.content)
+      if (content && typeof content === 'object' && !Array.isArray(content)) {
+        const userContent = content as UserMessageContent
+        if (Array.isArray(userContent.content)) {
+          userContent.text = this.formatLegacyUserContent(userContent.content)
+        }
+      } else {
+        content = {
+          text: typeof content === 'string' ? content : '',
+          files: [],
+          links: [],
+          search: false,
+          think: false
+        }
       }
+    } else if (row.role === 'assistant' && !Array.isArray(content)) {
+      content = []
     }
 
     return {

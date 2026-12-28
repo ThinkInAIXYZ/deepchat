@@ -19,6 +19,8 @@ async function fixture() {
       version: 'pinned',
       sourceCommit: 'source'
     }),
+    'resources/dim-sdk/context-overflow.patch': 'patch',
+    'resources/dim-sdk/summary-overflow.patch': 'patch',
     'resources/dim-native-host-lock.json': '{}',
     'resources/dim-sdk/context-usage.patch': 'usage patch',
     'resources/runtime-versions.json': JSON.stringify({
@@ -92,12 +94,15 @@ it('prepares missing dependencies, reuses verified assets offline and rebuilds c
   await writeFile(path.join(f.root, 'plugins/dim/deepchat-host/index.mjs'), 'updated plugin')
   await prepareDevRuntime(f.options)
   expect(f.run.mock.calls.length).toBeGreaterThan(count)
-  const afterPlugin = f.run.mock.calls.length
-  await writeFile(path.join(f.root, 'native/dim-patches/stream-retry.patch'), 'updated patch')
-  await prepareDevRuntime(f.options)
-  expect(f.run.mock.calls.length).toBeGreaterThan(afterPlugin)
-  const afterStreamPatch = f.run.mock.calls.length
-  await writeFile(path.join(f.root, 'resources/dim-sdk/context-usage.patch'), 'updated patch')
-  await prepareDevRuntime(f.options)
-  expect(f.run.mock.calls.length).toBeGreaterThan(afterStreamPatch)
+  for (const patch of [
+    'native/dim-patches/stream-retry.patch',
+    'resources/dim-sdk/context-overflow.patch',
+    'resources/dim-sdk/summary-overflow.patch',
+    'resources/dim-sdk/context-usage.patch'
+  ]) {
+    const before = f.run.mock.calls.length
+    await writeFile(path.join(f.root, patch), 'updated patch')
+    await prepareDevRuntime(f.options)
+    expect(f.run.mock.calls.length).toBeGreaterThan(before)
+  }
 })

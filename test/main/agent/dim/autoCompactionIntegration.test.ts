@@ -4,9 +4,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { expect, it, vi } from 'vitest'
+import { DimRuntimeSupervisor } from '@/agent/dim/runtimeSupervisor'
 import type { DimPluginClient } from '@/agent/dim/pluginClient'
 import type { DimSessionRef } from '@/agent/dim/sessionConnection'
-import { DimRuntimeSupervisor } from '@/agent/dim/runtimeSupervisor'
 import { DimModelBridge } from '@/agent/dim/modelBridge'
 import { DimSessionControls } from '@/agent/dim/sessionControls'
 import { DimProductGateway } from '@/agent/dim/productGateway'
@@ -108,6 +108,9 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
   ['vision', 50],
   ['vision', 80],
   ['screenshot', 50],
+  ['restored', 50],
+  ['split', 50],
+  ['skipped', 50],
   ['short', 50],
   ['short', 80],
   ['boundary', 50],
@@ -120,7 +123,9 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
     const recording = mode === 'recording'
     const vision = mode !== 'text' && !appended && !recording
     let roots: string[] = []
-    const returnsImage = mode === 'screenshot' || mode === 'short'
+    const restoredInput = mode === 'restored' || mode === 'split'
+    const returnsImage = mode === 'screenshot' || mode === 'short' || restoredInput
+    const recoveryPieces: string[] = []
     const toolBudget = mode === 'budget' || mode === 'calibrated'
     const toolLimit = returnsImage ? 1 : toolBudget ? 3 : 0
     const executed: unknown[] = []
@@ -151,7 +156,24 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
         (body.messages ?? [])
           .flatMap(({ content }) => (Array.isArray(content) ? content : []))
           .filter((part) => part.type === 'image_url').length > 1
-      if (tooManyImages || usage + max > 70_000) {
+      const rejectRestored =
+        main &&
+        ((restoredInput && mainBodies.length === 4) ||
+          (mode === 'skipped' && mainBodies.length === 2))
+      const split = mode === 'split' && summary && issued > 0
+      if (split) {
+        const content = body.messages?.at(-1)?.content
+        const transcript = Array.isArray(content) ? content[0]?.text : content
+        recoveryPieces.push(
+          String(transcript).split('<transcript>\n')[1]?.split('\n</transcript>')[0] ?? ''
+        )
+      }
+      if (
+        tooManyImages ||
+        rejectRestored ||
+        (split && recoveryPieces.length === 1) ||
+        usage + max > 70_000
+      ) {
         requests.at(-1)!.status = 400
         response.writeHead(400, { 'Content-Type': 'application/json' })
         response.end(
@@ -170,6 +192,12 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
       const reported = mode === 'calibrated' && main && issued > 0 ? 49_000 : usage
       const callTool = main && mainBodies.length > 1 && issued < toolLimit
       if (callTool) issued++
+      const summaryText =
+        mode === 'restored' && issued
+          ? 'Earlier screenshot. '.repeat(30)
+          : split
+            ? 'Short.'
+            : 'summary'
       const delta = callTool
         ? {
             role: 'assistant',
@@ -182,7 +210,7 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
               }
             ]
           }
-        : { role: 'assistant', content: summary ? 'summary' : title ? 'title' : 'ok' }
+        : { role: 'assistant', content: summary ? summaryText : title ? 'title' : 'ok' }
       requests.at(-1)!.status = 200
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       response.end(
@@ -258,6 +286,9 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
           : [],
         execute: async (call) => {
           executed.push(call.arguments.step)
+          if (restoredInput) {
+            return { content: [{ type: 'text', text: 'screen' }, imageBlock(screenshot)] }
+          }
           const result =
             'result' + call.arguments.step + 'R'.repeat(mode === 'short' ? 52_000 : 28_000)
           if (mode === 'short') {
@@ -395,6 +426,45 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
         percent = nextPercent
         const lastTurn = (events: HistoryEvent[]) =>
           events.filter((event) => event.type === 'turn' && event.name === 'end').at(-1)?.data
+        if (restoredInput || mode === 'skipped') {
+          // Automatic compaction stores an excerpt. Recovery must measure the
+          // original user message restored at dispatch, even after pruning a screenshot.
+          if (!restoredInput) await configure(28_000)
+          await send('x'.repeat(restoredInput ? 60_000 : 20_000), screenshot)
+          const text = 'y'.repeat(restoredInput ? 70_000 : 26_000)
+          await send(text, png)
+          const events = await readEvents(client, ref)
+          expect(events.filter((e) => e.name === 'compaction').map((e) => e.data?.status)).toEqual([
+            'completed',
+            mode === 'split' ? 'completed' : restoredInput ? 'failed' : 'skipped'
+          ])
+          expect(executed).toEqual(restoredInput ? [1] : [])
+          expect(mainBodies).toHaveLength(mode === 'split' ? 5 : restoredInput ? 4 : 2)
+          for (const body of mainBodies.slice(restoredInput ? 3 : 1)) {
+            const sent = JSON.stringify(body)
+            expect(sent).toContain(text)
+            expect(sent).toContain(png)
+            expect(sent).not.toContain(screenshot)
+          }
+          const end = lastTurn(events)
+          if (mode === 'split') {
+            const [rejected, ...accepted] = recoveryPieces
+            expect(accepted.length).toBeGreaterThan(1)
+            expect(rejected).toContain('screen')
+            expect(accepted.join('')).toBe(rejected)
+            const retry = JSON.stringify(mainBodies[4])
+            expect(retry).toContain('Short.')
+            expect(retry.length).toBeLessThan(JSON.stringify(mainBodies[3]).length)
+            expect(end?.status).toBe('completed')
+            return
+          }
+          expect(end?.status).toBe('failed')
+          const error = String(end?.error)
+          expect(error).toContain(restoredInput ? 'does not reduce input' : 'nothing_to_compact')
+          const messages = /messages (\d+) tokens/.exec(error)
+          expect(Number(messages?.[1])).toBeGreaterThanOrEqual(text.length / 4 + 1600)
+          return
+        }
         if (mode === 'boundary') {
           // The input fits on its own, but the compacted prefix leaves no room
           // and there is no retained history to summarize a second time.

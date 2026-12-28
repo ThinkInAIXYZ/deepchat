@@ -11,7 +11,10 @@ import {
   type CronJobRun,
   type CronJobRunReason
 } from '@shared/cronJobs'
-import type { cronJobsUpsertInputSchema } from '@shared/contracts/routes/cronJobs.routes'
+import {
+  cronJobDeliveryTargetSchema,
+  type cronJobsUpsertInputSchema
+} from '@shared/contracts/routes/cronJobs.routes'
 import type { z } from 'zod'
 import type { SchedulerDatabase } from './data/database'
 import type { CronJobDeliveryRow } from './data/tables/cronJobDeliveries'
@@ -231,11 +234,19 @@ export class CronJobsRepository {
     error?: string | null
     now?: number
   }): CronJobDeliveryReceipt {
-    return toCronJobDeliveryReceipt(this.database.cronJobDeliveriesTable.insert(input))
+    const row = this.database.cronJobDeliveriesTable.insert(input)
+    const receipt = toCronJobDeliveryReceipt(row)
+    if (!receipt) {
+      throw new Error(`Invalid cron job delivery target for delivery: ${row.id}`)
+    }
+    return receipt
   }
 
   listDeliveriesByRun(runId: string): CronJobDeliveryReceipt[] {
-    return this.database.cronJobDeliveriesTable.listByRun(runId).map(toCronJobDeliveryReceipt)
+    return this.database.cronJobDeliveriesTable
+      .listByRun(runId)
+      .map(toCronJobDeliveryReceipt)
+      .filter((receipt): receipt is CronJobDeliveryReceipt => receipt !== null)
   }
 
   findDeliveryByRemoteMessageId(remoteMessageId: string): CronJobDeliveryReceipt | null {
@@ -349,13 +360,31 @@ export function toCronJobRun(row: CronJobRunRow): CronJobRun {
   }
 }
 
-export function toCronJobDeliveryReceipt(row: CronJobDeliveryRow): CronJobDeliveryReceipt {
+function parseDeliveryTarget(
+  value: string | null | undefined
+): CronJobDeliveryReceipt['target'] | null {
+  if (!value) {
+    return null
+  }
+  try {
+    const parsed = cronJobDeliveryTargetSchema.safeParse(JSON.parse(value))
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
+export function toCronJobDeliveryReceipt(row: CronJobDeliveryRow): CronJobDeliveryReceipt | null {
+  const target = parseDeliveryTarget(row.target_json)
+  if (!target) {
+    return null
+  }
   return {
     id: row.id,
     jobId: row.job_id,
     runId: row.run_id,
     targetType: row.target_type,
-    target: JSON.parse(row.target_json) as CronJobDeliveryReceipt['target'],
+    target,
     status: row.status,
     remoteMessageId: row.remote_message_id ?? null,
     error: row.error,

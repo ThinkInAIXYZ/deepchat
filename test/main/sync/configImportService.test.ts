@@ -508,6 +508,33 @@ describe('SyncConfigImportService', () => {
       restored.close()
     }
   })
+
+  it('imports legacy provider model store files with malformed percent sequences in filename', () => {
+    writeJson(path.join(extractionDir, 'configs', 'provider_models', 'models_100%_custom.json'), {
+      models: [
+        {
+          id: 'model-1',
+          name: 'Model 1',
+          group: 'default',
+          providerId: '100%_custom',
+          enabled: true
+        }
+      ]
+    })
+
+    expect(() =>
+      new SyncConfigImportService(dbPath).importLegacyConfig(extractionDir, 'increment')
+    ).not.toThrow()
+
+    const restored = openAppSettingsTable(dbPath)
+    try {
+      expect(restored.tables.listProviderModels('100%_custom', 'provider')).toEqual([
+        expect.objectContaining({ id: 'model-1', providerId: '100%_custom' })
+      ])
+    } finally {
+      restored.close()
+    }
+  })
 })
 
 function writeLegacyConfigFixture(extractionDir: string) {

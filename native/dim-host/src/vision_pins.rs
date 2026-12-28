@@ -12,8 +12,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use dim_agent_capabilities::{context_model::ProductContextModel, host::*};
 use dim_agent_runtime::{QueryEvent, QueryOutput, Session, Timeline, TimelineQueryScope};
 use dim_agent_types::{
-    ContentBlock, ContextCompactionResult, EventKind, ImageSourceType, InputBlock,
-    InputMessageData, Message, MessageContent, MessagePart, ModelRequest,
+    ContentBlock, ContextBaselineEntry, ContextCompactionResult, EventKind, ImageSourceType,
+    InputBlock, InputMessageData, Message, MessageContent, MessagePart, ModelRequest,
     ProviderOutputBudgetFacts, Role,
 };
 use dim_app_server::AgentIndex;
@@ -78,6 +78,23 @@ pub(crate) enum Projection {
     Send,
 }
 
+fn needs_projection(request: &ModelRequest, projection: Projection) -> bool {
+    // An image followed by another user-role message may precede replayed state.
+    // The excerpt marker is only a fast path, never an input identifier.
+    let prior_image = active_user_message_index(request).is_some_and(|last| {
+        request.messages[..last]
+            .iter()
+            .any(|m| m.role == Role::User && count_message_images(m) > 0)
+    });
+    let excerpt = projection == Projection::Send
+        && request.messages.iter().any(|m| {
+            m.role == Role::User
+                && matches!(&m.content,
+            MessageContent::Text(text) if text.ends_with(']') && text.contains("[input "))
+        });
+    prior_image || excerpt
+}
+
 // The policy measures excerpts. Only expand them at dispatch, but use the same
 // ownership for complete images when applying learned limits and retrying a 400.
 pub(crate) async fn project(
@@ -103,20 +120,7 @@ pub(crate) async fn project(
     ) else {
         return Ok(request);
     };
-    // An image followed by another user-role message may precede replayed state.
-    // The excerpt marker is only a fast path, never an input identifier.
-    let prior_image = active_user_message_index(&request).is_some_and(|last| {
-        request.messages[..last]
-            .iter()
-            .any(|m| m.role == Role::User && count_message_images(m) > 0)
-    });
-    let excerpt = projection == Projection::Send
-        && request.messages.iter().any(|m| {
-            m.role == Role::User
-                && matches!(&m.content,
-            MessageContent::Text(text) if text.ends_with(']') && text.contains("[input "))
-        });
-    if !prior_image && !excerpt {
+    if !needs_projection(&request, projection) {
         return Ok(request);
     }
     let (_, session) = lookup
@@ -289,6 +293,61 @@ async fn project_pins(
     if replacement.len().checked_sub(offset) != Some(ids.len()) {
         return Err(unavailable());
     }
+    restore_pins(
+        timeline,
+        through,
+        request,
+        projection,
+        replacement,
+        context_baseline,
+        ids,
+    )
+    .await
+    .map(|position| {
+        position.map(|history_start| Restored {
+            strategy: parts.strategy as usize,
+            history_start,
+        })
+    })
+}
+
+// A proposed replacement is not yet visible on the timeline. Use its own
+// IDs and baseline, with the same ancestry and ownership checks as Send.
+pub(crate) async fn recovery_input(
+    timeline: &Timeline,
+    mut request: Arc<ModelRequest>,
+    replacement: &[Message],
+    baseline: &[ContextBaselineEntry],
+    ids: &[String],
+) -> Result<Arc<ModelRequest>, HostError> {
+    if needs_projection(&request, Projection::Send) {
+        restore_pins(
+            timeline,
+            timeline.committed(),
+            &mut request,
+            Projection::Send,
+            replacement,
+            baseline,
+            ids,
+        )
+        .await?;
+    }
+    Ok(request)
+}
+
+async fn restore_pins(
+    timeline: &Timeline,
+    through: u64,
+    request: &mut Arc<ModelRequest>,
+    projection: Projection,
+    replacement: &[Message],
+    context_baseline: &[ContextBaselineEntry],
+    ids: &[String],
+) -> Result<Option<usize>, HostError> {
+    let offset = replacement
+        .len()
+        .checked_sub(ids.len())
+        .ok_or_else(unavailable)?;
     if ids.is_empty() {
         return Ok(None);
     }
@@ -383,10 +442,7 @@ async fn project_pins(
             .extensions
             .insert(SYNTHETIC_USER_INDICES_EXT.into(), json!(synthetic));
     }
-    Ok(restored.then_some(Restored {
-        strategy: parts.strategy as usize,
-        history_start: position,
-    }))
+    Ok(restored.then_some(position))
 }
 
 fn image_input(input: &InputMessageData) -> Result<Option<Vec<Arc<Message>>>, HostError> {

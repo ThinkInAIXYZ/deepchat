@@ -99,6 +99,8 @@ await writeFile(
     'Allows explicit wait timeouts up to one hour.\n' +
     'Allows cancelling applied-but-unconsumed native inputs by input identity.\n' +
     'Runs Code Mode evaluation on a bounded blocking worker so the host can deliver cancellation.\n' +
+    'Backports Dim #3350 (0396c0096e) for provider context overflow recovery. MIT, Copyright (c) 2026 arcships.\n' +
+    'Backports Dim #3363 (64d151566c) for summary overflow recovery. MIT, Copyright (c) 2026 arcships.\n' +
     'Retries a stream cut in place only before this request committed any output.\n' +
     'Backports Dim #3353 for prepared context estimates and branch usage recovery.\n' +
     'DeepChat adds configuration, auxiliary-model, context and credential-reference plugins.\n' +
