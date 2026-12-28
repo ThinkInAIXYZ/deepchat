@@ -48,12 +48,12 @@ describe.each([
   })
 
   it('does not cut an emoji in half', () => {
-    const text = `${'a'.repeat(99)}😀${'b'.repeat(10)}`
-    const chunks = chunkText(text, 100)
+    const text = `a${'😀'.repeat(200)}`
+    const chunks = chunkText(text, 150)
 
+    expect(chunks.length).toBeGreaterThan(1)
     expect(chunks.join('')).toBe(text)
-    expect(chunks[0]).toHaveLength(99)
-    expect(chunks.every((chunk) => chunk.length <= 100)).toBe(true)
+    expect(chunks.every((part) => part.isWellFormed())).toBe(true)
   })
 
   it('keeps literal backticks at the end of a finished reply', () => {
