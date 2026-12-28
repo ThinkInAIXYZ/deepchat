@@ -613,13 +613,12 @@ describe('file adapters', () => {
   describe('Word documents', () => {
     const xml = (body: string) =>
       strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>${body}`)
-    const makeDocx = async (paragraphs: Array<{ text: string; style?: string }>) => {
-      const body = paragraphs
-        .map(({ text, style }) => {
-          const pPr = style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ''
-          return `<w:p>${pPr}<w:r><w:t>${text}</w:t></w:r></w:p>`
-        })
-        .join('')
+    const paragraph = ({ text, style }: { text: string; style?: string }) => {
+      const pPr = style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ''
+      return `<w:p>${pPr}<w:r><w:t>${text}</w:t></w:r></w:p>`
+    }
+    const makeDocx = async (content: string | Array<{ text: string; style?: string }>) => {
+      const body = typeof content === 'string' ? content : content.map(paragraph).join('')
       const files: Record<string, Uint8Array> = {
         '[Content_Types].xml': xml(
           '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
@@ -693,6 +692,103 @@ describe('file adapters', () => {
       expect(pages[0]).toContain('Details')
       expect(pages[1]).toContain('## Next')
       expect(pages[1]).toContain('More details')
+    })
+
+    describe('tables', () => {
+      const text = (value: string) => paragraph({ text: value })
+      const cell = (content: string, properties = '') =>
+        `<w:tc><w:tcPr>${properties}</w:tcPr>${content}</w:tc>`
+      const table = (...rows: string[][]) =>
+        `<w:tbl>${rows.map((cells) => `<w:tr>${cells.join('')}</w:tr>`).join('')}</w:tbl>`
+
+      it('keeps the cells of a row together, also when one is empty', async () => {
+        const adapter = await makeDocx(
+          text('Before') +
+            table(
+              ['Item', 'Price', 'Note'].map((value) => cell(text(value))),
+              [cell(text('Tea')), cell(text('2 EUR')), cell(text('a|b'))],
+              [cell(text('Cake')), cell('<w:p/>'), cell(text('fresh') + text('daily'))]
+            ) +
+            text('After')
+        )
+
+        expect(await adapter.getContent()).toBe(
+          [
+            'Before',
+            '',
+            '| Item | Price | Note |',
+            '| --- | --- | --- |',
+            '| Tea | 2 EUR | a\\|b |',
+            '| Cake |  | fresh<br>daily |',
+            '',
+            'After'
+          ].join('\n')
+        )
+      })
+
+      it('keeps the columns after merged cells in place', async () => {
+        const adapter = await makeDocx(
+          table(
+            [cell(text('Name'), '<w:gridSpan w:val="2"/>'), cell(text('Age'))],
+            [cell(text('Ann'), '<w:vMerge w:val="restart"/>'), cell(text('Lee')), cell(text('30'))],
+            [cell('<w:p/>', '<w:vMerge/>'), cell(text('Ray')), cell(text('31'))]
+          )
+        )
+
+        expect(await adapter.getContent()).toBe(
+          [
+            '| Name |  | Age |',
+            '| --- | --- | --- |',
+            '| Ann | Lee | 30 |',
+            '|  | Ray | 31 |'
+          ].join('\n')
+        )
+      })
+
+      it('leaves the tables as paragraphs when a row starts after the first column', async () => {
+        const adapter = await makeDocx(
+          table(
+            ['Day', 'Name', 'Amount'].map((value) => cell(text(value))),
+            ['<w:trPr><w:gridBefore w:val="1"/></w:trPr>', cell(text('Alice')), cell(text('5'))]
+          )
+        )
+
+        expect(await adapter.getContent()).toBe('Day\n\nName\n\nAmount\n\nAlice\n\n5')
+      })
+
+      it.each(['-1', '0', 'x'])('keeps the text of a cell with the width %s', async (width) => {
+        const adapter = await makeDocx(
+          table([cell(text('Keep'), `<w:gridSpan w:val="${width}"/>`), cell(text('Next'))])
+        )
+
+        expect(await adapter.getContent()).toBe('| Keep | Next |\n| --- | --- |')
+      })
+
+      it('leaves a table that is wider than Word allows as paragraphs', async () => {
+        const wide = (columns: number) => cell(text('Wide'), `<w:gridSpan w:val="${columns}"/>`)
+
+        const one = await makeDocx(table([wide(999999999)], [cell(text('Next'))]))
+        expect(await one.getContent()).toBe('Wide\n\nNext')
+        const several = await makeDocx(table([wide(40), wide(24)], [cell(text('Next'))]))
+        expect(await several.getContent()).toBe('Wide\n\nWide\n\nNext')
+        const widest = await makeDocx(table([wide(40), wide(23)], [cell(text('Next'))]))
+        expect((await widest.getContent())!.split('\n')[0]).toBe(
+          `| Wide |${'  |'.repeat(39)} Wide |${'  |'.repeat(22)}`
+        )
+      })
+
+      it('leaves tables used as a text box or for page layout as paragraphs', async () => {
+        const inner = table([cell(text('a')), cell(text('b'))])
+        const adapter = await makeDocx(
+          table([cell(text('Tip') + text('Drink water'))]) +
+            text('Between') +
+            table([cell(text('Side')), cell(inner + text('End'))])
+        )
+
+        expect(await adapter.getContent()).toBe(
+          ['Tip', 'Drink water', 'Between', 'Side', '| a | b |\n| --- | --- |', 'End'].join('\n\n')
+        )
+      })
     })
   })
 
