@@ -218,6 +218,7 @@ export class RemoteService {
   private readonly channelManager: ChannelManager
   private readonly delivery: RemoteDelivery
   private runtimeOperation: Promise<void> = Promise.resolve()
+  private readonly deliveries = new Map<string, Promise<void>>()
   private readonly feishuAuthSessions = new Map<string, FeishuAuthSessionState>()
   private readonly feishuInstallSessions = new Map<string, FeishuInstallSessionState>()
   private weixinIlinkLoginWindow: BrowserWindow | null = null
@@ -251,6 +252,7 @@ export class RemoteService {
     await this.enqueueRuntimeOperation(async () => {
       await this.channelManager.unregisterAll()
     })
+    await Promise.all(this.deliveries.values())
     for (const sessionKey of Array.from(this.feishuAuthSessions.keys())) {
       await this.cancelFeishuAuth(sessionKey)
     }
@@ -419,7 +421,20 @@ export class RemoteService {
   async deliverCronJobResult(
     input: RemoteDeliveryInput
   ): Promise<{ remoteMessageId?: string | null }> {
-    return this.enqueueRuntimeOperation(() => this.delivery.deliver(input))
+    // A rate limit can make a report wait. It must not hold up the runtime queue meanwhile, so only
+    // reports to the same chat wait for each other.
+    const chatKey = input.target.channelId
+    const delivery = (this.deliveries.get(chatKey) ?? Promise.resolve())
+      .then(() => this.runtimeOperation)
+      .then(() => this.delivery.deliver(input))
+    const finish = (): void => {
+      if (this.deliveries.get(chatKey) === settled) {
+        this.deliveries.delete(chatKey)
+      }
+    }
+    const settled: Promise<void> = delivery.then(finish, finish)
+    this.deliveries.set(chatKey, settled)
+    return await delivery
   }
 
   async removeChannelBinding(channel: RemoteChannel, endpointKey: string): Promise<void> {
@@ -532,6 +547,9 @@ export class RemoteService {
       pairing: config.pairing
     }))
 
+    if (!normalized.remoteEnabled || currentRemoteConfig.botToken !== normalized.botToken) {
+      this.channelManager.getAdapter('telegram', DEFAULT_CHANNEL_ID)?.retire()
+    }
     await this.enqueueRuntimeOperation(async () => {
       await this.rebuildTelegramRuntime()
     })

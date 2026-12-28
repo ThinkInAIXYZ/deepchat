@@ -140,9 +140,16 @@ const waitToRetry = async (ms: number, closed: AbortSignal): Promise<boolean> =>
   return !closed.aborted
 }
 
+const assertOpen = (closed: AbortSignal): void => {
+  if (closed.aborted) {
+    throw new Error('Telegram client is closed.')
+  }
+}
+
 // Telegram says how long to wait. Giving up instead would drop the rest of an answer.
 const retryWhenRateLimited = async <T>(send: () => Promise<T>, closed: AbortSignal): Promise<T> => {
   for (let attempt = 1; ; attempt += 1) {
+    assertOpen(closed)
     try {
       return await send()
     } catch (error) {
@@ -168,7 +175,7 @@ export class TelegramClient {
     this.fileBaseUrl = `https://api.telegram.org/file/bot${botToken}`
   }
 
-  /** Messages that wait for a rate limit fail at once. */
+  /** Messages that wait for a rate limit fail at once, and no new ones are sent. */
   close(): void {
     this.closed.abort()
   }
@@ -266,6 +273,7 @@ export class TelegramClient {
     const fileBuffer = await fs.readFile(filePath)
     const fileName = path.basename(filePath) || 'image'
     form.set('photo', new Blob([fileBuffer]), fileName)
+    assertOpen(this.closed.signal)
 
     const response = await fetchWithTimeout(`${this.baseUrl}/sendPhoto`, {
       method: 'POST',

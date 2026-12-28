@@ -127,6 +127,19 @@ describe('TelegramClient', () => {
       expect(fetch).toHaveBeenCalledTimes(1)
     })
 
+    it('sends nothing new after it is closed during a request', async () => {
+      let respond = (_response: never): void => {}
+      vi.mocked(fetch).mockReturnValueOnce(new Promise((resolve) => (respond = resolve as never)))
+      const client = new TelegramClient('token')
+
+      const first = client.sendMessage(target, 'Part 1')
+      client.close()
+      respond(ok() as never)
+      await expect(first).resolves.toBe(42)
+      await expect(client.sendMessage(target, 'Part 2')).rejects.toThrow('closed')
+      expect(fetch).toHaveBeenCalledTimes(1)
+    })
+
     it('does not wait for more than a minute', async () => {
       vi.mocked(fetch).mockResolvedValue(rateLimited(600) as never)
 
