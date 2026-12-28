@@ -278,6 +278,7 @@ export class DimRuntimeSupervisor {
         manifest.cargoLockSha256 !== nativeLock.cargoLockSha256 ||
         manifest.assemblyPatch?.path !== nativeLock.assemblyPatch.path ||
         manifest.assemblyPatch?.sha256 !== nativeLock.assemblyPatch.sha256 ||
+        JSON.stringify(manifest.sourcePatches) !== JSON.stringify(nativeLock.sourcePatches) ||
         !Array.isArray(nativeLock.extensionPatches) ||
         JSON.stringify(manifest.extensionPatches) !== JSON.stringify(nativeLock.extensionPatches) ||
         manifest.apiVersion !== nativeLock.apiVersion ||

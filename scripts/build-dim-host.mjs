@@ -17,6 +17,7 @@ if (
   nativeSource.sourceRevision !== nativeLock.sourceRevision ||
   nativeSource.storeFormat !== nativeLock.storeFormat ||
   nativeSource.assemblyPatch.sha256 !== nativeLock.assemblyPatch.sha256 ||
+  JSON.stringify(nativeSource.sourcePatches) !== JSON.stringify(nativeLock.sourcePatches) ||
   JSON.stringify(nativeSource.extensionPatches) !== JSON.stringify(nativeLock.extensionPatches)
 )
   throw new Error('Native assembly lock mismatch')
@@ -98,6 +99,7 @@ await writeFile(
     'Allows explicit wait timeouts up to one hour.\n' +
     'Allows cancelling applied-but-unconsumed native inputs by input identity.\n' +
     'Runs Code Mode evaluation on a bounded blocking worker so the host can deliver cancellation.\n' +
+    'Retries a stream cut in place only before this request committed any output.\n' +
     'DeepChat adds configuration, auxiliary-model, context and credential-reference plugins.\n' +
     'Execution implementations are supplied by dim. DeepChat additions: Apache-2.0.\n'
 )
@@ -119,6 +121,7 @@ await writeFile(
       sha256: createHash('sha256').update(binary).digest('hex'),
       cargoLockSha256: createHash('sha256').update(cargoLock).digest('hex'),
       assemblyPatch: nativeSource.assemblyPatch,
+      sourcePatches: nativeSource.sourcePatches,
       extensionPatches: nativeSource.extensionPatches
     },
     null,

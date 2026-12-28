@@ -39,6 +39,7 @@ async function sourceDigest(root) {
     }
   }
   await collect('native/dim-host/src')
+  await collect('native/dim-patches')
   await collect('plugins/dim')
   const hash = createHash('sha256')
   for (const file of files.sort()) {
