@@ -5326,12 +5326,31 @@ impl ProviderCatalogService {
         Ok(Value::Object(merged))
     }
 
+    // Electron imports retain their original cache keys. Update the same logical model
+    // that getConfig reads, so editing an imported preset does not create a second entry.
+    fn model_config_key(
+        conn: &Connection,
+        pid: &str,
+        mid: &str,
+        fallback: String,
+    ) -> Result<String, String> {
+        conn.query_row(
+            "SELECT cache_key FROM model_configs WHERE provider_id = ?1 AND model_id = ?2
+             ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+            params![pid, mid],
+            |r| r.get(0),
+        )
+        .optional()
+        .map(|key| key.unwrap_or(fallback))
+        .map_err(|e| e.to_string())
+    }
+
     fn read_model_config_raw(&self, pid: &str, mid: &str) -> Result<Option<Value>, String> {
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let ck = format!("{pid}::{mid}");
             let stored: Option<String> = conn
                 .query_row(
-                    "SELECT config_json FROM model_configs WHERE (provider_id = ?1 AND model_id = ?2) OR cache_key = ?3 ORDER BY updated_at DESC LIMIT 1",
+                    "SELECT config_json FROM model_configs WHERE (provider_id = ?1 AND model_id = ?2) OR cache_key = ?3 ORDER BY updated_at DESC, rowid DESC LIMIT 1",
                     params![pid, mid, ck],
                     |r| r.get(0),
                 )
@@ -5888,12 +5907,12 @@ impl ProviderCatalogService {
                     )
                     .map_err(|e| e.to_string())?;
                     if let Some(cfg) = input.get("config") {
-                        let ck = format!("{pid}::{mid}");
+                        let ck = Self::model_config_key(&tx, pid, &mid, format!("{pid}::{mid}"))?;
                         let envelope = json!({ "id": mid, "providerId": pid, "config": cfg, "source": "user" });
                         tx.execute(
                             "INSERT INTO model_configs (cache_key, provider_id, model_id, source, config_json, created_at, updated_at)
                              VALUES (?1, ?2, ?3, 'user', ?4, ?5, ?5)
-                             ON CONFLICT(cache_key) DO UPDATE SET config_json = excluded.config_json, updated_at = excluded.updated_at",
+                             ON CONFLICT(cache_key) DO UPDATE SET config_json = excluded.config_json, source = 'user', updated_at = excluded.updated_at",
                             params![ck, pid, mid, envelope.to_string(), now],
                         ).map_err(|e| e.to_string())?;
                     }
@@ -5970,11 +5989,11 @@ impl ProviderCatalogService {
                         m.remove("derivedMaxTokens");
                     }
                 }
-                let ck = format!("{pid}::{mid}");
                 let envelope = json!({ "id": mid, "providerId": pid, "config": cfg, "source": "user" });
                 let now = now_ms();
                 let is_public = route == "models.setPublicConfig";
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let ck = Self::model_config_key(conn, pid, mid, format!("{pid}::{mid}"))?;
                     conn.execute(
                         "INSERT INTO model_configs (cache_key, provider_id, model_id, source, config_json, created_at, updated_at)
                          VALUES (?1, ?2, ?3, 'user', ?4, ?5, ?5)
@@ -6083,6 +6102,7 @@ impl ProviderCatalogService {
                 let configs = input.get("configs").and_then(Value::as_object).cloned().unwrap_or_default();
                 let now = now_ms();
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
                     for (ck, entry) in configs {
                         let pid = entry.get("providerId").and_then(Value::as_str).unwrap_or("");
                         let mid = entry.get("id").and_then(Value::as_str).unwrap_or("");
@@ -6095,8 +6115,11 @@ impl ProviderCatalogService {
                             "INSERT OR IGNORE INTO model_configs (cache_key, provider_id, model_id, source, config_json, created_at, updated_at)
                              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)"
                         };
-                        let _ = conn.execute(sql, params![ck, pid, mid, src, entry.to_string(), now]);
+                        let ck = Self::model_config_key(&tx, pid, mid, ck)?;
+                        tx.execute(sql, params![ck, pid, mid, src, entry.to_string(), now])
+                            .map_err(|e| e.to_string())?;
                     }
+                    tx.commit().map_err(|e| e.to_string())?;
                     Ok(json!({ "imported": true, "overwrite": overwrite }))
                 }))
             }
@@ -10425,6 +10448,17 @@ mod tests {
         assert!(pub_res["config"].get("derivedMaxTokens").is_none());
         assert!(pub_res["config"].get("ownedBy").is_none());
 
+        let legacy_key = "openai-_-unknown-custom-model";
+        rt.block_on(svc.handle_route(
+            "models.importConfigs",
+            &json!({"configs": {(legacy_key): {
+                "providerId": "openai", "id": "unknown-custom-model",
+                "config": res["config"], "source": "user"
+            }}}),
+        ))
+        .unwrap()
+        .unwrap();
+
         // Explicit user output clears derivedMaxTokens.
         let _ = rt
             .block_on(svc.handle_route(
@@ -10454,6 +10488,19 @@ mod tests {
         assert_eq!(explicit_res["config"]["contextLength"], 64_000);
         assert_eq!(explicit_res["config"]["maxTokens"], 48_000);
         assert!(explicit_res["config"].get("derivedMaxTokens").is_none());
+        let exported = rt
+            .block_on(svc.handle_route("models.exportConfigs", &json!({})))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            exported["configs"][legacy_key]["config"]["maxTokens"],
+            48_000
+        );
+        assert!(
+            exported["configs"]
+                .get("openai::unknown-custom-model")
+                .is_none()
+        );
     }
 
     #[test]

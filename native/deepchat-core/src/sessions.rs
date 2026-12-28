@@ -5695,7 +5695,7 @@ impl SessionService {
             if !pid.is_empty() && !mid.is_empty() {
                 let mc_raw: Option<String> = conn
                     .query_row(
-                        "SELECT config_json FROM model_configs WHERE provider_id = ?1 AND model_id = ?2 LIMIT 1",
+                        "SELECT config_json FROM model_configs WHERE provider_id = ?1 AND model_id = ?2 ORDER BY updated_at DESC, rowid DESC LIMIT 1",
                         params![pid, mid],
                         |r| r.get(0),
                     )
@@ -6144,7 +6144,7 @@ impl SessionService {
             let db_mode = with_main_db(&self.storage, &self.main_db_handle, |conn| {
                 let mc_raw: Option<String> = conn
                     .query_row(
-                        "SELECT config_json FROM model_configs WHERE provider_id = ?1 AND model_id = ?2 LIMIT 1",
+                        "SELECT config_json FROM model_configs WHERE provider_id = ?1 AND model_id = ?2 ORDER BY updated_at DESC, rowid DESC LIMIT 1",
                         params![pid, mid],
                         |r| r.get(0),
                     )
