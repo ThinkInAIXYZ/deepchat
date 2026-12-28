@@ -38,7 +38,11 @@ export const DISCORD_PAIR_CODE_TTL_MS = TELEGRAM_PAIR_CODE_TTL_MS
 export const REMOTE_PAIR_CODE_MAX_FAILURES = 5
 export const FEISHU_INBOUND_DEDUP_TTL_MS = 30 * 60 * 1000
 export const FEISHU_INBOUND_DEDUP_LIMIT = 2048
-export const FEISHU_CONVERSATION_POLL_TIMEOUT_MS = 5 * 60 * 1000
+// Feishu turns streaming mode off 10 minutes after it was switched on.
+export const FEISHU_STREAMING_CARD_MAX_MS = 9 * 60 * 1000
+// QQ accepts replies to a message for 60 minutes. Both times count from its arrival.
+export const QQBOT_REPLY_WINDOW_MS = 60 * 60 * 1000
+export const QQBOT_REPLY_DEADLINE_MS = 55 * 60 * 1000
 export const FEISHU_OUTBOUND_TEXT_LIMIT = 8_000
 export const TELEGRAM_TYPING_DELAY_MS = 800
 export const TELEGRAM_STREAM_POLL_INTERVAL_MS = 450

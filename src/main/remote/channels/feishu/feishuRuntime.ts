@@ -7,7 +7,7 @@ import {
   createDeliveryState
 } from '../../delivery/segments'
 import {
-  FEISHU_CONVERSATION_POLL_TIMEOUT_MS,
+  FEISHU_STREAMING_CARD_MAX_MS,
   FEISHU_INBOUND_DEDUP_LIMIT,
   FEISHU_INBOUND_DEDUP_TTL_MS,
   FEISHU_REMOTE_REACTION_EMOJI,
@@ -42,6 +42,8 @@ const safeErrorMessage = (error: unknown): string =>
 const FEISHU_INTERNAL_ERROR_REPLY = 'An internal error occurred while processing your request.'
 const FEISHU_INBOUND_MESSAGE_ERROR = 'Failed to handle inbound message.'
 const FEISHU_REPLY_DELIVERY_ERROR = 'Failed to deliver reply to Feishu.'
+const FEISHU_STREAMING_CARD_LONG_RUN_NOTICE =
+  'Still working. The answer will follow in a new message.'
 const FEISHU_STREAMING_CARD_FALLBACK_NOTICE =
   'Feishu CardKit streaming failed. Falling back to normal message updates. Check that the app has im:message and cardkit:card:write permissions.'
 
@@ -409,7 +411,6 @@ export class FeishuRuntime {
     execution: RemoteConversationExecution,
     runId: number
   ): Promise<void> {
-    const startedAt = Date.now()
     const endpointKey = buildFeishuEndpointKey(target.chatId, target.threadId)
 
     if (this.deps.enableStreamingCards) {
@@ -417,8 +418,7 @@ export class FeishuRuntime {
         target,
         execution,
         runId,
-        endpointKey,
-        startedAt
+        endpointKey
       )
       if (streamed) {
         return
@@ -494,25 +494,6 @@ export class FeishuRuntime {
         return
       }
 
-      if (Date.now() - startedAt >= FEISHU_CONVERSATION_POLL_TIMEOUT_MS) {
-        if (!this.isCurrentRun(runId)) {
-          return
-        }
-        const timeoutText = 'The current conversation timed out before finishing. Please try again.'
-        if (deliveryState) {
-          deliveryState = await this.syncDeliverySegments(
-            target,
-            endpointKey,
-            deliveryState,
-            appendTerminalDeliverySegment(deliverySegments, sourceMessageId, timeoutText)
-          )
-          this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
-        } else {
-          await this.deps.client.sendMarkdown(target, optimizeMarkdownForFeishu(timeoutText))
-        }
-        return
-      }
-
       if (deliveryState && deliverySegments.length > 0) {
         deliveryState = await this.syncDeliverySegments(
           target,
@@ -531,10 +512,12 @@ export class FeishuRuntime {
     target: FeishuTransportTarget,
     execution: RemoteConversationExecution,
     runId: number,
-    endpointKey: string,
-    startedAt: number
+    endpointKey: string
   ): Promise<boolean> {
+    const startedAt = Date.now()
     let cardState: FeishuStreamingCardDeliveryState | null = null
+    let answerAfterCard: Awaited<ReturnType<RemoteConversationExecution['getSnapshot']>> | null =
+      null
     const closeAndFinish = async (): Promise<boolean> => {
       try {
         cardState = await this.closeStreamingCardIfNeeded(cardState)
@@ -560,7 +543,7 @@ export class FeishuRuntime {
         if (snapshot.completed) {
           if (snapshot.pendingInteraction) {
             const pendingText = this.buildStreamingCardText(deliverySegments)
-            if (pendingText) {
+            if (pendingText && !cardState?.closed) {
               cardState = await this.syncStreamingCardText(target, cardState, pendingText)
             }
             cardState = await this.closeStreamingCardIfNeeded(cardState)
@@ -579,6 +562,11 @@ export class FeishuRuntime {
             return true
           }
 
+          if (cardState?.closed) {
+            answerAfterCard = snapshot
+            break
+          }
+
           const finalText = getFinalDeliveryText(snapshot)
           deliverySegments = appendTerminalDeliverySegment(
             deliverySegments,
@@ -595,36 +583,29 @@ export class FeishuRuntime {
           return true
         }
 
-        if (Date.now() - startedAt >= FEISHU_CONVERSATION_POLL_TIMEOUT_MS) {
-          if (!this.isCurrentRun(runId)) {
-            return await closeAndFinish()
+        if (!cardState?.closed) {
+          if (Date.now() - startedAt >= FEISHU_STREAMING_CARD_MAX_MS) {
+            const streamedText = this.buildStreamingCardText(deliverySegments)
+            cardState = await this.syncStreamingCardText(
+              target,
+              cardState,
+              [streamedText, FEISHU_STREAMING_CARD_LONG_RUN_NOTICE].filter(Boolean).join('\n\n')
+            )
+            cardState = await this.closeStreamingCardIfNeeded(cardState)
+          } else {
+            const streamingText = this.buildStreamingCardText(deliverySegments, snapshot.statusText)
+            if (streamingText) {
+              cardState = await this.syncStreamingCardText(target, cardState, streamingText)
+            }
           }
-          const timeoutText =
-            'The current conversation timed out before finishing. Please try again.'
-          const timeoutSegments = appendTerminalDeliverySegment(
-            deliverySegments,
-            sourceMessageId,
-            timeoutText
-          )
-          cardState = await this.syncStreamingCardText(
-            target,
-            cardState,
-            this.buildStreamingCardText(timeoutSegments) || timeoutText
-          )
-          cardState = await this.closeStreamingCardIfNeeded(cardState)
-          this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
-          return true
-        }
-
-        const streamingText = this.buildStreamingCardText(deliverySegments, snapshot.statusText)
-        if (streamingText) {
-          cardState = await this.syncStreamingCardText(target, cardState, streamingText)
         }
 
         await sleep(TELEGRAM_STREAM_POLL_INTERVAL_MS)
       }
 
-      return await closeAndFinish()
+      if (!answerAfterCard) {
+        return await closeAndFinish()
+      }
     } catch (error) {
       console.warn('[FeishuRuntime] Streaming card delivery failed, falling back to markdown:', {
         chatId: target.chatId,
@@ -645,6 +626,64 @@ export class FeishuRuntime {
         }
       }
       return false
+    }
+
+    // Outside the fallback, which would send the parts that already arrived again.
+    await this.sendAnswerInParts(target, getFinalDeliveryText(answerAfterCard), runId)
+    if (!this.isCurrentRun(runId)) {
+      return true
+    }
+    this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
+    await this.sendGeneratedImages(target, answerAfterCard)
+    return true
+  }
+
+  // A part that does not arrive must not take the rest of the answer with it.
+  private async sendAnswerInParts(
+    target: FeishuTransportTarget,
+    text: string,
+    runId: number
+  ): Promise<void> {
+    if (!text.trim()) {
+      return
+    }
+
+    const parts = chunkFeishuText(optimizeMarkdownForFeishu(text))
+    const missing: number[] = []
+    for (const [index, part] of parts.entries()) {
+      let messageId: string | null = null
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        if (!this.isCurrentRun(runId)) {
+          return
+        }
+        try {
+          messageId = await this.deps.client.sendMarkdown(target, part)
+          break
+        } catch (error) {
+          console.warn('[FeishuRuntime] Failed to send part of an answer:', {
+            part: index + 1,
+            attempt,
+            error: safeErrorMessage(error)
+          })
+        }
+      }
+      if (!messageId) {
+        missing.push(index + 1)
+      }
+    }
+
+    if (missing.length === 0 || !this.isCurrentRun(runId)) {
+      return
+    }
+    try {
+      await this.deps.client.sendText(
+        target,
+        `Part ${missing.join(', ')} of ${parts.length} of this answer may be missing here. The full answer is in DeepChat.`
+      )
+    } catch (error) {
+      console.warn('[FeishuRuntime] Failed to report missing parts of an answer:', {
+        error: safeErrorMessage(error)
+      })
     }
   }
 

@@ -365,7 +365,6 @@ export class WeixinIlinkRuntime {
     execution: RemoteConversationExecution,
     runId: number
   ): Promise<void> {
-    const startedAt = Date.now()
     const endpointKey = buildWeixinIlinkEndpointKey(message.accountId, message.userId)
 
     while (this.isCurrentRun(runId)) {
@@ -431,10 +430,6 @@ export class WeixinIlinkRuntime {
       const liveSegments = deliverySegments.filter((segment) => segment.kind === 'process')
       if (deliveryState && liveSegments.length > 0) {
         await this.syncDeliverySegments(deliveryState, endpointKey, sendContext, liveSegments)
-      }
-
-      if (Date.now() - startedAt >= 5 * 60_000) {
-        return
       }
 
       await sleep(TELEGRAM_STREAM_POLL_INTERVAL_MS)

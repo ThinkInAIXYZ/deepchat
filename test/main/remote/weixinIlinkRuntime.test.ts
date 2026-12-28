@@ -211,4 +211,47 @@ describe('WeixinIlinkRuntime', () => {
       mimeType: 'image/png'
     })
   })
+
+  it('delivers the answer of a run that takes longer than five minutes', async () => {
+    vi.useFakeTimers()
+    try {
+      const sendTextMessage = vi.fn()
+      const runtime = createRuntime({
+        client: { sendTextMessage } as any,
+        bindingStore: {
+          getRemoteDeliveryState: () => null,
+          clearRemoteDeliveryState: vi.fn()
+        } as any
+      })
+      ;(runtime as any).started = true
+      const startedAt = Date.now()
+      const delivery = (runtime as any).deliverConversation(
+        createInboundMessage(),
+        { userId: 'wx-user-1', contextToken: 'ctx-1' },
+        {
+          getSnapshot: async () => {
+            const completed = Date.now() - startedAt >= 6 * 60_000
+            return {
+              completed,
+              text: '',
+              traceText: '',
+              fullText: '',
+              messageId: 'assistant-message',
+              deliverySegments: [],
+              finalText: completed ? 'Final answer' : '',
+              pendingInteraction: null
+            }
+          }
+        },
+        0
+      )
+      await vi.advanceTimersByTimeAsync(7 * 60_000)
+      await delivery
+
+      expect(sendTextMessage).toHaveBeenCalledTimes(1)
+      expect(sendTextMessage.mock.calls[0][0].text).toBe('Final answer')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
