@@ -237,7 +237,7 @@
     {
       "id": "claude-acp",
       "name": "Claude Agent",
-      "version": "0.119.2",
+      "version": "0.120.1",
       "description": "ACP wrapper for Anthropic's Claude",
       "repository": "https://github.com/agentclientprotocol/claude-agent-acp",
       "authors": [
@@ -250,38 +250,38 @@
       "distribution": {
         "binary": {
           "darwin-aarch64": {
-            "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.2/claude-agent-acp-darwin-arm64.zip",
+            "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.120.1/claude-agent-acp-darwin-arm64.zip",
             "cmd": "./claude-agent-acp",
-            "sha256": "0a17566de066e66845f328516ac9aa0bb9831c9abc3232efdf8762359d4ef294"
+            "sha256": "5321eed994dba4b8cdf382fd7f81440de799751b8db9a5229a03e4850a299aa8"
           },
           "darwin-x86_64": {
-            "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.2/claude-agent-acp-darwin-x64.zip",
+            "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.120.1/claude-agent-acp-darwin-x64.zip",
             "cmd": "./claude-agent-acp",
-            "sha256": "f6fe77f61ccb7c2e723fcd554c1c244cdce3332d2817c32ccbc7a6eb61d52021"
+            "sha256": "f800e0484c9b55f1acd3dc3e1008c88289aca5eb11fe1e0bace77c0757edaebd"
           },
           "linux-aarch64": {
-            "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.2/claude-agent-acp-linux-arm64.tar.gz",
+            "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.120.1/claude-agent-acp-linux-arm64.tar.gz",
             "cmd": "./claude-agent-acp",
-            "sha256": "aabd21e155e23adcc9ee79eb832ea5da3f7a5abf163638472b762c7c2a47cf64"
+            "sha256": "f6df703241e91656c9283fe3acfed5fcbd9137d419cf3e939e3f500356915972"
           },
           "linux-x86_64": {
-            "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.2/claude-agent-acp-linux-x64.tar.gz",
+            "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.120.1/claude-agent-acp-linux-x64.tar.gz",
             "cmd": "./claude-agent-acp",
-            "sha256": "ab2a823c1f5d6c724b2fdea075ee8c7998f4a0507357d574c94f01cd71d36979"
+            "sha256": "2822464cf5d98510b2e46c8dee2586e0947236dc78f5e28d3cd47ea698a2327f"
           },
           "linux-aarch64-musl": {
-            "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.2/claude-agent-acp-linux-arm64-musl.tar.gz",
+            "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.120.1/claude-agent-acp-linux-arm64-musl.tar.gz",
             "cmd": "./claude-agent-acp",
-            "sha256": "f608095ad8607143fdddb5b4ddb9153c0bebe5f8a3fa1f46e50aa973fe7000bf"
+            "sha256": "da0908b0f4454f705f235981ea934a2f8ec29f5083b956a4999dac47e34ee471"
           },
           "linux-x86_64-musl": {
-            "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.2/claude-agent-acp-linux-x64-musl.tar.gz",
+            "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.120.1/claude-agent-acp-linux-x64-musl.tar.gz",
             "cmd": "./claude-agent-acp",
-            "sha256": "1dcbdc0f06caa7123a9ce8fc17dbed25965ce3e2b8ca01cc40af0ded644d0fd8"
+            "sha256": "bb2ce33e26b67b184c92902890e86a72692a33ba30f1789d1078b81fb86b8c0e"
           }
         },
         "npx": {
-          "package": "@agentclientprotocol/claude-agent-acp@0.119.2"
+          "package": "@agentclientprotocol/claude-agent-acp@0.120.1"
         }
       },
       "icon": "https://cdn.agentclientprotocol.com/registry/v1/latest/claude-acp.svg"
@@ -945,7 +945,7 @@
     {
       "id": "grok-build",
       "name": "Grok Build",
-      "version": "1.0.120",
+      "version": "1.0.122",
       "description": "xAI's coding agent and CLI",
       "website": "https://x.ai/cli",
       "authors": [
@@ -955,7 +955,7 @@
       "license_url": "https://x.ai/legal/terms-of-service",
       "distribution": {
         "npx": {
-          "package": "@xai-official/grok@1.0.120",
+          "package": "@xai-official/grok@1.0.122",
           "args": [
             "agent",
             "stdio"
@@ -1291,7 +1291,7 @@
     {
       "id": "kimi-code",
       "name": "Kimi Code",
-      "version": "2.11.0",
+      "version": "2.11.1",
       "description": "Moonshot AI's next-gen coding agent",
       "repository": "https://github.com/MoonshotAI/kimi-code",
       "website": "https://moonshotai.github.io/kimi-code/",
@@ -1302,7 +1302,7 @@
       "license_url": "https://github.com/MoonshotAI/kimi-code/blob/main/LICENSE",
       "distribution": {
         "npx": {
-          "package": "@moonshot-ai/kimi-code@2.11.0",
+          "package": "@moonshot-ai/kimi-code@2.11.1",
           "args": [
             "acp"
           ]
@@ -1843,7 +1843,7 @@
     {
       "id": "qwen-code",
       "name": "Qwen Code",
-      "version": "0.31.1",
+      "version": "0.32.0",
       "description": "Alibaba's Qwen coding assistant",
       "repository": "https://github.com/QwenLM/qwen-code",
       "website": "https://qwenlm.github.io/qwen-code-docs/en/users/overview",
@@ -1854,7 +1854,7 @@
       "license_url": "https://github.com/QwenLM/qwen-code/blob/main/LICENSE",
       "distribution": {
         "npx": {
-          "package": "@qwen-code/qwen-code@0.31.1",
+          "package": "@qwen-code/qwen-code@0.32.0",
           "args": [
             "--acp"
           ]
@@ -1865,7 +1865,7 @@
     {
       "id": "sigit",
       "name": "siGit Code",
-      "version": "1.7.12",
+      "version": "1.7.13",
       "description": "Local-first coding agent. Runs entirely on your machine with optional on-device LLM inference via Onde.",
       "repository": "https://github.com/getsigit/sigit",
       "website": "https://github.com/getsigit/sigit",
@@ -1877,38 +1877,38 @@
       "distribution": {
         "binary": {
           "darwin-aarch64": {
-            "archive": "https://github.com/getsigit/sigit/releases/download/v1.7.12/sigit-macos-arm64.tar.gz",
+            "archive": "https://github.com/getsigit/sigit/releases/download/v1.7.13/sigit-macos-arm64.tar.gz",
             "cmd": "./sigit",
-            "sha256": "5a29ebf9d38f32be03497d739bb1292ce716fbcdba85630b228ebbefd2f744d1"
+            "sha256": "00ad9bf74df917340e20991d103989718ebe2c05041046c408f04b26deed4f27"
           },
           "darwin-x86_64": {
-            "archive": "https://github.com/getsigit/sigit/releases/download/v1.7.12/sigit-macos-amd64.tar.gz",
+            "archive": "https://github.com/getsigit/sigit/releases/download/v1.7.13/sigit-macos-amd64.tar.gz",
             "cmd": "./sigit",
-            "sha256": "025831df729885994a1cdca782fd9ccc4d8e1ec57c8dfa7e98cc79f0993701de"
+            "sha256": "ce1b436fc38fc263f15ee96741dd3b5f03a3ac8e13b3ee921612ec3a313ca2fe"
           },
           "linux-aarch64": {
-            "archive": "https://github.com/getsigit/sigit/releases/download/v1.7.12/sigit-linux-arm64",
+            "archive": "https://github.com/getsigit/sigit/releases/download/v1.7.13/sigit-linux-arm64",
             "cmd": "./sigit-linux-arm64",
-            "sha256": "9e213063353ec9d5f28a53c6cd9ce05e1713d5bab6515addfe5632fc51d94c09"
+            "sha256": "1d231da1a643ba51651c80354cb2c1c937cdaefae65f38e594dbd6edf70e3fa6"
           },
           "linux-x86_64": {
-            "archive": "https://github.com/getsigit/sigit/releases/download/v1.7.12/sigit-linux-amd64",
+            "archive": "https://github.com/getsigit/sigit/releases/download/v1.7.13/sigit-linux-amd64",
             "cmd": "./sigit-linux-amd64",
-            "sha256": "193a67aea7b32ba641c865a180ad49ed30d407d7ce05af25ea6aba8b785d1e58"
+            "sha256": "0ec49b17f310fd3607b03c507f513f9d673868578916549b8494fd52a4198cea"
           },
           "windows-aarch64": {
-            "archive": "https://github.com/getsigit/sigit/releases/download/v1.7.12/sigit-win-arm64.exe",
+            "archive": "https://github.com/getsigit/sigit/releases/download/v1.7.13/sigit-win-arm64.exe",
             "cmd": "./sigit-win-arm64.exe",
-            "sha256": "206cb3b2656e68205f02796df5ed0524c90c8e3f030a4d02b4677297ed563bc4"
+            "sha256": "34163dca6ae6e99de01d04527739f681a32fc6068e7a1a02b33a73df2bfa6ecf"
           },
           "windows-x86_64": {
-            "archive": "https://github.com/getsigit/sigit/releases/download/v1.7.12/sigit-win-amd64.exe",
+            "archive": "https://github.com/getsigit/sigit/releases/download/v1.7.13/sigit-win-amd64.exe",
             "cmd": "./sigit-win-amd64.exe",
-            "sha256": "e870e45c3b921ed0c70700e7dfadc4ecfb12456f623dc63732291f6c1aaf2762"
+            "sha256": "962048fc9962407701bd62b6a9cb61035e823055b7b5730e4fb5caac94490e1d"
           }
         },
         "npx": {
-          "package": "@smbcloud/sigit@1.7.12"
+          "package": "@smbcloud/sigit@1.7.13"
         }
       },
       "icon": "https://cdn.agentclientprotocol.com/registry/v1/latest/sigit.svg"
