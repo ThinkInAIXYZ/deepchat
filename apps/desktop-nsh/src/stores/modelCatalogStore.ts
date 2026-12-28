@@ -1681,13 +1681,6 @@ export async function setAcpComposerOption(
   const writeSeq = (acpOptionWriteSeqBySession.get(targetId) ?? 0) + 1
   acpOptionWriteSeqBySession.set(targetId, writeSeq)
 
-  const cachedForTarget = acpConfigOptionsBySession()[targetId]
-  const previousOptions = Array.isArray(cachedForTarget)
-    ? cachedForTarget
-    : isActiveAcpTargetSession(targetId)
-      ? acpConfigOptions()
-      : []
-
   try {
     const nextState = await createSessionClient().setAcpSessionConfigOption(
       targetId,
@@ -1698,9 +1691,7 @@ export async function setAcpComposerOption(
       return false
     }
     if (!nextState || !Array.isArray(nextState.options)) {
-      acpConfigOptionsBySession.update((map) => ({ ...map, [targetId]: previousOptions }))
       if (isActiveAcpTargetSession(targetId)) {
-        acpConfigOptions.set(previousOptions)
         acpConfigError.set(tr('common.error.operationFailed'))
       }
       pushToast({
@@ -1723,9 +1714,7 @@ export async function setAcpComposerOption(
     return true
   } catch (error) {
     if (acpOptionWriteSeqBySession.get(targetId) === writeSeq) {
-      acpConfigOptionsBySession.update((map) => ({ ...map, [targetId]: previousOptions }))
       if (isActiveAcpTargetSession(targetId)) {
-        acpConfigOptions.set(previousOptions)
         acpConfigError.set(error instanceof Error ? error.message : String(error))
       }
     }

@@ -1441,6 +1441,18 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
         }
     }
 
+    // Apply the same cleanup to single, bulk, draft, and synchronized deletions.
+    crate::sessions::ensure_html_render_panels_table(conn)?;
+    crate::scheduler::ensure_scheduled_triggers_table(conn)?;
+    conn.execute_batch(
+        "CREATE TRIGGER IF NOT EXISTS delete_session_dependents AFTER DELETE ON new_sessions
+         BEGIN
+             DELETE FROM deepchat_html_render_panels WHERE session_id = OLD.id;
+             DELETE FROM scheduled_triggers WHERE session_id = OLD.id;
+         END;",
+    )
+    .map_err(|e| format!("failed ensuring session cleanup: {e}"))?;
+
     // Seed built-in default DeepChat agent if none exists.
     let now = now_ms();
     let _ = conn.execute(

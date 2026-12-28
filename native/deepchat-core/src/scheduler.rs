@@ -270,7 +270,11 @@ impl CronSchedulerService {
             })?;
 
         let mut dispatched = 0usize;
+        let mut woken = std::collections::HashSet::new();
         for (trigger_id, kind, session_id, prompt) in due_ids {
+            if kind == "wakeup" && !woken.insert(session_id.clone()) {
+                continue;
+            }
             if self.claim_and_dispatch_trigger(&trigger_id, &kind, &session_id, &prompt, now)? {
                 dispatched += 1;
             }
@@ -286,14 +290,17 @@ impl CronSchedulerService {
         prompt: &str,
         now: i64,
     ) -> Result<bool, String> {
+        if kind == "wakeup" && self.sessions.has_active_run(session_id) {
+            return Ok(false);
+        }
         let claimed = with_main_db(&self.storage, &self.main_db_handle, |conn| {
             ensure_scheduled_triggers_table(conn)?;
             let changed = conn
                 .execute(
                     "UPDATE scheduled_triggers
                      SET status = 'dispatched', dispatched_at = ?1, updated_at = ?1
-                     WHERE id = ?2 AND status = 'pending'",
-                    params![now, trigger_id],
+                     WHERE id = ?2 AND kind = ?3 AND session_id = ?4 AND status = 'pending'",
+                    params![now, trigger_id, kind, session_id],
                 )
                 .map_err(|e| e.to_string())?;
             Ok(changed == 1)
@@ -306,59 +313,72 @@ impl CronSchedulerService {
         let mut final_status = "completed";
         let mut err_msg: Option<String> = None;
 
-        if kind == "wakeup" && !session_id.is_empty() {
-            let wake_text = if prompt.trim().is_empty() {
+        if kind == "wakeup" {
+            let text = if prompt.trim().is_empty() {
                 format!("[Scheduled wakeup {trigger_id}]")
             } else {
                 prompt.trim().to_string()
             };
-            let sess_ready = self
-                .sessions
-                .get_session(session_id)
-                .ok()
-                .flatten()
-                .is_some_and(|s| {
-                    !s["providerId"].as_str().unwrap_or("").is_empty()
+            let delivery = match self.sessions.get_session(session_id) {
+                Ok(Some(s))
+                    if !s["providerId"].as_str().unwrap_or("").is_empty()
                         && !s["modelId"].as_str().unwrap_or("").is_empty()
-                })
-                && tokio::runtime::Handle::try_current().is_ok();
-            if sess_ready {
-                match self
-                    .chat
-                    .send_message(session_id, &json!({ "text": wake_text }), Vec::new())
+                        && tokio::runtime::Handle::try_current().is_ok() =>
                 {
-                    Ok(sent) => {
-                        run_id = sent
-                            .get("requestId")
-                            .and_then(Value::as_str)
-                            .map(String::from);
-                    }
-                    Err(e) => {
-                        final_status = "failed";
-                        err_msg = Some(e);
-                    }
+                    self.chat.send_wakeup(session_id, &text)
                 }
-            } else if self.sessions.get_session(session_id).ok().flatten().is_some() {
-                let _ = self.sessions.append_message(
-                    session_id,
-                    "user",
-                    &json!({ "text": wake_text }).to_string(),
-                    "sent",
-                    &json!({ "wakeupId": trigger_id }),
-                );
+                Ok(Some(_)) => self
+                    .sessions
+                    .append_message(
+                        session_id,
+                        "user",
+                        &json!({ "text": text }).to_string(),
+                        "sent",
+                        &json!({ "wakeupId": trigger_id }),
+                    )
+                    .map(Some),
+                Ok(None) => Err("Wakeup session no longer exists".into()),
+                Err(e) => Err(e),
+            };
+            match delivery {
+                Ok(Some(sent)) => run_id = sent["requestId"].as_str().map(String::from),
+                Ok(None) => {
+                    with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        conn.execute(
+                            "UPDATE scheduled_triggers SET status = 'pending', dispatched_at = NULL
+                             WHERE id = ?1 AND session_id = ?2 AND status = 'dispatched'",
+                            params![trigger_id, session_id],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        Ok(())
+                    })?;
+                    return Ok(false);
+                }
+                Err(e) => {
+                    final_status = "failed";
+                    err_msg = Some(e);
+                }
             }
         }
 
         let done_at = now_ms();
-        let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let _ = conn.execute(
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            conn.execute(
                 "UPDATE scheduled_triggers
                  SET status = ?1, completed_at = ?2, run_id = ?3, error = ?4, updated_at = ?2
-                 WHERE id = ?5",
-                params![final_status, done_at, run_id, err_msg, trigger_id],
-            );
+                 WHERE id = ?5 AND session_id = ?6 AND status = 'dispatched'",
+                params![
+                    final_status,
+                    done_at,
+                    run_id,
+                    err_msg,
+                    trigger_id,
+                    session_id
+                ],
+            )
+            .map_err(|e| e.to_string())?;
             Ok(())
-        });
+        })?;
 
         if let Some(ctx) = self.ctx.get() {
             let ev_name = if kind == "wakeup" {
@@ -378,7 +398,7 @@ impl CronSchedulerService {
                 }),
             );
         }
-        Ok(true)
+        Ok(final_status == "completed")
     }
 
     // === T06: Built-in `schedule`, `wait`, `wakeup` tools ===
@@ -634,11 +654,11 @@ impl CronSchedulerService {
             "list" => self.list_scheduled_triggers("wait", session_id),
             "get" => {
                 let id = wait_id_opt.ok_or_else(|| "wait get requires waitId".to_string())?;
-                self.get_scheduled_trigger("wait", id)
+                self.get_scheduled_trigger("wait", id, session_id)
             }
             "cancel" => {
                 let id = wait_id_opt.ok_or_else(|| "wait cancel requires waitId".to_string())?;
-                self.cancel_scheduled_trigger("wait", id)
+                self.cancel_scheduled_trigger("wait", id, session_id)
             }
             "create" => {
                 let now = now_ms();
@@ -692,7 +712,7 @@ impl CronSchedulerService {
                             reason,
                             now_ms(),
                         )?;
-                        let updated = self.get_scheduled_trigger("wait", &id)?;
+                        let updated = self.get_scheduled_trigger("wait", &id, session_id)?;
                         return Ok(json!({
                             "ok": true,
                             "waitId": id,
@@ -738,23 +758,22 @@ impl CronSchedulerService {
             "list" => self.list_scheduled_triggers("wakeup", session_id),
             "get" => {
                 let id = wakeup_id_opt.ok_or_else(|| "wakeup get requires wakeupId".to_string())?;
-                self.get_scheduled_trigger("wakeup", id)
+                self.get_scheduled_trigger("wakeup", id, session_id)
             }
             "cancel" => {
                 let id =
                     wakeup_id_opt.ok_or_else(|| "wakeup cancel requires wakeupId".to_string())?;
-                self.cancel_scheduled_trigger("wakeup", id)
+                self.cancel_scheduled_trigger("wakeup", id, session_id)
             }
             "trigger" => {
                 let id =
                     wakeup_id_opt.ok_or_else(|| "wakeup trigger requires wakeupId".to_string())?;
-                let existing = self.get_scheduled_trigger("wakeup", id)?;
+                let existing = self.get_scheduled_trigger("wakeup", id, session_id)?;
                 let trig = &existing["trigger"];
-                let target_sid = trig["sessionId"].as_str().unwrap_or(session_id);
                 let prompt = trig["prompt"].as_str().unwrap_or("");
                 let fired =
-                    self.claim_and_dispatch_trigger(id, "wakeup", target_sid, prompt, now_ms())?;
-                let updated = self.get_scheduled_trigger("wakeup", id)?;
+                    self.claim_and_dispatch_trigger(id, "wakeup", session_id, prompt, now_ms())?;
+                let updated = self.get_scheduled_trigger("wakeup", id, session_id)?;
                 Ok(json!({
                     "ok": true,
                     "wakeupId": id,
@@ -870,44 +889,34 @@ impl CronSchedulerService {
     fn list_scheduled_triggers(&self, kind: &str, session_id: &str) -> Result<Value, String> {
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             ensure_scheduled_triggers_table(conn)?;
-            let mut stmt = if session_id.trim().is_empty() {
-                conn.prepare(
-                    "SELECT id, kind, session_id, workspace, timezone, trigger_at, prompt, status,
-                            dedup_key, dispatched_at, completed_at, run_id, error, created_at, updated_at
-                     FROM scheduled_triggers WHERE kind = ?1 ORDER BY trigger_at ASC LIMIT 100",
-                )
-            } else {
-                conn.prepare(
-                    "SELECT id, kind, session_id, workspace, timezone, trigger_at, prompt, status,
-                            dedup_key, dispatched_at, completed_at, run_id, error, created_at, updated_at
-                     FROM scheduled_triggers WHERE kind = ?1 AND session_id = ?2 ORDER BY trigger_at ASC LIMIT 100",
-                )
-            }
-            .map_err(|e| e.to_string())?;
-            let items: Vec<Value> = if session_id.trim().is_empty() {
-                stmt.query_map(params![kind], row_to_scheduled_trigger_json)
-                    .map_err(|e| e.to_string())?
-                    .flatten()
-                    .collect()
-            } else {
-                stmt.query_map(params![kind, session_id], row_to_scheduled_trigger_json)
-                    .map_err(|e| e.to_string())?
-                    .flatten()
-                    .collect()
-            };
+            let mut stmt = conn.prepare(
+                "SELECT id, kind, session_id, workspace, timezone, trigger_at, prompt, status,
+                        dedup_key, dispatched_at, completed_at, run_id, error, created_at, updated_at
+                 FROM scheduled_triggers WHERE kind = ?1 AND session_id = ?2 ORDER BY trigger_at ASC LIMIT 100",
+            ).map_err(|e| e.to_string())?;
+            let items: Vec<Value> = stmt
+                .query_map(params![kind, session_id], row_to_scheduled_trigger_json)
+                .map_err(|e| e.to_string())?
+                .collect::<Result<_, _>>()
+                .map_err(|e| e.to_string())?;
             Ok(json!({ "ok": true, "triggers": items }))
         })
     }
 
-    fn get_scheduled_trigger(&self, kind: &str, id: &str) -> Result<Value, String> {
+    fn get_scheduled_trigger(
+        &self,
+        kind: &str,
+        id: &str,
+        session_id: &str,
+    ) -> Result<Value, String> {
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             ensure_scheduled_triggers_table(conn)?;
             let item = conn
                 .query_row(
                     "SELECT id, kind, session_id, workspace, timezone, trigger_at, prompt, status,
                             dedup_key, dispatched_at, completed_at, run_id, error, created_at, updated_at
-                     FROM scheduled_triggers WHERE id = ?1 AND kind = ?2",
-                    params![id, kind],
+                     FROM scheduled_triggers WHERE id = ?1 AND kind = ?2 AND session_id = ?3",
+                    params![id, kind, session_id],
                     row_to_scheduled_trigger_json,
                 )
                 .optional()
@@ -917,23 +926,28 @@ impl CronSchedulerService {
         })
     }
 
-    fn cancel_scheduled_trigger(&self, kind: &str, id: &str) -> Result<Value, String> {
+    fn cancel_scheduled_trigger(
+        &self,
+        kind: &str,
+        id: &str,
+        session_id: &str,
+    ) -> Result<Value, String> {
         let now = now_ms();
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             ensure_scheduled_triggers_table(conn)?;
             let changed = conn
                 .execute(
                     "UPDATE scheduled_triggers SET status = 'cancelled', updated_at = ?1
-                     WHERE id = ?2 AND kind = ?3 AND status = 'pending'",
-                    params![now, id, kind],
+                     WHERE id = ?2 AND kind = ?3 AND session_id = ?4 AND status = 'pending'",
+                    params![now, id, kind, session_id],
                 )
                 .map_err(|e| e.to_string())?;
             let item = conn
                 .query_row(
                     "SELECT id, kind, session_id, workspace, timezone, trigger_at, prompt, status,
                             dedup_key, dispatched_at, completed_at, run_id, error, created_at, updated_at
-                     FROM scheduled_triggers WHERE id = ?1 AND kind = ?2",
-                    params![id, kind],
+                     FROM scheduled_triggers WHERE id = ?1 AND kind = ?2 AND session_id = ?3",
+                    params![id, kind, session_id],
                     row_to_scheduled_trigger_json,
                 )
                 .optional()
@@ -1055,42 +1069,25 @@ impl CronSchedulerService {
 
         let (provider_id, model_id) = self.resolve_execution_model(&agent_id);
 
-        let sid = if session_mode == "reuse_session" {
-            if let Some(ref existing_id) = reuse_sid {
-                if self.sessions.get_session(existing_id)?.is_some() {
-                    existing_id.clone()
-                } else {
-                    let s = self.sessions.create_session(
-                        &agent_id,
-                        &format!("Cron: {job_name}"),
-                        None,
-                        &provider_id,
-                        &model_id,
-                        false,
-                    )?;
-                    s["id"].as_str().unwrap_or("").to_string()
-                }
-            } else {
-                let s = self.sessions.create_session(
-                    &agent_id,
-                    &format!("Cron: {job_name}"),
-                    None,
-                    &provider_id,
-                    &model_id,
-                    false,
-                )?;
-                s["id"].as_str().unwrap_or("").to_string()
-            }
+        let workspace = job_opt
+            .as_ref()
+            .and_then(|job| job.pointer("/agentSnapshot/workspace"))
+            .and_then(Value::as_str);
+        let existing = reuse_sid.filter(|_| session_mode == "reuse_session");
+        let sid = if let Some(id) = existing
+            && self.sessions.get_session(&id)?.is_some()
+        {
+            id
         } else {
-            let s = self.sessions.create_session(
+            let session = self.sessions.create_session(
                 &agent_id,
                 &format!("Cron: {job_name}"),
-                None,
+                workspace,
                 &provider_id,
                 &model_id,
                 false,
             )?;
-            s["id"].as_str().unwrap_or("").to_string()
+            session["id"].as_str().unwrap_or("").to_string()
         };
 
         if let Some(ref sys_prompt) = sys_instruction {
@@ -1775,7 +1772,7 @@ impl CronSchedulerService {
     }
 }
 
-fn ensure_scheduled_triggers_table(conn: &rusqlite::Connection) -> Result<(), String> {
+pub(crate) fn ensure_scheduled_triggers_table(conn: &rusqlite::Connection) -> Result<(), String> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS scheduled_triggers (
             id TEXT PRIMARY KEY,
@@ -2361,6 +2358,14 @@ mod tests {
         assert_eq!(first_fire, 1);
         let second_fire = sched.reconcile_due_jobs(due_ts + 1_000).unwrap();
         assert_eq!(second_fire, 0);
+        let workspace = with_main_db(&sched.storage, &sched.main_db_handle, |conn| {
+            conn.query_row(
+                "SELECT s.project_dir FROM cron_job_runs r JOIN new_sessions s ON r.session_id = s.id
+                 WHERE r.job_id = ?1",
+                params![job_id], |r| r.get::<_, String>(0),
+            ).map_err(|e| e.to_string())
+        }).unwrap();
+        assert_eq!(workspace, "/tmp/ws");
 
         // Cancel disables the job cleanly
         let cancelled = sched
@@ -2380,6 +2385,18 @@ mod tests {
             .await
             .unwrap();
         let wait_id = w1["waitId"].as_str().unwrap().to_string();
+        for action in ["get", "cancel"] {
+            assert!(
+                sched
+                    .execute_wait_tool(
+                        "other-session",
+                        None,
+                        &json!({"action":action,"waitId":wait_id}),
+                    )
+                    .await
+                    .is_err()
+            );
+        }
         let w1_dup = sched
             .execute_wait_tool(
                 &sid,
@@ -2419,11 +2436,83 @@ mod tests {
             .unwrap();
         assert_eq!(fetched["trigger"]["status"], "pending");
 
+        for action in ["get", "cancel", "trigger"] {
+            assert!(
+                sched_restarted
+                    .execute_wakeup_tool(
+                        "other-session",
+                        None,
+                        &json!({"action":action,"wakeupId":wakeup_id}),
+                    )
+                    .await
+                    .is_err()
+            );
+        }
+        sessions_restarted.register_active_run("busy", &sid);
+        assert_eq!(
+            sched_restarted
+                .reconcile_due_triggers(trigger_at + 100)
+                .unwrap(),
+            0
+        );
+        sessions_restarted.finish_active_run("busy");
+        sched_restarted
+            .execute_wakeup_tool(
+                &sid,
+                None,
+                &json!({"action":"create","delaySeconds":31,"prompt":"Second wakeup"}),
+            )
+            .await
+            .unwrap();
+
         // Reconciling due wakeup fires exactly once and delivers the wakeup message
-        assert_eq!(sched_restarted.reconcile_due_jobs(trigger_at + 100).unwrap(), 1);
+        assert_eq!(sched_restarted.reconcile_due_triggers(trigger_at + 5000).unwrap(), 1);
         assert_eq!(sched_restarted.reconcile_due_jobs(trigger_at + 200).unwrap(), 0);
         let msgs = sessions_restarted.list_messages(&sid, 20).unwrap();
         assert_eq!(msgs.len(), 1);
         assert!(msgs[0]["content"].as_str().unwrap().contains("Resume task"));
+        assert_eq!(
+            sched_restarted
+                .reconcile_due_triggers(trigger_at + 5000)
+                .unwrap(),
+            1
+        );
+        assert_eq!(sessions_restarted.list_messages(&sid, 20).unwrap().len(), 2);
+        sessions_restarted
+            .save_html_render_panel(&sid, Some("qa-panel"), "QA", "<p>OK</p>", None)
+            .unwrap();
+        sched_restarted
+            .execute_wakeup_tool(
+                &sid,
+                None,
+                &json!({"action":"create","delaySeconds":32,"prompt":"Do not deliver"}),
+            )
+            .await
+            .unwrap();
+        sessions_restarted
+            .handle_route("sessions.delete", &json!({"sessionId":sid}), 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            sessions_restarted
+                .get_html_render_panel(&sid, "qa-panel")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            sched_restarted
+                .reconcile_due_triggers(trigger_at + 10000)
+                .unwrap(),
+            0
+        );
+        assert!(
+            sched_restarted
+                .list_scheduled_triggers("wakeup", &sid)
+                .unwrap()["triggers"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
     }
 }

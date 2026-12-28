@@ -392,14 +392,19 @@ export const SendMessageInputSchema = z.object({
 })
 
 export const ToolInteractionResponseSchema = z.discriminatedUnion('kind', [
-  z.object({
-    kind: z.literal('permission'),
-    granted: z.boolean(),
-    remember: z.literal(true).optional(),
-    optionId: z.string().min(1).optional(),
-    cancelled: z.literal(true).optional(),
-    permissionRequestId: z.string().min(1).optional()
-  }),
+  z
+    .object({
+      kind: z.literal('permission'),
+      granted: z.boolean(),
+      remember: z.literal(true).optional(),
+      optionId: z.string().min(1).optional(),
+      cancelled: z.literal(true).optional(),
+      permissionRequestId: z.string().min(1).optional()
+    })
+    .refine((response) => !response.optionId || !!response.permissionRequestId?.trim(), {
+      path: ['permissionRequestId'],
+      message: 'An explicit ACP option requires its permission request ID'
+    }),
   z.object({
     kind: z.literal('question_option'),
     optionLabel: z.string(),

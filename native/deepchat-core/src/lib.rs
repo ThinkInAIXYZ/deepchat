@@ -4356,6 +4356,12 @@ rl.on('line', (line) => {
           ]
         }
       });
+    } else if (prompt === 'A03_EXPIRE') {
+      // Stay silent even after the client sends its timeout reply.
+      send({ jsonrpc: '2.0', id: 74, method: 'session/request_permission', params: {
+        sessionId: sid, toolCall: {toolCallId: 'acp_tc_allow', title: 'Read', kind: 'read'},
+        options: [{optionId: 'allow_once', kind: 'allow_once', name: 'Allow'}]
+      } });
     } else if (prompt === 'A03_PERM_STOP') {
       pendingPerm.set('73', () => {
         send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'cancelled' } });
@@ -4736,6 +4742,19 @@ rl.on('line', (line) => {
         }), 1).await.unwrap();
         assert_eq!(stale["resumed"], false);
 
+        let unbound = core
+            .handle_route(
+                "chat.respondToolInteraction",
+                &json!({
+                    "sessionId": sid, "messageId": "previous-turn", "toolCallId": "acp_tc_allow",
+                    "response": {"kind":"permission", "granted":true, "optionId":"allow_once"}
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(unbound["resumed"], false);
+
         let ans_71 = core
             .handle_route(
                 "chat.respondToolInteraction",
@@ -4871,8 +4890,55 @@ rl.on('line', (line) => {
         let r73 = find_reply(73);
         assert_eq!(r73.pointer("/result/outcome/outcome"), Some(&json!("cancelled")));
 
-        // Verify clean shutdown terminates live ACP child processes
-        core.shutdown_async().await;
+        let acp = Arc::clone(&core.acp);
+        core.chat.set_acp_turn_runner(Arc::new(move |mut req| {
+            let acp = Arc::clone(&acp);
+            req.permission_timeout = Some(std::time::Duration::from_millis(100));
+            Box::pin(async move { acp.run_acp_session_prompt(req).await })
+        }));
+        let expiring = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({
+                    "sessionId":sid, "content":"A03_EXPIRE",
+                }),
+                1,
+            )
+            .await
+            .unwrap();
+        let mid = expiring["messageId"].as_str().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                if events.lock().unwrap().iter().any(|(name, event)| {
+                    name == "chat.stream.updated"
+                        && event["messageId"] == mid
+                        && event["blocks"].as_array().is_some_and(|blocks| {
+                            blocks.iter().any(|b| {
+                                b["extra"]["permissionResolution"] == "cancelled"
+                                    && b["extra"]["needsUserAction"] == false
+                            })
+                        })
+                }) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let waiting = core.sessions.get_message(mid).unwrap().unwrap();
+        assert_eq!(waiting["status"], "pending");
+        let blocks: Vec<Value> =
+            serde_json::from_str(waiting["content"].as_str().unwrap()).unwrap();
+        assert!(
+            blocks
+                .iter()
+                .any(|b| b["extra"]["permissionResolution"] == "cancelled"
+                    && b["extra"]["needsUserAction"] == false)
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(3), core.shutdown_async())
+            .await
+            .expect("shutdown must cancel the silent prompt before locking the session");
     }
 
     async fn wait_for_chat_terminal(
@@ -5279,6 +5345,7 @@ rl.on('line', (line) => {
     } : {};
     send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params.sessionId, ...config } });
   } else if (msg.method === 'session/set_config_option') {
+    if (fs.existsSync(logPath + '.delay')) { fs.writeFileSync(logPath + '.started', ''); return; }
     if (msg.params.value === 'invalid') {
       send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Invalid mode value' } });
     } else {
@@ -5327,7 +5394,7 @@ rl.on('line', (line) => {
           }
         }
       });
-      // Push remote config_option_update -> normal
+      // A mode notification after the full config must win on the same connection.
       send({
         jsonrpc: '2.0',
         method: 'session/update',
@@ -5346,6 +5413,8 @@ rl.on('line', (line) => {
           }
         }
       });
+      mode = 'plan';
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'current_mode_update', currentModeId: mode } } });
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'two-ok' } } } });
       send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
     } else if (p === 'CMDS_EMPTY') {
@@ -5577,7 +5646,7 @@ rl.on('line', (line) => {
         assert_eq!(cmds1["commands"][0]["name"], "demo");
         assert_eq!(cmds1["commands"][0]["description"], "Demo command");
 
-        // Send CMDS_TWO -> 2 commands AND remote config_option_update flips mode back to `normal`
+        // Send CMDS_TWO and check the last remote mode notification.
         let sent2 = core
             .handle_route("chat.sendMessage", &json!({ "sessionId": sid, "content": "CMDS_TWO" }), 1)
             .await
@@ -5600,7 +5669,10 @@ rl.on('line', (line) => {
             .handle_route("sessions.getAcpSessionConfigOptions", &json!({ "sessionId": sid }), 1)
             .await
             .unwrap();
-        assert_eq!(cfg_pushed.pointer("/state/options/0/currentValue"), Some(&json!("normal")));
+        assert_eq!(
+            cfg_pushed.pointer("/state/options/0/currentValue"),
+            Some(&json!("plan"))
+        );
 
         // Send CMDS_EMPTY -> 0 commands (replaced cleanly!)
         let sent3 = core
@@ -5644,6 +5716,28 @@ rl.on('line', (line) => {
             .await
             .unwrap();
         core.acp.disconnect_session(&sid).await;
+        std::fs::write(rpc_log.with_extension("jsonl.delay"), "").unwrap();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let mut request =
+            crate::acp::AcpSessionPromptRequest::new(&sid, "qa-rich", &wd, "NEVER_SEND");
+        request.cancel = Some(cancel.clone());
+        let (result, _) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(core.acp.run_acp_session_prompt(request), async {
+                while !rpc_log.with_extension("jsonl.started").exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                cancel.cancel();
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap().stop_reason, "cancelled");
+        assert!(
+            !std::fs::read_to_string(&rpc_log)
+                .unwrap()
+                .contains("NEVER_SEND")
+        );
+        std::fs::remove_file(rpc_log.with_extension("jsonl.delay")).unwrap();
         std::fs::write(rpc_log.with_extension("jsonl.reset"), "").unwrap();
         let blocked = core
             .handle_route(

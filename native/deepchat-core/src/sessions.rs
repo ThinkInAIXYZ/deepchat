@@ -2103,7 +2103,7 @@ impl SessionService {
             "sessions.moveAgentSessions" => {
                 let from_id = input.get("fromAgentId").and_then(Value::as_str).unwrap_or("");
                 let to_id = input.get("toAgentId").and_then(Value::as_str).unwrap_or("");
-                Some(self.handle_move_agent_sessions(from_id, to_id))
+                Some(self.handle_move_agent_sessions(from_id, to_id).await)
             }
             "sessions.deleteAgentSessions" => {
                 let aid = input.get("agentId").and_then(Value::as_str).unwrap_or("");
@@ -4350,7 +4350,11 @@ impl SessionService {
         })
     }
 
-    fn handle_move_agent_sessions(&self, from_id: &str, to_id: &str) -> Result<Value, String> {
+    async fn handle_move_agent_sessions(
+        &self,
+        from_id: &str,
+        to_id: &str,
+    ) -> Result<Value, String> {
         let mut moved = Vec::new();
         let mut deleted = Vec::new();
         let rows: Vec<(String, bool)> = with_main_db(&self.storage, &self.main_db_handle, |conn| {
@@ -4369,7 +4373,7 @@ impl SessionService {
         let now = now_ms();
         for (sid, is_draft) in rows {
             if is_draft {
-                if self.delete_session_internal(&sid).unwrap_or(false) {
+                if self.delete_session_internal_async(&sid).await? {
                     deleted.push(sid);
                 }
             } else if self.get_session_status(&sid) != "generating" {
@@ -8994,7 +8998,7 @@ fn redact_tape_json_value(val: &Value, depth: usize) -> Value {
     }
 }
 
-fn ensure_html_render_panels_table(conn: &Connection) -> Result<(), String> {
+pub(crate) fn ensure_html_render_panels_table(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS deepchat_html_render_panels (
             panel_id TEXT PRIMARY KEY,

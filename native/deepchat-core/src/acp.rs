@@ -383,8 +383,8 @@ struct AcpAuthRunState {
 }
 
 struct ActiveAuthProcess {
-    stdin_tx: mpsc::UnboundedSender<String>,
-    cancel_tx: Option<oneshot::Sender<()>>,
+    stdin_tx: Option<mpsc::UnboundedSender<String>>,
+    cancel: CancellationToken,
 }
 
 #[derive(Debug, Clone)]
@@ -407,6 +407,7 @@ struct PendingAcpElicitation {
 
 /// External Agent Client Protocol (ACP) Runtime, Registry & Auth Governance.
 pub struct AcpService {
+    shutdown_token: CancellationToken,
     storage: Arc<StorageRuntime>,
     main_db_handle: String,
     #[allow(dead_code)]
@@ -444,6 +445,7 @@ impl AcpService {
             infra,
             tools,
             ctx: OnceLock::new(),
+            shutdown_token: CancellationToken::new(),
             challenges: Mutex::new(HashMap::new()),
             auth_runs: Arc::new(Mutex::new(HashMap::new())),
             active_auth_procs: Arc::new(Mutex::new(HashMap::new())),
@@ -1927,6 +1929,7 @@ impl AcpService {
 
     /// Terminates all live ACP subprocesses cleanly (e.g. on application shutdown).
     pub async fn shutdown(&self) {
+        self.shutdown_token.cancel();
         let all_elicitations: Vec<PendingAcpElicitation> = self
             .elicitations
             .lock()
@@ -2197,7 +2200,7 @@ impl AcpService {
             cmd.process_group(0);
         }
 
-        let mut child = cmd.spawn().map_err(|e| {
+        let mut child = cmd.kill_on_drop(true).spawn().map_err(|e| {
             AcpConnectError::Other(format!(
                 "Failed spawning ACP agent `{agent_id}` (`{}`): {e}",
                 spec.program
@@ -2825,6 +2828,17 @@ impl AcpService {
         config_id: &str,
         value: Value,
     ) -> Result<Value, String> {
+        self.set_config_option(local_session_id, config_id, value, None)
+            .await
+    }
+
+    async fn set_config_option(
+        &self,
+        local_session_id: &str,
+        config_id: &str,
+        value: Value,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Value, String> {
         let sid = local_session_id.trim();
         let cid = config_id.trim();
         if sid.is_empty() || cid.is_empty() {
@@ -2870,7 +2884,7 @@ impl AcpService {
         let require_local = self.local_session_exists_in_db(sid);
 
         let (sess_arc, _, _) = self
-            .ensure_live_session_for_prompt(sid, &agent_id, &resolved_wd, None, require_local)
+            .ensure_live_session_for_prompt(sid, &agent_id, &resolved_wd, cancel, require_local)
             .await
             .map_err(|e| e.into_message())?;
 
@@ -2932,7 +2946,7 @@ impl AcpService {
                     reader,
                     rpc_id,
                     DEFAULT_SESSION_TIMEOUT,
-                    None,
+                    cancel,
                     sid,
                     &remote_sid,
                     &agent_id,
@@ -2960,7 +2974,10 @@ impl AcpService {
                     Err(rpc_err) => {
                         if matches!(
                             rpc_err,
-                            AcpRpcError::Eof | AcpRpcError::Io(_) | AcpRpcError::Timeout(_)
+                            AcpRpcError::Eof
+                                | AcpRpcError::Io(_)
+                                | AcpRpcError::Timeout(_)
+                                | AcpRpcError::Cancelled
                         ) {
                             evict_dead = true;
                         }
@@ -3194,8 +3211,27 @@ impl AcpService {
     /// configOptions, bridges permissions & elicitations, and returns a structured outcome.
     pub async fn run_acp_session_prompt(
         &self,
-        req: AcpSessionPromptRequest,
+        mut req: AcpSessionPromptRequest,
     ) -> Result<AcpPromptOutcome, String> {
+        let cancel = req
+            .cancel
+            .as_ref()
+            .map(CancellationToken::child_token)
+            .unwrap_or_default();
+        req.cancel = Some(cancel.clone());
+        let prompt = self.run_prompt(req);
+        tokio::pin!(prompt);
+        tokio::select! {
+            biased;
+            _ = self.shutdown_token.cancelled() => {
+                cancel.cancel();
+                prompt.await
+            }
+            result = &mut prompt => result,
+        }
+    }
+
+    async fn run_prompt(&self, req: AcpSessionPromptRequest) -> Result<AcpPromptOutcome, String> {
         let local_session_id = req.local_session_id.trim().to_string();
         if local_session_id.is_empty() {
             return Err("ACP prompt requires a non-empty local_session_id".into());
@@ -3271,8 +3307,28 @@ impl AcpService {
                 let id = mode_option(&cached_state)
                     .and_then(|opt| opt["id"].as_str())
                     .ok_or("Missing ACP mode option ID")?;
-                self.set_session_config_option(&local_session_id, id, json!(expected))
-                    .await?;
+                let restored = self
+                    .set_config_option(&local_session_id, id, json!(expected), req.cancel.as_ref())
+                    .await;
+                let cancelled = req
+                    .cancel
+                    .as_ref()
+                    .is_some_and(CancellationToken::is_cancelled);
+                let confirmed = restored
+                    .as_ref()
+                    .ok()
+                    .and_then(mode_option)
+                    .and_then(|opt| opt["currentValue"].as_str())
+                    == Some(expected);
+                if cancelled || !confirmed {
+                    self.disconnect_session(&local_session_id).await;
+                    if !cancelled {
+                        restored?;
+                        return Err(
+                            "ACP did not confirm the restored mode. No prompt was sent.".into()
+                        );
+                    }
+                }
             }
         }
 
@@ -3290,7 +3346,6 @@ impl AcpService {
         let mut ext_notifications: Vec<(String, Value)> = Vec::new();
         let mut pending_commands_update: Option<Vec<Value>> = None;
         let mut pending_config_update: Option<Value> = None;
-        let mut pending_mode_update: Option<String> = None;
         let mut evict_dead = false;
 
         let outcome = {
@@ -3372,6 +3427,11 @@ impl AcpService {
                             Some(&self.mismatched_session_notifications),
                             |method, params| {
                                 if method == "elicitation/complete" {
+                                    if params.get("sessionId").is_some()
+                                        && !matches_remote_session_id(params, &remote_sid)
+                                    {
+                                        return;
+                                    }
                                     if let Some(eid) = params
                                         .get("elicitationId")
                                         .and_then(Value::as_str)
@@ -3512,13 +3572,16 @@ impl AcpService {
                                                 .map(str::trim)
                                                 .filter(|s| !s.is_empty())
                                             {
-                                                pending_mode_update = Some(mid.to_string());
                                                 self.apply_current_mode_update(
                                                     &local_session_id,
                                                     &agent_id,
                                                     &workdir,
                                                     mid,
                                                 );
+                                                pending_config_update =
+                                                    Some(self.get_session_config_state(
+                                                        &local_session_id,
+                                                    ));
                                             }
                                         }
                                         _ => {}
@@ -3542,14 +3605,6 @@ impl AcpService {
                 }
                 if let Some(cs) = pending_config_update {
                     sess.config_state = Some(cs);
-                } else if let Some(mid) = pending_mode_update {
-                    let next = sess
-                        .config_state
-                        .as_ref()
-                        .map(|cur| update_config_state_mode_value(cur, &mid));
-                    if let Some(cs) = next {
-                        sess.config_state = Some(cs);
-                    }
                 }
 
                 match &rpc_res {
@@ -4002,17 +4057,17 @@ impl AcpService {
                     );
                 }
 
-                let page_entries = if let Some(arr) = res_val
+                let page_entries = if let Some(entries) = res_val
                     .get("entries")
                     .or_else(|| res_val.get("messages"))
                     .or_else(|| res_val.get("items"))
-                    .and_then(Value::as_array)
                 {
+                    let Some(arr) = entries.as_array() else {
+                        break Err("ACP history page entries must be an array".into());
+                    };
                     normalize_history_entries(arr, all_entries.len())?
                 } else if !replay_updates.is_empty() {
                     build_history_entries_from_replay(&replay_updates, all_entries.len())
-                } else if res_val.is_object() {
-                    Vec::new()
                 } else {
                     break Err("ACP history response had invalid payload format".into());
                 };
@@ -4505,8 +4560,8 @@ impl AcpService {
                 let run_id = input.get("runId").and_then(Value::as_str).unwrap_or("");
                 let data = input.get("data").and_then(Value::as_str).unwrap_or("");
                 if let Ok(g) = self.active_auth_procs.lock() {
-                    if let Some(proc) = g.get(run_id) {
-                        let _ = proc.stdin_tx.send(data.to_string());
+                    if let Some(tx) = g.get(run_id).and_then(|p| p.stdin_tx.as_ref()) {
+                        let _ = tx.send(data.to_string());
                     }
                 }
                 Some(Ok(json!({ "sent": true })))
@@ -4514,16 +4569,13 @@ impl AcpService {
             "acpAuth.cancel" => {
                 let run_id = input.get("runId").and_then(Value::as_str).unwrap_or("");
                 let mut cancelled = false;
-                if let Ok(mut g) = self.active_auth_procs.lock() {
-                    if let Some(mut proc) = g.remove(run_id) {
-                        if let Some(tx) = proc.cancel_tx.take() {
-                            let _ = tx.send(());
-                        }
-                        cancelled = true;
-                    }
-                }
                 if let Ok(mut g) = self.auth_runs.lock() {
-                    if let Some(run) = g.get_mut(run_id) {
+                    if let Some(run) = g.get_mut(run_id).filter(|r| r.state == "running") {
+                        if let Ok(mut procs) = self.active_auth_procs.lock() {
+                            if let Some(proc) = procs.remove(run_id) {
+                                proc.cancel.cancel();
+                            }
+                        }
                         let ver = self.next_auth_version();
                         run.state = "cancelled".into();
                         run.version = ver;
@@ -5544,6 +5596,17 @@ impl AcpService {
 
         // === Protocol auth method (`type == "agent"`): send real ACP `authenticate` JSON-RPC ===
         if method_type == "agent" {
+            let cancel = self.shutdown_token.child_token();
+            self.active_auth_procs
+                .lock()
+                .map_err(|e| e.to_string())?
+                .insert(
+                    run_id.clone(),
+                    ActiveAuthProcess {
+                        stdin_tx: None,
+                        cancel: cancel.clone(),
+                    },
+                );
             let ver = self.next_auth_version();
             if let Ok(mut g) = self.auth_runs.lock() {
                 g.insert(
@@ -5571,7 +5634,7 @@ impl AcpService {
 
             let auth_probe_sid = format!("acp-auth-exec-{}", uuid::Uuid::new_v4());
             let (final_state, final_err) = match self
-                .spawn_and_initialize(&auth_probe_sid, &agent_id, &workdir, None)
+                .spawn_and_initialize(&auth_probe_sid, &agent_id, &workdir, Some(&cancel))
                 .await
             {
                 Ok((
@@ -5598,7 +5661,7 @@ impl AcpService {
                                 &mut reader,
                                 next_id,
                                 DEFAULT_SESSION_TIMEOUT,
-                                None,
+                                Some(&cancel),
                                 &auth_probe_sid,
                                 "",
                                 &agent_id,
@@ -5639,9 +5702,17 @@ impl AcpService {
                 Err(err) => ("failed".to_string(), Some(err.into_message())),
             };
 
+            if let Ok(mut procs) = self.active_auth_procs.lock() {
+                procs.remove(&run_id);
+            }
             let end_ver = self.next_auth_version();
             if let Ok(mut g) = self.auth_runs.lock() {
                 if let Some(r) = g.get_mut(&run_id) {
+                    if r.state == "cancelled" {
+                        return Ok(json!({
+                            "challengeId": cid, "runId": run_id, "state": "cancelled", "version": r.version
+                        }));
+                    }
                     r.state = final_state.clone();
                     r.error = final_err.clone();
                     r.version = end_ver;
@@ -5778,7 +5849,7 @@ impl AcpService {
         let child_stdout = child.stdout.take();
         let child_stderr = child.stderr.take();
         let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
-        let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
+        let cancel = self.shutdown_token.child_token();
 
         let ver = self.next_auth_version();
         if let Ok(mut g) = self.auth_runs.lock() {
@@ -5799,8 +5870,8 @@ impl AcpService {
             g.insert(
                 run_id.clone(),
                 ActiveAuthProcess {
-                    stdin_tx,
-                    cancel_tx: Some(cancel_tx),
+                    stdin_tx: Some(stdin_tx),
+                    cancel: cancel.clone(),
                 },
             );
         }
@@ -5877,7 +5948,7 @@ impl AcpService {
 
         tokio::spawn(async move {
             let (final_state, final_err) = tokio::select! {
-                _ = &mut cancel_rx => {
+                _ = cancel.cancelled() => {
                     let _ = child.kill().await;
                     let _ = child.wait().await;
                     ("cancelled".to_string(), None)
@@ -5899,6 +5970,9 @@ impl AcpService {
             let next_ver = next_monotonic_ms(&clock_arc);
             if let Ok(mut g) = runs_arc.lock() {
                 if let Some(r) = g.get_mut(&run_id_owned) {
+                    if r.state == "cancelled" {
+                        return;
+                    }
                     r.state = final_state.clone();
                     r.error = final_err.clone();
                     r.version = next_ver;
@@ -9480,32 +9554,38 @@ async fn exchange_acp_rpc(
     // A12: Scoped strictly to THIS single RPC / turn exchange (reclaimed when turn ends,
     // is cancelled, times out, or reconnects!).
     let mut turn_handled_server_req_ids: HashSet<String> = HashSet::new();
+    use futures_util::{StreamExt, stream::FuturesUnordered};
+    let mut elicitations = FuturesUnordered::new();
     let mut deadline = tokio::time::Instant::now() + timeout;
+    let mut line = Vec::new();
+    let no_cancel = CancellationToken::new();
+    let cancel_token = cancel.unwrap_or(&no_cancel);
     loop {
-        let mut line = String::new();
-        let read_outcome = if let Some(tok) = cancel {
-            tokio::select! {
-                biased;
-                _ = tok.cancelled() => return Err(AcpRpcError::Cancelled),
-                res = tokio::time::timeout_at(deadline, reader.read_line(&mut line)) => res,
+        // Keep reading notifications while a human is answering. read_until preserves a
+        // partial line if the answer becomes ready in the middle of a UTF-8 sequence.
+        let waiting = !elicitations.is_empty();
+        let start = tokio::time::Instant::now();
+        let read_outcome = tokio::select! {
+            biased;
+            _ = cancel_token.cancelled() => return Err(AcpRpcError::Cancelled),
+            Some(reply) = elicitations.next(), if waiting => {
+                deadline += start.elapsed();
+                send_acp_line(stdin, &reply).await.map_err(AcpRpcError::Io)?;
+                continue;
             }
-        } else {
-            tokio::time::timeout_at(deadline, reader.read_line(&mut line)).await
+            _ = tokio::time::sleep_until(deadline), if !waiting => return Err(AcpRpcError::Timeout(expected_id)),
+            res = reader.read_until(b'\n', &mut line) => res,
         };
-
-        let n = match read_outcome {
-            Ok(Ok(n)) => n,
-            Ok(Err(e)) => return Err(AcpRpcError::Io(format!("ACP stdio read failed: {e}"))),
-            Err(_) => return Err(AcpRpcError::Timeout(expected_id)),
-        };
+        if waiting {
+            deadline += start.elapsed();
+        }
+        let n = read_outcome.map_err(|e| AcpRpcError::Io(format!("ACP stdio read failed: {e}")))?;
         if n == 0 {
             return Err(AcpRpcError::Eof);
         }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+        let msg = serde_json::from_slice::<Value>(&line);
+        line.clear();
+        let Ok(msg) = msg else {
             continue;
         };
 
@@ -9583,34 +9663,21 @@ async fn exchange_acp_rpc(
                             params: params.clone(),
                         };
                         let fut = cb(req_obj);
-                        let outcome = if let Some(tok) = cancel {
-                            tokio::select! {
-                                biased;
-                                _ = tok.cancelled() => Ok(json!({ "action": "cancel" })),
-                                res = tokio::time::timeout(permission_timeout, fut) => {
-                                    res.unwrap_or_else(|_| Ok(json!({ "action": "cancel" })))
-                                }
+                        let id = req_id.clone();
+                        elicitations.push(async move {
+                            match tokio::time::timeout(permission_timeout, fut).await {
+                                Ok(Err((code, message))) => json!({
+                                    "jsonrpc": "2.0", "id": id,
+                                    "error": { "code": code, "message": message }
+                                }),
+                                result => json!({
+                                    "jsonrpc": "2.0", "id": id,
+                                    "result": result.ok().and_then(Result::ok)
+                                        .unwrap_or_else(|| json!({ "action": "cancel" }))
+                                }),
                             }
-                        } else {
-                            tokio::time::timeout(permission_timeout, fut)
-                                .await
-                                .unwrap_or_else(|_| Ok(json!({ "action": "cancel" })))
-                        };
-                        match outcome {
-                            Ok(result_val) => json!({
-                                "jsonrpc": "2.0",
-                                "id": req_id,
-                                "result": result_val,
-                            }),
-                            Err((code, message)) => json!({
-                                "jsonrpc": "2.0",
-                                "id": req_id,
-                                "error": {
-                                    "code": code,
-                                    "message": message,
-                                }
-                            }),
-                        }
+                        });
+                        continue;
                     } else {
                         // During replay / non-interactive probes, cancel cleanly instead of -32601!
                         json!({
@@ -10494,6 +10561,11 @@ rl.on('line', (line) => {
           }
         });
       }
+    } else if (mode === 'malformed') {
+      const result = cursor ? { entries: 'invalid' } : {
+        entries: [{ id: 'e1', role: 'user', text: 'page 1' }], nextCursor: 'page-2'
+      };
+      send({ jsonrpc: '2.0', id: msg.id, result });
     } else if (mode === 'truncated') {
       if (!cursor) {
         send({
@@ -10530,6 +10602,7 @@ rl.on('line', (line) => {
         );
         for (id, mode) in [
             ("qa-hist-2p", "two_pages"),
+            ("qa-hist-malformed", "malformed"),
             ("qa-hist-trunc", "truncated"),
             ("qa-hist-trunc-flag", "truncated_flag"),
             ("qa-hist-empty", "empty"),
@@ -10662,6 +10735,23 @@ rl.on('line', (line) => {
         })
         .unwrap();
         assert_eq!(total_after_dedup, 4);
+
+        h.acp
+            .run_acp_session_prompt(AcpSessionPromptRequest::new(
+                "sess-bad-page",
+                "qa-hist-malformed",
+                &wd,
+                "hi",
+            ))
+            .await
+            .unwrap();
+        assert!(
+            h.acp
+                .import_remote_history("sess-bad-page")
+                .await
+                .unwrap_err()
+                .contains("array")
+        );
 
         // 4. Truncated / failed page 2 MUST NOT mark complete and MUST NOT import!
         h.acp
@@ -11521,7 +11611,7 @@ rl.on('line', (line) => {
     send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'rem-a15' } });
   } else if (msg.method === 'session/prompt') {
     const p = msg.params?.prompt?.[0]?.text ?? '';
-    if (p === 'ELICIT') {
+    if (p === 'ELICIT' || p === 'COMPLETE') {
       waiters.set('81', (reply) => {
         const res = reply.result ?? {};
         const txt = `elicit:${res.action}:${res.content?.username ?? ''}`;
@@ -11535,6 +11625,7 @@ rl.on('line', (line) => {
         params: {
           sessionId: 'rem-a15',
           mode: 'form',
+          elicitationId: 'form-81',
           message: 'Enter your username',
           requestedSchema: {
             type: 'object',
@@ -11545,6 +11636,9 @@ rl.on('line', (line) => {
           }
         }
       });
+      if (p === 'COMPLETE') {
+        send({ jsonrpc: '2.0', method: 'elicitation/complete', params: { sessionId: 'rem-a15', elicitationId: 'form-81' } });
+      }
     } else if (p === 'PERM') {
       waiters.set('82', (reply) => {
         const out = reply.result?.outcome?.outcome ?? '';
@@ -11570,6 +11664,21 @@ rl.on('line', (line) => {
         let wd = h.workdir.display().to_string();
 
         let acp_arc = Arc::new(h.acp);
+
+        let completed = tokio::time::timeout(
+            Duration::from_secs(3),
+            acp_arc.run_acp_session_prompt(AcpSessionPromptRequest::new(
+                "sess-early",
+                "qa-a15",
+                &wd,
+                "COMPLETE",
+            )),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(completed.text, "elicit:cancel:");
+        assert!(acp_arc.elicitations.lock().unwrap().is_empty());
 
         // Helper to wait for pending elicitation and respond
         for (action, content, expected) in [
@@ -11706,7 +11815,12 @@ rl.on('line', (line) => {
     }
   } else if (msg.method === 'authenticate') {
     if (msg.params?.methodId === 'custom-login') {
-      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+      if (fs.existsSync(logPath + '.delay')) {
+        fs.writeFileSync(logPath + '.started', '');
+        setTimeout(() => send({ jsonrpc: '2.0', id: msg.id, result: {} }), 3000);
+      } else {
+        send({ jsonrpc: '2.0', id: msg.id, result: {} });
+      }
     } else {
       send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Invalid auth method' } });
     }
@@ -11793,6 +11907,37 @@ rl.on('line', (line) => {
             e.get("method").and_then(Value::as_str) == Some("authenticate")
                 && e.pointer("/params/methodId").and_then(Value::as_str) == Some("custom-login")
         }));
+
+        std::fs::write(auth_log.with_extension("jsonl.delay"), "").unwrap();
+        let delayed = h.acp.handle_acp_auth_start(cid1, "custom-login");
+        let stop = async {
+            while !auth_log.with_extension("jsonl.started").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let run = h
+                .acp
+                .auth_runs
+                .lock()
+                .unwrap()
+                .values()
+                .find(|r| r.state == "running")
+                .unwrap()
+                .run_id
+                .clone();
+            let res = h
+                .acp
+                .handle_route("acpAuth.cancel", &json!({"runId":run}))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(res["cancelled"], true);
+        };
+        let (result, _) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(delayed, stop)
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap()["state"], "cancelled");
 
         // 4. Agent declaring `authMethods: []` returns empty methods (NEVER `terminal-login`!)
         let insp2 = h

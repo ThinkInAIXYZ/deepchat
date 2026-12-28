@@ -128,6 +128,7 @@ pub struct ChatService {
     llm: Arc<NativeLlmEngine>,
     events: CoreEventSink,
     ctx: RwLock<Option<Arc<CoreRuntimeContext>>>,
+    turn_start: Mutex<()>,
     active_turns: Arc<Mutex<HashMap<String, Arc<ActiveTurn>>>>, // sessionId -> turn
     pending_interactions: Arc<Mutex<HashMap<String, PendingInteractionEntry>>>, // toolCallId -> waiter
     resolved_child_approvals: Arc<Mutex<HashMap<String, Vec<(String, String)>>>>, // sessionId -> [(toolCallId, permReqId)]
@@ -155,6 +156,7 @@ impl ChatService {
             llm,
             events,
             ctx: RwLock::new(None),
+            turn_start: Mutex::new(()),
             active_turns: Arc::new(Mutex::new(HashMap::new())),
             pending_interactions: Arc::new(Mutex::new(HashMap::new())),
             resolved_child_approvals: Arc::new(Mutex::new(HashMap::new())),
@@ -240,8 +242,43 @@ impl ChatService {
         self.send_message_with_options(session_id, raw_content, tools, None, true)
     }
 
+    pub(crate) fn send_wakeup(&self, sid: &str, text: &str) -> Result<Option<Value>, String> {
+        let start = self.turn_start.lock().map_err(|e| e.to_string())?;
+        if self.sessions.has_active_run(sid)
+            || self
+                .active_turns
+                .lock()
+                .map_err(|e| e.to_string())?
+                .contains_key(sid)
+        {
+            return Ok(None);
+        }
+        self.start_turn(start, sid, &json!({ "text": text }), Vec::new(), None, true)
+            .map(Some)
+    }
+
     fn send_message_with_options(
         &self,
+        session_id: &str,
+        raw_content: &Value,
+        provided_tools: Vec<ToolDefinition>,
+        submission_id: Option<String>,
+        append_user_message: bool,
+    ) -> Result<Value, String> {
+        let start = self.turn_start.lock().map_err(|e| e.to_string())?;
+        self.start_turn(
+            start,
+            session_id,
+            raw_content,
+            provided_tools,
+            submission_id,
+            append_user_message,
+        )
+    }
+
+    fn start_turn(
+        &self,
+        start_guard: std::sync::MutexGuard<'_, ()>,
         session_id: &str,
         raw_content: &Value,
         provided_tools: Vec<ToolDefinition>,
@@ -436,6 +473,10 @@ impl ChatService {
                 prev.cancel.cancel();
             }
         }
+
+        // Release only after publication, so a wakeup cannot replace a user turn
+        // inserted while its history was being prepared.
+        drop(start_guard);
 
         // Emit Zod-valid initial snapshot (`chat.stream.updated` + `chat.stream.activity`)
         let revision = Arc::new(AtomicU64::new(0));
@@ -2163,7 +2204,12 @@ impl ChatService {
                             return Ok(None);
                         };
                         if let Some(entry) = g.get(&key) {
-                            if (entry.remember_key.starts_with("acp:") && kind != "permission")
+                            let acp = entry.remember_key.starts_with("acp:");
+                            if (acp && kind != "permission")
+                                || (resp.get("optionId").is_some()
+                                    && (!acp
+                                        || perm_req_id
+                                            != Some(entry.permission_request_id.as_str())))
                                 || perm_req_id.is_some_and(|id| id != entry.permission_request_id)
                                 || (!tc_id.is_empty()
                                     && entry.tool_call_id != tc_id
@@ -3755,7 +3801,8 @@ fn format_acp_tool_output(content: Option<&Value>, raw_output: Option<&Value>) -
     None
 }
 
-struct AcpPendingCleanupGuard {
+struct AcpPendingCleanupGuard<'a> {
+    on_cancel: Box<dyn Fn(Vec<Value>) + Send + 'a>,
     pending: Arc<Mutex<HashMap<String, PendingInteractionEntry>>>,
     pending_key: String,
     stream_state: Arc<Mutex<AcpStreamState>>,
@@ -3763,7 +3810,7 @@ struct AcpPendingCleanupGuard {
     armed: bool,
 }
 
-impl Drop for AcpPendingCleanupGuard {
+impl Drop for AcpPendingCleanupGuard<'_> {
     fn drop(&mut self) {
         if !self.armed {
             return;
@@ -3772,7 +3819,9 @@ impl Drop for AcpPendingCleanupGuard {
             g.remove(&self.pending_key);
         }
         if let Ok(mut st) = self.stream_state.lock() {
-            st.settle_permission_block(&self.action_block_id, "denied", "cancelled", None);
+            let blocks =
+                st.settle_permission_block(&self.action_block_id, "denied", "cancelled", None);
+            (self.on_cancel)(blocks);
         }
     }
 }
@@ -4074,6 +4123,24 @@ async fn await_acp_permission_decision(
     }
 
     let mut guard = AcpPendingCleanupGuard {
+        on_cancel: Box::new(|blocks| {
+            let _ = sessions.update_message_content(
+                message_id,
+                &json!(blocks).to_string(),
+                "pending",
+                None,
+            );
+            emit_stream_snapshot(
+                events,
+                request_id,
+                session_id,
+                message_id,
+                provider_id,
+                model_id,
+                revision,
+                blocks,
+            );
+        }),
         pending: Arc::clone(pending),
         pending_key: pending_key.clone(),
         stream_state: Arc::clone(stream_state),
