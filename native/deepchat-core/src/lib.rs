@@ -243,6 +243,7 @@ impl DeepChatCore {
         ));
         remote.set_ctx(Arc::clone(&ctx));
         remote.set_chat(Arc::clone(&chat));
+        scheduler.set_remote(&remote);
 
         let desktop = Arc::new(DesktopShellService::new(app_version));
         desktop.set_ctx(Arc::clone(&ctx));
@@ -774,6 +775,7 @@ impl DeepChatCore {
 
     /// Starts background daemons (Cron scheduler tick loop + Unix-socket CLI control server wired to full route dispatch).
     pub fn start_background_services(self: &Arc<Self>) {
+        self.remote.start_enabled();
         self.scheduler.start_background_loop();
         let weak_core = Arc::downgrade(self);
         self.cli.set_route_dispatcher(Arc::new(move |route, input| {

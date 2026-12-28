@@ -1,10 +1,13 @@
 import { effect, Scroll, signal, Text, View } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
+import type { CronJobDelivery, CronJobDeliveryReceipt } from '@shared/cronJobs'
+import type { RemoteBindingSummary } from '@shared/types/remote'
 import type { SessionListItem, SessionPageCursor } from '@shared/types/agent-interface'
 import {
   coreStatus,
   createConfigClient,
   createCronJobsClient,
+  createRemoteControlClient,
   createSessionClient,
   offlinePreviewMode
 } from '../../../api'
@@ -34,6 +37,7 @@ interface CronJobRow {
   taskPrompt: string
   sessionMode: 'new_session' | 'reuse_session'
   reuseSessionId: string | null
+  delivery: CronJobDelivery
   enabled: boolean
   status?: string
   nextRunAt?: number | null
@@ -45,6 +49,7 @@ interface CronRunRow {
   scheduledAt: number
   error?: string | null
   outputPreview?: string | null
+  receipts: CronJobDeliveryReceipt[]
 }
 
 interface RunNowFeedback {
@@ -80,6 +85,51 @@ export function CronJobsPage() {
   const draftReuseSessionId = signal<string | null>(null)
   const draftPrompt = signal('')
   const draftEnabled = signal(true)
+  const draftDelivery = signal<CronJobDelivery>({
+    targets: [],
+    suppressSuccessNotification: false,
+    notifyOnFailure: true
+  })
+  const bindings = signal<RemoteBindingSummary[]>([])
+  const bindingError = signal('')
+  const loadingBindings = signal(false)
+  let bindingRequest = 0
+  const loadBindings = async () => {
+    const request = ++bindingRequest
+    bindings.set([])
+    bindingError.set('')
+    if (coreStatus().state !== 'ready') return
+    loadingBindings.set(true)
+    try {
+      const client = createRemoteControlClient()
+      const channels = await client.listRemoteChannels()
+      const lists = await Promise.all(
+        channels.filter((c) => c.supportsCronDelivery).map((c) => client.getChannelBindings(c.id))
+      )
+      if (request === bindingRequest) bindings.set(lists.flat())
+    } catch (error) {
+      if (request === bindingRequest)
+        bindingError.set(error instanceof Error ? error.message : String(error))
+    } finally {
+      if (request === bindingRequest) loadingBindings.set(false)
+    }
+  }
+  const addBinding = (key: string | null) => {
+    const binding = bindings().find((b) => b.endpointKey === key)
+    if (!binding || draftDelivery().targets.some((t) => t.channelId === key)) return
+    draftDelivery.update((d) => ({
+      ...d,
+      targets: [
+        ...d.targets,
+        {
+          type: 'remote',
+          remoteId: binding.channel,
+          channelId: binding.endpointKey,
+          mode: 'summary'
+        }
+      ]
+    }))
+  }
   const saving = signal(false)
   const dialogError = signal<string | null>(null)
 
@@ -235,6 +285,7 @@ export function CronJobsPage() {
         taskPrompt: j.taskPrompt ?? j.description ?? '',
         sessionMode: j.sessionMode === 'reuse_session' ? 'reuse_session' : 'new_session',
         reuseSessionId: j.reuseSessionId ?? null,
+        delivery: j.delivery,
         enabled: j.enabled,
         status: j.status,
         nextRunAt: j.nextRunAt ?? null
@@ -293,6 +344,8 @@ export function CronJobsPage() {
     sessionsLoadError.set(null)
     draftPrompt.set('')
     draftEnabled.set(true)
+    draftDelivery.set({ targets: [], suppressSuccessNotification: false, notifyOnFailure: true })
+    void loadBindings()
     dialogError.set(null)
     dialogOpen.set(true)
   }
@@ -309,6 +362,8 @@ export function CronJobsPage() {
     sessionsLoadError.set(null)
     draftPrompt.set(job.taskPrompt)
     draftEnabled.set(job.enabled)
+    draftDelivery.set(job.delivery)
+    void loadBindings()
     dialogError.set(null)
     dialogOpen.set(true)
   }
@@ -376,6 +431,7 @@ export function CronJobsPage() {
           timezone: draftTimezone().trim() || 'UTC',
           agentId: draftAgentId() || null,
           taskPrompt,
+          delivery: draftDelivery(),
           sessionMode,
           reuseSessionId
         })
@@ -389,6 +445,7 @@ export function CronJobsPage() {
           timezone: draftTimezone(),
           agentId: draftAgentId(),
           taskPrompt,
+          delivery: draftDelivery(),
           sessionMode,
           reuseSessionId,
           enabled: draftEnabled()
@@ -410,24 +467,23 @@ export function CronJobsPage() {
     }
   }
 
+  let runRequest = 0
   const inspectRuns = async (jobId: string) => {
+    const request = ++runRequest
     inspectedJobId.set(jobId)
+    jobRuns.set([])
     runsLoadError.set(null)
     if (coreStatus().state !== 'ready') return
     try {
-      const res = await createCronJobsClient().listRuns(jobId, 6)
-      jobRuns.set(
-        (res ?? []).map((r) => ({
-          id: r.id,
-          status: r.status,
-          scheduledAt: r.scheduledAt,
-          error: r.error,
-          outputPreview: r.outputPreview
-        }))
+      const client = createCronJobsClient()
+      const runs = await client.listRuns(jobId, 6)
+      const rows = await Promise.all(
+        runs.map(async (r) => ({ ...r, receipts: await client.listDeliveries(r.id) }))
       )
+      if (request === runRequest && inspectedJobId() === jobId) jobRuns.set(rows)
     } catch (error) {
-      runsLoadError.set(error instanceof Error ? error.message : String(error))
-      jobRuns.set([])
+      if (request === runRequest)
+        runsLoadError.set(error instanceof Error ? error.message : String(error))
     }
   }
 
@@ -812,6 +868,23 @@ export function CronJobsPage() {
                     {new Date(run().scheduledAt).toLocaleString()}
                   </Text>
                 </View>
+                <Each of={run().receipts}>
+                  {(receipt) => (
+                    <Text
+                      class={
+                        receipt().status === 'failed'
+                          ? 'text-xs text-destructive'
+                          : 'text-xs text-muted-foreground'
+                      }
+                    >
+                      {receipt().target.channelId} ·{' '}
+                      {receipt().status === 'success'
+                        ? tr('settings.cronJobs.fields.deliverySuccess')
+                        : tr('settings.cronJobs.fields.deliveryFailed')}{' '}
+                      {receipt().error ?? receipt().remoteMessageId ?? ''}
+                    </Text>
+                  )}
+                </Each>
                 <If when={Boolean(run().error || run().outputPreview)}>
                   <Text
                     class={
@@ -852,262 +925,350 @@ export function CronJobsPage() {
           </>
         }
       >
-        <View class="gap-3">
-          <If when={Boolean(dialogError())}>
-            <InlineError message={dialogError()!} />
-          </If>
+        <Scroll style={{ maxHeight: 460 }}>
+          <View class="gap-3">
+            <If when={Boolean(dialogError())}>
+              <InlineError message={dialogError()!} />
+            </If>
 
-          <Input
-            label={tr('settings.cronJobs.fields.name')}
-            value={draftName()}
-            placeholder={tr('settings.cronJobs.defaults.name')}
-            onChange={(v) => draftName.set(v)}
-          />
-          <View class="flex-row gap-2">
             <Input
-              label={tr('settings.cronJobs.fields.cronExpr')}
-              value={draftExpr()}
-              placeholder="0 9 * * 1-5"
-              class="flex-1"
-              onChange={(v) => draftExpr.set(v)}
+              label={tr('settings.cronJobs.fields.name')}
+              value={draftName()}
+              placeholder={tr('settings.cronJobs.defaults.name')}
+              onChange={(v) => draftName.set(v)}
             />
-            <Input
-              label={tr('settings.cronJobs.fields.timezone')}
-              value={draftTimezone()}
-              placeholder="Asia/Shanghai"
-              class="flex-1"
-              onChange={(v) => draftTimezone.set(v)}
-            />
-          </View>
-          <View class="flex-row gap-2">
-            <View class="flex-1">
-              <Select
-                label={tr('settings.cronJobs.fields.agent')}
-                value={draftAgentId()}
-                items={agentOptions()}
-                onChange={(v) => {
-                  if (!v || v === draftAgentId()) return
-                  draftAgentId.set(v)
-                  // Clear incompatible reuseSessionId when changing agent
-                  if (draftReuseSessionId()) {
-                    const resolved = resolveJobReuseSession(draftReuseSessionId(), v)
-                    if (resolved.status === 'unavailable') {
-                      draftReuseSessionId.set(null)
-                    }
-                  }
-                }}
+            <View class="flex-row gap-2">
+              <Input
+                label={tr('settings.cronJobs.fields.cronExpr')}
+                value={draftExpr()}
+                placeholder="0 9 * * 1-5"
+                class="flex-1"
+                onChange={(v) => draftExpr.set(v)}
+              />
+              <Input
+                label={tr('settings.cronJobs.fields.timezone')}
+                value={draftTimezone()}
+                placeholder="Asia/Shanghai"
+                class="flex-1"
+                onChange={(v) => draftTimezone.set(v)}
               />
             </View>
-            <View class="flex-1">
-              <Select
-                label={tr('settings.cronJobs.fields.sessionMode')}
-                value={draftSessionMode()}
-                items={[
-                  { value: 'new_session', title: tr('settings.cronJobs.fields.newSessionEachRun') },
-                  { value: 'reuse_session', title: tr('settings.cronJobs.fields.reuseSession') }
-                ]}
-                onChange={(v) => {
-                  if (v === 'new_session') {
-                    draftSessionMode.set('new_session')
-                    // K05: Switching to new_session clears inapplicable reuseSessionId
-                    draftReuseSessionId.set(null)
-                    sessionQuery.set('')
-                  } else if (v === 'reuse_session') {
-                    draftSessionMode.set('reuse_session')
-                  }
-                }}
-              />
-            </View>
-          </View>
-
-          {/* K05: Target reusable session picker */}
-          <If when={draftSessionMode() === 'reuse_session'}>
-            <View class="rounded-lg border border-border bg-background p-3 gap-2">
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs font-medium text-foreground">
-                  {tr('settings.cronJobs.fields.targetSession')}
-                </Text>
-                <If when={sessionsLoading()}>
-                  <Spinner size={14} />
-                </If>
-              </View>
-
-              <If when={draftTargetSessionState().status === 'unavailable'}>
-                <InlineError
-                  message={`${tr('settings.cronJobs.fields.sessionUnavailable')} (${draftReuseSessionId()})`}
-                />
-              </If>
-
-              <If when={Boolean(sessionsLoadError())}>
-                <View class="gap-1.5">
-                  <InlineError message={sessionsLoadError()!} />
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    icon="refresh-cw"
-                    label={tr('common.retry')}
-                    onPress={() =>
-                      void loadReusableSessions({
-                        agentId: draftAgentId(),
-                        query: sessionQuery(),
-                        prioritizeSessionId: draftReuseSessionId()
-                      })
-                    }
-                  />
-                </View>
-              </If>
-
-              <View class="flex-row items-center gap-1.5">
-                <Input
-                  value={sessionQuery()}
-                  placeholder={tr('settings.cronJobs.fields.searchSessionPlaceholder')}
-                  class="flex-1"
+            <View class="flex-row gap-2">
+              <View class="flex-1">
+                <Select
+                  label={tr('settings.cronJobs.fields.agent')}
+                  value={draftAgentId()}
+                  items={agentOptions()}
                   onChange={(v) => {
-                    sessionQuery.set(v)
-                    void loadReusableSessions({
-                      agentId: draftAgentId(),
-                      query: v,
-                      prioritizeSessionId: draftReuseSessionId()
-                    })
+                    if (!v || v === draftAgentId()) return
+                    draftAgentId.set(v)
+                    // Clear incompatible reuseSessionId when changing agent
+                    if (draftReuseSessionId()) {
+                      const resolved = resolveJobReuseSession(draftReuseSessionId(), v)
+                      if (resolved.status === 'unavailable') {
+                        draftReuseSessionId.set(null)
+                      }
+                    }
                   }}
                 />
-                <If when={Boolean(sessionQuery().trim())}>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    icon="x"
-                    label={tr('settings.cronJobs.fields.clearSessionSearch')}
-                    onPress={() => {
+              </View>
+              <View class="flex-1">
+                <Select
+                  label={tr('settings.cronJobs.fields.sessionMode')}
+                  value={draftSessionMode()}
+                  items={[
+                    {
+                      value: 'new_session',
+                      title: tr('settings.cronJobs.fields.newSessionEachRun')
+                    },
+                    { value: 'reuse_session', title: tr('settings.cronJobs.fields.reuseSession') }
+                  ]}
+                  onChange={(v) => {
+                    if (v === 'new_session') {
+                      draftSessionMode.set('new_session')
+                      // K05: Switching to new_session clears inapplicable reuseSessionId
+                      draftReuseSessionId.set(null)
                       sessionQuery.set('')
+                    } else if (v === 'reuse_session') {
+                      draftSessionMode.set('reuse_session')
+                    }
+                  }}
+                />
+              </View>
+            </View>
+
+            {/* K05: Target reusable session picker */}
+            <If when={draftSessionMode() === 'reuse_session'}>
+              <View class="rounded-lg border border-border bg-background p-3 gap-2">
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-xs font-medium text-foreground">
+                    {tr('settings.cronJobs.fields.targetSession')}
+                  </Text>
+                  <If when={sessionsLoading()}>
+                    <Spinner size={14} />
+                  </If>
+                </View>
+
+                <If when={draftTargetSessionState().status === 'unavailable'}>
+                  <InlineError
+                    message={`${tr('settings.cronJobs.fields.sessionUnavailable')} (${draftReuseSessionId()})`}
+                  />
+                </If>
+
+                <If when={Boolean(sessionsLoadError())}>
+                  <View class="gap-1.5">
+                    <InlineError message={sessionsLoadError()!} />
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      icon="refresh-cw"
+                      label={tr('common.retry')}
+                      onPress={() =>
+                        void loadReusableSessions({
+                          agentId: draftAgentId(),
+                          query: sessionQuery(),
+                          prioritizeSessionId: draftReuseSessionId()
+                        })
+                      }
+                    />
+                  </View>
+                </If>
+
+                <View class="flex-row items-center gap-1.5">
+                  <Input
+                    value={sessionQuery()}
+                    placeholder={tr('settings.cronJobs.fields.searchSessionPlaceholder')}
+                    class="flex-1"
+                    onChange={(v) => {
+                      sessionQuery.set(v)
                       void loadReusableSessions({
                         agentId: draftAgentId(),
-                        query: '',
+                        query: v,
                         prioritizeSessionId: draftReuseSessionId()
                       })
                     }}
                   />
-                </If>
-              </View>
+                  <If when={Boolean(sessionQuery().trim())}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon="x"
+                      label={tr('settings.cronJobs.fields.clearSessionSearch')}
+                      onPress={() => {
+                        sessionQuery.set('')
+                        void loadReusableSessions({
+                          agentId: draftAgentId(),
+                          query: '',
+                          prioritizeSessionId: draftReuseSessionId()
+                        })
+                      }}
+                    />
+                  </If>
+                </View>
 
-              <Scroll style={{ maxHeight: 168 }}>
-                <View class="gap-1">
-                  <BaseButton
-                    onPress={() => {
-                      draftReuseSessionId.set(null)
-                      dialogError.set(null)
-                    }}
-                    class={
-                      draftReuseSessionId() === null
-                        ? 'rounded-md border border-primary bg-accent px-2.5 py-2'
-                        : 'rounded-md border border-border bg-card px-2.5 py-2 hover:bg-accent'
-                    }
-                  >
-                    <View class="flex-row items-center justify-between gap-2">
-                      <Text class="text-xs font-medium text-foreground">
-                        {tr('settings.cronJobs.fields.createSessionOnFirstRun')}
-                      </Text>
-                      <If when={draftReuseSessionId() === null}>
-                        <Badge label="✓" variant="info" />
-                      </If>
-                    </View>
-                  </BaseButton>
-
-                  <If
-                    when={
-                      Boolean(draftReuseSessionId()) &&
-                      draftTargetSessionState().status === 'valid' &&
-                      !reusableSessions().some((s) => s.id === draftReuseSessionId())
-                    }
-                  >
+                <Scroll style={{ maxHeight: 168 }}>
+                  <View class="gap-1">
                     <BaseButton
-                      onPress={() => dialogError.set(null)}
-                      class="rounded-md border border-primary bg-accent px-2.5 py-2"
+                      onPress={() => {
+                        draftReuseSessionId.set(null)
+                        dialogError.set(null)
+                      }}
+                      class={
+                        draftReuseSessionId() === null
+                          ? 'rounded-md border border-primary bg-accent px-2.5 py-2'
+                          : 'rounded-md border border-border bg-card px-2.5 py-2 hover:bg-accent'
+                      }
                     >
                       <View class="flex-row items-center justify-between gap-2">
-                        <View class="flex-1 min-w-0">
-                          <Text class="text-xs font-medium text-foreground truncate">
-                            {draftTargetSessionState().session?.title || draftReuseSessionId()!}
-                          </Text>
-                          <Text class="text-xs text-muted-foreground truncate">
-                            {draftReuseSessionId()!}
-                          </Text>
-                        </View>
-                        <Badge label="✓" variant="info" />
+                        <Text class="text-xs font-medium text-foreground">
+                          {tr('settings.cronJobs.fields.createSessionOnFirstRun')}
+                        </Text>
+                        <If when={draftReuseSessionId() === null}>
+                          <Badge label="✓" variant="info" />
+                        </If>
                       </View>
                     </BaseButton>
-                  </If>
 
-                  <Each of={reusableSessions()}>
-                    {(session) => (
+                    <If
+                      when={
+                        Boolean(draftReuseSessionId()) &&
+                        draftTargetSessionState().status === 'valid' &&
+                        !reusableSessions().some((s) => s.id === draftReuseSessionId())
+                      }
+                    >
                       <BaseButton
-                        onPress={() => {
-                          draftReuseSessionId.set(session().id)
-                          dialogError.set(null)
-                        }}
-                        class={
-                          draftReuseSessionId() === session().id
-                            ? 'rounded-md border border-primary bg-accent px-2.5 py-2'
-                            : 'rounded-md border border-border bg-card px-2.5 py-2 hover:bg-accent'
-                        }
+                        onPress={() => dialogError.set(null)}
+                        class="rounded-md border border-primary bg-accent px-2.5 py-2"
                       >
                         <View class="flex-row items-center justify-between gap-2">
                           <View class="flex-1 min-w-0">
                             <Text class="text-xs font-medium text-foreground truncate">
-                              {session().title || session().id}
+                              {draftTargetSessionState().session?.title || draftReuseSessionId()!}
                             </Text>
-                            <If when={Boolean(session().projectDir)}>
-                              <Text class="text-xs text-muted-foreground truncate">
-                                {session().projectDir!}
-                              </Text>
-                            </If>
+                            <Text class="text-xs text-muted-foreground truncate">
+                              {draftReuseSessionId()!}
+                            </Text>
                           </View>
-                          <If when={draftReuseSessionId() === session().id}>
-                            <Badge label="✓" variant="info" />
-                          </If>
+                          <Badge label="✓" variant="info" />
                         </View>
                       </BaseButton>
-                    )}
-                  </Each>
+                    </If>
 
-                  <If when={!sessionsLoading() && reusableSessions().length === 0}>
-                    <Text class="text-xs text-muted-foreground px-1 py-1">
-                      {sessionQuery().trim()
-                        ? tr('settings.cronJobs.fields.noMatchingSessions', {
-                            query: sessionQuery().trim()
-                          })
-                        : tr('settings.cronJobs.fields.noReusableSessions')}
-                    </Text>
-                  </If>
-                </View>
-              </Scroll>
+                    <Each of={reusableSessions()}>
+                      {(session) => (
+                        <BaseButton
+                          onPress={() => {
+                            draftReuseSessionId.set(session().id)
+                            dialogError.set(null)
+                          }}
+                          class={
+                            draftReuseSessionId() === session().id
+                              ? 'rounded-md border border-primary bg-accent px-2.5 py-2'
+                              : 'rounded-md border border-border bg-card px-2.5 py-2 hover:bg-accent'
+                          }
+                        >
+                          <View class="flex-row items-center justify-between gap-2">
+                            <View class="flex-1 min-w-0">
+                              <Text class="text-xs font-medium text-foreground truncate">
+                                {session().title || session().id}
+                              </Text>
+                              <If when={Boolean(session().projectDir)}>
+                                <Text class="text-xs text-muted-foreground truncate">
+                                  {session().projectDir!}
+                                </Text>
+                              </If>
+                            </View>
+                            <If when={draftReuseSessionId() === session().id}>
+                              <Badge label="✓" variant="info" />
+                            </If>
+                          </View>
+                        </BaseButton>
+                      )}
+                    </Each>
 
-              <If when={sessionsHasMore()}>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  label={tr('settings.cronJobs.fields.loadMoreSessions')}
-                  loading={sessionsLoadingMore()}
-                  onPress={() =>
-                    void loadReusableSessions({
-                      agentId: draftAgentId(),
-                      query: sessionQuery(),
-                      cursor: sessionsNextCursor(),
-                      append: true
-                    })
-                  }
+                    <If when={!sessionsLoading() && reusableSessions().length === 0}>
+                      <Text class="text-xs text-muted-foreground px-1 py-1">
+                        {sessionQuery().trim()
+                          ? tr('settings.cronJobs.fields.noMatchingSessions', {
+                              query: sessionQuery().trim()
+                            })
+                          : tr('settings.cronJobs.fields.noReusableSessions')}
+                      </Text>
+                    </If>
+                  </View>
+                </Scroll>
+
+                <If when={sessionsHasMore()}>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    label={tr('settings.cronJobs.fields.loadMoreSessions')}
+                    loading={sessionsLoadingMore()}
+                    onPress={() =>
+                      void loadReusableSessions({
+                        agentId: draftAgentId(),
+                        query: sessionQuery(),
+                        cursor: sessionsNextCursor(),
+                        append: true
+                      })
+                    }
+                  />
+                </If>
+              </View>
+            </If>
+
+            <TextArea
+              label={tr('settings.cronJobs.fields.taskPrompt')}
+              value={draftPrompt()}
+              placeholder={tr('settings.cronJobs.detail.promptPlaceholder')}
+              minHeight={88}
+              onChange={(v) => draftPrompt.set(v)}
+            />
+            <View class="gap-2">
+              <Text class="text-xs font-medium text-foreground">
+                {tr('settings.cronJobs.fields.remoteDelivery')}
+              </Text>
+              <If when={loadingBindings()}>
+                <Spinner size={14} />
+              </If>
+              <If when={Boolean(bindingError())}>
+                <InlineError message={bindingError()} />
+              </If>
+              <If when={!loadingBindings() && !bindingError() && bindings().length === 0}>
+                <Text class="text-xs text-muted-foreground">
+                  {tr('settings.cronJobs.fields.noRemoteChannels')}
+                </Text>
+              </If>
+              <If when={bindings().length > 0}>
+                <Select
+                  searchable
+                  value={null}
+                  placeholder={tr('settings.cronJobs.fields.remoteChannel')}
+                  items={bindings().map((b) => ({
+                    value: b.endpointKey,
+                    title: b.endpointKey,
+                    disabled: draftDelivery().targets.some((t) => t.channelId === b.endpointKey)
+                  }))}
+                  onChange={addBinding}
                 />
               </If>
+              <Each of={draftDelivery().targets}>
+                {(target) => (
+                  <View class="flex-row gap-2 items-center">
+                    <Text class="flex-1 text-xs text-foreground">{target().channelId}</Text>
+                    <Select
+                      value={target().mode}
+                      items={[
+                        { value: 'summary', title: tr('settings.cronJobs.fields.summary') },
+                        { value: 'full', title: tr('settings.cronJobs.fields.full') }
+                      ]}
+                      onChange={(mode) => {
+                        if (mode !== 'summary' && mode !== 'full') return
+                        draftDelivery.update((d) => ({
+                          ...d,
+                          targets: d.targets.map((t) =>
+                            t.channelId === target().channelId ? { ...t, mode } : t
+                          )
+                        }))
+                      }}
+                    />
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      label={tr('common.delete')}
+                      onPress={() =>
+                        draftDelivery.update((d) => ({
+                          ...d,
+                          targets: d.targets.filter((t) => t.channelId !== target().channelId)
+                        }))
+                      }
+                    />
+                  </View>
+                )}
+              </Each>
+              <If when={draftDelivery().targets.length > 0}>
+                <View class="flex-row items-center gap-2">
+                  <Switch
+                    checked={!draftDelivery().suppressSuccessNotification}
+                    onChange={(v) =>
+                      draftDelivery.update((d) => ({ ...d, suppressSuccessNotification: !v }))
+                    }
+                  />
+                  <Text class="text-xs text-foreground">
+                    {tr('settings.cronJobs.fields.notifySuccess')}
+                  </Text>
+                  <Switch
+                    checked={draftDelivery().notifyOnFailure}
+                    onChange={(v) => draftDelivery.update((d) => ({ ...d, notifyOnFailure: v }))}
+                  />
+                  <Text class="text-xs text-foreground">
+                    {tr('settings.cronJobs.fields.notifyFailure')}
+                  </Text>
+                </View>
+              </If>
             </View>
-          </If>
-
-          <TextArea
-            label={tr('settings.cronJobs.fields.taskPrompt')}
-            value={draftPrompt()}
-            placeholder={tr('settings.cronJobs.detail.promptPlaceholder')}
-            minHeight={88}
-            onChange={(v) => draftPrompt.set(v)}
-          />
-        </View>
+          </View>
+        </Scroll>
       </Dialog>
 
       {/* K06: Confirm delete cron job */}

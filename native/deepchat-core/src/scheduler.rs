@@ -1,5 +1,6 @@
 use crate::chat::ChatService;
 use crate::files::extract_message_display_text;
+use crate::remote::RemoteControlService;
 use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::{now_ms, with_main_db};
 use crate::sessions::SessionService;
@@ -31,6 +32,7 @@ pub struct CronSchedulerService {
     sessions: Arc<SessionService>,
     chat: Arc<ChatService>,
     ctx: OnceLock<Arc<CoreRuntimeContext>>,
+    remote: OnceLock<std::sync::Weak<RemoteControlService>>,
     running: Arc<AtomicBool>,
     loop_started: Arc<AtomicBool>,
     last_heartbeat_at: Arc<AtomicU64>,
@@ -52,6 +54,7 @@ impl CronSchedulerService {
             sessions,
             chat,
             ctx: OnceLock::new(),
+            remote: OnceLock::new(),
             running: Arc::new(AtomicBool::new(true)),
             loop_started: Arc::new(AtomicBool::new(false)),
             last_heartbeat_at: Arc::new(AtomicU64::new(now_ms() as u64)),
@@ -59,6 +62,10 @@ impl CronSchedulerService {
             restarts: Arc::new(AtomicU64::new(0)),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub(crate) fn set_remote(&self, remote: &Arc<RemoteControlService>) {
+        let _ = self.remote.set(Arc::downgrade(remote));
     }
 
     pub fn set_ctx(&self, ctx: Arc<CoreRuntimeContext>) {
@@ -79,6 +86,13 @@ impl CronSchedulerService {
             self.loop_started.store(false, Ordering::SeqCst);
             return;
         };
+        // Do not replay ambiguous requests left by an interrupted process.
+        let _ = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            conn.execute(
+            "UPDATE cron_job_deliveries SET status='failed',error='Delivery interrupted before confirmation',updated_at=?1 WHERE status='sending'",
+            params![now_ms()]
+        ).map_err(|e|e.to_string())
+        });
         self.running.store(true, Ordering::SeqCst);
         let svc = Arc::clone(self);
         handle.spawn(async move {
@@ -1067,6 +1081,7 @@ impl CronSchedulerService {
             .and_then(|j| j.get("delivery").cloned())
             .unwrap_or_else(|| json!({ "targets": [], "suppressSuccessNotification": false, "notifyOnFailure": true }));
 
+        let remote = self.remote.get().and_then(std::sync::Weak::upgrade);
         let (provider_id, model_id) = self.resolve_execution_model(&agent_id);
 
         let workspace = job_opt
@@ -1140,13 +1155,14 @@ impl CronSchedulerService {
                     let active_runs = Arc::clone(&self.active_runs);
                     let rid_bg = run_id.clone();
                     let jid_bg = job_id.to_string();
-                    let delivery_bg = delivery.clone();
+                    let sid_bg = sid.clone();
 
                     tokio::spawn(async move {
                         let deadline =
                             std::time::Instant::now() + Duration::from_millis(max_duration_ms);
                         let mut final_status = "failed";
                         let mut output_preview: Option<String> = None;
+                        let mut output = String::new();
                         let mut error_msg: Option<String> = Some("Cron run timed out".into());
 
                         while std::time::Instant::now() < deadline {
@@ -1181,6 +1197,7 @@ impl CronSchedulerService {
                                     if st == "sent" {
                                         final_status = "completed";
                                         output_preview = Some(truncated);
+                                        output = preview;
                                         error_msg = None;
                                     } else {
                                         final_status = "failed";
@@ -1202,8 +1219,8 @@ impl CronSchedulerService {
                         }
 
                         let done_at = now_ms();
-                        let _ = with_main_db(&storage, &db_handle, |conn| {
-                            let _ = conn.execute(
+                        let updated = with_main_db(&storage, &db_handle, |conn| {
+                            conn.execute(
                                 "UPDATE cron_job_runs
                                  SET status = ?1, completed_at = ?2, output_message_id = ?3, output_preview = ?4, error = ?5, updated_at = ?2
                                  WHERE id = ?6 AND status = 'running'",
@@ -1215,13 +1232,25 @@ impl CronSchedulerService {
                                     error_msg,
                                     rid_bg,
                                 ],
-                            );
-                            record_delivery_receipts(conn, &jid_bg, &rid_bg, &delivery_bg, final_status == "completed", done_at);
-                            Ok(())
+                            ).map_err(|e|e.to_string())
                         });
-
                         if let Ok(mut g) = active_runs.lock() {
                             g.remove(&rid_bg);
+                        }
+                        if matches!(updated, Ok(1)) {
+                            dispatch_deliveries(
+                                &storage,
+                                &db_handle,
+                                remote,
+                                &jid_bg,
+                                &rid_bg,
+                                &job_name,
+                                &sid_bg,
+                                scheduled_at,
+                                &delivery,
+                                final_status == "completed",
+                                &output,
+                            );
                         }
                     });
 
@@ -1231,15 +1260,25 @@ impl CronSchedulerService {
                 }
                 Err(err) => {
                     let done_at = now_ms();
-                    with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                        conn.execute(
-                            "UPDATE cron_job_runs SET status = 'failed', completed_at = ?1, error = ?2, updated_at = ?1 WHERE id = ?3",
-                            params![done_at, err, run_id],
-                        )
-                        .map_err(|e| e.to_string())?;
-                        record_delivery_receipts(conn, job_id, &run_id, &delivery, false, done_at);
-                        Ok(())
+                    let updated = with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                        conn.execute("UPDATE cron_job_runs SET status='failed',completed_at=?1,error=?2,updated_at=?1 WHERE id=?3 AND status='running'",
+                            params![done_at,err,run_id]).map_err(|e|e.to_string())
                     })?;
+                    if updated == 1 {
+                        dispatch_deliveries(
+                            &self.storage,
+                            &self.main_db_handle,
+                            remote,
+                            job_id,
+                            &run_id,
+                            &job_name,
+                            &sid,
+                            scheduled_at,
+                            &delivery,
+                            false,
+                            "",
+                        );
+                    }
                     return self
                         .load_run(&run_id)?
                         .ok_or_else(|| "failed cron run missing".to_string());
@@ -1265,9 +1304,22 @@ impl CronSchedulerService {
                 params![run_id, job_id, sid, scheduled_at, now, safe_reason, preview],
             )
             .map_err(|e| e.to_string())?;
-            record_delivery_receipts(conn, job_id, &run_id, &delivery, true, now);
             Ok(())
         })?;
+        // An offline prompt is not model output. Never forward it as the result.
+        dispatch_deliveries(
+            &self.storage,
+            &self.main_db_handle,
+            None,
+            job_id,
+            &run_id,
+            &job_name,
+            &sid,
+            scheduled_at,
+            &delivery,
+            true,
+            "",
+        );
         self.load_run(&run_id)?
             .ok_or_else(|| "recorded cron run missing".to_string())
     }
@@ -1734,7 +1786,7 @@ impl CronSchedulerService {
                     let mut stmt = conn
                         .prepare(
                             "SELECT id, job_id, run_id, target_type, target_json, status, remote_message_id, error, created_at, updated_at
-                             FROM cron_job_deliveries WHERE run_id = ?1 ORDER BY created_at DESC",
+                             FROM cron_job_deliveries WHERE run_id = ?1 AND status!='sending' ORDER BY created_at DESC",
                         )
                         .map_err(|e| e.to_string())?;
                     let deliveries: Vec<Value> = stmt
@@ -1850,13 +1902,19 @@ fn row_to_scheduled_trigger_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Valu
     }))
 }
 
-fn record_delivery_receipts(
-    conn: &rusqlite::Connection,
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dispatch_deliveries(
+    storage: &Arc<StorageRuntime>,
+    db: &str,
+    remote: Option<Arc<RemoteControlService>>,
     job_id: &str,
     run_id: &str,
+    name: &str,
+    session: &str,
+    scheduled_at: i64,
     delivery: &Value,
     succeeded: bool,
-    now: i64,
+    output: &str,
 ) {
     let suppress_success = delivery
         .get("suppressSuccessNotification")
@@ -1873,20 +1931,83 @@ fn record_delivery_receipts(
         return;
     };
     for target in targets {
-        let id = format!("cdel-{}", uuid::Uuid::new_v4());
-        let target_type = target.get("type").and_then(Value::as_str).unwrap_or("remote");
-        // A completed run is not a delivery receipt. There is no native cron transport yet.
-        let status = "failed";
-        let error = if succeeded {
-            "Remote cron delivery is unavailable in this build"
+        let channel = target["remoteId"].as_str().unwrap_or("").to_owned();
+        let endpoint = target["channelId"].as_str().unwrap_or("").to_owned();
+        if target["type"] != "remote" || channel.is_empty() || endpoint.is_empty() {
+            continue;
+        }
+        // Reserve once before I/O. An interrupted attempt has an unknown outcome
+        // and must not be sent a second time after a restart.
+        use sha2::{Digest, Sha256};
+        let key = json!([run_id, channel, endpoint]).to_string();
+        let id = format!("cdel-{:x}", Sha256::digest(key.as_bytes()));
+        let (status, initial) = if remote.is_some() && tokio::runtime::Handle::try_current().is_ok()
+        {
+            ("sending", None)
         } else {
-            "Job run failed before delivery"
+            ("failed", Some("Remote delivery unavailable"))
         };
-        let _ = conn.execute(
-            "INSERT INTO cron_job_deliveries (id, job_id, run_id, target_type, target_json, status, remote_message_id, error, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?8)",
-            params![id, job_id, run_id, target_type, target.to_string(), status, error, now],
-        );
+        let reserved = with_main_db(storage, db, |conn| {
+            conn.execute(
+                "INSERT INTO cron_job_deliveries
+                 (id, job_id, run_id, target_type, target_json, status, remote_message_id, error, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, 'remote', ?4, ?5, NULL, ?6, ?7, ?7)
+                 ON CONFLICT(id) DO NOTHING",
+                params![id, job_id, run_id, target.to_string(), status, initial, now_ms()],
+            ).map_err(|e| e.to_string())
+        });
+        if !matches!(reserved, Ok(1)) {
+            continue;
+        }
+        let Some(remote) = remote.clone() else {
+            continue;
+        };
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            continue;
+        };
+        let full = target["mode"] == "full";
+        let status = if succeeded { "completed" } else { "failed" };
+        let mut message = format!("Scheduled task \"{name}\" {status}.");
+        if !succeeded {
+            message.push_str("\n\nCheck the run history in DeepChat for details.");
+        } else if !output.trim().is_empty() {
+            message.push_str("\n\n");
+            if full {
+                message.push_str(output)
+            } else {
+                message.extend(output.chars().take(500))
+            }
+        }
+        if full {
+            let at = DateTime::from_timestamp_millis(scheduled_at)
+                .map(|t| t.to_rfc3339())
+                .unwrap_or_else(|| scheduled_at.to_string());
+            message.push_str(&format!(
+                "\n\nRun ID: {run_id}\nScheduled at: {at}\nSession ID: {session}"
+            ));
+        }
+        let storage = storage.clone();
+        let db = db.to_owned();
+        handle.spawn(async move {
+            let result = tokio::time::timeout(
+                Duration::from_secs(90),
+                remote.deliver_cron(&channel, &endpoint, &message),
+            )
+            .await
+            .unwrap_or_else(|_| Err("Remote delivery timeout".into()));
+            let (status, message_id, error) = match result {
+                Ok(mid) => ("success", mid, None),
+                Err(error) => ("failed", None, Some(error)),
+            };
+            let _ = with_main_db(&storage, &db, |conn| {
+                conn.execute(
+                    "UPDATE cron_job_deliveries
+                     SET status=?1, remote_message_id=?2, error=?3, updated_at=?4 WHERE id=?5",
+                    params![status, message_id, error, now_ms(), id],
+                )
+                .map_err(|e| e.to_string())
+            });
+        });
     }
 }
 
@@ -2300,9 +2421,21 @@ mod tests {
     fn completed_run_does_not_imply_remote_delivery() {
         let dir = tempfile::tempdir().unwrap();
         let (_, _, storage, handle) = make_temp_scheduler(dir.path());
+        let delivery = json!({"targets":[{"type":"remote","remoteId":"telegram","channelId":"7","mode":"full"}]});
+        dispatch_deliveries(
+            &storage,
+            &handle,
+            None,
+            "job",
+            "run",
+            "name",
+            "session",
+            now_ms(),
+            &delivery,
+            true,
+            "",
+        );
         with_main_db(&storage, &handle, |conn| {
-            let delivery = json!({"targets":[{"type":"remote","remoteId":"telegram","channelId":"7","mode":"full"}]});
-            record_delivery_receipts(conn, "job", "run", &delivery, true, now_ms());
             let status: String = conn.query_row(
                 "SELECT status FROM cron_job_deliveries WHERE run_id='run' AND remote_message_id IS NULL",
                 [], |row| row.get(0),

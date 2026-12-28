@@ -250,13 +250,27 @@ test('boots live Rust DeepChatCore with full Zod parity, core workflows, and sec
       cronExpr: '0 9 * * *',
       timezone: 'UTC',
       misfirePolicy: 'run_once',
-      taskPrompt: 'Hello cron'
+      taskPrompt: 'Hello cron',
+      delivery: {
+        targets: [{ type: 'remote', remoteId: 'discord', channelId: 'discord:dm:7', mode: 'full' }],
+        suppressSuccessNotification: false,
+        notifyOnFailure: true
+      }
     })
-    await bridge.invoke('cronJobs.runNow', { id: job.job.id })
+    expect(job.job.delivery.targets[0].mode).toBe('full')
+    const manual = await bridge.invoke('cronJobs.runNow', { id: job.job.id })
+    const receipts = await bridge.invoke('cronJobs.listDeliveries', { runId: manual.run.id })
+    expect(receipts.deliveries.some((r) => r.status === 'success')).toBe(false)
     await bridge.invoke('cronJobs.listRuns', { jobId: job.job.id })
     await bridge.invoke('cronJobs.delete', { id: job.job.id })
 
-    await bridge.invoke('remoteControl.listChannels', {})
+    const remote = await bridge.invoke('remoteControl.listChannels', {})
+    expect(
+      remote.channels
+        .filter((c) => c.supportsCronDelivery)
+        .map((c) => c.id)
+        .sort()
+    ).toEqual(['discord', 'feishu', 'telegram', 'weixin-ilink'])
     await bridge.invoke('remoteControl.getChannelStatus', { channel: 'telegram' })
     await bridge.invoke('remoteControl.getChannelSettings', { channel: 'telegram' })
     await bridge.invoke('remoteControl.getChannelPairingSnapshot', { channel: 'telegram' })

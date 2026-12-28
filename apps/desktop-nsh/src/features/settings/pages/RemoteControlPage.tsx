@@ -534,8 +534,10 @@ export function RemoteControlPage() {
           status,
           bindings: Array.isArray(bindings) ? bindings : [],
           pairingSnapshot,
-          pairCode: pairingSnapshot?.pairCode ?? prev.pairCode,
-          pairCodeExpiresAt: pairingSnapshot?.pairCodeExpiresAt ?? prev.pairCodeExpiresAt
+          pairCode: pairingSnapshot ? pairingSnapshot.pairCode : prev.pairCode,
+          pairCodeExpiresAt: pairingSnapshot
+            ? pairingSnapshot.pairCodeExpiresAt
+            : prev.pairCodeExpiresAt
         }
       })
     } catch (error) {
@@ -559,6 +561,60 @@ export function RemoteControlPage() {
       }
       void loadChannel(ch, { preserveDirtyDraft: true })
     })
+  })
+
+  // Poll only the visible runtime. Never reload a settings draft in the background.
+  effect(() => {
+    const ch = activeChannel()
+    if (coreStatus().state !== 'ready') return
+    let disposed = false
+    let busy = false
+    const refreshStatus = async () => {
+      const state = channelStates()[ch]
+      if (
+        busy ||
+        !state.loaded ||
+        state.saving ||
+        state.loading ||
+        pairCodeBusy() ||
+        (!state.status?.enabled && !state.pairCode)
+      )
+        return
+      busy = true
+      const seq = loadSeq[ch]
+      try {
+        const client = createRemoteControlClient()
+        const [status, bindings, snapshot] = await Promise.all([
+          client.getChannelStatus(ch),
+          client.getChannelBindings(ch),
+          isPairableChannel(ch) ? client.getChannelPairingSnapshot(ch) : Promise.resolve(null)
+        ])
+        if (
+          disposed ||
+          seq !== loadSeq[ch] ||
+          pairCodeBusy() ||
+          state.pairCode !== channelStates()[ch].pairCode
+        )
+          return
+        updateChannelState(ch, (prev) => ({
+          ...prev,
+          status,
+          bindings,
+          pairingSnapshot: snapshot,
+          pairCode: snapshot?.pairCode ?? null,
+          pairCodeExpiresAt: snapshot?.pairCodeExpiresAt ?? null
+        }))
+      } catch {
+        // Keep the last successful snapshot during a transient disconnect.
+      } finally {
+        busy = false
+      }
+    }
+    const timer = setInterval(() => void refreshStatus(), 3000)
+    return () => {
+      disposed = true
+      clearInterval(timer)
+    }
   })
 
   const saveChannel = async (

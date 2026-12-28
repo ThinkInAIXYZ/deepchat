@@ -6,7 +6,6 @@ use crate::schema::{
 };
 use crate::sessions::SessionService;
 use deepchat_storage::StorageRuntime;
-use rand::RngCore;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -17,6 +16,9 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
+
+mod channels;
+use channels::Transport;
 
 const MAX_REMOTE_MSGS_PER_MINUTE: usize = 30;
 const PAIR_CODE_TTL_MS: i64 = 10 * 60 * 1000;
@@ -49,6 +51,18 @@ pub struct RemoteBinding {
     pub created_at: i64,
     #[serde(default)]
     pub updated_at: i64,
+    #[serde(default)]
+    reply_to: String,
+    #[serde(default)]
+    pending: Option<PendingReply>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PendingReply {
+    assistant: String,
+    inbound: String,
+    timestamp: i64,
+    principal: String,
 }
 
 fn default_binding_kind() -> String {
@@ -139,11 +153,7 @@ struct WeixinLoginSessionEntry {
     started_at: i64,
 }
 
-/// Rust Remote Control Channel Runtime (Telegram, Feishu/Lark, QQBot, Discord, Weixin iLink).
-/// Implements all 22 `remoteControl.*` routes matching `remote-control.routes.ts`, enforces
-/// per-endpoint rate limiting & session isolation, runs a real Telegram `getUpdates` background
-/// poller + ChatService reply bridge when configured, and supports Feishu OAuth / PersonalAgent
-/// registration and Weixin iLink QR login.
+/// Owns channel lifecycles, account credentials and per-endpoint chat bindings.
 pub struct RemoteControlService {
     storage: Arc<StorageRuntime>,
     main_db_handle: String,
@@ -153,7 +163,8 @@ pub struct RemoteControlService {
     pair_codes: Arc<Mutex<HashMap<String, PairCode>>>,
     rate_windows: Mutex<HashMap<String, VecDeque<i64>>>,
     runtime_status: Arc<Mutex<HashMap<String, ChannelRuntimeStatus>>>,
-    poller_cancels: Mutex<HashMap<String, CancellationToken>>,
+    transports: Mutex<HashMap<String, Arc<Transport>>>,
+    changes: Mutex<()>,
     feishu_auth_sessions: Mutex<HashMap<String, Arc<FeishuAuthSessionEntry>>>,
     feishu_install_sessions: Mutex<HashMap<String, Arc<FeishuInstallSessionEntry>>>,
     weixin_login_sessions: Mutex<HashMap<String, WeixinLoginSessionEntry>>,
@@ -174,7 +185,8 @@ impl RemoteControlService {
             pair_codes: Arc::new(Mutex::new(HashMap::new())),
             rate_windows: Mutex::new(HashMap::new()),
             runtime_status: Arc::new(Mutex::new(HashMap::new())),
-            poller_cancels: Mutex::new(HashMap::new()),
+            transports: Mutex::new(HashMap::new()),
+            changes: Mutex::new(()),
             feishu_auth_sessions: Mutex::new(HashMap::new()),
             feishu_install_sessions: Mutex::new(HashMap::new()),
             weixin_login_sessions: Mutex::new(HashMap::new()),
@@ -190,9 +202,10 @@ impl RemoteControlService {
     }
 
     pub fn shutdown(&self) {
-        if let Ok(mut g) = self.poller_cancels.lock() {
+        let _guard = self.changes.lock().unwrap();
+        if let Ok(mut g) = self.transports.lock() {
             for (_, tok) in g.drain() {
-                tok.cancel();
+                tok.cancel.cancel();
             }
         }
         if let Ok(mut g) = self.feishu_auth_sessions.lock() {
@@ -238,9 +251,10 @@ impl RemoteControlService {
     }
 
     pub fn create_pair_code(&self, channel: &str) -> (String, i64) {
-        let mut raw = [0u8; 3];
-        rand::thread_rng().fill_bytes(&mut raw);
-        let code = format!("{:02X}{:02X}{:02X}", raw[0], raw[1], raw[2]);
+        let code = format!(
+            "{:06}",
+            rand::Rng::gen_range(&mut rand::thread_rng(), 0..1_000_000u32)
+        );
         let expires_at = now_ms() + PAIR_CODE_TTL_MS;
         if let Ok(mut g) = self.pair_codes.lock() {
             g.insert(
@@ -284,54 +298,16 @@ impl RemoteControlService {
         if !self.check_rate_limit(endpoint_key) {
             return Err("Remote channel rate limit exceeded".into());
         }
-        let now = now_ms();
-        let mut bindings = self.load_bindings(channel);
-        let session_id = if let Some(b) = bindings.iter_mut().find(|b| b.endpoint_key == endpoint_key) {
-            b.updated_at = now;
-            let sid = b.session_id.clone();
-            let _ = self.save_bindings(channel, &bindings);
-            sid
-        } else {
-            let settings = self.load_channel_settings(channel);
-            let agent_id = settings
-                .get("defaultAgentId")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("deepchat");
-            let workdir = settings
-                .get("defaultWorkdir")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let (provider_id, model_id) = self.resolve_default_model();
-            let sess = self.sessions.create_session(
-                agent_id,
-                &format!("Remote {channel} ({principal_id})"),
-                workdir,
-                &provider_id,
-                &model_id,
-                false,
-            )?;
-            let sid = sess["id"].as_str().unwrap_or("").to_string();
-            let chat_id = endpoint_key
-                .split(':')
-                .nth(1)
-                .unwrap_or(endpoint_key)
-                .to_string();
-            bindings.push(RemoteBinding {
-                channel: channel.into(),
-                endpoint_key: endpoint_key.into(),
-                principal_id: principal_id.into(),
-                session_id: sid.clone(),
-                chat_id,
-                thread_id: None,
-                kind: "dm".into(),
-                created_at: now,
-                updated_at: now,
-            });
-            self.save_bindings(channel, &bindings)?;
-            sid
-        };
+        let _guard = self.changes.lock().unwrap();
+        let session_id = self.bind(
+            channel,
+            endpoint_key,
+            principal_id,
+            endpoint_key,
+            None,
+            false,
+            false,
+        )?;
         self.sessions.append_message(
             &session_id,
             "user",
@@ -346,22 +322,62 @@ impl RemoteControlService {
         Ok(session_id)
     }
 
-    fn resolve_default_model(&self) -> (String, String) {
-        with_main_db(&self.storage, &self.main_db_handle, |conn| {
-            let row: Option<(String, String)> = conn
-                .query_row(
-                    "SELECT p.id, ms.model_id
-                     FROM providers p
-                     JOIN model_status ms ON ms.provider_id = p.id AND ms.enabled = 1
-                     WHERE p.enabled = 1 AND (p.api_key != '' OR p.api_type = 'ollama')
-                     ORDER BY p.sort_order ASC LIMIT 1",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .ok();
-            Ok(row.unwrap_or_default())
-        })
-        .unwrap_or_default()
+    #[allow(clippy::too_many_arguments)]
+    fn bind(
+        &self,
+        channel: &str,
+        endpoint: &str,
+        principal: &str,
+        chat: &str,
+        thread: Option<String>,
+        group: bool,
+        fresh: bool,
+    ) -> Result<String, String> {
+        let mut bindings = self.load_bindings(channel);
+        let now = now_ms();
+        if !fresh
+            && let Some(binding) = bindings.iter_mut().find(|b| b.endpoint_key == endpoint)
+            && self.sessions.get_session(&binding.session_id)?.is_some()
+        {
+            binding.updated_at = now;
+            binding.principal_id = principal.into();
+            let sid = binding.session_id.clone();
+            self.save_bindings(channel, &bindings)?;
+            return Ok(sid);
+        }
+        let cfg = self.load_channel_settings(channel);
+        let session = self.sessions.create_session(
+            cfg["defaultAgentId"].as_str().unwrap_or("deepchat"),
+            &format!("Remote {channel} ({principal})"),
+            cfg["defaultWorkdir"].as_str().filter(|v| !v.is_empty()),
+            "",
+            "",
+            false,
+        )?;
+        let sid = session["id"].as_str().ok_or("Session missing")?.to_string();
+        bindings.retain(|b| b.endpoint_key != endpoint);
+        bindings.push(RemoteBinding {
+            channel: channel.into(),
+            endpoint_key: endpoint.into(),
+            principal_id: principal.into(),
+            session_id: sid.clone(),
+            chat_id: chat.into(),
+            kind: if thread.is_some() {
+                "topic"
+            } else if group {
+                "group"
+            } else {
+                "dm"
+            }
+            .into(),
+            thread_id: thread,
+            created_at: now,
+            updated_at: now,
+            pending: None,
+            reply_to: String::new(),
+        });
+        self.save_bindings(channel, &bindings)?;
+        Ok(sid)
     }
 
     fn load_bindings(&self, channel: &str) -> Vec<RemoteBinding> {
@@ -416,439 +432,6 @@ impl RemoteControlService {
             set_app_setting(conn, &key, &to_store, true)
         })?;
         Ok(normalized_plain)
-    }
-
-    fn stop_channel_poller(&self, channel: &str) {
-        if let Ok(mut g) = self.poller_cancels.lock() {
-            if let Some(tok) = g.remove(channel) {
-                tok.cancel();
-            }
-        }
-    }
-
-    async fn reconcile_channel_runtime(&self, channel: &str, settings: &Value) {
-        let enabled = settings
-            .get("remoteEnabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        self.stop_channel_poller(channel);
-
-        if !enabled {
-            self.set_channel_runtime(channel, |st| {
-                st.state = "disabled".into();
-                st.last_error = None;
-            });
-            return;
-        }
-
-        match channel {
-            "telegram" => {
-                let bot_token = settings
-                    .get("botToken")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                if bot_token.is_empty() {
-                    self.set_channel_runtime("telegram", |st| {
-                        st.state = "stopped".into();
-                        st.last_error = None;
-                        st.bot_user = None;
-                    });
-                    return;
-                }
-                self.start_telegram_poller(format!("https://api.telegram.org/bot{bot_token}"));
-            }
-            "feishu" => {
-                let app_id = settings
-                    .get("appId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let app_secret = settings
-                    .get("appSecret")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let brand = settings
-                    .get("brand")
-                    .and_then(Value::as_str)
-                    .unwrap_or("feishu")
-                    .to_string();
-                if app_id.is_empty() || app_secret.is_empty() {
-                    self.set_channel_runtime("feishu", |st| {
-                        st.state = "stopped".into();
-                        st.last_error = None;
-                    });
-                    return;
-                }
-                self.validate_feishu_credentials(&brand, &app_id, &app_secret).await;
-            }
-            _ => {
-                self.set_channel_runtime(channel, |st| {
-                    st.state = "stopped".into();
-                    st.last_error = Some(format!(
-                        "{channel} message delivery is unavailable in this build"
-                    ));
-                });
-            }
-        }
-    }
-
-    async fn validate_feishu_credentials(&self, brand: &str, app_id: &str, app_secret: &str) {
-        self.set_channel_runtime("feishu", |st| {
-            st.state = "starting".into();
-            st.last_error = None;
-        });
-        let open_base = if brand == "lark" {
-            LARK_OPEN_BASE_URL
-        } else {
-            FEISHU_OPEN_BASE_URL
-        };
-        let client = self.http_client(10);
-        let resp = client
-            .post(format!("{open_base}/open-apis/auth/v3/tenant_access_token/internal"))
-            .json(&json!({ "app_id": app_id, "app_secret": app_secret }))
-            .send()
-            .await;
-        match resp {
-            Ok(r) if r.status().is_success() => {
-                if let Ok(v) = r.json::<Value>().await {
-                    let code = v.get("code").and_then(Value::as_i64).unwrap_or(-1);
-                    if code == 0 {
-                        // Credential validation does not establish an event subscription.
-                        self.set_channel_runtime("feishu", |st| {
-                            st.state = "stopped".into();
-                            st.last_error =
-                                Some("Feishu message delivery is unavailable in this build".into());
-                        });
-                    } else {
-                        let msg = v
-                            .get("msg")
-                            .and_then(Value::as_str)
-                            .unwrap_or("Feishu credential verification failed")
-                            .to_string();
-                        self.set_channel_runtime("feishu", |st| {
-                            st.state = "error".into();
-                            st.last_error = Some(msg);
-                        });
-                    }
-                }
-            }
-            Ok(r) => {
-                let status = r.status().as_u16();
-                self.set_channel_runtime("feishu", |st| {
-                    st.state = "error".into();
-                    st.last_error = Some(format!("Feishu API returned HTTP {status}"));
-                });
-            }
-            Err(e) => {
-                self.set_channel_runtime("feishu", |st| {
-                    st.state = "error".into();
-                    st.last_error = Some(format!("Feishu connection error: {e}"));
-                });
-            }
-        }
-    }
-
-    fn start_telegram_poller(&self, api_base: String) {
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let cancel = CancellationToken::new();
-        if let Ok(mut g) = self.poller_cancels.lock() {
-            if let Some(prev) = g.insert("telegram".into(), cancel.clone()) {
-                prev.cancel();
-            }
-        }
-
-        self.set_channel_runtime("telegram", |st| {
-            st.state = "starting".into();
-            st.last_error = None;
-        });
-
-        let client = self.http_client(35);
-        let runtime_status = Arc::clone(&self.runtime_status);
-        let storage = Arc::clone(&self.storage);
-        let main_db_handle = self.main_db_handle.clone();
-        let sessions = Arc::clone(&self.sessions);
-        let chat_opt = self.chat.get().cloned();
-        let pair_codes = Arc::clone(&self.pair_codes);
-
-        // Keep an internal handle for pairing/allowlist updates
-        handle.spawn(async move {
-            // 1. Validate bot via getMe
-            let me_res = tokio::select! {
-                _ = cancel.cancelled() => return,
-                r = client.get(format!("{api_base}/getMe")).send() => r,
-            };
-            match me_res {
-                Ok(resp) if resp.status().is_success() => {
-                    if let Ok(v) = resp.json::<Value>().await {
-                        if v.get("ok").and_then(Value::as_bool) == Some(true) {
-                            let bot_id = v.pointer("/result/id").and_then(Value::as_i64).unwrap_or(0);
-                            let username = v
-                                .pointer("/result/username")
-                                .and_then(Value::as_str)
-                                .map(String::from);
-                            let mut bot_obj = json!({ "id": bot_id });
-                            if let Some(u) = username {
-                                bot_obj["username"] = json!(u);
-                            }
-                            if let Ok(mut m) = runtime_status.lock() {
-                                let st = m.entry("telegram".into()).or_default();
-                                st.state = "running".into();
-                                st.last_error = None;
-                                st.bot_user = Some(bot_obj);
-                            }
-                        } else {
-                            let desc = v
-                                .get("description")
-                                .and_then(Value::as_str)
-                                .unwrap_or("Telegram getMe failed")
-                                .to_string();
-                            if let Ok(mut m) = runtime_status.lock() {
-                                let st = m.entry("telegram".into()).or_default();
-                                st.state = "error".into();
-                                st.last_error = Some(desc);
-                            }
-                            return;
-                        }
-                    }
-                }
-                Ok(resp) => {
-                    let status = resp.status().as_u16();
-                    if let Ok(mut m) = runtime_status.lock() {
-                        let st = m.entry("telegram".into()).or_default();
-                        st.state = "error".into();
-                        st.last_error = Some(format!("Telegram getMe HTTP {status}"));
-                    }
-                    return;
-                }
-                Err(e) => {
-                    if let Ok(mut m) = runtime_status.lock() {
-                        let st = m.entry("telegram".into()).or_default();
-                        st.state = "error".into();
-                        st.last_error = Some(format!("Telegram getMe failed: {}", e.without_url()));
-                    }
-                    return;
-                }
-            }
-
-            let mut queues = HashMap::<String, tokio::sync::mpsc::Sender<String>>::new();
-            let mut offset: i64 = runtime_status
-                .lock()
-                .ok()
-                .and_then(|m| m.get("telegram").map(|s| s.poll_offset))
-                .unwrap_or(0);
-
-            loop {
-                if cancel.is_cancelled() {
-                    break;
-                }
-                let url = format!("{api_base}/getUpdates?offset={offset}&timeout=25&limit=20");
-                let poll = tokio::select! {
-                    _ = cancel.cancelled() => break,
-                    r = client.get(&url).send() => r,
-                };
-                match poll {
-                    Ok(resp) if resp.status().is_success() => {
-                        let Ok(payload) = resp.json::<Value>().await else {
-                            tokio::time::sleep(Duration::from_secs(2)).await;
-                            continue;
-                        };
-                        let Some(updates) = payload.get("result").and_then(Value::as_array) else {
-                            continue;
-                        };
-                        for upd in updates {
-                            if let Some(uid) = upd.get("update_id").and_then(Value::as_i64) {
-                                offset = uid + 1;
-                                if let Ok(mut m) = runtime_status.lock() {
-                                    if let Some(st) = m.get_mut("telegram") {
-                                        st.poll_offset = offset;
-                                    }
-                                }
-                            }
-                            let Some(msg) = upd.get("message") else { continue };
-                            let Some(text) = msg.get("text").and_then(Value::as_str) else { continue };
-                            let Some(chat_id) = msg.pointer("/chat/id").and_then(Value::as_i64) else { continue };
-                            if !telegram_private_sender(msg, chat_id) {
-                                continue;
-                            }
-                            let from_id = chat_id;
-                            let thread_id = msg.get("message_thread_id").and_then(Value::as_i64);
-                            let trimmed = text.trim();
-                            if trimmed.is_empty() {
-                                continue;
-                            }
-
-                            // Handle `/pair <CODE>`
-                            if let Some(code_arg) = trimmed.strip_prefix("/pair ") {
-                                let provided = code_arg.trim();
-                                let matched = pair_codes.lock().ok()
-                                    .is_some_and(|mut codes| consume_telegram_pair_code(&mut codes, provided));
-                                if matched {
-                                    let saved = with_main_db(&storage, &main_db_handle, |conn| {
-                                        let mut list: Vec<i64> =
-                                            get_app_setting(conn, "remote.telegram.allowlist")
-                                                .and_then(|v| serde_json::from_value(v).ok())
-                                                .unwrap_or_default();
-                                        if !list.contains(&from_id) {
-                                            list.push(from_id);
-                                        }
-                                        set_app_setting(conn, "remote.telegram.allowlist", &json!(list), false)
-                                    });
-                                    let reply = if saved.is_ok() { "Paired with DeepChat." } else { "Unable to save Telegram pairing." };
-                                    let _ = telegram_send_message(&client, &api_base, chat_id, thread_id, reply).await;
-                                } else {
-                                    let _ = telegram_send_message(&client, &api_base, chat_id, thread_id, "Invalid or expired pair code.").await;
-                                }
-                                continue;
-                            }
-
-                            if !telegram_paired(&storage, &main_db_handle, from_id) {
-                                let _ = telegram_send_message(&client, &api_base, chat_id, thread_id, "Unauthorized Telegram user. Pair using /pair <code>.").await;
-                                continue;
-                            }
-
-                            let endpoint_key = format!("telegram:{chat_id}:{}", thread_id.unwrap_or(0));
-                            // Find or create session binding
-                            let session_id = {
-                                let mut bindings: Vec<RemoteBinding> =
-                                    with_main_db(&storage, &main_db_handle, |conn| {
-                                        Ok(get_app_setting(conn, "remote.bindings.telegram")
-                                            .and_then(|v| serde_json::from_value(v).ok())
-                                            .unwrap_or_default())
-                                    })
-                                    .unwrap_or_default();
-                                if let Some(b) = bindings.iter_mut().find(|b| b.endpoint_key == endpoint_key) {
-                                    b.updated_at = now_ms();
-                                    let sid = b.session_id.clone();
-                                    let _ = with_main_db(&storage, &main_db_handle, |conn| {
-                                        set_app_setting(conn, "remote.bindings.telegram", &json!(bindings), false)
-                                    });
-                                    Some(sid)
-                                } else {
-                                    let (pid, mid): (String, String) = with_main_db(&storage, &main_db_handle, |conn| {
-                                        let row: Option<(String, String)> = conn
-                                            .query_row(
-                                                "SELECT p.id, ms.model_id FROM providers p JOIN model_status ms ON ms.provider_id = p.id AND ms.enabled = 1 WHERE p.enabled = 1 ORDER BY p.sort_order ASC LIMIT 1",
-                                                [],
-                                                |r| Ok((r.get(0)?, r.get(1)?)),
-                                            )
-                                            .ok();
-                                        Ok(row.unwrap_or_default())
-                                    })
-                                    .unwrap_or_default();
-                                    sessions
-                                        .create_session(
-                                            "deepchat",
-                                            &format!("Telegram ({from_id})"),
-                                            None,
-                                            &pid,
-                                            &mid,
-                                            false,
-                                        )
-                                        .ok()
-                                        .and_then(|s| s["id"].as_str().map(String::from))
-                                        .map(|sid| {
-                                            let now = now_ms();
-                                            bindings.push(RemoteBinding {
-                                                channel: "telegram".into(),
-                                                endpoint_key: endpoint_key.clone(),
-                                                principal_id: from_id.to_string(),
-                                                session_id: sid.clone(),
-                                                chat_id: chat_id.to_string(),
-                                                thread_id: thread_id.map(|t| t.to_string()),
-                                                kind: if thread_id.is_some() { "topic".into() } else { "dm".into() },
-                                                created_at: now,
-                                                updated_at: now,
-                                            });
-                                            let _ = with_main_db(&storage, &main_db_handle, |conn| {
-                                                set_app_setting(conn, "remote.bindings.telegram", &json!(bindings), false)
-                                            });
-                                            sid
-                                        })
-                                }
-                            };
-
-                            let Some(sid) = session_id else { continue };
-                            let Some(chat) = chat_opt.clone() else { continue };
-                            // Serialize each conversation without blocking polling for other users.
-                            queues.retain(|_, sender| !sender.is_closed());
-                            let queue = queues.entry(sid.clone()).or_insert_with(|| {
-                                let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(MAX_REMOTE_MSGS_PER_MINUTE);
-                                let sessions = Arc::clone(&sessions);
-                                let storage = Arc::clone(&storage);
-                                let db = main_db_handle.clone();
-                                let client = client.clone();
-                                let api_base = api_base.clone();
-                                let cancel = cancel.clone();
-                                tokio::spawn(async move {
-                                    tokio::select! {
-                                        biased;
-                                        _ = cancel.cancelled() => {}
-                                        _ = async {
-                                            while let Some(text) = rx.recv().await {
-                                                if !telegram_paired(&storage, &db, from_id) {
-                                                    continue;
-                                                }
-                                                let Ok(Some(sent)) = chat.send_if_idle(&sid, &text) else {
-                                                    let _ = telegram_send_message(&client, &api_base, chat_id, thread_id, "Unable to start this turn. Please try again.").await;
-                                                    continue;
-                                                };
-                                                if let Some(id) = sent["messageId"].as_str() {
-                                                    telegram_deliver_reply(&sessions, &sid, id, &client, &api_base, chat_id, thread_id).await;
-                                                }
-                                            }
-                                        } => {}
-                                    }
-                                });
-                                tx
-                            });
-                            if queue.try_send(trimmed.to_owned()).is_err() {
-                                let _ = telegram_send_message(&client, &api_base, chat_id, thread_id, "Too many pending messages. Please try again.").await;
-                            }
-                        }
-                    }
-                    Ok(resp) => {
-                        let status = resp.status().as_u16();
-                        if let Ok(mut m) = runtime_status.lock() {
-                            if let Some(st) = m.get_mut("telegram") {
-                                st.state = "backoff".into();
-                                st.last_error = Some(format!("Telegram getUpdates HTTP {status}"));
-                            }
-                        }
-                        tokio::select! {
-                            _ = cancel.cancelled() => break,
-                            _ = tokio::time::sleep(Duration::from_secs(5)) => {}
-                        }
-                    }
-                    Err(e) => {
-                        if let Ok(mut m) = runtime_status.lock() {
-                            if let Some(st) = m.get_mut("telegram") {
-                                st.state = "backoff".into();
-                                st.last_error = Some(format!("Telegram poll error: {}", e.without_url()));
-                            }
-                        }
-                        tokio::select! {
-                            _ = cancel.cancelled() => break,
-                            _ = tokio::time::sleep(Duration::from_secs(5)) => {}
-                        }
-                    }
-                }
-            }
-            if let Ok(mut m) = runtime_status.lock() {
-                if let Some(st) = m.get_mut("telegram") {
-                    if st.state == "running" || st.state == "starting" || st.state == "backoff" {
-                        st.state = "stopped".into();
-                    }
-                }
-            }
-        });
     }
 
     fn build_channel_status(&self, channel: &str) -> Value {
@@ -940,14 +523,15 @@ impl RemoteControlService {
                     .map(|acc| {
                         let aid = acc.get("accountId").and_then(Value::as_str).unwrap_or("").to_string();
                         let acc_enabled = acc.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-                        let acc_state = if enabled && acc_enabled { "stopped" } else { "disabled" };
-                        let acc_connected = false;
+                        let account = self.get_channel_runtime(&format!("weixin-ilink:{aid}"));
+                        let acc_state = if enabled && acc_enabled { &account.state[..] } else { "disabled" };
+                        let acc_connected = acc_state == "running";
                         if acc_connected {
                             connected_count += 1;
                         }
                         let acc_bindings = bindings
                             .iter()
-                            .filter(|b| b.endpoint_key.contains(&aid))
+                            .filter(|b| b.endpoint_key.starts_with(&format!("weixin-ilink:{aid}:")))
                             .count();
                         json!({
                             "accountId": aid,
@@ -957,14 +541,14 @@ impl RemoteControlService {
                             "state": acc_state,
                             "connected": acc_connected,
                             "bindingCount": acc_bindings,
-                            "lastError": Value::Null,
+                            "lastError": account.last_error,
                         })
                     })
                     .collect();
                 json!({
                     "channel": "weixin-ilink",
                     "enabled": enabled,
-                    "state": state,
+                    "state": if connected_count > 0 { "running" } else { &state },
                     "bindingCount": binding_count,
                     "accountCount": accounts.len(),
                     "connectedAccountCount": connected_count,
@@ -1025,7 +609,7 @@ impl RemoteControlService {
                     "pairCode": pair_code,
                     "pairCodeExpiresAt": pair_code_expires_at,
                     "pairedUserIds": paired_users,
-                    "pairedGroupIds": [],
+                    "pairedGroupIds": settings["pairedGroupIds"],
                 })
             }
             "discord" => {
@@ -1351,6 +935,7 @@ impl RemoteControlService {
             }));
         }
 
+        let _guard = self.changes.lock().unwrap();
         // Persist open_id into pairedUserOpenIds
         let mut settings = self.load_channel_settings("feishu");
         if let Some(arr) = settings.get_mut("pairedUserOpenIds").and_then(Value::as_array_mut) {
@@ -1358,7 +943,7 @@ impl RemoteControlService {
                 arr.push(json!(open_id));
             }
         }
-        let _ = self.persist_channel_settings("feishu", &settings);
+        self.persist_channel_settings("feishu", &settings)?;
 
         let mut res_obj = json!({
             "authorized": true,
@@ -1465,7 +1050,7 @@ impl RemoteControlService {
         }))
     }
 
-    async fn wait_for_feishu_install(&self, input: &Value) -> Result<Value, String> {
+    async fn wait_for_feishu_install(self: &Arc<Self>, input: &Value) -> Result<Value, String> {
         let session_key = input
             .get("sessionKey")
             .and_then(Value::as_str)
@@ -1546,6 +1131,7 @@ impl RemoteControlService {
                             _ => poll_brand.as_str(),
                         };
 
+                        let _guard = self.changes.lock().unwrap();
                         let mut settings = self.load_channel_settings("feishu");
                         settings["brand"] = json!(resolved_brand);
                         settings["appId"] = json!(cid);
@@ -1559,7 +1145,8 @@ impl RemoteControlService {
                                 }
                             }
                         }
-                        let _ = self.persist_channel_settings("feishu", &settings);
+                        self.persist_channel_settings("feishu", &settings)?;
+                        self.reconcile("feishu");
                         if let Ok(mut g) = self.feishu_install_sessions.lock() {
                             g.remove(session_key);
                         }
@@ -1680,7 +1267,7 @@ impl RemoteControlService {
         }))
     }
 
-    async fn wait_for_weixin_ilink_login(&self, input: &Value) -> Result<Value, String> {
+    async fn wait_for_weixin_ilink_login(self: &Arc<Self>, input: &Value) -> Result<Value, String> {
         let session_key = input
             .get("sessionKey")
             .and_then(Value::as_str)
@@ -1754,18 +1341,30 @@ impl RemoteControlService {
                                 .filter(|s| !s.is_empty())
                                 .unwrap_or(&login.base_url)
                                 .to_string();
+                            let token = read_str(&v, "bot_token", "");
+                            if account_id.is_empty()
+                                || owner_user_id.is_empty()
+                                || token.is_empty()
+                                || !channels::valid_ilink_origin(&base_url)
+                            {
+                                return Err("Invalid iLink login credentials".into());
+                            }
                             let account_summary = json!({
-                                "accountId": if account_id.is_empty() { format!("wx-{}", uuid::Uuid::new_v4()) } else { account_id.clone() },
+                                "accountId": account_id,
                                 "ownerUserId": owner_user_id,
                                 "baseUrl": base_url,
                                 "enabled": true,
                             });
+                            let _guard = self.changes.lock().unwrap();
                             let mut settings = self.load_channel_settings("weixin-ilink");
                             if let Some(arr) = settings.get_mut("accounts").and_then(Value::as_array_mut) {
                                 arr.retain(|a| a.get("accountId") != account_summary.get("accountId"));
                                 arr.push(account_summary.clone());
                             }
-                            let _ = self.persist_channel_settings("weixin-ilink", &settings);
+                            self.store_ilink_login(&account_summary, &token)?;
+                            settings["remoteEnabled"] = json!(true);
+                            self.persist_channel_settings("weixin-ilink", &settings)?;
+                            self.reconcile("weixin-ilink");
                             if let Ok(mut g) = self.weixin_login_sessions.lock() {
                                 g.remove(session_key);
                             }
@@ -1780,7 +1379,10 @@ impl RemoteControlService {
                         "expired" => break,
                         "scaned_but_redirect" => {
                             if let Some(host) = v.get("redirect_host").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                                login.base_url = format!("https://{host}");
+                                let url = format!("https://{host}");
+                                if channels::valid_ilink_origin(&url) {
+                                    login.base_url = url;
+                                }
                             }
                         }
                         _ => {}
@@ -1802,7 +1404,11 @@ impl RemoteControlService {
         }))
     }
 
-    pub async fn handle_route(&self, route: &str, input: &Value) -> Option<Result<Value, String>> {
+    pub async fn handle_route(
+        self: &Arc<Self>,
+        route: &str,
+        input: &Value,
+    ) -> Option<Result<Value, String>> {
         if !route.starts_with("remoteControl.") {
             return None;
         }
@@ -1818,13 +1424,13 @@ impl RemoteControlService {
                         "id": "telegram",
                         "titleKey": "settings.remote.telegram.title",
                         "descriptionKey": "settings.remote.telegram.description",
-                        "supportsCronDelivery": false,
+                        "supportsCronDelivery": true,
                     },
                     {
                         "id": "feishu",
                         "titleKey": "settings.remote.feishu.title",
                         "descriptionKey": "settings.remote.feishu.description",
-                        "supportsCronDelivery": false,
+                        "supportsCronDelivery": true,
                     },
                     {
                         "id": "qqbot",
@@ -1836,13 +1442,13 @@ impl RemoteControlService {
                         "id": "discord",
                         "titleKey": "settings.remote.discord.title",
                         "descriptionKey": "settings.remote.discord.description",
-                        "supportsCronDelivery": false,
+                        "supportsCronDelivery": true,
                     },
                     {
                         "id": "weixin-ilink",
                         "titleKey": "settings.remote.weixinIlink.title",
                         "descriptionKey": "settings.remote.weixinIlink.description",
-                        "supportsCronDelivery": false,
+                        "supportsCronDelivery": true,
                     },
                 ]
             }))),
@@ -1851,11 +1457,27 @@ impl RemoteControlService {
                 Some(Ok(json!({ "settings": settings })))
             }
             "remoteControl.saveChannelSettings" => {
-                let raw = input.get("settings").cloned().unwrap_or_else(|| json!({}));
+                let _guard = self.changes.lock().unwrap();
+                let mut raw = input.get("settings").cloned().unwrap_or_else(|| json!({}));
+                if !raw.is_object() {
+                    return Some(Err("Invalid channel settings".into()));
+                }
+                // Pairing may have changed while the settings editor was open.
+                let current = self.load_channel_settings(channel);
+                for key in [
+                    "pairedUserOpenIds",
+                    "pairedUserIds",
+                    "pairedGroupIds",
+                    "pairedChannelIds",
+                ] {
+                    if current[key].is_array() {
+                        raw[key] = current[key].clone();
+                    }
+                }
                 let res = self.persist_channel_settings(channel, &raw);
                 match res {
                     Ok(saved) => {
-                        self.reconcile_channel_runtime(channel, &saved).await;
+                        self.reconcile(channel);
                         Some(Ok(json!({ "settings": saved })))
                     }
                     Err(e) => Some(Err(e)),
@@ -1877,12 +1499,14 @@ impl RemoteControlService {
                 Some(Ok(json!({ "bindings": summaries })))
             }
             "remoteControl.removeChannelBinding" => {
+                let _guard = self.changes.lock().unwrap();
                 let ek = input.get("endpointKey").and_then(Value::as_str).unwrap_or("");
                 let mut list = self.load_bindings(channel);
                 list.retain(|b| b.endpoint_key != ek);
                 Some(self.save_bindings(channel, &list).map(|_| json!({ "removed": true })))
             }
             "remoteControl.removeChannelPrincipal" => {
+                let _guard = self.changes.lock().unwrap();
                 let pid = input
                     .get("principalId")
                     .and_then(Value::as_str)
@@ -1910,7 +1534,10 @@ impl RemoteControlService {
                                 if let Some(arr) = s.get_mut("pairedUserIds").and_then(Value::as_array_mut) {
                                     arr.retain(|v| v.as_str() != Some(pid));
                                 }
-                                let _ = self.persist_channel_settings("qqbot", &s)?;
+                                if let Some(arr) = s["pairedGroupIds"].as_array_mut() {
+                                    arr.retain(|v| v.as_str() != Some(pid));
+                                }
+                                self.persist_channel_settings("qqbot", &s)?;
                             }
                             "discord" => {
                                 let mut s = self.load_channel_settings("discord");
@@ -1971,22 +1598,30 @@ impl RemoteControlService {
                 Some(self.wait_for_weixin_ilink_login(input).await)
             }
             "remoteControl.removeWeixinIlinkAccount" => {
+                let _guard = self.changes.lock().unwrap();
                 let aid = input.get("accountId").and_then(Value::as_str).unwrap_or("");
+                if aid.is_empty() {
+                    return Some(Err("Missing account ID".into()));
+                }
                 let mut settings = self.load_channel_settings("weixin-ilink");
                 if let Some(arr) = settings.get_mut("accounts").and_then(Value::as_array_mut) {
                     arr.retain(|a| a.get("accountId").and_then(Value::as_str) != Some(aid));
                 }
-                Some(
-                    self.persist_channel_settings("weixin-ilink", &settings)
-                        .map(|_| json!({ "removed": true })),
-                )
+                Some((|| {
+                    self.persist_channel_settings("weixin-ilink", &settings)?;
+                    self.reconcile("weixin-ilink");
+                    let mut bindings = self.load_bindings("weixin-ilink");
+                    bindings
+                        .retain(|b| !b.endpoint_key.starts_with(&format!("weixin-ilink:{aid}:")));
+                    self.save_bindings("weixin-ilink", &bindings)?;
+                    self.clear_ilink_login(aid)?;
+                    Ok(json!({"removed":true}))
+                })())
             }
             "remoteControl.restartWeixinIlinkAccount" => {
-                let _aid = input.get("accountId").and_then(Value::as_str).unwrap_or("");
-                self.set_channel_runtime("weixin-ilink", |st| {
-                    st.last_error = None;
-                });
-                Some(Ok(json!({ "restarted": true })))
+                let _guard = self.changes.lock().unwrap();
+                let aid = read_str(input, "accountId", "");
+                Some(self.restart_ilink(&aid).map(|_| json!({"restarted":true})))
             }
             _ => None,
         }
@@ -2007,8 +1642,8 @@ fn telegram_paired(storage: &Arc<StorageRuntime>, db: &str, user: i64) -> bool {
     .unwrap_or(false)
 }
 
-fn consume_telegram_pair_code(codes: &mut HashMap<String, PairCode>, input: &str) -> bool {
-    let Some(pair) = codes.get_mut("telegram") else {
+fn consume_pair_code(channel: &str, codes: &mut HashMap<String, PairCode>, input: &str) -> bool {
+    let Some(pair) = codes.get_mut(channel) else {
         return false;
     };
     let expired = pair.expires_at <= now_ms();
@@ -2017,50 +1652,9 @@ fn consume_telegram_pair_code(codes: &mut HashMap<String, PairCode>, input: &str
         pair.failures += 1;
     }
     if expired || matched || pair.failures >= 5 {
-        codes.remove("telegram");
+        codes.remove(channel);
     }
     matched
-}
-
-async fn telegram_deliver_reply(
-    sessions: &SessionService,
-    sid: &str,
-    assistant_id: &str,
-    client: &reqwest::Client,
-    api_base: &str,
-    chat_id: i64,
-    thread_id: Option<i64>,
-) {
-    loop {
-        let active = sessions.has_active_run(sid);
-        let Ok(Some(message)) = sessions.get_message(assistant_id) else {
-            return;
-        };
-        if !active && matches!(message["status"].as_str(), Some("sent" | "error")) {
-            let reply = extract_message_display_text(&message);
-            let mut remaining = reply.as_str();
-            while !remaining.trim().is_empty() {
-                let end = remaining
-                    .char_indices()
-                    .nth(4000)
-                    .map_or(remaining.len(), |(i, _)| i);
-                let (chunk, rest) = remaining.split_at(end);
-                if !chunk.trim().is_empty()
-                    && telegram_send_message(client, api_base, chat_id, thread_id, chunk)
-                        .await
-                        .is_err()
-                {
-                    return;
-                }
-                remaining = rest;
-            }
-            return;
-        }
-        if !active {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(400)).await;
-    }
 }
 
 async fn telegram_send_message(
@@ -2069,7 +1663,7 @@ async fn telegram_send_message(
     chat_id: i64,
     thread_id: Option<i64>,
     text: &str,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let html_text = render_telegram_html(text);
     let mut body = json!({
         "chat_id": chat_id,
@@ -2084,8 +1678,8 @@ async fn telegram_send_message(
         .json(&body)
         .send()
         .await
-        .map_err(|e| e.to_string())?;
-    if resp.status() == reqwest::StatusCode::BAD_REQUEST {
+        .map_err(|_| "Telegram send failed")?;
+    let response = if resp.status() == reqwest::StatusCode::BAD_REQUEST {
         // Fallback to plain text if Telegram rejects HTML entities/formatting.
         let mut plain_body = json!({
             "chat_id": chat_id,
@@ -2099,13 +1693,18 @@ async fn telegram_send_message(
             .json(&plain_body)
             .send()
             .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|e| e.without_url().to_string())?;
+            .map_err(|_| "Telegram send failed")?
     } else {
-        resp.error_for_status()
-            .map_err(|e| e.without_url().to_string())?;
+        resp
+    };
+    let body = channels::response_json(response).await?;
+    if body["ok"] != true {
+        return Err("Telegram rejected message".into());
     }
-    Ok(())
+    Ok(body
+        .pointer("/result/message_id")
+        .and_then(Value::as_i64)
+        .map(|id| id.to_string()))
 }
 
 /// Validates Weixin iLink API JSON responses and fails on non-zero `ret` / `errcode` (#2760).
@@ -3040,6 +2639,7 @@ fn normalize_channel_settings(
                 "defaultAgentId": default_agent_id,
                 "defaultWorkdir": default_workdir,
                 "pairedUserIds": read_string_vec(raw, "pairedUserIds"),
+                "pairedGroupIds": read_string_vec(raw, "pairedGroupIds"),
             })
         }
         "discord" => {
@@ -3133,7 +2733,7 @@ mod tests {
             }))
             .route("/sendMessage", post(move |Json(body): Json<Value>| {
                 let _ = tx.send((body["chat_id"].clone(),body["text"].clone()));
-                async { Json(json!({"ok":true})) }
+                async { Json(json!({"ok":true,"result":{"message_id":1}})) }
             }));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         core.providers
@@ -3154,7 +2754,12 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        remote.start_telegram_poller(base);
+        remote.launch(Transport::new(
+            "telegram",
+            base,
+            json!({}),
+            remote.http_client(35),
+        ));
         tokio::time::timeout(Duration::from_secs(12), async {
             assert_eq!(rx.recv().await, Some((json!(8), json!("other"))));
             gate.notify_one();
@@ -3181,12 +2786,12 @@ mod tests {
         };
         let mut codes = HashMap::from([("telegram".to_owned(), pair.clone())]);
         for _ in 0..5 {
-            assert!(!consume_telegram_pair_code(&mut codes, "000000"));
+            assert!(!consume_pair_code("telegram", &mut codes, "000000"));
         }
-        assert!(!consume_telegram_pair_code(&mut codes, "AB3456"));
+        assert!(!consume_pair_code("telegram", &mut codes, "AB3456"));
         codes.insert("telegram".into(), pair);
-        assert!(consume_telegram_pair_code(&mut codes, "ab3456"));
-        assert!(!consume_telegram_pair_code(&mut codes, "AB3456"));
+        assert!(consume_pair_code("telegram", &mut codes, "ab3456"));
+        assert!(!consume_pair_code("telegram", &mut codes, "AB3456"));
     }
 
     #[test]
