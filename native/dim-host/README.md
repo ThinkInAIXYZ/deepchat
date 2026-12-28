@@ -18,9 +18,7 @@ The alpha.23 assembly backports [Dim #3353](https://github.com/arcships/dim/pull
 (merge `b5e8baea7eeb95d3cac8862754cd37f12716a281`) for context usage and
 zero-cut branch recovery. Preparation applies `resources/dim-sdk/context-usage.patch`
 after the existing counter rebuild fix. The native lock and manifest cover both
-the patch and its five resulting sources. Remove this layer when the pinned
-release supports equivalent desktop usage matching and passes the host
-compaction and store round-trip checks. This port keeps store format 44 and
+the patch and its five resulting sources. This port keeps store format 44 and
 `context-usage/v5`.
 
 The merged code already captured the usage recovery boundary before starting
@@ -32,8 +30,9 @@ request is already waiting for its estimate.
 A branch keeps one in-memory usage sample for host-appended messages. A matching
 sample can raise the automatic compaction estimate. Physical admission still uses
 the local count. The recording stamp (`requestId`) is ignored for matching only.
-The desktop preparer identifies its own branch stamp, context message count
-and receipts separately for usage matching. It verifies the session and
+DeepChat adds a local `PrepareContext` hook to the pinned SDK. The desktop
+preparer uses it to identify its own branch stamp, context message count
+and receipts solely for usage matching. It verifies the session and
 branch and declines calibration if the original request already supplied any
 of these fields. Other preparers get no such exclusions by default. All
 messages still count, and the original annotations stay on the recorded
@@ -48,6 +47,16 @@ ordinary request with a usage report. Even with only a recording stamp, the
 resolved counter algorithm, context window, output limit and compaction
 threshold must match the stored configuration. Otherwise the request uses its
 local count and its report cannot replace the previous calibration.
+
+Dim #3353 alone does not provide the host hook. Remove the patch only when
+the pinned release covers the backported fixes and supports equivalent,
+scope-checked exclusions for host-owned annotations. Verify ordinary and
+appended calibration, branch isolation, audit retention and store round trips.
+Recheck effective limits and counter compatibility before accepting reports,
+including provider-output replay and the separate compaction budget where
+supported. Run `pnpm run smoke:dim` with the replacement host. The appended
+case in `autoCompactionIntegration.test.ts` exercises both ordinary requests
+and changing receipts.
 
 The builder assembly additionally exposes `replace_session_host`: an explicit
 per-Session host factory using dim's own SessionIdentity. The context plugin
