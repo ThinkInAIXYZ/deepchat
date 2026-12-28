@@ -36,6 +36,12 @@ branch stamp alone changes the original extensions and leaves the request on
 local estimation. Requests with only a recording stamp can reuse the ordinary
 persistent baseline.
 
+This port enforces the matching rule in Dim #3353 before associating an
+ordinary request with a usage report. Even with only a recording stamp, the
+resolved counter algorithm, context window, output limit and compaction
+threshold must match the stored configuration. Otherwise the request uses its
+local count and its report cannot replace the previous calibration.
+
 The builder assembly additionally exposes `replace_session_host`: an explicit
 per-Session host factory using dim's own SessionIdentity. The context plugin
 uses it to supply the public PrepareContext host in place of IdentityContext.

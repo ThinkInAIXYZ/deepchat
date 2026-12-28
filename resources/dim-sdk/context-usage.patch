@@ -1,5 +1,5 @@
 diff --git a/crates/dim-agent-capabilities/src/context_policy.rs b/crates/dim-agent-capabilities/src/context_policy.rs
-index 3e72403..b59abe5 100644
+index 3e72403..db87b99 100644
 --- a/crates/dim-agent-capabilities/src/context_policy.rs
 +++ b/crates/dim-agent-capabilities/src/context_policy.rs
 @@ -264,7 +264,35 @@ pub(crate) struct Compacted {
@@ -46,7 +46,29 @@ index 3e72403..b59abe5 100644
          cancel: CancellationToken,
          cancelled: &(dyn Fn() -> String + Sync),
      ) -> Result<PreparedRequest, HostError> {
-@@ -1116,6 +1145,7 @@ impl ContextPolicy {
+@@ -1087,12 +1116,19 @@ impl ContextPolicy {
+                 .await?;
+             check_cancel(&cancel)?;
+             let evidence = usage
+-                .reference(source, source.through, &request, None, cancel.clone())
++                .reference(
++                    source,
++                    source.through,
++                    &request,
++                    model.as_ref(),
++                    None,
++                    cancel.clone(),
++                )
+                 .await?;
+             let ready = evidence.as_ref().and_then(|evidence| {
+                 Some((
+                     evidence.boundary.as_ref()?.id.clone(),
+-                    evidence.estimate(model.as_ref())?,
++                    evidence.estimate.clone(),
+                 ))
+             });
+             if let Some((boundary, estimate)) = ready
+@@ -1116,6 +1152,7 @@ impl ContextPolicy {
                  if estimate.input < model.threshold_tokens() || numeric_regrowth == Some(false) {
                      self.record_budget(source, boundary, &estimate, model.as_ref())?;
                      return Ok(PreparedRequest {
@@ -54,9 +76,21 @@ index 3e72403..b59abe5 100644
                          request,
                          estimate: Some(crate::context_usage::PreparedEstimate::new(
                              estimate,
-@@ -1171,7 +1201,50 @@ impl ContextPolicy {
-             .as_ref()
-             .and_then(|evidence| evidence.estimate(model.as_ref()))
+@@ -1157,6 +1194,7 @@ impl ContextPolicy {
+                                 source,
+                                 prepared_through,
+                                 &view.prepared,
++                                model.as_ref(),
+                                 prepared_compaction.as_deref(),
+                                 cancel.clone(),
+                             )
+@@ -1168,10 +1206,52 @@ impl ContextPolicy {
+             }
+         };
+         let estimate = evidence
+-            .as_ref()
+-            .and_then(|evidence| evidence.estimate(model.as_ref()))
++            .map(|evidence| evidence.estimate)
              .unwrap_or_else(|| Self::local_estimate(&view.prepared, model.as_ref()));
 -        self.record_budget(source, boundary, &estimate, model.as_ref())?;
 +        let mut automatic = estimate.clone();
@@ -106,7 +140,7 @@ index 3e72403..b59abe5 100644
          let provider_budget = source.recovery.clone().or_else(|| {
              (estimate.input > input_budget(model.as_ref())).then(|| ProviderOutputBudgetFacts {
                  input_tokens: estimate.input,
-@@ -1182,22 +1255,15 @@ impl ContextPolicy {
+@@ -1182,22 +1262,15 @@ impl ContextPolicy {
              })
          });
          let recovery = provider_budget.is_some();
@@ -137,7 +171,7 @@ index 3e72403..b59abe5 100644
                  request: view.prepared,
                  estimate: Some(crate::context_usage::PreparedEstimate::new(
                      estimate,
-@@ -1222,7 +1288,7 @@ impl ContextPolicy {
+@@ -1222,7 +1295,7 @@ impl ContextPolicy {
                  step,
                  &view,
                  model.clone(),
@@ -146,7 +180,7 @@ index 3e72403..b59abe5 100644
                  cancel.clone(),
                  cancelled,
              )
-@@ -1239,6 +1305,7 @@ impl ContextPolicy {
+@@ -1239,6 +1312,7 @@ impl ContextPolicy {
                      return Err(recovery_overflow(&data.outcome, model.as_ref(), &view));
                  }
                  Ok(PreparedRequest {
@@ -154,7 +188,7 @@ index 3e72403..b59abe5 100644
                      request,
                      estimate: Some(crate::context_usage::PreparedEstimate::new(
                          Estimate {
-@@ -1261,6 +1328,7 @@ impl ContextPolicy {
+@@ -1261,6 +1335,7 @@ impl ContextPolicy {
                  HostError::failed(format!("Context recovery could not compact: {reason}")),
              ),
              _ => Ok(PreparedRequest {
@@ -303,7 +337,7 @@ index 5c2ccb0..6e27cd1 100644
                                      state.compaction = None;
                                  }
 diff --git a/crates/dim-agent-capabilities/src/context_usage.rs b/crates/dim-agent-capabilities/src/context_usage.rs
-index f0bd219..87d03e7 100644
+index f0bd219..8abf170 100644
 --- a/crates/dim-agent-capabilities/src/context_usage.rs
 +++ b/crates/dim-agent-capabilities/src/context_usage.rs
 @@ -31,6 +31,7 @@ mod legacy;
@@ -314,7 +348,61 @@ index f0bd219..87d03e7 100644
  use uuid::Uuid;
 
  #[derive(Clone)]
-@@ -377,7 +378,32 @@ fn fingerprint<T: Serialize>(value: &T) -> Result<String> {
+@@ -44,8 +45,7 @@ pub(crate) struct Estimate {
+ #[derive(Clone)]
+ pub(crate) struct UsageEvidence {
+     base: sources::RequestBase,
+-    estimate: Estimate,
+-    limits: Limits,
++    pub estimate: Estimate,
+     pub boundary: Option<LastEntry>,
+ }
+
+@@ -80,34 +80,18 @@ impl PreparedEstimate {
+     }
+
+     pub(crate) fn estimate(&self, model: &dyn ContextModel) -> Option<Estimate> {
+-        (self.algorithm.is_some()
+-            && self.algorithm.as_deref()
+-                == model
+-                    .contribution_counter()
+-                    .map(|counter| counter.algorithm())
+-            && self.limits
+-                == (Limits {
+-                    window: model.context_window(),
+-                    output: model.output_tokens(),
+-                    threshold: model.threshold_tokens(),
+-                }))
+-        .then(|| self.estimate.clone())
++        counter_matches(model, self.algorithm.as_deref()?, &self.limits)
++            .then(|| self.estimate.clone())
+     }
+ }
+
+-impl UsageEvidence {
+-    pub(crate) fn estimate(&self, model: &dyn ContextModel) -> Option<Estimate> {
+-        (model
+-            .contribution_counter()
+-            .is_some_and(|counter| counter.algorithm() == self.base.algorithm)
+-            && self.limits
+-                == (Limits {
+-                    window: model.context_window(),
+-                    output: model.output_tokens(),
+-                    threshold: model.threshold_tokens(),
+-                }))
+-        .then(|| self.estimate.clone())
+-    }
++fn counter_matches(model: &dyn ContextModel, algorithm: &str, limits: &Limits) -> bool {
++    model
++        .contribution_counter()
++        .is_some_and(|counter| counter.algorithm() == algorithm)
++        && limits.window == model.context_window()
++        && limits.output == model.output_tokens()
++        && limits.threshold == model.threshold_tokens()
+ }
+
+ const RESULT: &str = "context-usage/recovered";
+@@ -377,7 +361,32 @@ fn fingerprint<T: Serialize>(value: &T) -> Result<String> {
      Ok(format!("{:x}", hash.finalize()))
  }
 
@@ -348,7 +436,7 @@ index f0bd219..87d03e7 100644
      fingerprint(&(
          &request.provider_id,
          &request.model_id,
-@@ -387,18 +413,18 @@ fn control_identity(request: &ModelRequest, algorithm: &str) -> Result<String> {
+@@ -387,18 +396,18 @@ fn control_identity(request: &ModelRequest, algorithm: &str) -> Result<String> {
              .metadata
              .as_ref()
              .and_then(|metadata| metadata.startup.as_ref()),
@@ -374,7 +462,35 @@ index f0bd219..87d03e7 100644
          fingerprint(&(&request.system, &request.tools))?,
      ))
  }
-@@ -705,15 +731,18 @@ impl ContextUsage {
+@@ -569,9 +578,16 @@ impl ContextUsage {
+         source: &ContextPrepareData,
+         through: u64,
+         request_value: &Arc<ModelRequest>,
++        prepared_model: &dyn ContextModel,
+         compaction: Option<&str>,
+         cancel: CancellationToken,
+     ) -> std::result::Result<Option<UsageEvidence>, HostError> {
++        // A second preparation must not retain the preliminary request's association.
++        self.association
++            .lock()
++            .unwrap()
++            .prepared
++            .take_if(|prepared| prepared.request_id == source.request_id);
+         let source_through = source.through;
+         if through > self.timeline.sequence() && through <= self.timeline.committed() {
+             tokio::select! {result=self.publication(through)=>result.map_err(|error|HostError::failed(error.to_string()))?,_=cancel.cancelled()=>return Err(HostError::Cancelled("Usage proof cancelled".into()))}
+@@ -676,6 +692,10 @@ impl ContextUsage {
+         let Some(Configuration::Ready { counter }) = &summary.configuration else {
+             return Ok(None);
+         };
++        // Only a compatible request can use or update the persistent baseline.
++        if !counter_matches(prepared_model, &counter.algorithm, &counter.limits) {
++            return Ok(None);
++        }
+         if compaction.is_some_and(|id| {
+             summary
+                 .compression
+@@ -705,15 +725,18 @@ impl ContextUsage {
          else {
              return Ok(None);
          };
@@ -396,25 +512,27 @@ index f0bd219..87d03e7 100644
                  .map_err(|error| HostError::failed(error.to_string()))?;
              if counter.control_identity.as_deref() != Some(actual_control.as_str()) {
                  return Ok(None);
-@@ -786,15 +815,9 @@ impl ContextUsage {
+@@ -784,17 +807,9 @@ impl ContextUsage {
+         Ok(Some(UsageEvidence {
+             boundary: summary.last_entry.clone(),
              estimate,
-             limits: counter.limits.clone(),
+-            limits: counter.limits.clone(),
              base: sources::RequestBase {
 -                epoch: state.epoch.clone(),
 -                source: TimelinePosition {
 -                    branch_id: self.timeline.branch_id(),
 -                    sequence: through,
 -                },
-+                source: state.at(through),
-+                state,
-                 algorithm: counter.algorithm.clone(),
+-                algorithm: counter.algorithm.clone(),
 -                current: state.current.clone(),
 -                legacy_result: state.legacy_result.clone(),
 -                initialized: state.initialized,
++                source: state.at(through),
++                state,
              },
          }))
      }
-@@ -804,31 +827,20 @@ impl ContextUsage {
+@@ -804,31 +819,20 @@ impl ContextUsage {
          evidence: &UsageEvidence,
          after: &TimelinePosition,
      ) -> std::result::Result<Option<f64>, HostError> {
@@ -455,7 +573,7 @@ index f0bd219..87d03e7 100644
          )
          .await
          .map_err(|error| HostError::failed(error.to_string()))
-@@ -1223,6 +1235,8 @@ impl DynPlugin for ContextUsagePlugin {
+@@ -1223,6 +1227,8 @@ impl DynPlugin for ContextUsagePlugin {
                          })
                      },
                  )?;
@@ -464,7 +582,7 @@ index f0bd219..87d03e7 100644
                  let task = owner.clone();
                  owner.tasks.spawn(async move {
                      let started = tokio::select! {
-@@ -1233,7 +1247,7 @@ impl DynPlugin for ContextUsagePlugin {
+@@ -1233,7 +1239,7 @@ impl DynPlugin for ContextUsagePlugin {
                          return;
                      }
                      let result = tokio::select! {
@@ -474,25 +592,25 @@ index f0bd219..87d03e7 100644
                              .and_then(|result| result),
                          _ = task.cancel.cancelled() => return,
 diff --git a/crates/dim-agent-capabilities/src/context_usage/sources.rs b/crates/dim-agent-capabilities/src/context_usage/sources.rs
-index 44c3d91..0593879 100644
+index 44c3d91..758b5f4 100644
 --- a/crates/dim-agent-capabilities/src/context_usage/sources.rs
 +++ b/crates/dim-agent-capabilities/src/context_usage/sources.rs
-@@ -7,12 +7,9 @@ use serde_json::Value;
+@@ -7,12 +7,8 @@ use serde_json::Value;
 
  #[derive(Clone)]
  pub(super) struct RequestBase {
 -    pub epoch: String,
 -    pub source: TimelinePosition,
-+    pub state: Arc<State>,
-+    pub source: Key,
-     pub algorithm: String,
+-    pub algorithm: String,
 -    pub current: Option<NumericResult>,
 -    pub legacy_result: Option<String>,
 -    pub initialized: Key,
++    pub state: Arc<State>,
++    pub source: Key,
  }
 
  fn decode<T: DeserializeOwned>(value: QueryValue) -> Result<T> {
-@@ -36,7 +33,7 @@ fn elements(value: QueryValue) -> Result<Vec<QueryValue>> {
+@@ -36,7 +32,7 @@ fn elements(value: QueryValue) -> Result<Vec<QueryValue>> {
      Ok(values)
  }
 
@@ -501,7 +619,7 @@ index 44c3d91..0593879 100644
      (usage.prompt_tokens.is_finite()
          && usage.prompt_tokens > 0.
          && usage.prompt_tokens
-@@ -69,8 +66,7 @@ fn message(
+@@ -69,8 +65,7 @@ fn message(
  }
 
  impl ContextUsage {
@@ -511,7 +629,7 @@ index 44c3d91..0593879 100644
          let mut machine = self.restore(initial).await?;
          self.association
              .lock()
-@@ -137,13 +133,12 @@ impl ContextUsage {
+@@ -137,13 +132,12 @@ impl ContextUsage {
      }
 
      async fn restore(&self, through: u64) -> Result<Machine> {
@@ -528,7 +646,7 @@ index 44c3d91..0593879 100644
          let saved = self
              .newest(request(
                  TimelineQueryScope::Chain,
-@@ -183,12 +178,7 @@ impl ContextUsage {
+@@ -183,12 +177,7 @@ impl ContextUsage {
                      .as_ref()
                      .is_some_and(String::is_empty)
                  || saved.source_through >= position.sequence
@@ -542,7 +660,7 @@ index 44c3d91..0593879 100644
                  || saved.state.initialized > saved.state.at(saved.source_through)
                  || saved
                      .state
-@@ -230,8 +220,11 @@ impl ContextUsage {
+@@ -230,8 +219,11 @@ impl ContextUsage {
                      .and_then(|point| point.totals.configuration.as_mut())
                  {
                      if counter.control_identity.is_none() {
@@ -556,7 +674,7 @@ index 44c3d91..0593879 100644
                      }
                      if counter.configured_tools.is_none() {
                          counter.configured_tools = Some(self.configured_tools(id, through).await?);
-@@ -482,7 +475,8 @@ impl ContextUsage {
+@@ -482,7 +474,8 @@ impl ContextUsage {
                  }
                  let empty = counter.fixed(None, None);
                  machine.empty = (empty, counter.estimate(empty));
@@ -566,7 +684,7 @@ index 44c3d91..0593879 100644
                  let previous = machine.state.summary().configuration;
                  let fixed = match previous {
                      Some(Configuration::Ready { counter: previous })
-@@ -500,7 +494,11 @@ impl ContextUsage {
+@@ -500,7 +493,11 @@ impl ContextUsage {
                      counter: Box::new(CounterConfiguration {
                          event_id: id,
                          request_identity: identity,
