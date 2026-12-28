@@ -314,7 +314,8 @@ describe('file adapters', () => {
         table(
           [cell([run('Item')], ' gridSpan="2"'), cell([''], ' hMerge="1"'), cell([run('Note')])],
           [cell([run('Tea')]), cell([run('2 EUR')]), cell([run('hot') + '<a:br/>' + run('now')])],
-          [cell([run('Cake')]), cell(['']), cell([run('fresh'), run('da\tily')])]
+          [cell([run('Cake')]), cell(['']), cell([run('fresh'), run('da\tily')])],
+          [cell([run('a   b')]), cell([run('  c')]), cell(['', run('d')])]
         ) + table([cell([run('Tip'), run('Drink water')])], [cell([run('Rest')])])
       const adapter = await read({ 'ppt/slides/slide1.xml': slide(body) })
 
@@ -323,6 +324,7 @@ describe('file adapters', () => {
         'Item\t\tNote',
         'Tea\t2 EUR\thot now',
         'Cake\t\tfresh da ily',
+        'a   b\t  c\td',
         'Tip',
         'Drink water',
         'Rest'
@@ -541,6 +543,17 @@ describe('file adapters', () => {
     ])
   })
 
+  const readOdt = async (body: string) => {
+    const archive = zipSync({
+      'content.xml': strToU8(
+        `<office:document-content xmlns:office="o" xmlns:text="t" xmlns:table="b" xmlns:draw="d"><office:body><office:text>${body}</office:text></office:body></office:document-content>`
+      )
+    })
+    const filePath = await createTempFile('table.odt', Buffer.from(archive))
+    const content = await new OpenDocumentFileAdapter(filePath, 1024 * 1024).getContent()
+    return content?.split('\n')
+  }
+
   it('keeps the cells of an OpenDocument table row on one line', async () => {
     const cell = (...paragraphs: string[]) =>
       `<table:table-cell>${paragraphs.map((text) => `<text:p>${text}</text:p>`).join('')}</table:table-cell>`
@@ -563,18 +576,8 @@ describe('file adapters', () => {
       ),
       `<text:p>Boxed<draw:text-box>${table(row(cell('c'), cell('d')))}</draw:text-box></text:p>`
     ].join('')
-    const archive = Buffer.from(
-      zipSync({
-        'content.xml': strToU8(
-          `<office:document-content xmlns:office="o" xmlns:text="t" xmlns:table="b" xmlns:draw="d"><office:body><office:text>${body}</office:text></office:body></office:document-content>`
-        )
-      })
-    )
-    const filePath = await createTempFile('table.odt', archive)
 
-    const content = await new OpenDocumentFileAdapter(filePath, 1024 * 1024).getContent()
-
-    expect(content?.split('\n')).toEqual([
+    expect(await readOdt(body)).toEqual([
       'Item\t\tNote',
       'Tea\t2 EUR\thot now',
       'Cake\t\tfresh da ily',
@@ -585,6 +588,46 @@ describe('file adapters', () => {
       'Boxed',
       'c\td'
     ])
+  })
+
+  it('expands the repeated cells and rows of an OpenDocument table', async () => {
+    const cell = (text: string, attributes = '') =>
+      `<table:table-cell ${attributes}><text:p>${text}</text:p></table:table-cell>`
+    const repeated = (count: number) => `table:number-columns-repeated="${count}"`
+
+    expect(
+      await readOdt(
+        '<table:table>' +
+          `<table:table-row>${cell('Tea')}<table:table-cell ${repeated(2)}/>${cell('2 EUR')}</table:table-row>` +
+          `<table:table-row>${cell('Total')}<table:covered-table-cell ${repeated(2)}/>${cell('4 EUR')}</table:table-row>` +
+          `<table:table-row table:number-rows-repeated="2">${cell('0', repeated(3))}${cell('1')}</table:table-row>` +
+          `<table:table-row table:number-rows-repeated="999999999"><table:table-cell ${repeated(4)}/></table:table-row>` +
+          `<table:table-row>${cell('End')}<table:table-cell ${repeated(999999999)}/></table:table-row>` +
+          '</table:table>'
+      )
+    ).toEqual(['Tea\t\t\t2 EUR', 'Total\t\t\t4 EUR', '0\t0\t0\t1', '0\t0\t0\t1', 'End\t'])
+  })
+
+  it.each([
+    ['columns', '', 'table:number-columns-repeated="999999999"'],
+    ['rows', 'table:number-rows-repeated="999999999"', '']
+  ])('keeps the paragraphs of a table with too many repeated %s', async (_name, row, cell) => {
+    expect(
+      await readOdt(
+        `<table:table><table:table-row ${row}><table:table-cell ${cell}><text:p>a</text:p></table:table-cell><table:table-cell><text:p>b</text:p></table:table-cell></table:table-row></table:table>`
+      )
+    ).toEqual(['a', 'b'])
+  })
+
+  it('keeps the title and the spaces of an OpenDocument table', async () => {
+    const cell = (text: string) => `<table:table-cell><text:p>${text}</text:p></table:table-cell>`
+
+    expect(
+      await readOdt(
+        '<table:table><table:title>Prices</table:title><table:desc>Per cup</table:desc>' +
+          `<table:table-row>${cell('a<text:s text:c="3"/>b')}${cell('<text:s text:c="2"/>c')}</table:table-row></table:table>`
+      )
+    ).toEqual(['Prices', 'Per cup', 'a   b\t  c'])
   })
 
   it('keeps indentation and repeated spaces of OpenDocument text', async () => {

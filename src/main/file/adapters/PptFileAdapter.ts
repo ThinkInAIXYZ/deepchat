@@ -4,6 +4,7 @@ import path from 'path'
 import { unzip, type Unzipped } from 'fflate'
 import { parseStringPromise } from 'xml2js'
 import { getMarkdownCodeFence } from './markdownFence'
+import { tableCellText } from './tableCell'
 
 type XmlNode = {
   '#name': string
@@ -95,11 +96,8 @@ export class PptFileAdapter extends BaseFileAdapter {
   private tableRows(table: XmlNode): string[][] {
     const children = (node: XmlNode, name: string) =>
       (node.$$ ?? []).filter((child) => child['#name'] === name)
-    // A line break or tab inside a cell would start another row or column
     return children(table, 'a:tr').map((row) =>
-      children(row, 'a:tc').map((cell) =>
-        this.collectLines(cell).join(' ').replace(/\s+/g, ' ').trim()
-      )
+      children(row, 'a:tc').map((cell) => tableCellText(this.collectLines(cell)))
     )
   }
 
