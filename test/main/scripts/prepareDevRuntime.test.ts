@@ -20,6 +20,7 @@ async function fixture() {
       sourceCommit: 'source'
     }),
     'resources/dim-native-host-lock.json': '{}',
+    'resources/dim-sdk/context-usage.patch': 'usage patch',
     'resources/runtime-versions.json': JSON.stringify({
       schemaVersion: 3,
       tinyRuntimeInjector: '0.0.0',
@@ -53,7 +54,15 @@ async function fixture() {
   const run = vi.fn(async () => {
     await mkdir(path.join(root, 'runtime/dim'), { recursive: true })
   })
-  const verify = vi.fn(async () => ({ manifest: { sha256: 'host' }, nodeSha256: 'node' }))
+  const verify = vi.fn(async () => ({
+    native: 'native',
+    node: 'node',
+    plugins: 'plugins',
+    jsRuntime: 'runtime',
+    directory: root,
+    manifest: { sha256: 'host' },
+    nodeSha256: 'node'
+  }))
   const verifyNode = vi.fn(async () => {})
   return { root, options: { projectDir: root, run, verify, verifyNode }, run, verify, verifyNode }
 }
@@ -82,4 +91,8 @@ it('prepares missing dependencies, reuses verified assets offline and rebuilds c
   await writeFile(path.join(f.root, 'plugins/dim/deepchat-host/index.mjs'), 'updated plugin')
   await prepareDevRuntime(f.options)
   expect(f.run.mock.calls.length).toBeGreaterThan(count)
+  const rebuilt = f.run.mock.calls.length
+  await writeFile(path.join(f.root, 'resources/dim-sdk/context-usage.patch'), 'updated patch')
+  await prepareDevRuntime(f.options)
+  expect(f.run.mock.calls.length).toBeGreaterThan(rebuilt)
 })

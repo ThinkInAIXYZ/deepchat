@@ -1,14 +1,16 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const lock = JSON.parse(await readFile(path.join(root, 'resources/dim-runtime-lock.json'), 'utf8'))
 const directory = path.join(root, 'native/dim-source')
-function git(args) {
-  const result = spawnSync('git', ['-C', directory, ...args], {
+function git(args, cwd = directory, input) {
+  const result = spawnSync('git', ['-C', cwd, ...args], {
+    input,
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,
     windowsHide: true
@@ -210,10 +212,49 @@ const usageExpected = usageOriginal
     '(Some(Configuration::Unavailable { .. } | Configuration::Unsupported { .. }), Ok(_)) => {'
   )
   .replace(usageChange, '')
-const usageCurrent = await readFile(path.join(directory, usageFile), 'utf8')
-if (usageCurrent !== usageOriginal && usageCurrent !== usageExpected)
-  throw new Error('Pinned native context usage has unexpected changes')
-if (usageCurrent !== usageExpected) await writeFile(path.join(directory, usageFile), usageExpected)
+// Dim #3353 layers on the existing counter rebuild fix. Reconstruct it from
+// pinned inputs, never from a developer's potentially edited working copy.
+const usagePatch = 'resources/dim-sdk/context-usage.patch'
+const usageFiles = [
+  usageFile,
+  'crates/dim-agent-capabilities/src/context_usage.rs',
+  'crates/dim-agent-capabilities/src/context_policy.rs',
+  'crates/dim-agent-capabilities/src/context_preparation.rs'
+]
+const nativeLock = JSON.parse(
+  await readFile(path.join(root, 'resources/dim-native-host-lock.json'), 'utf8')
+)
+const usagePatches = []
+function verifyUsageFile(file, bytes) {
+  const sha256 = digest(bytes)
+  if (nativeLock.extensionPatches.find((entry) => entry.path === file)?.sha256 !== sha256)
+    throw new Error(`Native usage patch digest mismatch: ${file}`)
+  usagePatches.push({ path: file, sha256 })
+}
+const patchBytes = await readFile(path.join(root, usagePatch))
+verifyUsageFile(usagePatch, patchBytes)
+const stage = await mkdtemp(path.join(tmpdir(), 'deepchat-dim-usage-'))
+try {
+  const sources = []
+  for (const file of usageFiles) {
+    const original = git(['show', `HEAD:${file}`]) + '\n'
+    const base = file === usageFile ? usageExpected : original
+    await mkdir(path.dirname(path.join(stage, file)), { recursive: true })
+    await writeFile(path.join(stage, file), base)
+    sources.push({ file, original, base })
+  }
+  git(['-c', 'core.autocrlf=false', 'apply', '--no-index', '-'], stage, patchBytes)
+  for (const { file, original, base } of sources) {
+    const patched = await readFile(path.join(stage, file), 'utf8')
+    verifyUsageFile(file, patched)
+    const current = await readFile(path.join(directory, file), 'utf8')
+    if (![original, base, patched].includes(current))
+      throw new Error(`Pinned dim source has unexpected changes: ${file}`)
+    if (current !== patched) await writeFile(path.join(directory, file), patched)
+  }
+} finally {
+  await rm(stage, { recursive: true, force: true })
+}
 const historyFile = 'crates/dim-agent-capabilities/src/history.rs'
 const historyOriginal = git(['show', `HEAD:${historyFile}`]) + '\n'
 const historyBefore = '            EventKind::ModelStart(data) => {'
@@ -514,7 +555,7 @@ git([
   `:!${promptFile}`,
   `:!${historyFile}`,
   `:!${googleOptionsFile}`,
-  `:!${usageFile}`,
+  ...usageFiles.map((file) => `:!${file}`),
   `:!${waitFile}`,
   `:!${agentLoopFile}`,
   `:!${inputQueueFile}`,
@@ -1188,7 +1229,7 @@ export const nativeSource = {
     { path: promptFile, sha256: digest(promptExpected) },
     { path: historyFile, sha256: digest(historyExpected) },
     { path: googleOptionsFile, sha256: digest(googleOptionsExpected) },
-    { path: usageFile, sha256: digest(usageExpected) },
+    ...usagePatches,
     { path: cliFile, sha256: digest(cliExpected) },
     ...endpointPatches,
     { path: waitFile, sha256: digest(waitExpected) },

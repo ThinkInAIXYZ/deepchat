@@ -12,8 +12,23 @@ suite. Its TS plugin bindings do not expose arbitrary `ModelConfig` adoption or
 `ProviderSecretHost` dependency and resolving explicitly marked custom-header
 references through that same host when a connection is opened. Every SDK
 extension is enumerated and hashed in the provenance lock; all other tracked
-source must match the pinned revision. Loop, queue, context and model drivers
-remain upstream implementations.
+source must match the pinned revision.
+
+The alpha.23 assembly backports [Dim #3353](https://github.com/arcships/dim/pull/3353)
+(merge `b5e8baea7eeb95d3cac8862754cd37f12716a281`) for context usage and
+zero-cut branch recovery. Preparation applies `resources/dim-sdk/context-usage.patch`
+after the existing counter rebuild fix. The native lock and manifest cover both
+the patch and its four resulting sources. Remove this layer when the pinned
+release includes the fix and passes the host compaction and store round-trip
+checks. This port keeps store format 44 and `context-usage/v5`.
+
+A branch keeps one in-memory usage sample for host-appended messages. A matching
+sample can raise the automatic compaction estimate. Physical admission still uses
+the local count. The recording stamp (`requestId`) is ignored for matching only.
+Other extension values, including branch and context receipts, must match. A
+branch stamp alone changes the original extensions and leaves the request on
+local estimation. Requests with only a recording stamp can reuse the ordinary
+persistent baseline.
 
 The builder assembly additionally exposes `replace_session_host`: an explicit
 per-Session host factory using dim's own SessionIdentity. The context plugin
