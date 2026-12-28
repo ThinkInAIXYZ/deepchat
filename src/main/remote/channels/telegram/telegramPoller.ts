@@ -1,16 +1,7 @@
 import {
-  getSnapshotDeliverySegments,
-  getFinalDeliveryText,
-  appendTerminalDeliverySegment,
-  isDeliveryStateCompatible,
-  prepareDeliveryStateForSource,
-  createDeliveryState
-} from '../../delivery/segments'
-import {
   TELEGRAM_REMOTE_REACTION_EMOJI,
   TELEGRAM_REMOTE_POLL_LIMIT,
   TELEGRAM_REMOTE_POLL_TIMEOUT_SEC,
-  TELEGRAM_STREAM_POLL_INTERVAL_MS,
   TELEGRAM_TYPING_DELAY_MS,
   type RemoteDeliverySegment,
   type RemotePendingInteraction,
@@ -28,9 +19,14 @@ import {
   type RemoteCommandRouteResult
 } from '../../conversation/commandRouter'
 import type { RemoteConversationExecution } from '../../conversation/runner'
+import {
+  deliverGeneratedImages,
+  loadRemoteDeliveryState,
+  runChunkedConversationDelivery,
+  syncChunkedDeliverySegments
+} from '../deliverySync'
 import { EndpointOperationQueue } from '../endpointOperationQueue'
 import { chunkTelegramText } from './telegramOutbound'
-import { deferPartialClosingFence } from '../markdownChunks'
 import { convertMarkdownToTelegramHtml } from './telegramMarkdown'
 import { buildTelegramPendingInteractionPrompt } from './telegramInteractionPrompt'
 import { TelegramApiRequestError, TelegramClient, type TelegramRawUpdate } from './telegramClient'
@@ -413,129 +409,51 @@ export class TelegramPoller {
     let typingSent = false
     const endpointKey = this.deps.bindingStore.getEndpointKey(target)
 
-    while (this.isCurrentRun(runId)) {
-      const snapshot = await execution.getSnapshot()
-      if (!this.isCurrentRun(runId)) {
-        return
-      }
-
-      const sourceMessageId = snapshot.messageId ?? execution.eventId ?? null
-      let deliveryState = this.getStoredDeliveryState(endpointKey)
-      deliveryState = await prepareDeliveryStateForSource(
-        this.deps.bindingStore,
-        endpointKey,
-        sourceMessageId,
-        deliveryState
-      )
-      let deliverySegments = getSnapshotDeliverySegments(snapshot, sourceMessageId)
-
-      if (sourceMessageId) {
-        deliveryState = deliveryState ?? createDeliveryState(sourceMessageId)
-      }
-
-      if (snapshot.completed) {
-        if (snapshot.pendingInteraction) {
-          if (deliveryState && deliverySegments.length > 0) {
-            deliveryState = await this.syncDeliverySegments(
-              target,
-              endpointKey,
-              deliveryState,
-              deliverySegments
-            )
-          }
-          await this.sendPendingInteractionPrompt(target, snapshot.pendingInteraction)
-          return
+    await runChunkedConversationDelivery({
+      bindingStore: this.deps.bindingStore,
+      endpointKey,
+      execution,
+      isCurrentRun: () => this.isCurrentRun(runId),
+      loadDeliveryState: () => this.getStoredDeliveryState(endpointKey),
+      syncSegments: (state, segments, isStreaming) =>
+        this.syncDeliverySegments(target, endpointKey, state, segments, isStreaming),
+      sendPendingInteraction: (interaction) =>
+        this.sendPendingInteractionPrompt(target, interaction),
+      sendFallbackFinalText: (finalText) => this.sendChunkedMessage(target, finalText),
+      sendGeneratedImages: (snapshot) => this.sendGeneratedImages(target, snapshot),
+      onStreamingTick: async () => {
+        if (!typingSent && Date.now() - startedAt >= TELEGRAM_TYPING_DELAY_MS) {
+          typingSent = true
+          await this.sendTyping(target)
         }
-
-        const finalText = getFinalDeliveryText(snapshot)
-        deliverySegments = appendTerminalDeliverySegment(
-          deliverySegments,
-          sourceMessageId,
-          finalText
-        )
-
-        if (deliveryState) {
-          if (deliverySegments.length > 0) {
-            deliveryState = await this.syncDeliverySegments(
-              target,
-              endpointKey,
-              deliveryState,
-              deliverySegments
-            )
-          }
-          this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
-        } else if (finalText) {
-          await this.sendChunkedMessage(target, finalText)
-        }
-        await this.sendGeneratedImages(target, snapshot)
-        return
       }
-
-      if (deliveryState && deliverySegments.length > 0) {
-        deliveryState = await this.syncDeliverySegments(
-          target,
-          endpointKey,
-          deliveryState,
-          deliverySegments,
-          true
-        )
-      }
-
-      if (!typingSent && Date.now() - startedAt >= TELEGRAM_TYPING_DELAY_MS) {
-        typingSent = true
-        await this.sendTyping(target)
-      }
-
-      await sleep(TELEGRAM_STREAM_POLL_INTERVAL_MS)
-    }
+    })
   }
 
   private getStoredDeliveryState(endpointKey: string): TelegramRemoteDeliveryState | null {
-    const state = this.deps.bindingStore.getRemoteDeliveryState(endpointKey)
-    if (!state) {
-      return null
-    }
-
-    return {
-      sourceMessageId: state.sourceMessageId,
-      segments: state.segments.map((segment) => ({
-        key: segment.key,
-        kind: segment.kind,
-        messageIds: segment.messageIds.filter(
-          (messageId): messageId is number | null =>
-            typeof messageId === 'number' || messageId === null
-        ),
-        lastText: segment.lastText
-      }))
-    }
-  }
-
-  private rememberDeliveryState(
-    endpointKey: string,
-    state: TelegramRemoteDeliveryState
-  ): TelegramRemoteDeliveryState {
-    this.deps.bindingStore.rememberRemoteDeliveryState(endpointKey, state)
-    return state
+    return loadRemoteDeliveryState(this.deps.bindingStore, endpointKey, (messageIds) =>
+      messageIds.filter(
+        (messageId): messageId is number | null =>
+          typeof messageId === 'number' || messageId === null
+      )
+    )
   }
 
   private async sendGeneratedImages(
     target: TelegramTransportTarget,
     snapshot: Awaited<ReturnType<RemoteConversationExecution['getSnapshot']>>
   ): Promise<void> {
-    for (const asset of snapshot.generatedImages ?? []) {
-      try {
-        await this.deps.client.sendPhoto(target, asset.path)
-      } catch (error) {
+    await deliverGeneratedImages(
+      snapshot.generatedImages,
+      (asset) => this.deps.client.sendPhoto(target, asset.path),
+      (message) => this.sendChunkedMessage(target, message),
+      (asset, error) => {
         console.warn('[TelegramPoller] Failed to send generated image:', {
           path: asset.path,
           error
         })
-        await this.sendChunkedMessage(
-          target,
-          '[Image] Delivery failed - see local copy in the app.'
-        )
       }
-    }
+    )
   }
 
   private async syncDeliverySegments(
@@ -545,113 +463,23 @@ export class TelegramPoller {
     segments: RemoteDeliverySegment[],
     isStreaming = false
   ): Promise<TelegramRemoteDeliveryState> {
-    if (segments.length === 0) {
-      return state
-    }
-
-    let nextState = state
-    if (!isDeliveryStateCompatible(nextState, segments)) {
-      this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
-      nextState = createDeliveryState(state.sourceMessageId)
-    }
-
-    const syncedSegments: TelegramRemoteDeliveryState['segments'] = []
-
-    for (const [index, segment] of segments.entries()) {
-      const syncedSegment = await this.syncDeliverySegment(
-        target,
-        nextState.segments[index] ?? null,
-        segment,
-        isStreaming && index === segments.length - 1
-      )
-      syncedSegments.push(syncedSegment)
-    }
-
-    return this.rememberDeliveryState(endpointKey, {
-      sourceMessageId: nextState.sourceMessageId,
-      segments: syncedSegments
+    return await syncChunkedDeliverySegments({
+      bindingStore: this.deps.bindingStore,
+      endpointKey,
+      state,
+      segments,
+      isStreaming,
+      chunkText: chunkTelegramText,
+      sendChunk: (chunk) => this.sendChunk(target, chunk),
+      updateChunk: (messageId, chunk) =>
+        this.editMessageText(target, {
+          type: 'editMessageText',
+          messageId,
+          text: chunk,
+          replyMarkup: null
+        }),
+      keepEmptyMessageId: true
     })
-  }
-
-  private async syncDeliverySegment(
-    target: TelegramTransportTarget,
-    existing: TelegramRemoteDeliveryState['segments'][number] | null,
-    segment: RemoteDeliverySegment,
-    canGrow: boolean
-  ): Promise<TelegramRemoteDeliveryState['segments'][number]> {
-    const normalized = segment.text.trim()
-    const chunks = chunkTelegramText(normalized)
-    const nextChunks = canGrow
-      ? deferPartialClosingFence(chunks, existing?.messageIds.length ?? 0)
-      : chunks
-
-    if (!existing) {
-      const messageIds: number[] = []
-      for (const chunk of nextChunks) {
-        messageIds.push(await this.sendChunk(target, chunk))
-      }
-
-      return {
-        key: segment.key,
-        kind: segment.kind,
-        messageIds,
-        lastText: normalized
-      }
-    }
-
-    const previousChunks = existing.lastText ? chunkTelegramText(existing.lastText) : []
-    if (
-      nextChunks.length < existing.messageIds.length ||
-      previousChunks.length < existing.messageIds.length ||
-      previousChunks
-        .slice(0, Math.max(0, existing.messageIds.length - 1))
-        .some((chunk, index) => chunk !== nextChunks[index])
-    ) {
-      const messageIds: number[] = []
-      for (const chunk of nextChunks) {
-        messageIds.push(await this.sendChunk(target, chunk))
-      }
-
-      return {
-        key: segment.key,
-        kind: segment.kind,
-        messageIds,
-        lastText: normalized
-      }
-    }
-
-    const messageIds = [...existing.messageIds]
-    const editableIndex = Math.max(0, messageIds.length - 1)
-    const retainedCount = Math.min(messageIds.length, nextChunks.length)
-
-    for (let index = editableIndex; index < retainedCount; index += 1) {
-      if (previousChunks[index] === nextChunks[index]) {
-        continue
-      }
-
-      const messageId = messageIds[index]
-      if (!messageId) {
-        continue
-      }
-
-      await this.editMessageText(target, {
-        type: 'editMessageText',
-        messageId,
-        text: nextChunks[index],
-        replyMarkup: null
-      })
-    }
-
-    for (let index = messageIds.length; index < nextChunks.length; index += 1) {
-      messageIds.push(await this.sendChunk(target, nextChunks[index]))
-    }
-
-    return {
-      key: segment.key,
-      kind: segment.kind,
-      messageIds,
-      lastText: normalized
-    }
   }
 
   private async sendTyping(target: TelegramTransportTarget): Promise<void> {

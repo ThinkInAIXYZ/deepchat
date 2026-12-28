@@ -1,5 +1,6 @@
-import { REMOTE_PAIR_CODE_MAX_FAILURES, type FeishuInboundMessage } from '../../types'
+import type { FeishuInboundMessage } from '../../types'
 import { RemoteBindingStore } from '../../binding/store'
+import { validatePairCode } from '../pairCode'
 
 export type FeishuAuthResult =
   | {
@@ -54,26 +55,14 @@ export class FeishuAuthGuard {
       return 'Unable to verify your Feishu account for pairing.'
     }
 
-    const normalizedCode = rawCode.trim()
-    if (!/^\d{6}$/.test(normalizedCode)) {
-      return 'Usage: /pair <6-digit-code>'
-    }
-
-    const pairing = this.bindingStore.getFeishuPairingState()
-    if (!pairing.code || !pairing.expiresAt || pairing.expiresAt <= Date.now()) {
-      this.bindingStore.clearPairCode('feishu')
-      return 'Pairing code is missing or expired. Generate a new code from DeepChat Remote settings.'
-    }
-
-    if (pairing.code !== normalizedCode) {
-      const result = this.bindingStore.recordPairCodeFailure(
-        'feishu',
-        REMOTE_PAIR_CODE_MAX_FAILURES
-      )
-      if (result.exhausted) {
-        return 'Too many invalid pairing attempts. The current pairing code has expired. Generate a new code from DeepChat Remote settings.'
-      }
-      return 'Pairing code is invalid.'
+    const error = validatePairCode(
+      this.bindingStore,
+      'feishu',
+      this.bindingStore.getFeishuPairingState(),
+      rawCode
+    )
+    if (error) {
+      return error
     }
 
     this.bindingStore.addFeishuPairedUser(message.senderOpenId)

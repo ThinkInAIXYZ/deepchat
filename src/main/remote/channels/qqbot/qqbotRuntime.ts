@@ -9,19 +9,19 @@ import {
   type QQBotRuntimeStatusSnapshot,
   type QQBotTransportTarget
 } from '../../types'
+import { IMAGE_DELIVERY_FALLBACK_TEXT } from '../deliverySync'
 import { EndpointOperationQueue } from '../endpointOperationQueue'
+import { InboundMessageDeduplicator } from '../inboundDeduplicator'
+import { buildPendingInteractionText } from '../pendingInteractionText'
 import { RemoteBindingStore } from '../../binding/store'
 import { REMOTE_NO_RESPONSE_TEXT } from '../../conversation/blockRenderer'
 import type { QQBotCommandRouteResult } from './commandRouter'
 import { QQBotCommandRouter } from './commandRouter'
 import type { RemoteConversationExecution } from '../../conversation/runner'
-import { buildFeishuPendingInteractionText } from '../feishu/feishuInteractionPrompt'
 import { QQBotClient } from './qqbotClient'
 import { QQBotGatewaySession, type QQBotGatewayBotUser } from './qqbotGatewaySession'
 import { QQBotParser } from './qqbotParser'
 
-const QQBOT_INBOUND_DEDUP_LIMIT = 500
-const QQBOT_INBOUND_DEDUP_TTL_MS = 10 * 60 * 1000
 // QQ refuses every further reply to the same message.
 const QQBOT_MAX_PASSIVE_REPLIES = { c2c: 4, group: 5 }
 const QQBOT_INTERNAL_ERROR_REPLY = 'An internal error occurred while processing your request.'
@@ -41,10 +41,6 @@ type QQBotRuntimeDeps = {
   }
   onStatusChange?: (snapshot: QQBotRuntimeStatusSnapshot) => void
   onFatalError?: (message: string) => void
-}
-
-type QQBotProcessedInboundEntry = {
-  receivedAt: number
 }
 
 type QQBotPendingProcessBatch = {
@@ -77,7 +73,7 @@ export class QQBotRuntime {
     lastError: null,
     botUser: null
   }
-  private readonly processedInboundByMessage = new Map<string, QQBotProcessedInboundEntry>()
+  private readonly inboundDeduplicator = new InboundMessageDeduplicator()
   private readonly endpointOperations = new EndpointOperationQueue((runId) =>
     this.isCurrentRun(runId)
   )
@@ -148,7 +144,7 @@ export class QQBotRuntime {
     await this.gateway.stop()
     this.endpointOperations.clear()
     this.endpointToolBuffers.clear()
-    this.processedInboundByMessage.clear()
+    this.inboundDeduplicator.clear()
     this.setStatus({
       state: 'stopped'
     })
@@ -175,7 +171,9 @@ export class QQBotRuntime {
       return
     }
 
-    if (this.rememberInboundMessage(parsed)) {
+    if (
+      this.inboundDeduplicator.remember(`${parsed.chatType}:${parsed.chatId}:${parsed.messageId}`)
+    ) {
       return
     }
 
@@ -190,39 +188,6 @@ export class QQBotRuntime {
     this.endpointOperations.enqueue(endpointKey, runId, async () => {
       await this.processInboundMessage(parsed, runId, receivedAt)
     })
-  }
-
-  private rememberInboundMessage(message: QQBotInboundMessage): boolean {
-    const now = Date.now()
-    this.pruneProcessedInbound(now)
-
-    const messageKey = `${message.chatType}:${message.chatId}:${message.messageId}`
-    if (this.processedInboundByMessage.has(messageKey)) {
-      return true
-    }
-
-    this.processedInboundByMessage.set(messageKey, {
-      receivedAt: now
-    })
-
-    while (this.processedInboundByMessage.size > QQBOT_INBOUND_DEDUP_LIMIT) {
-      const oldestKey = this.processedInboundByMessage.keys().next().value
-      if (!oldestKey) {
-        break
-      }
-      this.processedInboundByMessage.delete(oldestKey)
-    }
-
-    return false
-  }
-
-  private pruneProcessedInbound(now: number): void {
-    for (const [messageKey, entry] of this.processedInboundByMessage.entries()) {
-      if (now - entry.receivedAt <= QQBOT_INBOUND_DEDUP_TTL_MS) {
-        break
-      }
-      this.processedInboundByMessage.delete(messageKey)
-    }
   }
 
   private async processInboundMessage(
@@ -340,10 +305,7 @@ export class QQBotRuntime {
           await this.flushBufferedProcessMessages(endpointKey, sendContext, {
             reserveTerminalSlot: true
           })
-          await this.sendText(
-            sendContext,
-            buildFeishuPendingInteractionText(snapshot.pendingInteraction)
-          )
+          await this.sendText(sendContext, buildPendingInteractionText(snapshot.pendingInteraction))
           this.clearToolBuffer(endpointKey)
           this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
           return
@@ -757,10 +719,7 @@ export class QQBotRuntime {
         })
         sendContext.sentCount -= 1
         sendContext.nextMsgSeq -= 1
-        await this.sendText(
-          sendContext,
-          '[Image] Delivery failed - see local copy in the app.'
-        ).catch(() => undefined)
+        await this.sendText(sendContext, IMAGE_DELIVERY_FALLBACK_TEXT).catch(() => undefined)
       }
     }
   }
