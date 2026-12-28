@@ -724,14 +724,58 @@ describe('file adapters', () => {
         )
       })
 
-      it('limits the columns of a cell with a broken width', async () => {
+      it('keeps the cells of a row that starts after the first column in place', async () => {
+        const after = (columns: number, change = '') =>
+          `<w:trPr><w:gridBefore w:val="${columns}"/><w:wBefore w:w="900" w:type="dxa"/>${change}</w:trPr>`
+        const merged = (value: string) => cell(text(value), '<w:vMerge w:val="restart"/>')
         const adapter = await makeDocx(
-          table([cell(text('Wide'), '<w:gridSpan w:val="999999999"/>')], [cell(text('Next'))])
+          table(
+            ['Day', 'Name', 'Amount'].map((value) => cell(text(value))),
+            [after(1), merged('Alice'), cell(text('5'))],
+            [cell(text('Tue')), cell('<w:p/>', '<w:vMerge/>'), cell(text('6'))],
+            [after(2), cell(text('7'))],
+            [
+              after(
+                1,
+                '<w:trPrChange w:id="1"><w:trPr><w:gridBefore w:val="2"/></w:trPr></w:trPrChange>'
+              ),
+              cell(text('Bob')),
+              cell(text('8'))
+            ]
+          )
         )
 
-        const [header] = (await adapter.getContent())!.split('\n')
+        expect(await adapter.getContent()).toBe(
+          [
+            '| Day | Name | Amount |',
+            '| --- | --- | --- |',
+            '|  | Alice | 5 |',
+            '| Tue |  | 6 |',
+            '|  |  | 7 |',
+            '|  | Bob | 8 |'
+          ].join('\n')
+        )
+      })
 
-        expect(header).toBe(`| Wide |${'  |'.repeat(62)}`)
+      it.each(['-1', '0', 'x'])('keeps the text of a cell with the width %s', async (width) => {
+        const adapter = await makeDocx(
+          table([cell(text('Keep'), `<w:gridSpan w:val="${width}"/>`), cell(text('Next'))])
+        )
+
+        expect(await adapter.getContent()).toBe('| Keep | Next |\n| --- | --- |')
+      })
+
+      it('leaves a table that is wider than Word allows as paragraphs', async () => {
+        const wide = (columns: number) => cell(text('Wide'), `<w:gridSpan w:val="${columns}"/>`)
+
+        const one = await makeDocx(table([wide(999999999)], [cell(text('Next'))]))
+        expect(await one.getContent()).toBe('Wide\n\nNext')
+        const several = await makeDocx(table([wide(40), wide(24)], [cell(text('Next'))]))
+        expect(await several.getContent()).toBe('Wide\n\nWide\n\nNext')
+        const widest = await makeDocx(table([wide(40), wide(23)], [cell(text('Next'))]))
+        expect((await widest.getContent())!.split('\n')[0]).toBe(
+          `| Wide |${'  |'.repeat(39)} Wide |${'  |'.repeat(22)}`
+        )
       })
 
       it('leaves tables used as a text box or for page layout as paragraphs', async () => {

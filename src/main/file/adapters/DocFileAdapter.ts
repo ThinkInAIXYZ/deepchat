@@ -2,9 +2,10 @@ import { BaseFileAdapter } from './BaseFileAdapter'
 import fs from 'fs/promises'
 import TurndownService from 'turndown'
 import { getMarkdownCodeFence } from './markdownFence'
+import { fillSkippedTableCells } from './wordTableGrid'
 
-// Word allows no more columns. The number comes from the file, so a broken one must not create a
-// huge row
+// Word allows no more columns. The widths come from the file, so broken ones must not create a huge
+// table
 const MAX_TABLE_COLUMNS = 63
 
 export class DocFileAdapter extends BaseFileAdapter {
@@ -45,9 +46,9 @@ export class DocFileAdapter extends BaseFileAdapter {
       filter: 'table',
       replacement: (content, node) => {
         const rows = this.tableRows(node as HTMLElement, cellText)
-        const width = rows.reduce((max, row) => Math.max(max, row.length), 0)
+        const width = rows?.reduce((max, row) => Math.max(max, row.length), 0) ?? 0
         // One column is a text box, and a table around another one is page layout
-        if (width < 2 || (node as HTMLElement).querySelector('table')) {
+        if (!rows || width < 2 || (node as HTMLElement).querySelector('table')) {
           return `\n\n${content}\n\n`
         }
         const lines = rows.map(
@@ -60,8 +61,9 @@ export class DocFileAdapter extends BaseFileAdapter {
     })
   }
 
-  // The text of a merged cell is in its first column and row, the others it covers stay empty
-  private tableRows(table: HTMLElement, cellText: WeakMap<Node, string>): string[][] {
+  // The text of a merged cell is in its first column and row, the others it covers stay empty.
+  // Returns undefined for a table that is too wide
+  private tableRows(table: HTMLElement, cellText: WeakMap<Node, string>): string[][] | undefined {
     const rows: string[][] = []
     const coveredRows: number[] = []
 
@@ -75,8 +77,10 @@ export class DocFileAdapter extends BaseFileAdapter {
       }
       for (const cell of Array.from(tableRow.children)) {
         skipCovered()
-        const columns = Math.min(Number(cell.getAttribute('colspan')) || 1, MAX_TABLE_COLUMNS)
+        // A width that makes no sense must not drop the text of the cell
+        const columns = Math.max(Number(cell.getAttribute('colspan')) || 1, 1)
         const rowSpan = Number(cell.getAttribute('rowspan')) || 1
+        if (row.length + columns > MAX_TABLE_COLUMNS) return undefined
         for (let index = 0; index < columns; index++) {
           coveredRows[row.length] = rowSpan - 1
           row.push(index === 0 ? (cellText.get(cell) ?? '') : '')
@@ -96,7 +100,7 @@ export class DocFileAdapter extends BaseFileAdapter {
     if (!this.htmlContent) {
       const stats = await fs.stat(this.filePath)
       if (stats.size <= this.maxFileSize) {
-        const buffer = await fs.readFile(this.filePath)
+        const buffer = await fillSkippedTableCells(await fs.readFile(this.filePath))
         type MammothApi = typeof import('mammoth')
         const mammothModule = (await import('mammoth')) as MammothApi & { default?: MammothApi }
         const mammoth = mammothModule.default ?? mammothModule
