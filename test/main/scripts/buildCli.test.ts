@@ -16,11 +16,10 @@ const CLI_BUILD_TEST_TIMEOUT_MS = 30_000
 
 async function runGeneratedLauncher(outputDirectory: string) {
   if (process.platform === 'win32') {
-    const launcherPath = path.join(outputDirectory, 'deepchat.cmd')
     return await execFileAsync(
       process.env.ComSpec ?? 'cmd.exe',
-      ['/d', '/s', '/c', `"${launcherPath}" help`],
-      { env: { ...process.env, PATH: '' } }
+      ['/d', '/s', '/c', '.\\deepchat.cmd', 'help'],
+      { cwd: outputDirectory, env: { ...process.env, PATH: '' } }
     )
   }
   return await execFileAsync(path.join(outputDirectory, 'deepchat'), ['help'], {
@@ -43,7 +42,7 @@ async function provisionBundledNode(outputDirectory: string): Promise<void> {
 
 describe('CLI bundle', () => {
   it('builds a standalone Node entry and NSH Node-backed launchers', async () => {
-    const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'deepchat-cli-build-'))
+    const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'deepchat cli build '))
     const outputDirectory = path.join(temporaryDirectory, 'core', 'cli')
     try {
       await buildCli({ outDir: outputDirectory, logLevel: 'silent' })
