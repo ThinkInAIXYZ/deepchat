@@ -130,7 +130,11 @@ export class KnowledgeBase {
       })
       const content = fileInfo.content ?? ''
       // A PDF without usable text still has the separators between its pages
-      const hasText = sanitizeText(content.replaceAll(PDF_PAGE_SEPARATOR, '')).length > 0
+      const ownText =
+        fileMessage.mimeType === 'application/pdf'
+          ? content.replaceAll(PDF_PAGE_SEPARATOR, '')
+          : content
+      const hasText = sanitizeText(ownText).length > 0
       const chunks = hasText ? await chunker.splitText(sanitizeText(content)) : []
 
       // Without chunks there is no task that would end the processing of the file
