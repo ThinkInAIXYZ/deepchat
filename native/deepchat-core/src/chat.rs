@@ -242,7 +242,7 @@ impl ChatService {
         self.send_message_with_options(session_id, raw_content, tools, None)
     }
 
-    pub(crate) fn send_wakeup(&self, sid: &str, text: &str) -> Result<Option<Value>, String> {
+    pub(crate) fn send_if_idle(&self, sid: &str, text: &str) -> Result<Option<Value>, String> {
         let start = self.turn_start.lock().map_err(|e| e.to_string())?;
         if self.sessions.has_active_run(sid)
             || self

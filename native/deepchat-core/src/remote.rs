@@ -90,6 +90,7 @@ impl RemoteBinding {
 #[derive(Debug, Clone)]
 struct PairCode {
     code: String,
+    failures: u8,
     expires_at: i64,
 }
 
@@ -246,6 +247,7 @@ impl RemoteControlService {
                 channel.to_string(),
                 PairCode {
                     code: code.clone(),
+                    failures: 0,
                     expires_at,
                 },
             );
@@ -456,7 +458,7 @@ impl RemoteControlService {
                     });
                     return;
                 }
-                self.start_telegram_poller(bot_token);
+                self.start_telegram_poller(format!("https://api.telegram.org/bot{bot_token}"));
             }
             "feishu" => {
                 let app_id = settings
@@ -552,7 +554,7 @@ impl RemoteControlService {
         }
     }
 
-    fn start_telegram_poller(&self, bot_token: String) {
+    fn start_telegram_poller(&self, api_base: String) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -578,7 +580,6 @@ impl RemoteControlService {
 
         // Keep an internal handle for pairing/allowlist updates
         handle.spawn(async move {
-            let api_base = format!("https://api.telegram.org/bot{bot_token}");
             // 1. Validate bot via getMe
             let me_res = tokio::select! {
                 _ = cancel.cancelled() => return,
@@ -631,12 +632,13 @@ impl RemoteControlService {
                     if let Ok(mut m) = runtime_status.lock() {
                         let st = m.entry("telegram".into()).or_default();
                         st.state = "error".into();
-                        st.last_error = Some(format!("Telegram getMe failed: {e}"));
+                        st.last_error = Some(format!("Telegram getMe failed: {}", e.without_url()));
                     }
                     return;
                 }
             }
 
+            let mut queues = HashMap::<String, tokio::sync::mpsc::Sender<String>>::new();
             let mut offset: i64 = runtime_status
                 .lock()
                 .ok()
@@ -673,7 +675,10 @@ impl RemoteControlService {
                             let Some(msg) = upd.get("message") else { continue };
                             let Some(text) = msg.get("text").and_then(Value::as_str) else { continue };
                             let Some(chat_id) = msg.pointer("/chat/id").and_then(Value::as_i64) else { continue };
-                            let from_id = msg.pointer("/from/id").and_then(Value::as_i64).unwrap_or(chat_id);
+                            if !telegram_private_sender(msg, chat_id) {
+                                continue;
+                            }
+                            let from_id = chat_id;
                             let thread_id = msg.get("message_thread_id").and_then(Value::as_i64);
                             let trimmed = text.trim();
                             if trimmed.is_empty() {
@@ -681,24 +686,12 @@ impl RemoteControlService {
                             }
 
                             // Handle `/pair <CODE>`
-                            if let Some(code_arg) = trimmed.strip_prefix("/pair") {
+                            if let Some(code_arg) = trimmed.strip_prefix("/pair ") {
                                 let provided = code_arg.trim();
-                                let matched = pair_codes
-                                    .lock()
-                                    .ok()
-                                    .map(|mut g| {
-                                        let ok = g.get("telegram").is_some_and(|p| {
-                                            p.expires_at > now_ms()
-                                                && p.code.eq_ignore_ascii_case(provided)
-                                        });
-                                        if ok {
-                                            g.remove("telegram");
-                                        }
-                                        ok
-                                    })
-                                    .unwrap_or(false);
+                                let matched = pair_codes.lock().ok()
+                                    .is_some_and(|mut codes| consume_telegram_pair_code(&mut codes, provided));
                                 if matched {
-                                    let _ = with_main_db(&storage, &main_db_handle, |conn| {
+                                    let saved = with_main_db(&storage, &main_db_handle, |conn| {
                                         let mut list: Vec<i64> =
                                             get_app_setting(conn, "remote.telegram.allowlist")
                                                 .and_then(|v| serde_json::from_value(v).ok())
@@ -708,21 +701,15 @@ impl RemoteControlService {
                                         }
                                         set_app_setting(conn, "remote.telegram.allowlist", &json!(list), false)
                                     });
-                                    let _ = telegram_send_message(&client, &api_base, chat_id, thread_id, "Paired with DeepChat.").await;
+                                    let reply = if saved.is_ok() { "Paired with DeepChat." } else { "Unable to save Telegram pairing." };
+                                    let _ = telegram_send_message(&client, &api_base, chat_id, thread_id, reply).await;
                                 } else {
                                     let _ = telegram_send_message(&client, &api_base, chat_id, thread_id, "Invalid or expired pair code.").await;
                                 }
                                 continue;
                             }
 
-                            // Enforce allowlist if configured
-                            let allowlist: Vec<i64> = with_main_db(&storage, &main_db_handle, |conn| {
-                                Ok(get_app_setting(conn, "remote.telegram.allowlist")
-                                    .and_then(|v| serde_json::from_value(v).ok())
-                                    .unwrap_or_default())
-                            })
-                            .unwrap_or_default();
-                            if !allowlist.is_empty() && !allowlist.contains(&from_id) {
+                            if !telegram_paired(&storage, &main_db_handle, from_id) {
                                 let _ = telegram_send_message(&client, &api_base, chat_id, thread_id, "Unauthorized Telegram user. Pair using /pair <code>.").await;
                                 continue;
                             }
@@ -789,28 +776,41 @@ impl RemoteControlService {
                             };
 
                             let Some(sid) = session_id else { continue };
-                            if let Some(ref chat) = chat_opt {
-                                if let Ok(sent) = chat.send_message(&sid, &json!({ "text": trimmed }), Vec::new()) {
-                                    let assistant_id = sent
-                                        .get("messageId")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("")
-                                        .to_string();
-                                    if !assistant_id.is_empty() {
-                                        // Long turns must not block polling or expire on an arbitrary timer.
-                                        let sessions = Arc::clone(&sessions);
-                                        let client = client.clone();
-                                        let api_base = api_base.clone();
-                                        let cancel = cancel.clone();
-                                        tokio::spawn(async move {
-                                            tokio::select! {
-                                                biased;
-                                                _ = cancel.cancelled() => {}
-                                                _ = telegram_deliver_reply(&sessions, &sid, &assistant_id, &client, &api_base, chat_id, thread_id) => {}
+                            let Some(chat) = chat_opt.clone() else { continue };
+                            // Serialize each conversation without blocking polling for other users.
+                            queues.retain(|_, sender| !sender.is_closed());
+                            let queue = queues.entry(sid.clone()).or_insert_with(|| {
+                                let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(MAX_REMOTE_MSGS_PER_MINUTE);
+                                let sessions = Arc::clone(&sessions);
+                                let storage = Arc::clone(&storage);
+                                let db = main_db_handle.clone();
+                                let client = client.clone();
+                                let api_base = api_base.clone();
+                                let cancel = cancel.clone();
+                                tokio::spawn(async move {
+                                    tokio::select! {
+                                        biased;
+                                        _ = cancel.cancelled() => {}
+                                        _ = async {
+                                            while let Some(text) = rx.recv().await {
+                                                if !telegram_paired(&storage, &db, from_id) {
+                                                    continue;
+                                                }
+                                                let Ok(Some(sent)) = chat.send_if_idle(&sid, &text) else {
+                                                    let _ = telegram_send_message(&client, &api_base, chat_id, thread_id, "Unable to start this turn. Please try again.").await;
+                                                    continue;
+                                                };
+                                                if let Some(id) = sent["messageId"].as_str() {
+                                                    telegram_deliver_reply(&sessions, &sid, id, &client, &api_base, chat_id, thread_id).await;
+                                                }
                                             }
-                                        });
+                                        } => {}
                                     }
-                                }
+                                });
+                                tx
+                            });
+                            if queue.try_send(trimmed.to_owned()).is_err() {
+                                let _ = telegram_send_message(&client, &api_base, chat_id, thread_id, "Too many pending messages. Please try again.").await;
                             }
                         }
                     }
@@ -831,7 +831,7 @@ impl RemoteControlService {
                         if let Ok(mut m) = runtime_status.lock() {
                             if let Some(st) = m.get_mut("telegram") {
                                 st.state = "backoff".into();
-                                st.last_error = Some(format!("Telegram poll error: {e}"));
+                                st.last_error = Some(format!("Telegram poll error: {}", e.without_url()));
                             }
                         }
                         tokio::select! {
@@ -1818,13 +1818,13 @@ impl RemoteControlService {
                         "id": "telegram",
                         "titleKey": "settings.remote.telegram.title",
                         "descriptionKey": "settings.remote.telegram.description",
-                        "supportsCronDelivery": true,
+                        "supportsCronDelivery": false,
                     },
                     {
                         "id": "feishu",
                         "titleKey": "settings.remote.feishu.title",
                         "descriptionKey": "settings.remote.feishu.description",
-                        "supportsCronDelivery": true,
+                        "supportsCronDelivery": false,
                     },
                     {
                         "id": "qqbot",
@@ -1836,13 +1836,13 @@ impl RemoteControlService {
                         "id": "discord",
                         "titleKey": "settings.remote.discord.title",
                         "descriptionKey": "settings.remote.discord.description",
-                        "supportsCronDelivery": true,
+                        "supportsCronDelivery": false,
                     },
                     {
                         "id": "weixin-ilink",
                         "titleKey": "settings.remote.weixinIlink.title",
                         "descriptionKey": "settings.remote.weixinIlink.description",
-                        "supportsCronDelivery": true,
+                        "supportsCronDelivery": false,
                     },
                 ]
             }))),
@@ -1993,6 +1993,35 @@ impl RemoteControlService {
     }
 }
 
+fn telegram_private_sender(msg: &Value, chat_id: i64) -> bool {
+    chat_id > 0 && msg["chat"]["type"] == "private" && msg["from"]["id"].as_i64() == Some(chat_id)
+}
+
+fn telegram_paired(storage: &Arc<StorageRuntime>, db: &str, user: i64) -> bool {
+    with_main_db(storage, db, |conn| {
+        let users: Vec<i64> = get_app_setting(conn, "remote.telegram.allowlist")
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        Ok(users.contains(&user))
+    })
+    .unwrap_or(false)
+}
+
+fn consume_telegram_pair_code(codes: &mut HashMap<String, PairCode>, input: &str) -> bool {
+    let Some(pair) = codes.get_mut("telegram") else {
+        return false;
+    };
+    let expired = pair.expires_at <= now_ms();
+    let matched = !expired && pair.code.eq_ignore_ascii_case(input);
+    if !matched {
+        pair.failures += 1;
+    }
+    if expired || matched || pair.failures >= 5 {
+        codes.remove("telegram");
+    }
+    matched
+}
+
 async fn telegram_deliver_reply(
     sessions: &SessionService,
     sid: &str,
@@ -2007,7 +2036,7 @@ async fn telegram_deliver_reply(
         let Ok(Some(message)) = sessions.get_message(assistant_id) else {
             return;
         };
-        if matches!(message["status"].as_str(), Some("sent" | "error")) {
+        if !active && matches!(message["status"].as_str(), Some("sent" | "error")) {
             let reply = extract_message_display_text(&message);
             let mut remaining = reply.as_str();
             while !remaining.trim().is_empty() {
@@ -3062,6 +3091,103 @@ fn normalize_channel_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn telegram_serializes_turns_per_endpoint_without_blocking_other_chats() {
+        use axum::{
+            Json, Router,
+            routing::{get, post},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = crate::tests::make_test_core(dir.path());
+        let remote = &core.remote;
+        assert!(!telegram_paired(&remote.storage, &remote.main_db_handle, 7));
+        remote.save_telegram_allowlist(&[7, 8]).unwrap();
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let wait = gate.clone();
+        let app = Router::new()
+            .route("/getMe", get(|| async { Json(json!({"ok":true,"result":{"id":1}})) }))
+            .route("/getUpdates", get(|uri: axum::http::Uri| async move {
+                if !uri.query().unwrap_or_default().starts_with("offset=0&") {
+                    std::future::pending::<()>().await;
+                }
+                let update = |id, user, text| json!({"update_id":id,"message":{
+                    "chat":{"type":"private","id":user},"from":{"id":user},"text":text
+                }});
+                Json(json!({"ok":true,"result":[update(1,7,"first"),update(2,7,"second"),update(3,8,"other")]}))
+            }))
+            .route("/v1/chat/completions", post(move |Json(body): Json<Value>| {
+                let wait = wait.clone();
+                async move {
+                    let last = body["messages"].as_array().unwrap().last().unwrap()["content"].clone();
+                    if last == "first" { wait.notified().await; }
+                    let frame = json!({"choices":[{"delta":{"content":last},"finish_reason":"stop"}]});
+                    format!("data: {frame}\n\ndata: [DONE]\n\n")
+                }
+            }))
+            .route("/sendMessage", post(move |Json(body): Json<Value>| {
+                let _ = tx.send((body["chat_id"].clone(),body["text"].clone()));
+                async { Json(json!({"ok":true})) }
+            }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        core.providers
+            .upsert_provider(
+                &json!({
+                    "id":"tg", "name":"TG", "apiType":"openai-compatible", "apiKey":"mock",
+                    "baseUrl":format!("{base}/v1"), "enable":true, "custom":true
+                }),
+                None,
+            )
+            .unwrap();
+        with_main_db(&remote.storage, &remote.main_db_handle, |conn| {
+            conn.execute(
+                "INSERT INTO model_status VALUES('tg-test','tg','test',1,0)",
+                [],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        remote.start_telegram_poller(base);
+        tokio::time::timeout(Duration::from_secs(12), async {
+            assert_eq!(rx.recv().await, Some((json!(8), json!("other"))));
+            gate.notify_one();
+            assert_eq!(rx.recv().await, Some((json!(7), json!("first"))));
+            assert_eq!(rx.recv().await, Some((json!(7), json!("second"))));
+        })
+        .await
+        .unwrap();
+        remote.shutdown();
+        server.abort();
+    }
+
+    #[test]
+    fn telegram_pairing_requires_a_private_sender_and_expires_after_five_failures() {
+        let mut msg = json!({"chat":{"type":"private"},"from":{"id":42}});
+        assert!(telegram_private_sender(&msg, 42));
+        assert!(!telegram_private_sender(&msg, 43));
+        msg["chat"]["type"] = json!("group");
+        assert!(!telegram_private_sender(&msg, 42));
+        let pair = PairCode {
+            code: "AB3456".into(),
+            expires_at: now_ms() + 60_000,
+            failures: 0,
+        };
+        let mut codes = HashMap::from([("telegram".to_owned(), pair.clone())]);
+        for _ in 0..5 {
+            assert!(!consume_telegram_pair_code(&mut codes, "000000"));
+        }
+        assert!(!consume_telegram_pair_code(&mut codes, "AB3456"));
+        codes.insert("telegram".into(), pair);
+        assert!(consume_telegram_pair_code(&mut codes, "ab3456"));
+        assert!(!consume_telegram_pair_code(&mut codes, "AB3456"));
+    }
 
     #[test]
     fn telegram_html_preserves_link_urls_with_underscores_and_balanced_parens() {

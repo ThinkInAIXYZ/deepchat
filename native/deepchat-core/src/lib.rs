@@ -1285,7 +1285,12 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn make_test_core(dir: &std::path::Path) -> (Arc<DeepChatCore>, Arc<std::sync::Mutex<Vec<(String, Value)>>>) {
+    pub(crate) fn make_test_core(
+        dir: &std::path::Path,
+    ) -> (
+        Arc<DeepChatCore>,
+        Arc<std::sync::Mutex<Vec<(String, Value)>>>,
+    ) {
         let storage = Arc::new(StorageRuntime::start(dir.to_path_buf()).unwrap());
         let infra = Arc::new(InfraServices::new(
             dir.to_path_buf(),

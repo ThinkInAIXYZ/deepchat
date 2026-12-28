@@ -325,7 +325,7 @@ impl CronSchedulerService {
                         && !s["modelId"].as_str().unwrap_or("").is_empty()
                         && tokio::runtime::Handle::try_current().is_ok() =>
                 {
-                    self.chat.send_wakeup(session_id, &text)
+                    self.chat.send_if_idle(session_id, &text)
                 }
                 Ok(Some(_)) => self
                     .sessions
@@ -1140,7 +1140,6 @@ impl CronSchedulerService {
                     let active_runs = Arc::clone(&self.active_runs);
                     let rid_bg = run_id.clone();
                     let jid_bg = job_id.to_string();
-                    let sid_bg = sid.clone();
                     let delivery_bg = delivery.clone();
 
                     tokio::spawn(async move {
@@ -1171,30 +1170,32 @@ impl CronSchedulerService {
                                 return;
                             }
 
-                            if let Ok(msgs) = sessions.list_messages(&sid_bg, 200) {
-                                if let Some(msg) = msgs
-                                    .iter()
-                                    .find(|m| m.get("id").and_then(Value::as_str) == Some(assistant_msg_id.as_str()))
-                                {
-                                    let st = msg.get("status").and_then(Value::as_str).unwrap_or("pending");
-                                    if st == "sent" || st == "error" {
-                                        let preview = extract_message_display_text(msg);
-                                        let truncated: String = preview.chars().take(500).collect();
-                                        if st == "sent" {
-                                            final_status = "completed";
-                                            output_preview = Some(truncated);
-                                            error_msg = None;
+                            if let Ok(Some(msg)) = sessions.get_message(&assistant_msg_id) {
+                                let st = msg
+                                    .get("status")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("pending");
+                                if st == "sent" || st == "error" {
+                                    let preview = extract_message_display_text(&msg);
+                                    let truncated: String = preview.chars().take(500).collect();
+                                    if st == "sent" {
+                                        final_status = "completed";
+                                        output_preview = Some(truncated);
+                                        error_msg = None;
+                                    } else {
+                                        final_status = "failed";
+                                        output_preview = if truncated.is_empty() {
+                                            None
                                         } else {
-                                            final_status = "failed";
-                                            output_preview = if truncated.is_empty() { None } else { Some(truncated.clone()) };
-                                            error_msg = Some(if truncated.is_empty() {
-                                                "LLM generation error".into()
-                                            } else {
-                                                truncated
-                                            });
-                                        }
-                                        break;
+                                            Some(truncated.clone())
+                                        };
+                                        error_msg = Some(if truncated.is_empty() {
+                                            "LLM generation error".into()
+                                        } else {
+                                            truncated
+                                        });
                                     }
+                                    break;
                                 }
                             }
                             tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1874,11 +1875,12 @@ fn record_delivery_receipts(
     for target in targets {
         let id = format!("cdel-{}", uuid::Uuid::new_v4());
         let target_type = target.get("type").and_then(Value::as_str).unwrap_or("remote");
-        let status = if succeeded { "success" } else { "failed" };
-        let error: Option<&str> = if succeeded {
-            None
+        // A completed run is not a delivery receipt. There is no native cron transport yet.
+        let status = "failed";
+        let error = if succeeded {
+            "Remote cron delivery is unavailable in this build"
         } else {
-            Some("Job run failed before delivery")
+            "Job run failed before delivery"
         };
         let _ = conn.execute(
             "INSERT INTO cron_job_deliveries (id, job_id, run_id, target_type, target_json, status, remote_message_id, error, created_at, updated_at)
@@ -2292,6 +2294,22 @@ mod tests {
             chat,
         ));
         (sched, sessions, storage, handle)
+    }
+
+    #[test]
+    fn completed_run_does_not_imply_remote_delivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, _, storage, handle) = make_temp_scheduler(dir.path());
+        with_main_db(&storage, &handle, |conn| {
+            let delivery = json!({"targets":[{"type":"remote","remoteId":"telegram","channelId":"7","mode":"full"}]});
+            record_delivery_receipts(conn, "job", "run", &delivery, true, now_ms());
+            let status: String = conn.query_row(
+                "SELECT status FROM cron_job_deliveries WHERE run_id='run' AND remote_message_id IS NULL",
+                [], |row| row.get(0),
+            ).unwrap();
+            assert_eq!(status, "failed");
+            Ok(())
+        }).unwrap();
     }
 
     #[tokio::test]
