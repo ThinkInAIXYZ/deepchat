@@ -72,6 +72,10 @@ export class RemoteCommandRouter {
     return await this.handleTextMessage(event)
   }
 
+  async isTurnRunning(endpointKey: string): Promise<boolean> {
+    return await this.deps.runner.isTurnRunning(endpointKey)
+  }
+
   private async handleTextMessage(
     message: TelegramInboundMessage
   ): Promise<RemoteCommandRouteResult> {

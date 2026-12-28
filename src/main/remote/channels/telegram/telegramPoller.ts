@@ -204,7 +204,12 @@ export class TelegramPoller {
 
     const endpointKey = this.deps.bindingStore.getEndpointKey(parsed)
     if (parsed.kind === 'message' && parsed.command?.name === 'stop') {
-      this.endpointOperations.enqueueStop(endpointKey, runId, async () => await handle())
+      this.endpointOperations.enqueueStop(
+        endpointKey,
+        runId,
+        async () => await handle(),
+        async () => await this.deps.router.isTurnRunning(endpointKey)
+      )
       return
     }
 

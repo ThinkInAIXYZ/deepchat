@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { TelegramApiRequestError } from '@/remote/channels/telegram/telegramClient'
-import type { RemoteCommandRouteContinuation } from '@/remote/conversation/commandRouter'
+import {
+  RemoteCommandRouter,
+  type RemoteCommandRouteContinuation
+} from '@/remote/conversation/commandRouter'
+import { RemoteConversationRunner } from '@/remote/conversation/runner'
 import { TelegramPoller } from '@/remote/channels/telegram/telegramPoller'
 import { TelegramParser } from '@/remote/channels/telegram/telegramParser'
 import { TELEGRAM_STREAM_POLL_INTERVAL_MS } from '@/remote/types'
@@ -139,11 +143,15 @@ describe('TelegramPoller', () => {
     })
 
     // Behaves like the runner: only a generation that has already started can be stopped.
-    const setup = () => {
+    // An ACP agent keeps the call pending until its answer is done or stopped.
+    const setup = (agent = 'DeepChat') => {
       const client = { ...createClient(), downloadFileBase64: vi.fn() }
       const generating = new Set<number>()
       const handled: string[] = []
       const router = {
+        isTurnRunning: vi.fn(async (endpointKey: string) =>
+          generating.has(Number(endpointKey.split(':')[1]))
+        ),
         handleMessage: vi.fn(async (event: any) => {
           handled.push(event.text)
           if (event.command?.name === 'stop') {
@@ -153,6 +161,9 @@ describe('TelegramPoller', () => {
           }
           await new Promise((resolve) => setTimeout(resolve, 50))
           generating.add(event.chatId)
+          while (agent === 'ACP' && generating.has(event.chatId)) {
+            await new Promise((resolve) => setTimeout(resolve, 10))
+          }
           return {
             replies: [],
             conversation: {
@@ -184,9 +195,9 @@ describe('TelegramPoller', () => {
       return { client, generating, handled, router, poller, sent }
     }
 
-    it('reads other chats while an answer is being generated', async () => {
+    it.each(['DeepChat', 'ACP'])('stops an answer and reads other chats (%s)', async (agent) => {
       vi.useFakeTimers()
-      const { client, generating, handled, poller, sent } = setup()
+      const { client, generating, handled, poller, sent } = setup(agent)
       const later = createDeferred<unknown[]>()
       client.getUpdates
         .mockResolvedValueOnce([update(1, 100, 'write a long report')])
@@ -213,28 +224,93 @@ describe('TelegramPoller', () => {
       }
     })
 
-    it('stops a message that arrives together with its /stop', async () => {
+    it.each(['DeepChat', 'ACP'])(
+      'stops a message that arrives with its /stop (%s)',
+      async (agent) => {
+        vi.useFakeTimers()
+        const { client, generating, handled, poller, sent } = setup(agent)
+        client.getUpdates
+          .mockResolvedValueOnce([
+            update(1, 100, 'hello'),
+            update(2, 100, '/stop'),
+            update(3, 100, 'one more')
+          ])
+          .mockImplementation(createBlockingUpdates())
+
+        try {
+          await poller.start()
+          await vi.advanceTimersByTimeAsync(agent === 'ACP' ? 125 : 75)
+          expect(handled.slice(0, 2)).toEqual(['hello', '/stop'])
+          expect(sent()).toContainEqual([100, 'Stopped.'])
+          expect(generating.size).toBe(0)
+
+          // Only the message before /stop is stopped.
+          await vi.advanceTimersByTimeAsync(TELEGRAM_STREAM_POLL_INTERVAL_MS * 3)
+          expect(handled).toEqual(['hello', '/stop', 'one more'])
+          expect(generating.has(100)).toBe(true)
+        } finally {
+          await poller.stop()
+          vi.useRealTimers()
+        }
+      }
+    )
+
+    it('cancels an ACP turn through the real router and runner', async () => {
       vi.useFakeTimers()
-      const { client, generating, handled, poller, sent } = setup()
+      const { client, sent } = setup()
+      const session = { id: 'session-1', agentId: 'acp-agent', status: 'idle' }
+      const turn = createDeferred<{ requestId: null; messageId: null }>()
+      const cancelGeneration = vi.fn(async () => {
+        session.status = 'idle'
+        turn.resolve({ requestId: null, messageId: null })
+      })
+      const bindingStore = {
+        ...createBindingStore(),
+        getEndpointKey: vi.fn(() => 'telegram:100:0'),
+        getBinding: vi.fn(() => ({ sessionId: 'session-1', updatedAt: 1 })),
+        getActiveEvent: vi.fn(() => null),
+        clearActiveEvent: vi.fn()
+      }
+      const runner = new RemoteConversationRunner(
+        {
+          turn: {
+            // Setting up the agent takes a while, and the call ends with the answer.
+            sendMessage: vi.fn(async () => {
+              await new Promise((resolve) => setTimeout(resolve, 250))
+              session.status = 'generating'
+              return await turn.promise
+            }),
+            cancelGeneration
+          },
+          projection: { getSession: async () => session, getMessages: async () => [] },
+          catalog: { getAgentType: async () => 'acp' },
+          resolveDefaultAgentId: async () => 'acp-agent'
+        } as any,
+        bindingStore as any
+      )
+      const poller = new TelegramPoller({
+        client: client as any,
+        parser: new TelegramParser(),
+        router: new RemoteCommandRouter({
+          runner,
+          bindingStore,
+          authGuard: { ensureAuthorized: () => ({ ok: true }) }
+        } as any),
+        bindingStore: bindingStore as any
+      })
       client.getUpdates
-        .mockResolvedValueOnce([
-          update(1, 100, 'hello'),
-          update(2, 100, '/stop'),
-          update(3, 100, 'one more')
-        ])
+        .mockResolvedValueOnce([update(1, 100, 'hello'), update(2, 100, '/stop')])
         .mockImplementation(createBlockingUpdates())
 
       try {
         await poller.start()
-        await vi.advanceTimersByTimeAsync(75)
-        expect(handled.slice(0, 2)).toEqual(['hello', '/stop'])
-        expect(sent()).toContainEqual([100, 'Stopped.'])
-        expect(generating.size).toBe(0)
+        await vi.advanceTimersByTimeAsync(240)
+        expect(cancelGeneration).not.toHaveBeenCalled()
+        expect(sent()).toEqual([])
 
-        // Only the message before /stop is stopped.
-        await vi.advanceTimersByTimeAsync(TELEGRAM_STREAM_POLL_INTERVAL_MS * 3)
-        expect(handled).toEqual(['hello', '/stop', 'one more'])
-        expect(generating.has(100)).toBe(true)
+        await vi.advanceTimersByTimeAsync(160)
+        expect(cancelGeneration).toHaveBeenCalledOnce()
+        expect(sent()).toEqual([[100, 'Stopped the active generation.']])
       } finally {
         await poller.stop()
         vi.useRealTimers()

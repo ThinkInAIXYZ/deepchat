@@ -741,6 +741,11 @@ export class RemoteConversationRunner {
     }
   }
 
+  /** True while a turn runs. `sendInput` can still be pending then: ACP agents hold it to the end. */
+  async isTurnRunning(endpointKey: string): Promise<boolean> {
+    return (await this.getCurrentSession(endpointKey))?.status === 'generating'
+  }
+
   async stop(endpointKey: string): Promise<boolean> {
     const session = await this.getCurrentSession(endpointKey)
     if (!session) {
