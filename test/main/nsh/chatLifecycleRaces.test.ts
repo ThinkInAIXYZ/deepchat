@@ -334,6 +334,24 @@ beforeEach(() => {
 })
 
 describe('Voice input ownership', () => {
+  it('keeps the recorder mounted when file selection is attempted during capture', async () => {
+    const voice = createVoiceInput(vi.fn())
+    voice.setOpen(true)
+    const id = voice.recordingId()!
+    voice.setCapturing(id, true)
+    expect(voice.fileDisabled()).toBe(true)
+    await voice.pickFile()
+    expect(mockState.showNativeOpenDialog).not.toHaveBeenCalled()
+    expect(voice.recordingId()).toBe(id)
+    voice.setCapturing(id, false)
+    expect(voice.fileDisabled()).toBe(false)
+    voice.setCapturing(id, true)
+    voice.setOpen(false)
+    voice.setOpen(true)
+    voice.setCapturing(id, true)
+    expect(voice.fileDisabled()).toBe(false)
+  })
+
   it('blocks overlapping recordings and drops a delayed response after switching drafts', async () => {
     const reply = deferred<string>()
     mockState.transcribeAudio.mockReturnValueOnce(reply.promise)

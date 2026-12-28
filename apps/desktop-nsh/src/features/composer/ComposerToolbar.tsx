@@ -132,21 +132,35 @@ recBtn.onclick=async()=>{
   }
   try{
     recBtn.disabled=true;cancelled=false;chunks=[];
+    post({type:'capturing'});
     stream=await navigator.mediaDevices.getUserMedia({audio:true});
     if(cancelled){releaseStream();return;}
     const mime=MediaRecorder.isTypeSupported('audio/webm')?'audio/webm':'audio/mp4';
     recorder=new MediaRecorder(stream,{mimeType:mime});
     recorder.ondataavailable=e=>{if(e.data&&e.data.size>0)chunks.push(e.data)};
+    recorder.onerror=()=>{
+      cancelled=true;releaseStream();
+      post({type:'error',code:'audio-capture'});
+    };
     recorder.onstop=async()=>{
       releaseStream();
       recBtn.textContent=labels.start;recBtn.className='primary';cancelBtn.style.display='none';
-      if(cancelled||chunks.length===0){recBtn.disabled=false;statusEl.textContent=labels.cancelled;return;}
-      statusEl.textContent=labels.loading;
-      const blob=new Blob(chunks,{type:mime});
-      const buf=await blob.arrayBuffer();
-      const bytes=new Uint8Array(buf);let bin='';
-      for(let i=0;i<bytes.length;i+=32768)bin+=String.fromCharCode(...bytes.subarray(i,i+32768));
-      if(!cancelled)post({type:'audio',mimeType:mime,base64:btoa(bin),filename:mime.includes('webm')?'voice.webm':'voice.m4a'});
+      if(cancelled||chunks.length===0){
+        recBtn.disabled=false;statusEl.textContent=labels.cancelled;
+        if(!cancelled)post({type:'error',code:'audio-capture'});
+        return;
+      }
+      recBtn.disabled=true;statusEl.textContent=labels.loading;
+      try{
+        const blob=new Blob(chunks,{type:mime});
+        const buf=await blob.arrayBuffer();
+        const bytes=new Uint8Array(buf);let bin='';
+        for(let i=0;i<bytes.length;i+=32768)bin+=String.fromCharCode(...bytes.subarray(i,i+32768));
+        if(!cancelled)post({type:'audio',mimeType:mime,base64:btoa(bin),filename:mime.includes('webm')?'voice.webm':'voice.m4a'});
+      }catch{
+        recBtn.disabled=false;statusEl.textContent='';
+        post({type:'error',code:'audio-capture'});
+      }
     };
     recorder.start();recBtn.disabled=false;
     recBtn.textContent=labels.stop;recBtn.className='danger';cancelBtn.style.display='inline-block';
@@ -873,7 +887,9 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                           message?: string
                         }
                         if (!msg.recordingId || msg.recordingId !== voice.recordingId()) return
-                        if (msg.type === 'audio' && msg.base64) {
+                        if (msg.type === 'capturing') {
+                          voice.setCapturing(msg.recordingId, true)
+                        } else if (msg.type === 'audio' && msg.base64) {
                           void voice.transcribe(
                             msg.recordingId,
                             msg.base64,
@@ -881,6 +897,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                             msg.filename || 'voice.webm'
                           )
                         } else if (msg.type === 'error') {
+                          voice.setCapturing(msg.recordingId, false)
                           const errMsg =
                             msg.code === 'not-allowed'
                               ? tr('chat.input.voiceRecognitionPermissionDeniedDescription')
@@ -906,7 +923,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                 size="sm"
                 icon="upload"
                 label={tr('chat.input.transcribeFile')}
-                disabled={voice.busy()}
+                disabled={voice.fileDisabled()}
                 onPress={() => void voice.pickFile()}
               />
               <If when={voice.error()}>{(err) => <InlineError message={err()} />}</If>

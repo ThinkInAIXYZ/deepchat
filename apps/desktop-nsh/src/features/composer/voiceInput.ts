@@ -19,6 +19,8 @@ export function createVoiceInput(insert: (text: string) => void) {
   let nextId = 0
   const target = signal<(ReturnType<typeof destination> & { id: number }) | null>(null)
   const busy = signal(false)
+  const capturing = signal(false)
+  const fileDisabled = () => capturing() || busy()
   const error = signal<string | null>(null)
 
   function current(snapshot: ReturnType<typeof target>) {
@@ -35,6 +37,7 @@ export function createVoiceInput(insert: (text: string) => void) {
 
   function setOpen(open: boolean) {
     if (open === Boolean(target())) return
+    capturing.set(false)
     target.set(open ? { ...destination(), id: ++nextId } : null)
     error.set(null)
   }
@@ -56,6 +59,7 @@ export function createVoiceInput(insert: (text: string) => void) {
     if (!snapshot || id !== recordingId() || !current(snapshot)) return
     const { providerId, modelId } = snapshot
     busy.set(true)
+    capturing.set(false)
     error.set(null)
     try {
       const audio = await load(() => current(snapshot))
@@ -87,7 +91,7 @@ export function createVoiceInput(insert: (text: string) => void) {
 
   function pickFile() {
     const id = recordingId()
-    if (!id) return
+    if (!id || fileDisabled()) return
     return submit(id, async (current) => {
       const picked = await showNativeOpenDialog({
         title: tr('chat.input.transcribeFile'),
@@ -124,5 +128,21 @@ export function createVoiceInput(insert: (text: string) => void) {
     return submit(id, async () => ({ base64, mimeType, filename }))
   }
 
-  return { open: () => Boolean(target()), setOpen, recordingId, busy, error, pickFile, transcribe }
+  function setCapturing(id: number, active: boolean) {
+    if (id !== recordingId()) return
+    capturing.set(active)
+    if (active) error.set(null)
+  }
+
+  return {
+    open: () => Boolean(target()),
+    setOpen,
+    recordingId,
+    busy,
+    error,
+    setCapturing,
+    fileDisabled,
+    pickFile,
+    transcribe
+  }
 }
