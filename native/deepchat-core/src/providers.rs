@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::time::Duration;
 use url::Url;
 
@@ -1284,6 +1284,7 @@ pub struct ProviderCatalogService {
     oauth: Arc<OAuthManager>,
     provider_db: RwLock<Option<Arc<ProviderDbCache>>>,
     import_sessions: RwLock<HashMap<String, ProviderImportScanSession>>,
+    mcp: OnceLock<Weak<crate::mcp::McpService>>,
 }
 
 impl ProviderCatalogService {
@@ -1300,9 +1301,14 @@ impl ProviderCatalogService {
             oauth,
             provider_db: RwLock::new(None),
             import_sessions: RwLock::new(HashMap::new()),
+            mcp: OnceLock::new(),
         };
         svc.ensure_default_providers();
         svc
+    }
+
+    pub(crate) fn set_mcp(&self, mcp: &Arc<crate::mcp::McpService>) {
+        let _ = self.mcp.set(Arc::downgrade(mcp));
     }
 
     fn provider_db_dir(&self) -> std::path::PathBuf {
@@ -9794,7 +9800,8 @@ impl ProviderCatalogService {
         let mut errors: Vec<String> = Vec::new();
         let mut servers_summary: Vec<Value> = Vec::new();
 
-        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+        let sync = |conn: &rusqlite::Connection| {
+            let mut retired = Vec::new();
             let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
             let mut by_name: HashMap<String, Value> = HashMap::new();
@@ -10008,6 +10015,10 @@ impl ProviderCatalogService {
                     if let Some(m) = merged.as_object_mut() {
                         // OAuth tokens are keyed by serverId. A different origin must opt in again.
                         if !same_http_origin(prev_url, &base_url) {
+                            retired.push((
+                                existing_name.clone(),
+                                existing_cfg["serverId"].as_str().map(str::to_owned),
+                            ));
                             for key in [
                                 "customHeaders",
                                 "headers",
@@ -10122,8 +10133,15 @@ impl ProviderCatalogService {
 
             tx.commit()
                 .map_err(|e| format!("failed committing ModelScope MCP sync transaction: {e}"))?;
-            Ok(())
-        })?;
+            Ok(retired)
+        };
+
+        let persist = || with_main_db(&self.storage, &self.main_db_handle, sync);
+        if let Some(mcp) = self.mcp.get().and_then(Weak::upgrade) {
+            mcp.commit_modelscope_sync(persist).await?;
+        } else {
+            persist()?;
+        }
 
         if added_count > 0 || updated_count > 0 {
             self.emit_mcp_config_changed_after_sync();

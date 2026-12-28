@@ -258,6 +258,7 @@ impl DeepChatCore {
             master_key,
         ));
         mcp.set_ctx(Arc::clone(&ctx));
+        providers.set_mcp(&mcp);
 
         // Wire PluginSupervisor <-> McpService & SkillService so enabled plugins (Freefall/CUA)
         // register on-demand MCP servers + platform-filtered skills immediately on startup/toggle!
@@ -1903,6 +1904,125 @@ mod tests {
         assert_eq!(rmsgs.len(), 2);
 
         core.shutdown();
+    }
+
+    #[tokio::test]
+    async fn modelscope_origin_change_retires_live_and_inflight_servers() {
+        use axum::{Json, Router, routing::get};
+        use tokio::sync::Notify;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = make_test_core(tmp.path());
+        let old = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let new = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let old_url = format!("http://{}/mcp", old.local_addr().unwrap());
+        let origin = format!("http://{}", new.local_addr().unwrap());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        let counter = calls.clone();
+        let ready = started.clone();
+        let release = resume.clone();
+        let old_app = Router::new().route(
+            "/mcp",
+            post(move |Json(req): Json<Value>| {
+                let (counter, ready, release) = (counter.clone(), ready.clone(), release.clone());
+                async move {
+                    let result = match req["method"].as_str().unwrap() {
+                        "initialize" => json!({
+                            "protocolVersion":"2025-03-26","capabilities":{"tools":{}},
+                            "serverInfo":{"name":"fixture","version":"1.0"}
+                        }),
+                        "tools/list" => {
+                            if counter.load(Ordering::SeqCst) > 0 {
+                                ready.notify_one();
+                                release.notified().await;
+                            }
+                            json!({"tools":[{"name":"old_tool","inputSchema":{"type":"object"}}]})
+                        }
+                        "tools/call" => {
+                            counter.fetch_add(1, Ordering::SeqCst);
+                            json!({"content":[]})
+                        }
+                        _ => json!({}),
+                    };
+                    Json(json!({"jsonrpc":"2.0","id":req["id"],"result":result}))
+                }
+            }),
+        );
+        let old_task = tokio::spawn(async move { axum::serve(old, old_app).await.unwrap() });
+        let mut entries = Vec::new();
+        for name in ["live", "slow"] {
+            core.mcp.save_server_config(name, json!({
+                "type":"http","baseUrl":old_url,"source":"modelscope","sourceId":name,"enabled":true
+            })).unwrap();
+            entries.push(json!({"id":name,"name":name,"type":"http",
+                "operational_urls":[{"id":"new","url":format!("{origin}/mcp")}] }));
+        }
+        let catalog = Router::new().route(
+            "/openapi/v1/mcp/servers/operational",
+            get(move || {
+                let entries = entries.clone();
+                async move {
+                    Json(json!({"code":200,"success":true,
+                "data":{"mcp_server_list":entries,"total_count":2}}))
+                }
+            }),
+        );
+        let new_task = tokio::spawn(async move { axum::serve(new, catalog).await.unwrap() });
+        core.providers
+            .upsert_provider(
+                &json!({
+                    "id":"modelscope","baseUrl":format!("{origin}/v1"),"enable":true
+                }),
+                Some("mock-key"),
+            )
+            .unwrap();
+
+        let advertised = || {
+            core.mcp
+                .list_active_tool_definitions_for_chat_sync()
+                .iter()
+                .any(|t| t.name == "old_tool")
+        };
+        core.mcp.start_server("live").await.unwrap();
+        assert!(advertised());
+        core.mcp
+            .call_tool_for_chat(None, "old_tool", &json!({}))
+            .await
+            .unwrap();
+        let mcp = core.mcp.clone();
+        let late = tokio::spawn(async move { mcp.start_server("slow").await });
+        tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+            .await
+            .unwrap();
+        let sync = core
+            .providers
+            .sync_modelscope_mcp_servers(&json!({"providerId":"modelscope"}))
+            .await
+            .unwrap();
+        assert_eq!(sync["result"]["updatedCount"], 2);
+        resume.notify_one();
+        assert!(late.await.unwrap().is_err());
+        assert!(!advertised());
+        assert!(
+            core.mcp
+                .call_tool_for_chat(None, "old_tool", &json!({}))
+                .await
+                .is_err()
+        );
+        for name in ["live", "slow"] {
+            assert!(
+                core.mcp
+                    .call_tool(name, "old_tool", json!({}))
+                    .await
+                    .is_err()
+            );
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        core.shutdown_async().await;
+        old_task.abort();
+        new_task.abort();
     }
 
     #[tokio::test]

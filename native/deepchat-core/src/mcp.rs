@@ -1424,10 +1424,20 @@ impl McpService {
         };
         let proto = state.protocol_version.clone();
         let impl_info = state.server_impl.clone();
-        self.running
-            .lock()
-            .await
-            .insert(effective_name.clone(), state);
+        {
+            let mut running = self.running.lock().await;
+            if cfg["source"] == "modelscope" {
+                // The HTTP handshake ran without the registry lock. A sync may have
+                // retired this identity while we were negotiating tools.
+                let current = self.list_server_configs()?.remove(&effective_name);
+                if !current.is_some_and(|c| {
+                    c["serverId"] == cfg["serverId"] && c["baseUrl"] == cfg["baseUrl"]
+                }) {
+                    return Err("ModelScope MCP server changed during startup".into());
+                }
+            }
+            running.insert(effective_name.clone(), state);
+        }
 
         self.record_diag(&effective_name, |d| {
             d.connection_state = "running".into();
@@ -2604,29 +2614,64 @@ impl McpService {
         Ok((blocks, true))
     }
 
+    // Serialize only the local commit with tool lookup and startup publication.
+    // No network request runs under the registry lock.
+    pub(crate) async fn commit_modelscope_sync(
+        &self,
+        persist: impl FnOnce() -> Result<Vec<(String, Option<String>)>, String>,
+    ) -> Result<(), String> {
+        let mut running = self.running.lock().await;
+        let retired = persist()?;
+        let mut stopped = Vec::new();
+        for (name, id) in retired {
+            if let Some(id) = id {
+                self.invalidate_bindings_for_server(&id);
+            }
+            if let Some(state) = running.remove(&name) {
+                stopped.push((name, state));
+            }
+        }
+        drop(running);
+        for (name, state) in stopped {
+            self.finish_server_stop(&name, state).await;
+        }
+        Ok(())
+    }
+
     /// Stops a running MCP server and reaps any on-demand stdio child process within <= 5s!
     pub async fn stop_server(&self, name: &str) -> bool {
         let removed = self.running.lock().await.remove(name);
         if let Some(state) = removed {
-            if let Some(stdio_arc) = state.stdio {
-                let mut handle = stdio_arc.lock().await;
-                handle.terminate().await;
-            }
-            self.record_diag(name, |d| {
-                d.connection_state = "stopped".into();
-                d.lifecycle_status = "stopped".into();
-            });
-            self.emit_server_status(name, "stopped", false, Some("shutdown"), Some("shutdown"), None);
-            self.emit(
-                "mcp.server.stopped",
-                json!({
-                    "serverName": name,
-                    "version": self.next_version(),
-                }),
-            );
+            self.finish_server_stop(name, state).await;
             return true;
         }
         false
+    }
+
+    async fn finish_server_stop(&self, name: &str, state: RunningServerState) {
+        if let Some(stdio_arc) = state.stdio {
+            let mut handle = stdio_arc.lock().await;
+            handle.terminate().await;
+        }
+        self.record_diag(name, |d| {
+            d.connection_state = "stopped".into();
+            d.lifecycle_status = "stopped".into();
+        });
+        self.emit_server_status(
+            name,
+            "stopped",
+            false,
+            Some("shutdown"),
+            Some("shutdown"),
+            None,
+        );
+        self.emit(
+            "mcp.server.stopped",
+            json!({
+                "serverName": name,
+                "version": self.next_version(),
+            }),
+        );
     }
 
     pub async fn shutdown(&self) {
