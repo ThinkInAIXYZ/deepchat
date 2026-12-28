@@ -226,6 +226,22 @@ describe('ModelIcon', () => {
     expect(substringModel.get('img').attributes('alt')).toBe('default')
   })
 
+  it('gives SpicyAPI its monochrome mark while keeping model-family icons ahead of it', async () => {
+    const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
+    const spicyapiIcon = (await import('@/assets/llm-icons/spicyapi.svg?url')).default
+    const deepseekIcon = (await import('@/assets/llm-icons/deepseek-color.svg?url')).default
+    const provider = mount(ModelIcon, { props: { modelId: 'spicyapi', isDark: true } })
+    const deepseekModel = mount(ModelIcon, { props: { modelId: 'spicyapi/deepseek-v4.1-flash' } })
+    const prefixedModel = mount(ModelIcon, { props: { modelId: 'spicyapi/custom-model' } })
+    const substringModel = mount(ModelIcon, { props: { modelId: 'example-spicyapi-model' } })
+
+    expect(provider.get('img').attributes('src')).toBe(spicyapiIcon)
+    expect(provider.get('img').classes()).toContain('invert')
+    expect(deepseekModel.get('img').attributes('src')).toBe(deepseekIcon)
+    expect(prefixedModel.get('img').attributes('src')).toBe(spicyapiIcon)
+    expect(substringModel.get('img').attributes('src')).not.toBe(spicyapiIcon)
+  })
+
   it('keeps fuzzy matching for common model ids and provider apiType fallback', async () => {
     const ModelIcon = (await import('@/components/icons/ModelIcon.vue')).default
     const openaiIcon = (await import('@/assets/llm-icons/openai.svg?url')).default

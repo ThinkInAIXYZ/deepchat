@@ -2383,6 +2383,60 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('resolves SpicyAPI with OpenAI-compatible discovery filtered to chat models', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'spicyapi')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'sk-spicy-test' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'openai',
+      credentialStrategy: 'api-key',
+      routeStrategy: 'none'
+    })
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json({
+        object: 'list',
+        data: [
+          {
+            id: 'deepseek/v4.1-flash/chat',
+            object: 'model',
+            owned_by: 'deepseek',
+            modality: 'text',
+            task: 'chat'
+          },
+          {
+            id: 'openai/gpt-5.4/chat',
+            object: 'model',
+            owned_by: 'openai',
+            modality: 'text',
+            task: 'chat'
+          },
+          {
+            id: 'bytedance/seedream-5.0-pro/text-to-image',
+            object: 'model',
+            owned_by: 'bytedance',
+            modality: 'image',
+            task: 'text-to-image'
+          }
+        ]
+      })
+    )
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      expect.objectContaining({ id: 'deepseek/v4.1-flash/chat', providerId: 'spicyapi' }),
+      expect.objectContaining({ id: 'openai/gpt-5.4/chat', providerId: 'spicyapi' })
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.spicyapi.ai/v1/models',
+      expect.objectContaining({
+        method: 'GET',
+        headers: expect.objectContaining({ Authorization: 'Bearer sk-spicy-test' })
+      })
+    )
+  })
+
   it.each([
     ['default', undefined, 'https://api.sidehop.com/v1/models'],
     ['empty', '', 'https://api.sidehop.com/v1/models'],

@@ -16,6 +16,7 @@ import {
   SCENEPOND_BASE_URL,
   DROPROUTER_BASE_URL,
   VOIGHT_BASE_URL,
+  SPICYAPI_BASE_URL,
   SCROKROAD_BASE_URL,
   XINDU_BASE_URL,
   SIDEHOP_BASE_URL,
@@ -1045,6 +1046,15 @@ const PROVIDER_ID_REGISTRY = new Map<string, AiSdkProviderDefinition>([
       checkPrompt: 'Hello',
       checkTemperature: 0.2,
       checkMaxTokens: 16
+    })
+  ],
+  [
+    'spicyapi',
+    // GET /v1/models requires a valid Bearer key (401 otherwise), so the default model-list check validates it.
+    createDefinition({
+      ...OPENAI_BASE,
+      defaultBaseUrl: SPICYAPI_BASE_URL,
+      credentialStrategy: 'api-key'
     })
   ],
   [

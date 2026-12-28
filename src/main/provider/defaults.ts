@@ -13,6 +13,7 @@ export const GUTSVERSE_BASE_URL = 'https://api.gutsverse.com/v1'
 export const SCENEPOND_BASE_URL = 'https://open.scenepond.ai/v1'
 export const DROPROUTER_BASE_URL = 'https://droprouter.com/v1'
 export const VOIGHT_BASE_URL = 'https://gateway.voight.xyz/v1'
+export const SPICYAPI_BASE_URL = 'https://api.spicyapi.ai/v1'
 export const XIUAI_BASE_URL = 'https://router-api.xiu.ai/v1'
 export const FLUENCE_BASE_URL = 'https://api.fluence.cloud/v1'
 export const ASSETFEED_BASE_URL = 'https://api.assetfeed.com/api/v1/models'
@@ -1698,6 +1699,19 @@ const PROVIDER_DEFAULTS: ProviderPreset[] = [
       apiKey: 'https://aigrow.gg/dashboard/api',
       docs: 'https://aigrow.gg/ai-api/guide',
       models: 'https://aigrow.gg/ai-api'
+    }
+  },
+  {
+    id: 'spicyapi',
+    name: 'SpicyAPI',
+    apiType: 'openai-completions',
+    apiKey: '',
+    baseUrl: SPICYAPI_BASE_URL,
+    websites: {
+      official: 'https://spicyapi.ai',
+      apiKey: 'https://spicyapi.ai/console/keys',
+      docs: 'https://docs.spicyapi.ai/docs/migrate-from-openai',
+      models: 'https://spicyapi.ai/models'
     }
   }
 ]
