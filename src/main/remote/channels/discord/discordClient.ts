@@ -143,6 +143,7 @@ export class DiscordClient {
     })
 
     const data = (await response.json()) as DiscordGatewayResponse
+    this.closed.signal.throwIfAborted()
     const url = data.url?.trim()
     if (!url) {
       throw new Error('Discord gateway URL is missing from the response.')
@@ -314,10 +315,11 @@ export class DiscordClient {
       throw new Error('Discord client is closed.')
     }
 
-    const timeoutSignal = AbortSignal.timeout(DISCORD_REQUEST_TIMEOUT_MS)
+    const signals = [this.closed.signal, AbortSignal.timeout(DISCORD_REQUEST_TIMEOUT_MS)]
+    if (init.signal) signals.push(init.signal)
     const response = await fetch(`${DISCORD_API_BASE_URL}${path}`, {
       ...init,
-      signal: init.signal ? AbortSignal.any([timeoutSignal, init.signal]) : timeoutSignal,
+      signal: AbortSignal.any(signals),
       headers: {
         ...headers,
         ...(init.headers as Record<string, string> | undefined)

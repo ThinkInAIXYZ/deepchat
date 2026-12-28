@@ -187,6 +187,7 @@ describe('Discord rate limits', () => {
       defaultAgentId: 'deepchat',
       defaultWorkdir: ''
     })
+    await service.saveDiscordSettings({ ...SETTINGS, defaultWorkdir: '/tmp' })
     await vi.advanceTimersByTimeAsync(30_000)
     await Promise.all([first, second])
 
