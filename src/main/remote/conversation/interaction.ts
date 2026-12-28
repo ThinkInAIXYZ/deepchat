@@ -33,8 +33,16 @@ export function parsePermissionReply(text: string, interaction: RemotePendingInt
   return { kind: 'permission' as const, granted: match[1].toLowerCase() === 'allow' }
 }
 
-export const QUESTION_BATCH_REPLY_HINT =
-  'Reply with one line per question, in order. A line can be an option number, a label or your own answer.'
+export const questionBatchReplyHint = (batch: DimQuestion[]): string => {
+  const customCount = batch.filter((question) => question.allowCustom).length
+  const line =
+    customCount === 0
+      ? 'an option number or a label'
+      : customCount === batch.length
+        ? 'an option number, a label or your own answer'
+        : 'an option number, a label or, unless the question says options only, your own answer'
+  return `Reply with one line per question, in order. A line can be ${line}.`
+}
 
 const parseQuestionBatch = (raw: unknown): DimQuestion[] | null => {
   if (typeof raw !== 'string') return null
@@ -132,7 +140,7 @@ export function questionBatchRetryHint(text: string, batch: DimQuestion[]): stri
             : []
         )
       : []
-  return [...ambiguous, QUESTION_BATCH_REPLY_HINT].join('\n')
+  return [...ambiguous, questionBatchReplyHint(batch)].join('\n')
 }
 
 type RemotePendingInteractionWithOrder = RemotePendingInteraction & {

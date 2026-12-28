@@ -1,4 +1,4 @@
-import { permissionReplyHint, QUESTION_BATCH_REPLY_HINT } from '../../conversation/interaction'
+import { permissionReplyHint, questionBatchReplyHint } from '../../conversation/interaction'
 import type { FeishuInteractiveCardPayload, RemotePendingInteraction } from '../../types'
 
 const createMarkdownBlock = (content: string): Record<string, unknown> => ({
@@ -48,7 +48,7 @@ export const buildFeishuPendingInteractionText = (
     ) ?? []),
     '',
     question?.batch
-      ? QUESTION_BATCH_REPLY_HINT
+      ? questionBatchReplyHint(question.batch)
       : question?.multiple
         ? 'Reply with your answer in plain text.'
         : question?.custom !== false
@@ -87,7 +87,7 @@ export const buildFeishuPendingInteractionCard = (
     interaction.type === 'permission'
       ? permissionReplyHint(interaction)
       : question?.batch
-        ? QUESTION_BATCH_REPLY_HINT
+        ? questionBatchReplyHint(question.batch)
         : question?.multiple
           ? 'Reply in plain text with your answer.'
           : question?.custom !== false

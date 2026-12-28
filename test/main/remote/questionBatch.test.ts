@@ -3,6 +3,11 @@ import type { AssistantMessageBlock } from '@shared/types/agent-interface'
 import { DiscordRuntime } from '@/remote/channels/discord/discordRuntime'
 import { FeishuCommandRouter } from '@/remote/channels/feishu/commandRouter'
 import { WeixinIlinkCommandRouter } from '@/remote/channels/weixinIlink/commandRouter'
+import {
+  buildFeishuPendingInteractionCard,
+  buildFeishuPendingInteractionText
+} from '@/remote/channels/feishu/feishuInteractionPrompt'
+import { buildTelegramPendingInteractionPrompt } from '@/remote/channels/telegram/telegramInteractionPrompt'
 import { RemoteCommandRouter } from '@/remote/conversation/commandRouter'
 import { collectPendingInteraction } from '@/remote/conversation/interaction'
 
@@ -182,6 +187,30 @@ it('tells WeChat users how to answer a batch', async () => {
   expect((await send('1')).replies[0]).toContain('one line per question')
 })
 
+it.each([
+  ['every', [true, true], 'or your own answer', null],
+  ['some', [true, false], 'unless the question says options only, your own answer', null],
+  ['no', [false, false], 'an option number or a label.', 'your own answer']
+] as const)(
+  'offers own answers as far as %s question takes them',
+  async (_name, allowCustom, expected, unexpected) => {
+    const pending = createInteraction(
+      questions.map((question, index) => ({ ...question, allowCustom: allowCustom[index] }))
+    )
+    const replies = [
+      buildTelegramPendingInteractionPrompt(pending, 'token').text,
+      buildFeishuPendingInteractionText(pending),
+      JSON.stringify(buildFeishuPendingInteractionCard(pending)),
+      (await createRouter('telegram', pending).send('1')).replies[0]
+    ]
+
+    for (const reply of replies) {
+      expect(reply).toContain(expected)
+      if (unexpected) expect(reply).not.toContain(unexpected)
+    }
+  }
+)
+
 describe('long question batches on Discord', () => {
   const longInteraction = createInteraction(
     [1, 2, 3, 4].map((number) => ({
@@ -201,7 +230,7 @@ describe('long question batches on Discord', () => {
       sendMessage: vi.fn().mockResolvedValue('discord-msg-1'),
       deferInteractionResponse: vi.fn(),
       editOriginalInteractionResponse: vi.fn(),
-      sendInteractionFollowup: vi.fn()
+      sendInteractionFollowup: vi.fn().mockResolvedValue(undefined)
     }
     const runtime = new DiscordRuntime({
       client,
@@ -274,4 +303,48 @@ describe('long question batches on Discord', () => {
       )
     }
   )
+
+  const process = (runtime: any, kind: string) =>
+    runtime.processInboundMessage(
+      {
+        kind,
+        chatType: 'dm',
+        chatId: 'channel-1',
+        interactionId: 'interaction-1',
+        interactionToken: 'token-1',
+        applicationId: 'app-1'
+      },
+      1
+    )
+
+  it.each(['message', 'interaction'])(
+    'sends no further part once the runtime has stopped (%s)',
+    async (kind) => {
+      const { client, runtime } = createRuntime({ replies: ['a'.repeat(6_000)] })
+      const first = kind === 'message' ? client.sendMessage : client.editOriginalInteractionResponse
+      first.mockImplementation(async () => {
+        runtime.stopRequested = true
+        runtime.runId += 1
+      })
+
+      await process(runtime, kind)
+
+      expect(first).toHaveBeenCalledOnce()
+      expect(client.sendInteractionFollowup).not.toHaveBeenCalled()
+    }
+  )
+
+  it('keeps the part that arrived when a follow-up fails', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { client, runtime } = createRuntime({ replies: ['a'.repeat(6_000)] })
+    client.sendInteractionFollowup.mockRejectedValueOnce(new Error('network'))
+
+    await process(runtime, 'interaction')
+
+    expect(client.editOriginalInteractionResponse).toHaveBeenCalledOnce()
+    expect(client.editOriginalInteractionResponse.mock.calls[0][2]).toMatch(/^a+$/)
+    expect(client.sendInteractionFollowup).toHaveBeenCalledTimes(2)
+    expect(client.sendInteractionFollowup.mock.calls[1][2]).toContain('internal error')
+    consoleError.mockRestore()
+  })
 })

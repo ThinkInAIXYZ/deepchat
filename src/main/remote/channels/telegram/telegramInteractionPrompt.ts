@@ -1,4 +1,4 @@
-import { permissionReplyHint, QUESTION_BATCH_REPLY_HINT } from '../../conversation/interaction'
+import { permissionReplyHint, questionBatchReplyHint } from '../../conversation/interaction'
 import type {
   RemotePendingInteraction,
   TelegramInlineKeyboardButton,
@@ -78,7 +78,7 @@ const formatQuestionBody = (interaction: RemotePendingInteraction): string => {
 
   lines.push('')
   if (question?.batch) {
-    lines.push(QUESTION_BATCH_REPLY_HINT)
+    lines.push(questionBatchReplyHint(question.batch))
   } else if (question?.multiple) {
     lines.push('Reply with your answer in plain text.')
   } else if (question?.custom !== false) {
