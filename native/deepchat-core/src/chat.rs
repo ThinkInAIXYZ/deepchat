@@ -90,6 +90,7 @@ struct PendingInteractionEntry {
     session_id: String,
     tool_call_id: String,
     kind: String, // "permission" | "question"
+    question: Option<(String, Vec<Value>)>, // assistant message and normalized questions
     remember_key: String,
     permission_request_id: String,
     tx: oneshot::Sender<ToolInteractionDecision>,
@@ -105,6 +106,7 @@ struct SteeredInputEntry {
 
 struct ActiveTurn {
     request_id: String,
+    first_assistant: String,
     submission_id: Option<String>,
     cancel: CancellationToken,
     steered_inputs: Mutex<Vec<SteeredInputEntry>>,
@@ -429,6 +431,7 @@ impl ChatService {
         let cancel = CancellationToken::new();
         let turn = Arc::new(ActiveTurn {
             request_id: request_id.clone(),
+            first_assistant: assistant_msg_id.clone(),
             submission_id,
             cancel: cancel.clone(),
             steered_inputs: Mutex::new(Vec::new()),
@@ -2636,6 +2639,56 @@ impl ChatService {
         Ok(json!({ "runs": runs }))
     }
 
+    pub(crate) fn stop_remote_turn(&self, sid: &str, first_assistant: &str) {
+        if let Ok(turns) = self.active_turns.lock()
+            && let Some(turn) = turns.get(sid)
+            && turn.first_assistant == first_assistant
+        {
+            turn.cancel.cancel();
+        }
+    }
+
+    pub(crate) fn pending_question(
+        &self,
+        sid: &str,
+        assistant: &str,
+    ) -> Option<(String, Vec<Value>)> {
+        self.pending_interactions
+            .lock()
+            .ok()?
+            .iter()
+            .find_map(|(key, entry)| {
+                let (id, questions) = entry.question.as_ref()?;
+                (entry.session_id == sid && id == assistant)
+                    .then(|| (key.clone(), questions.clone()))
+            })
+    }
+
+    // Consume only the question we actually showed, even if the provider reuses tool call IDs.
+    pub(crate) fn answer_remote_question(&self, sid: &str, key: &str, answers: Vec<Value>) -> bool {
+        let Ok(mut pending) = self.pending_interactions.lock() else {
+            return false;
+        };
+        if !pending
+            .get(key)
+            .is_some_and(|e| e.session_id == sid && e.question.is_some())
+        {
+            return false;
+        }
+        pending.remove(key).is_some_and(|entry| {
+            entry
+                .tx
+                .send(ToolInteractionDecision {
+                    approved: true,
+                    remember_for_session: false,
+                    response_text: None,
+                    answers: Some(Value::Array(answers)),
+                    cancelled: false,
+                })
+                .is_ok()
+        })
+    }
+
     pub fn cancel_session_stream(&self, session_id: &str) -> bool {
         let cancelled = if let Ok(mut g) = self.active_turns.lock() {
             if let Some(t) = g.remove(session_id) {
@@ -4140,6 +4193,7 @@ async fn await_acp_permission_decision(
                 session_id: session_id.to_string(),
                 tool_call_id: prompt.tool_call_id.clone(),
                 kind: "permission".into(),
+                question: None,
                 remember_key: format!("acp:{}:{}", prompt.agent_id, prompt.tool_call_id),
                 permission_request_id: perm_req_id.clone(),
                 tx,
@@ -4356,6 +4410,7 @@ async fn request_tool_approval(
                 session_id: session_id.to_string(),
                 tool_call_id: tc.id.clone(),
                 kind: "permission".into(),
+                question: None,
                 remember_key: tool_approval_remember_key(&tc.name, &tc.arguments),
                 permission_request_id: perm_req_id.clone(),
                 tx,
@@ -4450,13 +4505,14 @@ async fn request_ask_user_interaction(
     let req_key = format!("q_{}", uuid::Uuid::new_v4().simple());
     if let Ok(mut g) = pending.lock() {
         g.insert(
-            tc.id.clone(),
+            req_key.clone(),
             PendingInteractionEntry {
                 session_id: session_id.to_string(),
                 tool_call_id: tc.id.clone(),
                 kind: "question".into(),
+                question: Some((message_id.into(), questions.to_vec())),
                 remember_key: String::new(),
-                permission_request_id: req_key,
+                permission_request_id: req_key.clone(),
                 tx,
             },
         );
@@ -4543,7 +4599,7 @@ async fn request_ask_user_interaction(
     tokio::select! {
         _ = cancel.cancelled() => {
             if let Ok(mut g) = pending.lock() {
-                g.remove(&tc.id);
+                g.remove(&req_key);
             }
             ToolInteractionDecision {
                 approved: false,

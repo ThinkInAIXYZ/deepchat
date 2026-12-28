@@ -368,6 +368,7 @@ mod tests {
                 assistant: field(&assistant, "id").into(),
                 inbound: "om_1".into(),
                 timestamp: now_ms() - 660_000,
+                actor: String::new(),
                 principal: "owner".into(),
             });
             svc.save_bindings("feishu", &bindings).unwrap();

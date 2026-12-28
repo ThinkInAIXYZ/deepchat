@@ -198,6 +198,7 @@ fn parse(discord: bool, kind: &str, data: &Value, bot: &str) -> Option<Inbound> 
         id: identifier(&data["id"]),
         chat: chat.into(),
         principal: chat.into(),
+        actor: field(author, if discord { "id" } else { "member_openid" }).into(),
         group,
         text,
         timestamp,

@@ -57,6 +57,7 @@ const EXTERNAL_PRESET_NAMES: &[&str] = &[
     "loopling",
     "hypepaper",
     "mcpemails",
+    "martllm",
 ];
 const MAX_MCP_LIST_PAGES: usize = 1000;
 const DEFAULT_MCP_OAUTH_REDIRECT_PORT: u16 = 1456;
@@ -1072,6 +1073,20 @@ impl McpService {
                     "disable": false,
                     "type": "http",
                     "baseUrl": "https://mcpemails.com/api/mcp",
+                }),
+            ),
+            (
+                "martllm",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "MCPEmails: search, read, organize, draft, schedule and send email from your own mailboxes, several at once: Outlook and Microsoft 365, Gmail, iCloud, Yahoo, Fastmail, Zoho, QQ Mail, 163 and any other IMAP mailbox. Sign in with your MCPEmails account in the browser (OAuth); no API key needed. Sign-in asks for full access by default, including sending and deleting mail; choose the mailboxes and narrow the permissions on the consent screen. You can also require approval before email is sent. Docs: https://martllm.com/docs",
+                    "icons": "🎬",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://api.martllm.com/mcp/connect",
                 }),
             ),
         ];
@@ -9560,6 +9575,12 @@ mod tests {
         assert_eq!(configs["postey"]["baseUrl"], "https://mcp.postey.ai/mcp");
         assert_eq!(configs["mcpemails"]["baseUrl"], "https://mcpemails.com/api/mcp");
         assert_eq!(configs["mcpemails"]["enabled"], false);
+        assert_eq!(
+            configs["martllm"]["baseUrl"],
+            "https://api.martllm.com/mcp/connect"
+        );
+        assert_eq!(configs["martllm"]["type"], "http");
+        assert_eq!(configs["martllm"]["enabled"], false);
         assert!(configs["loopling"]["descriptions"].as_str().unwrap().contains("film costs money"));
         assert_eq!(configs["loopling"]["baseUrl"], "https://loopling.ai/mcp");
         assert_eq!(

@@ -314,10 +314,39 @@ async fn scheduled_delivery_records_acknowledgements_once_and_reports_rejections
             assert!(field(&body, "text").contains("Run ID: run"));
             assert_eq!(field(&body, "text").matches('文').count(), 700);
         } else {
-            assert_eq!(field(&body, "content").matches('文').count(), 500)
+            assert_eq!(field(&body, "content").matches('文').count(), 700)
         }
     }
     assert!(rx.try_recv().is_err());
+    let long = "📝文".repeat(1800) + "Final line.";
+    dispatch_deliveries(
+        &svc.storage,
+        &svc.main_db_handle,
+        Some(svc.clone()),
+        "job",
+        "long",
+        "Report",
+        "sid",
+        123,
+        &json!({"targets":[targets[1]]}),
+        true,
+        &long,
+    );
+    let mut joined = String::new();
+    timeout(Duration::from_secs(5), async {
+        while !joined.ends_with("Final line.") {
+            let msg = rx.recv().await.unwrap();
+            let chunk = field(&msg, "content");
+            assert!(chunk.encode_utf16().count() <= 1900);
+            joined.push_str(chunk);
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        joined,
+        format!("Scheduled task \"Report\" completed.\n\n{long}")
+    );
     svc.handle_route(
         "remoteControl.removeChannelPrincipal",
         &json!({"channel":"discord","principalId":"7"}),
@@ -572,6 +601,186 @@ async fn cron_waits_for_the_steered_answer_and_never_publishes_cancelled_turns()
             }
             assert!(rx.try_recv().is_err());
         }
+    })
+    .await
+    .unwrap();
+    core.shutdown();
+    server.abort();
+}
+
+#[tokio::test]
+async fn remote_questions_and_stop_bypass_the_waiting_turn_without_consuming_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _) = crate::tests::make_test_core(dir.path());
+    let svc = &core.remote;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let server = serve(Router::new()
+        .route("/sendMessage",post(move |Json(v): Json<Value>| async move {
+            tx.send(field(&v,"text").to_owned()).unwrap();
+            Json(json!({"ok":true,"result":{"message_id":1}}))
+        }))
+        .route("/v1/chat/completions",post(|Json(body): Json<Value>| async move {
+            let last = body["messages"].as_array().unwrap().last().unwrap();
+            let text = field(last,"content");
+            let frame = if text == "ask" {
+                let args=json!({"questions":[
+                    {"question":"Targets?", "options":["Logs","Caches"], "multiSelect":true,"allowCustom":false},
+                    {"question":"Back up?", "options":["Yes","No"]}
+                ]}).to_string();
+                json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"same","type":"function",
+                    "function":{"name":"ask_user","arguments":args}}]},"finish_reason":"tool_calls"}]})
+            } else {
+                let result = if last["role"]=="tool" && text.contains("Logs") && text.contains("Caches")
+                    && text.contains("only logs") {"answered"} else { text };
+                json!({"choices":[{"delta":{"content":result},"finish_reason":"stop"}]})
+            };
+            format!("data: {frame}\n\ndata: [DONE]\n\n")
+        })),listener).await;
+    core.providers.upsert_provider(&json!({"id":"fixture","apiType":"openai-compatible","name":"Fixture","apiKey":"fixture","baseUrl":format!("{base}/v1"),"enable":true,"custom":true}),None).unwrap();
+    with_main_db(&svc.storage, &svc.main_db_handle, |conn| {
+        conn.execute(
+            "INSERT INTO model_status VALUES('fixture-test','fixture','test',1,0)",
+            [],
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    svc.save_telegram_allowlist(&[7]).unwrap();
+    let t = Arc::new(Transport::new(
+        "telegram",
+        base,
+        json!({}),
+        svc.http_client(3),
+    ));
+    let send = |id: i32, text: &str| {
+        t.accept(
+            svc,
+            Inbound {
+                id: id.to_string(),
+                chat: "7".into(),
+                principal: "7".into(),
+                text: text.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    timeout(Duration::from_secs(15), async {
+        send(1, "ask");
+        let prompt = rx.recv().await.unwrap();
+        assert!(
+            prompt.contains("Question 1: Targets?") && prompt.contains("Question 2: Back up?"),
+            "{prompt}"
+        );
+        send(2, "/pending");
+        assert_eq!(rx.recv().await.unwrap(), prompt);
+        send(3, "1");
+        assert_eq!(rx.recv().await.unwrap(), prompt);
+        send(4, "1, 2\nonly logs");
+        assert_eq!(rx.recv().await.unwrap(), "answered");
+        send(5, "ask");
+        assert_eq!(rx.recv().await.unwrap(), prompt);
+        send(6, "next");
+        assert_eq!(rx.recv().await.unwrap(), prompt);
+        send(7, "/stop");
+        send(8, "next");
+        let mut replies = [rx.recv().await.unwrap(), rx.recv().await.unwrap()];
+        replies.sort();
+        assert_eq!(replies, ["Stop requested.", "next"]);
+    })
+    .await
+    .unwrap();
+    core.shutdown();
+    server.abort();
+}
+
+#[tokio::test]
+async fn feishu_preference_save_keeps_queued_messages_and_revocation_blocks_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _) = crate::tests::make_test_core(dir.path());
+    let svc = &core.remote;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, mut calls) = mpsc::unbounded_channel();
+    let server = serve(Router::new()
+        .route("/v1/chat/completions",post(move |Json(body): Json<Value>| async move {
+            let last = body["messages"].as_array().unwrap().last().unwrap();
+            let (release, wait) = oneshot::channel::<()>();
+            tx.send((last["content"].clone(),release)).unwrap();
+            let _ = wait.await;
+            "data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+        }))
+        .fallback(post(|| async {Json(json!({"code":0,"tenant_access_token":"test","data":{"message_id":"sent"}}))})),listener).await;
+    core.providers.upsert_provider(&json!({"id":"fixture","apiType":"openai-compatible","name":"Fixture","apiKey":"fixture","baseUrl":format!("{base}/v1"),"enable":true,"custom":true}),None).unwrap();
+    with_main_db(&svc.storage, &svc.main_db_handle, |conn| {
+        conn.execute(
+            "INSERT INTO model_status VALUES('fixture-test','fixture','test',1,0)",
+            [],
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let mut cfg = svc.persist_channel_settings("feishu",&json!({
+        "appId":"app","appSecret":"secret","pairedUserOpenIds":["owner"],"remoteEnabled":true
+    })).unwrap();
+    let t = Arc::new(Transport::new(
+        "feishu",
+        base,
+        cfg.clone(),
+        svc.http_client(3),
+    ));
+    svc.transports
+        .lock()
+        .unwrap()
+        .insert("feishu".into(), t.clone());
+    let send = |id: &str| {
+        t.accept(
+            svc,
+            Inbound {
+                id: id.into(),
+                chat: "room".into(),
+                principal: "owner".into(),
+                text: id.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    timeout(Duration::from_secs(15), async {
+        send("A");
+        let (first, release) = calls.recv().await.unwrap();
+        assert_eq!(first, "A");
+        send("B");
+        cfg["enableStreamingCards"] = json!(false);
+        svc.handle_route(
+            "remoteControl.saveChannelSettings",
+            &json!({"channel":"feishu","settings":cfg}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!t.cancel.is_cancelled());
+        send("B");
+        release.send(()).unwrap();
+        let (next, release) = calls.recv().await.unwrap();
+        assert_eq!(next, "B");
+        send("C");
+        svc.handle_route(
+            "remoteControl.removeChannelPrincipal",
+            &json!({"channel":"feishu","principalId":"owner"}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        release.send(()).unwrap();
+        while !t.queues.lock().unwrap().is_empty() {
+            sleep(Duration::from_millis(25)).await;
+        }
+        assert!(calls.try_recv().is_err());
     })
     .await
     .unwrap();

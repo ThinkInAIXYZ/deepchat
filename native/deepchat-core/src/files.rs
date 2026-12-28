@@ -553,14 +553,30 @@ pub fn extract_rtf(bytes: &[u8]) -> String {
     let mut document_code_page: u32 = 1252;
     let mut default_font: i32 = 0;
     let mut font: Option<i32> = None;
-    let mut font_charsets: HashMap<i32, i32> = HashMap::new();
-    let mut font_table_entry: Option<i32> = None;
+    let mut font_pages: HashMap<i32, u32> = HashMap::new();
+    let mut font_table_entry: Option<(i32, usize)> = None;
     let mut font_table_depth: usize = 0;
 
     let mut depth: usize = 0;
     let mut skip_depth: usize = 0;
     let mut uc: i32 = 1;
     let mut group_stack: Vec<(i32, Option<i32>)> = Vec::new();
+
+    let change_font = |next: Option<i32>,
+                       font: &mut Option<i32>,
+                       default_font: i32,
+                       out: &mut String,
+                       decoder: &mut encoding_rs::Decoder,
+                       half: &mut bool| {
+        if *half && font.unwrap_or(default_font) != next.unwrap_or(default_font) {
+            let mut tail = String::with_capacity(8);
+            let _ = decoder.decode_to_string(&[], &mut tail, true);
+            out.push_str(&tail);
+            *decoder = decoder.encoding().new_decoder();
+            *half = false;
+        }
+        *font = next;
+    };
 
     let push_encoded_byte = |byte: u8,
                              out: &mut String,
@@ -569,7 +585,7 @@ pub fn extract_rtf(bytes: &[u8]) -> String {
                              current_encoding: &mut &'static encoding_rs::Encoding,
                              half_character: &mut bool,
                              pending_high_surrogate: &mut Option<u16>,
-                             font_charsets: &HashMap<i32, i32>,
+                             font_pages: &HashMap<i32, u32>,
                              font: Option<i32>,
                              default_font: i32,
                              document_code_page: u32| {
@@ -583,10 +599,9 @@ pub fn extract_rtf(bytes: &[u8]) -> String {
                 pending_high_surrogate,
             );
             let active_font = font.unwrap_or(default_font);
-            let code_page = font_charsets
+            let code_page = font_pages
                 .get(&active_font)
                 .copied()
-                .and_then(rtf_font_charset_code_page)
                 .unwrap_or(document_code_page);
             let target_encoding = rtf_code_page_encoding(code_page);
             if *current_encoding != target_encoding {
@@ -629,7 +644,14 @@ pub fn extract_rtf(bytes: &[u8]) -> String {
         } else if ch == b'}' {
             let (outer_uc, outer_font) = group_stack.pop().unwrap_or((1, None));
             uc = outer_uc;
-            font = outer_font;
+            change_font(
+                outer_font,
+                &mut font,
+                default_font,
+                &mut out,
+                &mut decoder,
+                &mut half_character,
+            );
             if font_table_depth == depth {
                 font_table_depth = 0;
             }
@@ -661,14 +683,21 @@ pub fn extract_rtf(bytes: &[u8]) -> String {
                         }
                     }
                 }
-                if font_table_depth != 0 {
-                    if let Some(p) = parameter {
-                        if word == "f" {
-                            font_table_entry = Some(p);
-                        } else if word == "fcharset" {
-                            if let Some(entry) = font_table_entry {
-                                font_charsets.insert(entry, p);
-                            }
+                if font_table_depth != 0
+                    && let Some(p) = parameter
+                {
+                    if word == "f" {
+                        font_table_entry = Some((p, depth));
+                    } else if let Some((entry, level)) = font_table_entry
+                        && level == depth
+                    {
+                        // A nested \cpg describes the embedded file name, not the font.
+                        if word == "fcharset"
+                            && let Some(page) = rtf_font_charset_code_page(p)
+                        {
+                            font_pages.insert(entry, page);
+                        } else if word == "cpg" && p > 0 {
+                            font_pages.entry(entry).or_insert(p as u32);
                         }
                     }
                 }
@@ -690,11 +719,25 @@ pub fn extract_rtf(bytes: &[u8]) -> String {
                     }
                     "f" => {
                         if let Some(p) = parameter {
-                            font = Some(p);
+                            change_font(
+                                Some(p),
+                                &mut font,
+                                default_font,
+                                &mut out,
+                                &mut decoder,
+                                &mut half_character,
+                            );
                         }
                     }
                     "plain" => {
-                        font = None;
+                        change_font(
+                            None,
+                            &mut font,
+                            default_font,
+                            &mut out,
+                            &mut decoder,
+                            &mut half_character,
+                        );
                     }
                     "lquote" => {
                         flush(
@@ -888,7 +931,7 @@ pub fn extract_rtf(bytes: &[u8]) -> String {
                             &mut current_encoding,
                             &mut half_character,
                             &mut pending_high_surrogate,
-                            &font_charsets,
+                            &font_pages,
                             font,
                             default_font,
                             document_code_page,
@@ -917,15 +960,19 @@ pub fn extract_rtf(bytes: &[u8]) -> String {
                 if skip_depth == 0 {
                     match next {
                         b'\\' | b'{' | b'}' => {
-                            flush(
+                            push_encoded_byte(
+                                next,
                                 &mut out,
                                 &mut run,
                                 &mut decoder,
-                                current_encoding,
+                                &mut current_encoding,
                                 &mut half_character,
                                 &mut pending_high_surrogate,
+                                &font_pages,
+                                font,
+                                default_font,
+                                document_code_page,
                             );
-                            out.push(next as char);
                         }
                         b'~' => {
                             flush(
@@ -965,7 +1012,7 @@ pub fn extract_rtf(bytes: &[u8]) -> String {
                         &mut current_encoding,
                         &mut half_character,
                         &mut pending_high_surrogate,
-                        &font_charsets,
+                        &font_pages,
                         font,
                         default_font,
                         document_code_page,
@@ -4315,6 +4362,10 @@ mod tests {
             ),
             // Shift_JIS: second byte of ア is ASCII 'A'
             (br#"{\rtf1\ansi\ansicpg932 \'83A\'83\'43}"#, "アイ"),
+            (br#"{\rtf1\ansi\ansicpg932 \'83\\\'81\{\'81\} \\ \{\}}"#, "ソ＋± \\ {}"),
+            (br#"{\rtf1\ansi{\fonttbl{\f0\fcharset0 Arial;}{\f1\fcharset134 SimSun;}{\f2\fcharset128 MS Gothic;}}{\f1 \'c4}ABC \f1\'c4\f2 ABC \'c4\plain ABC}"#, "�ABC �ABC ﾄABC"),
+            (br#"{\rtf1\ansi\deff0{\fonttbl{\f0\fcharset134 SimSun;}}\'c4\f0\'e3 \'c4\plain\'e3 {\f0\'c4}\'e3}"#, "你 你 你"),
+            (br#"{\rtf1\ansi\ansicpg1252{\fonttbl{\f0\cpg1251 Arial;}{\f1\fcharset1\cpg1253 Arial;}{\f2\fcharset204\cpg1252 Arial;}{\f3{\*\fontemb\ftruetype{\*\fontfile\cpg1251 a.ttf}}Arial;}}\f0 \'cf\'f0 \f1 \'e1 \f2 \'cf\'f0 \f3 \'e9}"#, "Пр α Пр é"),
             // Font charset overrides document code page inside group and until \plain
             (
                 br#"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fswiss\fcharset0 Arial;}{\f1\fnil\fcharset134 SimSun;}}\f0 caf\'e9 {\f1 \'c4\'e3}\'e9 \f1\'ba\'c3\plain \'e9}"#,

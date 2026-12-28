@@ -1,25 +1,34 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
+#[cfg(test)]
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
 
 mod feishu;
 mod gateway;
+mod questions;
 
 const ILINK: &str = "weixin-ilink";
 const CHANNELS: [&str; 5] = ["telegram", "feishu", "discord", "qqbot", ILINK];
 
 pub(super) struct Transport {
-    channel: &'static str,
+    pub(super) channel: &'static str,
     key: String,
     base: String,
     config: Value,
     client: reqwest::Client,
     pub(super) cancel: CancellationToken,
     access: tokio::sync::Mutex<Option<(Instant, String)>>,
-    queues: Mutex<HashMap<String, mpsc::Sender<Inbound>>>,
+    queues: Mutex<HashMap<String, VecDeque<QueuedTurn>>>,
+}
+
+struct QueuedTurn {
+    msg: Inbound,
+    stopped: bool,
+    assistant: Option<String>,
+    question: Option<(String, Vec<Value>)>,
 }
 
 #[derive(Default, Clone)]
@@ -27,6 +36,7 @@ struct Inbound {
     id: String,
     chat: String,
     principal: String,
+    actor: String,
     group: bool,
     thread: Option<String>,
     timestamp: i64,
@@ -465,6 +475,7 @@ impl Transport {
             let m = Inbound {
                 id: p.inbound,
                 principal: p.principal,
+                actor: p.actor,
                 chat: b.chat_id,
                 group: b.kind == "group",
                 thread: b.thread_id,
@@ -638,6 +649,9 @@ impl Transport {
             return Ok(());
         }
         m.text = m.text.trim().into();
+        if m.actor.is_empty() && (!m.group || self.channel == "feishu") {
+            m.actor.clone_from(&m.principal);
+        }
         let endpoint = self.endpoint(&m);
         let pair = (self.channel != ILINK)
             .then(|| m.text.strip_prefix("/pair "))
@@ -696,41 +710,125 @@ impl Transport {
                 svc.save_bindings(self.channel, &bindings)?;
             }
         }
-        if m.text == "/stop" {
-            if let Some(chat) = svc.chat.get() {
-                chat.cancel_session_stream(&sid);
+        if let Some(reply) = self.control(svc, &sid, &m) {
+            if !reply.is_empty() {
+                let t = self.clone();
+                let service = svc.clone();
+                tokio::spawn(async move {
+                    tokio::select! {
+                        _ = t.cancel.cancelled() => {},
+                        result = t.send(&service, &m, Some(&sid), &reply) => {
+                            if let Err(error) = result { t.error(&service, error); }
+                        }
+                    }
+                });
             }
+        } else {
+            self.queue(svc, sid, m);
         }
-        self.queue(svc, sid, m);
         Ok(())
+    }
+
+    // A stop or answer must bypass the work that is waiting for it, but never target a later turn.
+    fn control(&self, svc: &RemoteControlService, sid: &str, m: &Inbound) -> Option<String> {
+        let mut queues = self.queues.lock().unwrap();
+        let Some(head) = queues.get_mut(sid).and_then(VecDeque::front_mut) else {
+            return match m.text.as_str() {
+                "/stop" => Some("Nothing is running.".into()),
+                "/pending" => Some("No pending question.".into()),
+                _ => None,
+            };
+        };
+        let owns =
+            !m.actor.is_empty() && m.actor == head.msg.actor && m.principal == head.msg.principal;
+        if m.text == "/stop" {
+            if !owns {
+                return Some("Only the sender can stop this turn.".into());
+            }
+            head.stopped = true;
+            if let (Some(chat), Some(id)) = (svc.chat.get(), &head.assistant) {
+                chat.stop_remote_turn(sid, id);
+            }
+            return Some("Stop requested.".into());
+        }
+        if m.text == "/pending" {
+            return Some(match &head.question {
+                Some((_, batch)) if owns && !head.stopped => questions::prompt(batch),
+                _ => "No pending question.".into(),
+            });
+        }
+        let (key, batch) = head.question.as_ref()?;
+        if head.stopped || m.text.starts_with('/') {
+            return None;
+        }
+        if !owns {
+            return Some("This question is not awaiting your answer.".into());
+        }
+        let answers = match questions::parse(batch, &m.text) {
+            Ok(answers) => answers,
+            Err(hint) => return Some(hint),
+        };
+        let resumed = svc
+            .chat
+            .get()
+            .is_some_and(|chat| chat.answer_remote_question(sid, key, answers));
+        head.question = None;
+        if !resumed {
+            return Some("This question is no longer pending.".into());
+        }
+        // QQ passive replies have a separate sequence and deadline for each incoming message.
+        if self.channel == "qqbot" {
+            head.msg.id.clone_from(&m.id);
+            head.msg.timestamp = m.timestamp;
+        }
+        Some(String::new())
     }
 
     fn queue(self: &Arc<Self>, svc: &Arc<RemoteControlService>, sid: String, m: Inbound) {
         let mut queues = self.queues.lock().unwrap();
-        queues.retain(|_, q| !q.is_closed());
-        let sender = queues.entry(sid.clone()).or_insert_with(|| {
-            let (tx, mut rx) = mpsc::channel(MAX_REMOTE_MSGS_PER_MINUTE);
-            let t = self.clone();
-            let service = svc.clone();
-            tokio::spawn(async move {
-                tokio::select! {
-                    biased;
-                    _ = t.cancel.cancelled() => {},
-                    _ = async {
-                        while let Ok(Some(msg)) = timeout(Duration::from_secs(120), rx.recv()).await {
-                            if !t.bound(&service, &msg, &sid) { continue; }
-                            if let Err(error) = t.turn(&service, &msg, &sid).await {
-                                t.error(&service, error);
-                            }
-                        }
-                    } => {}
-                }
-            });
-            tx
-        });
-        if sender.try_send(m).is_err() {
-            self.error(svc, "Remote session queue is full".into())
+        let queue = queues.entry(sid.clone()).or_default();
+        if queue.len() >= MAX_REMOTE_MSGS_PER_MINUTE {
+            self.error(svc, "Remote session queue is full".into());
+            return;
         }
+        queue.push_back(QueuedTurn {
+            assistant: m.resume.clone(),
+            msg: m,
+            stopped: false,
+            question: None,
+        });
+        if queue.len() > 1 {
+            return;
+        }
+        let t = self.clone();
+        let service = svc.clone();
+        tokio::spawn(async move {
+            loop {
+                let msg = {
+                    let queues = t.queues.lock().unwrap();
+                    let head = &queues[&sid][0];
+                    (!head.stopped).then(|| head.msg.clone())
+                };
+                if let Some(msg) = msg
+                    && t.bound(&service, &msg, &sid)
+                {
+                    tokio::select! {
+                        biased;
+                        _ = t.cancel.cancelled() => return,
+                        result = t.turn(&service, &msg, &sid) => {
+                            if let Err(error) = result { t.error(&service, error); }
+                        }
+                    }
+                }
+                let mut queues = t.queues.lock().unwrap();
+                let queue = queues.get_mut(&sid).unwrap();
+                queue.pop_front();
+                if queue.is_empty() {
+                    queues.remove(&sid);
+                    return;
+                }
+            }
+        });
     }
 
     async fn turn(&self, svc: &RemoteControlService, m: &Inbound, sid: &str) -> Result<(), String> {
@@ -748,9 +846,10 @@ impl Transport {
             return Err("QQ reply deadline reached".into());
         }
         let reply = match m.text.as_str() {
-            "/start" | "/help" => Some("DeepChat · /new /stop /status /model /agent /help".into()),
+            "/start" | "/help" => {
+                Some("DeepChat · /new /stop /pending /status /model /agent /help".into())
+            }
             "/new" => Some(format!("New session: {sid}")),
-            "/stop" => Some("Stop requested.".into()),
             "/status" | "/model" | "/agent" => {
                 let session = svc
                     .sessions
@@ -773,7 +872,14 @@ impl Transport {
             id.clone()
         } else {
             let chat = svc.chat.get().ok_or("Chat is unavailable")?;
-            let Ok(Some(sent)) = chat.send_if_idle(sid, &m.text) else {
+            let sent = {
+                let _guard = svc.changes.lock().unwrap();
+                if !self.bound(svc, m, sid) || self.queues.lock().unwrap()[sid][0].stopped {
+                    return Ok(());
+                }
+                chat.send_if_idle(sid, &m.text)
+            };
+            let Ok(Some(sent)) = sent else {
                 return self
                     .send(
                         svc,
@@ -802,6 +908,7 @@ impl Transport {
                     b.reply_to = m.id.clone();
                     b.pending = Some(PendingReply {
                         assistant: id.into(),
+                        actor: m.actor.clone(),
                         inbound: m.id.clone(),
                         timestamp: m.timestamp,
                         principal: m.principal.clone(),
@@ -811,6 +918,16 @@ impl Transport {
             }
             id.to_string()
         };
+        {
+            let mut queues = self.queues.lock().unwrap();
+            let head = queues.get_mut(sid).unwrap().front_mut().unwrap();
+            head.assistant = Some(id.clone());
+            if head.stopped
+                && let Some(chat) = svc.chat.get()
+            {
+                chat.stop_remote_turn(sid, &id);
+            }
+        }
         let result = self.follow(svc, m, sid, &id).await;
         let _guard = svc.changes.lock().unwrap();
         if !self.cancel.is_cancelled() {
@@ -832,21 +949,28 @@ impl Transport {
         sid: &str,
         id: &str,
     ) -> Result<(), String> {
+        let mut prompted = String::new();
         let mut card = None;
         let mut last_update = Instant::now();
         let mut last = String::new();
         let mut stream = m.resume.is_none()
             && self.channel == "feishu"
-            && self.config["enableStreamingCards"] == true;
+            && svc.load_channel_settings(self.channel)["enableStreamingCards"] == true;
         loop {
             if !self.bound(svc, m, sid) {
                 return Ok(());
             }
-            let (_, answer) = svc.sessions.delivery_answer(sid, id)?;
+            let (latest, answer) = svc.sessions.delivery_answer(sid, id)?;
+            let (msg, stopped) = {
+                let queues = self.queues.lock().unwrap();
+                let head = &queues[sid][0];
+                (head.msg.clone(), head.stopped)
+            };
+            let m = &msg;
             let active = matches!(answer, DeliveryAnswer::Pending(_));
             if self.channel == "qqbot" && now_ms().saturating_sub(m.timestamp) >= 55 * 60_000 {
                 if active && let Some(chat) = svc.chat.get() {
-                    chat.cancel_session_stream(sid);
+                    chat.stop_remote_turn(sid, id);
                 }
                 self.send(
                     svc,
@@ -869,12 +993,30 @@ impl Transport {
                         }
                         continue;
                     }
+                    if !stopped && let Some(chat) = svc.chat.get() {
+                        let question = chat.pending_question(sid, &latest);
+                        if let Some((key, batch)) = question {
+                            if key != prompted {
+                                prompted.clone_from(&key);
+                                let prompt = questions::prompt(&batch);
+                                self.queues.lock().unwrap().get_mut(sid).unwrap()[0].question =
+                                    Some((key, batch));
+                                if let Err(error) = self.send(svc, m, Some(sid), &prompt).await {
+                                    self.error(svc, error);
+                                }
+                            }
+                        } else if !prompted.is_empty() {
+                            self.queues.lock().unwrap().get_mut(sid).unwrap()[0].question = None;
+                            prompted.clear();
+                        }
+                    }
                     text
                 }
                 DeliveryAnswer::Cancelled => {
                     self.update_card(card.as_ref(), "Generation stopped.").await;
                     return Ok(());
                 }
+                _ if stopped => return Ok(()),
                 terminal => {
                     let text = match terminal {
                         DeliveryAnswer::Completed(text) if !text.trim().is_empty() => text,
@@ -983,7 +1125,7 @@ impl Transport {
             }
             let limit = match self.channel {
                 "telegram" => 4000,
-                "discord" => 2000,
+                "discord" => 1900,
                 "qqbot" => 1500,
                 "feishu" => FEISHU_OUTBOUND_TEXT_LIMIT,
                 _ => 2000,

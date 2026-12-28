@@ -1,0 +1,126 @@
+use super::*;
+
+pub(super) fn prompt(batch: &[Value]) -> String {
+    let mut lines = Vec::new();
+    for (i, q) in batch.iter().enumerate() {
+        lines.push(format!("Question {}: {}", i + 1, field(q, "question")));
+        for (n, opt) in q["options"].as_array().into_iter().flatten().enumerate() {
+            let mut line = format!("{}. {}", n + 1, field(opt, "label"));
+            let desc = field(opt, "description");
+            if !desc.is_empty() {
+                line.push_str(" - ");
+                line.push_str(desc);
+            }
+            lines.push(line);
+        }
+        if q["multiSelect"] == true {
+            lines.push("Pick one or more, for example: 1, 2".into());
+        }
+        if q["allowCustom"] == false {
+            lines.push("Options only".into());
+        }
+        lines.push(String::new());
+    }
+    lines.push(
+        "Reply with one line per question, in order. Use an option number or a label.".into(),
+    );
+    if batch.iter().any(|q| q["allowCustom"] == true) {
+        lines.push(
+            "You can also write your own answer unless the question says options only.".into(),
+        );
+    }
+    lines.join("\n")
+}
+
+pub(super) fn parse(batch: &[Value], text: &str) -> Result<Vec<Value>, String> {
+    let lines: Vec<_> = text
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if lines.len() != batch.len() {
+        return Err(prompt(batch));
+    }
+    let mut answers = Vec::new();
+    for (idx, (q, line)) in batch.iter().zip(lines).enumerate() {
+        let labels: Vec<_> = q["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|opt| field(opt, "label"))
+            .collect();
+        let mut selected = Vec::new();
+        let numbered = line.split([',', '，', '、']).all(|part| {
+            let part = part.trim();
+            let Some(index) = part.parse::<usize>().ok().and_then(|n| n.checked_sub(1)) else {
+                return false;
+            };
+            let Some(label) = labels.get(index) else {
+                return false;
+            };
+            if part.starts_with('+') {
+                return false;
+            }
+            if !selected.contains(label) {
+                selected.push(*label);
+            }
+            true
+        });
+        if !numbered || (q["multiSelect"] != true && line.contains([',', '，', '、'])) {
+            selected.clear();
+            if labels.contains(&line) {
+                selected.push(line);
+            } else {
+                let folded = line.to_lowercase();
+                selected.extend(
+                    labels
+                        .iter()
+                        .copied()
+                        .filter(|s| s.to_lowercase() == folded),
+                );
+                if selected.len() > 1 {
+                    return Err(format!(
+                        "\"{line}\" fits more than one option of question {}. Use the option number.\n\n{}",
+                        idx + 1,
+                        prompt(batch)
+                    ));
+                }
+            }
+        }
+        let mut answer = json!({"questionId":q["id"],"selected":selected});
+        if selected.is_empty() {
+            if q["allowCustom"] != true {
+                return Err(prompt(batch));
+            }
+            answer["custom"] = json!(line);
+        }
+        answers.push(answer);
+    }
+    Ok(answers)
+}
+
+#[test]
+fn batch_answers_respect_labels_numbers_and_custom_policy() {
+    let batch = crate::chat::parse_ask_user_questions(&json!({"questions":[
+        {"question":"Targets?", "options":["prod","PROD","0","1"], "multiSelect":true, "allowCustom":false},
+        {"question":"Notes?"}
+    ]}).to_string()).unwrap();
+    assert!(
+        parse(&batch, "Prod\nOK")
+            .unwrap_err()
+            .contains("more than one option")
+    );
+    assert!(parse(&batch, "other\nOK").is_err());
+    assert!(parse(&batch, "1").is_err());
+    assert_eq!(
+        parse(&batch, "PROD\nDone").unwrap()[0]["selected"],
+        json!(["PROD"])
+    );
+    assert_eq!(
+        parse(&batch, "1、3，1\nYes, once").unwrap(),
+        vec![
+            json!({"questionId":"1","selected":["prod","0"]}),
+            json!({"questionId":"2","selected":[],"custom":"Yes, once"})
+        ]
+    );
+}

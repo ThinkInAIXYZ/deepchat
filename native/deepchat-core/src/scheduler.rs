@@ -1972,11 +1972,7 @@ pub(crate) fn dispatch_deliveries(
             message.push_str("\n\nCheck the run history in DeepChat for details.");
         } else if !output.trim().is_empty() {
             message.push_str("\n\n");
-            if full {
-                message.push_str(output)
-            } else {
-                message.extend(output.chars().take(500))
-            }
+            message.push_str(output.trim());
         }
         if full {
             let at = DateTime::from_timestamp_millis(scheduled_at)

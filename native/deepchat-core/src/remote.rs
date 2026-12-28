@@ -61,6 +61,8 @@ struct PendingReply {
     assistant: String,
     inbound: String,
     timestamp: i64,
+    #[serde(default)]
+    actor: String,
     principal: String,
 }
 
@@ -1476,7 +1478,28 @@ impl RemoteControlService {
                 let res = self.persist_channel_settings(channel, &raw);
                 match res {
                     Ok(saved) => {
-                        self.reconcile(channel);
+                        // A preference save must not tear down a live connection with accepted work.
+                        let reconnect = [
+                            "remoteEnabled",
+                            "accounts",
+                            "brand",
+                            "appId",
+                            "appSecret",
+                            "clientSecret",
+                            "botToken",
+                        ]
+                        .iter()
+                        .any(|key| current[*key] != saved[*key]);
+                        if reconnect
+                            || !self
+                                .transports
+                                .lock()
+                                .unwrap()
+                                .values()
+                                .any(|t| t.channel == channel && !t.cancel.is_cancelled())
+                        {
+                            self.reconcile(channel);
+                        }
                         Some(Ok(json!({ "settings": saved })))
                     }
                     Err(e) => Some(Err(e)),
