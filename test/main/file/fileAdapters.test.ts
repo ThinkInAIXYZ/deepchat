@@ -592,13 +592,12 @@ describe('file adapters', () => {
   describe('Word documents', () => {
     const xml = (body: string) =>
       strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>${body}`)
-    const makeDocx = async (paragraphs: Array<{ text: string; style?: string }>) => {
-      const body = paragraphs
-        .map(({ text, style }) => {
-          const pPr = style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ''
-          return `<w:p>${pPr}<w:r><w:t>${text}</w:t></w:r></w:p>`
-        })
-        .join('')
+    const paragraph = ({ text, style }: { text: string; style?: string }) => {
+      const pPr = style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ''
+      return `<w:p>${pPr}<w:r><w:t>${text}</w:t></w:r></w:p>`
+    }
+    const makeDocx = async (content: string | Array<{ text: string; style?: string }>) => {
+      const body = typeof content === 'string' ? content : content.map(paragraph).join('')
       const files: Record<string, Uint8Array> = {
         '[Content_Types].xml': xml(
           '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
@@ -672,6 +671,81 @@ describe('file adapters', () => {
       expect(pages[0]).toContain('Details')
       expect(pages[1]).toContain('## Next')
       expect(pages[1]).toContain('More details')
+    })
+
+    describe('tables', () => {
+      const text = (value: string) => paragraph({ text: value })
+      const cell = (content: string, properties = '') =>
+        `<w:tc><w:tcPr>${properties}</w:tcPr>${content}</w:tc>`
+      const table = (...rows: string[][]) =>
+        `<w:tbl>${rows.map((cells) => `<w:tr>${cells.join('')}</w:tr>`).join('')}</w:tbl>`
+
+      it('keeps the cells of a row together, also when one is empty', async () => {
+        const adapter = await makeDocx(
+          text('Before') +
+            table(
+              ['Item', 'Price', 'Note'].map((value) => cell(text(value))),
+              [cell(text('Tea')), cell(text('2 EUR')), cell(text('a|b'))],
+              [cell(text('Cake')), cell('<w:p/>'), cell(text('fresh') + text('daily'))]
+            ) +
+            text('After')
+        )
+
+        expect(await adapter.getContent()).toBe(
+          [
+            'Before',
+            '',
+            '| Item | Price | Note |',
+            '| --- | --- | --- |',
+            '| Tea | 2 EUR | a\\|b |',
+            '| Cake |  | fresh<br>daily |',
+            '',
+            'After'
+          ].join('\n')
+        )
+      })
+
+      it('keeps the columns after merged cells in place', async () => {
+        const adapter = await makeDocx(
+          table(
+            [cell(text('Name'), '<w:gridSpan w:val="2"/>'), cell(text('Age'))],
+            [cell(text('Ann'), '<w:vMerge w:val="restart"/>'), cell(text('Lee')), cell(text('30'))],
+            [cell('<w:p/>', '<w:vMerge/>'), cell(text('Ray')), cell(text('31'))]
+          )
+        )
+
+        expect(await adapter.getContent()).toBe(
+          [
+            '| Name |  | Age |',
+            '| --- | --- | --- |',
+            '| Ann | Lee | 30 |',
+            '|  | Ray | 31 |'
+          ].join('\n')
+        )
+      })
+
+      it('limits the columns of a cell with a broken width', async () => {
+        const adapter = await makeDocx(
+          table([cell(text('Wide'), '<w:gridSpan w:val="999999999"/>')], [cell(text('Next'))])
+        )
+
+        const [header] = (await adapter.getContent())!.split('\n')
+
+        expect(header).toBe(`| Wide |${'  |'.repeat(62)}`)
+      })
+
+      it('leaves tables used as a text box or for page layout as paragraphs', async () => {
+        const inner = table([cell(text('a')), cell(text('b'))])
+        const adapter = await makeDocx(
+          table([cell(text('Tip') + text('Drink water'))]) +
+            text('Between') +
+            table([cell(text('Side')), cell(inner + text('End'))])
+        )
+
+        expect(await adapter.getContent()).toBe(
+          ['Tip', 'Drink water', 'Between', 'Side', '| a | b |\n| --- | --- |', 'End'].join('\n\n')
+        )
+      })
     })
   })
 

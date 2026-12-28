@@ -3,6 +3,10 @@ import fs from 'fs/promises'
 import TurndownService from 'turndown'
 import { getMarkdownCodeFence } from './markdownFence'
 
+// Word allows no more columns. The number comes from the file, so a broken one must not create a
+// huge row
+const MAX_TABLE_COLUMNS = 63
+
 export class DocFileAdapter extends BaseFileAdapter {
   private fileContent: string | undefined
   private maxFileSize: number
@@ -17,6 +21,71 @@ export class DocFileAdapter extends BaseFileAdapter {
       headingStyle: 'atx',
       codeBlockStyle: 'fenced'
     })
+    this.addTableRules()
+  }
+
+  // Turndown has no rule for tables and would write every cell as a paragraph of its own
+  private addTableRules(): void {
+    const cellText = new WeakMap<Node, string>()
+
+    this.turndownService.addRule('tableCell', {
+      filter: ['th', 'td'],
+      replacement: (content, node) => {
+        cellText.set(
+          node,
+          content
+            .trim()
+            .replace(/\s*\n\s*/g, '<br>')
+            .replace(/\|/g, '\\|')
+        )
+        return `\n\n${content}\n\n`
+      }
+    })
+    this.turndownService.addRule('table', {
+      filter: 'table',
+      replacement: (content, node) => {
+        const rows = this.tableRows(node as HTMLElement, cellText)
+        const width = rows.reduce((max, row) => Math.max(max, row.length), 0)
+        // One column is a text box, and a table around another one is page layout
+        if (width < 2 || (node as HTMLElement).querySelector('table')) {
+          return `\n\n${content}\n\n`
+        }
+        const lines = rows.map(
+          (row) =>
+            `| ${Array.from({ length: width }, (_, index) => row[index] ?? '').join(' | ')} |`
+        )
+        lines.splice(1, 0, `|${' --- |'.repeat(width)}`)
+        return `\n\n${lines.join('\n')}\n\n`
+      }
+    })
+  }
+
+  // The text of a merged cell is in its first column and row, the others it covers stay empty
+  private tableRows(table: HTMLElement, cellText: WeakMap<Node, string>): string[][] {
+    const rows: string[][] = []
+    const coveredRows: number[] = []
+
+    for (const tableRow of Array.from(table.querySelectorAll('tr'))) {
+      const row: string[] = []
+      const skipCovered = () => {
+        while (coveredRows[row.length] > 0) {
+          coveredRows[row.length]--
+          row.push('')
+        }
+      }
+      for (const cell of Array.from(tableRow.children)) {
+        skipCovered()
+        const columns = Math.min(Number(cell.getAttribute('colspan')) || 1, MAX_TABLE_COLUMNS)
+        const rowSpan = Number(cell.getAttribute('rowspan')) || 1
+        for (let index = 0; index < columns; index++) {
+          coveredRows[row.length] = rowSpan - 1
+          row.push(index === 0 ? (cellText.get(cell) ?? '') : '')
+        }
+      }
+      skipCovered()
+      rows.push(row)
+    }
+    return rows
   }
 
   protected getFileDescription(): string | undefined {
