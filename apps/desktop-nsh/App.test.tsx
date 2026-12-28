@@ -145,6 +145,10 @@ test('opens settings window, navigates Providers and MCP, and guards unsaved edi
   await app.waitUntil(() => app.shows('id:memory-health-panel'))
   expect(app.texts().some((line) => line.includes('Degrade:'))).toBe(true)
 
+  await app.press('id:settings-nav-knowledge')
+  await app.waitUntil(() => app.shows('id:kb-add-btn'))
+  expect(app.shows('id:kb-query-input')).toBe(true)
+
   await app.press('id:settings-nav-dashboard')
   await app.waitUntil(() => app.shows('id:usage-summary-panel'))
   expect(app.shows('id:dashboard-calendar-heatmap')).toBe(true)

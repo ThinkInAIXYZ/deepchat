@@ -1932,8 +1932,7 @@ impl NativeLlmEngine {
         (access_key, secret_key, region, session_token)
     }
 
-    /// Generates dense `f32` embeddings via configured provider, or deterministic local
-    /// L2-normalized semantic n-gram projection when no remote embedding provider is configured.
+    // Memory retains its offline fallback. Knowledge indexes must use a single embedding space.
     pub async fn embed_texts(
         &self,
         provider_id: Option<&str>,
@@ -1941,75 +1940,39 @@ impl NativeLlmEngine {
         texts: &[String],
         dimensions: usize,
     ) -> Vec<Vec<f32>> {
-        if let (Some(pid), Some(mid)) = (provider_id, model_id) {
-            if let Ok(Some(provider)) = self.providers.get_provider(pid) {
-                let secret = self
-                    .providers
-                    .resolve_outbound_bearer(&provider)
-                    .await
-                    .unwrap_or_else(|_| self.providers.resolve_provider_secret(&provider));
-                let normalized_base = resolve_openai_request_base_url(&provider).unwrap_or_default();
-                let base = normalized_base.trim_end_matches('/');
-                if !base.is_empty() && (!secret.is_empty() || provider.api_type == "ollama") {
-                    let url = if provider.api_type == "ollama" {
-                        format!("{base}/api/embed")
-                    } else {
-                        format!("{base}/embeddings")
-                    };
-                    let client = self.http_client(60);
-                    let mut req = client.post(&url).json(&json!({
-                        "model": mid,
-                        "input": texts,
-                    }));
-                    for (k, v) in default_provider_headers(&provider.id) {
-                        req = req.header(*k, *v);
-                    }
-                    if !secret.is_empty() {
-                        req = req.bearer_auth(&secret);
-                    }
-                    for (k, v) in &provider.custom_headers {
-                        req = req.header(k, v);
-                    }
-                    if let Ok(resp) = req.send().await {
-                        if resp.status().is_success() {
-                            if let Ok(val) = resp.json::<Value>().await {
-                                let mut out = Vec::new();
-                                if let Some(arr) = val.get("data").and_then(Value::as_array) {
-                                    for item in arr {
-                                        if let Some(emb) = item.get("embedding").and_then(Value::as_array) {
-                                            out.push(
-                                                emb.iter()
-                                                    .filter_map(Value::as_f64)
-                                                    .map(|v| v as f32)
-                                                    .collect(),
-                                            );
-                                        }
-                                    }
-                                } else if let Some(arr) = val.get("embeddings").and_then(Value::as_array) {
-                                    for emb in arr {
-                                        if let Some(nums) = emb.as_array() {
-                                            out.push(
-                                                nums.iter()
-                                                    .filter_map(Value::as_f64)
-                                                    .map(|v| v as f32)
-                                                    .collect(),
-                                            );
-                                        }
-                                    }
-                                }
-                                if out.len() == texts.len() {
-                                    return out;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        if let (Some(pid), Some(mid)) = (provider_id, model_id)
+            && let Ok(vectors) = self
+                .providers
+                .request_embeddings(pid, mid, texts, None)
+                .await
+        {
+            return vectors;
         }
         texts
             .iter()
             .map(|t| local_hash_embedding(t, dimensions.max(64)))
             .collect()
+    }
+
+    pub(crate) async fn knowledge_embeddings(
+        &self,
+        provider: Option<&str>,
+        model: Option<&str>,
+        texts: &[String],
+        dimensions: usize,
+    ) -> Result<Vec<Vec<f32>>, String> {
+        match (provider, model) {
+            (Some(pid), Some(mid)) => {
+                self.providers
+                    .request_embeddings(pid, mid, texts, Some(dimensions))
+                    .await
+            }
+            (None, None) => Ok(texts
+                .iter()
+                .map(|t| local_hash_embedding(t, dimensions.max(64)))
+                .collect()),
+            _ => Err("Incomplete knowledge embedding configuration".into()),
+        }
     }
 }
 
@@ -2024,7 +1987,7 @@ fn resolve_zenmux_anthropic_base_url(base_url: &str) -> String {
     }
 }
 
-fn resolve_openai_request_base_url(provider: &ProviderRecord) -> Result<String, String> {
+pub(crate) fn resolve_openai_request_base_url(provider: &ProviderRecord) -> Result<String, String> {
     if provider.api_type == "new-api" || provider.id == "new-api" {
         return normalize_new_api_openai_base_url(
             &provider.id,

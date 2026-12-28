@@ -563,10 +563,7 @@ impl DeepChatCore {
                         return Some(mem.add_memory(agent_id, content, kind, None, 0.85, "agent", Some(&session_id), true, true, None).await);
                     }
                     if name == "knowledge_query" || name == "knowledge_search" {
-                        let kb_id = args.get("knowledgeBaseId").and_then(Value::as_str).unwrap_or("default");
-                        let q = args.get("query").and_then(Value::as_str).unwrap_or("");
-                        let top_k = args.get("topK").and_then(Value::as_u64).unwrap_or(5) as usize;
-                        return Some(kb.query(kb_id, q, top_k).await.map(|results| json!({ "results": results })));
+                        return Some(kb.query_tool(&args).await.map(|results| json!({ "results": results })));
                     }
                     if name == "skill_list_active" {
                         let prompt = sk.get_active_skills_prompt(&session_id);
@@ -1293,13 +1290,6 @@ mod tests {
         Arc<DeepChatCore>,
         Arc<std::sync::Mutex<Vec<(String, Value)>>>,
     ) {
-        let storage = Arc::new(StorageRuntime::start(dir.to_path_buf()).unwrap());
-        let infra = Arc::new(InfraServices::new(
-            dir.to_path_buf(),
-            Some([7u8; 32]),
-            Arc::new(|_| {}),
-            Arc::new(|_| {}),
-        ));
         let events_log = Arc::new(std::sync::Mutex::new(Vec::new()));
         let log_clone = Arc::clone(&events_log);
         let sink: CoreEventSink = Arc::new(move |name, payload| {
@@ -1307,11 +1297,24 @@ mod tests {
                 g.push((name, payload));
             }
         });
-        let core = Arc::new(
+        (make_test_core_with_sink(dir, sink), events_log)
+    }
+
+    pub(crate) fn make_test_core_with_sink(
+        dir: &std::path::Path,
+        sink: CoreEventSink,
+    ) -> Arc<DeepChatCore> {
+        let storage = Arc::new(StorageRuntime::start(dir.to_path_buf()).unwrap());
+        let infra = Arc::new(InfraServices::new(
+            dir.to_path_buf(),
+            Some([7u8; 32]),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        ));
+        Arc::new(
             DeepChatCore::new(storage, infra, Some([7u8; 32]), None, "1.2.1-test".into(), sink)
                 .unwrap(),
-        );
-        (core, events_log)
+        )
     }
 
     #[tokio::test]

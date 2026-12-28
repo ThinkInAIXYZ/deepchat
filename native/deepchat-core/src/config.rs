@@ -511,15 +511,6 @@ impl ConfigWorkspaceService {
                 self.ctx.emit("config.defaultProjectPath.changed", json!({ "path": p }));
                 Ok(json!({ "path": p }))
             })),
-            "config.getKnowledgeConfigs" => Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                let configs = get_app_setting(conn, "knowledgeConfigs").unwrap_or_else(|| json!([]));
-                Ok(json!({ "configs": configs }))
-            })),
-            "config.setKnowledgeConfigs" => Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
-                let configs = input.get("configs").cloned().unwrap_or_else(|| json!([]));
-                set_app_setting(conn, "knowledgeConfigs", &configs, false)?;
-                Ok(json!({ "configs": configs }))
-            })),
             "config.testHookCommand" => Some(self.test_hook_command(input).await),
 
             // === DeepChat Agents ===

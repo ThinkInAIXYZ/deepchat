@@ -2151,6 +2151,117 @@ impl ProviderCatalogService {
         Ok(secret)
     }
 
+    pub(crate) async fn request_embeddings(
+        &self,
+        provider_id: &str,
+        model: &str,
+        texts: &[String],
+        dimensions: Option<usize>,
+    ) -> Result<Vec<Vec<f32>>, String> {
+        let provider = self
+            .get_provider(provider_id)?
+            .ok_or("Embedding provider not found")?;
+        if !provider.enable {
+            return Err("Embedding provider is disabled".into());
+        }
+        let base = crate::llm::resolve_openai_request_base_url(&provider)?;
+        let secret = self.resolve_outbound_bearer(&provider).await?;
+        if base.is_empty() || model.trim().is_empty() {
+            return Err("Missing embedding endpoint or model".into());
+        }
+        if secret.trim().is_empty()
+            && !is_loopback_http_url(&base)
+            && provider.custom_headers.is_empty()
+        {
+            return Err("Missing embedding provider credentials".into());
+        }
+        let url = if provider.api_type == "ollama" {
+            format!(
+                "{}/api/embed",
+                base.trim_end_matches("/v1").trim_end_matches("/api")
+            )
+        } else {
+            format!("{base}/embeddings")
+        };
+        let mut body = json!({"model": model, "input": texts});
+        if model.starts_with("text-embedding-3-")
+            && let Some(dim) = dimensions
+        {
+            body["dimensions"] = json!(dim);
+        }
+        let mut req = self.ctx.http_client(60).post(url).json(&body);
+        for (key, value) in default_provider_headers(provider_id) {
+            req = req.header(*key, *value);
+        }
+        if !secret.is_empty() {
+            req = req.bearer_auth(secret);
+        }
+        for (key, value) in &provider.custom_headers {
+            req = req.header(key, value);
+        }
+        let response = req
+            .send()
+            .await
+            .map_err(|e| format!("Embedding request failed: {}", e.without_url()))?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "Embedding request failed: HTTP {}",
+                response.status()
+            ));
+        }
+        let value: Value = response
+            .json()
+            .await
+            .map_err(|_| "Invalid embedding response")?;
+        let items = value["data"]
+            .as_array()
+            .or_else(|| value["embeddings"].as_array())
+            .filter(|items| items.len() == texts.len() && !items.is_empty())
+            .ok_or("Incomplete embedding response")?;
+        let indexed = items.iter().any(|item| item.get("index").is_some());
+        let mut vectors = vec![Vec::new(); items.len()];
+        let mut expected = dimensions;
+        for (position, item) in items.iter().enumerate() {
+            let index = if indexed {
+                item["index"]
+                    .as_u64()
+                    .and_then(|v| usize::try_from(v).ok())
+                    .ok_or("Missing embedding index")?
+            } else {
+                position
+            };
+            let slot = vectors
+                .get_mut(index)
+                .filter(|v| v.is_empty())
+                .ok_or("Invalid or duplicate embedding index")?;
+            let values = item
+                .get("embedding")
+                .unwrap_or(item)
+                .as_array()
+                .ok_or("Invalid embedding vector")?;
+            if values.is_empty() || values.len() != *expected.get_or_insert(values.len()) {
+                return Err(format!(
+                    "Unexpected embedding size {} (expected {}). Check the knowledge base dimensions.",
+                    values.len(),
+                    expected.unwrap_or_default()
+                ));
+            }
+            for value in values {
+                slot.push(
+                    value
+                        .as_f64()
+                        .map(|n| n as f32)
+                        .filter(|n| n.is_finite())
+                        .ok_or("Invalid embedding value")?,
+                );
+            }
+            if slot.iter().all(|n| *n == 0.0) {
+                return Err("Empty embedding vector".into());
+            }
+        }
+        Ok(vectors)
+    }
+
     fn load_model_status_map(&self, provider_id: &str) -> Result<HashMap<String, bool>, String> {
         with_main_db(&self.storage, &self.main_db_handle, |conn| {
             let mut status_map: HashMap<String, bool> = HashMap::new();
@@ -5635,17 +5746,14 @@ impl ProviderCatalogService {
             "providers.getEmbeddingDimensions" => {
                 let pid = input.get("providerId").and_then(Value::as_str).unwrap_or("");
                 let mid = input.get("modelId").and_then(Value::as_str).unwrap_or("");
-                let dims = if mid.contains("3-large") { 3072 } else if mid.contains("3-small") || mid.contains("ada") { 1536 } else { 1024 };
-                Some(Ok(json!({
-                    "result": {
-                        "data": {
-                            "providerId": pid,
-                            "modelId": mid,
-                            "dimensions": dims,
-                            "normalized": true,
-                        }
-                    }
-                })))
+                Some(self.request_embeddings(pid, mid, &["DeepChat".into()], None).await.map(|vectors| {
+                    let vector = &vectors[0];
+                    let norm = vector.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>().sqrt();
+                    json!({"result": {"data": {
+                        "providerId": pid, "modelId": mid,
+                        "dimensions": vector.len(), "normalized": (norm - 1.0).abs() < 1e-4
+                    }}})
+                }))
             }
             "providers.syncModelScopeMcpServers" => {
                 Some(self.sync_modelscope_mcp_servers(input).await)

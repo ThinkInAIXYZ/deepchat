@@ -1,4 +1,4 @@
-import { effect, signal, Text, View } from 'nsh'
+import { cleanup, effect, signal, Text, View } from 'nsh'
 import type { MCPServerConfig } from '@shared/types/mcp'
 import { coreStatus, createMcpClient, offlinePreviewMode } from '../../../api'
 import {
@@ -119,7 +119,7 @@ function parseProviderConfigs(env: unknown, multipleDatasets: boolean): External
         description: rec.description,
         apiKey: rec.apiKey,
         endpoint: rec.endpoint,
-        enabled: rec.enabled !== false,
+        enabled: rec.enabled === true || String(rec.enabled).toLowerCase() === 'true',
         datasetIds: [...rec.datasetIds]
       })
     } else {
@@ -130,7 +130,7 @@ function parseProviderConfigs(env: unknown, multipleDatasets: boolean): External
         description: rec.description,
         apiKey: rec.apiKey,
         endpoint: rec.endpoint,
-        enabled: rec.enabled !== false,
+        enabled: rec.enabled === true || String(rec.enabled).toLowerCase() === 'true',
         datasetId: rec.datasetId
       })
     }
@@ -204,19 +204,27 @@ export function ExternalKnowledgeSection() {
     description: string
   } | null>(null)
   const deleting = signal(false)
+  const saving = () => Boolean(busyKey()) || deleting() || dialogSaving()
   let hydrated = false
+  let refreshSeq = 0
+  cleanup(() => {
+    hydrated = false
+    ++refreshSeq
+  })
 
   const getProfile = (id: ExternalKnowledgeProviderId): ExternalKnowledgeProfile =>
     EXTERNAL_PROFILES.find((p) => p.id === id) ?? EXTERNAL_PROFILES[0]
 
   const refreshExternal = async () => {
-    if (coreStatus().state !== 'ready') return
+    if (!hydrated || coreStatus().state !== 'ready') return
+    const request = ++refreshSeq
     try {
       const mcpClient = createMcpClient()
       const [globalEnabled, servers] = await Promise.all([
         mcpClient.getMcpEnabled(),
         mcpClient.getMcpServers()
       ])
+      if (request !== refreshSeq) return
       mcpGlobalEnabled.set(Boolean(globalEnabled))
       loadError.set(null)
 
@@ -236,6 +244,7 @@ export function ExternalKnowledgeSection() {
       }
       buckets.set(next)
     } catch (err) {
+      if (request !== refreshSeq) return
       loadError.set(err instanceof Error ? err.message : tr('common.error.requestFailed'))
     }
   }
@@ -247,6 +256,7 @@ export function ExternalKnowledgeSection() {
       queueMicrotask(() => void refreshExternal())
     } else if (!ready) {
       hydrated = false
+      ++refreshSeq
     }
   })
 
@@ -290,8 +300,23 @@ export function ExternalKnowledgeSection() {
   ) => {
     const profile = getProfile(provider)
     if (coreStatus().state === 'ready') {
-      await createMcpClient().updateMcpServer(profile.serverName, {
+      const expected = JSON.stringify(buckets()[provider].configs)
+      const client = createMcpClient()
+      const servers = await client.getMcpServers()
+      const env = servers[profile.serverName]?.env
+      const latest = parseProviderConfigs(env, profile.multipleDatasets)
+      if (JSON.stringify(latest) !== expected) {
+        // Positional selections can point at a different source after another window edits the list.
+        deleteTarget.set(null)
+        dialogProvider.set(null)
+        editingIndex.set(null)
+        resetDialogDraft()
+        await refreshExternal()
+        throw new Error(tr('common.error.operationFailed'))
+      }
+      await client.updateMcpServer(profile.serverName, {
         env: {
+          ...env,
           configs: toPersistedConfigs(nextConfigs, profile.multipleDatasets)
         } as unknown as Record<string, string>
       })
@@ -319,7 +344,7 @@ export function ExternalKnowledgeSection() {
   ) => {
     const profile = getProfile(provider)
     const lockKey = `server:${provider}`
-    if (busyKey()) return
+    if (saving()) return
     busyKey.set(lockKey)
     try {
       if (coreStatus().state === 'ready') {
@@ -355,7 +380,7 @@ export function ExternalKnowledgeSection() {
     enabled: boolean
   ) => {
     const lockKey = `entry:${provider}:${index}`
-    if (busyKey()) return
+    if (saving()) return
     busyKey.set(lockKey)
     try {
       const current = buckets()[provider].configs
@@ -375,7 +400,7 @@ export function ExternalKnowledgeSection() {
 
   const saveDialogConfig = async () => {
     const provider = dialogProvider()
-    if (!provider || dialogSaving()) return
+    if (!provider || saving()) return
     const profile = getProfile(provider)
     const description = draftDescription().trim()
     const apiKey = draftApiKey().trim()
@@ -447,7 +472,7 @@ export function ExternalKnowledgeSection() {
 
   const confirmDeleteEntry = async () => {
     const target = deleteTarget()
-    if (!target || deleting()) return
+    if (!target || saving()) return
     deleting.set(true)
     try {
       const current = buckets()[target.provider].configs
@@ -533,7 +558,7 @@ export function ExternalKnowledgeSection() {
                     <Switch
                       testID={`external-kb-switch-${profile().id}`}
                       checked={bucket().serverEnabled}
-                      disabled={!mcpGlobalEnabled() || Boolean(busyKey())}
+                      disabled={!mcpGlobalEnabled() || saving()}
                       onChange={(enabled) => void toggleProviderServer(profile().id, enabled)}
                     />
                     <Button
@@ -576,7 +601,9 @@ export function ExternalKnowledgeSection() {
                             <View class="flex-row items-center gap-1.5 shrink-0">
                               <Switch
                                 checked={cfg().enabled}
-                                disabled={Boolean(busyKey())}
+                                disabled={
+                                  saving() || Boolean(bucket().loadError) || Boolean(loadError())
+                                }
                                 onChange={(val) =>
                                   void toggleEntryEnabled(profile().id, index(), val)
                                 }
@@ -585,7 +612,9 @@ export function ExternalKnowledgeSection() {
                                 variant="ghost"
                                 size="icon"
                                 icon="edit-3"
-                                disabled={Boolean(busyKey())}
+                                disabled={
+                                  saving() || Boolean(bucket().loadError) || Boolean(loadError())
+                                }
                                 accessibilityLabel={`${tr('common.edit')}: ${cfg().description}`}
                                 onPress={() => openConfigDialog(profile().id, index())}
                               />
@@ -593,7 +622,9 @@ export function ExternalKnowledgeSection() {
                                 variant="ghost"
                                 size="icon"
                                 icon="trash-2"
-                                disabled={Boolean(busyKey())}
+                                disabled={
+                                  saving() || Boolean(bucket().loadError) || Boolean(loadError())
+                                }
                                 accessibilityLabel={`${tr('common.delete')}: ${cfg().description}`}
                                 onPress={() =>
                                   deleteTarget.set({
@@ -627,7 +658,7 @@ export function ExternalKnowledgeSection() {
                         variant="outline"
                         size="sm"
                         icon="plus"
-                        disabled={Boolean(busyKey())}
+                        disabled={saving() || Boolean(bucket().loadError) || Boolean(loadError())}
                         label={tr(profile().addLabelKey)}
                         onPress={() => openConfigDialog(profile().id, null)}
                       />

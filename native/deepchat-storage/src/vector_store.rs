@@ -403,7 +403,7 @@ impl SqliteKnowledgeDb {
 
         if let Some(dim) = dimensions {
             conn.execute(
-                "INSERT OR REPLACE INTO metadata (key, value) VALUES ('dimensions', ?1)",
+                "INSERT OR IGNORE INTO metadata (key, value) VALUES ('dimensions', ?1)",
                 params![dim.to_string()],
             )
             .map_err(|e| e.to_string())?;
@@ -468,15 +468,27 @@ impl SqliteKnowledgeDb {
         top_k: usize,
         min_score: Option<f64>,
     ) -> Result<Vec<Value>, String> {
+        self.search_files(query, top_k, min_score, VectorMetric::Cosine, false)
+    }
+
+    pub fn search_files(
+        &self,
+        query: &[f32],
+        top_k: usize,
+        min_score: Option<f64>,
+        metric: VectorMetric,
+        completed_only: bool,
+    ) -> Result<Vec<Value>, String> {
         let conn = self.conn.lock().map_err(|_| "knowledge db lock poisoned")?;
         let mut stmt = conn
             .prepare(
                 "SELECT v.id, v.file_id, v.content, v.metadata, v.embedding, f.name, f.path
                  FROM vector v
-                 LEFT JOIN file f ON f.id = v.file_id",
+                 LEFT JOIN file f ON f.id = v.file_id
+                 WHERE NOT ?1 OR f.status = 'completed'",
             )
             .map_err(|e| e.to_string())?;
-        let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+        let mut rows = stmt.query([completed_only]).map_err(|e| e.to_string())?;
         let mut results: Vec<(f64, Value)> = Vec::new();
         while let Some(row) = rows.next().map_err(|e| e.to_string())? {
             let id: String = row.get(0).map_err(|e| e.to_string())?;
@@ -487,14 +499,24 @@ impl SqliteKnowledgeDb {
             let joined_name: Option<String> = row.get(5).unwrap_or(None);
             let joined_path: Option<String> = row.get(6).unwrap_or(None);
             let vec = decode_f32_blob(&blob);
+            if completed_only && (vec.len() != query.len() || vec.iter().any(|n| !n.is_finite())) {
+                return Err(
+                    "Invalid or incompatible knowledge embeddings. Reindex the file.".into(),
+                );
+            }
             if vec.len() != query.len() {
                 continue;
             }
-            let (distance, score) = exact_distance(query, &vec, VectorMetric::Cosine);
+            let (distance, score) = exact_distance(query, &vec, metric);
             if let Some(min) = min_score {
                 if score < min {
                     continue;
                 }
+            }
+            // Discard losing candidates before materializing their metadata. Keep memory
+            // proportional to the result limit, even on a large exact scan.
+            if top_k == 0 || (results.len() == top_k && distance >= results[top_k - 1].0) {
+                continue;
             }
             let mut metadata: Value = serde_json::from_str(&metadata_raw).unwrap_or(json!({}));
             if !metadata.is_object() {
@@ -521,20 +543,23 @@ impl SqliteKnowledgeDb {
                 obj.insert("filePath".into(), json!(file_path_val));
                 obj.insert("content".into(), json!(content));
             }
-            results.push((
-                distance,
-                json!({
-                    "id": id,
-                    "fileId": file_id,
-                    "content": content,
-                    "metadata": metadata,
-                    "distance": distance,
-                    "score": score,
-                }),
-            ));
+            let position = results.partition_point(|(d, _)| *d <= distance);
+            results.insert(
+                position,
+                (
+                    distance,
+                    json!({
+                        "id": id,
+                        "fileId": file_id,
+                        "content": content,
+                        "metadata": metadata,
+                        "distance": distance,
+                        "score": score,
+                    }),
+                ),
+            );
+            results.truncate(top_k);
         }
-        results.sort_by(|a, b| a.0.total_cmp(&b.0));
-        results.truncate(top_k);
         Ok(results.into_iter().map(|(_, v)| v).collect())
     }
 
@@ -609,6 +634,28 @@ impl SqliteKnowledgeDb {
         Ok(())
     }
 
+    // Import workers must never insert a missing file, even on an error path.
+    pub fn update_file(&self, file: &KnowledgeFileRecord) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "knowledge db lock poisoned")?;
+        Self::update_existing(&conn, file)
+    }
+
+    fn update_existing(conn: &Connection, file: &KnowledgeFileRecord) -> Result<(), String> {
+        let changed = conn
+            .execute(
+                "UPDATE file SET name=?2,path=?3,mime_type=?4,status=?5,uploaded_at=?6,metadata=?7 WHERE id=?1",
+                params![
+                    file.id, file.name, file.path, file.mime_type,
+                    file.status, file.uploaded_at, file.metadata.to_string()
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed != 1 {
+            return Err("Knowledge file was removed during indexing".into());
+        }
+        Ok(())
+    }
+
     pub fn list_files(&self) -> Result<Vec<KnowledgeFileRecord>, String> {
         let conn = self.conn.lock().map_err(|_| "knowledge db lock poisoned")?;
         let mut stmt = conn
@@ -628,7 +675,17 @@ impl SqliteKnowledgeDb {
                 })
             })
             .map_err(|e| e.to_string())?;
-        Ok(rows.flatten().collect())
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn clear_index(&self) -> Result<(), String> {
+        let mut conn = self.conn.lock().map_err(|_| "knowledge db lock poisoned")?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch(
+            "DELETE FROM vector; DELETE FROM chunk; DELETE FROM file; DELETE FROM metadata;",
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
     }
 
     pub fn delete_file(&self, file_id: &str) -> Result<(), String> {
@@ -660,16 +717,7 @@ impl SqliteKnowledgeDb {
         }
         let mut conn = self.conn.lock().map_err(|_| "knowledge db lock poisoned")?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        let changed = tx.execute(
-            "UPDATE file SET name=?2,path=?3,mime_type=?4,status=?5,uploaded_at=?6,metadata=?7 WHERE id=?1",
-            params![
-                file.id, file.name, file.path, file.mime_type,
-                file.status, file.uploaded_at, file.metadata.to_string()
-            ]
-        ).map_err(|e|e.to_string())?;
-        if changed != 1 {
-            return Err("Knowledge file was removed during indexing".into());
-        }
+        Self::update_existing(&tx, file)?;
         tx.execute("DELETE FROM vector WHERE file_id=?1", [&file.id])
             .map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM chunk WHERE file_id=?1", [&file.id])
@@ -798,21 +846,24 @@ impl SqliteKnowledgeDb {
     }
 
     pub fn pause_all_running(&self) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|_| "knowledge db lock poisoned")?;
-        conn.execute_batch(
-            "UPDATE file SET status = 'paused' WHERE status IN ('processing', 'pending');
-             UPDATE chunk SET status = 'paused' WHERE status IN ('processing', 'pending');",
-        )
-        .map_err(|e| e.to_string())
+        self.transition_tasks("processing", "pending", "paused")
     }
 
     pub fn resume_all_paused(&self) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|_| "knowledge db lock poisoned")?;
-        conn.execute_batch(
-            "UPDATE file SET status = 'pending' WHERE status = 'paused';
-             UPDATE chunk SET status = 'pending' WHERE status = 'paused';",
-        )
-        .map_err(|e| e.to_string())
+        self.transition_tasks("paused", "paused", "pending")
+    }
+
+    fn transition_tasks(&self, first: &str, second: &str, status: &str) -> Result<(), String> {
+        let mut conn = self.conn.lock().map_err(|_| "knowledge db lock poisoned")?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for statement in [
+            "UPDATE file SET status = ?3 WHERE status IN (?1, ?2)",
+            "UPDATE chunk SET status = ?3 WHERE status IN (?1, ?2)",
+        ] {
+            tx.execute(statement, [first, second, status])
+                .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
     }
 
     pub fn destroy_files(&self) {

@@ -1593,7 +1593,8 @@ impl McpService {
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "knowledgeBaseId": { "type": "string", "description": "Knowledge base identifier" },
+                        "knowledgeBaseId": { "type": "string", "description": "Required when multiple bases are enabled" },
+                        "topK": { "type": "integer", "minimum": 1, "maximum": 50 },
                         "query": { "type": "string", "description": "Search query" }
                     },
                     "required": ["query"]
@@ -1679,7 +1680,7 @@ impl McpService {
                 "description": "Query a Dify knowledge base dataset",
                 "inputSchema": {
                     "type": "object",
-                    "properties": { "query": { "type": "string" }, "topK": { "type": "integer" } },
+                    "properties": { "source": { "type": "string", "description": "Optional enabled source description" }, "query": { "type": "string" }, "topK": { "type": "integer" } },
                     "required": ["query"]
                 }
             })],
@@ -1688,7 +1689,7 @@ impl McpService {
                 "description": "Query a RAGFlow knowledge base",
                 "inputSchema": {
                     "type": "object",
-                    "properties": { "query": { "type": "string" }, "topK": { "type": "integer" } },
+                    "properties": { "source": { "type": "string", "description": "Optional enabled source description" }, "query": { "type": "string" }, "topK": { "type": "integer" } },
                     "required": ["query"]
                 }
             })],
@@ -1697,7 +1698,7 @@ impl McpService {
                 "description": "Query a FastGPT knowledge base",
                 "inputSchema": {
                     "type": "object",
-                    "properties": { "query": { "type": "string" }, "limit": { "type": "integer" } },
+                    "properties": { "source": { "type": "string", "description": "Optional enabled source description" }, "query": { "type": "string" }, "limit": { "type": "integer" } },
                     "required": ["query"]
                 }
             })],
@@ -4568,6 +4569,124 @@ impl McpService {
         }
     }
 
+    async fn query_external_knowledge(
+        &self,
+        server: &str,
+        env: &Value,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let query = args["query"]
+            .as_str()
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .ok_or("Missing knowledge query")?;
+        let configs = env["configs"]
+            .as_array()
+            .ok_or("No knowledge sources configured")?;
+        let enabled: Vec<_> = configs
+            .iter()
+            .filter(|item| {
+                item["enabled"] == true
+                    || item["enabled"]
+                        .as_str()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("true"))
+            })
+            .collect();
+        let config = match args["source"].as_str() {
+            Some(name) => enabled
+                .iter()
+                .find(|item| item["description"] == name)
+                .copied()
+                .ok_or("Knowledge source not found or disabled")?,
+            None => match enabled.as_slice() {
+                [only] => *only,
+                [] => return Err("No knowledge source is enabled".into()),
+                _ => {
+                    let choices: Vec<_> = enabled.iter().map(|item| &item["description"]).collect();
+                    return Err(format!("Select a source: {}", json!(choices)));
+                }
+            },
+        };
+        let required = |key: &str| {
+            config[key]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("Missing {server} {key}"))
+        };
+        let endpoint = required("endpoint")?.trim_end_matches('/');
+        let api_key = required("apiKey")?;
+        let top_k = args["topK"]
+            .as_u64()
+            .or_else(|| args["limit"].as_u64())
+            .unwrap_or(6)
+            .clamp(1, 50);
+        let (url, payload) = match server {
+            "difyKnowledge" => {
+                let dataset = required("datasetId")?;
+                let body = json!({"query":query,"retrieval_model":{
+                    "search_method":"semantic_search","reranking_enable":false,
+                    "top_k":top_k,"score_threshold_enabled":false,"score_threshold":null
+                }});
+                (format!("{endpoint}/datasets/{dataset}/retrieve"), body)
+            }
+            "ragflowKnowledge" => {
+                let datasets = config["datasetIds"]
+                    .as_array()
+                    .filter(|ids| {
+                        !ids.is_empty()
+                            && ids
+                                .iter()
+                                .all(|id| id.as_str().is_some_and(|s| !s.trim().is_empty()))
+                    })
+                    .ok_or("Missing RAGFlow datasets")?;
+                let body = json!({"question":query,"dataset_ids":datasets,"page_size":top_k});
+                (format!("{endpoint}/api/v1/retrieval"), body)
+            }
+            "fastGptKnowledge" => {
+                // FastGPT's limit is a token budget. Apply the result count after retrieval.
+                let body = json!({"datasetId":required("datasetId")?,"text":query,
+                    "limit":20000,"searchMode":"embedding","usingReRank":false});
+                (format!("{endpoint}/core/dataset/searchTest"), body)
+            }
+            _ => return Err("Unknown knowledge server".into()),
+        };
+        let response = self
+            .http_client(20)
+            .post(url)
+            .bearer_auth(api_key)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| format!("{server} request failed: {}", e.without_url()))?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "{server} request failed: HTTP {}",
+                response.status()
+            ));
+        }
+        let mut body: Value = response
+            .json()
+            .await
+            .map_err(|_| format!("Invalid {server} response"))?;
+        let path = match server {
+            "difyKnowledge" if body.get("error").is_none_or(Value::is_null) => "/records",
+            "ragflowKnowledge" if body["code"] == 0 => "/data/chunks",
+            "fastGptKnowledge" if body["code"] == 200 => "/data/list",
+            _ => return Err(format!("{server} returned an error")),
+        };
+        let hits = body
+            .pointer_mut(path)
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| format!("Invalid {server} results"))?;
+        hits.truncate(top_k as usize);
+        Ok(json!({
+            "content": [{ "type": "text", "text": body.to_string() }],
+            "structuredContent":body,
+            "isError":false,
+        }))
+    }
+
     async fn call_inmemory_tool(
         &self,
         server_name: &str,
@@ -4584,12 +4703,7 @@ impl McpService {
 
         match (server_name, tool_name) {
             ("builtinKnowledge", "query_knowledge") => {
-                let kb = args
-                    .get("knowledgeBaseId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("default");
-                let q = args.get("query").and_then(Value::as_str).unwrap_or("");
-                let hits = self.knowledge.query(kb, q, 6).await?;
+                let hits = self.knowledge.query_tool(args).await?;
                 Ok(json!({
                     "content": [{ "type": "text", "text": serde_json::to_string_pretty(&hits).unwrap_or_default() }],
                     "structuredContent": { "results": hits },
@@ -4748,98 +4862,10 @@ impl McpService {
                     "isError": false,
                 }))
             }
-            ("difyKnowledge", _) => {
-                let q = args.get("query").and_then(Value::as_str).unwrap_or("");
-                let first = env
-                    .get("configs")
-                    .and_then(Value::as_array)
-                    .and_then(|a| a.first())
-                    .ok_or_else(|| "Dify knowledge config not configured".to_string())?;
-                let endpoint = first
-                    .get("endpoint")
-                    .and_then(Value::as_str)
-                    .unwrap_or("http://localhost:3000/v1")
-                    .trim_end_matches('/');
-                let dataset_id = first.get("datasetId").and_then(Value::as_str).unwrap_or("");
-                let api_key = first.get("apiKey").and_then(Value::as_str).unwrap_or("");
-                let url = format!("{endpoint}/datasets/{dataset_id}/retrieve");
-                let resp = self
-                    .http_client(20)
-                    .post(&url)
-                    .bearer_auth(api_key)
-                    .json(&json!({ "query": q }))
-                    .send()
-                    .await
-                    .map_err(|e| format!("Dify retrieve failed: {e}"))?;
-                let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
-                Ok(json!({
-                    "content": [{ "type": "text", "text": serde_json::to_string_pretty(&body).unwrap_or_default() }],
-                    "structuredContent": body,
-                    "isError": false,
-                }))
-            }
-            ("ragflowKnowledge", _) => {
-                let q = args.get("query").and_then(Value::as_str).unwrap_or("");
-                let first = env
-                    .get("configs")
-                    .and_then(Value::as_array)
-                    .and_then(|a| a.first())
-                    .ok_or_else(|| "RAGFlow knowledge config not configured".to_string())?;
-                let endpoint = first
-                    .get("endpoint")
-                    .and_then(Value::as_str)
-                    .unwrap_or("http://localhost:8000")
-                    .trim_end_matches('/');
-                let dataset_ids = first
-                    .get("datasetIds")
-                    .cloned()
-                    .unwrap_or_else(|| json!([]));
-                let api_key = first.get("apiKey").and_then(Value::as_str).unwrap_or("");
-                let url = format!("{endpoint}/api/v1/retrieval");
-                let resp = self
-                    .http_client(20)
-                    .post(&url)
-                    .bearer_auth(api_key)
-                    .json(&json!({ "question": q, "dataset_ids": dataset_ids }))
-                    .send()
-                    .await
-                    .map_err(|e| format!("RAGFlow retrieve failed: {e}"))?;
-                let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
-                Ok(json!({
-                    "content": [{ "type": "text", "text": serde_json::to_string_pretty(&body).unwrap_or_default() }],
-                    "structuredContent": body,
-                    "isError": false,
-                }))
-            }
-            ("fastGptKnowledge", _) => {
-                let q = args.get("query").and_then(Value::as_str).unwrap_or("");
-                let first = env
-                    .get("configs")
-                    .and_then(Value::as_array)
-                    .and_then(|a| a.first())
-                    .ok_or_else(|| "FastGPT knowledge config not configured".to_string())?;
-                let endpoint = first
-                    .get("endpoint")
-                    .and_then(Value::as_str)
-                    .unwrap_or("http://localhost:3000/api")
-                    .trim_end_matches('/');
-                let dataset_id = first.get("datasetId").and_then(Value::as_str).unwrap_or("");
-                let api_key = first.get("apiKey").and_then(Value::as_str).unwrap_or("");
-                let url = format!("{endpoint}/core/dataset/searchTest");
-                let resp = self
-                    .http_client(20)
-                    .post(&url)
-                    .bearer_auth(api_key)
-                    .json(&json!({ "datasetId": dataset_id, "text": q }))
-                    .send()
-                    .await
-                    .map_err(|e| format!("FastGPT retrieve failed: {e}"))?;
-                let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
-                Ok(json!({
-                    "content": [{ "type": "text", "text": serde_json::to_string_pretty(&body).unwrap_or_default() }],
-                    "structuredContent": body,
-                    "isError": false,
-                }))
+            ("difyKnowledge", "dify_retrieve")
+            | ("ragflowKnowledge", "ragflow_retrieve")
+            | ("fastGptKnowledge", "fastgpt_retrieve") => {
+                self.query_external_knowledge(server_name, &env, args).await
             }
             _ => {
                 let prompts = with_main_db(&self.storage, &self.main_db_handle, |conn| {
@@ -9190,6 +9216,67 @@ fn validate_schema_walk(val: &Value, depth: usize, nodes: &mut usize) -> Result<
 mod tests {
     use super::*;
     use crate::schema::open_main_db_handle;
+
+    #[tokio::test]
+    async fn external_knowledge_honors_enabled_sources_limits_and_service_errors() {
+        use axum::{Json, Router, http::StatusCode, routing::post};
+        let dir = tempfile::tempdir().unwrap();
+        let (_, _, service) = build_test_mcp(dir.path());
+        let app = Router::new()
+            .route(
+                "/datasets/ok/retrieve",
+                post(|Json(req): Json<Value>| async move {
+                    assert_eq!(req["retrieval_model"]["top_k"], 1);
+                    Json(json!({"records":[{"id":1},{"id":2}]}))
+                }),
+            )
+            .route(
+                "/api/v1/retrieval",
+                post(|| async { Json(json!({"code":1,"data":{"chunks":[]}})) }),
+            )
+            .route(
+                "/core/dataset/searchTest",
+                post(|| async { StatusCode::UNAUTHORIZED }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let env = json!({"configs":[
+            {"enabled":false,"description":"disabled"},
+            {"enabled":true,"description":"live","endpoint":format!("http://{address}"),
+                "apiKey":"fixture","datasetId":"ok","datasetIds":["ok"]}
+        ]});
+        let query = json!({"query":"test","topK":1});
+        let response = service
+            .query_external_knowledge("difyKnowledge", &env, &query)
+            .await
+            .unwrap();
+        assert_eq!(response["structuredContent"]["records"], json!([{"id":1}]));
+        assert!(
+            service
+                .query_external_knowledge(
+                    "difyKnowledge",
+                    &env,
+                    &json!({"query":"test","source":"disabled"})
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .query_external_knowledge("ragflowKnowledge", &env, &query)
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .query_external_knowledge("fastGptKnowledge", &env, &query)
+                .await
+                .unwrap_err()
+                .contains("401")
+        );
+        server.abort();
+    }
 
     #[test]
     fn search_hit_arrays_require_valid_urls_even_on_http_success() {

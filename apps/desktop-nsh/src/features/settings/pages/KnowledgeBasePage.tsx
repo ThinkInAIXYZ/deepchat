@@ -1,4 +1,4 @@
-import { Clipboard, effect, Scroll, signal, Text, View } from 'nsh'
+import { cleanup, Clipboard, effect, Scroll, signal, Text, View } from 'nsh'
 import { ModelType } from '@shared/model'
 import type {
   BuiltinKnowledgeConfig,
@@ -132,7 +132,7 @@ export function KnowledgeBasePage() {
 
   // Per-file busy tracking & live progress
   const pendingFileKeys = signal<string[]>([])
-  const fileProgressById = signal<Record<string, FileProgressState>>({})
+  const fileProgress = signal<Record<string, FileProgressState>>({})
   const fileActionErrors = signal<Record<string, string>>({})
   const expandedFileLists = signal<Record<string, boolean>>({})
 
@@ -145,8 +145,25 @@ export function KnowledgeBasePage() {
   let querySeq = 0
 
   let hydrated = false
-  let stopFileUpdated: (() => void) | null = null
-  let stopFileProgress: (() => void) | null = null
+  let refreshSeq = 0
+  let refreshTimer: ReturnType<typeof setTimeout> | null = null
+  let subscriptions: (() => void)[] = []
+
+  const resetQuery = () => {
+    ++querySeq
+    queryMatches.set([])
+    queryStatus.set('idle')
+    queryError.set(null)
+  }
+
+  const similarity = (distance: number) => {
+    const target = bases().find((kb) => kb.config.id === selectedQueryKbId())
+    const value =
+      target?.config.normalized === false
+        ? 1 / (1 + Math.exp(Math.sign(distance) * distance ** 2 * 0.04))
+        : 1 - Math.min(Math.max(distance, 0), 1)
+    return (value * 100).toFixed(2)
+  }
 
   const fileKey = (kbId: string, fileId: string) => `${kbId}::${fileId}`
 
@@ -245,82 +262,92 @@ export function KnowledgeBasePage() {
   }
 
   const refresh = async () => {
-    if (coreStatus().state !== 'ready') return
+    if (!hydrated || coreStatus().state !== 'ready') return
+    const request = ++refreshSeq
     try {
       const cfgs = await createConfigClient().getKnowledgeConfigs()
+      if (request !== refreshSeq) return
       const kbClient = createKnowledgeClient()
-      const next: KnowledgeBaseSummary[] = []
-      for (const cfg of cfgs) {
-        const files = await kbClient.listFiles(cfg.id).catch(() => [])
-        next.push({
-          config: cfg,
-          files: Array.isArray(files) ? files : []
-        })
-      }
-      bases.set(next)
-      loadError.set(null)
-
-      const currentTarget = selectedQueryKbId()
-      if (next.length === 0) {
-        selectedQueryKbId.set('')
-      } else if (!next.some((b) => b.config.id === currentTarget)) {
-        selectedQueryKbId.set(next[0].config.id)
-      }
-    } catch (error) {
-      loadError.set(error instanceof Error ? error.message : tr('common.error.requestFailed'))
-    }
-  }
-
-  const attachKnowledgeEvents = () => {
-    stopFileUpdated?.()
-    stopFileProgress?.()
-    const kbClient = createKnowledgeClient()
-    stopFileUpdated = kbClient.onFileUpdated((updatedFile) => {
-      bases.update((list) =>
-        list.map((kb) => {
-          const exists = kb.files.some((f) => f.id === updatedFile.id)
-          if (!exists) return kb
-          return {
-            ...kb,
-            files: kb.files.map((f) => (f.id === updatedFile.id ? updatedFile : f))
+      const errors: string[] = []
+      const next = await Promise.all(
+        cfgs.map(async (config) => {
+          try {
+            return { config, files: await kbClient.listFiles(config.id) }
+          } catch (error) {
+            errors.push(
+              `${config.description || config.id}: ${error instanceof Error ? error.message : String(error)}`
+            )
+            return { config, files: bases().find((kb) => kb.config.id === config.id)?.files ?? [] }
           }
         })
       )
-      if (updatedFile.status !== 'processing') {
-        fileProgressById.update((prev) => {
-          if (!(updatedFile.id in prev)) return prev
-          const next = { ...prev }
-          delete next[updatedFile.id]
-          return next
-        })
+      if (request !== refreshSeq) return
+      bases.set(next)
+      loadError.set(errors.join(' · ') || null)
+      if (!next.some((b) => b.config.id === selectedQueryKbId())) {
+        resetQuery()
+        selectedQueryKbId.set(next[0]?.config.id ?? '')
       }
-    })
-    stopFileProgress = kbClient.onFileProgress((progress) => {
-      fileProgressById.update((prev) => ({
-        ...prev,
-        [progress.fileId]: {
-          completed: progress.completed,
-          error: progress.error,
-          total: progress.total
-        }
-      }))
-    })
+      const running = new Set(
+        next.flatMap((kb) =>
+          kb.files
+            .filter((file) => file.status === 'processing')
+            .map((file) => fileKey(kb.config.id, file.id))
+        )
+      )
+      fileProgress.update((prev) =>
+        Object.fromEntries(Object.entries(prev).filter(([key]) => running.has(key)))
+      )
+    } catch (error) {
+      if (request === refreshSeq)
+        loadError.set(error instanceof Error ? error.message : tr('common.error.requestFailed'))
+    }
   }
+
+  // Events may arrive after a newer mutation. Coalesce them and read the committed rows.
+  const refreshAfterChange = ({ knowledgeBaseId }: { knowledgeBaseId?: string }) => {
+    if (!hydrated) return
+    if (!knowledgeBaseId || selectedQueryKbId() === knowledgeBaseId) resetQuery()
+    ++refreshSeq
+    if (refreshTimer !== null) return
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null
+      void refresh()
+    }, 40)
+  }
+
+  const detach = () => {
+    hydrated = false
+    ++refreshSeq
+    ++querySeq
+    if (refreshTimer !== null) clearTimeout(refreshTimer)
+    refreshTimer = null
+    subscriptions.forEach((stop) => stop())
+    subscriptions = []
+  }
+  cleanup(detach)
 
   effect(() => {
     const ready = coreStatus().state === 'ready'
     if (ready && !hydrated) {
       hydrated = true
       queueMicrotask(() => {
-        attachKnowledgeEvents()
+        if (!hydrated || subscriptions.length) return
+        const kbClient = createKnowledgeClient()
+        subscriptions = [
+          kbClient.onChanged(refreshAfterChange),
+          kbClient.onFileUpdated(refreshAfterChange),
+          kbClient.onFileProgress((progress) => {
+            if (!progress.knowledgeBaseId) return
+            const key = fileKey(progress.knowledgeBaseId, progress.fileId)
+            fileProgress.update((prev) => ({ ...prev, [key]: progress }))
+          })
+        ]
         void Promise.all([refresh(), loadSpecializedModels()])
       })
-    } else if (!ready) {
-      hydrated = false
-      stopFileUpdated?.()
-      stopFileUpdated = null
-      stopFileProgress?.()
-      stopFileProgress = null
+    } else if (!ready && hydrated) {
+      detach()
+      queueMicrotask(resetQuery)
     }
   })
 
@@ -370,10 +397,18 @@ export function KnowledgeBasePage() {
       title: b.config.description || b.config.id
     }))
 
-  const persistConfigs = async (configs: BuiltinKnowledgeConfig[]) => {
+  const persistConfigs = async (
+    configs: BuiltinKnowledgeConfig[],
+    expected: BuiltinKnowledgeConfig[],
+    removeId?: string
+  ) => {
     if (coreStatus().state === 'ready') {
-      await createConfigClient().setKnowledgeConfigs(configs)
-      await refresh()
+      try {
+        await createConfigClient().setKnowledgeConfigs(configs, expected, removeId)
+        resetQuery()
+      } finally {
+        await refresh()
+      }
     } else if (offlinePreviewMode()) {
       const existingById = new Map(bases().map((b) => [b.config.id, b.files]))
       bases.set(configs.map((cfg) => ({ config: cfg, files: existingById.get(cfg.id) ?? [] })))
@@ -525,7 +560,7 @@ export function KnowledgeBasePage() {
     let manualDimensions: number | null = null
     if (!isEditing && !draftAutoDetectDims()) {
       const parsedDims = parseStrictNonNegativeInt(draftDimensions())
-      if (parsedDims === null || parsedDims < 1) {
+      if (parsedDims === null || parsedDims < 1 || parsedDims > 65536) {
         return {
           error: tr('settings.knowledgeBase.dimensionsHelper'),
           chunkSize,
@@ -589,6 +624,7 @@ export function KnowledgeBasePage() {
           if (
             detected.errorMsg ||
             !Number.isFinite(detected.data.dimensions) ||
+            detected.data.dimensions > 65536 ||
             detected.data.dimensions <= 0
           ) {
             throw new Error(
@@ -614,7 +650,7 @@ export function KnowledgeBasePage() {
         nextConfigs = [...existingConfigs, created]
       }
 
-      await persistConfigs(nextConfigs)
+      await persistConfigs(nextConfigs, existingConfigs)
       configDialogOpen.set(false)
       editingKbId.set(null)
       pushToast({
@@ -643,7 +679,11 @@ export function KnowledgeBasePage() {
       const remaining = bases()
         .filter((item) => item.config.id !== target.id)
         .map((item) => item.config)
-      await persistConfigs(remaining)
+      await persistConfigs(
+        remaining,
+        bases().map((item) => item.config),
+        target.id
+      )
       pendingRemoveKb.set(null)
       pushToast({
         title: tr('common.delete'),
@@ -665,7 +705,7 @@ export function KnowledgeBasePage() {
     const previous = bases().map((b) => b.config)
     const updated = previous.map((cfg) => (cfg.id === kbId ? { ...cfg, enabled } : cfg))
     try {
-      await persistConfigs(updated)
+      await persistConfigs(updated, previous)
     } catch (error) {
       pushToast({
         title: tr('common.error.operationFailed'),
@@ -689,11 +729,19 @@ export function KnowledgeBasePage() {
       if (!picked.canceled && picked.filePaths.length > 0) {
         const kbClient = createKnowledgeClient()
         for (const path of picked.filePaths) {
-          const res = await kbClient.addFile(kbId, path)
-          if (res.error) {
+          try {
+            const result = await kbClient.addFile(kbId, path)
+            if (result.error || result.data?.status === 'error') {
+              throw new Error(
+                result.error ||
+                  result.data?.metadata.errorReason ||
+                  tr('settings.knowledgeBase.uploadError')
+              )
+            }
+          } catch (error) {
             pushToast({
               title: tr('settings.knowledgeBase.uploadError'),
-              description: res.error,
+              description: `${path}: ${error instanceof Error ? error.message : String(error)}`,
               tone: 'error'
             })
           }
@@ -724,6 +772,7 @@ export function KnowledgeBasePage() {
         throw new Error(tr('common.error.operationFailed'))
       }
       pendingDeleteFile.set(null)
+      if (target.kbId === selectedQueryKbId()) resetQuery()
       fileActionErrors.update((prev) => {
         const next = { ...prev }
         delete next[key]
@@ -760,29 +809,19 @@ export function KnowledgeBasePage() {
         throw new Error(tr('common.error.requestFailed'))
       }
       const result = await createKnowledgeClient().reAddFile(target.kbId, target.fileId)
-      if (result.error) {
-        throw new Error(result.error)
+      if (result.error || result.data?.status === 'error') {
+        throw new Error(
+          result.error ||
+            result.data?.metadata.errorReason ||
+            tr('settings.knowledgeBase.uploadError')
+        )
       }
       fileActionErrors.update((prev) => {
         const next = { ...prev }
         delete next[key]
         return next
       })
-      if (result.data) {
-        const nextFile = result.data
-        bases.update((list) =>
-          list.map((kb) =>
-            kb.config.id === target.kbId
-              ? {
-                  ...kb,
-                  files: kb.files.map((f) => (f.id === target.fileId ? nextFile : f))
-                }
-              : kb
-          )
-        )
-      } else {
-        await refresh()
-      }
+      if (target.kbId === selectedQueryKbId()) resetQuery()
       pushToast({
         title: tr('settings.knowledgeBase.reAdd'),
         description: target.fileName,
@@ -798,10 +837,12 @@ export function KnowledgeBasePage() {
       })
     } finally {
       setFilePending(target.kbId, target.fileId, false)
+      await refresh()
     }
   }
 
   const runTestSearch = async () => {
+    resetQuery()
     const targetId = selectedQueryKbId()
     const q = queryText().trim()
     if (bases().length === 0 || !targetId) {
@@ -825,7 +866,7 @@ export function KnowledgeBasePage() {
       return
     }
 
-    const reqId = ++querySeq
+    const reqId = querySeq
     queryStatus.set('loading')
     queryError.set(null)
     try {
@@ -919,7 +960,7 @@ export function KnowledgeBasePage() {
                     <Each of={visibleFiles()}>
                       {(file) => {
                         const pending = () => isFilePending(kbId(), file().id)
-                        const progress = () => fileProgressById()[file().id]
+                        const progress = () => fileProgress()[fileKey(kbId(), file().id)]
                         const actionErr = () => fileActionErrors()[fileKey(kbId(), file().id)]
                         const errorReason = () => file().metadata?.errorReason || actionErr()
                         return (
@@ -1092,9 +1133,7 @@ export function KnowledgeBasePage() {
             onChange={(val) => {
               if (val) {
                 selectedQueryKbId.set(val)
-                queryMatches.set([])
-                queryStatus.set('idle')
-                queryError.set(null)
+                resetQuery()
               }
             }}
           />
@@ -1107,7 +1146,7 @@ export function KnowledgeBasePage() {
               placeholder={tr('settings.knowledgeBase.searchKnowledgePlaceholder')}
               onChange={(v) => {
                 queryText.set(v)
-                queryError.set(null)
+                resetQuery()
               }}
               onSubmit={() => void runTestSearch()}
             />
@@ -1137,7 +1176,7 @@ export function KnowledgeBasePage() {
                   <View class="rounded-md border border-border bg-background p-2.5 gap-1.5">
                     <View class="flex-row items-center justify-between gap-2">
                       <Badge
-                        label={`${tr('settings.deepchatAgents.memoryManager.lifecycle.recall.similarity')}: ${(hit().distance * 100).toFixed(2)}%`}
+                        label={`${tr('settings.deepchatAgents.memoryManager.lifecycle.recall.similarity')}: ${similarity(hit().distance)}%`}
                         variant="secondary"
                       />
                       <Button

@@ -511,8 +511,14 @@ export function createConfigClient(bridge: DeepchatBridge = getDeepchatBridge())
     return result.configs as unknown as BuiltinKnowledgeConfig[]
   }
 
-  async function setKnowledgeConfigs(configs: BuiltinKnowledgeConfig[]) {
+  async function setKnowledgeConfigs(
+    configs: BuiltinKnowledgeConfig[],
+    expected?: BuiltinKnowledgeConfig[],
+    removeId?: string
+  ) {
     const result = await bridge.invoke(routes.configSetKnowledgeConfigsRoute.name, {
+      ...(expected ? { expectedConfigs: toPlainKnowledgeConfigs(expected) } : {}),
+      ...(removeId ? { removeId } : {}),
       configs: toPlainKnowledgeConfigs(configs)
     })
     return result.configs as unknown as BuiltinKnowledgeConfig[]

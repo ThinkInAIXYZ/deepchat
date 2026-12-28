@@ -140,6 +140,45 @@ test('boots live Rust DeepChatCore with full Zod parity, core workflows, and sec
     const existsRes = await bridge.invoke('project.pathExists', { path: wsPath })
     expect(existsRes.exists).toBe(true)
 
+    // Exercise the knowledge contracts against the isolated live core without a remote provider.
+    const kb = { knowledgeBaseId: 'live-kb' }
+    await bridge.invoke('workspace.register', { workspacePath: userDataDir })
+    const filePath = `${userDataDir}/knowledge.txt`
+    await bridge.invoke('workspace.writeFile', {
+      path: filePath,
+      content: 'DeepChat index fixture'
+    })
+    await bridge.invoke('knowledge.pauseAllRunningTasks', kb)
+    const added = await bridge.invoke('knowledge.addFile', { ...kb, filePath })
+    expect(added.result.data?.status).toBe('paused')
+    await bridge.invoke('knowledge.resumeAllPausedTasks', kb)
+    const search = { ...kb, query: 'DeepChat index fixture' }
+    const indexed = await bridge.invoke('knowledge.similarityQuery', search)
+    expect(indexed.results[0]?.metadata.content).toBe(search.query)
+    await bridge.invoke('knowledge.deleteFile', { ...kb, fileId: added.result.data!.id })
+    expect((await bridge.invoke('knowledge.similarityQuery', search)).results).toEqual([])
+
+    const configs = [
+      {
+        id: kb.knowledgeBaseId,
+        description: 'Live KB',
+        enabled: true,
+        embedding: { providerId: 'missing-provider', modelId: 'fixture' },
+        dimensions: 128,
+        normalized: true,
+        fragmentsNumber: 2
+      }
+    ]
+    await bridge.invoke('config.setKnowledgeConfigs', { configs, expectedConfigs: [] })
+    const failedImport = await bridge.invoke('knowledge.addFile', { ...kb, filePath })
+    expect(failedImport.result.data?.status).toBe('error')
+    await bridge.invoke('config.setKnowledgeConfigs', {
+      configs: [],
+      expectedConfigs: configs,
+      removeId: kb.knowledgeBaseId
+    })
+    expect((await bridge.invoke('knowledge.listFiles', kb)).files).toEqual([])
+
     // 4. Sessions CRUD + draft + generationSettings + tapeInspector + fork + export + search
     const draft = await bridge.invoke('sessions.createDraft', {
       agentId: 'deepchat',

@@ -42,7 +42,11 @@ import {
   contextMenuTranslateRequestedEvent
 } from './events/context-menu.events'
 import { dialogRequestedEvent } from './events/dialog.events'
-import { knowledgeFileProgressEvent, knowledgeFileUpdatedEvent } from './events/knowledge.events'
+import {
+  knowledgeChangedEvent,
+  knowledgeFileProgressEvent,
+  knowledgeFileUpdatedEvent
+} from './events/knowledge.events'
 import { memoryUpdatedEvent } from './events/memory.events'
 import {
   configCustomPromptsChangedEvent,
@@ -258,6 +262,7 @@ export const DEEPCHAT_EVENT_CATALOG = {
   [providersRateLimitRequestExecutedEvent.name]: providersRateLimitRequestExecutedEvent,
   [providersAcpDebugEvent.name]: providersAcpDebugEvent,
   [providersOllamaPullProgressEvent.name]: providersOllamaPullProgressEvent,
+  [knowledgeChangedEvent.name]: knowledgeChangedEvent,
   [knowledgeFileUpdatedEvent.name]: knowledgeFileUpdatedEvent,
   [knowledgeFileProgressEvent.name]: knowledgeFileProgressEvent,
   [memoryUpdatedEvent.name]: memoryUpdatedEvent,

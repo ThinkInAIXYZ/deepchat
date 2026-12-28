@@ -89,14 +89,21 @@ export function createKnowledgeClient(bridge: DeepchatBridge = getDeepchatBridge
     return result.resumed
   }
 
-  function onFileUpdated(listener: (file: KnowledgeFileMessage) => void): () => void {
+  function onChanged(listener: (event: { knowledgeBaseId?: string }) => void): () => void {
+    return bridge.on(events.knowledgeChangedEvent.name, listener)
+  }
+
+  function onFileUpdated(
+    listener: (file: KnowledgeFileMessage & { knowledgeBaseId?: string }) => void
+  ): () => void {
     return bridge.on(events.knowledgeFileUpdatedEvent.name, (payload) => {
-      listener(payload as KnowledgeFileMessage)
+      listener(payload)
     })
   }
 
   function onFileProgress(
     listener: (progress: {
+      knowledgeBaseId?: string
       fileId: string
       completed: number
       error: number
@@ -119,6 +126,7 @@ export function createKnowledgeClient(bridge: DeepchatBridge = getDeepchatBridge
     reAddFile,
     pauseAllRunningTasks,
     resumeAllPausedTasks,
+    onChanged,
     onFileUpdated,
     onFileProgress
   }

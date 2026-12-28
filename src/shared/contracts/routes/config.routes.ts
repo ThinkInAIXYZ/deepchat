@@ -849,6 +849,8 @@ export const configGetKnowledgeConfigsRoute = defineRouteContract({
 export const configSetKnowledgeConfigsRoute = defineRouteContract({
   name: 'config.setKnowledgeConfigs',
   input: z.object({
+    expectedConfigs: z.array(BuiltinKnowledgeConfigSchema).optional(),
+    removeId: z.string().min(1).optional(),
     configs: z.array(BuiltinKnowledgeConfigSchema)
   }),
   output: z.object({
