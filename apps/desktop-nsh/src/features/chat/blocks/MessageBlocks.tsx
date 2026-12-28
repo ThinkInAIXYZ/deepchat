@@ -807,6 +807,14 @@ const ERROR_I18N_KEY_RE =
 function formatLocalizedErrorMessage(raw: string): string {
   const trimmed = raw.trim()
   if (!trimmed) return raw
+  // Match only the native stream diagnostics. Keep the original reason in the transcript.
+  switch (trimmed) {
+    case 'Provider stream ended without a terminal event':
+    case 'Anthropic stream ended without message_stop':
+    case 'Provider stream ended with an unfinished tool call':
+    case 'Provider truncated a tool call':
+      return tr('common.error.sessionInterrupted')
+  }
   // Only translate known dot-separated i18n key namespaces (e.g. `common.error.sessionInterrupted`);
   // preserve arbitrary upstream provider error text and domains verbatim without i18n warnings (Q03).
   if (ERROR_I18N_KEY_RE.test(trimmed)) {
