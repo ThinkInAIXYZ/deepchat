@@ -1,4 +1,9 @@
-import { parsePermissionReply, permissionReplyCode } from './interaction'
+import {
+  parsePermissionReply,
+  parseQuestionBatchReply,
+  permissionReplyCode,
+  questionBatchRetryHint
+} from './interaction'
 import type { ToolInteractionResponse } from '@shared/types/agent-interface'
 import type {
   RemotePendingInteraction,
@@ -64,16 +69,25 @@ const TELEGRAM_PENDING_ALLOWED_COMMANDS = new Set(['start', 'help', 'status', 'o
 export class RemoteCommandRouter {
   constructor(private readonly deps: RemoteCommandRouterDeps) {}
 
-  async handleMessage(event: TelegramInboundEvent): Promise<RemoteCommandRouteResult> {
+  /** `isCurrent` turns false when the channel disconnects while the event is being handled. */
+  async handleMessage(
+    event: TelegramInboundEvent,
+    isCurrent: () => boolean = () => true
+  ): Promise<RemoteCommandRouteResult> {
     if (event.kind === 'callback_query') {
       return await this.handleCallbackQuery(event)
     }
 
-    return await this.handleTextMessage(event)
+    return await this.handleTextMessage(event, isCurrent)
+  }
+
+  async isTurnRunning(endpointKey: string): Promise<boolean> {
+    return await this.deps.runner.isTurnRunning(endpointKey)
   }
 
   private async handleTextMessage(
-    message: TelegramInboundMessage
+    message: TelegramInboundMessage,
+    isCurrent: () => boolean
   ): Promise<RemoteCommandRouteResult> {
     const endpointKey = this.deps.bindingStore.getEndpointKey(message)
     const command = message.command?.name
@@ -165,7 +179,7 @@ export class RemoteCommandRouter {
         }
 
         case 'stop': {
-          const stopped = await this.deps.runner.stop(endpointKey)
+          const stopped = await this.deps.runner.stop(endpointKey, isCurrent)
           return {
             replies: [
               stopped ? 'Stopped the active generation.' : 'There is no active generation to stop.'
@@ -523,7 +537,7 @@ export class RemoteCommandRouter {
     const response = this.resolvePendingTextResponse(text, interaction)
     if (!response) {
       return {
-        replies: [this.formatPendingTextReplyHint(interaction)]
+        replies: [this.formatPendingTextReplyHint(interaction, text)]
       }
     }
 
@@ -887,6 +901,10 @@ export class RemoteCommandRouter {
       return null
     }
 
+    if (question.batch) {
+      return parseQuestionBatchReply(normalized, question.batch)
+    }
+
     if (!question.multiple) {
       const optionByIndex = Number.parseInt(normalized, 10)
       if (
@@ -941,9 +959,13 @@ export class RemoteCommandRouter {
     return 'Reply with your answer in a new message.'
   }
 
-  private formatPendingTextReplyHint(interaction: RemotePendingInteraction): string {
+  private formatPendingTextReplyHint(interaction: RemotePendingInteraction, text: string): string {
     if (interaction.type === 'permission') {
       return 'Use /pending to review the current request and its reply code.'
+    }
+
+    if (interaction.question?.batch) {
+      return questionBatchRetryHint(text, interaction.question.batch)
     }
 
     if (interaction.question?.multiple) {

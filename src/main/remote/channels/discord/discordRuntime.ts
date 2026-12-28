@@ -283,7 +283,7 @@ export class DiscordRuntime {
         if (!this.isCurrentRun(runId)) {
           return
         }
-        await this.deps.client.sendMessage(target.channelId, reply)
+        await this.sendChunkedText(target, reply, runId)
       }
 
       if (routed.conversation) {
@@ -310,7 +310,7 @@ export class DiscordRuntime {
       }
 
       if (parsed.kind === 'interaction') {
-        await this.safeRespondToInteraction(parsed, [DISCORD_INTERNAL_ERROR_REPLY])
+        await this.safeRespondToInteraction(parsed, [DISCORD_INTERNAL_ERROR_REPLY], runId)
         return
       }
 
@@ -335,25 +335,43 @@ export class DiscordRuntime {
     }
 
     if (routed.conversation) {
-      await this.safeRespondToInteraction(message, [
-        'Slash commands do not support free-form prompts. Send a regular message to chat with DeepChat.'
-      ])
+      await this.safeRespondToInteraction(
+        message,
+        [
+          'Slash commands do not support free-form prompts. Send a regular message to chat with DeepChat.'
+        ],
+        runId
+      )
       return
     }
 
     const replies = routed.replies.length > 0 ? routed.replies : ['Done.']
-    await this.safeRespondToInteraction(message, replies)
+    await this.safeRespondToInteraction(message, replies, runId)
+  }
+
+  private async sendChunkedText(
+    target: DiscordTransportTarget,
+    text: string,
+    runId: number
+  ): Promise<void> {
+    for (const chunk of chunkDiscordText(text)) {
+      if (!this.isCurrentRun(runId)) {
+        return
+      }
+      await this.deps.client.sendMessage(target.channelId, chunk)
+    }
   }
 
   private async safeRespondToInteraction(
     message: DiscordInboundMessage,
-    replies: string[]
+    replies: string[],
+    runId: number
   ): Promise<void> {
     if (!message.applicationId || !message.interactionToken) {
       return
     }
 
-    const [firstReply, ...restReplies] = replies
+    const [firstReply, ...restReplies] = replies.flatMap((reply) => chunkDiscordText(reply))
     await this.deps.client.editOriginalInteractionResponse(
       message.applicationId,
       message.interactionToken,
@@ -361,11 +379,29 @@ export class DiscordRuntime {
     )
 
     for (const reply of restReplies) {
-      await this.deps.client.sendInteractionFollowup(
-        message.applicationId,
-        message.interactionToken,
-        reply
-      )
+      if (!this.isCurrentRun(runId)) {
+        return
+      }
+      try {
+        await this.deps.client.sendInteractionFollowup(
+          message.applicationId,
+          message.interactionToken,
+          reply
+        )
+      } catch (error) {
+        // The caller would replace the first reply, which has arrived, with the error.
+        console.error('[DiscordRuntime] Failed to send interaction follow-up:', error)
+        if (this.isCurrentRun(runId)) {
+          await this.deps.client
+            .sendInteractionFollowup(
+              message.applicationId,
+              message.interactionToken,
+              DISCORD_INTERNAL_ERROR_REPLY
+            )
+            .catch(() => undefined)
+        }
+        return
+      }
     }
   }
 
@@ -407,10 +443,15 @@ export class DiscordRuntime {
             )
           }
 
-          await this.deps.client.sendMessage(
-            target.channelId,
-            buildFeishuPendingInteractionText(snapshot.pendingInteraction)
+          await this.sendChunkedText(
+            target,
+            buildFeishuPendingInteractionText(snapshot.pendingInteraction),
+            runId
           )
+          // A reconnected chat may already keep its own state under this key.
+          if (!this.isCurrentRun(runId)) {
+            return
+          }
           this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
           return
         }
@@ -430,6 +471,9 @@ export class DiscordRuntime {
               deliveryState,
               deliverySegments
             )
+          }
+          if (!this.isCurrentRun(runId)) {
+            return
           }
           this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
         } else if (finalText) {
@@ -512,6 +556,7 @@ export class DiscordRuntime {
       return state
     }
 
+    const runId = this.runId
     let nextState = state
     if (!isDeliveryStateCompatible(nextState, segments)) {
       this.deps.bindingStore.clearRemoteDeliveryState(endpointKey)
@@ -520,6 +565,9 @@ export class DiscordRuntime {
 
     const syncedSegments: DiscordRemoteDeliveryState['segments'] = []
     for (const [index, segment] of segments.entries()) {
+      if (!this.isCurrentRun(runId)) {
+        return nextState
+      }
       const syncedSegment = await this.syncDeliverySegment(
         target,
         nextState.segments[index] ?? null,
@@ -529,6 +577,9 @@ export class DiscordRuntime {
       syncedSegments.push(syncedSegment)
     }
 
+    if (!this.isCurrentRun(runId)) {
+      return nextState
+    }
     return this.rememberDeliveryState(endpointKey, {
       sourceMessageId: nextState.sourceMessageId,
       segments: syncedSegments

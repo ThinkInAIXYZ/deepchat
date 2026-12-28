@@ -8,9 +8,10 @@ import type {
   KnowledgeFilePort
 } from '@/knowledge/ports'
 import { KnowledgeTaskQueue } from '@/knowledge/taskQueue'
+import { PDF_PAGE_SEPARATOR } from '@/utils/strings'
 
 function createStore(
-  options: { content?: string; chunkSize?: number; chunkOverlap?: number } = {}
+  options: { content?: string; mimeType?: string; chunkSize?: number; chunkOverlap?: number } = {}
 ) {
   const files = new Map<string, KnowledgeFileMessage>()
   const saveFile = async (file: KnowledgeFileMessage) => {
@@ -38,7 +39,7 @@ function createStore(
     getEmbeddings: vi.fn<KnowledgeEmbeddingPort['getEmbeddings']>(async () => [[0.1, 0.2]])
   }
   const filePort = {
-    getMimeType: async () => 'text/markdown',
+    getMimeType: async () => options.mimeType ?? 'text/markdown',
     prepareFileCompletely: async () => ({
       name: 'notes.md',
       content: options.content ?? 'A short note.',
@@ -97,6 +98,59 @@ describe('KnowledgeBase file processing', () => {
       expect(finalProgress.completed).toBe(finalProgress.total - 1)
     } finally {
       partial.taskQueue.destroy()
+    }
+  })
+
+  it.each([
+    { name: 'is empty', content: '' },
+    { name: 'has only whitespace', content: ' \n\t\n' },
+    { name: 'has only characters that are not indexed', content: '#\n\\' },
+    {
+      name: 'is a scanned PDF',
+      mimeType: 'application/pdf',
+      content: PDF_PAGE_SEPARATOR.repeat(2)
+    },
+    {
+      name: 'is a PDF with only characters that are not indexed',
+      mimeType: 'application/pdf',
+      content: ['#', '', ' \\ '].join(PDF_PAGE_SEPARATOR)
+    }
+  ])('reports a file as failed when it $name', async ({ name: _name, ...options }) => {
+    const empty = createStore(options)
+    try {
+      const { database, events, store } = empty
+      const { data: file } = await store.addFile('/tmp/notes.md')
+
+      await vi.waitFor(() => expect(events.publishFileUpdated).toHaveBeenCalled())
+      const saved = await store.queryFile(file!.id)
+      expect(saved?.status).toBe('error')
+      expect(saved?.metadata.errorReason).toBeTruthy()
+      expect(events.publishFileUpdated).toHaveBeenLastCalledWith(saved)
+      expect(database.insertChunks).not.toHaveBeenCalled()
+    } finally {
+      empty.taskQueue.destroy()
+    }
+  })
+
+  it.each([
+    {
+      name: 'a PDF with text',
+      mimeType: 'application/pdf',
+      content: ['First', '', 'Last'].join(PDF_PAGE_SEPARATOR)
+    },
+    { name: 'another file', mimeType: 'text/markdown', content: PDF_PAGE_SEPARATOR }
+  ])('indexes the page separators of $name', async ({ name: _name, ...options }) => {
+    const { database, store, taskQueue } = createStore(options)
+    try {
+      await store.addFile('/tmp/notes.md')
+
+      await vi.waitFor(() =>
+        expect(database.insertChunks).toHaveBeenCalledWith([
+          expect.objectContaining({ content: options.content.trim() })
+        ])
+      )
+    } finally {
+      taskQueue.destroy()
     }
   })
 
