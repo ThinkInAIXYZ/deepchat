@@ -106,6 +106,7 @@ const API_KEY_REQUIRED_PRESET_IDS: &[&str] = &[
     "scenepond",
     "droprouter",
     "voight",
+    "haryai",
     "sidehop",
     "cysuo",
     "assetfeed",
@@ -182,6 +183,7 @@ const NO_EMBEDDING_PRESET_IDS: &[&str] = &[
     "scenepond",
     "droprouter",
     "voight",
+    "haryai",
     "sidehop",
     "cysuo",
     "genmagic",
@@ -217,6 +219,7 @@ const DEFAULT_BASE_URL_FALLBACKS: &[(&str, &str)] = &[
     ("scenepond", "https://open.scenepond.ai/v1"),
     ("droprouter", "https://droprouter.com/v1"),
     ("voight", "https://gateway.voight.xyz/v1"),
+    ("haryai", "https://api.haryai.com/v1"),
     ("sidehop", "https://api.sidehop.com/v1"),
     ("assetfeed", "https://api.assetfeed.com/api/v1/models"),
     ("tokenflux", TOKENFLUX_DEFAULT_BASE_URL),
@@ -501,6 +504,7 @@ const BUILTIN_PROVIDER_PRESETS: &[BuiltinProviderPreset] = &[
     preset("scenepond", "Scenepond", "openai-completions", "https://open.scenepond.ai/v1", "https://open.scenepond.ai", "https://open.scenepond.ai/keys", "https://open.scenepond.ai/docs", "https://open.scenepond.ai/models", "https://open.scenepond.ai/v1"),
     preset("droprouter", "DropRouter", "openai-completions", "https://droprouter.com/v1", "https://droprouter.com", "https://droprouter.com/#api-keys", "https://droprouter.com/docs", "https://droprouter.com/models", "https://droprouter.com/v1"),
     preset("voight", "Voight", "openai-completions", "https://gateway.voight.xyz/v1", "https://voight.xyz", "https://dashboard.voight.xyz/keys", "https://docs.voight.xyz/gateway/quickstart", "https://voight.xyz/models", "https://gateway.voight.xyz/v1"),
+    preset("haryai", "HaryAI", "openai-completions", "https://api.haryai.com/v1", "https://haryai.com/en", "https://haryai.com/en/dashboard", "https://haryai.com/en/docs/api", "https://haryai.com/en/pricing", "https://api.haryai.com/v1"),
     preset("sidehop", "Sidehop", "openai-completions", "https://api.sidehop.com/v1", "https://sidehop.com", "https://sidehop.com/dashboard/keys/", "https://sidehop.com/docs/", "https://sidehop.com/models/", "https://api.sidehop.com/v1"),
     preset("cysuo", "Cysuo", "openai-completions", "https://api.cysuo.com/v1", "https://cysuo.com", "https://cysuo.com/docs/userguide/apikey", "https://cysuo.com/docs/api-reference/guide", "https://cysuo.com/model-market", "https://api.cysuo.com/v1"),
     preset("assetfeed", "AssetFeed", "openai-completions", "https://api.assetfeed.com/api/v1/models", "https://assetfeed.com", "https://assetfeed.com/api-keys", "https://assetfeed.com/models/embeddings/api", "https://assetfeed.com/models", "https://api.assetfeed.com/api/v1/models"),
@@ -4210,6 +4214,29 @@ impl ProviderCatalogService {
                 .map(str::trim)
                 .unwrap_or("");
             if model_id.is_empty() || seen.contains(model_id) {
+                continue;
+            }
+            if pid_lower == "haryai" {
+                if item["model_type"] != "text" {
+                    continue;
+                }
+                seen.insert(model_id.to_string());
+                let name = item["display_name"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(model_id);
+                let mut entry = json!({
+                    "id": model_id, "name": name, "providerId": provider_id,
+                    "type": "chat", "group": "default", "isCustom": false,
+                });
+                if let Some(ctx) = positive_u64(item.get("contextTokens")) {
+                    entry["contextLength"] = json!(ctx);
+                }
+                if let Some(vision) = item["readsImages"].as_bool() {
+                    entry["vision"] = json!(vision);
+                }
+                out.push(entry);
                 continue;
             }
             if pid_lower == "litellm" && model_id.contains('*') {
@@ -10818,13 +10845,13 @@ mod tests {
     }
 
     #[test]
-    fn synced_builtin_presets_have_139_active_and_exclude_defunct() {
+    fn synced_builtin_presets_have_140_active_and_exclude_defunct() {
         let tmp = tempfile::tempdir().unwrap();
         let svc = make_test_provider_service(tmp.path());
         let providers = svc.list_providers_raw().unwrap();
 
-        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 139);
-        assert_eq!(providers.len(), 139);
+        assert_eq!(BUILTIN_PROVIDER_PRESETS.len(), 140);
+        assert_eq!(providers.len(), 140);
 
         let mut seen = HashSet::new();
         for p in &providers {
@@ -10906,11 +10933,11 @@ mod tests {
 
         let martllm = providers.iter().find(|p| p.id == "uberllm").unwrap();
         assert_eq!(martllm.name, "MartLLM");
-        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 85);
-        assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 65);
+        assert_eq!(API_KEY_REQUIRED_PRESET_IDS.len(), 86);
+        assert_eq!(NO_EMBEDDING_PRESET_IDS.len(), 66);
         assert_eq!(GENERATE_TEXT_CHECK_PROVIDERS.len(), 35);
         assert_eq!(PROVIDER_DB_BACKED_PROVIDERS.len(), 19);
-        assert_eq!(DEFAULT_BASE_URL_FALLBACKS.len(), 22);
+        assert_eq!(DEFAULT_BASE_URL_FALLBACKS.len(), 23);
     }
 
     #[test]
@@ -11075,6 +11102,65 @@ mod tests {
         assert_eq!(amux.len(), 2);
         assert_eq!(amux[0]["name"], "Amux Chat");
         assert_eq!(amux[1]["type"], "embedding");
+    }
+
+    #[tokio::test]
+    async fn haryai_checks_authenticated_catalog_and_imports_text_models() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/v1/models",
+            get(|headers: HeaderMap| async move {
+                if headers.get("authorization").and_then(|v| v.to_str().ok())
+                    == Some("Bearer test-key")
+                {
+                    (
+                        StatusCode::OK,
+                        r#"{"data":[{"id":"a","model_type":"text"}]}"#,
+                    )
+                } else {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        r#"{"error":{"message":"invalid key"}}"#,
+                    )
+                }
+            }),
+        );
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = make_test_provider_service(tmp.path());
+        let mut provider = svc
+            .list_providers_raw()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == "haryai")
+            .unwrap();
+        assert!(!provider.enable);
+        assert_eq!(provider.base_url, "https://api.haryai.com/v1");
+        provider.base_url = format!("http://{addr}/v1/");
+        provider.api_key = "test-key".into();
+        assert_eq!(
+            svc.test_connection_for_provider(&provider).await.unwrap()["isOk"],
+            true
+        );
+        provider.api_key = "invalid".into();
+        assert_eq!(
+            svc.test_connection_for_provider(&provider).await.unwrap()["isOk"],
+            false
+        );
+        srv.abort();
+
+        let models = svc.discover_models_from_payload(&provider, &json!({"data":[
+            {"id":"a","model_type":"image"}, {"id":"untyped"},
+            {"id":"a","model_type":"text","display_name":" Flash ","contextTokens":1048576,"readsImages":true},
+            {"id":"b","model_type":"text","readsImages":false}
+        ]})).unwrap();
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0]["name"], "Flash");
+        assert_eq!(models[0]["contextLength"], 1048576);
+        assert_eq!(models[0]["vision"], true);
+        assert_eq!(models[1]["name"], "b");
+        assert_eq!(models[1]["vision"], false);
     }
 
     #[tokio::test]

@@ -279,7 +279,7 @@ fn parse_delimited_rows(content: &str, delimiter: char) -> Vec<Vec<String>> {
         }
     };
 
-    let read_quoted_cell = |start: usize| -> Option<(String, usize)> {
+    let read_quoted_cell = |start: usize, delimiter: char| -> Option<(String, usize)> {
         let mut out = String::new();
         let mut idx = start;
         while idx < len {
@@ -311,6 +311,52 @@ fn parse_delimited_rows(content: &str, delimiter: char) -> Vec<Vec<String>> {
     };
 
     let mut i = 0;
+    let mut delimiter = delimiter;
+    if delimiter == ',' {
+        // Infer CSV only from the first nonempty record. Use the same quote rules as the parser.
+        let (mut commas, mut semicolons) = (0, 0);
+        let (mut has_text, mut field_start) = (false, true);
+        let mut cursor = 0;
+        while cursor < len.min(65_536) {
+            let ch = chars[cursor];
+            cursor += 1;
+            match ch {
+                '\n' | '\r' if has_text => break,
+                '\n' | '\r' => {
+                    i = cursor;
+                    (commas, semicolons) = (0, 0);
+                    field_start = true;
+                }
+                ',' | ';' => {
+                    if ch == ',' {
+                        commas += 1;
+                    } else {
+                        semicolons += 1;
+                    }
+                    field_start = true;
+                }
+                '"' if field_start => {
+                    if let Some((value, end)) =
+                        read_quoted_cell(cursor, ',').or_else(|| read_quoted_cell(cursor, ';'))
+                    {
+                        has_text |= !value.is_empty();
+                        cursor = end;
+                    } else {
+                        has_text = true;
+                    }
+                    field_start = false;
+                }
+                c if c.is_whitespace() => {}
+                _ => {
+                    has_text = true;
+                    field_start = false;
+                }
+            }
+        }
+        if semicolons > commas {
+            delimiter = ';';
+        }
+    }
     while i < len {
         let ch = chars[i];
         if ch == delimiter {
@@ -328,7 +374,7 @@ fn parse_delimited_rows(content: &str, delimiter: char) -> Vec<Vec<String>> {
                     cell.push(ch);
                 }
                 i += 1;
-            } else if let Some((val, next)) = read_quoted_cell(i + 1) {
+            } else if let Some((val, next)) = read_quoted_cell(i + 1, delimiter) {
                 cell = val;
                 quoted_cell = true;
                 blank = false;
@@ -4011,6 +4057,31 @@ mod tests {
         let utf32_doc = extract_document(&utf32_path).unwrap();
         assert_eq!(utf32_doc.format, "binary");
         assert!(utf32_doc.text.is_empty());
+    }
+
+    #[test]
+    fn csv_detects_unquoted_header_separators_only() {
+        for (input, expected) in [
+            (
+                "\u{feff},\"\"\r\n;;\n\"Preis, netto\";Menge\r\n1,5;2",
+                "| Preis, netto | Menge |",
+            ),
+            (
+                "Produkt;Preis;Notiz\nKaffee;4,50;\"heiß; frisch\"",
+                "| Kaffee | 4,50 | heiß; frisch |",
+            ),
+            ("Name,\"a;b;c\"\nx;y,2", "| x;y | 2 |"),
+            ("\n\"Na\"\"me;x\"\na;b", "| a;b |"),
+            ("A\"x,y,z\",B;C;D", "| A\"x | y | z\" | B;C;D |"),
+            ("A;B;C,\"D,E,F", "| A;B;C | \"D | E | F |"),
+            (" ;;\r\nName,Role\r\n;;,;", "| ;; | ; |"),
+        ] {
+            assert!(
+                extract_delimited_markdown(input, ',').contains(expected),
+                "{input}"
+            );
+        }
+        assert!(extract_delimited_markdown("a;b\tc", '\t').contains("| a;b | c |"));
     }
 
     #[test]

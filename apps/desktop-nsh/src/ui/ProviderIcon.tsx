@@ -43,6 +43,7 @@ import dimcodeColorIcon from '../../assets/llm-icons/dimcode.svg'
 import dory2MetalIcon from '../../assets/llm-icons/dory2-metal.svg'
 import doubaoColorIcon from '../../assets/llm-icons/doubao-color.svg'
 import voightIcon from '../../assets/llm-icons/voight.svg'
+import haryaiIcon from '../../assets/llm-icons/haryai.svg'
 import sidehopIcon from '../../assets/llm-icons/sidehop.svg'
 import droprouterIcon from '../../assets/llm-icons/droprouter.svg'
 import fireworksColorIcon from '../../assets/llm-icons/fireworks-color.svg'
@@ -354,6 +355,7 @@ const ICON_BY_KEY: Record<string, ProviderIconEntry> = {
   magpie: { src: magpieIcon },
   infer: { src: inferIcon, mono: true },
   scenepond: { src: scenepondIcon, mono: true },
+  haryai: { src: haryaiIcon },
   sidehop: { src: sidehopIcon },
   voight: { src: voightIcon, mono: true },
   droprouter: { src: droprouterIcon, mono: true }

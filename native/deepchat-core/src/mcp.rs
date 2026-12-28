@@ -48,6 +48,7 @@ const EXTERNAL_PRESET_NAMES: &[&str] = &[
     "feedmcp",
     "makersmcp",
     "claude-mem",
+    "studio-router",
     "magic-hour",
     "taskade",
     "questionpunk",
@@ -936,6 +937,23 @@ impl McpService {
                     "enabled": false,
                     "disable": false,
                     "type": "stdio",
+                }),
+            ),
+            (
+                "studio-router",
+                json!({
+                    "command": "",
+                    "args": [],
+                    "env": {},
+                    "descriptions": "Studio Router MCP: create videos, images and audio with models from multiple providers. No subscription, no markup on generations. Requires an API key from https://studiorouter.com/dashboard#keys. Set the Authorization header to Bearer YOUR_STUDIO_ROUTER_API_KEY. Creating media uses your prepaid Studio Router credit. Docs: https://studiorouter.com/docs",
+                    "icons": "🎬",
+                    "enabled": false,
+                    "disable": false,
+                    "type": "http",
+                    "baseUrl": "https://api.studiorouter.com/mcp",
+                    "customHeaders": {
+                        "Authorization": "Bearer YOUR_STUDIO_ROUTER_API_KEY"
+                    },
                 }),
             ),
             (
@@ -9243,6 +9261,14 @@ mod tests {
         assert_eq!(
             configs["magic-hour"]["customHeaders"]["Authorization"],
             "Bearer YOUR_MAGIC_HOUR_API_KEY"
+        );
+        assert_eq!(
+            configs["studio-router"]["baseUrl"],
+            "https://api.studiorouter.com/mcp"
+        );
+        assert_eq!(
+            configs["studio-router"]["customHeaders"]["Authorization"],
+            "Bearer YOUR_STUDIO_ROUTER_API_KEY"
         );
         assert_eq!(configs["taskade"]["baseUrl"], "https://www.taskade.com/mcp");
         assert_eq!(

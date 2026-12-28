@@ -488,7 +488,9 @@ impl RemoteControlService {
             _ => {
                 self.set_channel_runtime(channel, |st| {
                     st.state = "stopped".into();
-                    st.last_error = None;
+                    st.last_error = Some(format!(
+                        "{channel} message delivery is unavailable in this build"
+                    ));
                 });
             }
         }
@@ -515,9 +517,11 @@ impl RemoteControlService {
                 if let Ok(v) = r.json::<Value>().await {
                     let code = v.get("code").and_then(Value::as_i64).unwrap_or(-1);
                     if code == 0 {
+                        // Credential validation does not establish an event subscription.
                         self.set_channel_runtime("feishu", |st| {
-                            st.state = "running".into();
-                            st.last_error = None;
+                            st.state = "stopped".into();
+                            st.last_error =
+                                Some("Feishu message delivery is unavailable in this build".into());
                         });
                     } else {
                         let msg = v
@@ -793,23 +797,18 @@ impl RemoteControlService {
                                         .unwrap_or("")
                                         .to_string();
                                     if !assistant_id.is_empty() {
-                                        let reply_deadline = std::time::Instant::now() + Duration::from_secs(120);
-                                        while std::time::Instant::now() < reply_deadline && !cancel.is_cancelled() {
-                                            tokio::time::sleep(Duration::from_millis(400)).await;
-                                            if let Ok(msgs) = sessions.list_messages(&sid, 200) {
-                                                if let Some(m) = msgs.iter().find(|m| m["id"].as_str() == Some(assistant_id.as_str())) {
-                                                    let st = m["status"].as_str().unwrap_or("pending");
-                                                    if st == "sent" || st == "error" {
-                                                        let reply = extract_message_display_text(m);
-                                                        if !reply.trim().is_empty() {
-                                                            let safe: String = reply.chars().take(4000).collect();
-                                                            let _ = telegram_send_message(&client, &api_base, chat_id, thread_id, &safe).await;
-                                                        }
-                                                        break;
-                                                    }
-                                                }
+                                        // Long turns must not block polling or expire on an arbitrary timer.
+                                        let sessions = Arc::clone(&sessions);
+                                        let client = client.clone();
+                                        let api_base = api_base.clone();
+                                        let cancel = cancel.clone();
+                                        tokio::spawn(async move {
+                                            tokio::select! {
+                                                biased;
+                                                _ = cancel.cancelled() => {}
+                                                _ = telegram_deliver_reply(&sessions, &sid, &assistant_id, &client, &api_base, chat_id, thread_id) => {}
                                             }
-                                        }
+                                        });
                                     }
                                 }
                             }
@@ -1994,6 +1993,47 @@ impl RemoteControlService {
     }
 }
 
+async fn telegram_deliver_reply(
+    sessions: &SessionService,
+    sid: &str,
+    assistant_id: &str,
+    client: &reqwest::Client,
+    api_base: &str,
+    chat_id: i64,
+    thread_id: Option<i64>,
+) {
+    loop {
+        let active = sessions.has_active_run(sid);
+        let Ok(Some(message)) = sessions.get_message(assistant_id) else {
+            return;
+        };
+        if matches!(message["status"].as_str(), Some("sent" | "error")) {
+            let reply = extract_message_display_text(&message);
+            let mut remaining = reply.as_str();
+            while !remaining.trim().is_empty() {
+                let end = remaining
+                    .char_indices()
+                    .nth(4000)
+                    .map_or(remaining.len(), |(i, _)| i);
+                let (chunk, rest) = remaining.split_at(end);
+                if !chunk.trim().is_empty()
+                    && telegram_send_message(client, api_base, chat_id, thread_id, chunk)
+                        .await
+                        .is_err()
+                {
+                    return;
+                }
+                remaining = rest;
+            }
+            return;
+        }
+        if !active {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+}
+
 async fn telegram_send_message(
     client: &reqwest::Client,
     api_base: &str,
@@ -2030,7 +2070,11 @@ async fn telegram_send_message(
             .json(&plain_body)
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|e| e.without_url().to_string())?;
+    } else {
+        resp.error_for_status()
+            .map_err(|e| e.without_url().to_string())?;
     }
     Ok(())
 }

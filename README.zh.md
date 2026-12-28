@@ -648,6 +648,10 @@ DeepChat 可以通过聊天软件远程控制，让你离开桌面后也能继�
       <a href="https://voight.xyz">Voight</a>
     </td>
     <td>
+      <img src="./apps/desktop-nsh/assets/llm-icons/haryai.svg" width="50" height="50" alt="HaryAI Icon"><br/>
+      <a href="https://haryai.com/en">HaryAI</a>
+    </td>
+    <td>
       <img src="./apps/desktop-nsh/assets/llm-icons/sidehop.svg" width="50" height="50" alt="Sidehop Icon"><br/>
       <a href="https://sidehop.com">Sidehop</a>
     </td>
