@@ -555,6 +555,8 @@ it.each([
   ['malformed JSON', '{bad'],
   ['non-object array entry', '[null]'],
   ['object missing required block fields', '[{}]'],
+  ['unknown block type', '[{"type":"bogus","status":"loading","timestamp":1}]'],
+  ['unknown block status', '[{"type":"content","status":"bogus","timestamp":1}]'],
   [
     'mixed array with invalid entries',
     JSON.stringify([

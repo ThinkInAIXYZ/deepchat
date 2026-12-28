@@ -71,6 +71,25 @@ export function parseUserContent(rawContent: string): UserMessageContent | null 
   }
 }
 
+const blockTypes = new Set<string>([
+  'content',
+  'search',
+  'reasoning_content',
+  'plan',
+  'error',
+  'tool_call',
+  'action',
+  'image'
+] satisfies AssistantMessageBlock['type'][])
+const blockStatuses = new Set<string>([
+  'pending',
+  'success',
+  'error',
+  'loading',
+  'granted',
+  'denied'
+] satisfies AssistantMessageBlock['status'][])
+
 function isPersistableAssistantBlock(value: unknown): value is AssistantMessageBlock {
   if (!isPlainObject(value)) {
     return false
@@ -78,9 +97,9 @@ function isPersistableAssistantBlock(value: unknown): value is AssistantMessageB
 
   if (
     typeof value.type !== 'string' ||
-    value.type.trim().length === 0 ||
+    !blockTypes.has(value.type) ||
     typeof value.status !== 'string' ||
-    value.status.trim().length === 0
+    !blockStatuses.has(value.status)
   ) {
     return false
   }
