@@ -51,6 +51,7 @@ vi.mock('@/remote/channels/telegram/telegramPoller', () => ({
 vi.mock('@/remote/channels/telegram/telegramClient', () => ({
   TelegramClient: class MockTelegramClient {
     readonly setMyCommands = vi.fn().mockResolvedValue(undefined)
+    readonly close = vi.fn()
 
     constructor(_botToken: string) {
       telegramClientInstances.push(this)

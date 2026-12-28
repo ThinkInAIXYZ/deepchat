@@ -16,6 +16,7 @@ const clientInstances: Array<{
   setMyCommands: ReturnType<typeof vi.fn>
   sendMessage: ReturnType<typeof vi.fn>
   sendChatAction: ReturnType<typeof vi.fn>
+  close: ReturnType<typeof vi.fn>
 }> = []
 
 vi.mock('@/remote/channels/telegram/telegramPoller', () => ({
@@ -48,6 +49,7 @@ vi.mock('@/remote/channels/telegram/telegramClient', () => ({
     readonly setMyCommands = vi.fn().mockResolvedValue(undefined)
     readonly sendMessage = vi.fn().mockResolvedValue(101)
     readonly sendChatAction = vi.fn().mockResolvedValue(undefined)
+    readonly close = vi.fn()
 
     constructor(_botToken: string) {
       clientInstances.push(this)
@@ -162,5 +164,29 @@ describe('TelegramAdapter', () => {
     await expect(adapter.sendMessage('123:1abc', 'hello')).rejects.toThrow(
       'Invalid Telegram chat id "123:1abc".'
     )
+  })
+
+  it('closes the client when it disconnects', async () => {
+    const adapter = new TelegramAdapter(
+      {
+        channelId: 'default',
+        channelType: 'telegram',
+        agentId: 'deepchat',
+        channelConfig: { botToken: 'test-bot-token' },
+        configSignature: 'telegram:test'
+      },
+      {
+        bindingStore: {} as any,
+        createConversationRunner: () => ({}) as any,
+        registerTelegramCommands: async () => undefined
+      }
+    )
+    await adapter.connect()
+    expect(clientInstances[0].close).not.toHaveBeenCalled()
+
+    await adapter.disconnect()
+
+    expect(clientInstances[0].close).toHaveBeenCalledOnce()
+    expect(pollerInstances[0].stop).toHaveBeenCalledOnce()
   })
 })

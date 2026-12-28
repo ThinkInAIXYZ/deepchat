@@ -547,6 +547,9 @@ export class RemoteService {
       pairing: config.pairing
     }))
 
+    if (!normalized.remoteEnabled || currentRemoteConfig.botToken !== normalized.botToken) {
+      this.channelManager.getAdapter('telegram', DEFAULT_CHANNEL_ID)?.retire()
+    }
     await this.enqueueRuntimeOperation(async () => {
       await this.rebuildTelegramRuntime()
     })
@@ -1973,11 +1976,10 @@ export class RemoteService {
   }
 
   private buildTelegramAdapterSignature(settings: TelegramRemoteSettings): string {
+    // The runner reads session defaults from the binding store for each new turn.
     return JSON.stringify({
       botToken: settings.botToken.trim(),
-      remoteEnabled: settings.remoteEnabled,
-      defaultAgentId: settings.defaultAgentId.trim(),
-      defaultWorkdir: settings.defaultWorkdir.trim()
+      remoteEnabled: settings.remoteEnabled
     })
   }
 
