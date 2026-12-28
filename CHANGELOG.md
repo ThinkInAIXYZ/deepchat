@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.3.0-beta.0 (2026-12-28)
+- Moved the desktop app to NSH and the native Rust runtime. This beta includes chat, ACP agents, browser tools and scheduled tasks.
+- Added native messaging for Feishu/Lark, Discord, QQ Bot and Weixin iLink. Sign in again if an existing iLink account has no saved login token.
+- Scheduled jobs can send summaries or full results to paired Telegram, Feishu/Lark, Discord and iLink conversations. Check delivery results separately from the job status.
+
+- 桌面端迁移至 NSH 和 Rust 原生运行时，支持对话、ACP 智能体、浏览器工具和定时任务。
+- 接入飞书/Lark、Discord、QQ Bot 和微信 iLink 收发消息。旧版 iLink 账户如未保存登录凭据，请重新扫码登录。
+- 定时任务可向已配对的 Telegram、飞书/Lark、Discord 和微信 iLink 会话推送摘要或全文，投递结果与任务状态分开显示。
+
 ## v1.2.1-beta.10 (2026-12-28)
 - Improved automatic compaction in long chats. Custom thresholds now take effect, with 80 reserved for the system default.
 - Compaction can start earlier than the idle usage display suggests. When you send a message, DeepChat counts the new message and extra context and uses the provider’s last compatible usage report to refine the estimate.
