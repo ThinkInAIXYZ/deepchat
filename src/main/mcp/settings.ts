@@ -660,6 +660,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://api.martllm.com/mcp/connect'
+    },
+    healthVietnam: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'Do not send patient data. Tool inputs go to the Health Vietnam server. Search multilingual medical guides, explore the knowledge graph, and use clinical calculators and health quizzes. For reference only. Docs: https://github.com/healthvietnam/healthvietnam.com',
+      icons: '🩺',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://healthvietnam.com/mcp'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false
