@@ -3629,16 +3629,18 @@ impl AcpService {
                             sess.shutdown_child().await;
                             evict_dead = true;
                         } else {
-                            // Brief grace wait for final cancelled ack; if not received cleanly, reset process.
+                            // Agents may flush session state before acknowledging cancellation.
+                            // Bound the drain, but keep the same child when its response arrives.
+                            let grace = Duration::from_secs(3);
                             let drain_res =
-                                tokio::time::timeout(Duration::from_millis(400), async {
+                                tokio::time::timeout(grace, async {
                                     let LiveAcpSession { stdin, reader, .. } = &mut *sess;
                                     exchange_acp_rpc(
                                         stdin,
                                         reader,
                                         rpc_id,
-                                        Duration::from_millis(400),
-                                        None,
+                                        grace,
+                                        Some(&self.shutdown_token),
                                         &local_session_id,
                                         &remote_sid,
                                         &agent_id,
@@ -10376,6 +10378,7 @@ const supportsLoad = process.env.SUPPORTS_LOAD === '1';
 const log = (ev) => fs.appendFileSync(logPath, JSON.stringify({ pid: process.pid, ...ev }) + '\n');
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
 let counter = 0;
+let pending;
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on('line', (line) => {
@@ -10399,6 +10402,8 @@ rl.on('line', (line) => {
       params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'STALE_REPLAY' } } }
     });
     send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params.sessionId } });
+  } else if (msg.method === 'session/cancel' && pending) {
+    setTimeout(() => send({ jsonrpc: '2.0', id: pending, result: { stopReason: 'cancelled' } }), 750);
   } else if (msg.method === 'session/prompt') {
     const txt = msg.params?.prompt?.[0]?.text ?? '';
     send({
@@ -10409,6 +10414,10 @@ rl.on('line', (line) => {
         update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `${msg.params.sessionId}:${txt}` } }
       }
     });
+    if (txt === 'delayed-cancel') {
+      pending = msg.id;
+      return;
+    }
     send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
   }
 });
@@ -10521,6 +10530,27 @@ rl.on('line', (line) => {
                 .count(),
             2
         );
+
+        // A delayed acknowledgement must not lose history on agents without session/load.
+        let token = CancellationToken::new();
+        let mut request =
+            AcpSessionPromptRequest::new("sess-nl", "qa-noload", &wd, "delayed-cancel");
+        request.cancel = Some(token.clone());
+        request.on_chunk = Some(Arc::new(move |_| token.cancel()));
+        let cancelled = h.acp.run_acp_session_prompt(request).await.unwrap();
+        assert_eq!(cancelled.status, AcpPromptStatus::Cancelled);
+        let next = h
+            .acp
+            .run_acp_session_prompt(AcpSessionPromptRequest::new(
+                "sess-nl",
+                "qa-noload",
+                &wd,
+                "after",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(next.remote_session_id, nl2.remote_session_id);
+        assert!(next.resume_notice.is_none());
 
         h.acp.shutdown().await;
     }
