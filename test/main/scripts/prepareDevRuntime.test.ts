@@ -19,6 +19,8 @@ async function fixture() {
       version: 'pinned',
       sourceCommit: 'source'
     }),
+    'resources/dim-sdk/context-overflow.patch': 'patch',
+    'resources/dim-sdk/summary-overflow.patch': 'patch',
     'resources/dim-native-host-lock.json': '{}',
     'resources/runtime-versions.json': JSON.stringify({
       schemaVersion: 3,
