@@ -46,7 +46,9 @@ const findOpenFence = (text: string): OpenFence | null => {
 const findSplitIndex = (text: string, limit: number, splitAtSpaces: boolean): number => {
   const window = text.slice(0, limit)
   const index = Math.max(window.lastIndexOf('\n'), splitAtSpaces ? window.lastIndexOf(' ') : -1)
-  return index > Math.floor(limit * 0.55) ? index : limit
+  if (index > Math.floor(limit * 0.55)) return index
+  // An emoji can take two code units. A message that ends between them shows neither half.
+  return /[\uD800-\uDBFF]$/.test(window) && limit > 1 ? limit - 1 : limit
 }
 
 // Keeps the indentation of an opening fence, because it decides which line closes the block.
