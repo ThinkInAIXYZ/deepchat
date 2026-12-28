@@ -1187,6 +1187,7 @@ impl NativeLlmEngine {
         let mut finish_reason = String::new();
         let mut first_event_ms = None;
         let mut first_text_ms = None;
+        let mut message_stopped = false;
         let mut active_tool_blocks: HashMap<usize, ToolCallPayload> = HashMap::new();
         let mut tool_calls: Vec<ToolCallPayload> = Vec::new();
         let mut line_buf = ByteLineBuffer::default();
@@ -1210,6 +1211,7 @@ impl NativeLlmEngine {
                     &mut reasoning,
                     &mut usage,
                     &mut finish_reason,
+                    &mut message_stopped,
                     &mut active_tool_blocks,
                     &mut tool_calls,
                     on_chunk,
@@ -1226,10 +1228,19 @@ impl NativeLlmEngine {
                 &mut reasoning,
                 &mut usage,
                 &mut finish_reason,
+                &mut message_stopped,
                 &mut active_tool_blocks,
                 &mut tool_calls,
                 on_chunk,
             );
+        }
+        if !message_stopped
+            && !matches!(
+                finish_reason.as_str(),
+                "error" | "content_filter" | "incomplete"
+            )
+        {
+            return Err("Anthropic stream ended without message_stop".into());
         }
         if !active_tool_blocks.is_empty() {
             return Err("Provider stream ended with an unfinished tool call".into());
@@ -2811,6 +2822,7 @@ fn process_anthropic_sse_line<F: FnMut(LlmStreamChunk)>(
     reasoning: &mut String,
     usage: &mut TokenUsage,
     finish_reason: &mut String,
+    message_stopped: &mut bool,
     active_tool_blocks: &mut HashMap<usize, ToolCallPayload>,
     tool_calls: &mut Vec<ToolCallPayload>,
     on_chunk: &mut F,
@@ -2892,7 +2904,12 @@ fn process_anthropic_sse_line<F: FnMut(LlmStreamChunk)>(
                 tool_calls.push(tc);
             }
         }
-        "message_stop" if finish_reason.is_empty() => *finish_reason = "complete".into(),
+        "message_stop" => {
+            *message_stopped = true;
+            if finish_reason.is_empty() {
+                *finish_reason = "complete".into();
+            }
+        }
         "message_delta" => {
             if let Some(sr) = val
                 .get("delta")
@@ -3132,6 +3149,7 @@ mod tests {
                         &mut thought,
                         &mut usage,
                         &mut reason,
+                        &mut false,
                         &mut active,
                         &mut calls,
                         &mut emit,

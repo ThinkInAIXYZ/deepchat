@@ -2540,6 +2540,62 @@ rl.on('line', (line) => {
     }
 
     #[tokio::test]
+    async fn incomplete_provider_outputs_never_publish_tools_or_complete_summaries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = make_test_core(tmp.path());
+        let app = axum::Router::new()
+            .route("/v1/messages", post(|| async {
+                concat!(
+                    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"write\",\"input\":{}}}\n\n",
+                    "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n"
+                )
+            }))
+            .route("/api/chat", post(|| async {
+                r#"{"message":{"content":"partial recap"},"done":true,"done_reason":"length"}"#
+            }));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for kind in ["anthropic", "ollama"] {
+            let pid = format!("test-{kind}");
+            core.providers
+                .upsert_provider(
+                    &json!({
+                        "id":pid, "name":kind, "apiType":kind, "apiKey":"mock",
+                        "baseUrl":format!("http://{addr}"), "enable":true, "custom":true
+                    }),
+                    None,
+                )
+                .unwrap();
+            let params =
+                core.providers
+                    .resolve_effective_generation_params(&pid, "mock", &json!({}));
+            let mut published = false;
+            let result = core
+                .llm
+                .stream_chat(
+                    &pid,
+                    "mock",
+                    &[llm::ChatMessageInput::text("user", "hello")],
+                    &[],
+                    &params,
+                    tokio_util::sync::CancellationToken::new(),
+                    |chunk| published |= matches!(chunk, llm::LlmStreamChunk::ToolCall(_)),
+                )
+                .await;
+            assert!(!published);
+            if kind == "anthropic" {
+                assert!(result.err().unwrap().contains("message_stop"));
+            } else {
+                assert_eq!(result.unwrap().finish_reason, "max_tokens");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn conversation_stream_and_compaction_boundaries() {
         let tmp = tempfile::tempdir().unwrap();
         let (core, _) = make_test_core(tmp.path());
