@@ -841,7 +841,13 @@ export class FeishuRuntime {
         target,
         nextState.segments[index] ?? null,
         segment,
-        isStreaming && index === segments.length - 1
+        isStreaming && index === segments.length - 1,
+        // Saved after every message, so that a later failure does not send or edit it again.
+        (deliveredSegment) =>
+          this.rememberDeliveryState(endpointKey, {
+            sourceMessageId: nextState.sourceMessageId,
+            segments: [...syncedSegments, deliveredSegment, ...nextState.segments.slice(index + 1)]
+          })
       )
       syncedSegments.push(syncedSegment)
     }
@@ -856,7 +862,8 @@ export class FeishuRuntime {
     target: FeishuTransportTarget,
     existing: FeishuRemoteDeliveryState['segments'][number] | null,
     segment: RemoteDeliverySegment,
-    canGrow: boolean
+    canGrow: boolean,
+    onDelivered: (segment: FeishuRemoteDeliveryState['segments'][number]) => void
   ): Promise<FeishuRemoteDeliveryState['segments'][number]> {
     const normalized = segment.text.trim()
     const optimized = optimizeMarkdownForFeishu(normalized)
@@ -865,25 +872,22 @@ export class FeishuRuntime {
       ? deferPartialClosingFence(chunks, existing?.messageIds.length ?? 0)
       : chunks
 
-    if (!existing) {
-      const messageIds: Array<string | null> = []
-      for (const chunk of nextChunks) {
-        const messageId = await this.deps.client.sendMarkdown(target, chunk)
-        messageIds.push(messageId ?? null)
-      }
+    const describe = (
+      messageIds: Array<string | null>,
+      edits?: { count: number; editedAt: number }
+    ): FeishuRemoteDeliveryState['segments'][number] => ({
+      key: segment.key,
+      kind: segment.kind,
+      messageIds: [...messageIds],
+      lastText: normalized,
+      edits
+    })
 
-      return {
-        key: segment.key,
-        kind: segment.kind,
-        messageIds,
-        lastText: normalized
-      }
-    }
-
-    const previousChunks = existing.lastText
+    const previousChunks = existing?.lastText
       ? chunkFeishuText(optimizeMarkdownForFeishu(existing.lastText))
       : []
     if (
+      !existing ||
       nextChunks.length < existing.messageIds.length ||
       previousChunks.length < existing.messageIds.length ||
       previousChunks
@@ -894,14 +898,10 @@ export class FeishuRuntime {
       for (const chunk of nextChunks) {
         const messageId = await this.deps.client.sendMarkdown(target, chunk)
         messageIds.push(messageId ?? null)
+        onDelivered(describe(messageIds))
       }
 
-      return {
-        key: segment.key,
-        kind: segment.kind,
-        messageIds,
-        lastText: normalized
-      }
+      return describe(messageIds)
     }
 
     const messageIds = [...existing.messageIds]
@@ -922,6 +922,7 @@ export class FeishuRuntime {
       if (edits && edits.count >= FEISHU_MESSAGE_EDIT_LIMIT) {
         messageIds[index] = await this.deps.client.sendMarkdown(target, nextChunks[index])
         edits = undefined
+        onDelivered(describe(messageIds, edits))
         continue
       }
 
@@ -932,21 +933,17 @@ export class FeishuRuntime {
 
       await this.deps.client.updateMarkdown(messageId, nextChunks[index])
       edits = { count: (edits?.count ?? 0) + 1, editedAt: Date.now() }
+      onDelivered(describe(messageIds, edits))
     }
 
     for (let index = messageIds.length; index < nextChunks.length; index += 1) {
       const messageId = await this.deps.client.sendMarkdown(target, nextChunks[index])
       messageIds.push(messageId ?? null)
       edits = undefined
+      onDelivered(describe(messageIds, edits))
     }
 
-    return {
-      key: segment.key,
-      kind: segment.kind,
-      messageIds,
-      lastText: normalized,
-      edits
-    }
+    return describe(messageIds, edits)
   }
 
   // Live edits get further apart and leave the last one for the finished text.

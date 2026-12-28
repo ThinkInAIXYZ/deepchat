@@ -276,6 +276,70 @@ describe('FeishuRuntime', () => {
       }
     )
 
+    it.each(['the next segment', 'the second part'])(
+      'neither edits nor sends a delivered message again after %s fails',
+      async (failure) => {
+        vi.useFakeTimers()
+        try {
+          const answer = `${'word '.repeat(400)}Pick one.`
+          const more = failure === 'the second part' ? 'B'.repeat(FEISHU_OUTBOUND_TEXT_LIMIT) : ''
+          const { harness, shown, editCounts, getSnapshot } = await setup(4 * 60_000, answer)
+          const stream = getSnapshot.getMockImplementation()!
+          const segments = (answerText: string) => [
+            { key: 'msg-1:0:answer', kind: 'answer', text: answerText, sourceMessageId: 'msg-1' },
+            { key: 'msg-1:1:process', kind: 'process', text: 'exec', sourceMessageId: 'msg-1' }
+          ]
+          const pending = {
+            type: 'permission',
+            messageId: 'msg-1',
+            toolCallId: 'call-1',
+            toolName: 'exec',
+            toolArgs: '{}'
+          }
+          getSnapshot.mockImplementation(async () => {
+            const snapshot = await stream()
+            if (!snapshot.completed) return snapshot
+            return {
+              ...snapshot,
+              deliverySegments: segments(`${answer}${more}`),
+              pendingInteraction: pending
+            }
+          })
+          await harness.onMessage({ parsed: createParsedMessage() })
+          await vi.advanceTimersByTimeAsync(4 * 60_000 - 1_000)
+          const send = harness.client.sendMarkdown.getMockImplementation()!
+          harness.client.sendMarkdown.mockImplementationOnce(async () => {
+            throw new Error('fetch failed')
+          })
+          await vi.advanceTimersByTimeAsync(2_000)
+          expect(harness.client.sendText).toHaveBeenCalledOnce()
+          expect(shown.size).toBe(1)
+
+          harness.client.sendMarkdown.mockImplementation(send)
+          const resumed = `${answer}${more} THE END`
+          getSnapshot.mockImplementation(async () => ({
+            ...(await stream()),
+            deliverySegments: segments(resumed),
+            finalText: resumed,
+            completed: true
+          }))
+          await harness.onMessage({
+            parsed: createParsedMessage({ eventId: 'evt-2', messageId: 'om_2', text: 'allow' })
+          })
+          await vi.advanceTimersByTimeAsync(1_000)
+
+          expect(harness.client.sendText).toHaveBeenCalledOnce()
+          expect(Math.max(...editCounts.values())).toBeLessThanOrEqual(EDIT_LIMIT)
+          expect([...shown.values()].join('')).toContain('THE END')
+          expect(new Set(shown.values()).size).toBe(shown.size)
+          expect([...shown.values()].filter((text) => text === 'exec')).toHaveLength(1)
+        } finally {
+          await vi.runOnlyPendingTimersAsync()
+          vi.useRealTimers()
+        }
+      }
+    )
+
     it('completes an answer before the tool work that follows it is shown', async () => {
       vi.useFakeTimers()
       try {
@@ -916,10 +980,10 @@ describe('FeishuRuntime', () => {
       })
 
       await vi.waitFor(() => {
-        expect(harness.bindingStore.rememberRemoteDeliveryState).toHaveBeenCalled()
+        expect(harness.client.sendMarkdown).toHaveBeenCalledTimes(3)
       })
 
-      expect(harness.bindingStore.rememberRemoteDeliveryState.mock.calls[0]).toEqual([
+      expect(harness.bindingStore.rememberRemoteDeliveryState.mock.lastCall).toEqual([
         'feishu:oc_1:root',
         {
           sourceMessageId: 'msg-1',
