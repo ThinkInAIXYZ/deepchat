@@ -9327,7 +9327,9 @@ mod tests {
                 get(|| async {
                     (
                         [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
-                        "<!doctype html><html><head><title>Wide</title></head><body style='margin:0;height:200px'><div style='width:3000px;height:150px;background:linear-gradient(90deg,#eef,#99f)'>Wide</div></body></html>",
+                        // Keep the wheel target on the content and isolate boundary checks from
+                        // browser history gestures when reversing direction at the left edge.
+                        "<!doctype html><html style='overscroll-behavior-x:none'><head><title>Wide</title></head><body style='margin:0;width:3000px;height:100vh;background:linear-gradient(90deg,#eef,#99f)'>Wide</body></html>",
                     )
                 }),
             )
@@ -9454,6 +9456,7 @@ mod tests {
         assert_eq!(left_bound["moved"], false);
         assert_eq!(left_bound["scrolled"], false);
         assert_eq!(left_bound["atLeft"], true);
+        assert_eq!(left_bound["atRight"], false, "{left_bound}");
         assert_eq!(left_bound["deltaAppliedX"], 0);
 
         let right_move = browser
@@ -9463,7 +9466,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(right_move["moved"], true);
+        assert_eq!(right_move["moved"], true, "{left_bound} -> {right_move}");
         assert_eq!(right_move["scrolled"], true);
         assert_eq!(right_move["target"], "window");
         assert!(right_move["deltaAppliedX"].as_f64().unwrap_or(0.0) > 0.0);
