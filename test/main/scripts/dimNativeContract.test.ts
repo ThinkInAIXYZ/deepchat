@@ -92,6 +92,7 @@ async function fixture(target = 'linux-x64') {
     cargoLockSha256: 'cargo',
     apiVersion: 1,
     assemblyPatch: {},
+    sourcePatches: [{ path: 'retry.patch', sha256: 'patch' }],
     extensionPatches: []
   }
   const manifest = {
@@ -166,6 +167,15 @@ it('refuses missing or corrupted runtime pieces before packaging', async () => {
     JSON.stringify({ relativePath: '../outside' })
   )
   await expect(verifyDimRuntime(f.options)).rejects.toThrow('escapes')
+})
+
+it('rejects a host built before the locked source patch was applied', async () => {
+  const f = await fixture()
+  await writeFile(
+    path.join(f.directory, 'manifest.json'),
+    JSON.stringify({ ...f.manifest, sourcePatches: undefined })
+  )
+  await expect(verifyDimRuntime(f.options)).rejects.toThrow('identity')
 })
 
 it('requires release artifacts in packages and the complete local plugin closure', async () => {

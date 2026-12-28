@@ -7,8 +7,12 @@ import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const lock = JSON.parse(await readFile(path.join(root, 'resources/dim-runtime-lock.json'), 'utf8'))
+const nativeLock = JSON.parse(
+  await readFile(path.join(root, 'resources/dim-native-host-lock.json'), 'utf8')
+)
 const directory = path.join(root, 'native/dim-source')
-function git(args, cwd = directory, input) {
+const digest = (content) => createHash('sha256').update(content).digest('hex')
+function git(args, input, cwd = directory) {
   const result = spawnSync('git', ['-C', cwd, ...args], {
     input,
     encoding: 'utf8',
@@ -32,6 +36,27 @@ if (git(['rev-parse', 'HEAD']) !== lock.sourceCommit)
   throw new Error('Pinned dim source revision mismatch')
 if (git(['ls-files', '--others', '--exclude-standard']))
   throw new Error('Pinned dim source contains untracked files')
+const sourcePatches = nativeLock.sourcePatches ?? []
+for (const patch of sourcePatches) {
+  const patchFile = path.join(root, patch.path)
+  const patchText = await readFile(patchFile, 'utf8')
+  if (digest(patchText) !== patch.sha256)
+    throw new Error(`Native source patch digest mismatch: ${patch.path}`)
+  // A previous preparation may already have applied some or all files.
+  // Never overwrite edits or reapply hunks to files at their locked digest.
+  const pending = []
+  for (const file of patch.files) {
+    const content = await readFile(path.join(directory, file.path))
+    if (digest(content) === file.sha256) continue
+    if (content.toString('utf8') !== git(['show', `HEAD:${file.path}`]) + '\n')
+      throw new Error(`Pinned dim source has unexpected changes: ${file.path}`)
+    pending.push(`--include=${file.path}`)
+  }
+  if (pending.length) {
+    git(['apply', '--check', ...pending, '-'], patchText)
+    git(['apply', ...pending, '-'], patchText)
+  }
+}
 const filename = 'crates/dim-app-server/src/provider.rs'
 const original = git(['show', `HEAD:${filename}`]) + '\n'
 const before = 'Self::keyed(names, false, true)'
@@ -182,7 +207,6 @@ const titleFile = 'crates/dim-session-title/src/lib.rs'
 const decisionFile = 'vendor/aimux/aimux-providers/src/jev.rs'
 const commandFile = 'crates/dim-agent-capabilities/src/host_platform.rs'
 const executorFile = 'crates/dim-agent-capabilities/src/tool_executor.rs'
-const digest = (content) => createHash('sha256').update(content).digest('hex')
 const googleOptionsFile = 'vendor/aimux/aimux-providers/src/google/language_model_options.rs'
 const googleOptionsOriginal = git(['show', `HEAD:${googleOptionsFile}`]) + '\n'
 const googleLevels = 'Some("minimal" | "low" | "medium" | "high")'
@@ -221,9 +245,6 @@ const usageFiles = [
   'crates/dim-agent-capabilities/src/context_policy.rs',
   'crates/dim-agent-capabilities/src/context_preparation.rs'
 ]
-const nativeLock = JSON.parse(
-  await readFile(path.join(root, 'resources/dim-native-host-lock.json'), 'utf8')
-)
 const usagePatches = []
 function verifyUsageFile(file, bytes) {
   const sha256 = digest(bytes)
@@ -243,7 +264,7 @@ try {
     await writeFile(path.join(stage, file), base)
     sources.push({ file, original, base })
   }
-  git(['-c', 'core.autocrlf=false', 'apply', '--no-index', '-'], stage, patchBytes)
+  git(['-c', 'core.autocrlf=false', 'apply', '--no-index', '-'], patchBytes, stage)
   for (const { file, original, base } of sources) {
     const patched = await readFile(path.join(stage, file), 'utf8')
     verifyUsageFile(file, patched)
@@ -559,7 +580,8 @@ git([
   `:!${waitFile}`,
   `:!${agentLoopFile}`,
   `:!${inputQueueFile}`,
-  `:!${codeModeFile}`
+  `:!${codeModeFile}`,
+  ...sourcePatches.flatMap((patch) => patch.files.map((file) => `:!${file.path}`))
 ])
 if (current !== expected) await writeFile(path.join(directory, filename), expected)
 const assemblyOriginal = git(['show', `HEAD:${assemblyFile}`]) + '\n'
@@ -1207,6 +1229,13 @@ if (codeModeCurrent !== codeModeOriginal && codeModeCurrent !== codeModeExpected
 if (codeModeCurrent !== codeModeExpected)
   await writeFile(path.join(directory, codeModeFile), codeModeExpected)
 
+for (const patch of sourcePatches) {
+  for (const file of patch.files) {
+    if (digest(await readFile(path.join(directory, file.path))) !== file.sha256)
+      throw new Error(`Native source patch content mismatch: ${file.path}`)
+  }
+}
+
 export const nativeSource = {
   sourceRevision: lock.sourceCommit,
   storeFormat: Number(
@@ -1215,6 +1244,7 @@ export const nativeSource = {
     ).match(/pub const FORMAT: u32 = (\d+);/)?.[1]
   ),
   assemblyPatch: { path: filename, sha256: createHash('sha256').update(expected).digest('hex') },
+  sourcePatches,
   extensionPatches: [
     { path: assemblyFile, sha256: createHash('sha256').update(assemblyExpected).digest('hex') },
     { path: secretsFile, sha256: createHash('sha256').update(secretsExpected).digest('hex') },
