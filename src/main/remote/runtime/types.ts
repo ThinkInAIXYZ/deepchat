@@ -80,6 +80,7 @@ export interface IChannelAdapter extends EventEmitter {
   notifyChatIds: string[]
   connect(): Promise<void>
   disconnect(): Promise<void>
+  retire(): void
   getStatusSnapshot(): ChannelStatusSnapshot
   sendMessage(chatId: string, text: string, opts?: SendMessageOptions): Promise<void>
   sendImage?(

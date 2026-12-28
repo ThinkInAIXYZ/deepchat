@@ -1,10 +1,36 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { DiscordClient } from '@/remote/channels/discord/discordClient'
 import { DiscordGatewaySession } from '@/remote/channels/discord/discordGatewaySession'
 
 describe('DiscordGatewaySession', () => {
   beforeEach(() => {
     vi.useRealTimers()
     vi.clearAllMocks()
+  })
+
+  it('does not open a socket after disconnect during gateway discovery', async () => {
+    const client = new DiscordClient({ botToken: 'token' })
+    const discovery = Promise.withResolvers<Response>()
+    const fetch = vi.fn(() => discovery.promise)
+    const socket = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    vi.stubGlobal('WebSocket', socket)
+    const session = new DiscordGatewaySession({
+      client,
+      onDispatch: vi.fn(),
+      onStatusChange: vi.fn()
+    })
+    try {
+      const started = session.start().catch(() => undefined)
+      expect(fetch).toHaveBeenCalledOnce()
+      client.close()
+      const stopped = session.stop()
+      discovery.resolve(Response.json({ url: 'wss://gateway.example' }))
+      await Promise.all([started, stopped])
+      expect(socket).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('cancels the reconnect backoff when stop is called', async () => {

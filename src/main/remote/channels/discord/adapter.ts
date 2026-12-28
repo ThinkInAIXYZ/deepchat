@@ -90,6 +90,7 @@ export class DiscordAdapter extends ChannelAdapter {
 
   protected async performDisconnect(): Promise<void> {
     const runtime = this.runtime
+    this.client?.close()
     this.runtime = null
     this.client = null
 
