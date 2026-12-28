@@ -7948,6 +7948,23 @@ fn cookie_confirmed(result: &Value, key: &(String, String, String), expected: &V
                 && cookie["path"] == key.1
                 && cookie["name"] == key.2
                 && cookie["value"] == expected["value"]
+                && ["secure", "httpOnly"].iter().all(|field| {
+                    cookie[*field].as_bool() == Some(expected[*field].as_bool().unwrap_or(false))
+                })
+                && match expected["expires"].as_f64() {
+                    Some(expires) => {
+                        cookie["session"] == false
+                            && cookie["expires"]
+                                .as_f64()
+                                .is_some_and(|actual| actual.floor() == expires.floor())
+                    }
+                    None => {
+                        cookie["session"] == true
+                            && cookie["expires"]
+                                .as_f64()
+                                .is_some_and(|actual| actual <= 0.0)
+                    }
+                }
         })
     })
 }
@@ -9607,10 +9624,13 @@ mod tests {
 
     #[tokio::test]
     async fn cookie_timeout_is_reconciled_without_replaying_the_write() {
-        let expected = json!({"domain":"example.com","path":"/a","name":"qa","value":"updated"});
+        let expected = json!({"domain":"example.com","path":"/a","name":"qa","value":"updated",
+            "secure":true, "httpOnly":true, "expires":2_000_000_000.0});
+        let mut readback = expected.clone();
+        readback["session"] = json!(false);
         let key = ("example.com".into(), "/a".into(), "qa".into());
         assert!(cookie_confirmed(
-            &json!({"cookies":[expected]}),
+            &json!({"cookies":[readback]}),
             &key,
             &expected
         ));
@@ -9621,7 +9641,7 @@ mod tests {
             ("path", "/"),
             ("value", "old"),
         ] {
-            let mut other = expected.clone();
+            let mut other = readback.clone();
             other[field] = json!(value);
             assert!(!cookie_confirmed(
                 &json!({"cookies":[other]}),
@@ -9629,6 +9649,35 @@ mod tests {
                 &expected
             ));
         }
+        for (field, value) in [
+            ("secure", json!(false)),
+            ("httpOnly", json!(false)),
+            ("session", json!(true)),
+            ("expires", json!(1_999_999_999.0)),
+        ] {
+            let mut other = readback.clone();
+            other[field] = value;
+            assert!(!cookie_confirmed(
+                &json!({"cookies":[other]}),
+                &key,
+                &expected
+            ));
+        }
+        let mut session = expected.clone();
+        session.as_object_mut().unwrap().remove("expires");
+        assert!(!cookie_confirmed(
+            &json!({"cookies":[readback]}),
+            &key,
+            &session
+        ));
+        let mut stored_session = session.clone();
+        stored_session["session"] = json!(true);
+        stored_session["expires"] = json!(-1);
+        assert!(cookie_confirmed(
+            &json!({"cookies":[stored_session]}),
+            &key,
+            &session
+        ));
         for value in ["updated", "old"] {
             let (tx, mut rx) = mpsc::unbounded_channel();
             let cdp = CdpConnection {
@@ -9638,7 +9687,7 @@ mod tests {
                 alive: Arc::new(AtomicBool::new(true)),
                 shutdown: Default::default(),
             };
-            let mut stored = expected.clone();
+            let mut stored = readback.clone();
             stored["value"] = json!(value);
             let responder = async {
                 for (method, reply) in [
