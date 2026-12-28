@@ -649,6 +649,17 @@ const DEFAULT_MCP_SERVERS = {
       disable: false,
       type: 'http' as MCPServerType,
       baseUrl: 'https://mcpemails.com/api/mcp'
+    },
+    martllm: {
+      command: '',
+      args: [],
+      env: {},
+      descriptions:
+        'MartLLM MCP: make videos, pictures, music and speech with many AI models from one account. Sign in with your MartLLM account in the browser (OAuth); no API key needed. Making media uses your prepaid MartLLM balance: the quote tool shows the price before a job starts, and a job that fails costs nothing. Docs: https://martllm.com/docs/mcp?ref=agent:deepchat',
+      icons: '🎬',
+      disable: false,
+      type: 'http' as MCPServerType,
+      baseUrl: 'https://api.martllm.com/mcp/connect'
     }
   } satisfies Record<string, Omit<MCPServerConfig, 'enabled'>>,
   mcpEnabled: false

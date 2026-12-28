@@ -297,10 +297,37 @@ describe('file adapters', () => {
         'Revenue was not down',
         'First',
         'second',
-        'Desk',
-        '40',
+        'Desk\t40',
         'Grouped',
         'Closing'
+      ])
+    })
+
+    it('keeps the cells of a table row on one line, also when one is empty', async () => {
+      const cell = (paragraphs: string[], attributes = '') =>
+        `<a:tc${attributes}><a:txBody>${paragraphs.map((text) => `<a:p>${text}</a:p>`).join('')}</a:txBody></a:tc>`
+      const table = (...rows: string[][]) =>
+        `<p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tblGrid/>${rows
+          .map((cells) => `<a:tr h="1">${cells.join('')}</a:tr>`)
+          .join('')}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
+      const body =
+        table(
+          [cell([run('Item')], ' gridSpan="2"'), cell([''], ' hMerge="1"'), cell([run('Note')])],
+          [cell([run('Tea')]), cell([run('2 EUR')]), cell([run('hot') + '<a:br/>' + run('now')])],
+          [cell([run('Cake')]), cell(['']), cell([run('fresh'), run('da\tily')])],
+          [cell([run('a   b')]), cell([run('  c')]), cell(['', run('d')])]
+        ) + table([cell([run('Tip'), run('Drink water')])], [cell([run('Rest')])])
+      const adapter = await read({ 'ppt/slides/slide1.xml': slide(body) })
+
+      expect((await adapter.getContent())?.split('\n')).toEqual([
+        'Slide 1:',
+        'Item\t\tNote',
+        'Tea\t2 EUR\thot now',
+        'Cake\t\tfresh da ily',
+        'a   b\t  c\td',
+        'Tip',
+        'Drink water',
+        'Rest'
       ])
     })
   })
@@ -415,6 +442,27 @@ describe('file adapters', () => {
       [String.raw`{\rtf1\ansi\ansicpg936 Hi \'c4\'e3\'ba\'c3, ok}`, 'Hi 你好, ok'],
       // The second byte of ア is "A", written as a plain character
       [String.raw`{\rtf1\ansi\ansicpg932 \'83A\'83\'43}`, 'アイ'],
+      // ... also as an escaped symbol
+      [String.raw`{\rtf1\ansi\ansicpg932 \'83\\\'81\{\'81\} \\ \{\}}`, 'ソ＋± \\ {}'],
+      // A first byte without its second one does not take a character of the next font
+      [
+        String.raw`{\rtf1\ansi{\fonttbl{\f0\fcharset0 Arial;}{\f1\fcharset134 SimSun;}{\f2\fcharset128 MS Gothic;}}` +
+          String.raw`{\f1 \'c4}ABC \f1\'c4\f2 ABC \'c4\plain ABC}`,
+        '\ufffdABC \ufffdABC ﾄABC'
+      ],
+      // ... but it goes on when the font stays the same, named or as the default
+      [
+        String.raw`{\rtf1\ansi\deff0{\fonttbl{\f0\fcharset134 SimSun;}}` +
+          String.raw`\'c4\f0\'e3 \'c4\plain\'e3 {\f0\'c4}\'e3}`,
+        '你 你 你'
+      ],
+      // The code page of a font counts when its character set does not give one
+      [
+        String.raw`{\rtf1\ansi\ansicpg1252{\fonttbl{\f0\cpg1251 Arial;}{\f1\fcharset1\cpg1253 Arial;}{\f2\fcharset204\cpg1252 Arial;}` +
+          String.raw`{\f3{\*\fontemb\ftruetype{\*\fontfile\cpg1251 a.ttf}}Arial;}}` +
+          String.raw`\f0 \'cf\'f0 \f1 \'e1 \f2 \'cf\'f0 \f3 \'e9}`,
+        'Пр α Пр é'
+      ],
       // The font wins over the document, only inside its group and until \plain
       [
         String.raw`{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fswiss\fcharset0 Arial;}{\f1\fnil\fcharset134 SimSun;}}` +
@@ -511,10 +559,105 @@ describe('file adapters', () => {
       'First risk',
       'Second risk',
       'Costs',
-      'Desk',
-      '40',
+      'Desk\t40',
       'Closing note'
     ])
+  })
+
+  const readOdt = async (body: string) => {
+    const archive = zipSync({
+      'content.xml': strToU8(
+        `<office:document-content xmlns:office="o" xmlns:text="t" xmlns:table="b" xmlns:draw="d"><office:body><office:text>${body}</office:text></office:body></office:document-content>`
+      )
+    })
+    const filePath = await createTempFile('table.odt', Buffer.from(archive))
+    const content = await new OpenDocumentFileAdapter(filePath, 1024 * 1024).getContent()
+    return content?.split('\n')
+  }
+
+  it('keeps the cells of an OpenDocument table row on one line', async () => {
+    const cell = (...paragraphs: string[]) =>
+      `<table:table-cell>${paragraphs.map((text) => `<text:p>${text}</text:p>`).join('')}</table:table-cell>`
+    const table = (...rows: string[]) =>
+      `<table:table><table:table-column table:number-columns-repeated="3"/>${rows.join('')}</table:table>`
+    const row = (...cells: string[]) => `<table:table-row>${cells.join('\n')}</table:table-row>`
+    const body = [
+      table(
+        `<table:table-header-rows>${row(cell('Item'), '<table:covered-table-cell/>', cell('Note'))}</table:table-header-rows>`,
+        row(cell('Tea'), cell('2 EUR'), cell('hot<text:line-break/>now')),
+        row(cell('Cake'), cell(''), cell('fresh', 'da<text:tab/>ily')),
+        row(cell(''), cell(''), cell(''))
+      ),
+      table(row(cell('Tip', 'Drink water'))),
+      table(
+        row(
+          cell('Side'),
+          `<table:table-cell>${table(row(cell('a'), cell('b')))}</table:table-cell>`
+        )
+      ),
+      `<text:p>Boxed<draw:text-box>${table(row(cell('c'), cell('d')))}</draw:text-box></text:p>`
+    ].join('')
+
+    expect(await readOdt(body)).toEqual([
+      'Item\t\tNote',
+      'Tea\t2 EUR\thot now',
+      'Cake\t\tfresh da ily',
+      'Tip',
+      'Drink water',
+      'Side',
+      'a\tb',
+      'Boxed',
+      'c\td'
+    ])
+  })
+
+  it('expands the repeated cells and rows of an OpenDocument table', async () => {
+    const cell = (text: string, attributes = '') =>
+      `<table:table-cell ${attributes}><text:p>${text}</text:p></table:table-cell>`
+    const repeated = (count: number) => `table:number-columns-repeated="${count}"`
+
+    expect(
+      await readOdt(
+        '<table:table>' +
+          `<table:table-row>${cell('Tea')}<table:table-cell ${repeated(2)}/>${cell('2 EUR')}</table:table-row>` +
+          `<table:table-row>${cell('Total')}<table:covered-table-cell ${repeated(2)}/>${cell('4 EUR')}</table:table-row>` +
+          `<table:table-row table:number-rows-repeated="2">${cell('0', repeated(3))}${cell('1')}</table:table-row>` +
+          `<table:table-row table:number-rows-repeated="999999999"><table:table-cell ${repeated(4)}/></table:table-row>` +
+          `<table:table-row>${cell('End')}<table:table-cell ${repeated(999999999)}/></table:table-row>` +
+          '</table:table>'
+      )
+    ).toEqual(['Tea\t\t\t2 EUR', 'Total\t\t\t4 EUR', '0\t0\t0\t1', '0\t0\t0\t1', 'End\t'])
+  })
+
+  it.each([
+    ['columns', '', 'table:number-columns-repeated="999999999"'],
+    ['rows', 'table:number-rows-repeated="999999999"', '']
+  ])('keeps the paragraphs of a table with too many repeated %s', async (_name, row, cell) => {
+    expect(
+      await readOdt(
+        `<table:table><table:table-row ${row}><table:table-cell ${cell}><text:p>a</text:p></table:table-cell><table:table-cell><text:p>b</text:p></table:table-cell></table:table-row></table:table>`
+      )
+    ).toEqual(['a', 'b'])
+  })
+
+  it('does not count repeated cells that are not written', async () => {
+    const table = (repeats: number, ...cells: string[]) =>
+      `<table:table><table:table-row table:number-rows-repeated="${repeats}">${cells.map((text) => `<table:table-cell><text:p>${text}</text:p></table:table-cell>`).join('')}</table:table-row></table:table>`
+
+    expect(
+      await readOdt(table(500001, 'z') + table(900001, 'a', 'b') + table(2, 'c', 'd'))
+    ).toEqual(['z', 'a', 'b', 'c\td', 'c\td'])
+  })
+
+  it('keeps the title and the spaces of an OpenDocument table', async () => {
+    const cell = (text: string) => `<table:table-cell><text:p>${text}</text:p></table:table-cell>`
+
+    expect(
+      await readOdt(
+        '<table:table><table:title>Prices</table:title><table:desc>Per cup</table:desc>' +
+          `<table:table-row>${cell('a<text:s text:c="3"/>b')}${cell('<text:s text:c="2"/>c')}</table:table-row></table:table>`
+      )
+    ).toEqual(['Prices', 'Per cup', 'a   b\t  c'])
   })
 
   it('keeps indentation and repeated spaces of OpenDocument text', async () => {
@@ -592,13 +735,12 @@ describe('file adapters', () => {
   describe('Word documents', () => {
     const xml = (body: string) =>
       strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>${body}`)
-    const makeDocx = async (paragraphs: Array<{ text: string; style?: string }>) => {
-      const body = paragraphs
-        .map(({ text, style }) => {
-          const pPr = style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ''
-          return `<w:p>${pPr}<w:r><w:t>${text}</w:t></w:r></w:p>`
-        })
-        .join('')
+    const paragraph = ({ text, style }: { text: string; style?: string }) => {
+      const pPr = style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ''
+      return `<w:p>${pPr}<w:r><w:t>${text}</w:t></w:r></w:p>`
+    }
+    const makeDocx = async (content: string | Array<{ text: string; style?: string }>) => {
+      const body = typeof content === 'string' ? content : content.map(paragraph).join('')
       const files: Record<string, Uint8Array> = {
         '[Content_Types].xml': xml(
           '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
@@ -672,6 +814,103 @@ describe('file adapters', () => {
       expect(pages[0]).toContain('Details')
       expect(pages[1]).toContain('## Next')
       expect(pages[1]).toContain('More details')
+    })
+
+    describe('tables', () => {
+      const text = (value: string) => paragraph({ text: value })
+      const cell = (content: string, properties = '') =>
+        `<w:tc><w:tcPr>${properties}</w:tcPr>${content}</w:tc>`
+      const table = (...rows: string[][]) =>
+        `<w:tbl>${rows.map((cells) => `<w:tr>${cells.join('')}</w:tr>`).join('')}</w:tbl>`
+
+      it('keeps the cells of a row together, also when one is empty', async () => {
+        const adapter = await makeDocx(
+          text('Before') +
+            table(
+              ['Item', 'Price', 'Note'].map((value) => cell(text(value))),
+              [cell(text('Tea')), cell(text('2 EUR')), cell(text('a|b'))],
+              [cell(text('Cake')), cell('<w:p/>'), cell(text('fresh') + text('daily'))]
+            ) +
+            text('After')
+        )
+
+        expect(await adapter.getContent()).toBe(
+          [
+            'Before',
+            '',
+            '| Item | Price | Note |',
+            '| --- | --- | --- |',
+            '| Tea | 2 EUR | a\\|b |',
+            '| Cake |  | fresh<br>daily |',
+            '',
+            'After'
+          ].join('\n')
+        )
+      })
+
+      it('keeps the columns after merged cells in place', async () => {
+        const adapter = await makeDocx(
+          table(
+            [cell(text('Name'), '<w:gridSpan w:val="2"/>'), cell(text('Age'))],
+            [cell(text('Ann'), '<w:vMerge w:val="restart"/>'), cell(text('Lee')), cell(text('30'))],
+            [cell('<w:p/>', '<w:vMerge/>'), cell(text('Ray')), cell(text('31'))]
+          )
+        )
+
+        expect(await adapter.getContent()).toBe(
+          [
+            '| Name |  | Age |',
+            '| --- | --- | --- |',
+            '| Ann | Lee | 30 |',
+            '|  | Ray | 31 |'
+          ].join('\n')
+        )
+      })
+
+      it('leaves the tables as paragraphs when a row starts after the first column', async () => {
+        const adapter = await makeDocx(
+          table(
+            ['Day', 'Name', 'Amount'].map((value) => cell(text(value))),
+            ['<w:trPr><w:gridBefore w:val="1"/></w:trPr>', cell(text('Alice')), cell(text('5'))]
+          )
+        )
+
+        expect(await adapter.getContent()).toBe('Day\n\nName\n\nAmount\n\nAlice\n\n5')
+      })
+
+      it.each(['-1', '0', 'x'])('keeps the text of a cell with the width %s', async (width) => {
+        const adapter = await makeDocx(
+          table([cell(text('Keep'), `<w:gridSpan w:val="${width}"/>`), cell(text('Next'))])
+        )
+
+        expect(await adapter.getContent()).toBe('| Keep | Next |\n| --- | --- |')
+      })
+
+      it('leaves a table that is wider than Word allows as paragraphs', async () => {
+        const wide = (columns: number) => cell(text('Wide'), `<w:gridSpan w:val="${columns}"/>`)
+
+        const one = await makeDocx(table([wide(999999999)], [cell(text('Next'))]))
+        expect(await one.getContent()).toBe('Wide\n\nNext')
+        const several = await makeDocx(table([wide(40), wide(24)], [cell(text('Next'))]))
+        expect(await several.getContent()).toBe('Wide\n\nWide\n\nNext')
+        const widest = await makeDocx(table([wide(40), wide(23)], [cell(text('Next'))]))
+        expect((await widest.getContent())!.split('\n')[0]).toBe(
+          `| Wide |${'  |'.repeat(39)} Wide |${'  |'.repeat(22)}`
+        )
+      })
+
+      it('leaves tables used as a text box or for page layout as paragraphs', async () => {
+        const inner = table([cell(text('a')), cell(text('b'))])
+        const adapter = await makeDocx(
+          table([cell(text('Tip') + text('Drink water'))]) +
+            text('Between') +
+            table([cell(text('Side')), cell(inner + text('End'))])
+        )
+
+        expect(await adapter.getContent()).toBe(
+          ['Tip', 'Drink water', 'Between', 'Side', '| a | b |\n| --- | --- |', 'End'].join('\n\n')
+        )
+      })
     })
   })
 

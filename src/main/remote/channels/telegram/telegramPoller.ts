@@ -69,10 +69,6 @@ type TelegramPollerDeps = {
   onFatalError?: (message: string) => void
 }
 
-type CallbackQueryAcknowledger = {
-  answer: (answer?: { text?: string; showAlert?: boolean }) => Promise<void>
-}
-
 type TelegramRemoteDeliveryState = RemoteDeliveryState<number | null>
 
 export class TelegramPoller {
@@ -199,14 +195,9 @@ export class TelegramPoller {
       return
     }
 
-    // Telegram drops a button press that is not answered in time, even when its chat is busy.
-    const callbackAcknowledger =
-      parsed.kind === 'callback_query'
-        ? this.createCallbackQueryAcknowledger(parsed.callbackQueryId)
-        : null
     const handle = async (onRouted?: () => void): Promise<void> => {
       try {
-        await this.handleUpdate(parsed, runId, callbackAcknowledger, onRouted)
+        await this.handleUpdate(parsed, runId, onRouted)
       } catch (error) {
         this.reportUpdateError(update.update_id, runId, error)
       }
@@ -254,13 +245,16 @@ export class TelegramPoller {
   private async handleUpdate(
     parsed: TelegramInboundEvent,
     runId: number,
-    callbackAcknowledger: CallbackQueryAcknowledger | null,
     onRouted?: () => void
   ): Promise<void> {
     const target: TelegramTransportTarget = {
       chatId: parsed.chatId,
       messageThreadId: parsed.messageThreadId
     }
+    const callbackAcknowledger =
+      parsed.kind === 'callback_query'
+        ? this.createCallbackQueryAcknowledger(parsed.callbackQueryId)
+        : null
 
     const messageForRouting =
       parsed.kind === 'message' ? await this.resolveMessageAttachments(parsed) : parsed
@@ -814,7 +808,9 @@ export class TelegramPoller {
     }
   }
 
-  private createCallbackQueryAcknowledger(callbackQueryId: string): CallbackQueryAcknowledger {
+  private createCallbackQueryAcknowledger(callbackQueryId: string): {
+    answer: (answer?: { text?: string; showAlert?: boolean }) => Promise<void>
+  } {
     let answered = false
     const timer = setTimeout(() => {
       if (answered) {

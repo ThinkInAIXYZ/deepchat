@@ -11,7 +11,7 @@ import type {
 } from '@shared/types/knowledge'
 import { nanoid } from 'nanoid'
 import { RecursiveCharacterTextSplitter } from '@/lib/textsplitters'
-import { sanitizeText } from '@/utils/strings'
+import { PDF_PAGE_SEPARATOR, sanitizeText } from '@/utils/strings'
 import { getMetric, normalizeDistance } from '@/utils/vector'
 import type {
   KnowledgeDatabasePort,
@@ -123,7 +123,22 @@ export class KnowledgeBase {
         totalChunks: 0
       }
 
-      if (fileInfo.content === undefined || fileInfo.content.length === 0) {
+      const chunker = new RecursiveCharacterTextSplitter({
+        chunkSize: this.config.chunkSize,
+        chunkOverlap: this.config.chunkOverlap,
+        separators: this.config.separators
+      })
+      const content = fileInfo.content ?? ''
+      // A PDF without usable text still has the separators between its pages
+      const ownText =
+        fileMessage.mimeType === 'application/pdf'
+          ? content.replaceAll(PDF_PAGE_SEPARATOR, '')
+          : content
+      const hasText = sanitizeText(ownText).length > 0
+      const chunks = hasText ? await chunker.splitText(sanitizeText(content)) : []
+
+      // Without chunks there is no task that would end the processing of the file
+      if (chunks.length === 0) {
         fileMessage.status = 'error'
         fileMessage.metadata.errorReason =
           '无法读取文件或文件内容为空，请检查文件是否损坏或格式是否受支持'
@@ -133,13 +148,6 @@ export class KnowledgeBase {
         this.events.publishFileUpdated(fileMessage)
         return
       }
-
-      const chunker = new RecursiveCharacterTextSplitter({
-        chunkSize: this.config.chunkSize,
-        chunkOverlap: this.config.chunkOverlap,
-        separators: this.config.separators
-      })
-      const chunks = await chunker.splitText(sanitizeText(fileInfo.content))
 
       fileMessage.metadata.totalChunks = chunks.length
       await this.enqueueFileTask(fileMessage.id, async () => this.database.updateFile(fileMessage))

@@ -1,5 +1,37 @@
 # Changelog
 
+## v1.2.1-beta.11 (2026-12-28)
+- Improved automatic compaction in long chats. Custom thresholds now take effect, with 80 reserved for the system default, and compaction can recover from context or summary overflows.
+- Compaction can start earlier than the idle usage display suggests. When you send a message, DeepChat counts the new message and extra context and uses the provider’s last compatible usage report to refine the estimate.
+- If a provider returns a supported context length error code such as `context_length_exceeded`, DeepChat can compact history and retry once. This requires enough history to shorten, no saved output from the request and a remaining retry.
+- DeepChat can retry an interrupted stream once in eligible cases before the answer text starts.
+- Added HaryAI, Sidehop and Voight as built-in OpenAI-compatible providers. All three are disabled by default.
+- Added optional MCP presets for MCPEmails, Studio Router and MartLLM. Review mailbox permissions at sign-in. Studio Router and MartLLM use prepaid credit to generate media. Clarified loopling pricing.
+- Fixed repeated MCP sign-in token refreshes and conversation searches containing quotes or backslashes. Native MCP now refreshes only a rejected OAuth grant once, shares the refreshed token across sessions and does not replay failed tool calls.
+- Attachments now preserve nested code blocks, OpenDocument indentation and spacing, leading ODT line breaks, Word table rows, and table rows in slides and ODF files. Semicolon-delimited CSV files and RTF fonts with their own code page are read correctly.
+- Feishu now reads rich text, images and streamed resources, shows the names of mentioned people and limits edits to streaming replies.
+- Discord, Feishu, QQ and WeChat iLink no longer stop waiting for replies after five minutes. On QQ, the 55-minute limit includes time in the queue. Discord, Feishu and Telegram preserve code blocks across messages, Discord no longer splits emoji between chunks, Telegram can stop a running reply, and QQ saves replies sent in direct messages.
+- Remote question batches and long cron results are now delivered in full instead of being truncated or dropped.
+- Fixed skill names imported from Windows paths, truncated shell environment output and garbled UTF-8 text in process output.
+- Fixed failures caused by malformed JSON in legacy chat exports, knowledge base file listings and scheduled delivery lookups. Invalid percent escapes no longer break link navigation or settings imports.
+- Knowledge base indexing now fails files that contain no extractable text instead of treating them as successfully indexed.
+- Fixed Windows ARM64 installation with the NSIS installer and updated runtime dependencies.
+- 改善长对话的自动压缩。自定义触发比例现在会生效，80 代表系统默认值，并可在上下文或摘要溢出后恢复。
+- 即使空闲时显示的用量未达阈值，发送消息时也可能更早触发压缩。这是正常现象，因为发送时会计入新消息和附加上下文，并参考服务商上次为兼容请求报告的实际用量。
+- 当服务商返回受支持的标准上下文超长错误码（如 `context_length_exceeded`）时，若历史可压缩、本次请求尚未保存输出且仍可重试，DeepChat 可自动压缩历史并重发一次。
+- 流式回复中断时，若符合重试条件且尚未开始输出正文，DeepChat 可自动重试一次。
+- 新增 HaryAI、Sidehop 和 Voight 三个内置 OpenAI 兼容服务商，默认均不启用。
+- 新增可选的 MCPEmails、Studio Router 和 MartLLM MCP 预设。登录 MCPEmails 时请核对邮箱权限。Studio Router 和 MartLLM 生成媒体内容会消耗预付额度。更新了 loopling 的收费说明。
+- 修复 MCP 反复刷新登录令牌的问题，修复对话搜索无法匹配引号或反斜杠的问题。原生 MCP 现在只会刷新被拒绝的 OAuth 授权一次，在会话间共享新令牌，并且不会重放失败的工具调用。
+- 读取附件时保留嵌套代码块、OpenDocument 的缩进和连续空格、ODT 开头的换行、Word 表格行，以及幻灯片和 ODF 文件中的表格行。可正确读取以分号分隔的 CSV 文件，并遵循 RTF 字体自身的代码页。
+- 飞书现在能读取富文本、图片和流式资源，显示被提及者的姓名，并限制流式回复的编辑次数。
+- Discord、飞书、QQ 和微信 iLink 不再因等待回复超过 5 分钟而超时。QQ 最多等待 55 分钟，包括排队时间。Discord、飞书和 Telegram 分段发送长回复时会保留代码块格式，Discord 也不再会把 emoji 拆到两条消息中。Telegram 可以停止正在生成的回复，QQ 会保存私聊中的回复。
+- 远程批量提问和较长的定时任务结果现在会完整发送，不再被截断或丢弃。
+- 修复从 Windows 路径导入技能时名称提取错误、Shell 环境信息截断和进程输出中 UTF-8 字符乱码的问题。
+- 修复 JSON 损坏导致的旧对话导出、知识库文件列表加载或定时任务投递记录查询失败。修复链接和文件名百分号编码异常导致的跳转或设置导入失败。
+- 知识库索引现在会将不包含可提取文本的文件标记为失败，不再将其视为已成功索引。
+- 修复 Windows ARM64 上使用 NSIS 安装程序安装失败的问题，并更新运行时依赖。
+
 ## v1.2.1-beta.10 (2026-12-28)
 - Improved automatic compaction in long chats. Custom thresholds now take effect, with 80 reserved for the system default.
 - Compaction can start earlier than the idle usage display suggests. When you send a message, DeepChat counts the new message and extra context and uses the provider’s last compatible usage report to refine the estimate.

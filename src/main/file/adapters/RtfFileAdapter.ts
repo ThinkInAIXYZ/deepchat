@@ -101,20 +101,31 @@ function stripRtfToText(content: string): string {
   let defaultFont = 0
   let font: number | undefined
   const fontCharsets = new Map<number, number>()
+  // \cpgN of the fonts, for those whose \fcharsetN gives no code page
+  const fontCodePages = new Map<number, number>()
   // Font being defined while inside the font table
   let fontTableEntry: number | undefined
+  let fontTableEntryDepth = 0
   let fontTableDepth = 0
   const pushEncodedByte = (byte: number) => {
     if (!halfCharacter) {
       flush()
       const charset = fontCharsets.get(font ?? defaultFont)
-      const codePage = FONT_CHARSET_CODE_PAGES[charset ?? -1] ?? documentCodePage
+      const codePage =
+        FONT_CHARSET_CODE_PAGES[charset ?? -1] ??
+        fontCodePages.get(font ?? defaultFont) ??
+        documentCodePage
       const encoding = codePageEncoding(codePage)
       if (decoder.encoding !== encoding) decoder = new TextDecoder(encoding)
     }
     const text = decoder.decode(Uint8Array.of(byte), { stream: true })
     out += text
     halfCharacter = text === ''
+  }
+  // A two-byte character does not go on in another font
+  const setFont = (next: number | undefined) => {
+    if (halfCharacter && (next ?? defaultFont) !== (font ?? defaultFont)) flush()
+    font = next
   }
   let depth = 0
   // Depth of the group being skipped; 0 while emitting text
@@ -140,7 +151,7 @@ function stripRtfToText(content: string): string {
     } else if (ch === '}') {
       const outer = groupStack.pop()
       uc = outer?.uc ?? 1
-      font = outer?.font
+      setFont(outer?.font)
       if (fontTableDepth === depth) fontTableDepth = 0
       if (skipDepth === depth) skipDepth = 0
       depth = Math.max(0, depth - 1)
@@ -158,15 +169,25 @@ function stripRtfToText(content: string): string {
           i += Math.max(0, Number.parseInt(word[2], 10))
         const parameter = word[2] === undefined ? undefined : Number.parseInt(word[2], 10)
         if (fontTableDepth !== 0 && parameter !== undefined) {
-          if (word[1] === 'f') fontTableEntry = parameter
-          else if (word[1] === 'fcharset' && fontTableEntry !== undefined)
+          if (word[1] === 'f') {
+            fontTableEntry = parameter
+            fontTableEntryDepth = depth
+          } else if (word[1] === 'fcharset' && fontTableEntry !== undefined)
             fontCharsets.set(fontTableEntry, parameter)
+          // In a group inside the entry, \cpgN is about the file name of an embedded font
+          else if (
+            word[1] === 'cpg' &&
+            parameter > 0 &&
+            fontTableEntry !== undefined &&
+            depth === fontTableEntryDepth
+          )
+            fontCodePages.set(fontTableEntry, parameter)
         }
         if (skipDepth !== 0) continue
         if (word[1] === 'ansicpg' && parameter !== undefined) documentCodePage = parameter
         else if (word[1] === 'deff' && parameter !== undefined) defaultFont = parameter
-        else if (word[1] === 'f' && parameter !== undefined) font = parameter
-        else if (word[1] === 'plain') font = undefined
+        else if (word[1] === 'f' && parameter !== undefined) setFont(parameter)
+        else if (word[1] === 'plain') setFont(undefined)
         else if (Object.hasOwn(SPECIAL_CHARACTERS, word[1])) {
           flush()
           out += SPECIAL_CHARACTERS[word[1]]
@@ -225,7 +246,10 @@ function stripRtfToText(content: string): string {
       } else {
         // Escaped symbol: \\ \{ \} are literal, \~ and \_ are a non-breaking space and hyphen,
         // other symbols are formatting
-        if (skipDepth === 0 && next !== undefined && '\\{}~_'.includes(next)) {
+        if (skipDepth === 0 && halfCharacter && next !== undefined && '\\{}'.includes(next)) {
+          // These can be the second byte of a two-byte character, as in \'83\\ for "ソ"
+          pushEncodedByte(next.charCodeAt(0))
+        } else if (skipDepth === 0 && next !== undefined && '\\{}~_'.includes(next)) {
           flush()
           out += next === '~' ? '\u00a0' : next === '_' ? '\u2011' : next
         }

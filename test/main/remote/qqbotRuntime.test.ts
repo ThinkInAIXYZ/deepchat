@@ -170,6 +170,38 @@ afterEach(() => {
 })
 
 describe('QQBotRuntime', () => {
+  it.each([
+    { target: C2C_TARGET, limit: 4 },
+    { target: GROUP_TARGET, limit: 5 }
+  ])('keeps the last of $limit replies for the answer', async ({ target, limit }) => {
+    const { runtime, client } = createRuntime()
+    activateRuntime(runtime)
+    const delivered: string[] = []
+    const reply = async ({ content }: { content: string }) => {
+      if (delivered.length >= limit) {
+        throw new Error('40034128')
+      }
+      delivered.push(content)
+      return { id: `reply-${delivered.length}` }
+    }
+    client.sendC2CMessage.mockImplementation(reply)
+    client.sendGroupMessage.mockImplementation(reply)
+
+    const deliverySegments = Array.from({ length: 6 }, (_, step) => [
+      createProcessSegment('assistant-msg-1', step * 2, `step ${step + 1}`),
+      createAnswerSegment('assistant-msg-1', step * 2 + 1, `note ${step + 1}`)
+    ]).flat()
+    const { execution } = createExecution([
+      { completed: true, deliverySegments, finalText: 'Final answer' }
+    ])
+    const message = createInboundMessage(target, 2)
+    const sendContext = (runtime as any).createSendContext(target, message.messageSeq)
+    await (runtime as any).deliverConversation(message, sendContext, execution, 1)
+
+    expect(delivered).toHaveLength(limit)
+    expect(delivered.at(-1)).toBe('Final answer')
+  })
+
   it('keeps fallback text when generated images also exist', () => {
     const { runtime } = createRuntime()
 

@@ -4,6 +4,7 @@ import path from 'path'
 import { unzip, type Unzipped } from 'fflate'
 import { parseStringPromise } from 'xml2js'
 import { getMarkdownCodeFence } from './markdownFence'
+import { tableCellText } from './tableCell'
 
 type XmlNode = {
   '#name': string
@@ -68,7 +69,7 @@ export class PptFileAdapter extends BaseFileAdapter {
     }
   }
 
-  // Returns one line per paragraph, in slide order
+  // Returns one line per paragraph or table row, in slide order
   private async readSlideText(content: Uint8Array): Promise<string[]> {
     // The default result groups children by tag name, which loses the order of the shapes
     const slide: XmlNode = await parseStringPromise(this.textDecoder.decode(content), {
@@ -82,9 +83,22 @@ export class PptFileAdapter extends BaseFileAdapter {
   }
 
   private collectLines(node: XmlNode): string[] {
+    if (node['#name'] === 'a:tbl') {
+      const rows = this.tableRows(node)
+      // A table with one column is a text box: keep its paragraphs
+      if (rows.some((row) => row.length > 1)) return rows.map((row) => row.join('\t'))
+    }
     return node['#name'] === 'a:p'
       ? [this.paragraphText(node)]
       : (node.$$ ?? []).flatMap((child) => this.collectLines(child))
+  }
+
+  private tableRows(table: XmlNode): string[][] {
+    const children = (node: XmlNode, name: string) =>
+      (node.$$ ?? []).filter((child) => child['#name'] === name)
+    return children(table, 'a:tr').map((row) =>
+      children(row, 'a:tc').map((cell) => tableCellText(this.collectLines(cell)))
+    )
   }
 
   private paragraphText(node: XmlNode): string {
