@@ -132,6 +132,54 @@ describe('file adapters', () => {
     expect(content).toContain('| plain | ls |  |')
   })
 
+  it.each([
+    [
+      'Produkt;Preis;Notiz\nKaffee;4,50;"stark; heiß, frisch"\nTee;3,20;\n',
+      '| Produkt | Preis | Notiz |\n| --- | --- | --- |\n| Kaffee | 4,50 | stark; heiß, frisch |\n| Tee | 3,20 |  |\n'
+    ],
+    [
+      '\n"Preis, netto";Menge\r\n1,5;2\r\n',
+      '| Preis, netto | Menge |\n| --- | --- |\n| 1,5 | 2 |\n'
+    ],
+    ['Name,"a;b;c"\nx;y,2\n', '| Name | a;b;c |\n| --- | --- |\n| x;y | 2 |\n'],
+    ['Name\na;b\n', '| Name |\n| --- |\n| a;b |\n'],
+    ['"Name"\na;b\n', '| Name |\n| --- |\n| a;b |\n'],
+    ['\n\n"Na""me;x"\na;b\n', '| Na"me;x |\n| --- |\n| a;b |\n'],
+    // A quote inside unquoted text does not hide the commas after it
+    [
+      'A"x,y,z",B;C;D\n1,2,3,4\n',
+      '| A"x | y | z" | B;C;D |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |\n'
+    ],
+    // A quote that is never closed is data, and so are the commas after it
+    [
+      'A;B;C,"D,E,F\n1,2,3,4\n',
+      '| A;B;C | "D | E | F |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |\n'
+    ],
+    // Rows without any text are skipped, so they are not the header
+    ['""\n;;\nName;Role\nAda;Engineer\n', '| Name | Role |\n| --- | --- |\n| Ada | Engineer |\n'],
+    [
+      ',,\nName;Role\nAda;Engineer\n,,;,\n',
+      '| Name | Role |\n| --- | --- |\n| Ada | Engineer |\n| ,, | , |\n'
+    ],
+    [
+      ' ;;\r\nName,Role\r\nAda,Engineer\r\n;;,;\r\n',
+      '| Name | Role |\n| --- | --- |\n| Ada | Engineer |\n| ;; | ; |\n'
+    ],
+    [
+      '\uFEFF,""\nName;Role\nAda;Engineer\n',
+      '| Name | Role |\n| --- | --- |\n| Ada | Engineer |\n'
+    ],
+    // The quoted name ends past the part of the header that is read
+    [
+      `Name,"${';'.repeat(65530)}"\nx,1\n`,
+      `| Name | ${';'.repeat(65530)} |\n| --- | --- |\n| x | 1 |\n`
+    ]
+  ])('takes the separator of a CSV file from its header row: %j', async (text, table) => {
+    const adapter = new CsvFileAdapter(await createTempFile('prices.csv', text), 1024 * 1024)
+
+    expect(await adapter.getLLMContent()).toContain(table)
+  })
+
   it('keeps reading TSV rows after a quote that is never closed', async () => {
     const filePath = await createTempFile(
       'people.tsv',

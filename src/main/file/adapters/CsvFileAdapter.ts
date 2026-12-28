@@ -3,6 +3,8 @@ import fs from 'fs/promises'
 import path from 'path'
 import { readTextFile } from '../readTextFile'
 
+const HEADER_SCAN_LENGTH = 64 * 1024
+
 export class CsvFileAdapter extends BaseFileAdapter {
   private fileContent: string | undefined
   private maxFileSize: number
@@ -17,10 +19,51 @@ export class CsvFileAdapter extends BaseFileAdapter {
     return 'CSV File'
   }
 
+  // Excel writes .csv files with semicolons where the comma is the decimal separator. The header
+  // row, the first with any text, tells which one a file uses. Quoted names may contain either,
+  // so only separators outside quotes count. Rows before the header hold nothing but separators:
+  // the parser starts at the header too, or it would read `,,` as a name in a semicolon file.
+  private findHeader(content: string): { delimiter: string; start: number } {
+    if (path.extname(this.filePath).toLowerCase() === '.tsv') return { delimiter: '\t', start: 0 }
+    const end = Math.min(content.length, HEADER_SCAN_LENGTH)
+    let commas = 0
+    let semicolons = 0
+    let rowStart = 0
+    let rowHasText = false
+    // As in the parser, a quote opens a quoted cell only before any other text in it
+    let blank = true
+    for (let i = 0; i < end; i++) {
+      const char = content[i]
+      if (char === '\n' || char === '\r') {
+        if (rowHasText) break
+        commas = 0
+        semicolons = 0
+        rowStart = i + 1
+        blank = true
+      } else if (char === ',' || char === ';') {
+        if (char === ',') commas++
+        else semicolons++
+        blank = true
+      } else if (/\S/.test(char)) {
+        const quoted =
+          char === '"' && blank
+            ? (this.readQuotedCell(content, i + 1, ';') ?? this.readQuotedCell(content, i + 1, ','))
+            : undefined
+        if (quoted) i = quoted.next - 1
+        rowHasText ||= quoted?.value !== ''
+        blank = false
+      }
+    }
+    return { delimiter: semicolons > commas ? ';' : ',', start: rowHasText ? rowStart : 0 }
+  }
+
   private parseDelimitedContent(content: string): string[][] {
-    const delimiter = path.extname(this.filePath).toLowerCase() === '.tsv' ? '\t' : ','
+    // A leading BOM would otherwise become part of the first header name
+    const text = content.startsWith('\uFEFF') ? content.slice(1) : content
+    const { delimiter, start } = this.findHeader(text)
     // Characters that end a run of plain cell text
-    const special = delimiter === '\t' ? /[\t\r\n"]/g : /[,\r\n"]/g
+    const special =
+      delimiter === '\t' ? /[\t\r\n"]/g : delimiter === ';' ? /[;\r\n"]/g : /[,\r\n"]/g
     const rows: string[][] = []
     let row: string[] = []
     let cell = ''
@@ -28,8 +71,6 @@ export class CsvFileAdapter extends BaseFileAdapter {
     let blank = true
     // A quoted cell keeps its inner whitespace; only unquoted cells are trimmed
     let quotedCell = false
-    // A leading BOM would otherwise become part of the first header name
-    const text = content.startsWith('\uFEFF') ? content.slice(1) : content
 
     const endCell = () => {
       // Line breaks inside a quoted cell would split the markdown table row
@@ -45,7 +86,7 @@ export class CsvFileAdapter extends BaseFileAdapter {
       row = []
     }
 
-    let i = 0
+    let i = start
     while (i < text.length) {
       special.lastIndex = i
       const match = special.exec(text)
