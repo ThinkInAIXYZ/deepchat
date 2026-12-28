@@ -125,83 +125,194 @@ describe('TelegramPoller', () => {
     vi.useRealTimers()
   })
 
-  it('handles /stop and other chats while an answer is being generated', async () => {
-    vi.useFakeTimers()
-
-    const client = createClient()
-    const message = (updateId: number, chatId: number, text: string) => ({
+  describe('/stop and other chats', () => {
+    const update = (updateId: number, chatId: number, text: string, extra = {}) => ({
       update_id: updateId,
       message: {
         message_id: updateId,
         date: 0,
         text,
         chat: { id: chatId, type: 'private' },
-        from: { id: chatId }
+        from: { id: chatId },
+        ...extra
       }
     })
-    client.getUpdates
-      .mockResolvedValueOnce([message(1, 100, 'write a long report')])
-      .mockResolvedValueOnce([
-        message(2, 100, 'and a summary'),
-        message(3, 200, 'hello'),
-        message(4, 100, '/stop')
-      ])
-      .mockImplementation(createBlockingUpdates())
 
-    let generating = true
-    const handled: string[] = []
-    const router = {
-      handleMessage: vi.fn(async (event: any) => {
-        handled.push(event.text)
-        if (event.command?.name === 'stop') {
-          generating = false
-          return { replies: ['Stopped the active generation.'] }
-        }
-        if (event.text !== 'write a long report') {
-          return { replies: [`Reply to ${event.text}`] }
-        }
-        return {
-          replies: [],
-          conversation: {
-            sessionId: 'session-1',
-            eventId: 'message-1',
-            getSnapshot: async () => ({
-              messageId: 'message-1',
-              text: '',
-              deliverySegments: [],
-              finalText: 'Cancelled.',
-              completed: !generating,
-              pendingInteraction: null
-            })
+    // Behaves like the runner: only a generation that has already started can be stopped.
+    const setup = () => {
+      const client = { ...createClient(), downloadFileBase64: vi.fn() }
+      const generating = new Set<number>()
+      const handled: string[] = []
+      const router = {
+        handleMessage: vi.fn(async (event: any) => {
+          handled.push(event.text)
+          if (event.command?.name === 'stop') {
+            return {
+              replies: [generating.delete(event.chatId) ? 'Stopped.' : 'Nothing to stop.']
+            }
           }
-        }
+          await new Promise((resolve) => setTimeout(resolve, 50))
+          generating.add(event.chatId)
+          return {
+            replies: [],
+            conversation: {
+              sessionId: `session-${event.chatId}`,
+              eventId: event.text,
+              getSnapshot: async () => ({
+                messageId: event.text,
+                text: '',
+                deliverySegments: [],
+                finalText: `Answer to ${event.text}`,
+                completed: !generating.has(event.chatId),
+                pendingInteraction: null
+              })
+            }
+          }
+        })
+      }
+      const poller = new TelegramPoller({
+        client: client as any,
+        parser: new TelegramParser(),
+        router: router as any,
+        bindingStore: {
+          ...createBindingStore(),
+          getEndpointKey: vi.fn(({ chatId }: { chatId: number }) => `telegram:${chatId}:0`)
+        } as any
       })
+      const sent = () =>
+        client.sendMessage.mock.calls.map(([target, text]) => [target.chatId, text])
+      return { client, generating, handled, router, poller, sent }
     }
-    const bindingStore = {
-      ...createBindingStore(),
-      getEndpointKey: vi.fn(({ chatId }: { chatId: number }) => `telegram:${chatId}:0`)
-    }
-    const poller = new TelegramPoller({
-      client: client as any,
-      parser: new TelegramParser(),
-      router: router as any,
-      bindingStore: bindingStore as any
+
+    it('reads other chats while an answer is being generated', async () => {
+      vi.useFakeTimers()
+      const { client, generating, handled, poller, sent } = setup()
+      const later = createDeferred<unknown[]>()
+      client.getUpdates
+        .mockResolvedValueOnce([update(1, 100, 'write a long report')])
+        .mockResolvedValueOnce([update(2, 100, 'and a summary'), update(3, 200, '/stop')])
+        .mockReturnValueOnce(later.promise)
+        .mockImplementation(createBlockingUpdates())
+
+      try {
+        await poller.start()
+        await vi.advanceTimersByTimeAsync(TELEGRAM_STREAM_POLL_INTERVAL_MS * 3)
+        // The other chat has its reply and the second message still waits for its turn.
+        expect(generating.has(100)).toBe(true)
+        expect(handled).toEqual(['write a long report', '/stop'])
+        expect(sent()).toEqual([[200, 'Nothing to stop.']])
+
+        later.resolve([update(4, 100, '/stop')])
+        await vi.advanceTimersByTimeAsync(TELEGRAM_STREAM_POLL_INTERVAL_MS * 3)
+        expect(sent()).toContainEqual([100, 'Stopped.'])
+        expect(handled).toEqual(['write a long report', '/stop', '/stop', 'and a summary'])
+        expect(generating.has(100)).toBe(true)
+      } finally {
+        await poller.stop()
+        vi.useRealTimers()
+      }
     })
 
-    try {
-      await poller.start()
-      await vi.advanceTimersByTimeAsync(TELEGRAM_STREAM_POLL_INTERVAL_MS * 3)
+    it('stops a message that arrives together with its /stop', async () => {
+      vi.useFakeTimers()
+      const { client, generating, handled, poller, sent } = setup()
+      client.getUpdates
+        .mockResolvedValueOnce([
+          update(1, 100, 'hello'),
+          update(2, 100, '/stop'),
+          update(3, 100, 'one more')
+        ])
+        .mockImplementation(createBlockingUpdates())
 
-      // The second message of the busy chat waits for its turn; /stop and the other chat do not.
-      expect(handled.slice(0, 3).sort()).toEqual(['/stop', 'hello', 'write a long report'])
-      expect(handled[3]).toBe('and a summary')
-      expect(client.sendMessage.mock.calls.map(([target]) => target.chatId)).toContain(200)
-    } finally {
-      generating = false
-      await vi.advanceTimersByTimeAsync(TELEGRAM_STREAM_POLL_INTERVAL_MS)
+      try {
+        await poller.start()
+        await vi.advanceTimersByTimeAsync(75)
+        expect(handled.slice(0, 2)).toEqual(['hello', '/stop'])
+        expect(sent()).toContainEqual([100, 'Stopped.'])
+        expect(generating.size).toBe(0)
+
+        // Only the message before /stop is stopped.
+        await vi.advanceTimersByTimeAsync(TELEGRAM_STREAM_POLL_INTERVAL_MS * 3)
+        expect(handled).toEqual(['hello', '/stop', 'one more'])
+        expect(generating.has(100)).toBe(true)
+      } finally {
+        await poller.stop()
+        vi.useRealTimers()
+      }
+    })
+
+    it('waits for an attachment before it stops the message, but not in other chats', async () => {
+      vi.useFakeTimers()
+      const { client, generating, handled, poller } = setup()
+      const download = createDeferred<{ data: string; size: number }>()
+      client.downloadFileBase64.mockReturnValue(download.promise)
+      client.getUpdates
+        .mockResolvedValueOnce([
+          update(1, 100, '', { document: { file_id: 'file-1' } }),
+          update(2, 100, '/stop'),
+          update(3, 200, '/stop')
+        ])
+        .mockImplementation(createBlockingUpdates())
+
+      try {
+        await poller.start()
+        await vi.advanceTimersByTimeAsync(TELEGRAM_STREAM_POLL_INTERVAL_MS)
+        expect(handled).toEqual(['/stop'])
+
+        download.resolve({ data: 'ZGF0YQ==', size: 4 })
+        await vi.advanceTimersByTimeAsync(TELEGRAM_STREAM_POLL_INTERVAL_MS)
+        expect(handled).toEqual(['/stop', '', '/stop'])
+        expect(generating.size).toBe(0)
+      } finally {
+        await poller.stop()
+        vi.useRealTimers()
+      }
+    })
+
+    it('does not route a message whose attachment arrives after shutdown', async () => {
+      const { client, router, poller } = setup()
+      const download = createDeferred<{ data: string; size: number }>()
+      client.downloadFileBase64.mockReturnValue(download.promise)
+      client.getUpdates
+        .mockResolvedValueOnce([update(1, 100, '', { document: { file_id: 'file-1' } })])
+        .mockImplementation(createBlockingUpdates())
+
+      await poller.start()
+      await vi.waitFor(() => expect(client.downloadFileBase64).toHaveBeenCalled())
       await poller.stop()
-      vi.useRealTimers()
-    }
+      download.resolve({ data: 'ZGF0YQ==', size: 4 })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(router.handleMessage).not.toHaveBeenCalled()
+    })
+
+    it('sends nothing when an answer arrives after shutdown', async () => {
+      const { client, poller, router } = setup()
+      const snapshot = createDeferred<any>()
+      const getSnapshot = vi.fn(() => snapshot.promise)
+      router.handleMessage.mockResolvedValue({
+        replies: [],
+        conversation: { sessionId: 'session-1', eventId: 'message-1', getSnapshot }
+      } as any)
+      client.getUpdates
+        .mockResolvedValueOnce([update(1, 100, 'hello')])
+        .mockImplementation(createBlockingUpdates())
+
+      await poller.start()
+      await vi.waitFor(() => expect(getSnapshot).toHaveBeenCalled())
+      await poller.stop()
+      snapshot.resolve({
+        messageId: 'message-1',
+        text: 'late',
+        deliverySegments: [],
+        finalText: 'late',
+        completed: true,
+        pendingInteraction: null
+      })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(client.sendMessage).not.toHaveBeenCalled()
+    })
   })
 
   it('streams answer text beside a persistent trace log', async () => {

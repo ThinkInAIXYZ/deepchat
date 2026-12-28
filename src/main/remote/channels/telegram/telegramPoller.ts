@@ -179,7 +179,7 @@ export class TelegramPoller {
         this.deps.bindingStore.setPollOffset(update.update_id + 1)
 
         try {
-          await this.acceptUpdate(update, runId)
+          this.acceptUpdate(update, runId)
         } catch (error) {
           this.reportUpdateError(update.update_id, runId, error)
         }
@@ -188,25 +188,27 @@ export class TelegramPoller {
   }
 
   // An answer can take minutes, so it must not keep the loop from reading /stop or other chats.
-  private async acceptUpdate(update: TelegramRawUpdate, runId: number): Promise<void> {
+  private acceptUpdate(update: TelegramRawUpdate, runId: number): void {
     const parsed = this.deps.parser.parseUpdate(update)
     if (!parsed) {
       return
     }
 
-    if (parsed.kind === 'message' && parsed.command?.name === 'stop') {
-      await this.handleUpdate(parsed, runId)
-      return
-    }
-
-    const endpointKey = this.deps.bindingStore.getEndpointKey(parsed)
-    this.endpointOperations.enqueue(endpointKey, runId, async () => {
+    const handle = async (onRouted?: () => void): Promise<void> => {
       try {
-        await this.handleUpdate(parsed, runId)
+        await this.handleUpdate(parsed, runId, onRouted)
       } catch (error) {
         this.reportUpdateError(update.update_id, runId, error)
       }
-    })
+    }
+
+    const endpointKey = this.deps.bindingStore.getEndpointKey(parsed)
+    if (parsed.kind === 'message' && parsed.command?.name === 'stop') {
+      this.endpointOperations.enqueueStop(endpointKey, runId, async () => await handle())
+      return
+    }
+
+    this.endpointOperations.enqueue(endpointKey, runId, handle)
   }
 
   private reportUpdateError(updateId: number, runId: number, error: unknown): void {
@@ -234,7 +236,11 @@ export class TelegramPoller {
     })
   }
 
-  private async handleUpdate(parsed: TelegramInboundEvent, runId: number): Promise<void> {
+  private async handleUpdate(
+    parsed: TelegramInboundEvent,
+    runId: number,
+    onRouted?: () => void
+  ): Promise<void> {
     const target: TelegramTransportTarget = {
       chatId: parsed.chatId,
       messageThreadId: parsed.messageThreadId
@@ -246,6 +252,9 @@ export class TelegramPoller {
 
     const messageForRouting =
       parsed.kind === 'message' ? await this.resolveMessageAttachments(parsed) : parsed
+    if (!this.isCurrentRun(runId)) {
+      return
+    }
 
     let routed: Awaited<ReturnType<RemoteCommandRouter['handleMessage']>>
     try {
@@ -256,6 +265,8 @@ export class TelegramPoller {
       }
       throw error
     }
+    // The agent is running from here on, so /stop can cancel it.
+    onRouted?.()
 
     if (callbackAcknowledger) {
       await callbackAcknowledger.answer(routed.callbackAnswer)
@@ -396,6 +407,10 @@ export class TelegramPoller {
 
     while (this.isCurrentRun(runId)) {
       const snapshot = await execution.getSnapshot()
+      if (!this.isCurrentRun(runId)) {
+        return
+      }
+
       const sourceMessageId = snapshot.messageId ?? execution.eventId ?? null
       let deliveryState = this.getStoredDeliveryState(endpointKey)
       deliveryState = await prepareDeliveryStateForSource(
