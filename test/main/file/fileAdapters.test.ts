@@ -531,6 +531,10 @@ describe('file adapters', () => {
                 <text:p><text:s text:c="4"/>for row in rows:</text:p>
                 <text:p><text:span><text:s text:c="8"/></text:span>add(row)</text:p>
                 <text:p><text:line-break/><text:tab/>done()</text:p>
+                <text:p><text:line-break/>
+                  first</text:p>
+                <text:p>
+                  <text:span><text:line-break/> <text:line-break/> </text:span> <text:s text:c="2"/>second<text:line-break/> third</text:p>
                 <text:p>Desk <text:s text:c="3"/>40<text:s/><text:span> EUR</text:span><text:s text:c="2"/></text:p>
                 <text:p>a<text:s text:c="0"/>b<text:s text:c="x"/>c</text:p>
                 <text:p>a<text:s text:c="999999999999"/>b</text:p>
@@ -548,6 +552,9 @@ describe('file adapters', () => {
       '    for row in rows:',
       '        add(row)',
       '\tdone()',
+      'first',
+      '  second',
+      ' third',
       'Desk    40  EUR',
       'ab c',
       `a${' '.repeat(1000)}b`
