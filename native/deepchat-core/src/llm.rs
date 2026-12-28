@@ -641,14 +641,14 @@ impl NativeLlmEngine {
             let err_text = resp.text().await.unwrap_or_default();
             return Err(format!(
                 "Provider HTTP {status}: {}",
-                err_text.chars().take(400).collect::<String>()
+                provider_error_body(&err_text)
             ));
         }
 
         let mut text = String::new();
         let mut reasoning = String::new();
         let mut usage = TokenUsage::default();
-        let mut finish_reason = "complete".to_string();
+        let mut finish_reason = String::new();
         let mut first_event_ms: Option<u64> = None;
         let mut first_text_ms: Option<u64> = None;
         let mut tool_acc: HashMap<usize, ToolCallPayload> = HashMap::new();
@@ -704,11 +704,12 @@ impl NativeLlmEngine {
                 if tc.arguments.trim().is_empty() {
                     tc.arguments = "{}".into();
                 }
-                if !tc.name.is_empty() {
-                    on_chunk(LlmStreamChunk::ToolCall(tc.clone()));
-                    tool_calls.push(tc);
-                }
+                tool_calls.push(tc);
             }
+        }
+        validate_stream(&finish_reason, &tool_calls)?;
+        for call in &tool_calls {
+            on_chunk(LlmStreamChunk::ToolCall(call.clone()));
         }
         if !tool_calls.is_empty() && finish_reason == "complete" {
             finish_reason = "tool_use".into();
@@ -890,14 +891,14 @@ impl NativeLlmEngine {
             let err_text = resp.text().await.unwrap_or_default();
             return Err(format!(
                 "OpenAI Responses HTTP {status}: {}",
-                err_text.chars().take(400).collect::<String>()
+                provider_error_body(&err_text)
             ));
         }
 
         let mut text = String::new();
         let mut reasoning = String::new();
         let mut usage = TokenUsage::default();
-        let mut finish_reason = "complete".to_string();
+        let mut finish_reason = String::new();
         let mut first_event_ms: Option<u64> = None;
         let mut first_text_ms: Option<u64> = None;
         let mut tool_acc: HashMap<usize, ToolCallPayload> = HashMap::new();
@@ -953,11 +954,12 @@ impl NativeLlmEngine {
                 if tc.arguments.trim().is_empty() {
                     tc.arguments = "{}".into();
                 }
-                if !tc.name.is_empty() {
-                    on_chunk(LlmStreamChunk::ToolCall(tc.clone()));
-                    tool_calls.push(tc);
-                }
+                tool_calls.push(tc);
             }
+        }
+        validate_stream(&finish_reason, &tool_calls)?;
+        for call in &tool_calls {
+            on_chunk(LlmStreamChunk::ToolCall(call.clone()));
         }
         if !tool_calls.is_empty() && finish_reason == "complete" {
             finish_reason = "tool_use".into();
@@ -1175,14 +1177,14 @@ impl NativeLlmEngine {
             let err_text = resp.text().await.unwrap_or_default();
             return Err(format!(
                 "Anthropic HTTP {status}: {}",
-                err_text.chars().take(400).collect::<String>()
+                provider_error_body(&err_text)
             ));
         }
 
         let mut text = String::new();
         let mut reasoning = String::new();
         let mut usage = TokenUsage::default();
-        let mut finish_reason = "complete".to_string();
+        let mut finish_reason = String::new();
         let mut first_event_ms = None;
         let mut first_text_ms = None;
         let mut active_tool_blocks: HashMap<usize, ToolCallPayload> = HashMap::new();
@@ -1229,19 +1231,12 @@ impl NativeLlmEngine {
                 on_chunk,
             );
         }
-        // Flush any unclosed tool blocks in index order
-        let mut rem_idx: Vec<usize> = active_tool_blocks.keys().copied().collect();
-        rem_idx.sort_unstable();
-        for idx in rem_idx {
-            if let Some(mut tc) = active_tool_blocks.remove(&idx) {
-                if tc.arguments.trim().is_empty() {
-                    tc.arguments = "{}".into();
-                }
-                if !tc.name.is_empty() {
-                    on_chunk(LlmStreamChunk::ToolCall(tc.clone()));
-                    tool_calls.push(tc);
-                }
-            }
+        if !active_tool_blocks.is_empty() {
+            return Err("Provider stream ended with an unfinished tool call".into());
+        }
+        validate_stream(&finish_reason, &tool_calls)?;
+        for call in &tool_calls {
+            on_chunk(LlmStreamChunk::ToolCall(call.clone()));
         }
         if !tool_calls.is_empty() && finish_reason == "complete" {
             finish_reason = "tool_use".into();
@@ -1419,7 +1414,7 @@ impl NativeLlmEngine {
             let err_text = resp.text().await.unwrap_or_default();
             return Err(format!(
                 "Gemini HTTP {status}: {}",
-                err_text.chars().take(400).collect::<String>()
+                provider_error_body(&err_text)
             ));
         }
 
@@ -1427,7 +1422,7 @@ impl NativeLlmEngine {
         let mut reasoning = String::new();
         let mut tool_calls: Vec<ToolCallPayload> = Vec::new();
         let mut usage = TokenUsage::default();
-        let mut finish_reason = "complete".to_string();
+        let mut finish_reason = String::new();
         let mut first_event_ms = None;
         let mut first_text_ms = None;
         let mut line_buf = ByteLineBuffer::default();
@@ -1469,6 +1464,10 @@ impl NativeLlmEngine {
                 &mut finish_reason,
                 on_chunk,
             );
+        }
+        validate_stream(&finish_reason, &tool_calls)?;
+        for call in &tool_calls {
+            on_chunk(LlmStreamChunk::ToolCall(call.clone()));
         }
         if !tool_calls.is_empty() {
             finish_reason = "tool_use".into();
@@ -1609,7 +1608,7 @@ impl NativeLlmEngine {
             let err_text = resp.text().await.unwrap_or_default();
             return Err(format!(
                 "Ollama HTTP {status}: {}",
-                err_text.chars().take(400).collect::<String>()
+                provider_error_body(&err_text)
             ));
         }
 
@@ -1622,6 +1621,7 @@ impl NativeLlmEngine {
         let mut line_buf = ByteLineBuffer::default();
         let mut stream = resp.bytes_stream();
 
+        let mut finish_reason = String::new();
         loop {
             let next = tokio::select! {
                 _ = cancel.cancelled() => return Err("cancelled".into()),
@@ -1640,6 +1640,7 @@ impl NativeLlmEngine {
                     &mut reasoning,
                     &mut tool_calls,
                     &mut usage,
+                    &mut finish_reason,
                     on_chunk,
                 );
             }
@@ -1654,8 +1655,13 @@ impl NativeLlmEngine {
                 &mut reasoning,
                 &mut tool_calls,
                 &mut usage,
+                &mut finish_reason,
                 on_chunk,
             );
+        }
+        validate_stream(&finish_reason, &tool_calls)?;
+        for call in &tool_calls {
+            on_chunk(LlmStreamChunk::ToolCall(call.clone()));
         }
         let finish_reason = if tool_calls.is_empty() {
             "complete".to_string()
@@ -1802,7 +1808,7 @@ impl NativeLlmEngine {
             let err_text = resp.text().await.unwrap_or_default();
             return Err(format!(
                 "Bedrock HTTP {status}: {}",
-                err_text.chars().take(400).collect::<String>()
+                provider_error_body(&err_text)
             ));
         }
         let val: Value = resp.json().await.map_err(|e| e.to_string())?;
@@ -2481,6 +2487,71 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
+pub(crate) fn context_overflow(error: &str) -> bool {
+    let Some((status, body)) = error.split_once(": ") else {
+        return false;
+    };
+    if !status.ends_with(" HTTP 400") && !status.ends_with(" HTTP 422") {
+        return false;
+    }
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return false;
+    };
+    matches!(
+        value.pointer("/error/code").and_then(Value::as_str),
+        Some("context_length_exceeded" | "context_window_exceeded")
+    )
+}
+
+fn provider_error_body(body: &str) -> String {
+    if let Ok(value) = serde_json::from_str::<Value>(body) {
+        if let Some(code) = value.pointer("/error/code").and_then(Value::as_str) {
+            if matches!(code, "context_length_exceeded" | "context_window_exceeded") {
+                let message = value
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                return json!({"error": {"code": code, "message": message.chars().take(300).collect::<String>()}}).to_string();
+            }
+        }
+    }
+    body.chars().take(400).collect()
+}
+
+fn stream_frame(data: &str, reason: &mut String) -> Option<Value> {
+    if data.is_empty() || reason == "error" {
+        return None;
+    }
+    match serde_json::from_str::<Value>(data) {
+        Ok(frame)
+            if frame["error"].is_null()
+                && !matches!(frame["type"].as_str(), Some("response.failed" | "error")) =>
+        {
+            Some(frame)
+        }
+        _ => {
+            *reason = "error".into();
+            None
+        }
+    }
+}
+
+fn validate_stream(reason: &str, calls: &[ToolCallPayload]) -> Result<(), String> {
+    match reason {
+        "" => return Err("Provider stream ended without a terminal event".into()),
+        "error" => return Err("Provider stream returned an error or invalid frame".into()),
+        "max_tokens" if !calls.is_empty() => return Err("Provider truncated a tool call".into()),
+        _ => {}
+    }
+    if calls.iter().any(|call| {
+        call.name.is_empty()
+            || serde_json::from_str::<serde_json::Map<String, Value>>(&call.arguments).is_err()
+    }) {
+        return Err("Provider returned invalid tool arguments".into());
+    }
+    Ok(())
+}
+
 fn map_finish_reason(raw: &str) -> String {
     match raw {
         "tool_calls" | "tool_use" => "tool_use".into(),
@@ -2508,10 +2579,14 @@ fn process_openai_chat_line<F: FnMut(LlmStreamChunk)>(
         return;
     };
     let data = data.trim();
+    if data == "[DONE]" && finish_reason.is_empty() {
+        *finish_reason = "complete".into();
+        return;
+    }
     if data.is_empty() || data == "[DONE]" {
         return;
     }
-    let Ok(val) = serde_json::from_str::<Value>(data) else {
+    let Some(val) = stream_frame(data, finish_reason) else {
         return;
     };
     if first_event_ms.is_none() {
@@ -2588,7 +2663,11 @@ fn process_openai_chat_line<F: FnMut(LlmStreamChunk)>(
                 }
             }
         }
-        if let Some(fr) = choice.get("finish_reason").and_then(Value::as_str) {
+        if let Some(fr) = choice
+            .get("finish_reason")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
             *finish_reason = map_finish_reason(fr);
         }
     }
@@ -2615,7 +2694,7 @@ fn process_openai_responses_line<F: FnMut(LlmStreamChunk)>(
     if data.is_empty() || data == "[DONE]" {
         return;
     }
-    let Ok(val) = serde_json::from_str::<Value>(data) else {
+    let Some(val) = stream_frame(data, finish_reason) else {
         return;
     };
     if first_event_ms.is_none() {
@@ -2678,7 +2757,13 @@ fn process_openai_responses_line<F: FnMut(LlmStreamChunk)>(
                 }
             }
         }
-        "response.completed" => {
+        "response.completed" | "response.incomplete" => {
+            *finish_reason = if ev_type == "response.incomplete" {
+                "max_tokens"
+            } else {
+                "complete"
+            }
+            .into();
             if let Some(u) = val.pointer("/response/usage") {
                 let pt = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
                 let ct = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
@@ -2723,7 +2808,7 @@ fn process_anthropic_sse_line<F: FnMut(LlmStreamChunk)>(
     let Some(data) = trimmed.strip_prefix("data:") else {
         return;
     };
-    let Ok(val) = serde_json::from_str::<Value>(data.trim()) else {
+    let Some(val) = stream_frame(data.trim(), finish_reason) else {
         return;
     };
     if first_event_ms.is_none() {
@@ -2793,12 +2878,10 @@ fn process_anthropic_sse_line<F: FnMut(LlmStreamChunk)>(
                 if tc.arguments.trim().is_empty() {
                     tc.arguments = "{}".into();
                 }
-                if !tc.name.is_empty() {
-                    on_chunk(LlmStreamChunk::ToolCall(tc.clone()));
-                    tool_calls.push(tc);
-                }
+                tool_calls.push(tc);
             }
         }
+        "message_stop" if finish_reason.is_empty() => *finish_reason = "complete".into(),
         "message_delta" => {
             if let Some(sr) = val
                 .get("delta")
@@ -2845,7 +2928,7 @@ fn process_gemini_sse_line<F: FnMut(LlmStreamChunk)>(
     let Some(data) = trimmed.strip_prefix("data:") else {
         return;
     };
-    let Ok(val) = serde_json::from_str::<Value>(data.trim()) else {
+    let Some(val) = stream_frame(data.trim(), finish_reason) else {
         return;
     };
     if first_event_ms.is_none() {
@@ -2884,15 +2967,17 @@ fn process_gemini_sse_line<F: FnMut(LlmStreamChunk)>(
                             name,
                             arguments: args,
                         };
-                        on_chunk(LlmStreamChunk::ToolCall(tc.clone()));
                         tool_calls.push(tc);
                     }
                 }
             }
         }
         if let Some(fr) = cand.get("finishReason").and_then(Value::as_str) {
-            if fr.eq_ignore_ascii_case("MAX_TOKENS") {
-                *finish_reason = "max_tokens".into();
+            match fr {
+                "STOP" => *finish_reason = "complete".into(),
+                "MAX_TOKENS" => *finish_reason = "max_tokens".into(),
+                "" | "FINISH_REASON_UNSPECIFIED" => {}
+                _ => *finish_reason = "error".into(),
             }
         }
     }
@@ -2921,9 +3006,10 @@ fn process_ollama_ndjson_line<F: FnMut(LlmStreamChunk)>(
     reasoning: &mut String,
     tool_calls: &mut Vec<ToolCallPayload>,
     usage: &mut TokenUsage,
+    finish_reason: &mut String,
     on_chunk: &mut F,
 ) {
-    let Ok(val) = serde_json::from_str::<Value>(line.trim()) else {
+    let Some(val) = stream_frame(line.trim(), finish_reason) else {
         return;
     };
     if first_event_ms.is_none() {
@@ -2960,13 +3046,13 @@ fn process_ollama_ndjson_line<F: FnMut(LlmStreamChunk)>(
                         name,
                         arguments: args,
                     };
-                    on_chunk(LlmStreamChunk::ToolCall(payload.clone()));
                     tool_calls.push(payload);
                 }
             }
         }
     }
     if val.get("done").and_then(Value::as_bool) == Some(true) {
+        *finish_reason = map_finish_reason(val["done_reason"].as_str().unwrap_or("stop"));
         usage.prompt_tokens = val.get("prompt_eval_count").and_then(Value::as_u64).unwrap_or(0);
         usage.completion_tokens = val.get("eval_count").and_then(Value::as_u64).unwrap_or(0);
         usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
@@ -2977,6 +3063,113 @@ fn process_ollama_ndjson_line<F: FnMut(LlmStreamChunk)>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_protocols_require_terminal_events() {
+        for (protocol, frame) in [
+            ("chat", "data: [DONE]"),
+            ("chat", r#"data: {"choices":[{"finish_reason":"stop"}]}"#),
+            (
+                "responses",
+                r#"data: {"type":"response.completed","response":{"status":"completed"}}"#,
+            ),
+            ("anthropic", r#"data: {"type":"message_stop"}"#),
+            (
+                "gemini",
+                r#"data: {"candidates":[{"finishReason":"STOP"}]}"#,
+            ),
+            ("ollama", r#"{"done":true}"#),
+        ] {
+            let mut reason = String::new();
+            let mut calls = Vec::new();
+            let mut active = HashMap::new();
+            let mut usage = TokenUsage::default();
+            let (mut text, mut thought) = (String::new(), String::new());
+            let mut emit = |_| {};
+            for line in ["", frame] {
+                match protocol {
+                    "chat" => process_openai_chat_line(
+                        line,
+                        Instant::now(),
+                        &mut None,
+                        &mut None,
+                        &mut text,
+                        &mut thought,
+                        &mut usage,
+                        &mut reason,
+                        &mut active,
+                        &mut emit,
+                    ),
+                    "responses" => process_openai_responses_line(
+                        line,
+                        Instant::now(),
+                        &mut None,
+                        &mut None,
+                        &mut text,
+                        &mut thought,
+                        &mut usage,
+                        &mut reason,
+                        &mut active,
+                        &mut emit,
+                    ),
+                    "anthropic" => process_anthropic_sse_line(
+                        line,
+                        Instant::now(),
+                        &mut None,
+                        &mut None,
+                        &mut text,
+                        &mut thought,
+                        &mut usage,
+                        &mut reason,
+                        &mut active,
+                        &mut calls,
+                        &mut emit,
+                    ),
+                    "gemini" => process_gemini_sse_line(
+                        line,
+                        Instant::now(),
+                        &mut None,
+                        &mut None,
+                        &mut text,
+                        &mut thought,
+                        &mut calls,
+                        &mut usage,
+                        &mut reason,
+                        &mut emit,
+                    ),
+                    _ => process_ollama_ndjson_line(
+                        line,
+                        Instant::now(),
+                        &mut None,
+                        &mut None,
+                        &mut text,
+                        &mut thought,
+                        &mut calls,
+                        &mut usage,
+                        &mut reason,
+                        &mut emit,
+                    ),
+                }
+                assert_eq!(
+                    validate_stream(&reason, &calls).is_ok(),
+                    !line.is_empty(),
+                    "{protocol}"
+                );
+            }
+        }
+        let partial = ToolCallPayload {
+            id: "1".into(),
+            name: "write".into(),
+            arguments: "{".into(),
+        };
+        assert!(validate_stream("tool_use", &[partial]).is_err());
+        assert!(!context_overflow(
+            r#"Provider HTTP 413: {"error":{"code":"context_length_exceeded"}}"#
+        ));
+        assert!(!context_overflow(
+            "Provider HTTP 400: context_length_exceeded"
+        ));
+    }
 
     fn base_params() -> EffectiveGenerationParams {
         EffectiveGenerationParams {

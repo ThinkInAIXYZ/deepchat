@@ -1081,13 +1081,17 @@ impl ConfigWorkspaceService {
             } else {
                 cur_av.and_then(|s| serde_json::from_str(&s).ok())
             };
-            let cfg = if let Some(c) = updates.get("config") {
-                c.clone()
-            } else {
-                cur_cfg
-                    .and_then(|s| serde_json::from_str(&s).ok())
-                    .unwrap_or_else(|| json!({}))
-            };
+            let mut cfg = cur_cfg
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .unwrap_or_else(|| json!({}));
+            if let Some(patch) = updates.get("config") {
+                // Agent settings pages only submit the fields they own.
+                if let (Some(current), Some(fields)) = (cfg.as_object_mut(), patch.as_object()) {
+                    current.extend(fields.clone());
+                } else {
+                    cfg = patch.clone();
+                }
+            }
             conn.execute(
                 "UPDATE agents SET name = ?1, enabled = ?2, description = ?3, icon = ?4, avatar_json = ?5, config_json = ?6, updated_at = ?7 WHERE id = ?8",
                 params![
@@ -1152,6 +1156,17 @@ impl ConfigWorkspaceService {
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok())
                 .unwrap_or_else(|| json!({}));
             if let Some(m) = cfg.as_object_mut() {
+                for key in [
+                    "autoCompactionEnabled",
+                    "autoCompactionTriggerThreshold",
+                    "autoCompactionRetainRecentPairs",
+                ] {
+                    if !m.contains_key(key) {
+                        if let Some(value) = get_app_setting(conn, key) {
+                            m.insert(key.into(), value);
+                        }
+                    }
+                }
                 if !m.contains_key("defaultModel") {
                     if let Some(dm) = get_app_setting(conn, "defaultModel")
                         .or_else(|| get_app_setting(conn, "preferredModel"))

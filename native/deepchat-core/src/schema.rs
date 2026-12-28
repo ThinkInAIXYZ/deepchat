@@ -341,6 +341,27 @@ pub fn ensure_schema_column_migrations(conn: &Connection) -> Result<(), String> 
     ensure_column(conn, "deepchat_sessions", "summary_text", "TEXT");
     ensure_column(conn, "deepchat_sessions", "summary_cursor_order_seq", "INTEGER NOT NULL DEFAULT 1");
     ensure_column(conn, "deepchat_sessions", "summary_updated_at", "INTEGER");
+    // Older summaries could include a truncated transcript but claim the full range.
+    ensure_column(
+        conn,
+        "deepchat_sessions",
+        "summary_verified",
+        "INTEGER NOT NULL DEFAULT 0",
+    );
+    for (name, operation, row) in [
+        ("delete", "DELETE", "OLD"),
+        ("edit", "UPDATE OF content, role, order_seq, status", "OLD"),
+        ("insert", "INSERT", "NEW"),
+    ] {
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER IF NOT EXISTS invalidate_summary_{name} AFTER {operation} ON deepchat_messages
+             BEGIN
+                UPDATE deepchat_sessions SET summary_verified = 0, summary_text = NULL,
+                    summary_cursor_order_seq = 1, summary_updated_at = NULL
+                WHERE id = {row}.session_id AND summary_verified = 1 AND summary_cursor_order_seq >= {row}.order_seq;
+             END;"
+        )).map_err(|e| e.to_string())?;
+    }
     ensure_column(conn, "deepchat_sessions", "timeout_ms", "INTEGER");
     ensure_column(conn, "deepchat_sessions", "force_interleaved_thinking_compat", "INTEGER");
     ensure_column(conn, "deepchat_sessions", "image_generation_options_json", "TEXT");
@@ -1034,6 +1055,7 @@ pub fn ensure_core_schema(conn: &Connection) -> Result<(), String> {
             summary_text TEXT,
             summary_cursor_order_seq INTEGER NOT NULL DEFAULT 1,
             summary_updated_at INTEGER,
+            summary_verified INTEGER NOT NULL DEFAULT 0,
             timeout_ms INTEGER,
             force_interleaved_thinking_compat INTEGER,
             image_generation_options_json TEXT,

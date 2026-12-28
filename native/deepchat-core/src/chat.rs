@@ -239,7 +239,7 @@ impl ChatService {
         raw_content: &Value,
         tools: Vec<ToolDefinition>,
     ) -> Result<Value, String> {
-        self.send_message_with_options(session_id, raw_content, tools, None, true)
+        self.send_message_with_options(session_id, raw_content, tools, None)
     }
 
     pub(crate) fn send_wakeup(&self, sid: &str, text: &str) -> Result<Option<Value>, String> {
@@ -253,7 +253,7 @@ impl ChatService {
         {
             return Ok(None);
         }
-        self.start_turn(start, sid, &json!({ "text": text }), Vec::new(), None, true)
+        self.start_turn(start, sid, &json!({ "text": text }), Vec::new(), None, None)
             .map(Some)
     }
 
@@ -263,7 +263,6 @@ impl ChatService {
         raw_content: &Value,
         provided_tools: Vec<ToolDefinition>,
         submission_id: Option<String>,
-        append_user_message: bool,
     ) -> Result<Value, String> {
         let start = self.turn_start.lock().map_err(|e| e.to_string())?;
         self.start_turn(
@@ -272,7 +271,7 @@ impl ChatService {
             raw_content,
             provided_tools,
             submission_id,
-            append_user_message,
+            None,
         )
     }
 
@@ -283,12 +282,11 @@ impl ChatService {
         raw_content: &Value,
         provided_tools: Vec<ToolDefinition>,
         submission_id: Option<String>,
-        append_user_message: bool,
+        retry: Option<&Value>,
     ) -> Result<Value, String> {
         let (user_text, files, inline_items, search_flag, active_skills) =
             parse_send_message_content(raw_content);
-        if append_user_message
-            && user_text.trim().is_empty()
+        if user_text.trim().is_empty()
             && files.is_empty()
             && inline_items.is_empty()
         {
@@ -352,29 +350,18 @@ impl ChatService {
         let (effective_tool_mode, _) = self.sessions.resolve_effective_tool_mode(session_id);
 
         // Step 1: Causal persistence BEFORE any UI projection!
-        let mut emitted_messages: Vec<Value> = Vec::new();
-        if append_user_message {
-            let mut user_payload = json!({
-                "text": user_text,
-                "files": files,
-                "links": [],
-                "search": search_flag,
-                "think": false,
-            });
-            if !active_skills.is_empty() {
-                user_payload["activeSkills"] = json!(active_skills);
-            }
-            if !inline_items.is_empty() {
-                user_payload["inlineItems"] = Value::Array(inline_items.clone());
-            }
-            let user_msg = self.sessions.append_message(
-                session_id,
-                "user",
-                &user_payload.to_string(),
-                "sent",
-                &json!({}),
-            )?;
-            emitted_messages.push(user_msg);
+        let mut user_payload = json!({
+            "text": user_text,
+            "files": files,
+            "links": [],
+            "search": search_flag,
+            "think": false,
+        });
+        if !active_skills.is_empty() {
+            user_payload["activeSkills"] = json!(active_skills);
+        }
+        if !inline_items.is_empty() {
+            user_payload["inlineItems"] = Value::Array(inline_items.clone());
         }
 
         let request_id = format!("req-{}", uuid::Uuid::new_v4());
@@ -385,15 +372,14 @@ impl ChatService {
             "model": model_id,
             "requestId": request_id,
         });
-        let assistant_msg = self.sessions.append_message(
-            session_id,
-            "assistant",
-            "[]",
-            "pending",
-            &assistant_meta,
-        )?;
-        let assistant_msg_id = assistant_msg["id"].as_str().unwrap_or("").to_string();
-        emitted_messages.push(assistant_msg);
+        let prepared =
+            self.sessions
+                .prepare_turn(session_id, retry, &user_payload, &assistant_meta)?;
+        let assistant_msg_id = prepared.messages.last().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut history = prepared.history;
 
         // Register active run BEFORE broadcasting `sessions.messages.changed` so concurrent
         // `sessions.listMessagesPage` / `sessions.restore` calls never treat this live pending
@@ -405,7 +391,8 @@ impl ChatService {
             "sessions.messages.changed".into(),
             json!({
                 "sessionId": session_id,
-                "messages": emitted_messages,
+                "messages": prepared.messages,
+                "removedMessageIds": prepared.removed,
                 "version": now_ms(),
             }),
         );
@@ -423,14 +410,7 @@ impl ChatService {
         let ocr_extractor = self.ocr_extractor.read().ok().and_then(|g| g.clone());
 
         // Build clean conversation history from SQLite (NEVER polluting with reasoning or error blocks!)
-        let history_rows = match self.sessions.list_messages(session_id, 200) {
-            Ok(rows) => rows,
-            Err(err) => {
-                self.sessions.finish_active_run(&request_id);
-                return Err(err);
-            }
-        };
-        let is_first_turn = history_rows.len() <= 2;
+        let is_first_turn = retry.is_none() && prepared.messages[0]["orderSeq"] == 1;
         let session_system_prompt = gen_settings
             .get("systemPrompt")
             .and_then(Value::as_str)
@@ -444,22 +424,7 @@ impl ChatService {
             .and_then(|g| g.clone());
         let memory_recall = self.memory_recall.read().ok().and_then(|g| g.clone());
 
-        let mut llm_messages = Vec::new();
-        for row in &history_rows {
-            if row["id"].as_str() == Some(assistant_msg_id.as_str()) {
-                continue;
-            }
-            let role = row["role"].as_str().unwrap_or("user");
-            if role == "user" {
-                if let Some(msg) =
-                    build_user_history_message(row, caps.vision, ocr_extractor.as_ref())
-                {
-                    llm_messages.push(msg);
-                }
-            } else {
-                append_assistant_history_messages(row, &mut llm_messages);
-            }
-        }
+        let llm_messages = history.messages(caps.vision, ocr_extractor.as_ref());
 
         let cancel = CancellationToken::new();
         let turn = Arc::new(ActiveTurn {
@@ -785,8 +750,8 @@ impl ChatService {
             let initial_tool_mode = effective_tool_mode;
             let initial_disabled_tools = disabled_tools;
             let mut llm_extra_meta: Option<serde_json::Map<String, Value>> = None;
+            let mut policy = sessions.compaction_policy(&agent_id);
             for step in 0..MAX_TOOL_LOOP_STEPS {
-                provider_rounds += 1;
                 let events_cb = Arc::clone(&events);
                 let sid_cb = sid.clone();
                 let mid_cb = msg_id_clone.clone();
@@ -856,102 +821,165 @@ impl ChatService {
                 } else {
                     None
                 };
-                let request_messages = assemble_request_messages(
-                    session_system_prompt.as_deref(),
-                    system_prompt_builder.as_ref(),
-                    &sid,
-                    &agent_id,
-                    recalled_memory.as_deref(),
-                    &current_messages,
-                );
-
                 let mut step_text = String::new();
                 let mut step_reasoning = String::new();
                 let mut step_reasoning_start: Option<i64> = None;
                 let mut step_reasoning_end: Option<i64> = None;
                 let mut step_text_start: Option<i64> = None;
 
-                let result = llm
-                    .stream_chat(
-                        &provider_id,
-                        &model_id,
-                        &request_messages,
-                        &step_tools,
-                        &effective_params,
-                        cancel.clone(),
-                        |chunk| match chunk {
-                            LlmStreamChunk::ReasoningDelta(d) => {
-                                let ts = now_ms();
-                                if step_reasoning_start.is_none() {
-                                    step_reasoning_start = Some(ts);
+                let budget = effective_params
+                    .context_length
+                    .saturating_sub(effective_params.max_tokens);
+                let mut request_messages = Vec::new();
+                let mut overflow = None;
+                let result = loop {
+                    if cancel.is_cancelled() {
+                        break Err("cancelled".to_owned());
+                    }
+                    request_messages = assemble_request_messages(
+                        session_system_prompt.as_deref(),
+                        system_prompt_builder.as_ref(),
+                        &sid,
+                        &agent_id,
+                        recalled_memory.as_deref(),
+                        &current_messages,
+                    );
+                    if step == 0
+                        && let Some(rule) = &policy
+                    {
+                        let used = estimate_request(&request_messages, &step_tools);
+                        if overflow.is_some() || rule.should_compact(used, budget) {
+                            let retain = rule.retain;
+                            policy = None;
+                            match sessions
+                                .compact_history(&sid, &mut history, retain, cancel.clone())
+                                .await
+                            {
+                                Ok(true) => {
+                                    current_messages =
+                                        history.messages(caps.vision, ocr_extractor.as_ref());
+                                    continue;
                                 }
-                                step_reasoning_end = Some(ts);
-                                step_reasoning.push_str(&d);
-                                let r_start = step_reasoning_start.unwrap_or(ts);
-                                let r_end = step_reasoning_end.unwrap_or(ts);
-
-                                let mut live_blocks = prior_blocks_snapshot.clone();
-                                live_blocks.push(json!({
-                                    "id": format!("{mid_cb}-r-{step}"),
-                                    "type": "reasoning_content",
-                                    "content": step_reasoning,
-                                    "status": "loading",
-                                    "timestamp": r_start,
-                                    "reasoning_time": { "start": r_start, "end": r_end },
-                                }));
-                                emit_stream_snapshot(
-                                    &events_cb,
-                                    &rid_cb,
-                                    &sid_cb,
-                                    &mid_cb,
-                                    &pid_cb,
-                                    &mod_cb,
-                                    &rev_cb,
-                                    live_blocks,
-                                );
+                                Ok(false) => {
+                                    if let Some(err) = overflow.take() {
+                                        break Err(format!(
+                                            "{err} (no compactable history, estimated input {used}/{budget})"
+                                        ));
+                                    }
+                                }
+                                Err(err) if err == "cancelled" => break Err(err),
+                                Err(err) => {
+                                    break Err(format!(
+                                        "Compaction failed (estimated input {used}/{budget}): {err}"
+                                    ));
+                                }
                             }
-                            LlmStreamChunk::TextDelta(d) => {
-                                let ts = now_ms();
-                                if step_text_start.is_none() {
-                                    step_text_start = Some(ts);
-                                }
-                                step_text.push_str(&d);
-
-                                let mut live_blocks = prior_blocks_snapshot.clone();
-                                if !step_reasoning.is_empty() {
+                        }
+                    }
+                    provider_rounds += 1;
+                    let attempt = llm
+                        .stream_chat(
+                            &provider_id,
+                            &model_id,
+                            &request_messages,
+                            &step_tools,
+                            &effective_params,
+                            cancel.clone(),
+                            |chunk| match chunk {
+                                LlmStreamChunk::ReasoningDelta(d) => {
+                                    let ts = now_ms();
+                                    if step_reasoning_start.is_none() {
+                                        step_reasoning_start = Some(ts);
+                                    }
+                                    step_reasoning_end = Some(ts);
+                                    step_reasoning.push_str(&d);
                                     let r_start = step_reasoning_start.unwrap_or(ts);
-                                    let r_end = step_reasoning_end.unwrap_or(r_start);
+                                    let r_end = step_reasoning_end.unwrap_or(ts);
+
+                                    let mut live_blocks = prior_blocks_snapshot.clone();
                                     live_blocks.push(json!({
                                         "id": format!("{mid_cb}-r-{step}"),
                                         "type": "reasoning_content",
                                         "content": step_reasoning,
-                                        "status": "success",
+                                        "status": "loading",
                                         "timestamp": r_start,
                                         "reasoning_time": { "start": r_start, "end": r_end },
                                     }));
+                                    emit_stream_snapshot(
+                                        &events_cb,
+                                        &rid_cb,
+                                        &sid_cb,
+                                        &mid_cb,
+                                        &pid_cb,
+                                        &mod_cb,
+                                        &rev_cb,
+                                        live_blocks,
+                                    );
                                 }
-                                live_blocks.push(json!({
-                                    "id": format!("{mid_cb}-c-{step}"),
-                                    "type": "content",
-                                    "content": step_text,
-                                    "status": "loading",
-                                    "timestamp": step_text_start.unwrap_or(ts),
-                                }));
-                                emit_stream_snapshot(
-                                    &events_cb,
-                                    &rid_cb,
-                                    &sid_cb,
-                                    &mid_cb,
-                                    &pid_cb,
-                                    &mod_cb,
-                                    &rev_cb,
-                                    live_blocks,
-                                );
-                            }
-                            _ => {}
-                        },
-                    )
-                    .await;
+                                LlmStreamChunk::TextDelta(d) => {
+                                    let ts = now_ms();
+                                    if step_text_start.is_none() {
+                                        step_text_start = Some(ts);
+                                    }
+                                    step_text.push_str(&d);
+
+                                    let mut live_blocks = prior_blocks_snapshot.clone();
+                                    if !step_reasoning.is_empty() {
+                                        let r_start = step_reasoning_start.unwrap_or(ts);
+                                        let r_end = step_reasoning_end.unwrap_or(r_start);
+                                        live_blocks.push(json!({
+                                            "id": format!("{mid_cb}-r-{step}"),
+                                            "type": "reasoning_content",
+                                            "content": step_reasoning,
+                                            "status": "success",
+                                            "timestamp": r_start,
+                                            "reasoning_time": { "start": r_start, "end": r_end },
+                                        }));
+                                    }
+                                    live_blocks.push(json!({
+                                        "id": format!("{mid_cb}-c-{step}"),
+                                        "type": "content",
+                                        "content": step_text,
+                                        "status": "loading",
+                                        "timestamp": step_text_start.unwrap_or(ts),
+                                    }));
+                                    emit_stream_snapshot(
+                                        &events_cb,
+                                        &rid_cb,
+                                        &sid_cb,
+                                        &mid_cb,
+                                        &pid_cb,
+                                        &mod_cb,
+                                        &rev_cb,
+                                        live_blocks,
+                                    );
+                                }
+                                _ => {}
+                            },
+                        )
+                        .await;
+                    if step == 0
+                        && policy.is_some()
+                        && step_text.is_empty()
+                        && step_reasoning.is_empty()
+                        && let Err(err) = &attempt
+                        && crate::llm::context_overflow(err)
+                    {
+                        overflow = Some(err.clone());
+                        sessions.record_message_trace(
+                            &msg_id_clone,
+                            &sid,
+                            &provider_id,
+                            &model_id,
+                            1,
+                            &format!("provider://{provider_id}/{model_id}"),
+                            "{}",
+                            &json!({"error": "context_length_exceeded", "step": 1}).to_string(),
+                        );
+                        continue;
+                    }
+                    break attempt;
+                };
 
                 // Record lightweight request trace for message traces / tape inspector
                 sessions.record_message_trace(
@@ -959,7 +987,7 @@ impl ChatService {
                     &sid,
                     &provider_id,
                     &model_id,
-                    (step + 1) as i64,
+                    provider_rounds as i64,
                     &format!("provider://{provider_id}/{model_id}"),
                     "{}",
                     &json!({
@@ -1859,30 +1887,30 @@ impl ChatService {
                         );
                     }
                     Err(err) => {
+                        // Keep already displayed output on cancellation and transport errors.
+                        let ts = now_ms();
+                        if !step_reasoning.is_empty() {
+                            let r_start = step_reasoning_start.unwrap_or(ts);
+                            let r_end = step_reasoning_end.unwrap_or(ts).max(r_start);
+                            completed_blocks.push(json!({
+                                "id": format!("{msg_id_clone}-r-{step}"),
+                                "type": "reasoning_content",
+                                "content": step_reasoning,
+                                "status": "success",
+                                "timestamp": r_start,
+                                "reasoning_time": { "start": r_start, "end": r_end },
+                            }));
+                        }
+                        if !step_text.is_empty() {
+                            completed_blocks.push(json!({
+                                "id": format!("{msg_id_clone}-c-{step}"),
+                                "type": "content",
+                                "content": step_text,
+                                "status": "success",
+                                "timestamp": step_text_start.unwrap_or(ts),
+                            }));
+                        }
                         if err == "cancelled" {
-                            // Preserve any partial text/reasoning accumulated before cancel
-                            let ts = now_ms();
-                            if !step_reasoning.is_empty() {
-                                let r_start = step_reasoning_start.unwrap_or(ts);
-                                let r_end = step_reasoning_end.unwrap_or(ts).max(r_start);
-                                completed_blocks.push(json!({
-                                    "id": format!("{msg_id_clone}-r-{step}"),
-                                    "type": "reasoning_content",
-                                    "content": step_reasoning,
-                                    "status": "success",
-                                    "timestamp": r_start,
-                                    "reasoning_time": { "start": r_start, "end": r_end },
-                                }));
-                            }
-                            if !step_text.is_empty() {
-                                completed_blocks.push(json!({
-                                    "id": format!("{msg_id_clone}-c-{step}"),
-                                    "type": "content",
-                                    "content": step_text,
-                                    "status": "success",
-                                    "timestamp": step_text_start.unwrap_or(ts),
-                                }));
-                            }
                             final_status = "sent".into();
                             let mut m = serde_json::Map::new();
                             m.insert("runOutcome".into(), json!("cancelled"));
@@ -2013,20 +2041,17 @@ impl ChatService {
         session_id: &str,
         target_message_id: Option<&str>,
     ) -> Result<Value, String> {
-        let msgs = self.sessions.list_messages(session_id, 500)?;
-        let last_user_text = if let Some(mid) = target_message_id {
-            msgs.iter()
-                .find(|m| m["id"].as_str() == Some(mid))
-                .map(crate::files::extract_message_display_text)
-                .unwrap_or_default()
-        } else {
-            msgs.iter()
-                .rev()
-                .find(|m| m["role"].as_str() == Some("user"))
-                .map(crate::files::extract_message_display_text)
-                .unwrap_or_default()
-        };
-        self.send_message_with_options(session_id, &json!(last_user_text), Vec::new(), None, false)
+        let start = self.turn_start.lock().map_err(|e| e.to_string())?;
+        if self.sessions.has_active_run(session_id) {
+            return Err("Cannot retry while a turn is active".into());
+        }
+        let user = self.sessions.retry_user(session_id, target_message_id)?;
+        let raw = user["content"].as_str().unwrap_or("");
+        let payload = serde_json::from_str::<Value>(raw)
+            .ok()
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({ "text": raw }));
+        self.start_turn(start, session_id, &payload, Vec::new(), None, Some(&user))
     }
 
     pub async fn handle_route(&self, route: &str, input: &Value) -> Option<Result<Value, String>> {
@@ -2038,7 +2063,7 @@ impl ChatService {
                     .get("submissionId")
                     .and_then(Value::as_str)
                     .map(String::from);
-                Some(self.send_message_with_options(sid, content, Vec::new(), sub_id, true))
+                Some(self.send_message_with_options(sid, content, Vec::new(), sub_id))
             }
             "chat.regenerate" | "chat.retryFromUserMessage" => {
                 let sid = input.get("sessionId").and_then(Value::as_str).unwrap_or("");
@@ -5128,6 +5153,57 @@ fn parse_send_message_content(
         .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
         .unwrap_or_default();
     (text, files, inline_items, search, active_skills)
+}
+
+pub(crate) fn estimate_request(messages: &[ChatMessageInput], tools: &[ToolDefinition]) -> usize {
+    use crate::files::estimate_tokens;
+    messages
+        .iter()
+        .map(|m| {
+            4 + estimate_tokens(&m.content)
+                + m.tool_calls
+                    .iter()
+                    .map(|tc| estimate_tokens(&tc.arguments) + estimate_tokens(&tc.name))
+                    .sum::<usize>()
+        })
+        .sum::<usize>()
+        + tools
+            .iter()
+            .map(|t| {
+                estimate_tokens(&t.name)
+                    + estimate_tokens(&t.description)
+                    + estimate_tokens(&t.parameters.to_string())
+            })
+            .sum::<usize>()
+}
+
+impl crate::sessions::ConversationHistory {
+    pub(crate) fn messages(
+        &self,
+        vision: bool,
+        ocr_extractor: Option<&OcrExtractorCallback>,
+    ) -> Vec<ChatMessageInput> {
+        let mut llm_messages = Vec::new();
+        if let Some(summary) = &self.summary {
+            llm_messages.push(ChatMessageInput::text(
+                "user",
+                "Recall the summary of the earlier conversation.",
+            ));
+            llm_messages.push(ChatMessageInput::text("assistant", summary));
+        }
+        for row in &self.rows {
+            let role = row["role"].as_str().unwrap_or("user");
+            if role == "user" {
+                if let Some(msg) = build_user_history_message(row, vision, ocr_extractor) {
+                    llm_messages.push(msg);
+                }
+            } else {
+                append_assistant_history_messages(row, &mut llm_messages);
+            }
+        }
+
+        llm_messages
+    }
 }
 
 fn build_user_history_message(

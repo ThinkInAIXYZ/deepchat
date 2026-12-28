@@ -284,7 +284,10 @@ impl DeepChatCore {
         // 1. Sessions -> Chat trigger, Steer trigger & Canceller
         {
             let chat_for_sessions = Arc::clone(&chat);
-            sessions.set_chat_trigger(Arc::new(move |sid, payload| {
+            sessions.set_chat_trigger(Arc::new(move |sid, payload, retry| {
+                if let Some(mid) = retry {
+                    return chat_for_sessions.regenerate_turn(&sid, Some(&mid));
+                }
                 chat_for_sessions.send_message(&sid, &payload, Vec::new())
             }));
             let chat_for_steer = Arc::clone(&chat);
@@ -2433,6 +2436,291 @@ rl.on('line', (line) => {
         );
 
         core.shutdown_async().await;
+    }
+
+    #[tokio::test]
+    async fn long_history_ranges_and_retry_rollback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = make_test_core(tmp.path());
+        let session = core
+            .sessions
+            .create_session("deepchat", "Long", None, "test", "test", false)
+            .unwrap();
+        let sid = session["id"].as_str().unwrap();
+        schema::with_main_db(&core.storage, &core.main_db_handle, |db| {
+            db.execute("WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM seq WHERE i < 2002)
+                INSERT INTO deepchat_messages(id,session_id,order_seq,role,content,status,created_at,updated_at)
+                SELECT 'id'||i, ?1, i, CASE i%2 WHEN 1 THEN 'user' ELSE 'assistant' END,
+                  CASE i%2 WHEN 1 THEN json_object('text','QA-'||i||'!') ELSE 'QA-'||i||'!' END,
+                  'sent', i, i FROM seq", [sid]).unwrap();
+            Ok(())
+        }).unwrap();
+        let args = json!({"sessionId": sid});
+        let occupancy = core
+            .handle_route("sessions.getContextOccupancy", &args, 1)
+            .await
+            .unwrap();
+        let fork = json!({"sourceSessionId":sid,"targetMessageId":"id1002"});
+        let child = core.handle_route("sessions.fork", &fork, 1).await.unwrap();
+        let copied = core
+            .sessions
+            .list_messages(child["session"]["id"].as_str().unwrap(), -1)
+            .unwrap();
+        assert_eq!(copied.len(), 1002);
+        assert_eq!(copied.last().unwrap()["content"], "QA-1002!");
+        assert!(
+            core.handle_route(
+                "sessions.fork",
+                &json!({"sourceSessionId":sid,"targetMessageId":"missing"}),
+                1
+            )
+            .await
+            .is_err()
+        );
+        for format in ["txt", "markdown", "html", "nowledge-mem"] {
+            let exported = core
+                .handle_route(
+                    "sessions.export",
+                    &json!({"sessionId":sid,"format":format}),
+                    1,
+                )
+                .await
+                .unwrap();
+            assert!(
+                exported["content"].as_str().unwrap().contains("QA-2002!"),
+                "{format}"
+            );
+        }
+        schema::with_main_db(&core.storage, &core.main_db_handle, |db| {
+            db.execute(
+                "UPDATE deepchat_messages SET content = ?1 WHERE id = 'id2001'",
+                [json!({"text":"example ".repeat(6000)}).to_string()],
+            )
+            .unwrap();
+            db.execute_batch(
+                "CREATE TEMP TRIGGER reject_pending BEFORE INSERT ON deepchat_messages
+                WHEN NEW.status='pending' BEGIN SELECT RAISE(ABORT, 'rejected'); END;",
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let changed = core
+            .handle_route("sessions.getContextOccupancy", &args, 1)
+            .await
+            .unwrap();
+        assert!(
+            changed["occupiedTokens"].as_u64().unwrap()
+                > occupancy["occupiedTokens"].as_u64().unwrap() + 10000
+        );
+        let before = core.sessions.list_messages(sid, -1).unwrap();
+        let retry = json!({"sessionId": sid, "messageId": "id1002"});
+        assert_eq!(
+            core.handle_route("sessions.retryMessage", &retry, 1)
+                .await
+                .unwrap()["accepted"],
+            false
+        );
+        assert_eq!(core.sessions.list_messages(sid, -1).unwrap(), before);
+        schema::with_main_db(&core.storage, &core.main_db_handle, |db| {
+            db.execute_batch("DROP TRIGGER reject_pending").unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            core.handle_route("sessions.retryMessage", &retry, 1)
+                .await
+                .unwrap()["accepted"],
+            true
+        );
+        let after = core.sessions.list_messages(sid, -1).unwrap();
+        assert_eq!(after.len(), 1002);
+        assert_eq!(after[..1001], before[..1001]);
+        assert_ne!(after[1001]["id"], "id1002");
+    }
+
+    #[tokio::test]
+    async fn conversation_stream_and_compaction_boundaries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (core, _) = make_test_core(tmp.path());
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls = requests.clone();
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(move |body: String| {
+                let calls = calls.clone();
+                async move {
+                    use axum::response::IntoResponse;
+                    let mut log = calls.lock().unwrap();
+                    let summary = body.contains("Transcript fragment:");
+                    let first = !log.iter().any(|b: &String| b.contains("OVERLIMIT"));
+                    let overflow = body.contains("OVERLIMIT") && first;
+                    let truncated = serde_json::from_str::<Value>(&body).unwrap()["messages"]
+                        .as_array()
+                        .unwrap()
+                        .last()
+                        .unwrap()["content"]
+                        == "PARTIAL";
+                    log.push(body);
+                    if overflow {
+                        return (
+                            axum::http::StatusCode::BAD_REQUEST,
+                            axum::Json(json!({"error":{"code":"context_length_exceeded"}})),
+                        )
+                            .into_response();
+                    }
+                    let content = if summary {
+                        "verified-summary"
+                    } else {
+                        "answer"
+                    };
+                    let terminal = if truncated { "" } else { "data: [DONE]\n\n" };
+                    let data = json!({"choices":[{"delta":{"content":content}}]});
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        format!("data: {data}\n\n{terminal}"),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        core.providers.upsert_provider(&json!({
+            "id":"mock-history", "name":"History", "apiType":"openai-compatible",
+            "apiKey":"sk-mock", "baseUrl":format!("http://127.0.0.1:{port}/v1"), "enable":true, "custom":true
+        }), None).unwrap();
+        let session = core
+            .sessions
+            .create_session("deepchat", "Test", None, "mock-history", "gpt-mock", false)
+            .unwrap();
+        let sid = session["id"].as_str().unwrap();
+        let pair = |i: usize| {
+            core.sessions
+                .append_message(
+                    sid,
+                    "user",
+                    &json!({"text":format!("question-{i}!")}).to_string(),
+                    "sent",
+                    &json!({}),
+                )
+                .unwrap();
+            core.sessions
+                .append_message(sid, "assistant", "reply", "sent", &json!({}))
+                .unwrap();
+        };
+        let send = async |text: &'static str| {
+            core.handle_route(
+                "chat.sendMessage",
+                &json!({"sessionId":sid,"content":text}),
+                1,
+            )
+            .await
+            .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                while core.sessions.has_active_run(sid) {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        };
+        for i in 0..100 {
+            pair(i);
+        }
+        send("LATEST").await;
+        assert!(requests.lock().unwrap()[0].contains("LATEST"));
+        let compact = core
+            .handle_route("sessions.compact", &json!({"sessionId":sid}), 1)
+            .await
+            .unwrap();
+        assert_eq!(compact["state"]["cursorOrderSeq"], 202);
+        for i in 100..105 {
+            pair(i);
+        }
+        send("OVERLIMIT").await;
+        {
+            let log = requests.lock().unwrap();
+            assert_eq!(log.len(), 5);
+            assert!(log[1].contains("question-0!") && log[1].contains("LATEST"));
+            assert!(log[2].contains("verified-summary") && !log[2].contains("question-0!"));
+            assert!(log[3].contains("question-102!") && !log[3].contains("question-103!"));
+            assert!(log[4].contains("question-103!") && log[4].contains("OVERLIMIT"));
+            assert!(!log[4].contains("question-102!"));
+        }
+        send("PARTIAL").await;
+        let rows = core.sessions.list_messages(sid, -1).unwrap();
+        let last = rows.last().unwrap();
+        assert_eq!(last["status"], "error");
+        assert!(last["content"].as_str().unwrap().contains("answer"));
+        assert!(last["content"].as_str().unwrap().contains("terminal event"));
+        schema::with_main_db(&core.storage, &core.main_db_handle, |db| {
+            db.execute(
+                "UPDATE deepchat_messages SET content='edited' WHERE session_id=?1 AND order_seq=1",
+                [sid],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        send("AFTER-EDIT").await;
+        {
+            let log = requests.lock().unwrap();
+            assert!(log.last().unwrap().contains("edited"));
+            assert!(!log.last().unwrap().contains("verified-summary"));
+        }
+        // Apply an agent override to an existing conversation and retain a single completed turn.
+        schema::with_main_db(&core.storage, &core.main_db_handle, |db| {
+            db.execute("UPDATE deepchat_sessions SET context_length=16000, max_tokens=1024 WHERE id=?1", [sid]).unwrap();
+            db.execute("UPDATE agents SET config_json=?1 WHERE id='deepchat'", [json!({
+                "autoCompactionEnabled":false, "autoCompactionTriggerThreshold":12.5, "autoCompactionRetainRecentPairs":1
+            }).to_string()]).unwrap();
+            Ok(())
+        }).unwrap();
+        core.sessions
+            .append_message(
+                sid,
+                "user",
+                &json!({"text": "long ".repeat(3000)}).to_string(),
+                "sent",
+                &json!({}),
+            )
+            .unwrap();
+        core.sessions
+            .append_message(sid, "assistant", "full response", "sent", &json!({}))
+            .unwrap();
+        let before = requests.lock().unwrap().len();
+        send("DISABLED").await;
+        assert_eq!(requests.lock().unwrap().len(), before + 1);
+        core.handle_route(
+            "config.updateDeepChatAgent",
+            &json!({"agentId":"deepchat", "updates":{"config":{"autoCompactionEnabled":true}}}),
+            1,
+        )
+        .await
+        .unwrap();
+        send("ENABLED").await;
+        let log = requests.lock().unwrap();
+        let chunks = &log[before + 1..log.len() - 1];
+        assert!(chunks.len() > 1);
+        assert!(
+            chunks
+                .iter()
+                .all(|body| body.contains("Transcript fragment:"))
+        );
+        assert!(
+            chunks
+                .iter()
+                .skip(1)
+                .all(|body| body.contains("verified-summary"))
+        );
+        assert!(chunks.last().unwrap().contains("full response"));
+        let last = log.last().unwrap();
+        assert!(last.contains("DISABLED") && last.contains("ENABLED"));
+        assert!(!last.contains("full response"));
     }
 
     #[tokio::test]
