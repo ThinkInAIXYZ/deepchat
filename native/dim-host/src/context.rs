@@ -57,6 +57,8 @@ struct DesktopContext {
     session_id: String,
 }
 
+const RECEIPTS: &str = "deepchatContextReceipts";
+
 const MODEL_GUIDANCE: &str = "
 When delegating with agent, respect the user's model policy. Keep the default unless a specific
 model is requested or benefits the task. Before setting profile.model, call agent with action=models
@@ -109,6 +111,39 @@ struct ContextReply {
     max_provider_rounds_reached: Option<std::num::NonZeroU64>,
 }
 impl PrepareContext for DesktopContext {
+    fn usage_annotations(
+        &self,
+        source: &ModelRequest,
+        prepared: &ModelRequest,
+        branch: &str,
+    ) -> Option<&'static [&'static str]> {
+        if !super::CONTEXT_ENABLED.get().copied().unwrap_or(false) {
+            return Some(&[]);
+        }
+        const KEYS: &[&str] = &[
+            crate::media_chat::BRANCH_EXT,
+            crate::media_history::DEEPCHAT_CONTEXT_COUNT_EXT,
+            RECEIPTS,
+        ];
+        // Only attest to fields this host added. A configured extension with
+        // the same name must never disappear from the comparison.
+        let metadata = prepared.metadata.as_ref()?;
+        if metadata.session_id.as_deref() != Some(self.session_id.as_str())
+            || metadata
+                .extensions
+                .get(crate::media_chat::BRANCH_EXT)
+                .and_then(Value::as_str)
+                != Some(branch)
+            || source.metadata.as_ref().is_some_and(|original| {
+                KEYS.iter()
+                    .any(|key| original.extensions.contains_key(*key))
+            })
+        {
+            return None;
+        }
+        Some(KEYS)
+    }
+
     fn prepare(
         &self,
         request: Arc<ModelRequest>,
@@ -201,12 +236,12 @@ impl PrepareContext for DesktopContext {
                 extensions.remove(crate::media_history::DEEPCHAT_CONTEXT_COUNT_EXT);
             }
             if !reply.receipts.is_empty() {
-                extensions.insert("deepchatContextReceipts".into(), json!(reply.receipts));
+                extensions.insert(RECEIPTS.into(), json!(reply.receipts));
             }
             if let Some(branch) = reply.branch_id {
-                extensions.insert("deepchatBranchId".into(), json!(branch));
+                extensions.insert(crate::media_chat::BRANCH_EXT.into(), json!(branch));
             } else {
-                extensions.remove("deepchatBranchId");
+                extensions.remove(crate::media_chat::BRANCH_EXT);
             }
             self.triggers.record(
                 &self.session_id,

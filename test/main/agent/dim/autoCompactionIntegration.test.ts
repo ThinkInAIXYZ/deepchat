@@ -111,7 +111,8 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
   ['short', 50],
   ['short', 80],
   ['boundary', 50],
-  ['budget', 80]
+  ['budget', 80],
+  ['calibrated', 80]
 ] as const)(
   'applies the %s compaction trigger and respects the next setting of %i',
   async (mode, nextPercent) => {
@@ -120,7 +121,8 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
     const vision = mode !== 'text' && !appended && !recording
     let roots: string[] = []
     const returnsImage = mode === 'screenshot' || mode === 'short'
-    const toolLimit = returnsImage ? 1 : mode === 'budget' ? 3 : 0
+    const toolBudget = mode === 'budget' || mode === 'calibrated'
+    const toolLimit = returnsImage ? 1 : toolBudget ? 3 : 0
     const executed: unknown[] = []
     let issued = 0
     const mainBodies: ProviderMessage[][] = []
@@ -164,6 +166,8 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
         )
         return
       }
+      // Keep the physical limit and the earlier calibrated trigger independent of skill catalog size.
+      const reported = mode === 'calibrated' && main && issued > 0 ? 49_000 : usage
       const callTool = main && mainBodies.length > 1 && issued < toolLimit
       if (callTool) issued++
       const delta = callTool
@@ -193,7 +197,14 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
               finish_reason: callTool ? 'tool_calls' : 'stop'
             }
           ],
-          usage: { prompt_tokens: usage, completion_tokens: 1, total_tokens: usage + 1 }
+          usage:
+            mode === 'budget' && main
+              ? undefined
+              : {
+                  prompt_tokens: reported,
+                  completion_tokens: 1,
+                  total_tokens: reported + 1
+                }
         })}\n\ndata: [DONE]\n\n`
       )
     })
@@ -217,7 +228,12 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
       resolve: scopes.context,
       authorize,
       ...(appended && { ownedPaths: async () => roots }),
-      prepare: async () => ({ messages: [] })
+      prepare: async (_binding, request) => ({
+        messages: [],
+        ...(roots.length && {
+          receipts: [{ source: 'fixture', invocationId: request.requestId }]
+        })
+      })
     })
     const readTrigger = vi.fn((id: string, signal: AbortSignal) =>
       scopes.bound(id, signal) ? authorize().autoCompactionTriggerPercent : null
@@ -343,7 +359,8 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
       })
 
       if (appended) {
-        // A branch stamp alone must not calibrate the next request.
+        // Ordinary calibration is branch-scoped. Appends start their own
+        // sample even when every desktop receipt has a new invocation ID.
         await send('first')
         await send('second')
         roots = [path.join(profile, 'dimcode.sqlite.session-files', randomUUID())]
@@ -354,11 +371,12 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
         const budgets = events.filter((event) => event.name === 'budget').map((event) => event.data)
         expect(budgets.map((budget) => budget?.baselineSource)).toEqual([
           'full_estimate',
-          'full_estimate',
+          'provider_baseline',
           'full_estimate',
           'provider_baseline',
           'full_estimate'
         ])
+        expect(budgets[1]?.baselinePromptTokens).toBe(49_000)
         expect(budgets[3]?.baselinePromptTokens).toBe(49_000)
         const growth = Number(budgets[3]?.deltaTokens)
         expect(Number(budgets[2]?.estimatedInputTokens) + growth).toBeLessThan(52_800)
@@ -394,16 +412,28 @@ it.runIf(process.env.DEEPCHAT_DIM_SMOKE === '1').each([
           return
         }
         await send('x'.repeat(60_000))
-        const text = 'y'.repeat(mode === 'short' ? 2_500 : mode === 'budget' ? 138_000 : 70_000)
+        const text = 'y'.repeat(mode === 'short' ? 2_500 : toolBudget ? 138_000 : 70_000)
         await send(text, png)
         const turns = await readEvents(client, ref)
         expect(lastTurn(turns)?.status).toBe('completed')
-        if (mode === 'budget') {
+        if (toolBudget) {
           expect(
             turns
               .filter((event) => event.name === 'compaction-start')
               .map((event) => event.data?.trigger)
-          ).toEqual(['threshold', 'provider_output_budget_exhausted'])
+          ).toEqual([
+            'threshold',
+            mode === 'budget' ? 'provider_output_budget_exhausted' : 'threshold'
+          ])
+          if (mode === 'calibrated') {
+            const last = turns.filter((event) => event.name === 'budget').at(-1)?.data
+            expect(last).toMatchObject({
+              baselineSource: 'provider_baseline',
+              baselinePromptTokens: 49_000
+            })
+            expect(last?.estimatedInputTokens).toBeGreaterThan(52_800)
+            expect(last?.estimatedInputTokens).toBeLessThan(66_000)
+          }
           expect(executed).toEqual([1, 2, 3])
           expect(JSON.stringify(mainBodies.at(-1)).match(/result[1-3]/g)).toEqual([
             'result2',

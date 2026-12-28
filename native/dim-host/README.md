@@ -18,9 +18,10 @@ The alpha.23 assembly backports [Dim #3353](https://github.com/arcships/dim/pull
 (merge `b5e8baea7eeb95d3cac8862754cd37f12716a281`) for context usage and
 zero-cut branch recovery. Preparation applies `resources/dim-sdk/context-usage.patch`
 after the existing counter rebuild fix. The native lock and manifest cover both
-the patch and its four resulting sources. Remove this layer when the pinned
-release includes the fix and passes the host compaction and store round-trip
-checks. This port keeps store format 44 and `context-usage/v5`.
+the patch and its five resulting sources. Remove this layer when the pinned
+release supports equivalent desktop usage matching and passes the host
+compaction and store round-trip checks. This port keeps store format 44 and
+`context-usage/v5`.
 
 The merged code already captured the usage recovery boundary before starting
 the worker (Dim `6b3119426c5d816547b8f6a9354101725bd0a758`). On alpha.23 we
@@ -31,10 +32,16 @@ request is already waiting for its estimate.
 A branch keeps one in-memory usage sample for host-appended messages. A matching
 sample can raise the automatic compaction estimate. Physical admission still uses
 the local count. The recording stamp (`requestId`) is ignored for matching only.
-Other extension values, including branch and context receipts, must match. A
-branch stamp alone changes the original extensions and leaves the request on
-local estimation. Requests with only a recording stamp can reuse the ordinary
-persistent baseline.
+The desktop preparer identifies its own branch stamp, context message count
+and receipts separately for usage matching. It verifies the session and
+branch and declines calibration if the original request already supplied any
+of these fields. Other preparers get no such exclusions by default. All
+messages still count, and the original annotations stay on the recorded
+request for media handling, audits and inspection.
+
+Without appends, desktop requests can reuse the ordinary persistent baseline.
+The existing v5 request fingerprint includes the session and branch for these
+requests so that a copied prefix cannot calibrate a new conversation.
 
 This port enforces the matching rule in Dim #3353 before associating an
 ordinary request with a usage report. Even with only a recording stamp, the

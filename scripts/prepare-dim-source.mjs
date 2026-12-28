@@ -243,7 +243,8 @@ const usageFiles = [
   usageFile,
   'crates/dim-agent-capabilities/src/context_usage.rs',
   'crates/dim-agent-capabilities/src/context_policy.rs',
-  'crates/dim-agent-capabilities/src/context_preparation.rs'
+  'crates/dim-agent-capabilities/src/context_preparation.rs',
+  'crates/dim-agent-capabilities/src/host.rs'
 ]
 const usagePatches = []
 function verifyUsageFile(file, bytes) {
