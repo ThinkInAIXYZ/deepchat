@@ -5465,7 +5465,20 @@ rl.on('line', (line) => {
         options: [{value: 'normal', name: 'Normal'}, {value: 'plan', name: 'Plan'}] }]
     } : {};
     send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params.sessionId, ...config } });
+  } else if (msg.method === 'session/set_mode') {
+    for (const currentModeId of ['plan', 'normal']) {
+      send({ jsonrpc: '2.0', method: 'session/update', params: {
+        sessionId: msg.params.sessionId, update: { sessionUpdate: 'current_mode_update', currentModeId }
+      } });
+    }
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
   } else if (msg.method === 'session/set_config_option') {
+    if (fs.existsSync(logPath + '.legacy')) {
+      send({ jsonrpc: '2.0', id: msg.id, result: {
+        modes: { currentModeId: 'plan', availableModes: [{id:'normal'}, {id:'plan'}] }
+      } });
+      return;
+    }
     if (fs.existsSync(logPath + '.delay')) { fs.writeFileSync(logPath + '.started', ''); return; }
     if (msg.params.value === 'invalid') {
       send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Invalid mode value' } });
@@ -5879,6 +5892,26 @@ rl.on('line', (line) => {
             !std::fs::read_to_string(&rpc_log)
                 .unwrap()
                 .contains("MUST_NOT_SEND_IN_NORMAL")
+        );
+
+        // A silent load followed by a mode-only update and an empty set_mode
+        // response must never send the pending prompt in a different mode.
+        std::fs::remove_file(rpc_log.with_extension("jsonl.reset")).unwrap();
+        std::fs::write(rpc_log.with_extension("jsonl.legacy"), "").unwrap();
+        core.acp
+            .set_session_config_option(&sid, "mode", json!("plan"))
+            .await
+            .unwrap();
+        core.acp.disconnect_session(&sid).await;
+        let request =
+            crate::acp::AcpSessionPromptRequest::new(&sid, "qa-rich", &wd, "BLOCK_LEGACY");
+        assert!(core.acp.run_acp_session_prompt(request).await.is_err());
+        let log = std::fs::read_to_string(&rpc_log).unwrap();
+        assert!(log.contains("session/set_mode"));
+        assert!(!log.contains("BLOCK_LEGACY"));
+        assert_eq!(
+            core.acp.get_session_config_state(&sid)["options"][0]["currentValue"],
+            "normal"
         );
 
         core.shutdown_async().await;

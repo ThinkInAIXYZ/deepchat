@@ -2419,6 +2419,9 @@ impl AcpService {
         let mut resume_notice: Option<String> = None;
         let mut remote_session_id: Option<String> = None;
         let mut initial_config_state: Option<Value> = None;
+        let cached_config = prev_remote_sid
+            .as_ref()
+            .map(|_| self.get_session_config_state(local_session_id));
         let mut initial_commands: Option<Vec<Value>> = None;
 
         // 4. Attempt session/load (or session/resume) if we had a persisted remote session ID.
@@ -2460,6 +2463,7 @@ impl AcpService {
                                 {
                                     capture_session_metadata_update(
                                         params,
+                                        cached_config.as_ref(),
                                         &mut initial_config_state,
                                         &mut initial_commands,
                                     );
@@ -2545,6 +2549,7 @@ impl AcpService {
                                 {
                                     capture_session_metadata_update(
                                         params,
+                                        cached_config.as_ref(),
                                         &mut initial_config_state,
                                         &mut initial_commands,
                                     );
@@ -2651,6 +2656,7 @@ impl AcpService {
                     if method == "session/update" {
                         capture_session_metadata_update(
                             params,
+                            None,
                             &mut initial_config_state,
                             &mut initial_commands,
                         );
@@ -2897,7 +2903,11 @@ impl AcpService {
                 && config_option_category(&prev_state, cid) == Some("model"));
 
         let mut evict_dead = false;
-        let mut live_updated_state: Option<Value> = None;
+        // Seed the candidate only. Standalone mode notifications must override the
+        // requested value in wire order, even when the RPC acknowledges with {}.
+        let mut live_updated_state = prev_state
+            .is_object()
+            .then(|| update_config_state_option_value(&prev_state, cid, &value));
         let rpc_res = {
             let mut sess = sess_arc.lock().await;
             let remote_sid = sess.remote_session_id.clone();
@@ -2962,6 +2972,7 @@ impl AcpService {
                             let mut ignored_cmds = None;
                             capture_session_metadata_update(
                                 params,
+                                None,
                                 &mut live_updated_state,
                                 &mut ignored_cmds,
                             );
@@ -2993,15 +3004,9 @@ impl AcpService {
 
         // On remote rejection/error, DO NOT overwrite local configState!
         let resp = rpc_res?;
-        let next_state = if let Some(cs) = normalize_acp_config_state(&resp) {
-            cs
-        } else if let Some(cs) = live_updated_state {
-            cs
-        } else if prev_state.is_object() {
-            update_config_state_option_value(&prev_state, cid, &value)
-        } else {
-            Value::Null
-        };
+        let next_state = normalize_acp_config_state(&resp)
+            .or(live_updated_state)
+            .unwrap_or(Value::Null);
 
         if next_state.is_object() {
             {
@@ -3071,6 +3076,7 @@ impl AcpService {
         let mcp_servers = self.resolve_shared_mcp_servers(&capabilities);
 
         let mut remote_config = None;
+        let cached_config = self.get_session_config_state(sid);
         let mut remote_commands = None;
         // 4. If agent advertises loadSession (or resumeSession), attach to the existing remote_session_id.
         if capabilities.load_session || capabilities.resume_session {
@@ -3119,6 +3125,7 @@ impl AcpService {
                     {
                         capture_session_metadata_update(
                             params,
+                            Some(&cached_config),
                             &mut remote_config,
                             &mut remote_commands,
                         );
@@ -6671,6 +6678,7 @@ impl AcpService {
                             let mut ignored_cmds = None;
                             capture_session_metadata_update(
                                 params,
+                                None,
                                 &mut probed_config,
                                 &mut ignored_cmds,
                             );
@@ -8998,6 +9006,7 @@ fn normalize_acp_config_state(payload: &Value) -> Option<Value> {
 
 fn capture_session_metadata_update(
     params: &Value,
+    cached_config: Option<&Value>,
     config_state: &mut Option<Value>,
     commands: &mut Option<Vec<Value>>,
 ) {
@@ -9022,7 +9031,13 @@ fn capture_session_metadata_update(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                if let Some(cur) = config_state.as_ref() {
+                // A silent load is still unconfirmed. Only an actual notification
+                // may reuse cached option definitions to describe the reported mode.
+                if let Some(cur) = config_state
+                    .as_ref()
+                    .or(cached_config)
+                    .filter(|v| v.is_object())
+                {
                     *config_state = Some(update_config_state_mode_value(cur, mid));
                 }
             }
