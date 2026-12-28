@@ -415,6 +415,27 @@ describe('file adapters', () => {
       [String.raw`{\rtf1\ansi\ansicpg936 Hi \'c4\'e3\'ba\'c3, ok}`, 'Hi 你好, ok'],
       // The second byte of ア is "A", written as a plain character
       [String.raw`{\rtf1\ansi\ansicpg932 \'83A\'83\'43}`, 'アイ'],
+      // ... also as an escaped symbol
+      [String.raw`{\rtf1\ansi\ansicpg932 \'83\\\'81\{\'81\} \\ \{\}}`, 'ソ＋± \\ {}'],
+      // A first byte without its second one does not take a character of the next font
+      [
+        String.raw`{\rtf1\ansi{\fonttbl{\f0\fcharset0 Arial;}{\f1\fcharset134 SimSun;}{\f2\fcharset128 MS Gothic;}}` +
+          String.raw`{\f1 \'c4}ABC \f1\'c4\f2 ABC \'c4\plain ABC}`,
+        '\ufffdABC \ufffdABC ﾄABC'
+      ],
+      // ... but it goes on when the font stays the same, named or as the default
+      [
+        String.raw`{\rtf1\ansi\deff0{\fonttbl{\f0\fcharset134 SimSun;}}` +
+          String.raw`\'c4\f0\'e3 \'c4\plain\'e3 {\f0\'c4}\'e3}`,
+        '你 你 你'
+      ],
+      // The code page of a font counts when its character set does not give one
+      [
+        String.raw`{\rtf1\ansi\ansicpg1252{\fonttbl{\f0\cpg1251 Arial;}{\f1\fcharset1\cpg1253 Arial;}{\f2\fcharset204\cpg1252 Arial;}` +
+          String.raw`{\f3{\*\fontemb\ftruetype{\*\fontfile\cpg1251 a.ttf}}Arial;}}` +
+          String.raw`\f0 \'cf\'f0 \f1 \'e1 \f2 \'cf\'f0 \f3 \'e9}`,
+        'Пр α Пр é'
+      ],
       // The font wins over the document, only inside its group and until \plain
       [
         String.raw`{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fswiss\fcharset0 Arial;}{\f1\fnil\fcharset134 SimSun;}}` +
