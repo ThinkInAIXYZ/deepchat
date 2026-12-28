@@ -2383,6 +2383,72 @@ describe('basic API-key provider registrations', () => {
     )
   })
 
+  it('lists only HaryAI chat models and checks the key against the model list', async () => {
+    const defaults = DEFAULT_PROVIDERS.find((provider) => provider.id === 'haryai')!
+    expect(defaults).toBeDefined()
+    const config = { ...defaults, apiKey: 'test-key' }
+    expect(resolveAiSdkProviderDefinition(config)).toMatchObject({
+      runtimeKind: 'openai-compatible',
+      modelSource: 'haryai',
+      checkStrategy: 'fetch-models',
+      credentialStrategy: 'api-key',
+      routeStrategy: 'none',
+      embeddingStrategy: 'none'
+    })
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          object: 'list',
+          data: [
+            {
+              id: 'deepseek-flash',
+              display_name: 'DeepSeek V4.1 Flash',
+              model_type: 'text',
+              contextTokens: 1048576,
+              readsImages: true
+            },
+            { id: 'deepseek-v4-pro', model_type: 'text', readsImages: false },
+            { id: 'image-model', model_type: 'image' },
+            { id: 'video-model', model_type: 'video' },
+            { id: 'audio-model', model_type: 'audio' },
+            { id: 'untyped-model' }
+          ]
+        })
+      )
+      .mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+    global.fetch = fetchMock as unknown as typeof fetch
+    const provider = new AiSdkProvider(config, createProviderSettings())
+
+    await expect(provider.fetchModels({ suppressErrors: false })).resolves.toEqual([
+      {
+        id: 'deepseek-flash',
+        name: 'DeepSeek V4.1 Flash',
+        group: 'default',
+        providerId: 'haryai',
+        isCustom: false,
+        type: 'chat',
+        contextLength: 1048576,
+        vision: true
+      },
+      {
+        id: 'deepseek-v4-pro',
+        name: 'deepseek-v4-pro',
+        group: 'default',
+        providerId: 'haryai',
+        isCustom: false,
+        type: 'chat',
+        vision: false
+      }
+    ])
+    await expect(provider.check()).resolves.toMatchObject({ isOk: false })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    for (const [target, init] of fetchMock.mock.calls) {
+      expect(target).toBe('https://api.haryai.com/v1/models')
+      expect(init.headers.Authorization).toBe('Bearer test-key')
+    }
+  })
+
   it.each([
     ['default', undefined, 'https://api.sidehop.com/v1/models'],
     ['empty', '', 'https://api.sidehop.com/v1/models'],
