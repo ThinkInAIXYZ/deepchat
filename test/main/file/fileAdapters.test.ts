@@ -619,6 +619,15 @@ describe('file adapters', () => {
     ).toEqual(['a', 'b'])
   })
 
+  it('does not count repeated cells that are not written', async () => {
+    const table = (repeats: number, ...cells: string[]) =>
+      `<table:table><table:table-row table:number-rows-repeated="${repeats}">${cells.map((text) => `<table:table-cell><text:p>${text}</text:p></table:table-cell>`).join('')}</table:table-row></table:table>`
+
+    expect(
+      await readOdt(table(500001, 'z') + table(900001, 'a', 'b') + table(2, 'c', 'd'))
+    ).toEqual(['z', 'a', 'b', 'c\td', 'c\td'])
+  })
+
   it('keeps the title and the spaces of an OpenDocument table', async () => {
     const cell = (text: string) => `<table:table-cell><text:p>${text}</text:p></table:table-cell>`
 

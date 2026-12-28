@@ -13,6 +13,8 @@ type XmlNode = {
   $$?: XmlNode[]
 }
 
+type TableRow = { cells: Array<{ text: string; count: number }>; count: number }
+
 const PARAGRAPHS = new Set(['text:p', 'text:h'])
 // Comments and image descriptions sit inside a paragraph but are not part of its sentence
 const ANCHORED_BLOCKS = new Set(['office:annotation', 'svg:title', 'svg:desc'])
@@ -91,16 +93,12 @@ export class OpenDocumentFileAdapter extends BaseFileAdapter {
 
   // Collects one line per paragraph, heading or table row, in document order
   private collectLines(node: XmlNode, lines: string[] = []): string[] {
+    // A table around another one is page layout: keep its paragraphs
     if (node['#name'] === 'table:table' && !containsTable(node)) {
       const otherLines: string[] = []
-      const rows = this.tableRows(node, otherLines)
-      // A table with one column is a text box, and one around another table is page layout: keep
-      // their paragraphs
-      if (rows?.some((row) => row.length > 1)) {
-        for (const line of otherLines) lines.push(line)
-        for (const row of rows) {
-          if (row.some((cell) => cell)) lines.push(row.join('\t'))
-        }
+      const tableLines = this.tableLines(this.tableRows(node, otherLines))
+      if (tableLines) {
+        for (const line of otherLines.concat(tableLines)) lines.push(line)
         return lines
       }
     }
@@ -122,24 +120,13 @@ export class OpenDocumentFileAdapter extends BaseFileAdapter {
   }
 
   // Rows can be grouped, for example as the header. Text outside of them, like the title of the
-  // table, goes to `otherLines`. Returns undefined when repeated cells or rows add too much text
-  private tableRows(
-    node: XmlNode,
-    otherLines: string[],
-    rows: string[][] = []
-  ): string[][] | undefined {
+  // table, goes to `otherLines`
+  private tableRows(node: XmlNode, otherLines: string[], rows: TableRow[] = []): TableRow[] {
     for (const child of node.$$ ?? []) {
       if (child['#name'] === 'table:table-row') {
-        const row = this.tableRow(child)
-        if (!row) return undefined
-        // Empty rows are left out later, so there is no need to repeat them
-        const count = row.some((cell) => cell)
-          ? repeatCount(child, 'table:number-rows-repeated')
-          : 1
-        if (!this.canRepeat(row.join('\t'), count)) return undefined
-        for (let index = 0; index < count; index++) rows.push(row)
+        rows.push(this.tableRow(child))
       } else if (TABLE_ROW_GROUPS.has(child['#name'])) {
-        if (!this.tableRows(child, otherLines, rows)) return undefined
+        this.tableRows(child, otherLines, rows)
       } else {
         this.collectLines(child, otherLines)
       }
@@ -148,25 +135,38 @@ export class OpenDocumentFileAdapter extends BaseFileAdapter {
   }
 
   // Cells covered by a merged one are empty
-  private tableRow(node: XmlNode): string[] | undefined {
-    const cells = (node.$$ ?? []).filter((child) => TABLE_CELLS.has(child['#name']))
-    const row: string[] = []
-    for (const [position, cell] of cells.entries()) {
-      const text = tableCellText(this.collectLines(cell))
-      // Nothing comes after the empty cells at the end that they would have to keep in place
-      const isEmptyEnd = !text && position === cells.length - 1
-      const count = isEmptyEnd ? 1 : repeatCount(cell, 'table:number-columns-repeated')
-      if (!this.canRepeat(text, count)) return undefined
-      for (let index = 0; index < count; index++) row.push(text)
-    }
-    return row
+  private tableRow(node: XmlNode): TableRow {
+    const cells = (node.$$ ?? [])
+      .filter((child) => TABLE_CELLS.has(child['#name']))
+      .map((cell) => ({
+        text: tableCellText(this.collectLines(cell)),
+        count: repeatCount(cell, 'table:number-columns-repeated')
+      }))
+    // Nothing comes after the empty cells at the end that they would have to keep in place
+    const last = cells.at(-1)
+    if (last && !last.text) last.count = 1
+    return { cells, count: repeatCount(node, 'table:number-rows-repeated') }
   }
 
-  private canRepeat(text: string, count: number): boolean {
-    const added = (text.length + 1) * (count - 1)
-    if (this.repeatedText + added > MAX_REPEATED_TEXT) return false
+  // Returns undefined for a table that is read as paragraphs. One with a single column is a text
+  // box, and one with too much repeated text is probably broken
+  private tableLines(rows: TableRow[]): string[] | undefined {
+    if (!rows.some(({ cells }) => cells.length > 1 || cells[0]?.count > 1)) return undefined
+
+    const rowsWithText = rows.filter(({ cells }) => cells.some(({ text }) => text))
+    let added = 0
+    for (const { cells, count } of rowsWithText) {
+      const stored = cells.reduce((sum, { text }) => sum + text.length + 1, 0)
+      const expanded = cells.reduce((sum, cell) => sum + (cell.text.length + 1) * cell.count, 0)
+      added += expanded * count - stored
+    }
+    if (this.repeatedText + added > MAX_REPEATED_TEXT) return undefined
     this.repeatedText += added
-    return true
+
+    return rowsWithText.flatMap(({ cells, count }) => {
+      const line = cells.flatMap((cell) => Array<string>(cell.count).fill(cell.text)).join('\t')
+      return Array<string>(count).fill(line)
+    })
   }
 
   // `text` is what the paragraph holds so far. Only layout whitespace of the XML is dropped at its
