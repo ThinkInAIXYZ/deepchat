@@ -22,6 +22,15 @@ describe.each([
     expect(chunks.at(-1)?.endsWith(`\n${fence}\nThat is **all**.`)).toBe(true)
   })
 
+  it('does not cut an emoji in half', () => {
+    const text = `a${'😀'.repeat(200)}`
+    const chunks = chunkText(text, 150)
+
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(chunks.join('')).toBe(text)
+    expect(chunks.every((part) => part.isWellFormed())).toBe(true)
+  })
+
   it('moves a block to the next message if only its opening line fits', () => {
     const intro = 'a'.repeat(80)
     const block = `${fence}js\n${'b'.repeat(60)}\n${fence}`
