@@ -1,5 +1,6 @@
 import { randomInt } from 'node:crypto'
 import { z } from 'zod'
+import type { DimQuestion } from '@shared/dimQuestions'
 import type { QuestionOption } from '@shared/types/agent-interface'
 import type {
   DiscordPairingSnapshot,
@@ -404,6 +405,8 @@ export interface RemotePendingInteractionQuestion {
   options: QuestionOption[]
   custom: boolean
   multiple: boolean
+  /** Set when the agent asks several questions at once; they have to be answered together. */
+  batch?: DimQuestion[]
 }
 
 export interface RemotePendingInteraction {

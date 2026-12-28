@@ -221,7 +221,7 @@ export class WeixinIlinkCommandRouter extends TextCommandRouter<WeixinIlinkComma
   }
 
   private formatPendingInteraction(interaction: RemotePendingInteraction): string {
-    if (interaction.type === 'permission') {
+    if (interaction.type === 'permission' || interaction.question?.batch) {
       return buildFeishuPendingInteractionText(interaction)
     }
 
@@ -241,9 +241,13 @@ export class WeixinIlinkCommandRouter extends TextCommandRouter<WeixinIlinkComma
     ].join('\n\n')
   }
 
-  protected override formatPendingTextReplyHint(interaction: RemotePendingInteraction): string {
+  protected override formatPendingTextReplyHint(
+    interaction: RemotePendingInteraction,
+    text: string
+  ): string {
     return [
       'That reply could not be matched to the pending interaction.',
+      ...(interaction.question?.batch ? [super.formatPendingTextReplyHint(interaction, text)] : []),
       this.formatPendingInteraction(interaction)
     ].join('\n\n')
   }
