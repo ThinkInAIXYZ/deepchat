@@ -15,6 +15,8 @@ type XmlNode = {
 const PARAGRAPHS = new Set(['text:p', 'text:h'])
 // Comments and image descriptions sit inside a paragraph but are not part of its sentence
 const ANCHORED_BLOCKS = new Set(['office:annotation', 'svg:title', 'svg:desc'])
+// Nothing yet, or only line breaks and whitespace before them
+const LEADING_BREAKS = /^(?:\s*\n)?$/
 // The count comes from the file, so a broken one must not create a huge string
 const MAX_SPACE_RUN = 1000
 
@@ -88,13 +90,14 @@ export class OpenDocumentFileAdapter extends BaseFileAdapter {
   }
 
   // `text` is what the paragraph holds so far. Only layout whitespace of the XML is dropped at its
-  // start: spaces and tabs written as elements are indentation.
+  // start, also after leading line breaks, which are dropped later: spaces and tabs written as
+  // elements are indentation.
   private paragraphText(node: XmlNode, lines: string[], text = ''): string {
     for (const child of node.$$ ?? []) {
       const name = child['#name']
       if (name === '__text__') {
         const value = child._?.replace(/\s+/g, ' ') ?? ''
-        text += text ? value : value.trimStart()
+        text += LEADING_BREAKS.test(text) ? value.trimStart() : value
       } else if (name === 'text:s') {
         text += spaceRun(child)
       } else if (name === 'text:tab') {
