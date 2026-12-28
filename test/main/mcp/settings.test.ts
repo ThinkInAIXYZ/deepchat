@@ -272,6 +272,17 @@ describe('McpSettings', () => {
     expect(servers.transcriptfetch.customHeaders).toBeUndefined()
   })
 
+  it('shows the privacy warning first on the disabled Health Vietnam preset', async () => {
+    const { McpSettings } = await loadHelper('darwin')
+    const servers = await new McpSettings().getMcpServers()
+    expect(servers.healthVietnam).toMatchObject({
+      type: 'http',
+      baseUrl: 'https://healthvietnam.com/mcp',
+      enabled: false,
+      descriptions: expect.stringMatching(/^Do not send patient data\./)
+    })
+  })
+
   it('adds the disabled FeedMCP preset with browser sign-in for existing users', async () => {
     const { McpSettings } = await loadHelper('darwin')
     const helper = new McpSettings()
