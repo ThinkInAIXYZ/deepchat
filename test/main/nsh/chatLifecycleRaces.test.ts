@@ -35,7 +35,17 @@ const mockState = vi.hoisted(() => {
     prepareFile: vi.fn()
   }
   const toasts: Array<{ title: string; description?: string; tone?: string }> = []
-  return { coreStatusValue, offlinePreviewValue, sessionClient, chatClient, fileClient, toasts }
+  return {
+    coreStatusValue,
+    offlinePreviewValue,
+    sessionClient,
+    chatClient,
+    fileClient,
+    toasts,
+    transcribeAudio: vi.fn(),
+    showNativeOpenDialog: vi.fn(),
+    readGrantedFile: vi.fn()
+  }
 })
 
 vi.mock('nsh', () => {
@@ -94,7 +104,10 @@ vi.mock('../../../apps/desktop-nsh/src/api', () => ({
     setSetting: vi.fn(),
     resolveDeepChatAgentConfig: vi.fn()
   }),
+  showNativeOpenDialog: mockState.showNativeOpenDialog,
+  readGrantedFile: mockState.readGrantedFile,
   createModelClient: () => ({
+    transcribeAudio: mockState.transcribeAudio,
     getCapabilities: vi.fn(),
     getModelConfig: vi.fn(),
     getDbProviderModels: vi.fn()
@@ -212,6 +225,7 @@ import {
   startNewThread,
   updateComposerDraft
 } from '../../../apps/desktop-nsh/src/stores/sessionStore'
+import { createVoiceInput } from '../../../apps/desktop-nsh/src/features/composer/voiceInput'
 import {
   AGENT_TOOL_GROUP_ORDER,
   getAgentToolGroupLabel
@@ -316,6 +330,66 @@ beforeEach(() => {
     maxTokensLimit: 32768,
     contextLengthLimit: 128000,
     speechRecognition: false
+  })
+})
+
+describe('Voice input ownership', () => {
+  it('blocks overlapping recordings and drops a delayed response after switching drafts', async () => {
+    const reply = deferred<string>()
+    mockState.transcribeAudio.mockReturnValueOnce(reply.promise)
+    const insert = vi.fn()
+    const voice = createVoiceInput(insert)
+    activeSessionId.set('a')
+    voice.setOpen(true)
+    const id = voice.recordingId()!
+    const pending = voice.transcribe(id, 'YQ==', 'audio/webm', 'voice.webm')
+    await Promise.resolve()
+    expect(mockState.transcribeAudio).toHaveBeenCalledWith(
+      'minimax',
+      'MiniMax-M3',
+      'YQ==',
+      'audio/webm',
+      'voice.webm'
+    )
+    expect(voice.recordingId()).toBeNull()
+    voice.setOpen(false)
+    activeSessionId.set('b')
+    voice.setOpen(true)
+    expect(voice.recordingId()).toBeNull()
+    await voice.transcribe(id, 'Yg==', 'audio/webm', 'voice.webm')
+    expect(mockState.transcribeAudio).toHaveBeenCalledTimes(1)
+    reply.resolve('private transcript')
+    await pending
+    expect(insert).not.toHaveBeenCalled()
+    expect(voice.open()).toBe(true)
+    mockState.transcribeAudio.mockResolvedValueOnce(' current draft ')
+    await voice.transcribe(voice.recordingId()!, 'Yg==', 'audio/webm', 'voice.webm')
+    expect(insert).toHaveBeenCalledExactlyOnceWith('current draft')
+  })
+
+  it('skips upload if the destination changes during file selection or reading', async () => {
+    const insert = vi.fn()
+    const voice = createVoiceInput(insert)
+    for (const change of [
+      () => selectedAgentId.set('another-agent'),
+      () => selectedProviderId.set('another-provider'),
+      () => selectedModelId.set('another-model'),
+      () => activeSessionId.set('another-session')
+    ]) {
+      voice.setOpen(true)
+      const file = deferred<string>()
+      mockState.showNativeOpenDialog.mockResolvedValueOnce({ filePaths: ['/tmp/audio.wav'] })
+      mockState.readGrantedFile.mockReturnValueOnce(file.promise)
+      const pending = voice.pickFile()
+      await Promise.resolve()
+      change()
+      file.resolve('YQ==')
+      await pending
+      voice.setOpen(false)
+    }
+    expect(mockState.readGrantedFile).toHaveBeenCalledTimes(4)
+    expect(mockState.transcribeAudio).not.toHaveBeenCalled()
+    expect(insert).not.toHaveBeenCalled()
   })
 })
 

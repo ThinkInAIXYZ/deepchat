@@ -1,14 +1,7 @@
 import { effect, Scroll, signal, Text, token, View, WebView, type InputRef } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
 import { currentWindow, windowState, type WindowRef } from 'nsh/desktop'
-import {
-  coreStatus,
-  createModelClient,
-  createSessionClient,
-  readGrantedFile,
-  registerSandboxHtmlView,
-  showNativeOpenDialog
-} from '../../api'
+import { coreStatus, createSessionClient, registerSandboxHtmlView } from '../../api'
 import { isActiveStreaming, stopActiveGeneration } from '../../stores/chatStreamStore'
 import {
   acpAuthChallenge,
@@ -61,6 +54,7 @@ import {
   tr
 } from '../../ui'
 import type { PopoverPositionEvent } from '../../ui/Popover'
+import { createVoiceInput } from './voiceInput'
 import { ComposerToolsConfigSection } from './ComposerToolsConfigSection'
 
 export interface ComposerToolbarProps {
@@ -83,7 +77,7 @@ const ALL_EFFORT_OPTIONS: Array<{
   { value: 'max', labelKey: 'settings.model.modelConfig.reasoningEffort.options.max' }
 ]
 
-function voiceRecorderHtml() {
+function voiceRecorderHtml(recordingId: number) {
   const labels = JSON.stringify({
     start: tr('chat.input.voiceInput'),
     cancel: tr('common.cancel'),
@@ -115,7 +109,7 @@ const statusEl=document.getElementById('status');
 const labels=${labels};
 recBtn.textContent=labels.start;
 cancelBtn.textContent=labels.cancel;
-function post(obj){try{window.nsh&&window.nsh.postMessage(JSON.stringify(obj))}catch{}}
+function post(obj){try{window.nsh&&window.nsh.postMessage(JSON.stringify({...obj,recordingId:${recordingId}}))}catch{}}
 function releaseStream(){stream?.getTracks().forEach(t=>t.stop());stream=null;}
 window.addEventListener('pagehide',()=>{cancelled=true;releaseStream()});
 recBtn.onclick=async()=>{
@@ -141,7 +135,6 @@ recBtn.onclick=async()=>{
       const buf=await blob.arrayBuffer();
       const bytes=new Uint8Array(buf);let bin='';
       for(let i=0;i<bytes.length;i+=32768)bin+=String.fromCharCode(...bytes.subarray(i,i+32768));
-      recBtn.disabled=false;
       if(!cancelled)post({type:'audio',mimeType:mime,base64:btoa(bin),filename:mime.includes('webm')?'voice.webm':'voice.m4a'});
     };
     recorder.start();recBtn.disabled=false;
@@ -262,9 +255,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
   const thinkPopoverOpen = signal(false)
   const configOpen = signal(false)
   const configScrollMaxHeight = signal(computeInitialConfigScrollMax())
-  const voiceOpen = signal(false)
-  const voiceTranscribing = signal(false)
-  const voiceError = signal<string | null>(null)
+  const voice = createVoiceInput((text) => props.onInsertVoiceTranscript?.(text))
   const openAcpOptionId = signal<string | null>(null)
   let modelSearchRef: InputRef | null = null
 
@@ -407,76 +398,12 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
     return token('muted-foreground')
   }
 
-  const transcribePayload = async (base64: string, mimeType: string, filename: string) => {
-    if (voiceTranscribing()) return
-    const providerId = selectedProviderId()
-    const modelId = selectedModelId()
-    if (!providerId || !modelId || coreStatus().state !== 'ready') {
-      voiceError.set(tr('chat.input.selectTranscriptionModel'))
-      return
-    }
-    voiceTranscribing.set(true)
-    voiceError.set(null)
-    try {
-      const text = await createModelClient().transcribeAudio(
-        providerId,
-        modelId,
-        base64,
-        mimeType,
-        filename
-      )
-      if (text && text.trim()) {
-        props.onInsertVoiceTranscript?.(text.trim())
-        voiceOpen.set(false)
-      } else {
-        voiceError.set(tr('chat.input.noSpeech'))
-      }
-    } catch (error) {
-      voiceError.set(error instanceof Error ? error.message : String(error))
-    } finally {
-      voiceTranscribing.set(false)
-    }
-  }
-
-  const handleTranscribeAudioFile = async () => {
-    const picked = await showNativeOpenDialog({
-      title: tr('chat.input.transcribeFile'),
-      properties: ['openFile'],
-      filters: [
-        {
-          name: tr('mcp.sampling.contentType.audio'),
-          extensions: ['wav', 'mp3', 'm4a', 'webm', 'ogg', 'flac']
-        }
-      ]
-    })
-    if (picked.canceled || !picked.filePaths[0]) return
-    const filePath = picked.filePaths[0]
-    try {
-      const base64 = await readGrantedFile(filePath, 'base64')
-      const ext = filePath.split('.').pop()?.toLowerCase() || 'wav'
-      const mimeMap: Record<string, string> = {
-        wav: 'audio/wav',
-        mp3: 'audio/mpeg',
-        m4a: 'audio/mp4',
-        webm: 'audio/webm',
-        ogg: 'audio/ogg',
-        flac: 'audio/flac'
-      }
-      await transcribePayload(
-        base64,
-        mimeMap[ext] ?? 'audio/wav',
-        filePath.split(/[/\\]/).pop() || 'audio.wav'
-      )
-    } catch (error) {
-      voiceError.set(error instanceof Error ? error.message : String(error))
-    }
-  }
-
   const voiceSandboxInfo = () => {
-    if (!voiceOpen()) return null
+    const recordingId = voice.recordingId()
+    if (!recordingId) return null
     return registerSandboxHtmlView(
       'composer-voice-recorder',
-      voiceRecorderHtml(),
+      voiceRecorderHtml(recordingId),
       "default-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'none'; frame-ancestors 'none'"
     )
   }
@@ -859,13 +786,10 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
         {/* Voice input flow (B13) */}
         <If when={activeModelCapabilities().speechRecognition && !isAcpAgent()}>
           <Popover
-            open={voiceOpen()}
+            open={voice.open()}
             placement="top"
             align="end"
-            onOpenChange={(open) => {
-              voiceOpen.set(open)
-              if (!open) voiceError.set(null)
-            }}
+            onOpenChange={voice.setOpen}
             trigger={
               <View
                 testID="composer-voice-btn"
@@ -884,7 +808,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                 <Icon
                   name="mic"
                   size={15}
-                  color={voiceOpen() ? token('primary') : token('muted-foreground')}
+                  color={voice.open() ? token('primary') : token('muted-foreground')}
                 />
               </View>
             }
@@ -894,7 +818,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                 <Text class="text-xs font-semibold text-popover-foreground">
                   {tr('chat.input.voiceInput')}
                 </Text>
-                <If when={voiceTranscribing()}>
+                <If when={voice.busy()}>
                   <Spinner size={12} color={token('primary')} />
                 </If>
               </View>
@@ -911,6 +835,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                     onMessage={(ev) => {
                       try {
                         const msg = JSON.parse(ev.data) as {
+                          recordingId?: number
                           type?: string
                           base64?: string
                           mimeType?: string
@@ -918,8 +843,10 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                           code?: string
                           message?: string
                         }
+                        if (!msg.recordingId || msg.recordingId !== voice.recordingId()) return
                         if (msg.type === 'audio' && msg.base64) {
-                          void transcribePayload(
+                          void voice.transcribe(
+                            msg.recordingId,
                             msg.base64,
                             msg.mimeType || 'audio/webm',
                             msg.filename || 'voice.webm'
@@ -929,14 +856,14 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                             msg.code === 'not-allowed'
                               ? tr('chat.input.voiceRecognitionPermissionDeniedDescription')
                               : msg.message || tr('chat.input.voiceRecognitionErrorDescription')
-                          voiceError.set(errMsg)
+                          voice.error.set(errMsg)
                           pushToast({
                             title: tr('chat.input.voiceRecognitionUnsupportedTitle'),
                             description: errMsg,
                             tone: 'error'
                           })
                         } else if (msg.type === 'cancelled') {
-                          voiceOpen.set(false)
+                          voice.setOpen(false)
                         }
                       } catch {
                         // ignore malformed message
@@ -950,10 +877,10 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                 size="sm"
                 icon="upload"
                 label={tr('chat.input.transcribeFile')}
-                disabled={voiceTranscribing()}
-                onPress={() => void handleTranscribeAudioFile()}
+                disabled={voice.busy()}
+                onPress={() => void voice.pickFile()}
               />
-              <If when={voiceError()}>{(err) => <InlineError message={err()} />}</If>
+              <If when={voice.error()}>{(err) => <InlineError message={err()} />}</If>
             </View>
           </Popover>
         </If>

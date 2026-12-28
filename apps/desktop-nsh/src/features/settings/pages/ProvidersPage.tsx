@@ -1212,7 +1212,7 @@ export function ProvidersPage() {
         </Scroll>
       </View>
 
-      <Scroll class="flex-1">
+      <Scroll testID="provider-details-scroll" class="flex-1">
         <If when={!catalogLoaded() && !activeProvider()}>
           <View class="p-6 gap-4 max-w-3xl">
             <Skeleton class="h-10 w-64 rounded-lg" />
@@ -1407,7 +1407,7 @@ export function ProvidersPage() {
                     onChange={(v) => modelSearch.set(v)}
                   />
                 </If>
-                <Scroll style={{ maxHeight: 340 }}>
+                <Scroll testID="provider-model-list" style={{ maxHeight: 340 }}>
                   <View class="gap-1">
                     <If when={detailLoading() && providerModels().length === 0}>
                       <View class="gap-1.5 py-2">
