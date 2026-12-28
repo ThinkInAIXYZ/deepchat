@@ -1,4 +1,5 @@
 import { parseSkillFrontmatter as matter } from '@/skill/frontmatter'
+import { baseNameFromPath } from './markdown'
 import { serializeFrontmatter } from './yamlFrontmatter'
 import type {
   IFormatAdapter,
@@ -101,8 +102,7 @@ export class ClaudeCodeAdapter implements IFormatAdapter {
     }
 
     if (context.folderPath) {
-      const parts = context.folderPath.split('/')
-      return parts[parts.length - 1] || 'unnamed-skill'
+      return baseNameFromPath(context.folderPath) || 'unnamed-skill'
     }
 
     return 'unnamed-skill'
