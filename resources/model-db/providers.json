@@ -449063,6 +449063,225 @@
             }
           },
           "type": "chat"
+        },
+        {
+          "id": "amazon/ergo-1.0:batch",
+          "name": "Amazon Ergo (batch)",
+          "display_name": "Amazon Ergo (batch)",
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 131072
+          },
+          "temperature": true,
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "type": "chat"
+        },
+        {
+          "id": "anthropic/claude-opus-5.6:batch",
+          "name": "Anthropic: Claude Opus 5.6 (batch)",
+          "display_name": "Anthropic: Claude Opus 5.6 (batch)",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000,
+            "output": 128000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "anthropic/claude-sonnet-5.6:batch",
+          "name": "Anthropic: Claude Sonnet 5.6 (batch)",
+          "display_name": "Anthropic: Claude Sonnet 5.6 (batch)",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000,
+            "output": 128000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "google/gemini-helium:batch",
+          "name": "Google: Gemini Helium (batch)",
+          "display_name": "Google: Gemini Helium (batch)",
+          "modalities": {
+            "input": [
+              "audio",
+              "pdf",
+              "image",
+              "text",
+              "video"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "temperature": true,
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "attachment": true,
+          "type": "chat"
+        },
+        {
+          "id": "google/gemini-nano-banana-3:batch",
+          "name": "Google: Nano Banana 3 (batch)",
+          "display_name": "Google: Nano Banana 3 (batch)",
+          "modalities": {
+            "input": [
+              "image",
+              "text"
+            ],
+            "output": [
+              "image",
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 131072,
+            "output": 65536
+          },
+          "temperature": true,
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "type": "imageGeneration"
+        },
+        {
+          "id": "google/lyria-4",
+          "name": "Google: Lyria 4",
+          "display_name": "Google: Lyria 4",
+          "modalities": {
+            "input": [
+              "text",
+              "audio"
+            ],
+            "output": [
+              "text",
+              "audio"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "temperature": true,
+          "tool_call": false,
+          "reasoning": {
+            "supported": false
+          }
+        },
+        {
+          "id": "openai/gpt-6.2-cyber",
+          "name": "OpenAI: GPT-6.2 Cyber",
+          "display_name": "OpenAI: GPT-6.2 Cyber",
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1050000,
+            "output": 128000
+          },
+          "tool_call": false,
+          "reasoning": {
+            "supported": true
+          },
+          "type": "chat"
+        },
+        {
+          "id": "qwen/qwen4-35b-a3b:batch",
+          "name": "Qwen: Qwen4 35B A3B (batch)",
+          "display_name": "Qwen: Qwen4 35B A3B (batch)",
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 131072
+          },
+          "temperature": true,
+          "tool_call": true,
+          "reasoning": {
+            "supported": true
+          },
+          "type": "chat"
+        },
+        {
+          "id": "scaledown/toolcall-fast",
+          "name": "ScaleDown: Toolcall Fast",
+          "display_name": "ScaleDown: Toolcall Fast",
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 100000,
+            "output": 90000
+          },
+          "tool_call": true,
+          "reasoning": {
+            "supported": false
+          },
+          "type": "chat"
         }
       ]
     },
@@ -477295,5 +477514,5 @@
     }
   },
   "updated_at": "2026-12-14T11:19:38.626Z",
-  "fetched_at": 1798426565430
+  "fetched_at": 1798433062365
 }
