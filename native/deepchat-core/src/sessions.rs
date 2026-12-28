@@ -114,6 +114,44 @@ pub struct SessionService {
     acp: RwLock<Option<Arc<AcpService>>>,
 }
 
+/// Only an explicit final outcome authorizes a request-backed message for delivery.
+/// A steer can settle an earlier row while the same request is still running.
+pub(crate) enum DeliveryAnswer {
+    Pending(String),
+    Completed(String),
+    Cancelled,
+    Failed,
+}
+
+fn answer_text(raw: &str) -> String {
+    let Ok(content) = serde_json::from_str::<Value>(raw) else {
+        return String::new();
+    };
+    let answer = |block: &Value| {
+        if !matches!(block["type"].as_str(), Some("content" | "text")) || block["status"] == "error"
+        {
+            return None;
+        }
+        block["content"]
+            .as_str()
+            .or_else(|| block["text"].as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+    };
+    match &content {
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(answer)
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        Value::String(text) => text.clone(),
+        Value::Object(_) if content.get("type").is_none() => {
+            content["text"].as_str().unwrap_or_default().into()
+        }
+        _ => answer(&content).unwrap_or_default(),
+    }
+}
+
 impl SessionService {
     pub fn new(
         storage: Arc<StorageRuntime>,
@@ -820,6 +858,40 @@ impl SessionService {
                 "nextCursor": next_cursor.unwrap_or(Value::Null),
                 "hasMore": has_more,
             }))
+        })
+    }
+
+    pub(crate) fn delivery_answer(
+        &self,
+        session: &str,
+        first_id: &str,
+    ) -> Result<(String, DeliveryAnswer), String> {
+        with_main_db(&self.storage, &self.main_db_handle, |conn| {
+            // Resolve the latest assistant for this request, never the latest unrelated session turn.
+            let (id, status, content, metadata): (String,String,String,String) = conn.query_row(
+                "SELECT m.id, m.status, m.content, m.metadata
+                 FROM deepchat_messages first
+                 JOIN deepchat_messages m ON m.session_id=first.session_id AND m.order_seq>=first.order_seq
+                 WHERE first.id=?1 AND first.session_id=?2 AND first.role='assistant' AND m.role='assistant'
+                 AND (m.id=first.id OR (
+                    json_valid(m.metadata) AND json_valid(first.metadata)
+                    AND nullif(json_extract(first.metadata, '$.requestId'), '')=json_extract(m.metadata, '$.requestId')
+                 )) ORDER BY m.order_seq DESC LIMIT 1",
+                params![first_id,session],
+                |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))
+            ).map_err(|_| "Assistant message unavailable".to_string())?;
+            let meta: Value =
+                serde_json::from_str(&metadata).map_err(|_| "Invalid assistant metadata")?;
+            let state = match (status.as_str(), meta["runOutcome"].as_str()) {
+                (_, Some("cancelled")) => DeliveryAnswer::Cancelled,
+                ("sent", Some("completed")) => DeliveryAnswer::Completed(answer_text(&content)),
+                ("pending", None) => DeliveryAnswer::Pending(answer_text(&content)),
+                ("sent", None) if meta["requestId"].is_string() => {
+                    DeliveryAnswer::Pending(String::new())
+                }
+                _ => DeliveryAnswer::Failed,
+            };
+            Ok((id, state))
         })
     }
 

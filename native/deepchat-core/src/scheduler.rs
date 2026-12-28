@@ -1,9 +1,8 @@
 use crate::chat::ChatService;
-use crate::files::extract_message_display_text;
 use crate::remote::RemoteControlService;
 use crate::runtime_ctx::CoreRuntimeContext;
 use crate::schema::{now_ms, with_main_db};
-use crate::sessions::SessionService;
+use crate::sessions::{DeliveryAnswer, SessionService};
 use chrono::{DateTime, FixedOffset, Local, Offset, TimeZone, Utc};
 use croner::Cron;
 use deepchat_storage::StorageRuntime;
@@ -1163,6 +1162,7 @@ impl CronSchedulerService {
                         let mut final_status = "failed";
                         let mut output_preview: Option<String> = None;
                         let mut output = String::new();
+                        let mut terminal_id = None;
                         let mut error_msg: Option<String> = Some("Cron run timed out".into());
 
                         while std::time::Instant::now() < deadline {
@@ -1186,32 +1186,32 @@ impl CronSchedulerService {
                                 return;
                             }
 
-                            if let Ok(Some(msg)) = sessions.get_message(&assistant_msg_id) {
-                                let st = msg
-                                    .get("status")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("pending");
-                                if st == "sent" || st == "error" {
-                                    let preview = extract_message_display_text(&msg);
-                                    let truncated: String = preview.chars().take(500).collect();
-                                    if st == "sent" {
-                                        final_status = "completed";
-                                        output_preview = Some(truncated);
-                                        output = preview;
-                                        error_msg = None;
-                                    } else {
-                                        final_status = "failed";
-                                        output_preview = if truncated.is_empty() {
-                                            None
-                                        } else {
-                                            Some(truncated.clone())
-                                        };
-                                        error_msg = Some(if truncated.is_empty() {
-                                            "LLM generation error".into()
-                                        } else {
-                                            truncated
-                                        });
+                            match sessions.delivery_answer(&sid_bg, &assistant_msg_id) {
+                                Ok((_, DeliveryAnswer::Pending(_))) => {}
+                                Ok((id, answer)) => {
+                                    terminal_id = Some(id);
+                                    match answer {
+                                        DeliveryAnswer::Completed(text)
+                                            if !text.trim().is_empty() =>
+                                        {
+                                            final_status = "completed";
+                                            output_preview = Some(text.chars().take(500).collect());
+                                            output = text;
+                                            error_msg = None;
+                                        }
+                                        DeliveryAnswer::Cancelled => {
+                                            final_status = "cancelled";
+                                            error_msg = None;
+                                        }
+                                        DeliveryAnswer::Completed(_) => {
+                                            error_msg = Some("No answer text was generated".into())
+                                        }
+                                        _ => error_msg = Some("LLM generation error".into()),
                                     }
+                                    break;
+                                }
+                                Err(_) => {
+                                    error_msg = Some("Scheduled response unavailable".into());
                                     break;
                                 }
                             }
@@ -1227,7 +1227,7 @@ impl CronSchedulerService {
                                 params![
                                     final_status,
                                     done_at,
-                                    if assistant_msg_id.is_empty() { None } else { Some(&assistant_msg_id) },
+                                    terminal_id,
                                     output_preview,
                                     error_msg,
                                     rid_bg,
@@ -1237,7 +1237,7 @@ impl CronSchedulerService {
                         if let Ok(mut g) = active_runs.lock() {
                             g.remove(&rid_bg);
                         }
-                        if matches!(updated, Ok(1)) {
+                        if matches!(updated, Ok(1)) && final_status != "cancelled" {
                             dispatch_deliveries(
                                 &storage,
                                 &db_handle,

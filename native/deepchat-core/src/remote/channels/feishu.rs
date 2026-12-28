@@ -360,7 +360,7 @@ mod tests {
                     "assistant",
                     r#"{"text":"long result"}"#,
                     "sent",
-                    &json!({}),
+                    &json!({"runOutcome":"completed","requestId":"restored"}),
                 )
                 .unwrap();
             b.reply_to = "om_1".into();

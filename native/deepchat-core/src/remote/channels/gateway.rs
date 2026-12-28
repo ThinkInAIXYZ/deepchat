@@ -3,6 +3,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Resume {
     session: String,
+    url: String,
     sequence: Option<i64>,
     bot: String,
 }
@@ -39,17 +40,28 @@ impl Transport {
             let token = format!("QQBot {}", self.token().await?);
             ("/gateway", token.clone(), token)
         };
-        let info = request(
-            self.client
-                .get(format!("{}{path}", self.base))
-                .header("Authorization", auth),
-        )
-        .await?;
-        let mut url = field(&info, "url").to_owned();
+        let resuming = !resume.session.is_empty() && resume.sequence.is_some();
+        let mut url = if resuming && !resume.url.is_empty() {
+            resume.url.clone()
+        } else {
+            let info = request(
+                self.client
+                    .get(format!("{}{path}", self.base))
+                    .header("Authorization", auth),
+            )
+            .await?;
+            field(&info, "url").to_owned()
+        };
         if discord && !url.contains('?') {
             url.push_str("?v=10&encoding=json")
         }
-        let mut socket = connect(&url).await?;
+        let mut socket = match connect(&url).await {
+            Ok(socket) => socket,
+            Err(err) => {
+                resume.url.clear();
+                return Err(err);
+            }
+        };
         let mut interval = Duration::from_secs(30);
         let mut next = Instant::now() + interval;
         let mut identified = false;
@@ -88,7 +100,7 @@ impl Transport {
                     );
                     next = Instant::now() + interval;
                     identified = true;
-                    if !resume.session.is_empty() && resume.sequence.is_some() {
+                    if resuming {
                         json!({"op":6,"d":{"token":token,"session_id":resume.session,"seq":resume.sequence}})
                     } else if discord {
                         json!({"op":2,"d":{"token":token,"intents":(1<<0)|(1<<9)|(1<<10)|(1<<12)|(1<<15),"properties":{"os":std::env::consts::OS,"browser":"deepchat","device":"deepchat"}}})
@@ -113,9 +125,13 @@ impl Transport {
                 }
                 Some(0) => {
                     match field(&event, "t") {
-                        "READY" | "RESUMED" => {
+                        "READY" | "RESUMED"
+                            if identified && (event["t"] == "READY" || resuming) =>
+                        {
                             if event["t"] == "READY" {
                                 resume.session = field(data, "session_id").into();
+                                resume.url = field(data, "resume_gateway_url").into();
+                                resume.sequence = None;
                                 resume.bot = identifier(&data["user"]["id"]);
                                 svc.set_channel_runtime(&self.key, |s| {
                                     s.bot_user = Some(data["user"].clone())
@@ -124,12 +140,13 @@ impl Transport {
                             ready = true;
                             self.status(svc, "running", None);
                         }
-                        kind if ready => {
+                        // A resume replays missed dispatches before the RESUMED marker.
+                        kind if ready || (identified && resuming) => {
                             if let Some(m) = parse(discord, kind, data, &resume.bot) {
                                 self.accept(svc, m)?
                             }
                         }
-                        _ => {}
+                        _ => continue,
                     }
                     if let Some(seq) = event["s"].as_i64() {
                         resume.sequence = Some(seq)

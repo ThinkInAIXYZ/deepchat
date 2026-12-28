@@ -842,11 +842,8 @@ impl Transport {
             if !self.bound(svc, m, sid) {
                 return Ok(());
             }
-            let active = svc.sessions.has_active_run(sid);
-            let msg = svc
-                .sessions
-                .get_message(id)?
-                .ok_or("Assistant message unavailable")?;
+            let (_, answer) = svc.sessions.delivery_answer(sid, id)?;
+            let active = matches!(answer, DeliveryAnswer::Pending(_));
             if self.channel == "qqbot" && now_ms().saturating_sub(m.timestamp) >= 55 * 60_000 {
                 if active && let Some(chat) = svc.chat.get() {
                     chat.cancel_session_stream(sid);
@@ -860,23 +857,37 @@ impl Transport {
                 .await?;
                 return Err("QQ reply deadline reached".into());
             }
-            if !active {
-                let text = match field(&msg, "status") {
-                    "sent" => extract_message_display_text(&msg),
-                    "error" => "Generation failed. Check DeepChat for details.".into(),
-                    _ => return Ok(()),
-                };
-                if text.trim().is_empty() {
-                    return Err("Empty assistant reply".into());
+            let text = match answer {
+                DeliveryAnswer::Pending(text) => {
+                    if !svc.sessions.has_active_run(sid) {
+                        // Finalization may have raced our read. Recheck the saved terminal row.
+                        if matches!(
+                            svc.sessions.delivery_answer(sid, id)?.1,
+                            DeliveryAnswer::Pending(_)
+                        ) {
+                            return Err("Interrupted assistant reply".into());
+                        }
+                        continue;
+                    }
+                    text
                 }
-                if self.bound(svc, m, sid) && self.update_card(card.as_ref(), &text).await {
+                DeliveryAnswer::Cancelled => {
+                    self.update_card(card.as_ref(), "Generation stopped.").await;
                     return Ok(());
                 }
-                return self.send(svc, m, Some(sid), &text).await.map(|_| ());
-            }
+                terminal => {
+                    let text = match terminal {
+                        DeliveryAnswer::Completed(text) if !text.trim().is_empty() => text,
+                        _ => "No answer available. Check DeepChat for details.".into(),
+                    };
+                    if self.bound(svc, m, sid) && self.update_card(card.as_ref(), &text).await {
+                        return Ok(());
+                    }
+                    return self.send(svc, m, Some(sid), &text).await.map(|_| ());
+                }
+            };
             if stream && last_update.elapsed() >= Duration::from_secs(2) {
                 last_update = Instant::now();
-                let text = extract_message_display_text(&msg);
                 if text != last
                     && !text.trim().is_empty()
                     && text.len() < FEISHU_OUTBOUND_TEXT_LIMIT
@@ -960,6 +971,9 @@ impl Transport {
         sid: Option<&str>,
         text: &str,
     ) -> Result<Option<String>, String> {
+        // QQ permits four passive replies per direct message and five per group message.
+        // Reserve room on the last reply for a readable handoff on overflow.
+        let qq_limit = if m.group { 5 } else { 4 };
         let mut remaining = text;
         let mut first = None;
         let mut seq = 0;
@@ -1019,9 +1033,27 @@ impl Transport {
                 }
                 "qqbot" => {
                     let kind = if m.group { "groups" } else { "users" };
-                    if now_ms().saturating_sub(m.timestamp) >= 3_600_000 || seq > 5 {
+                    if now_ms().saturating_sub(m.timestamp) >= 3_600_000 || seq > qq_limit {
                         return Err("QQ reply window or message limit exceeded".into());
                     }
+                    let truncated;
+                    let chunk = if seq == qq_limit && !remaining.trim().is_empty() {
+                        const SUFFIX: &str =
+                            "…\nOpen this conversation in DeepChat to read the rest.";
+                        let mut used = SUFFIX.encode_utf16().count();
+                        let end = chunk
+                            .char_indices()
+                            .find(|(_, ch)| {
+                                used += ch.len_utf16();
+                                used > limit
+                            })
+                            .map_or(chunk.len(), |(i, _)| i);
+                        truncated = format!("{}{SUFFIX}", &chunk[..end]);
+                        remaining = "";
+                        &truncated
+                    } else {
+                        chunk
+                    };
                     let token = self.token().await?;
                     let v = request(
                         self.client

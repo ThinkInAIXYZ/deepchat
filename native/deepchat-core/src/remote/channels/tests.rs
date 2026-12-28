@@ -27,7 +27,7 @@ async fn discord_and_qq_resume_deduplicate_and_filter_groups() {
         let router=Router::new()
             .route("/token",post(||async{Json(json!({"access_token":"access","expires_in":7200}))}))
             .route(if discord{"/gateway/bot"}else{"/gateway"},get(move||async move{Json(json!({"url":format!("ws://{addr}/ws")}))}))
-            .route("/ws",get(move|upgrade:WebSocketUpgrade|async move{
+            .route("/{gateway}",get(move|uri:Uri,upgrade:WebSocketUpgrade|async move{
                 upgrade.on_upgrade(move|mut socket|async move{
                     use axum::extract::ws::Message::Text;
                     let frame=|v:Value|Text(v.to_string().into());
@@ -35,18 +35,28 @@ async fn discord_and_qq_resume_deduplicate_and_filter_groups() {
                     let Some(Ok(Text(raw)))=socket.recv().await else{return};
                     let identify:Value=serde_json::from_str(&raw).unwrap();
                     let resuming=identify["op"]==6;
-                    ops.send(identify).unwrap();
-                    socket.send(frame(json!({"op":0,"t":if resuming{"RESUMED"}else{"READY"},"s":1,"d":{"user":{"id":"bot"},"session_id":"s"}}))).await.unwrap();
+                    ops.send((identify,uri.path().to_owned())).unwrap();
                     let message=|id:&str,mention:bool|if discord{
                         json!({"op":0,"t":"MESSAGE_CREATE","s":2,"d":{"id":id,"guild_id":"g","channel_id":"7","content":"<@bot> /status","author":{"id":"user"},"mentions":[{"id":if mention{"bot"}else{"other"}}]}})
                     }else{
                         json!({"op":0,"t":"GROUP_AT_MESSAGE_CREATE","s":2,"d":{"id":id,"group_openid":"7","author":{"member_openid":if mention{"user"}else{""}},"content":"/status"}})
                     };
-                    for event in [message("ignored",false),message("one",true),message("one",true)] {
-                        socket.send(frame(event)).await.unwrap();
+                    if resuming {
+                        for id in ["one","two","two"] {
+                            socket.send(frame(message(id,true))).await.unwrap();
+                        }
+                        socket.send(frame(json!({"op":0,"t":"RESUMED","s":4,"d":{}}))).await.unwrap();
+                        let _=socket.recv().await;
+                    } else {
+                        socket.send(frame(message("early",true))).await.unwrap();
+                        socket.send(frame(json!({"op":0,"t":"READY","s":1,"d":{
+                            "user":{"id":"bot"},"session_id":"s","resume_gateway_url":format!("ws://{addr}/resume")
+                        }}))).await.unwrap();
+                        for event in [message("ignored",false),message("one",true),message("one",true)] {
+                            socket.send(frame(event)).await.unwrap();
+                        }
+                        socket.send(frame(json!({"op":7}))).await.unwrap();
                     }
-                    if resuming{socket.send(frame(message("two",true))).await.unwrap();let _=socket.recv().await;}
-                    else{socket.send(frame(json!({"op":7}))).await.unwrap();}
                 })
             }))
             .route(if discord{"/channels/7/messages"}else{"/v2/groups/7/messages"},post(move|Json(body):Json<Value>|async move{
@@ -60,9 +70,10 @@ async fn discord_and_qq_resume_deduplicate_and_filter_groups() {
             svc.http_client(5),
         ));
         timeout(Duration::from_secs(10), async {
-            assert_eq!(identified.recv().await.unwrap()["op"], 2);
+            assert_eq!(identified.recv().await.unwrap().0["op"], 2);
             let first = rx.recv().await.unwrap();
-            let resume = identified.recv().await.unwrap();
+            let (resume, path) = identified.recv().await.unwrap();
+            assert_eq!(path, "/resume");
             assert_eq!(resume["op"], 6);
             assert_eq!(resume["d"]["seq"], 2);
             let second = rx.recv().await.unwrap();
@@ -335,6 +346,235 @@ async fn scheduled_delivery_records_acknowledgements_once_and_reports_rejections
         )
         .contains("failed")
     );
+    core.shutdown();
+    server.abort();
+}
+
+#[tokio::test]
+async fn qq_truncates_only_overflowing_replies_within_direct_and_group_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _) = crate::tests::make_test_core(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let app = Router::new()
+        .route(
+            "/token",
+            post(|| async { Json(json!({"access_token":"access","expires_in":7200})) }),
+        )
+        .route(
+            "/v2/{kind}/7/messages",
+            post(move |Json(body): Json<Value>| async move {
+                tx.send(body).unwrap();
+                Json(json!({"id":"reply"}))
+            }),
+        );
+    let server = serve(app, listener).await;
+    let t = Transport::new("qqbot", base, json!({}), core.remote.http_client(5));
+    for (group, max) in [(false, 4), (true, 5)] {
+        for overflow in [false, true] {
+            let msg = Inbound {
+                chat: "7".into(),
+                id: "qq".into(),
+                group,
+                timestamp: now_ms(),
+                ..Default::default()
+            };
+            let mut answer = "a".repeat(1500 * max);
+            if overflow {
+                answer.push('b')
+            }
+            t.send(&core.remote, &msg, None, &answer).await.unwrap();
+            for i in 1..=max {
+                let body = rx.try_recv().unwrap();
+                assert_eq!(body["msg_seq"], i);
+                let chunk = field(&body, "content");
+                assert!(chunk.encode_utf16().count() <= 1500);
+                assert_eq!(chunk.contains("DeepChat"), overflow && i == max);
+                if !overflow {
+                    assert_eq!(chunk.len(), 1500)
+                }
+            }
+            assert!(rx.try_recv().is_err());
+        }
+    }
+    core.shutdown();
+    server.abort();
+}
+
+#[tokio::test]
+async fn delivery_excludes_reasoning_errors_and_other_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _) = crate::tests::make_test_core(dir.path());
+    let sessions = &core.sessions;
+    let session = sessions
+        .create_session("deepchat", "Delivery", None, "", "", false)
+        .unwrap();
+    let sid = field(&session, "id");
+    let reasoning = json!({"type":"reasoning_content","content":"x".repeat(520)});
+    let blocks = json!([reasoning,{"type":"tool_call","content":"private"},{"type":"error","content":"diagnostic"},{"type":"content","content":"FINAL"}]);
+    let first = sessions
+        .append_message(
+            sid,
+            "assistant",
+            &blocks.to_string(),
+            "pending",
+            &json!({"requestId":"r"}),
+        )
+        .unwrap();
+    let id = field(&first, "id");
+    assert!(
+        matches!(sessions.delivery_answer(sid,id).unwrap().1,DeliveryAnswer::Pending(text) if text=="FINAL")
+    );
+    sessions
+        .update_message_content(
+            id,
+            &blocks.to_string(),
+            "sent",
+            Some(&json!({"requestId":"r","runOutcome":"completed"})),
+        )
+        .unwrap();
+    sessions
+        .append_message(
+            sid,
+            "assistant",
+            "[]",
+            "sent",
+            &json!({"requestId":"other","runOutcome":"cancelled"}),
+        )
+        .unwrap();
+    assert!(
+        matches!(sessions.delivery_answer(sid,id).unwrap().1,DeliveryAnswer::Completed(text) if text=="FINAL")
+    );
+    let hidden = json!([reasoning]).to_string();
+    sessions
+        .update_message_content(id, &hidden, "sent", None)
+        .unwrap();
+    assert!(
+        matches!(sessions.delivery_answer(sid,id).unwrap().1,DeliveryAnswer::Completed(text) if text.is_empty())
+    );
+    core.shutdown();
+}
+
+#[tokio::test]
+async fn cron_waits_for_the_steered_answer_and_never_publishes_cancelled_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _) = crate::tests::make_test_core(dir.path());
+    let svc = &core.remote;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (requests, mut calls) = mpsc::unbounded_channel();
+    let router = Router::new()
+        .route(
+            "/channels/7/messages",
+            post(move |Json(v): Json<Value>| async move {
+                tx.send(v).unwrap();
+                Json(json!({"id":"accepted"}))
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move || async move {
+                let (tx, rx) = oneshot::channel::<String>();
+                requests.send(tx).unwrap();
+                let text = rx.await.unwrap_or_default();
+                let thought =
+                    json!({"choices":[{"delta":{"reasoning_content":"secret".repeat(100)}}]});
+                let answer = json!({"choices":[{"delta":{"content":text},"finish_reason":"stop"}]});
+                format!("data: {thought}\n\ndata: {answer}\n\ndata: [DONE]\n\n")
+            }),
+        );
+    let server = serve(router, listener).await;
+    let cfg = json!({"botToken":"fixture","pairedChannelIds":["7"],"remoteEnabled":true});
+    svc.persist_channel_settings("discord", &cfg).unwrap();
+    let t = Arc::new(Transport::new(
+        "discord",
+        base.clone(),
+        cfg,
+        svc.http_client(3),
+    ));
+    svc.transports
+        .lock()
+        .unwrap()
+        .insert("discord".into(), t.clone());
+    t.status(svc, "running", None);
+    svc.bind("discord", "discord:dm:7", "7", "7", None, false, false)
+        .unwrap();
+    core.providers.upsert_provider(&json!({"id":"fixture","apiType":"openai-compatible","name":"Fixture","apiKey":"fixture","baseUrl":format!("{base}/v1"),"enable":true,"custom":true}),None).unwrap();
+    with_main_db(&svc.storage, &svc.main_db_handle, |conn| {
+        conn.execute(
+            "INSERT INTO model_status VALUES('fixture-test','fixture','test',1,0)",
+            [],
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let job=core.handle_route("cronJobs.upsert",&json!({
+        "name":"Check","enabled":true,"cronExpr":"0 9 * * *","timezone":"UTC","taskPrompt":"Start",
+        "delivery":{"targets":[{"type":"remote","remoteId":"discord","channelId":"discord:dm:7","mode":"summary"}]}
+    }),1).await.unwrap();
+    timeout(Duration::from_secs(15), async {
+        for cancel in [false, true] {
+            let started = core
+                .handle_route("cronJobs.runNow", &json!({"id":job["job"]["id"]}), 1)
+                .await
+                .unwrap();
+            let sid = field(&started["run"], "sessionId");
+            let query = json!({"runId":started["run"]["id"]});
+            let first = calls.recv().await.unwrap();
+            core.chat
+                .steer_active_turn(sid, &json!({"text":"Follow up"}), None)
+                .unwrap();
+            first.send("PARTIAL".into()).unwrap();
+            let second = calls.recv().await.unwrap();
+            sleep(Duration::from_millis(400)).await;
+            let waiting = core
+                .handle_route("cronJobs.getRun", &query, 1)
+                .await
+                .unwrap();
+            assert_eq!(waiting["run"]["status"], "running");
+            assert!(rx.try_recv().is_err());
+            if cancel {
+                let res = core
+                    .handle_route("chat.stopStream", &json!({"sessionId":sid}), 1)
+                    .await
+                    .unwrap();
+                assert_eq!(res["stopped"], true);
+            }
+            let _ = second.send("FINAL".into());
+            let run = loop {
+                let res = core
+                    .handle_route("cronJobs.getRun", &query, 1)
+                    .await
+                    .unwrap();
+                if res["run"]["status"] != "running" {
+                    break res["run"].clone();
+                }
+                sleep(Duration::from_millis(30)).await;
+            };
+            if cancel {
+                assert_eq!(run["status"], "cancelled");
+                assert!(run["outputPreview"].is_null());
+                let receipts = core
+                    .handle_route("cronJobs.listDeliveries", &query, 1)
+                    .await
+                    .unwrap();
+                assert_eq!(receipts["deliveries"], json!([]));
+            } else {
+                assert_eq!(run["outputPreview"], "FINAL");
+                let body = rx.recv().await.unwrap();
+                assert_eq!(
+                    body["content"],
+                    "Scheduled task \"Check\" completed.\n\nFINAL"
+                );
+            }
+            assert!(rx.try_recv().is_err());
+        }
+    })
+    .await
+    .unwrap();
     core.shutdown();
     server.abort();
 }
