@@ -11,6 +11,8 @@ use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 use zip::ZipArchive;
 
+mod tables;
+
 const MAX_EXTRACTED_CHARS: usize = 512_000;
 const MAX_TEMP_WRITE_BYTES: usize = 25 * 1024 * 1024;
 const MAX_READ_FILE_BYTES: u64 = 30 * 1024 * 1024;
@@ -115,7 +117,7 @@ pub fn extract_document(path: &Path) -> Result<ExtractedDocument, String> {
             let (text, slides) = extract_pptx(path)?;
             (text, "pptx".into(), Some(slides))
         }
-        "odt" => (extract_odt(path)?, "odt".into(), None),
+        "odt" | "odp" | "ods" => (extract_odt(path)?, ext.clone(), None),
         "pdf" => {
             let (text, pages) = extract_pdf_text(path)?;
             (text, "pdf".into(), Some(pages))
@@ -1138,7 +1140,13 @@ pub fn extract_docx(path: &Path) -> Result<String, String> {
         .read_to_string(&mut xml)
         .map_err(|e| format!("read document.xml failed: {e}"))?;
 
-    let mut reader = XmlReader::from_str(&xml);
+    docx_text(&xml, &style_headings)
+}
+
+fn docx_text(xml: &str, style_headings: &HashMap<String, usize>) -> Result<String, String> {
+    let mut tables = tables::Tables::default();
+    let mut lines = Vec::new();
+    let mut reader = XmlReader::from_str(xml);
     let mut buf = Vec::new();
     let mut out = String::new();
     let mut in_text = false;
@@ -1161,7 +1169,11 @@ pub fn extract_docx(path: &Path) -> Result<String, String> {
     };
 
     loop {
-        match reader.read_event_into(&mut buf) {
+        let event = reader.read_event_into(&mut buf);
+        if let Ok(e) = &event {
+            tables.observe(e, &mut lines, true);
+        }
+        match event {
             Ok(XmlEvent::Start(e)) => {
                 let local = local_name(e.name().as_ref());
                 if local == "p" {
@@ -1241,15 +1253,11 @@ pub fn extract_docx(path: &Path) -> Result<String, String> {
                             out.push_str(&text);
                         }
                     }
-                    if !out.ends_with('\n') {
-                        out.push('\n');
+                    if !out.trim().is_empty() {
+                        lines.push(std::mem::take(&mut out));
+                    } else {
+                        out.clear();
                     }
-                } else if local == "tr" {
-                    if !out.ends_with('\n') {
-                        out.push('\n');
-                    }
-                } else if local == "tc" {
-                    out.push('\t');
                 }
             }
             Ok(XmlEvent::Eof) => break,
@@ -1258,7 +1266,10 @@ pub fn extract_docx(path: &Path) -> Result<String, String> {
         }
         buf.clear();
     }
-    Ok(out.trim().to_string())
+    if !out.is_empty() {
+        lines.push(out);
+    }
+    Ok(lines.join("\n").trim().to_string())
 }
 
 /// Extracts XLSX sheets into ordered Markdown tables using `xl/sharedStrings.xml` and `xl/worksheets/sheet*.xml`.
@@ -1439,7 +1450,7 @@ pub fn extract_pptx(path: &Path) -> Result<(String, usize), String> {
         if let Ok(mut entry) = zip.by_name(slide_name) {
             let _ = entry.read_to_string(&mut xml);
         }
-        let text = extract_xml_text_nodes(&xml, "t", "p");
+        let text = slide_text(&xml);
         if !text.is_empty() {
             out.push(format!("## Slide {}\n{}", idx + 1, text));
         }
@@ -1469,8 +1480,13 @@ pub fn extract_odt(path: &Path) -> Result<String, String> {
             )
     };
     let mut in_body = true;
+    let mut tables = tables::Tables::default();
     loop {
-        match reader.read_event_into(&mut buf) {
+        let event = reader.read_event_into(&mut buf);
+        if in_body && let Ok(e) = &event {
+            tables.observe(e, &mut lines, false);
+        }
+        match event {
             Ok(XmlEvent::Start(e)) if e.name().as_ref() == "office:document-content" => {
                 in_body = false
             }
@@ -1542,7 +1558,7 @@ pub fn extract_odt(path: &Path) -> Result<String, String> {
     }
     Ok(lines
         .iter()
-        .map(|line| line.trim_end())
+        .map(|line| line.trim_end_matches([' ', '\r', '\n']))
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join("\n"))
@@ -3383,33 +3399,39 @@ fn extract_trailing_number(s: &str) -> usize {
     digits.parse().unwrap_or(0)
 }
 
-fn extract_xml_text_nodes(xml: &str, text_tag: &str, break_tag: &str) -> String {
+fn slide_text(xml: &str) -> String {
     let mut reader = XmlReader::from_str(xml);
-    let mut buf = Vec::new();
-    let mut out = String::new();
+    let mut tables = tables::Tables::default();
+    let mut lines = Vec::new();
+    let mut text = String::new();
     let mut in_text = false;
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(XmlEvent::Start(e)) if local_name(e.name().as_ref()) == text_tag => {
-                in_text = true;
+    while let Ok(event) = reader.read_event() {
+        tables.observe(&event, &mut lines, false);
+        match event {
+            XmlEvent::Start(e) if local_name(e.name().as_ref()) == "t" => in_text = true,
+            XmlEvent::Text(e) if in_text => text.push_str(e.as_ref()),
+            XmlEvent::GeneralRef(e) if in_text => {
+                let name: &str = e.as_ref();
+                text.push_str(&html_escape::decode_html_entities(&format!("&{name};")));
             }
-            Ok(XmlEvent::Text(e)) if in_text => {
-                out.push_str(&html_escape::decode_html_entities(e.as_ref()));
-            }
-            Ok(XmlEvent::End(e)) => {
-                let l = local_name(e.name().as_ref());
-                if l == text_tag {
-                    in_text = false;
-                } else if l == break_tag && !out.ends_with('\n') {
-                    out.push('\n');
-                }
-            }
-            Ok(XmlEvent::Eof) | Err(_) => break,
+            XmlEvent::Empty(e) if local_name(e.name().as_ref()) == "br" => text.push('\n'),
+            XmlEvent::End(e) => match local_name(e.name().as_ref()).as_str() {
+                "t" => in_text = false,
+                "p" if !text.is_empty() => lines.push(std::mem::take(&mut text)),
+                _ => {}
+            },
+            XmlEvent::Eof => break,
             _ => {}
         }
-        buf.clear();
     }
-    out.trim().to_string()
+    if !text.is_empty() {
+        lines.push(text);
+    }
+    lines
+        .into_iter()
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 // ============================================================================
@@ -3801,9 +3823,38 @@ pub fn handle_file_route_with_ctx(
 
 pub fn list_supported_doc_extensions() -> Vec<&'static str> {
     vec![
-        ".txt", ".md", ".markdown", ".json", ".csv", ".tsv", ".xml", ".yaml", ".yml", ".toml",
-        ".html", ".htm", ".rtf", ".pdf", ".docx", ".xlsx", ".pptx", ".odt", ".ts", ".tsx", ".js",
-        ".jsx", ".rs", ".py", ".go", ".java", ".c", ".cpp", ".h", ".sql",
+        ".txt",
+        ".md",
+        ".markdown",
+        ".json",
+        ".csv",
+        ".tsv",
+        ".xml",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".html",
+        ".htm",
+        ".rtf",
+        ".pdf",
+        ".docx",
+        ".xlsx",
+        ".pptx",
+        ".odt",
+        ".odp",
+        ".ods",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".rs",
+        ".py",
+        ".go",
+        ".java",
+        ".c",
+        ".cpp",
+        ".h",
+        ".sql",
     ]
 }
 
@@ -4174,6 +4225,35 @@ mod tests {
         assert!(utf32_doc.text.is_empty());
     }
 
+    #[test]
+    fn office_tables_preserve_columns_and_limit_untrusted_repeats() {
+        let word = r#"<w:tbl><w:tr><w:tc><w:gridSpan w:val="2"/><w:p><w:t>Title</w:t></w:p></w:tc><w:tc><w:p><w:t>Note</w:t></w:p></w:tc></w:tr>
+            <w:tr><w:tc><w:p><w:t>a|b</w:t></w:p></w:tc><w:tc/><w:tc><w:p><w:t>x</w:t></w:p><w:p><w:t>y</w:t></w:p></w:tc></w:tr></w:tbl>"#;
+        let doc = |xml: &str| docx_text(xml, &HashMap::new()).unwrap();
+        assert_eq!(
+            doc(word),
+            "| Title |  | Note |\n| --- | --- | --- |\n| a\\|b |  | x<br>y |"
+        );
+        for fallback in [
+            word.replace("gridSpan", "gridBefore"),
+            word.replace("2", "999999999"),
+        ] {
+            assert_eq!(doc(&fallback), "Title\nNote\na|b\nx\ny");
+        }
+        assert_eq!(
+            slide_text(
+                "<a:tbl><a:tr><a:tc><a:p><a:t>A</a:t></a:p></a:tc><a:tc/><a:tc><a:p><a:t>hot</a:t><a:br/><a:t>now</a:t></a:p></a:tc></a:tr></a:tbl>"
+            ),
+            "A\t\thot now"
+        );
+        let odf = r#"<table:table><svg:title>Title</svg:title><table:table-row table:number-rows-repeated="2"><table:table-cell><text:p>Tea</text:p></table:table-cell><table:covered-table-cell table:number-columns-repeated="2"/><table:table-cell><text:p>4</text:p></table:table-cell></table:table-row></table:table>"#;
+        assert_eq!(odt_text(odf), "Title\nTea\t\t\t4\nTea\t\t\t4");
+        assert_eq!(
+            odt_text(&odf.replace("2", "999999999999999999999")),
+            "Title\nTea\n4"
+        );
+    }
+
     fn odt_text(xml: &str) -> String {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
@@ -4217,8 +4297,7 @@ mod tests {
                 "First risk",
                 "Second risk",
                 "Costs",
-                "Desk",
-                "40",
+                "Desk\t40",
                 "Closing note"
             ]
         );
