@@ -22,7 +22,42 @@ export interface NormalizedQuestionOption {
   description?: string
 }
 
+interface AcpOption {
+  optionId: string
+  kind: string
+  name: string
+}
+
+export function acpScopeLabel(kind?: string): string {
+  switch (kind) {
+    case 'allow_once':
+      return tr('components.messageBlockPermissionRequest.allowOnce')
+    case 'allow_always':
+      return tr('components.messageBlockPermissionRequest.allowAlways')
+    case 'reject_once':
+      return tr('components.messageBlockPermissionRequest.denyOnce')
+    case 'reject_always':
+      return tr('components.messageBlockPermissionRequest.denyAlways')
+    case 'cancelled':
+      return tr('common.cancel')
+    default:
+      return ''
+  }
+}
+
+function parseAcpOptions(raw: unknown): AcpOption[] {
+  if (!Array.isArray(raw)) return []
+  return raw.filter(
+    (opt): opt is AcpOption =>
+      typeof opt?.optionId === 'string' &&
+      opt.optionId.trim().length > 0 &&
+      raw.filter((other) => other?.optionId === opt.optionId).length === 1 &&
+      ['allow_once', 'allow_always', 'reject_once', 'reject_always'].includes(opt.kind)
+  )
+}
+
 export interface ToolInteractionBlockExtra {
+  permissionResolution?: string
   actionType?: 'tool_call_permission' | 'question_request' | 'output_truncated'
   needsUserAction?: boolean
   interrupted?: boolean
@@ -36,6 +71,7 @@ export interface ToolInteractionBlockExtra {
   canContinue?: boolean
   permissionRequestId?: string
   permissionRequestRaw?: string
+  acpOptions?: AcpOption[]
   canRememberCommand?: boolean
   dimRequestId?: string
   dimQuestionsList?: DimQuestion[]
@@ -228,6 +264,9 @@ export function extractToolInteractionFields(
         : undefined,
     permissionRequestRaw:
       typeof extra.permissionRequest === 'string' ? extra.permissionRequest : undefined,
+    acpOptions: extra.toolSource === 'acp' ? parseAcpOptions(extra.acpOptions) : undefined,
+    permissionResolution:
+      typeof extra.permissionResolution === 'string' ? extra.permissionResolution : undefined,
     canRememberCommand:
       actionType === 'tool_call_permission' &&
       toolName === 'exec' &&
@@ -261,12 +300,16 @@ export async function respondNativeToolPermission(input: {
   toolCallId: string
   granted: boolean
   remember?: boolean
+  optionId?: string
+  cancelled?: true
   permissionRequestId?: string
 }): Promise<boolean> {
   if (coreStatus().state !== 'ready') return false
   const response: ToolInteractionResponse = {
     kind: 'permission',
     granted: input.granted,
+    ...(input.optionId ? { optionId: input.optionId } : {}),
+    ...(input.cancelled ? { cancelled: true as const } : {}),
     ...(input.remember ? { remember: true as const } : {}),
     ...(input.permissionRequestId ? { permissionRequestId: input.permissionRequestId } : {})
   }
@@ -369,6 +412,7 @@ export interface NativeToolPermissionCardProps {
   interruptedReason?: string
   permissionRequestId?: string
   permissionRequestRaw?: string
+  acpOptions?: AcpOption[]
   canRememberCommand?: boolean
   embedded?: boolean
   processing?: boolean
@@ -418,27 +462,28 @@ export function NativeToolPermissionCard(props: NativeToolPermissionCardProps) {
     }
   }
 
-  const handleDecision = async (granted: boolean, remember = false) => {
+  const handleDecision = async (granted: boolean, remember = false, optionId?: string) => {
     if (isBusy() || !isPending()) return
     submitting.set(true)
     errorMsg.set(null)
     try {
+      const response: Extract<ToolInteractionResponse, { kind: 'permission' }> = {
+        kind: 'permission',
+        granted,
+        ...(granted && remember ? { remember: true as const } : {}),
+        ...(optionId ? { optionId } : props.acpOptions ? { cancelled: true as const } : {}),
+        ...(props.permissionRequestId ? { permissionRequestId: props.permissionRequestId } : {})
+      }
       if (props.onRespond) {
-        await props.onRespond({
-          kind: 'permission',
-          granted,
-          ...(granted && remember ? { remember: true as const } : {}),
-          ...(props.permissionRequestId ? { permissionRequestId: props.permissionRequestId } : {})
-        })
+        await props.onRespond(response)
       } else {
-        await respondNativeToolPermission({
+        const sent = await respondNativeToolPermission({
           sessionId: props.sessionId,
           messageId: props.messageId,
           toolCallId: props.toolCallId,
-          granted,
-          remember: granted && remember,
-          permissionRequestId: props.permissionRequestId
+          ...response
         })
+        if (!sent) return
       }
       localDecision.set(granted ? 'granted' : 'denied')
       props.onSettled?.(granted)
@@ -500,7 +545,39 @@ export function NativeToolPermissionCard(props: NativeToolPermissionCardProps) {
         <InlineError message={errorMsg()!} />
       </If>
 
-      <If when={isPending()}>
+      <If when={isPending() && props.acpOptions !== undefined}>
+        <View class="flex-row flex-wrap gap-2 pt-1">
+          <Each of={props.acpOptions ?? []} key={(opt) => opt.optionId}>
+            {(opt) => (
+              <Button
+                testID={`acp-permission-${opt().optionId}`}
+                variant="outline"
+                size="sm"
+                label={
+                  acpScopeLabel(opt().kind) +
+                  (opt().name &&
+                  opt().name !== opt().optionId &&
+                  opt().name !== acpScopeLabel(opt().kind)
+                    ? ` · ${opt().name}`
+                    : '')
+                }
+                disabled={isBusy()}
+                onPress={() =>
+                  void handleDecision(opt().kind.startsWith('allow'), false, opt().optionId)
+                }
+              />
+            )}
+          </Each>
+          <Button
+            variant="outline"
+            size="sm"
+            label={tr('common.cancel')}
+            disabled={isBusy()}
+            onPress={() => void handleDecision(false)}
+          />
+        </View>
+      </If>
+      <If when={isPending() && props.acpOptions === undefined}>
         <View class="flex-row flex-wrap gap-2 pt-1">
           <Button
             testID={`native-permission-deny-${props.toolCallId}`}

@@ -16,6 +16,9 @@
     "continued": "Continuado"
   },
   "messageBlockPermissionRequest": {
+    "allowAlways": "Sempre permitir",
+    "denyOnce": "Negar uma vez",
+    "denyAlways": "Sempre negar",
     "title": "Permissão Necessária",
     "allow": "Permitir",
     "deny": "Negar",

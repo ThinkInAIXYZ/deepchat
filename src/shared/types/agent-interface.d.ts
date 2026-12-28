@@ -827,6 +827,8 @@ export type ToolInteractionResponse =
       kind: 'permission'
       granted: boolean
       remember?: true
+      optionId?: string
+      cancelled?: true
       permissionRequestId?: string
     }
   | {

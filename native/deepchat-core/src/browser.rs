@@ -139,6 +139,7 @@ struct BrowserRuntime {
 
 #[derive(Debug, Clone)]
 struct CdpConnection {
+    shutdown: tokio_util::sync::CancellationToken,
     tx: mpsc::UnboundedSender<String>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>,
     next_id: Arc<AtomicU64>,
@@ -146,7 +147,26 @@ struct CdpConnection {
 }
 
 impl CdpConnection {
+    // A popup changes the active page, but a promise already dispatched to its
+    // opener can still complete. Stop accepting new commands and drain replies.
+    fn retire(self) {
+        self.alive.store(false, Ordering::SeqCst);
+        if self.pending.lock().map_or(true, |map| map.is_empty()) {
+            self.close();
+            return;
+        }
+        tokio::spawn(async move {
+            let deadline = Instant::now() + Duration::from_millis(DEFAULT_CDP_CMD_TIMEOUT_MS);
+            while Instant::now() < deadline && self.pending.lock().is_ok_and(|map| !map.is_empty())
+            {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            self.close();
+        });
+    }
+
     fn close(&self) {
+        self.shutdown.cancel();
         self.alive.store(false, Ordering::SeqCst);
         if let Ok(mut map) = self.pending.lock() {
             for (_, resp_tx) in map.drain() {
@@ -171,6 +191,9 @@ impl CdpConnection {
                 .pending
                 .lock()
                 .map_err(|_| "CDP pending map poisoned".to_string())?;
+            if !self.alive.load(Ordering::SeqCst) {
+                return Err("CDP WebSocket connection is closed".into());
+            }
             map.insert(id, resp_tx);
         }
         let payload = json!({
@@ -2279,6 +2302,7 @@ impl BrowserShared {
             tx,
             pending,
             next_id: Arc::new(AtomicU64::new(1)),
+            shutdown: Default::default(),
             alive,
         };
         let _ = conn
@@ -2574,6 +2598,7 @@ impl BrowserShared {
             tx,
             pending: Arc::clone(&pending),
             next_id: Arc::new(AtomicU64::new(1)),
+            shutdown: Default::default(),
             alive: Arc::clone(&alive),
         };
 
@@ -2585,7 +2610,10 @@ impl BrowserShared {
         let tid_reader = target_id.clone();
 
         tokio::spawn(async move {
-            while let Some(frame) = read.next().await {
+            while let Some(frame) = tokio::select! {
+                _ = conn_reader.shutdown.cancelled() => None,
+                frame = read.next() => frame,
+            } {
                 let text = match frame {
                     Ok(Message::Text(t)) => t.to_string(),
                     Ok(Message::Binary(b)) => match String::from_utf8(b.to_vec()) {
@@ -2850,7 +2878,7 @@ impl BrowserShared {
             .ok()
             .and_then(|mut slot| slot.replace(new_cdp.clone()));
         if let Some(old) = old_cdp {
-            old.close();
+            old.retire();
         }
 
         if is_popup_open {
@@ -3340,6 +3368,14 @@ impl BrowserService {
         if headless {
             cmd.arg("--headless=new");
         }
+        // NSH tests link the core as a library, without cfg(test).
+        #[cfg(target_os = "macos")]
+        if cfg!(test)
+            || std::env::var("DEEPCHAT_DISABLE_OS_KEYCHAIN").as_deref() == Ok("1")
+            || std::env::var_os("DEEPCHAT_TEST_MASTER_KEY").is_some_and(|key| !key.is_empty())
+        {
+            cmd.arg("--use-mock-keychain");
+        }
         cmd.arg("about:blank");
         #[cfg(unix)]
         {
@@ -3582,7 +3618,7 @@ impl BrowserService {
 
         if let Ok(mut slot) = sess.cdp.lock() {
             if let Some(old) = slot.replace(cdp.clone()) {
-                old.close();
+                old.retire();
             }
         }
 
@@ -5022,11 +5058,23 @@ impl BrowserService {
                             "completed",
                             None,
                         );
-                        self.mark_action_target(
-                            session_id,
-                            &prep.meta.target_id,
-                            prep.meta.target_generation,
-                        );
+                        let still_current = self.shared.registry.lock().is_ok_and(|mut reg| {
+                            let same =
+                                reg.ownership
+                                    .target_metadata_of(session_id)
+                                    .is_some_and(|meta| {
+                                        meta.target_id == prep.meta.target_id
+                                            && meta.target_generation == prep.meta.target_generation
+                                    });
+                            if same {
+                                reg.ownership.record_action_target(
+                                    session_id,
+                                    &prep.meta.target_id,
+                                    prep.meta.target_generation,
+                                );
+                            }
+                            same
+                        });
                         let mut out = json!({
                             "ok": true,
                             "value": v.pointer("/result/value").cloned().unwrap_or(Value::Null),
@@ -5036,8 +5084,8 @@ impl BrowserService {
                             &mut out,
                             &prep.meta,
                             Some(&prep.url),
-                            prep.settled,
-                            false,
+                            prep.settled && still_current,
+                            !still_current,
                         );
                         Ok(out)
                     }
@@ -5050,6 +5098,24 @@ impl BrowserService {
                             "failed",
                             None,
                         );
+                        if e.contains("timed out")
+                            || e.contains("connection closed")
+                            || e.contains("Execution context was destroyed")
+                        {
+                            let mut out = json!({
+                                "ok": false, "isError": true, "reason": "execution_unconfirmed",
+                                "summary": "Evaluation may have executed. Inspect the original page before retrying.",
+                                "retryable": false,
+                            });
+                            attach_target_metadata(
+                                &mut out,
+                                &prep.meta,
+                                Some(&prep.url),
+                                false,
+                                false,
+                            );
+                            return Ok(out);
+                        }
                         Err(e)
                     }
                 }
@@ -5759,11 +5825,7 @@ impl BrowserService {
                 let sess = prep.sess;
                 let cdp = prep.cdp;
                 let page_id = sess.state.lock().ok().map(|s| s.page_id.clone());
-                let max_chars = args
-                    .get("maxChars")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(24_000)
-                    .clamp(1_000, 64_000);
+                let max_chars = crate::tools::character_budget(args, 24_000, 64_000)?;
                 self.shared.emit_activity(
                     session_id,
                     page_id.as_deref(),
@@ -5775,6 +5837,8 @@ impl BrowserService {
                 let expr = format!(
                     "(() => {{\
                         const text = (document.body?.innerText || '').trim();\
+                        let content = '', count = 0;\
+                        for (const ch of text) {{ if (++count > {max_chars}) break; content += ch; }}\
                         const links = Array.from(document.querySelectorAll('a[href]'))\
                             .slice(0, 40)\
                             .map((a) => ({{\
@@ -5786,8 +5850,8 @@ impl BrowserService {
                             url: location.href,\
                             title: document.title || '',\
                             viewport: {{ width: window.innerWidth || 0, height: window.innerHeight || 0 }},\
-                            text: text.slice(0, {max_chars}),\
-                            truncated: text.length > {max_chars},\
+                            text: content,\
+                            truncated: count > {max_chars},\
                             links\
                         }});\
                     }})()"
@@ -6081,6 +6145,7 @@ impl BrowserService {
             tx,
             pending,
             next_id: Arc::new(AtomicU64::new(1)),
+            shutdown: Default::default(),
             alive,
         })
     }
@@ -6280,6 +6345,7 @@ impl BrowserService {
             }
         }
 
+        let mut unconfirmed_count = 0usize;
         let mut verified_keys: HashSet<(String, String, String)> = HashSet::new();
         let mut failed_count = 0usize;
         let mut failure_reasons: Vec<String> = Vec::new();
@@ -6296,23 +6362,17 @@ impl BrowserService {
 
             // Write each unique cookie via a single target CDP connection and verify every result.
             for (key, cookie_val) in unique_cookies {
-                match lease
-                    .cdp
-                    .send_command("Network.setCookie", cookie_val, 5_000)
-                    .await
-                {
-                    Ok(res) => {
-                        if res.get("success").and_then(Value::as_bool) == Some(true) {
-                            verified_keys.insert(key);
+                match set_import_cookie(&lease.cdp, &key, cookie_val).await {
+                    Ok(()) => {
+                        verified_keys.insert(key);
+                    }
+                    Err(reason) => {
+                        if reason == "cookie_write_unconfirmed" {
+                            unconfirmed_count += 1;
                         } else {
                             failed_count += 1;
-                            push_unique_reason(&mut failure_reasons, "cookie_rejected_by_browser");
                         }
-                    }
-                    Err(err) => {
-                        failed_count += 1;
-                        let safe_reason = sanitize_cookie_import_error(&err);
-                        push_unique_reason(&mut failure_reasons, safe_reason);
+                        push_unique_reason(&mut failure_reasons, reason);
                     }
                 }
             }
@@ -6343,6 +6403,7 @@ impl BrowserService {
                 "skippedPartitioned": skipped_partitioned,
                 "skippedCount": skipped_count,
                 "failedCount": failed_count,
+                "unconfirmedCount": unconfirmed_count,
                 "failureReasons": failure_reasons,
                 "syncedAt": synced_at,
             }))
@@ -6356,6 +6417,7 @@ impl BrowserService {
             "skippedPartitioned": skipped_partitioned,
             "skippedCount": skipped_count,
             "failedCount": failed_count,
+            "unconfirmedCount": unconfirmed_count,
             "failureReasons": failure_reasons,
             "syncedAt": synced_at,
         }))
@@ -7841,6 +7903,53 @@ fn push_unique_reason(reasons: &mut Vec<String>, reason: &str) {
     if reasons.len() < 16 && !reasons.iter().any(|r| r == reason) {
         reasons.push(reason.to_string());
     }
+}
+
+async fn set_import_cookie(
+    cdp: &CdpConnection,
+    key: &(String, String, String),
+    expected: Value,
+) -> Result<(), &'static str> {
+    match cdp
+        .send_command("Network.setCookie", expected.clone(), 5_000)
+        .await
+    {
+        Ok(reply) if reply["success"] == true => Ok(()),
+        Ok(_) => Err("cookie_rejected_by_browser"),
+        Err(err) => {
+            let reason = sanitize_cookie_import_error(&err);
+            if !matches!(reason, "cdp_timeout" | "cdp_connection_closed") {
+                return Err(reason);
+            }
+            // The write can outlive its acknowledgement. Never replay it or log values.
+            let url = format!("https://{}{}", key.0.trim_start_matches('.'), key.1);
+            let readback = cdp
+                .send_command("Network.getCookies", json!({ "urls": [url] }), 2_000)
+                .await;
+            if readback
+                .as_ref()
+                .is_ok_and(|reply| cookie_confirmed(reply, key, &expected))
+            {
+                Ok(())
+            } else {
+                Err("cookie_write_unconfirmed")
+            }
+        }
+    }
+}
+
+fn cookie_confirmed(result: &Value, key: &(String, String, String), expected: &Value) -> bool {
+    result["cookies"].as_array().is_some_and(|cookies| {
+        cookies.iter().any(|cookie| {
+            cookie.get("partitionKey").is_none()
+                && cookie["domain"]
+                    .as_str()
+                    .is_some_and(|domain| domain.eq_ignore_ascii_case(&key.0))
+                && cookie["path"] == key.1
+                && cookie["name"] == key.2
+                && cookie["value"] == expected["value"]
+        })
+    })
 }
 
 fn sanitize_cookie_import_error(err: &str) -> &'static str {
@@ -9496,6 +9605,68 @@ mod tests {
         assert_eq!(scan.skipped_partitioned, 1);
     }
 
+    #[tokio::test]
+    async fn cookie_timeout_is_reconciled_without_replaying_the_write() {
+        let expected = json!({"domain":"example.com","path":"/a","name":"qa","value":"updated"});
+        let key = ("example.com".into(), "/a".into(), "qa".into());
+        assert!(cookie_confirmed(
+            &json!({"cookies":[expected]}),
+            &key,
+            &expected
+        ));
+        for (field, value) in [
+            ("partitionKey", "x"),
+            ("domain", "other.com"),
+            ("name", "other"),
+            ("path", "/"),
+            ("value", "old"),
+        ] {
+            let mut other = expected.clone();
+            other[field] = json!(value);
+            assert!(!cookie_confirmed(
+                &json!({"cookies":[other]}),
+                &key,
+                &expected
+            ));
+        }
+        for value in ["updated", "old"] {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let cdp = CdpConnection {
+                tx,
+                pending: Default::default(),
+                next_id: Arc::new(AtomicU64::new(1)),
+                alive: Arc::new(AtomicBool::new(true)),
+                shutdown: Default::default(),
+            };
+            let mut stored = expected.clone();
+            stored["value"] = json!(value);
+            let responder = async {
+                for (method, reply) in [
+                    ("Network.setCookie", Err("CDP timed out".to_string())),
+                    ("Network.getCookies", Ok(json!({"cookies":[stored]}))),
+                ] {
+                    let request: Value = serde_json::from_str(&rx.recv().await.unwrap()).unwrap();
+                    assert_eq!(request["method"], method);
+                    let id = request["id"].as_u64().unwrap();
+                    cdp.pending
+                        .lock()
+                        .unwrap()
+                        .remove(&id)
+                        .unwrap()
+                        .send(reply)
+                        .unwrap();
+                }
+            };
+            let (result, _) =
+                tokio::join!(set_import_cookie(&cdp, &key, expected.clone()), responder);
+            if value == "updated" {
+                assert_eq!(result, Ok(()));
+            } else {
+                assert_eq!(result, Err("cookie_write_unconfirmed"));
+            }
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn live_chrome_b07_cookie_import_cold_start_warm_multisession_replay_and_failure() {
@@ -10147,8 +10318,13 @@ mod tests {
         assert_eq!(eval_parent["value"], "/parent");
         assert_eq!(eval_parent["targetGeneration"], 1);
 
-        // Wait past the 450ms timer so the delayed popup opens in the background
-        tokio::time::sleep(Duration::from_millis(650)).await;
+        let delayed = browser.evaluate_or_action("yo_browser_evaluate", &json!({
+            "sessionId":sid_exceed, "expectedTargetId":parent_tid,
+            "expression":"new Promise(resolve => setTimeout(() => resolve(location.pathname), 800))"
+        })).await.unwrap();
+        assert_eq!(delayed["value"], "/parent", "{delayed}");
+        assert_eq!(delayed["targetId"], parent_tid);
+        assert_eq!(delayed["targetChanged"], true);
 
         // Calling with stale expectedTargetGeneration: 1 MUST reject with target_changed (NOT silently read /child!)
         let mismatch = browser

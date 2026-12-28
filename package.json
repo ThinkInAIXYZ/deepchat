@@ -18,7 +18,7 @@
     "build": "pnpm run typecheck && pnpm run cli:build",
     "check:nsh": "nsh check apps/desktop-nsh",
     "test": "vitest run",
-    "test:nsh": "nsh test apps/desktop-nsh",
+    "test:nsh": "node scripts/test-nsh.mjs",
     "test:rust": "cargo test --manifest-path native/deepchat-infra/Cargo.toml && cargo test --manifest-path native/deepchat-storage/Cargo.toml && cargo test --manifest-path native/deepchat-core/Cargo.toml && cargo test --manifest-path apps/desktop-nsh/ext/deepchat-native/Cargo.toml",
     "test:watch": "vitest --watch",
     "test:coverage": "vitest run --coverage",

@@ -1101,12 +1101,15 @@
     },
     "messageBlockPermissionRequest": {
       "allow": "Permitir",
+      "allowAlways": "Permitir siempre",
       "allowForSession": "Permitir en la sesión",
       "allowForSessionTooltip": "Recordar este comando solo en esta conversación.",
       "allowOnce": "Permitir una vez",
       "allowOnceTooltip": "Ejecuta este comando una vez sin guardar la decisión.",
       "denied": "Permiso denegado",
       "deny": "Denegar",
+      "denyAlways": "Denegar siempre",
+      "denyOnce": "Denegar una vez",
       "description": {
         "all": "¿Permitir que '%{toolName}' de '%{serverName}' realice operaciones de lectura y escritura?",
         "command": "Ejecutar comando: %{command}",

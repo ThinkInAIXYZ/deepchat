@@ -175,6 +175,7 @@ export function ChatInteractionDock(props: ChatInteractionDockProps = {}) {
                         needsUserAction={interaction().interaction.needsUserAction}
                         permissionRequestId={interaction().interaction.permissionRequestId}
                         permissionRequestRaw={interaction().interaction.permissionRequestRaw}
+                        acpOptions={interaction().interaction.acpOptions}
                         canRememberCommand={interaction().interaction.canRememberCommand}
                         processing={isHandlingPendingInteraction()}
                         onRespond={async (response) => {

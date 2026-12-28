@@ -16,6 +16,9 @@
     "continued": "ادامه شد"
   },
   "messageBlockPermissionRequest": {
+    "allowAlways": "همیشه اجازه بده",
+    "denyOnce": "یک بار رد کن",
+    "denyAlways": "همیشه رد کن",
     "title": "مجوز مورد نیاز",
     "allow": "اجازه دادن",
     "deny": "رد کردن",

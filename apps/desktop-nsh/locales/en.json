@@ -1101,12 +1101,15 @@
     },
     "messageBlockPermissionRequest": {
       "allow": "Allow",
+      "allowAlways": "Always allow",
       "allowForSession": "Allow for Session",
       "allowForSessionTooltip": "Remember this command for this conversation only.",
       "allowOnce": "Allow Once",
       "allowOnceTooltip": "Execute this command once without saving the decision.",
       "denied": "Permission denied",
       "deny": "Deny",
+      "denyAlways": "Always deny",
+      "denyOnce": "Deny once",
       "description": {
         "all": "Allow '%{toolName}' from '%{serverName}' to perform read and write operations?",
         "command": "Execute command: %{command}",

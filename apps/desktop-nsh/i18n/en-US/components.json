@@ -16,6 +16,9 @@
     "continued": "Continued"
   },
   "messageBlockPermissionRequest": {
+    "allowAlways": "Always allow",
+    "denyOnce": "Deny once",
+    "denyAlways": "Always deny",
     "title": "Permission Required",
     "allow": "Allow",
     "allowOnce": "Allow Once",

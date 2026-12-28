@@ -16,6 +16,9 @@
     "continued": "ᠦᠷᠭᠦᠯᠵᠢᠯᠡᠪᠡ"
   },
   "messageBlockPermissionRequest": {
+    "allowAlways": "ᠦᠷᠭᠦᠯᠵᠢ ᠵᠥᠪᠰᠢᠶᠡᠷᠡᠬᠦ",
+    "denyOnce": "ᠨᠢᠭᠡ ᠤᠳᠠᠭ᠎ᠠ ᠲᠠᠲᠠᠭᠠᠯᠵᠠᠬᠤ",
+    "denyAlways": "ᠦᠷᠭᠦᠯᠵᠢ ᠲᠠᠲᠠᠭᠠᠯᠵᠠᠬᠤ",
     "title": "ᠢ ᠣᠯᠬᠤ ᠬᠡᠷᠡᠭᠲᠡᠢ",
     "allow": "ᠵᠥᠪᠰᠢᠶᠡᠷᠡᠬᠦ",
     "allowOnce": "ᠢ ᠵᠥᠪᠰᠢᠶᠡᠷᠡᠬᠦ",

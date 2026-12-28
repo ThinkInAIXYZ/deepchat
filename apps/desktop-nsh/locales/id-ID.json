@@ -1101,12 +1101,15 @@
     },
     "messageBlockPermissionRequest": {
       "allow": "mengizinkan",
+      "allowAlways": "Selalu izinkan",
       "allowForSession": "Jalankan sesi saat ini secara otomatis",
       "allowForSessionTooltip": "Ingat perintah ini dalam sesi saat ini.",
       "allowOnce": "diperbolehkan satu kali",
       "allowOnceTooltip": "Perintah ini hanya dijalankan kali ini dan keputusan tidak disimpan.",
       "denied": "Izin ditolak",
       "deny": "menolak",
+      "denyAlways": "Selalu tolak",
+      "denyOnce": "Tolak sekali",
       "description": {
         "all": "Izinkan '%{toolName}' dari '%{serverName}' melakukan operasi baca dan tulis?",
         "command": "Perintah eksekusi: %{command}",

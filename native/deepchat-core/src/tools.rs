@@ -637,94 +637,44 @@ impl ToolsAndToolchainsService {
             armed: true,
         };
 
-        let mut stdout_pipe = child.stdout.take();
-        let mut stderr_pipe = child.stderr.take();
-        let out_task = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            let mut truncated = false;
-            if let Some(mut s) = stdout_pipe.take() {
-                let mut chunk = [0u8; 8192];
-                while let Ok(n) = s.read(&mut chunk).await {
-                    if n == 0 {
-                        break;
-                    }
-                    if buf.len() + n > MAX_EXEC_OUTPUT_BYTES {
-                        let remain = MAX_EXEC_OUTPUT_BYTES.saturating_sub(buf.len());
-                        buf.extend_from_slice(&chunk[..remain]);
-                        truncated = true;
-                        break;
-                    }
-                    buf.extend_from_slice(&chunk[..n]);
-                }
-            }
-            (String::from_utf8_lossy(&buf).into_owned(), truncated)
-        });
-        let err_task = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            let mut truncated = false;
-            if let Some(mut s) = stderr_pipe.take() {
-                let mut chunk = [0u8; 8192];
-                while let Ok(n) = s.read(&mut chunk).await {
-                    if n == 0 {
-                        break;
-                    }
-                    if buf.len() + n > MAX_EXEC_OUTPUT_BYTES {
-                        let remain = MAX_EXEC_OUTPUT_BYTES.saturating_sub(buf.len());
-                        buf.extend_from_slice(&chunk[..remain]);
-                        truncated = true;
-                        break;
-                    }
-                    buf.extend_from_slice(&chunk[..n]);
-                }
-            }
-            (String::from_utf8_lossy(&buf).into_owned(), truncated)
-        });
-
+        // Keep draining both pipes even when the capture budget has been exhausted.
+        // Inherited writers must share the child's deadline. Dropping the joined
+        // future on timeout also closes our readers without detached tasks.
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let out = child.stdout.take();
+        let err = child.stderr.take();
         let timeout = Duration::from_millis(timeout_ms.clamp(100, 600_000));
-        let (exit_code, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
-            Ok(Ok(status)) => (status.code().unwrap_or(-1), false),
-            Ok(Err(e)) => {
-                pid_guard.disarm();
-                return Err(format!("wait error: {e}"));
+        let result = tokio::time::timeout(timeout.saturating_sub(started.elapsed()), async {
+            tokio::try_join!(
+                child.wait(),
+                drain_exec_output(out, &mut stdout),
+                drain_exec_output(err, &mut stderr)
+            )
+        })
+        .await;
+        let (exit_code, timed_out, truncated) = match result {
+            Ok(Ok((status, out_trunc, err_trunc))) => {
+                (status.code().unwrap_or(-1), false, out_trunc || err_trunc)
             }
+            Ok(Err(e)) => return Err(format!("exec wait or pipe read failed: {e}")),
             Err(_) => {
                 #[cfg(unix)]
                 if let Some(pid) = child_pid {
                     kill_process_tree(pid);
                 }
                 let _ = child.kill().await;
-                let _ = child.wait().await;
-                (-1, true)
+                (-1, true, true)
             }
         };
-
         pid_guard.disarm();
-
-        let (stdout, out_trunc) = if timed_out {
-            tokio::time::timeout(Duration::from_millis(500), out_task)
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_default()
-        } else {
-            out_task.await.unwrap_or_default()
-        };
-        let (stderr, err_trunc) = if timed_out {
-            tokio::time::timeout(Duration::from_millis(500), err_task)
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_default()
-        } else {
-            err_task.await.unwrap_or_default()
-        };
 
         Ok(ExecCommandResult {
             exit_code,
-            stdout,
-            stderr,
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
             timed_out,
-            truncated: out_trunc || err_trunc,
+            truncated,
             duration_ms: started.elapsed().as_millis() as u64,
         })
     }
@@ -2971,11 +2921,7 @@ impl ToolsAndToolchainsService {
                 let safe_path = self.resolve_sandboxed_path(raw_path, project_dir, false)?;
                 let content = std::fs::read_to_string(&safe_path)
                     .map_err(|e| format!("read_file failed: {e}"))?;
-                let max_chars = args
-                    .get("maxChars")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(DEFAULT_READ_MAX_CHARS as u64)
-                    .clamp(256, 256_000) as usize;
+                let max_chars = character_budget(args, DEFAULT_READ_MAX_CHARS, 256_000)?;
 
                 let lines: Vec<&str> = content.lines().collect();
                 let total_lines = lines.len();
@@ -2996,13 +2942,48 @@ impl ToolsAndToolchainsService {
                     } else {
                         None
                     };
-                    (lines[s_idx..e_idx].join("\n"), sliced_flag, range)
+                    let slice = &lines[s_idx..e_idx];
+                    let text = if args.get("preserveLineEndings") == Some(&Value::Bool(true)) {
+                        let mut raw: String = content
+                            .split_inclusive('\n')
+                            .skip(s_idx)
+                            .take(slice.len())
+                            .collect();
+                        // Retain separators inside the selection, excluding its final line break.
+                        if raw.ends_with('\n') {
+                            raw.pop();
+                            if raw.ends_with('\r') {
+                                raw.pop();
+                            }
+                        }
+                        raw
+                    } else {
+                        slice.join("\n")
+                    };
+                    (text, sliced_flag, range)
                 } else {
                     (content, false, None)
                 };
-                let char_truncated = selected.chars().count() > max_chars;
-                let truncated = char_truncated || line_sliced;
-                let final_text = truncate_chars(&selected, max_chars);
+                let offset = match args.get("charOffset") {
+                    None => 0,
+                    Some(v) => v
+                        .as_u64()
+                        .ok_or("read_file requires a nonnegative charOffset")?
+                        as usize,
+                };
+                let mut chars = selected.chars();
+                let mut first_line = returned_range.map_or(1, |(start, _)| start);
+                for _ in 0..offset {
+                    match chars.next() {
+                        None => return Err("read_file charOffset exceeds selected text".into()),
+                        Some('\n') => first_line += 1,
+                        _ => {}
+                    }
+                }
+                let final_text: String = chars.by_ref().take(max_chars).collect();
+                let next = chars.next();
+                let char_truncated = next.is_some();
+                let truncated = char_truncated || line_sliced || offset > 0;
                 let mut payload = json!({
                     "path": safe_path.display().to_string(),
                     "content": final_text,
@@ -3012,8 +2993,18 @@ impl ToolsAndToolchainsService {
                     "charTruncated": char_truncated,
                 });
                 if let Some((start_out, end_out)) = returned_range {
-                    payload["startLine"] = json!(start_out);
-                    payload["endLine"] = json!(end_out);
+                    payload["selectedStartLine"] = json!(start_out);
+                    payload["selectedEndLine"] = json!(end_out);
+                }
+                if (has_range || char_truncated || offset > 0) && !final_text.is_empty() {
+                    payload["startLine"] = json!(first_line);
+                    payload["endLine"] = json!(first_line + final_text.lines().count() - 1);
+                }
+                if char_truncated {
+                    payload["nextCharOffset"] = json!(offset + max_chars);
+                    let at_line_end = next == Some('\n')
+                        || (next == Some('\r') && chars.as_str().starts_with('\n'));
+                    payload["partialLastLine"] = json!(!final_text.ends_with('\n') && !at_line_end);
                 }
                 Ok(payload)
             }
@@ -3116,7 +3107,7 @@ impl ToolsAndToolchainsService {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .trim()
-                    .to_ascii_lowercase();
+                    .to_lowercase();
                 let raw_path = args
                     .get("path")
                     .and_then(Value::as_str)
@@ -3383,11 +3374,7 @@ impl ToolsAndToolchainsService {
                 if is_private_or_loopback_host(parsed.host_str().unwrap_or("")) {
                     return Err("web_fetch blocks loopback and private network hosts".into());
                 }
-                let max_chars = args
-                    .get("maxChars")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(32_000)
-                    .clamp(512, 128_000) as usize;
+                let max_chars = character_budget(args, 32_000, 128_000)?;
                 let client = self
                     .ctx
                     .read()
@@ -3426,13 +3413,18 @@ impl ToolsAndToolchainsService {
                     raw_text.into_owned()
                 };
                 let truncated = text.chars().count() > max_chars;
-                Ok(json!({
+                let mut result = json!({
                     "url": parsed.as_str(),
                     "status": status,
                     "contentType": content_type,
                     "content": truncate_chars(&text, max_chars),
                     "truncated": truncated,
-                }))
+                });
+                if status >= 400 {
+                    result["ok"] = json!(false);
+                    result["summary"] = json!(format!("web_fetch HTTP {status}"));
+                }
+                Ok(result)
             }
             _ => Err(format!("unknown builtin tool: {name}")),
         }
@@ -3470,7 +3462,7 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
             effect: "read",
             mode: "parallel",
             description: "Read text contents of a file inside the active workspace. Optionally slice by 1-indexed inclusive startLine and/or endLine (omitting startLine defaults to line 1; omitting endLine defaults to the last line).",
-            input_signature: "{ path: string, startLine?: number, endLine?: number, maxChars?: number }",
+            input_signature: "{ path: string, startLine?: number, endLine?: number, maxChars?: number, charOffset?: number, preserveLineEndings?: boolean }",
             call_example: "{\"path\":\"README.md\"}",
             parameters: json!({
                 "type": "object",
@@ -3478,7 +3470,9 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
                     "path": { "type": "string", "description": "File path relative to workspace or absolute inside workspace" },
                     "startLine": { "type": "integer", "minimum": 1, "description": "Optional 1-indexed start line (inclusive; defaults to 1 when endLine is provided)" },
                     "endLine": { "type": "integer", "minimum": 1, "description": "Optional 1-indexed end line (inclusive; defaults to last line when startLine is provided)" },
-                    "maxChars": { "type": "integer", "description": "Maximum characters to return" }
+                    "charOffset": { "type": "integer", "minimum": 0, "description": "When charTruncated, pass nextCharOffset with the same original line range and line-ending settings to continue without gaps." },
+                    "preserveLineEndings": { "type": "boolean", "description": "Preserve original separators between selected lines for exact edit_text matching. Otherwise ranges normalize to LF. Whole-file reads always preserve line endings." },
+                    "maxChars": { "type": "integer", "minimum": 1, "description": "Maximum characters to return" }
                 },
                 "required": ["path"]
             }),
@@ -3639,7 +3633,7 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
                 "type": "object",
                 "properties": {
                     "url": { "type": "string", "description": "Public http:// or https:// URL" },
-                    "maxChars": { "type": "integer", "description": "Maximum characters to return" }
+                    "maxChars": { "type": "integer", "minimum": 1, "description": "Maximum characters to return" }
                 },
                 "required": ["url"]
             }),
@@ -3974,7 +3968,7 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "maxChars": { "type": "integer", "description": "Maximum characters of visible page text to return (default 24000, max 64000)." },
+                    "maxChars": { "type": "integer", "minimum": 1, "description": "Maximum characters of visible page text to return (default 24000, max 64000)." },
                     "expectedTargetId": { "type": "string", "description": "Optional targetId expected to be active; fails cleanly if the active page target changed." },
                     "expectedTargetGeneration": { "type": "integer", "description": "Optional target generation expected to be active; fails cleanly if the page switched since the previous step." }
                 },
@@ -3988,12 +3982,14 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
             server_description: "YoBrowser external CDP browser tools",
             effect: "read",
             mode: "sequential",
-            description: "Capture a screenshot of the active external CDP browser page. Note: fullPage screenshots include content below the current viewport; coordinates outside [0, innerWidth) x [0, innerHeight) cannot be clicked directly with yo_browser_click without scrolling first.",
-            input_signature: "{ fullPage?: boolean }",
+            description: "Capture a screenshot of the active external CDP browser page. Note: fullPage screenshots include content below the current viewport; coordinates outside [0, innerWidth) x [0, innerHeight) cannot be clicked directly with yo_browser_click without scrolling first. Pass expectedTargetId and expectedTargetGeneration from the previous result to avoid acting on a different page.",
+            input_signature: "{ fullPage?: boolean, expectedTargetId?: string, expectedTargetGeneration?: number }",
             call_example: "{\"fullPage\":false}",
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "expectedTargetId": { "type": "string", "description": "Expected active page targetId." },
+                    "expectedTargetGeneration": { "type": "integer", "description": "Expected active page targetGeneration." },
                     "fullPage": { "type": "boolean", "description": "Capture full scrollable page instead of the current viewport." }
                 },
                 "required": []
@@ -4048,12 +4044,14 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
             server_description: "YoBrowser external CDP browser tools",
             effect: "write",
             mode: "sequential",
-            description: "Insert text into the currently focused editable element in the active external CDP browser page.",
-            input_signature: "{ text: string }",
+            description: "Insert text into the currently focused editable element in the active external CDP browser page. Pass expectedTargetId and expectedTargetGeneration from the previous result to avoid acting on a different page.",
+            input_signature: "{ text: string, expectedTargetId?: string, expectedTargetGeneration?: number }",
             call_example: "{\"text\":\"hello world\"}",
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "expectedTargetId": { "type": "string", "description": "Expected active page targetId." },
+                    "expectedTargetGeneration": { "type": "integer", "description": "Expected active page targetGeneration." },
                     "text": { "type": "string", "description": "Text to insert into the focused input/textarea/contenteditable element." }
                 },
                 "required": ["text"]
@@ -4066,12 +4064,14 @@ fn builtin_tool_specs() -> Vec<BuiltinToolSpec> {
             server_description: "YoBrowser external CDP browser tools",
             effect: "write",
             mode: "sequential",
-            description: "Scroll the active external CDP browser page or a specific scrollable container/sidebar by (deltaX, deltaY) CSS pixels using mouse wheel input at optional viewport coordinates (x, y). Coordinates are in CSS viewport pixels and default to the viewport center when omitted; pass (x, y) inside a scrollable sidebar or container to target it directly.",
-            input_signature: "{ deltaX?: number, deltaY?: number, x?: number, y?: number }",
+            description: "Scroll the active external CDP browser page or a specific scrollable container/sidebar by (deltaX, deltaY) CSS pixels using mouse wheel input at optional viewport coordinates (x, y). Coordinates are in CSS viewport pixels and default to the viewport center when omitted; pass (x, y) inside a scrollable sidebar or container to target it directly. Pass expectedTargetId and expectedTargetGeneration from the previous result to avoid acting on a different page.",
+            input_signature: "{ deltaX?: number, deltaY?: number, x?: number, y?: number, expectedTargetId?: string, expectedTargetGeneration?: number }",
             call_example: "{\"deltaY\":600,\"x\":240,\"y\":160}",
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "expectedTargetId": { "type": "string", "description": "Expected active page targetId." },
+                    "expectedTargetGeneration": { "type": "integer", "description": "Expected active page targetGeneration." },
                     "deltaX": { "type": "number", "description": "Horizontal scroll delta in CSS pixels (positive scrolls right)." },
                     "deltaY": { "type": "number", "description": "Vertical scroll delta in CSS pixels (positive scrolls down)." },
                     "x": { "type": "number", "description": "Optional CSS viewport X coordinate in pixels for the wheel event target (defaults to viewport center when omitted; set to target a specific scrollable sidebar or container)." },
@@ -4380,7 +4380,7 @@ fn walk_find_files(
                 .unwrap_or(&path)
                 .display()
                 .to_string();
-            if pattern.is_empty() || rel.to_ascii_lowercase().contains(pattern) {
+            if pattern.is_empty() || rel.to_lowercase().contains(pattern) {
                 out.push(rel);
             }
         }
@@ -4604,6 +4604,41 @@ fn is_private_or_loopback_host(host: &str) -> bool {
         };
     }
     false
+}
+
+async fn drain_exec_output(
+    pipe: Option<impl tokio::io::AsyncRead + Unpin>,
+    output: &mut Vec<u8>,
+) -> std::io::Result<bool> {
+    let Some(mut pipe) = pipe else {
+        return Ok(false);
+    };
+    let mut truncated = false;
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = pipe.read(&mut chunk).await?;
+        if n == 0 {
+            return Ok(truncated);
+        }
+        let keep = n.min(MAX_EXEC_OUTPUT_BYTES - output.len());
+        output.extend_from_slice(&chunk[..keep]);
+        truncated |= keep < n;
+    }
+}
+
+pub(crate) fn character_budget(
+    args: &Value,
+    default: usize,
+    limit: usize,
+) -> Result<usize, String> {
+    match args.get("maxChars") {
+        None => Ok(default),
+        Some(value) => value
+            .as_u64()
+            .filter(|n| *n > 0)
+            .map(|n| n.min(limit as u64) as usize)
+            .ok_or_else(|| "maxChars must be a positive integer".to_string()),
+    }
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -6482,6 +6517,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn range_pages_reconstruct_unicode_and_preserve_exact_edit_context() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("workspace");
+        std::fs::create_dir_all(&ws).unwrap();
+        let svc = make_test_tools(tmp.path());
+        let dir = ws.to_str();
+        let path = "Äö.txt";
+        std::fs::write(ws.join(path), "1\r\n🍎\r\npear\nend\r\n5").unwrap();
+        let files = svc
+            .execute_builtin_tool("s", dir, "find_files", &json!({"pattern":"äÖ"}))
+            .await
+            .unwrap();
+        assert_eq!(files["files"].as_array().unwrap().len(), 1);
+        let mut text = String::new();
+        let mut offset = 0;
+        loop {
+            let page = svc
+                .execute_builtin_tool(
+                    "s",
+                    dir,
+                    "read_file",
+                    &json!({
+                        "path":path,"startLine":2,"endLine":4,"maxChars":3,
+                        "preserveLineEndings":true,"charOffset":offset
+                    }),
+                )
+                .await
+                .unwrap();
+            let part = page["content"].as_str().unwrap();
+            assert!(part.chars().count() <= 3);
+            if offset == 0 {
+                assert_eq!(page["endLine"], 2);
+            }
+            text.push_str(part);
+            let Some(next) = page["nextCharOffset"].as_u64() else {
+                break;
+            };
+            assert!(next > offset);
+            offset = next;
+        }
+        assert_eq!(text, "🍎\r\npear\nend");
+        svc.execute_builtin_tool(
+            "s",
+            dir,
+            "edit_text",
+            &json!({
+                "path":path,"oldText":text,"newText":"OK"
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(ws.join(path)).unwrap(),
+            "1\r\nOK\r\n5"
+        );
+    }
+
+    #[tokio::test]
     async fn t16_read_file_line_slicing_handles_end_only_start_only_both_neither_empty_and_crlf() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = tmp.path().join("workspace");
@@ -6866,6 +6959,29 @@ mod tests {
         let svc = make_test_tools(tmp.path());
         let ws_str = ws.to_str().unwrap();
 
+        #[cfg(unix)]
+        {
+            let result = svc.execute_builtin_tool("s1", Some(ws_str), "exec", &json!({
+                "command":"/bin/sh", "args":["-c","head -c 2097152 /dev/zero && head -c 2097152 /dev/zero >&2 && echo done > marker"]
+            })).await.unwrap();
+            assert_eq!(result["exitCode"], 0);
+            assert_eq!(result["truncated"], true);
+            assert!(ws.join("marker").is_file());
+            let start = std::time::Instant::now();
+            let inherited = svc
+                .execute_builtin_tool(
+                    "s1",
+                    Some(ws_str),
+                    "exec",
+                    &json!({
+                        "command":"/bin/sh", "args":["-c","sleep 4 & echo done"], "timeoutMs":250
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(inherited["timedOut"], true);
+            assert!(start.elapsed() < Duration::from_secs(3));
+        }
         // Normal success: `true`
         let ok_res = svc
             .execute_builtin_tool("s1", Some(ws_str), "exec", &json!({ "command": "true" }))
@@ -6998,7 +7114,13 @@ mod tests {
         );
 
         // B09: yo_browser_evaluate & yo_browser_get_content publish expectedTargetId/expectedTargetGeneration
-        for name in ["yo_browser_evaluate", "yo_browser_get_content"] {
+        for name in [
+            "yo_browser_evaluate",
+            "yo_browser_get_content",
+            "yo_browser_type",
+            "yo_browser_scroll",
+            "yo_browser_screenshot",
+        ] {
             let def = find_def(name);
             assert_eq!(
                 def.pointer("/function/parameters/properties/expectedTargetId/type"),

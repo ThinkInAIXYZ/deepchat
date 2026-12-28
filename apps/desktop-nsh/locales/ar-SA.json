@@ -1101,12 +1101,15 @@
     },
     "messageBlockPermissionRequest": {
       "allow": "السماح",
+      "allowAlways": "السماح دائمًا",
       "allowForSession": "السماح للجلسة",
       "allowForSessionTooltip": "تذكّر هذا الأمر لهذه المحادثة فقط.",
       "allowOnce": "السماح مرة واحدة",
       "allowOnceTooltip": "تنفيذ هذا الأمر مرة واحدة دون حفظ القرار.",
       "denied": "تم رفض الصلاحية",
       "deny": "رفض",
+      "denyAlways": "الرفض دائمًا",
+      "denyOnce": "الرفض مرة واحدة",
       "description": {
         "all": "هل تريد السماح لـ '%{toolName}' من '%{serverName}' بتنفيذ عمليات القراءة والكتابة؟",
         "command": "تنفيذ الأمر: %{command}",

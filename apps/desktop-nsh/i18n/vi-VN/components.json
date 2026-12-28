@@ -16,6 +16,9 @@
     "continued": "Tiếp tục"
   },
   "messageBlockPermissionRequest": {
+    "allowAlways": "Luôn cho phép",
+    "denyOnce": "Từ chối một lần",
+    "denyAlways": "Luôn từ chối",
     "title": "Cần có sự cho phép",
     "allow": "Cho phép",
     "allowOnce": "Cho phép một lần",

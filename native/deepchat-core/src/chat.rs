@@ -548,6 +548,7 @@ impl ChatService {
                     // Bidirectional `session/request_permission` bridge via `pending_interactions`
                     {
                         let pending_cb = Arc::clone(&pending_interactions);
+                        let sessions_cb = Arc::clone(&sessions);
                         let state_cb = Arc::clone(&stream_state);
                         let events_cb = Arc::clone(&events);
                         let req_id_cb = req_id_clone.clone();
@@ -560,6 +561,7 @@ impl ChatService {
                         req.on_permission_request =
                             Some(Arc::new(move |prompt: AcpPermissionPrompt| {
                                 let pending = Arc::clone(&pending_cb);
+                                let sessions = Arc::clone(&sessions_cb);
                                 let state = Arc::clone(&state_cb);
                                 let events = Arc::clone(&events_cb);
                                 let req_id = req_id_cb.clone();
@@ -571,8 +573,8 @@ impl ChatService {
                                 let cancel = cancel_cb.clone();
                                 Box::pin(async move {
                                     await_acp_permission_decision(
-                                        &pending, &state, &events, &req_id, &sid, &mid, &pid,
-                                        &model, &rev, prompt, &cancel,
+                                        &pending, &state, &sessions, &events, &req_id, &sid, &mid,
+                                        &pid, &model, &rev, prompt, &cancel,
                                     )
                                     .await
                                 })
@@ -2078,8 +2080,6 @@ impl ChatService {
                             let option_id = resp
                                 .get("optionId")
                                 .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
                                 .map(String::from);
                             let cancelled = resp
                                 .get("cancelled")
@@ -2121,59 +2121,68 @@ impl ChatService {
                     };
 
                 // Enforce session ownership BEFORE consuming the single-use pending entry!
-                let lookup_res: Result<Option<PendingInteractionEntry>, String> =
-                    self.pending_interactions
-                        .lock()
-                        .map_err(|_| "pending interactions lock poisoned".to_string())
-                        .and_then(|mut g| {
-                            let target_key = perm_req_id
-                                .filter(|pid| !pid.is_empty())
-                                .and_then(|pid| {
-                                    g.iter()
-                                        .find(|(_, e)| e.permission_request_id == pid)
-                                        .map(|(k, _)| k.clone())
-                                })
-                                .or_else(|| {
-                                    if !tc_id.is_empty() {
-                                        if let Some(want_sid) = req_sid {
-                                            return g
-                                                .iter()
-                                                .find(|(k, e)| {
-                                                    e.session_id == want_sid
-                                                        && (k.as_str() == tc_id
-                                                            || e.tool_call_id == tc_id)
-                                                })
-                                                .map(|(k, _)| k.clone());
-                                        }
-                                    }
-                                    None
-                                })
-                                .or_else(|| {
-                                    if tc_id.is_empty() {
-                                        None
-                                    } else if g.contains_key(tc_id) {
-                                        Some(tc_id.to_string())
-                                    } else {
-                                        g.iter()
-                                            .find(|(_, e)| e.tool_call_id == tc_id)
-                                            .map(|(k, _)| k.clone())
-                                    }
-                                });
-                            let Some(key) = target_key else {
-                                return Ok(None);
-                            };
-                            if let Some(want_sid) = req_sid {
-                                if let Some(entry) = g.get(&key) {
-                                    if entry.session_id != want_sid {
-                                        return Err(
-                                            "Native interaction does not belong to this session"
-                                                .into(),
-                                        );
+                let lookup_res: Result<Option<PendingInteractionEntry>, String> = self
+                    .pending_interactions
+                    .lock()
+                    .map_err(|_| "pending interactions lock poisoned".to_string())
+                    .and_then(|mut g| {
+                        let target_key = perm_req_id
+                            .filter(|pid| !pid.is_empty())
+                            .and_then(|pid| {
+                                g.iter()
+                                    .find(|(_, e)| e.permission_request_id == pid)
+                                    .map(|(k, _)| k.clone())
+                            })
+                            .or_else(|| {
+                                if !tc_id.is_empty() {
+                                    if let Some(want_sid) = req_sid {
+                                        return g
+                                            .iter()
+                                            .find(|(k, e)| {
+                                                e.session_id == want_sid
+                                                    && (k.as_str() == tc_id
+                                                        || e.tool_call_id == tc_id)
+                                            })
+                                            .map(|(k, _)| k.clone());
                                     }
                                 }
+                                None
+                            })
+                            .or_else(|| {
+                                if tc_id.is_empty() {
+                                    None
+                                } else if g.contains_key(tc_id) {
+                                    Some(tc_id.to_string())
+                                } else {
+                                    g.iter()
+                                        .find(|(_, e)| e.tool_call_id == tc_id)
+                                        .map(|(k, _)| k.clone())
+                                }
+                            });
+                        let Some(key) = target_key else {
+                            return Ok(None);
+                        };
+                        if let Some(entry) = g.get(&key) {
+                            if (entry.remember_key.starts_with("acp:") && kind != "permission")
+                                || perm_req_id.is_some_and(|id| id != entry.permission_request_id)
+                                || (!tc_id.is_empty()
+                                    && entry.tool_call_id != tc_id
+                                    && key != tc_id)
+                            {
+                                return Ok(None);
                             }
-                            Ok(g.remove(&key))
-                        });
+                        }
+                        if let Some(want_sid) = req_sid {
+                            if let Some(entry) = g.get(&key) {
+                                if entry.session_id != want_sid {
+                                    return Err(
+                                        "Native interaction does not belong to this session".into(),
+                                    );
+                                }
+                            }
+                        }
+                        Ok(g.remove(&key))
+                    });
 
                 let entry_opt = match lookup_res {
                     Ok(opt) => opt,
@@ -2188,21 +2197,24 @@ impl ChatService {
                             &entry.permission_request_id,
                         );
                     }
-                    if approved && remember {
+                    if approved && remember && !cancelled && !entry.remember_key.starts_with("acp:")
+                    {
                         if let Ok(mut g) = self.remembered_tools_by_session.lock() {
                             g.entry(entry.session_id)
                                 .or_default()
                                 .insert(entry.remember_key);
                         }
                     }
-                    let _ = entry.tx.send(ToolInteractionDecision {
-                        approved,
-                        remember_for_session: remember,
-                        response_text,
-                        answers,
-                        cancelled,
-                    });
-                    true
+                    entry
+                        .tx
+                        .send(ToolInteractionDecision {
+                            approved: approved && !cancelled,
+                            remember_for_session: remember,
+                            response_text,
+                            answers,
+                            cancelled,
+                        })
+                        .is_ok()
                 } else {
                     false
                 };
@@ -2685,7 +2697,7 @@ impl ChatService {
                 cancelled: !approved,
             });
             if send_res.is_ok() {
-                if approved && remember {
+                if approved && remember && !entry.remember_key.starts_with("acp:") {
                     if let Ok(mut g) = self.remembered_tools_by_session.lock() {
                         g.entry(entry.session_id)
                             .or_default()
@@ -3620,6 +3632,7 @@ impl AcpStreamState {
             if let Some(extra) = blk.get_mut("extra").and_then(Value::as_object_mut) {
                 extra.insert("needsUserAction".into(), json!(false));
                 extra.insert("permissionResolution".into(), json!(resolution));
+                extra.remove("selectedOptionId");
                 if let Some(opt_id) = selected_option_id {
                     extra.insert("selectedOptionId".into(), json!(opt_id));
                 }
@@ -4000,31 +4013,29 @@ fn map_interaction_decision_to_acp(
     if decision.cancelled {
         return AcpPermissionDecision::Cancelled;
     }
-    if let Some(opt_id) = decision
-        .response_text
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return AcpPermissionDecision::Selected {
-            option_id: opt_id.to_string(),
+    if let Some(option_id) = &decision.response_text {
+        let selection = AcpPermissionDecision::Selected {
+            option_id: option_id.clone(),
+        };
+        return match selection.resolve(options) {
+            Some(opt)
+                if matches!(
+                    (decision.approved, opt.kind.as_str()),
+                    (true, "allow_once" | "allow_always")
+                        | (false, "reject_once" | "reject_always")
+                ) =>
+            {
+                selection
+            }
+            _ => AcpPermissionDecision::Cancelled,
         };
     }
+    // Remembering a session decision cannot authorize a persistent ACP policy.
+    // Persistent choices must provide an explicit option ID.
     if decision.approved {
-        if decision.remember_for_session {
-            AcpPermissionDecision::AllowAlways
-        } else {
-            AcpPermissionDecision::AllowOnce
-        }
-    } else if decision.remember_for_session {
-        AcpPermissionDecision::RejectAlways
-    } else if options
-        .iter()
-        .any(|o| matches!(o.kind.as_str(), "reject_once" | "reject_always"))
-    {
-        AcpPermissionDecision::RejectOnce
+        AcpPermissionDecision::AllowOnce
     } else {
-        AcpPermissionDecision::Cancelled
+        AcpPermissionDecision::RejectOnce
     }
 }
 
@@ -4032,6 +4043,7 @@ fn map_interaction_decision_to_acp(
 async fn await_acp_permission_decision(
     pending: &Arc<Mutex<HashMap<String, PendingInteractionEntry>>>,
     stream_state: &Arc<Mutex<AcpStreamState>>,
+    sessions: &SessionService,
     events: &CoreEventSink,
     request_id: &str,
     session_id: &str,
@@ -4135,6 +4147,18 @@ async fn await_acp_permission_decision(
 
     if let Ok(mut st) = stream_state.lock() {
         let live_blocks = st.push_permission_block(action_block);
+        if let Err(message) = sessions.update_message_content(
+            message_id,
+            &json!(live_blocks).to_string(),
+            "pending",
+            None,
+        ) {
+            st.settle_permission_block(&action_block_id, "denied", "error", None);
+            return AcpPermissionDecision::Error {
+                code: -32603,
+                message,
+            };
+        }
         emit_stream_snapshot(
             events,
             request_id,
@@ -4171,47 +4195,35 @@ async fn await_acp_permission_decision(
 
     guard.armed = false;
     let acp_decision = map_interaction_decision_to_acp(&decision, &prompt.options);
-    let (block_status, resolution, selected_opt) = match &acp_decision {
-        AcpPermissionDecision::AllowOnce => {
-            let ok = prompt
-                .options
-                .iter()
-                .any(|o| matches!(o.kind.as_str(), "allow_once" | "allow_always"));
-            (
-                if ok { "granted" } else { "denied" },
-                if ok { "allow_once" } else { "cancelled" },
-                None,
-            )
-        }
-        AcpPermissionDecision::AllowAlways => {
-            let ok = prompt
-                .options
-                .iter()
-                .any(|o| matches!(o.kind.as_str(), "allow_always" | "allow_once"));
-            (
-                if ok { "granted" } else { "denied" },
-                if ok { "allow_always" } else { "cancelled" },
-                None,
-            )
-        }
-        AcpPermissionDecision::RejectOnce => ("denied", "reject_once", None),
-        AcpPermissionDecision::RejectAlways => ("denied", "reject_always", None),
-        AcpPermissionDecision::Selected { option_id } => {
-            let st = match prompt.options.iter().find(|o| o.option_id == *option_id) {
-                Some(opt) if opt.kind.starts_with("allow") => "granted",
-                Some(opt) if opt.kind.starts_with("reject") => "denied",
-                Some(_) if decision.approved => "granted",
-                _ => "denied",
-            };
-            (st, "selected", Some(option_id.as_str()))
-        }
-        AcpPermissionDecision::Cancelled => ("denied", "cancelled", None),
-        AcpPermissionDecision::Error { .. } => ("denied", "error", None),
+    let selected = acp_decision.resolve(&prompt.options);
+    let (block_status, resolution, selected_opt) = match selected {
+        Some(opt) => (
+            if opt.kind.starts_with("allow") {
+                "granted"
+            } else {
+                "denied"
+            },
+            opt.kind.as_str(),
+            Some(opt.option_id.as_str()),
+        ),
+        None => ("denied", "cancelled", None),
     };
 
     if let Ok(mut st) = stream_state.lock() {
         let updated_blocks =
             st.settle_permission_block(&action_block_id, block_status, resolution, selected_opt);
+        if let Err(message) = sessions.update_message_content(
+            message_id,
+            &json!(updated_blocks).to_string(),
+            "pending",
+            None,
+        ) {
+            st.settle_permission_block(&action_block_id, "denied", "error", None);
+            return AcpPermissionDecision::Error {
+                code: -32603,
+                message,
+            };
+        }
         emit_stream_snapshot(
             events,
             request_id,
@@ -5685,6 +5697,32 @@ mod tests {
         );
         assert_eq!(ok_res.status, "success");
         assert!(!ok_res.is_error);
+    }
+
+    #[test]
+    fn acp_persistent_permissions_require_explicit_matching_ids() {
+        let options = [AcpPermissionOption {
+            option_id: "persistent".into(),
+            name: "Allow".into(),
+            kind: "allow_always".into(),
+        }];
+        let mut decision = ToolInteractionDecision {
+            approved: true,
+            remember_for_session: true,
+            response_text: None,
+            answers: None,
+            cancelled: false,
+        };
+        let resolve = |d: &ToolInteractionDecision| {
+            map_interaction_decision_to_acp(d, &options)
+                .resolve(&options)
+                .is_some()
+        };
+        assert!(!resolve(&decision));
+        decision.response_text = Some("persistent".into());
+        assert!(resolve(&decision));
+        decision.approved = false;
+        assert!(!resolve(&decision));
     }
 
     #[test]

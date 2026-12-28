@@ -1101,12 +1101,15 @@
     },
     "messageBlockPermissionRequest": {
       "allow": "tillade",
+      "allowAlways": "Tillad altid",
       "allowForSession": "Tillad for sessionen",
       "allowForSessionTooltip": "Husk denne kommando for denne samtale.",
       "allowOnce": "Tillad én gang",
       "allowOnceTooltip": "Kør kommandoen én gang uden at gemme beslutningen.",
       "denied": "Adgang nægtet",
       "deny": "afvise",
+      "denyAlways": "Afvis altid",
+      "denyOnce": "Afvis én gang",
       "description": {
         "all": "Tillad '%{toolName}' på '%{serverName}' at udføre læse- og skriveoperationer?",
         "command": "Kør kommando: %{command}",

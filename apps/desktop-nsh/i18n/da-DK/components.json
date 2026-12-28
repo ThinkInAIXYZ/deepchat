@@ -16,6 +16,9 @@
     "continued": "Fortsat"
   },
   "messageBlockPermissionRequest": {
+    "allowAlways": "Tillad altid",
+    "denyOnce": "Afvis én gang",
+    "denyAlways": "Afvis altid",
     "allow": "tillade",
     "allowOnce": "Tillad én gang",
     "allowForSession": "Tillad for sessionen",

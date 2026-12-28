@@ -1101,12 +1101,15 @@
     },
     "messageBlockPermissionRequest": {
       "allow": "Autoriser",
+      "allowAlways": "Toujours autoriser",
       "allowForSession": "Autoriser pour la session",
       "allowForSessionTooltip": "Mémoriser cette commande pour cette conversation.",
       "allowOnce": "Autoriser une fois",
       "allowOnceTooltip": "Exécuter cette commande une seule fois sans mémoriser.",
       "denied": "Autorisation refusée",
       "deny": "Refuser",
+      "denyAlways": "Toujours refuser",
+      "denyOnce": "Refuser une fois",
       "description": {
         "all": "Autoriser '%{toolName}' de '%{serverName}' à lire et écrire ?",
         "command": "Exécuter la commande : %{command}",

@@ -16,6 +16,9 @@
     "continued": "Devamı"
   },
   "messageBlockPermissionRequest": {
+    "allowAlways": "Her zaman izin ver",
+    "denyOnce": "Bir kez reddet",
+    "denyAlways": "Her zaman reddet",
     "title": "İzin Gerekli",
     "allow": "İzin vermek",
     "allowOnce": "Bir Kez İzin Ver",

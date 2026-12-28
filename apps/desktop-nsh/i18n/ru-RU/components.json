@@ -16,6 +16,9 @@
     "continued": "Продолжено"
   },
   "messageBlockPermissionRequest": {
+    "allowAlways": "Всегда разрешать",
+    "denyOnce": "Отклонить один раз",
+    "denyAlways": "Всегда отклонять",
     "title": "Требуется разрешение",
     "allow": "Разрешить",
     "allowOnce": "Разрешить один раз",

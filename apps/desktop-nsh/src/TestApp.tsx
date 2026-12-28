@@ -21,7 +21,7 @@ sessionsLoaded.set(true)
 projectsLoaded.set(true)
 
 void Storage.getItem('deepchat.nsh.test.seedPendingPermission').then((flag) => {
-  if (flag !== '1') return
+  if (flag !== '1' && flag !== 'acp') return
   const sid = 'test-perm-session-1'
   const now = Date.now()
   sessions.update((list) => [
@@ -87,7 +87,14 @@ void Storage.getItem('deepchat.nsh.test.seedPendingPermission').then((flag) => {
             interaction: {
               actionType: 'tool_call_permission',
               needsUserAction: true,
-              canRememberCommand: true,
+              canRememberCommand: flag === '1',
+              acpOptions:
+                flag === 'acp'
+                  ? [
+                      { optionId: 'persistent', kind: 'allow_always', name: 'Always allow' },
+                      { optionId: 'once', kind: 'reject_once', name: 'Deny once' }
+                    ]
+                  : undefined,
               permissionRequestRaw: JSON.stringify({ name: 'exec', input: { command: 'ls' } })
             }
           }

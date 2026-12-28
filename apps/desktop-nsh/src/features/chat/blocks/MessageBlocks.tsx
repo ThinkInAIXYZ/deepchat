@@ -42,6 +42,7 @@ import {
   uiFontScale
 } from '../../../stores/app'
 import {
+  messagesBySession,
   activeInterruptedQuestion,
   activePendingInteraction,
   activeSearchMatches,
@@ -81,6 +82,7 @@ import {
 } from '../../../ui'
 import {
   formatInterruptedReason,
+  acpScopeLabel,
   formatPermissionDescription,
   isInteractionInterrupted
 } from '../../cli/ToolInteractionBlocks'
@@ -1008,6 +1010,17 @@ export function ToolCallBlock(props: {
     Boolean(props.block.interaction?.unconfirmed)
   const isRunning = () => props.block.status === 'streaming' || props.block.status === 'pending'
   const summary = () => summarizeToolArgs(props.block.toolArgs)
+  const failureLabel = () => {
+    if (props.block.toolName === 'web_fetch' && props.block.toolResponse) {
+      try {
+        const status = JSON.parse(props.block.toolResponse)?.status
+        if (Number.isInteger(status) && status >= 400) return `HTTP ${status}`
+      } catch {
+        // Transport errors can be plain text.
+      }
+    }
+    return tr('toolCall.failed')
+  }
 
   return (
     <View class="w-full items-start">
@@ -1073,7 +1086,7 @@ export function ToolCallBlock(props: {
             </Text>
           </If>
           <If when={isError()}>
-            <Text class="text-xs text-destructive">{tr('toolCall.failed')}</Text>
+            <Text class="text-xs text-destructive">{failureLabel()}</Text>
           </If>
           <If when={!isError() && isUnconfirmed()}>
             <Text testID={`tool-call-unconfirmed-${props.block.id}`} class="text-xs text-warning">
@@ -1511,9 +1524,14 @@ export function MessageBlockRenderer(props: {
                     : 'text-xs font-medium text-destructive'
                 }
               >
-                {props.block.status === 'success'
-                  ? tr('components.messageBlockPermissionRequest.granted')
-                  : tr('components.messageBlockPermissionRequest.denied')}
+                {acpScopeLabel(
+                  props.block.interaction?.acpOptions
+                    ? props.block.interaction.permissionResolution
+                    : undefined
+                ) ||
+                  (props.block.status === 'success'
+                    ? tr('components.messageBlockPermissionRequest.granted')
+                    : tr('components.messageBlockPermissionRequest.denied'))}
               </Text>
               <If when={Boolean(props.block.toolName)}>
                 <Text class="text-xs text-muted-foreground truncate" style={{ maxWidth: 260 }}>
@@ -1634,6 +1652,7 @@ export function MessageBlockRenderer(props: {
 
       <If when={props.block.type === 'action' && props.block.actionType === 'output_truncated'}>
         <OutputTruncatedNotice
+          messageId={props.messageId}
           id={props.block.id}
           stopReason={props.block.truncationInfo?.stopReason ?? props.block.interaction?.stopReason}
           canContinue={
@@ -1695,7 +1714,12 @@ export function MessageBlockRenderer(props: {
   )
 }
 
-function OutputTruncatedNotice(props: { id: string; stopReason?: string; canContinue?: boolean }) {
+function OutputTruncatedNotice(props: {
+  messageId?: string
+  id: string
+  stopReason?: string
+  canContinue?: boolean
+}) {
   const continuing = signal(false)
 
   const noticeText = () => {
@@ -1708,8 +1732,17 @@ function OutputTruncatedNotice(props: { id: string; stopReason?: string; canCont
     return tr('chat.outputTruncated.generic')
   }
 
+  const canContinue = () => {
+    const sid = activeSessionId()
+    return Boolean(
+      sid &&
+      props.messageId &&
+      props.canContinue !== false &&
+      messagesBySession()[sid]?.at(-1)?.id === props.messageId
+    )
+  }
   const handleContinue = async () => {
-    if (continuing() || isActiveStreaming()) return
+    if (!canContinue() || continuing() || isActiveStreaming()) return
     continuing.set(true)
     try {
       await sendChatMessage(tr('chat.guardStop.continueMessage'))
@@ -1726,7 +1759,7 @@ function OutputTruncatedNotice(props: { id: string; stopReason?: string; canCont
     >
       <Icon name="circle-alert" size={14} color={token('warning')} />
       <Text class="text-xs text-foreground">{noticeText()}</Text>
-      <If when={props.canContinue !== false}>
+      <If when={canContinue()}>
         <Button
           testID={`output-truncated-continue-${props.id}`}
           variant="outline"
@@ -2152,6 +2185,7 @@ export function MessageCard(props: { message: ChatMessageItem }) {
                 }
               >
                 <OutputTruncatedNotice
+                  messageId={activeMsg().id}
                   id={`${activeMsg().id}-meta`}
                   stopReason={activeMsg().stopReason}
                   canContinue

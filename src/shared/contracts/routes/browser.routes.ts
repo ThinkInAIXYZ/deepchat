@@ -153,6 +153,11 @@ export const browserApplyImportRoute = defineRouteContract({
   }),
   output: z.object({
     importedCookies: z.number().int().nonnegative(),
+    failedCount: z.number().int().nonnegative().optional(),
+    unconfirmedCount: z.number().int().nonnegative().optional(),
+    failureReasons: z.array(z.string()).optional(),
+    skippedCount: z.number().int().nonnegative().optional(),
+    skippedEmpty: z.number().int().nonnegative().optional(),
     skippedExpired: z.number().int().nonnegative(),
     skippedPartitioned: z.number().int().nonnegative(),
     syncedAt: z.number().int().nonnegative()

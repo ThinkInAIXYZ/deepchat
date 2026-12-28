@@ -1101,12 +1101,15 @@
     },
     "messageBlockPermissionRequest": {
       "allow": "Cho phép",
+      "allowAlways": "Luôn cho phép",
       "allowForSession": "Cho phép phiên",
       "allowForSessionTooltip": "Hãy nhớ lệnh này chỉ cho cuộc trò chuyện này.",
       "allowOnce": "Cho phép một lần",
       "allowOnceTooltip": "Thực hiện lệnh này một lần mà không lưu quyết định.",
       "denied": "Quyền bị từ chối",
       "deny": "Từ chối",
+      "denyAlways": "Luôn từ chối",
+      "denyOnce": "Từ chối một lần",
       "description": {
         "all": "Cho phép '%{toolName}' từ '%{serverName}' thực hiện thao tác đọc và ghi?",
         "command": "Thực hiện lệnh: %{command}",

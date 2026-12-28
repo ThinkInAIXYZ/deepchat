@@ -3053,6 +3053,8 @@ impl AcpService {
         // A14: Pass configured shared MCP servers on extension reconnect too!
         let mcp_servers = self.resolve_shared_mcp_servers(&capabilities);
 
+        let mut remote_config = None;
+        let mut remote_commands = None;
         // 4. If agent advertises loadSession (or resumeSession), attach to the existing remote_session_id.
         if capabilities.load_session || capabilities.resume_session {
             let attach_method = if capabilities.load_session {
@@ -3080,7 +3082,7 @@ impl AcpService {
                     binding.remote_session_id
                 ));
             }
-            if let Err(rpc_err) = exchange_acp_rpc(
+            match exchange_acp_rpc(
                 &mut stdin,
                 &mut reader,
                 load_id,
@@ -3094,21 +3096,36 @@ impl AcpService {
                 None,
                 DEFAULT_PERMISSION_TIMEOUT,
                 Some(&self.mismatched_session_notifications),
-                |_, _| {},
+                |method, params| {
+                    if method == "session/update"
+                        && matches_remote_session_id(params, &binding.remote_session_id)
+                    {
+                        capture_session_metadata_update(
+                            params,
+                            &mut remote_config,
+                            &mut remote_commands,
+                        );
+                    }
+                },
             )
             .await
             {
-                let _ = child.kill().await;
-                let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
-                let stderr_note = stderr_buf.lock().ok().and_then(|g| g.snapshot_sanitized());
-                return Err(format_error_with_stderr(
-                    &format!(
-                        "Failed loading bound ACP session `{}`: {}",
-                        binding.remote_session_id,
-                        rpc_err.message()
-                    ),
-                    stderr_note.as_deref(),
-                ));
+                Ok(reply) => {
+                    remote_config = normalize_acp_config_state(&reply).or(remote_config);
+                }
+                Err(rpc_err) => {
+                    let _ = child.kill().await;
+                    let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+                    let stderr_note = stderr_buf.lock().ok().and_then(|g| g.snapshot_sanitized());
+                    return Err(format_error_with_stderr(
+                        &format!(
+                            "Failed loading bound ACP session `{}`: {}",
+                            binding.remote_session_id,
+                            rpc_err.message()
+                        ),
+                        stderr_note.as_deref(),
+                    ));
+                }
             }
         }
 
@@ -3121,10 +3138,16 @@ impl AcpService {
             &capabilities,
             None,
             "idle",
-            None,
-            None,
+            remote_config.as_ref(),
+            remote_commands.as_deref(),
             false,
         )?;
+        if let Some(state) = &remote_config {
+            self.update_session_config_state(sid, &binding.agent_id, &workdir, state.clone());
+        }
+        if let Some(commands) = &remote_commands {
+            self.update_session_commands(sid, &binding.agent_id, commands.clone());
+        }
         self.sync_extension_connection_state(
             sid,
             &binding.agent_id,
@@ -3142,12 +3165,15 @@ impl AcpService {
             remote_session_id: binding.remote_session_id,
             connection_id,
             capabilities,
-            config_state: binding.config_json.get("configState").cloned().filter(Value::is_object),
-            commands: binding
-                .config_json
-                .get("commands")
-                .and_then(Value::as_array)
-                .cloned()
+            config_state: remote_config,
+            commands: remote_commands
+                .or_else(|| {
+                    binding
+                        .config_json
+                        .get("commands")
+                        .and_then(Value::as_array)
+                        .cloned()
+                })
                 .unwrap_or_default(),
             next_rpc_id: next_id,
             child,
@@ -3197,6 +3223,11 @@ impl AcpService {
         // Validate agent registration up front so unknown agent errors ALWAYS name `agent_id`.
         let _ = self.resolve_launch_spec(&agent_id)?;
 
+        // session/load may reset the mode that was displayed when the user sent this turn.
+        let cached_state = self.get_session_config_state(&local_session_id);
+        let expected_mode = mode_option(&cached_state)
+            .and_then(|opt| opt["currentValue"].as_str())
+            .filter(|mode| !mode.is_empty());
         let (sess_arc, resumed, resume_notice) = match self
             .ensure_live_session_for_prompt(
                 &local_session_id,
@@ -3227,12 +3258,28 @@ impl AcpService {
             Err(AcpConnectError::Other(err)) => return Err(err),
         };
 
-        let effective_perm_handler = req.on_permission_request.clone().or_else(|| {
-            self.permission_handler
-                .read()
-                .ok()
-                .and_then(|g| g.clone())
-        });
+        // Some ACP agents return no configuration on load. In that case require a
+        // successful explicit restore instead of treating the cached value as live.
+        if let Some(expected) = expected_mode {
+            let silent_resume = resumed && sess_arc.lock().await.config_state.is_none();
+            if silent_resume
+                && !req
+                    .cancel
+                    .as_ref()
+                    .is_some_and(CancellationToken::is_cancelled)
+            {
+                let id = mode_option(&cached_state)
+                    .and_then(|opt| opt["id"].as_str())
+                    .ok_or("Missing ACP mode option ID")?;
+                self.set_session_config_option(&local_session_id, id, json!(expected))
+                    .await?;
+            }
+        }
+
+        let effective_perm_handler = req
+            .on_permission_request
+            .clone()
+            .or_else(|| self.permission_handler.read().ok().and_then(|g| g.clone()));
         let elicitation_handler = self.build_elicitation_handler();
         let permission_timeout = req.permission_timeout.unwrap_or(DEFAULT_PERMISSION_TIMEOUT);
         let prompt_timeout = req.prompt_timeout.unwrap_or(DEFAULT_PROMPT_TIMEOUT);
@@ -3269,6 +3316,24 @@ impl AcpService {
                     resume_notice,
                 }
             } else {
+                if let Some(expected) = expected_mode {
+                    let actual = sess
+                        .config_state
+                        .as_ref()
+                        .and_then(mode_option)
+                        .and_then(|opt| opt["currentValue"].as_str())
+                        .unwrap_or_default();
+                    if actual != expected {
+                        let mode = if actual.is_empty() {
+                            "unconfirmed"
+                        } else {
+                            actual
+                        };
+                        return Err(format!(
+                            "ACP mode changed from {expected} to {mode}. Review the mode and retry. No prompt was sent."
+                        ));
+                    }
+                }
                 sess.clear_stderr();
                 let remote_sid = sess.remote_session_id.clone();
                 let agent_name = sess.agent_name.clone();
@@ -8322,149 +8387,46 @@ fn parse_permission_prompt(
     }
 }
 
+impl AcpPermissionDecision {
+    pub(crate) fn resolve<'a>(
+        &self,
+        options: &'a [AcpPermissionOption],
+    ) -> Option<&'a AcpPermissionOption> {
+        let option = options.iter().find(|o| match self {
+            Self::Selected { option_id } => o.option_id == *option_id,
+            Self::AllowOnce => o.kind == "allow_once",
+            Self::AllowAlways => o.kind == "allow_always",
+            Self::RejectOnce => o.kind == "reject_once",
+            Self::RejectAlways => o.kind == "reject_always",
+            Self::Cancelled | Self::Error { .. } => false,
+        })?;
+        // An ambiguous ID cannot bind the user's choice to a single permission scope.
+        if option.option_id.trim().is_empty()
+            || options
+                .iter()
+                .filter(|o| o.option_id == option.option_id)
+                .count()
+                != 1
+        {
+            return None;
+        }
+        Some(option)
+    }
+}
+
 fn build_permission_rpc_response(
     request_id: &Value,
     options: &[AcpPermissionOption],
     decision: AcpPermissionDecision,
 ) -> Value {
-    let pick_by_kinds = |kinds: &[&str]| -> Option<String> {
-        for wanted in kinds {
-            if let Some(opt) = options.iter().find(|o| o.kind == *wanted) {
-                return Some(opt.option_id.clone());
-            }
-        }
-        None
-    };
-
-    match decision {
-        AcpPermissionDecision::Selected { option_id } => {
-            // Only allow selecting an optionId that was actually offered by the agent!
-            if options.iter().any(|o| o.option_id == option_id) {
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "result": {
-                        "outcome": {
-                            "outcome": "selected",
-                            "optionId": option_id,
-                        }
-                    }
-                })
-            } else {
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "result": {
-                        "outcome": { "outcome": "cancelled" }
-                    }
-                })
-            }
-        }
-        AcpPermissionDecision::AllowOnce => {
-            if let Some(option_id) = pick_by_kinds(&["allow_once", "allow_always"]) {
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "result": {
-                        "outcome": {
-                            "outcome": "selected",
-                            "optionId": option_id,
-                        }
-                    }
-                })
-            } else {
-                // NEVER silently allow when no allow option exists!
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "result": {
-                        "outcome": { "outcome": "cancelled" }
-                    }
-                })
-            }
-        }
-        AcpPermissionDecision::AllowAlways => {
-            if let Some(option_id) = pick_by_kinds(&["allow_always", "allow_once"]) {
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "result": {
-                        "outcome": {
-                            "outcome": "selected",
-                            "optionId": option_id,
-                        }
-                    }
-                })
-            } else {
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "result": {
-                        "outcome": { "outcome": "cancelled" }
-                    }
-                })
-            }
-        }
-        AcpPermissionDecision::RejectOnce => {
-            if let Some(option_id) = pick_by_kinds(&["reject_once", "reject_always"]) {
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "result": {
-                        "outcome": {
-                            "outcome": "selected",
-                            "optionId": option_id,
-                        }
-                    }
-                })
-            } else {
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "result": {
-                        "outcome": { "outcome": "cancelled" }
-                    }
-                })
-            }
-        }
-        AcpPermissionDecision::RejectAlways => {
-            if let Some(option_id) = pick_by_kinds(&["reject_always", "reject_once"]) {
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "result": {
-                        "outcome": {
-                            "outcome": "selected",
-                            "optionId": option_id,
-                        }
-                    }
-                })
-            } else {
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "result": {
-                        "outcome": { "outcome": "cancelled" }
-                    }
-                })
-            }
-        }
-        AcpPermissionDecision::Cancelled => json!({
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "result": {
-                "outcome": { "outcome": "cancelled" }
-            }
-        }),
-        AcpPermissionDecision::Error { code, message } => json!({
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "error": {
-                "code": code,
-                "message": message,
-            }
-        }),
+    if let AcpPermissionDecision::Error { code, message } = decision {
+        return json!({"jsonrpc":"2.0", "id":request_id, "error":{"code":code, "message":message}});
     }
+    let outcome = match decision.resolve(options) {
+        Some(opt) => json!({"outcome":"selected", "optionId":opt.option_id}),
+        None => json!({"outcome":"cancelled"}),
+    };
+    json!({"jsonrpc":"2.0", "id":request_id, "result":{"outcome":outcome}})
 }
 
 fn normalize_history_entries(raw_entries: &[Value], offset: usize) -> Result<Vec<Value>, String> {
@@ -9031,13 +8993,16 @@ fn update_config_state_mode_value(state: &Value, mode_id: &str) -> Value {
     next
 }
 
-fn extract_mode_event_payload(config_state: &Value) -> Option<(String, Vec<Value>)> {
-    let opts = config_state.get("options").and_then(Value::as_array)?;
-    let mode_opt = opts.iter().find(|o| {
+fn mode_option(config_state: &Value) -> Option<&Value> {
+    config_state.get("options")?.as_array()?.iter().find(|o| {
         o.get("id").and_then(Value::as_str) == Some(LEGACY_MODE_CONFIG_ID)
             || o.get("category").and_then(Value::as_str) == Some("mode")
             || o.get("id").and_then(Value::as_str) == Some("mode")
-    })?;
+    })
+}
+
+fn extract_mode_event_payload(config_state: &Value) -> Option<(String, Vec<Value>)> {
+    let mode_opt = mode_option(config_state)?;
     let current = mode_opt
         .get("currentValue")
         .and_then(Value::as_str)
@@ -10076,8 +10041,34 @@ rl.on('line', (line) => {
         h.acp.shutdown().await;
     }
 
+    #[test]
+    fn permission_rpc_never_substitutes_scope_or_accepts_ambiguous_ids() {
+        let option = |id: &str, kind: &str| AcpPermissionOption {
+            option_id: id.into(),
+            kind: kind.into(),
+            name: kind.into(),
+        };
+        let mut options = vec![option("yes", "allow_always"), option("no", "reject_always")];
+        let resolve = |opts: &[AcpPermissionOption], decision| {
+            build_permission_rpc_response(&json!(1), opts, decision)["result"]["outcome"].clone()
+        };
+        for choice in [
+            AcpPermissionDecision::AllowOnce,
+            AcpPermissionDecision::RejectOnce,
+        ] {
+            assert_eq!(resolve(&options, choice)["outcome"], "cancelled");
+        }
+        let explicit = AcpPermissionDecision::Selected {
+            option_id: "yes".into(),
+        };
+        assert_eq!(resolve(&options, explicit.clone())["optionId"], "yes");
+        options.push(option("yes", "allow_once"));
+        assert_eq!(resolve(&options, explicit)["outcome"], "cancelled");
+    }
+
     #[tokio::test]
-    async fn a03_bidirectional_permission_allow_reject_cancel_no_handler_dedup_and_pure_notifications() {
+    async fn a03_bidirectional_permission_allow_reject_cancel_no_handler_dedup_and_pure_notifications()
+     {
         let h = TestAcpHarness::new();
         let reply_log = h._tmp.path().join("a03_replies.jsonl");
         let script = h.write_mock_agent(

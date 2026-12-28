@@ -16,6 +16,9 @@
     "continued": "Poursuivi"
   },
   "messageBlockPermissionRequest": {
+    "allowAlways": "Toujours autoriser",
+    "denyOnce": "Refuser une fois",
+    "denyAlways": "Toujours refuser",
     "title": "Autorisation requise",
     "allow": "Autoriser",
     "allowOnce": "Autoriser une fois",

@@ -16,6 +16,9 @@
     "continued": "계속됨"
   },
   "messageBlockPermissionRequest": {
+    "allowAlways": "항상 허용",
+    "denyOnce": "한 번만 거부",
+    "denyAlways": "항상 거부",
     "title": "권한 필요",
     "allow": "허용",
     "deny": "거부",

@@ -1,4 +1,6 @@
 import { Image, token, type ImageStyle, type StyleProp } from 'nsh'
+import { isDarkAppearance } from '../stores/app'
+import morseDarkIcon from '../../assets/llm-icons/morse-dark.svg'
 import logoDark from '../../assets/logo-dark.png'
 import _302aiIcon from '../../assets/llm-icons/302ai.svg'
 import adobeColorIcon from '../../assets/llm-icons/adobe-color.svg'
@@ -157,6 +159,7 @@ import zhipuColorIcon from '../../assets/llm-icons/zhipu-color.svg'
 
 interface ProviderIconEntry {
   src: typeof logoDark
+  darkSrc?: typeof logoDark
   mono?: boolean
 }
 
@@ -288,7 +291,7 @@ const ICON_BY_KEY: Record<string, ProviderIconEntry> = {
   llmtr: { src: llmtrIcon, mono: true },
   teamorouter: { src: teamorouterIcon },
   straitly: { src: straitlyIcon, mono: true },
-  morse: { src: morseIcon },
+  morse: { src: morseIcon, darkSrc: morseDarkIcon },
   'impact-relay': { src: impactRelayIcon, mono: true },
   brocoding: { src: brocodingIcon },
   ruapi: { src: ruapiIcon },
@@ -336,7 +339,7 @@ const ICON_BY_KEY: Record<string, ProviderIconEntry> = {
   meta: { src: metaColorIcon, mono: true },
   'aws-bedrock': { src: awsBedrockIcon, mono: true },
   jiekou: { src: jiekouColorIcon },
-  zenmux: { src: zenmuxColorIcon },
+  zenmux: { src: zenmuxColorIcon, mono: true },
   burncloud: { src: burncloudColorIcon },
   xiaomi: { src: xiaomiColorIcon },
   voiceai: { src: voiceAiColorIcon, mono: true },
@@ -408,7 +411,7 @@ export function ProviderIcon(props: ProviderIconProps) {
 
   return (
     <Image
-      src={entry().src}
+      src={isDarkAppearance() ? (entry().darkSrc ?? entry().src) : entry().src}
       class={props.class ?? 'rounded-sm shrink-0'}
       style={[
         {

@@ -16,6 +16,9 @@
     "continued": "تمت المتابعة"
   },
   "messageBlockPermissionRequest": {
+    "allowAlways": "السماح دائمًا",
+    "denyOnce": "الرفض مرة واحدة",
+    "denyAlways": "الرفض دائمًا",
     "title": "الصلاحية مطلوبة",
     "allow": "السماح",
     "allowOnce": "السماح مرة واحدة",

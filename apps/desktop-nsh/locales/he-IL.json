@@ -1101,12 +1101,15 @@
     },
     "messageBlockPermissionRequest": {
       "allow": "אפשר",
+      "allowAlways": "לאפשר תמיד",
       "allowForSession": "הפעולה הנוכחית תתבצע אוטומטית",
       "allowForSessionTooltip": "זכור את הפקודה הזו עבור השיחה הנוכחית.",
       "allowOnce": "פעם אחת",
       "allowOnceTooltip": "הפעל את הפקודה הזו רק הפעם, ללא שמירת ההחלטה.",
       "denied": "הרשאה נדחתה",
       "deny": "דחה",
+      "denyAlways": "לסרב תמיד",
+      "denyOnce": "לסרב פעם אחת",
       "description": {
         "all": "האם לאפשר ל-'%{toolName}' מ-'%{serverName}' לבצע פעולות קריאה וכתיבה?",
         "command": "%{command}: הפעל פקודה",

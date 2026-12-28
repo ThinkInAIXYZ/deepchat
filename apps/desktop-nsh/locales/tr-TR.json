@@ -1101,12 +1101,15 @@
     },
     "messageBlockPermissionRequest": {
       "allow": "İzin vermek",
+      "allowAlways": "Her zaman izin ver",
       "allowForSession": "Oturuma İzin Ver",
       "allowForSessionTooltip": "Bu komutu yalnızca bu konuşma için hatırlayın.",
       "allowOnce": "Bir Kez İzin Ver",
       "allowOnceTooltip": "Kararı kaydetmeden bu komutu bir kez yürütün.",
       "denied": "İzin reddedildi",
       "deny": "Reddetmek",
+      "denyAlways": "Her zaman reddet",
+      "denyOnce": "Bir kez reddet",
       "description": {
         "all": "'%{serverName}'den '%{toolName}' öğesinin okuma ve yazma işlemlerini gerçekleştirmesine izin verilsin mi?",
         "command": "Komutu yürütün: %{command}",

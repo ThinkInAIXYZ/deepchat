@@ -16,6 +16,9 @@
     "continued": "Lanjutan"
   },
   "messageBlockPermissionRequest": {
+    "allowAlways": "Selalu izinkan",
+    "denyOnce": "Tolak sekali",
+    "denyAlways": "Selalu tolak",
     "title": "Izin diperlukan",
     "allow": "mengizinkan",
     "allowOnce": "diperbolehkan satu kali",

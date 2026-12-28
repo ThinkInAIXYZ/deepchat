@@ -1101,12 +1101,15 @@
     },
     "messageBlockPermissionRequest": {
       "allow": "允许",
+      "allowAlways": "始终允许",
       "allowForSession": "当前会话自动执行",
       "allowForSessionTooltip": "在当前会话内记住该命令。",
       "allowOnce": "允许一次",
       "allowOnceTooltip": "仅本次执行该命令，不保存决策。",
       "denied": "权限已拒绝",
       "deny": "拒绝",
+      "denyAlways": "始终拒绝",
+      "denyOnce": "仅拒绝一次",
       "description": {
         "all": "允许 '%{serverName}' 的 '%{toolName}' 执行读取和写入操作？",
         "command": "执行命令: %{command}",

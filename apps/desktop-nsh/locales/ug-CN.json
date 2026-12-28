@@ -1101,12 +1101,15 @@
     },
     "messageBlockPermissionRequest": {
       "allow": "مەقۇل قىلىش",
+      "allowAlways": "ھەمىشە رۇخسەت قىل",
       "allowForSession": "ھازىرقى سۆھبەت ئاپتوماتىك ئىجرا قىلىدۇ",
       "allowForSessionTooltip": "ھازىرقى سۆھبەتتە بۇ بۇيرۇقىنى ئەستە ساقلا.",
       "allowOnce": "بىرلا قېتىملىق مەقۇل قىلىش",
       "allowOnceTooltip": "پەقەت بۇ قېتىم بۇ بۇيرۇقىنى ئورۇنلاشتۇر، قارارنى ساقلىما.",
       "denied": "ھوقۇق رەت قىلىندى",
       "deny": "رەت قىلىش",
+      "denyAlways": "ھەمىشە رەت قىل",
+      "denyOnce": "بىر قېتىم رەت قىل",
       "description": {
         "all": "'%{serverName}' نىڭ '%{toolName}' غا ئوقۇش ۋە يېزىش ئەمەللىرىنى ئىجرا قىلىشقا رۇخسەت بېرىلىدۇمۇ؟",
         "command": "بۇيرۇقنى ئىجرا قىلىش: %{command}",

@@ -876,7 +876,7 @@ export const isHandlingPendingInteraction = computed<boolean>(() => {
 
 function settleLocalInteractionBlock(
   interaction: PendingChatInteraction,
-  patch: { status: 'success' | 'rejected'; answerText?: string }
+  patch: { status: 'success' | 'rejected'; answerText?: string; permissionResolution?: string }
 ): void {
   if (interaction.isSubagent) return
   messagesBySession.update((map) => {
@@ -899,6 +899,12 @@ function settleLocalInteractionBlock(
             : blk.type === 'approval' ||
               (blk.type === 'action' && blk.actionType === 'tool_call_permission')
         if (!matchesKind) return blk
+        if (
+          interaction.interaction.permissionRequestId &&
+          interaction.interaction.permissionRequestId !==
+            (blk.interaction?.permissionRequestId ?? blk.approvalId)
+        )
+          return blk
         msgChanged = true
         return {
           ...blk,
@@ -906,6 +912,9 @@ function settleLocalInteractionBlock(
           interaction: {
             ...blk.interaction,
             needsUserAction: false,
+            ...(patch.permissionResolution
+              ? { permissionResolution: patch.permissionResolution }
+              : {}),
             ...(patch.answerText !== undefined ? { answerText: patch.answerText } : {})
           }
         }
@@ -954,6 +963,10 @@ export async function respondToPendingInteraction(
         toolCallId: interaction.toolCallId,
         response: payloadResponse
       })
+      if (interaction.interaction.acpOptions && !result.resumed && !result.handledInline) {
+        markPendingInteractionStale(interaction)
+        return false
+      }
       if (
         isNativeQuestion ||
         (interaction.actionType === 'tool_call_permission' &&
@@ -987,7 +1000,17 @@ export async function respondToPendingInteraction(
         : response.kind === 'question_custom'
           ? response.answerText
           : undefined
-    settleLocalInteractionBlock(interaction, { status: resolvedStatus, answerText })
+    const permissionResolution =
+      response.kind === 'permission' && interaction.interaction.acpOptions
+        ? response.cancelled
+          ? 'cancelled'
+          : interaction.interaction.acpOptions.find((o) => o.optionId === response.optionId)?.kind
+        : undefined
+    settleLocalInteractionBlock(interaction, {
+      status: resolvedStatus,
+      answerText,
+      permissionResolution
+    })
     return true
   } catch (error) {
     if (isStaleDimInteractionError(error)) {

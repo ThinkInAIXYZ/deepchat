@@ -4722,6 +4722,20 @@ rl.on('line', (line) => {
             .and_then(Value::as_str)
             .unwrap()
             .to_string();
+        let pending = core.sessions.get_message(&allow_msg_id).unwrap().unwrap();
+        let checkpoint: Vec<Value> =
+            serde_json::from_str(pending["content"].as_str().unwrap()).unwrap();
+        assert!(
+            checkpoint
+                .iter()
+                .any(|b| b["extra"]["permissionRequestId"] == perm_req_id_71)
+        );
+        let stale = core.handle_route("chat.respondToolInteraction", &json!({
+            "sessionId": sid, "toolCallId": "acp_tc_allow",
+            "response": {"kind":"permission", "granted":true, "permissionRequestId":"expired"}
+        }), 1).await.unwrap();
+        assert_eq!(stale["resumed"], false);
+
         let ans_71 = core
             .handle_route(
                 "chat.respondToolInteraction",
@@ -4756,6 +4770,8 @@ rl.on('line', (line) => {
             blks_a.iter().any(|b| {
                 b["type"] == "action"
                     && b["status"] == "granted"
+                    && b["extra"]["permissionResolution"] == "allow_once"
+                    && b["extra"]["selectedOptionId"] == "allow_once"
                     && b.pointer("/extra/needsUserAction") == Some(&json!(false))
             }),
             "permission block must settle to granted: {blks_a:?}"
@@ -5257,7 +5273,11 @@ rl.on('line', (line) => {
       method: 'session/update',
       params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'replay-tc', title: 'Replayed', status: 'completed' } }
     });
-    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params.sessionId } });
+    const config = fs.existsSync(logPath + '.reset') ? {
+      configOptions: [{ id: 'mode', type: 'select', category: 'mode', currentValue: 'normal',
+        options: [{value: 'normal', name: 'Normal'}, {value: 'plan', name: 'Plan'}] }]
+    } : {};
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params.sessionId, ...config } });
   } else if (msg.method === 'session/set_config_option') {
     if (msg.params.value === 'invalid') {
       send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Invalid mode value' } });
@@ -5617,6 +5637,33 @@ rl.on('line', (line) => {
             tape_after_replay["records"].as_array().unwrap().len(),
             2,
             "session/load replay must not duplicate tool_call trace entries"
+        );
+
+        core.acp
+            .set_session_config_option(&sid, "mode", json!("plan"))
+            .await
+            .unwrap();
+        core.acp.disconnect_session(&sid).await;
+        std::fs::write(rpc_log.with_extension("jsonl.reset"), "").unwrap();
+        let blocked = core
+            .handle_route(
+                "chat.sendMessage",
+                &json!({"sessionId":sid, "content":"MUST_NOT_SEND_IN_NORMAL"}),
+                1,
+            )
+            .await
+            .unwrap();
+        let (event, _) =
+            wait_for_chat_terminal(&events, blocked["messageId"].as_str().unwrap()).await;
+        assert_eq!(event, "chat.stream.failed");
+        assert_eq!(
+            core.acp.get_session_config_state(&sid)["options"][0]["currentValue"],
+            "normal"
+        );
+        assert!(
+            !std::fs::read_to_string(&rpc_log)
+                .unwrap()
+                .contains("MUST_NOT_SEND_IN_NORMAL")
         );
 
         core.shutdown_async().await;

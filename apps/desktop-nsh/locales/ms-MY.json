@@ -1101,12 +1101,15 @@
     },
     "messageBlockPermissionRequest": {
       "allow": "benarkan",
+      "allowAlways": "Sentiasa benarkan",
       "allowForSession": "Laksanakan sesi semasa secara automatik",
       "allowForSessionTooltip": "Ingat arahan ini dalam sesi semasa.",
       "allowOnce": "dibenarkan sekali",
       "allowOnceTooltip": "Perintah ini dilaksanakan hanya kali ini dan keputusan tidak disimpan.",
       "denied": "Kebenaran ditolak",
       "deny": "menolak",
+      "denyAlways": "Sentiasa tolak",
+      "denyOnce": "Tolak sekali",
       "description": {
         "all": "Benarkan '%{toolName}' daripada '%{serverName}' melakukan operasi baca dan tulis?",
         "command": "Laksanakan arahan: %{command}",

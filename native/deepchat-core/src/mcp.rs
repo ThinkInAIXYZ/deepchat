@@ -8444,6 +8444,22 @@ fn detect_brave_error_payload(body: &Value, api_key: &str) -> Result<(), String>
     Ok(())
 }
 
+fn validate_web_hits(provider: &str, hits: &[Value]) -> Result<(), String> {
+    for hit in hits {
+        let valid = hit
+            .get("url")
+            .and_then(Value::as_str)
+            .and_then(|raw| url::Url::parse(raw).ok())
+            .is_some_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host());
+        if !valid {
+            return Err(format!(
+                "{provider} Search response format error (invalid_response): missing or invalid result URL."
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_brave_web_search_response<'a>(
     body: &'a Value,
     api_key: &str,
@@ -8461,6 +8477,7 @@ fn validate_brave_web_search_response<'a>(
                 "Brave Search response format error (invalid_response): `web.results` must be an array."
                     .to_string()
             })?;
+        validate_web_hits("Brave", results)?;
         return Ok(results.iter().collect());
     }
 
@@ -8665,13 +8682,12 @@ fn validate_bocha_search_response(
             "Bocha Search response format error (invalid_response): `data` must be an object."
                 .to_string()
         })?;
-        let has_web_pages = data_val
+        if let Some(results) = data_val
             .pointer("/webPages/value")
+            .or_else(|| data_obj.get("results"))
             .and_then(Value::as_array)
-            .is_some();
-        let has_results = data_obj.get("results").and_then(Value::as_array).is_some();
-        if has_web_pages || has_results {
-            return Ok(());
+        {
+            return validate_web_hits("Bocha", results);
         }
         return Err(
             "Bocha Search response format error (invalid_response): `data` is missing `webPages.value` array."
@@ -8679,8 +8695,8 @@ fn validate_bocha_search_response(
         );
     }
 
-    if map.get("results").and_then(Value::as_array).is_some() {
-        return Ok(());
+    if let Some(results) = map.get("results").and_then(Value::as_array) {
+        return validate_web_hits("Bocha", results);
     }
 
     Err(
@@ -8759,6 +8775,33 @@ fn validate_schema_walk(val: &Value, depth: usize, nodes: &mut usize) -> Result<
 mod tests {
     use super::*;
     use crate::schema::open_main_db_handle;
+
+    #[test]
+    fn search_hit_arrays_require_valid_urls_even_on_http_success() {
+        for hit in [
+            Value::Null,
+            json!(42),
+            json!({}),
+            json!({"title":"title"}),
+            json!({"url":"invalid"}),
+        ] {
+            let hits = json!([{"url":"https://example.org"}, hit]);
+            assert!(
+                validate_brave_web_search_response(&json!({"web":{"results":hits}}), "test")
+                    .is_err()
+            );
+            assert!(
+                validate_bocha_search_response(
+                    &json!({
+                        "code":200, "data":{"webPages":{"value":hits}}
+                    }),
+                    "bochaSearch",
+                    "test"
+                )
+                .is_err()
+            );
+        }
+    }
 
     fn build_test_mcp(dir: &std::path::Path) -> (Arc<StorageRuntime>, String, McpService) {
         let storage = Arc::new(StorageRuntime::start(dir.to_path_buf()).unwrap());

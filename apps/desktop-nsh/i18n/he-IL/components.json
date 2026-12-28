@@ -16,6 +16,9 @@
     "continued": "המשך"
   },
   "messageBlockPermissionRequest": {
+    "allowAlways": "לאפשר תמיד",
+    "denyOnce": "לסרב פעם אחת",
+    "denyAlways": "לסרב תמיד",
     "title": "נדרשת הרשאה",
     "allow": "אפשר",
     "deny": "דחה",

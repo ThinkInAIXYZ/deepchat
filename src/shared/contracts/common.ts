@@ -396,6 +396,8 @@ export const ToolInteractionResponseSchema = z.discriminatedUnion('kind', [
     kind: z.literal('permission'),
     granted: z.boolean(),
     remember: z.literal(true).optional(),
+    optionId: z.string().min(1).optional(),
+    cancelled: z.literal(true).optional(),
     permissionRequestId: z.string().min(1).optional()
   }),
   z.object({

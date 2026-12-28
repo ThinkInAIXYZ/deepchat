@@ -16,6 +16,9 @@
     "continued": "続行済み"
   },
   "messageBlockPermissionRequest": {
+    "allowAlways": "常に許可",
+    "denyOnce": "今回のみ拒否",
+    "denyAlways": "常に拒否",
     "title": "権限が必要",
     "allow": "許可",
     "allowOnce": "一度だけ許可",

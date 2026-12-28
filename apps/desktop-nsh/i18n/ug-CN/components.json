@@ -16,6 +16,9 @@
     "continued": "داۋام قىلىندى"
   },
   "messageBlockPermissionRequest": {
+    "allowAlways": "ھەمىشە رۇخسەت قىل",
+    "denyOnce": "بىر قېتىم رەت قىل",
+    "denyAlways": "ھەمىشە رەت قىل",
     "title": "ھوقۇق تەلەپ قىلىنىدۇ",
     "allow": "مەقۇل قىلىش",
     "allowOnce": "بىرلا قېتىملىق مەقۇل قىلىش",

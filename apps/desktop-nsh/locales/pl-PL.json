@@ -1101,12 +1101,15 @@
     },
     "messageBlockPermissionRequest": {
       "allow": "Zezwól",
+      "allowAlways": "Zawsze zezwalaj",
       "allowForSession": "Zezwól na sesję",
       "allowForSessionTooltip": "Zapamiętaj to polecenie tylko dla tej rozmowy.",
       "allowOnce": "Zezwól raz",
       "allowOnceTooltip": "Wykonaj to polecenie raz, bez zapisywania decyzji.",
       "denied": "Odmowa pozwolenia",
       "deny": "Odmów",
+      "denyAlways": "Zawsze odmawiaj",
+      "denyOnce": "Odmów raz",
       "description": {
         "all": "Zezwolić „%{toolName}” z „%{serverName}” na wykonywanie operacji odczytu i zapisu?",
         "command": "Wykonaj polecenie: %{command}",

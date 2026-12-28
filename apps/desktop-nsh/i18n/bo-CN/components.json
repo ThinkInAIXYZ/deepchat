@@ -16,6 +16,9 @@
     "continued": "འཕྲོ་མཐུད།"
   },
   "messageBlockPermissionRequest": {
+    "allowAlways": "རྟག་ཏུ་ཆོག་མཆན་སྤྲོད།",
+    "denyOnce": "ཐེངས་གཅིག་དང་ལེན་མི་བྱེད།",
+    "denyAlways": "རྟག་ཏུ་དང་ལེན་མི་བྱེད།",
     "title": "ཆོག་འཐུས་དགོས་པ།",
     "allow": "ཆོག་པ་",
     "allowOnce": "ཐེངས་གཅིག་ལ་ཆོག་པ་",

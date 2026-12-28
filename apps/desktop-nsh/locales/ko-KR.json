@@ -1101,12 +1101,15 @@
     },
     "messageBlockPermissionRequest": {
       "allow": "허용",
+      "allowAlways": "항상 허용",
       "allowForSession": "현재 세션 자동 실행",
       "allowForSessionTooltip": "현재 세션 내에서 이 명령을 기억하세요.",
       "allowOnce": "한 번 허용",
       "allowOnceTooltip": "이번 한 번만 해당 명령을 실행하며, 결정을 저장하지 않습니다.",
       "denied": "권한 거부됨",
       "deny": "거부",
+      "denyAlways": "항상 거부",
+      "denyOnce": "한 번만 거부",
       "description": {
         "all": "읽기 및 쓰기 작업을 수행하려면 '%{serverName}'의 '%{toolName}'을 허용합니까?",
         "command": "명령 실행: %{command}",

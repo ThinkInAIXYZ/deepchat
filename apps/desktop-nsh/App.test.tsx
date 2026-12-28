@@ -219,6 +219,22 @@ test('opens composer model picker, thinking effort, advanced config, and permiss
   await app.keyboard.press('Escape')
 })
 
+test('ACP approval exposes only the offered scopes and preserves the selected scope', async () => {
+  await using app = await open('./src/TestApp.tsx', {
+    platform: 'macos',
+    width: 1200,
+    height: 760,
+    storage: { 'deepchat.nsh.test.seedPendingPermission': 'acp' }
+  })
+  await app.waitUntil(() => app.shows('id:acp-permission-persistent'))
+  expect(app.shows('id:native-permission-allow-appr-ls-1')).toBe(false)
+  expect(app.shows('id:acp-permission-once')).toBe(true)
+  expect(app.shows('text:Always allow')).toBe(true)
+  await app.press('id:acp-permission-persistent')
+  await app.waitUntil(() => !app.shows('id:chat-interaction-dock'))
+  expect(app.shows('id:inline-permission-resolved-appr-ls-1 >> text:Always allow')).toBe(true)
+})
+
 test('shows sticky ChatInteractionDock for pending tool permissions and resolves denied state cleanly', async () => {
   await using app = await open('./src/TestApp.tsx', {
     platform: 'macos',
@@ -1613,11 +1629,13 @@ test('renders unconfirmed ACP tool calls distinctly and shows truncation footer 
     expect(
       app.shows(`id:output-truncated-action-act-trunc-turns >> text:${spec.maxTurnRequests}`)
     ).toBe(true)
+    expect(app.shows('id:output-truncated-continue-act-trunc-tokens')).toBe(false)
     expect(app.shows('id:output-truncated-continue-act-trunc-turns')).toBe(true)
 
     // Clicking Continue sends the localized continuation prompt cleanly
     await app.press('id:output-truncated-continue-act-trunc-turns')
     await app.waitUntil(() => app.texts().some((line) => line.includes(spec.continueMessage)))
+    await app.waitUntil(() => !app.shows('id:output-truncated-continue-act-trunc-turns'))
   }
 })
 

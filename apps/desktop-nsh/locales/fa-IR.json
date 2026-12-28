@@ -1101,12 +1101,15 @@
     },
     "messageBlockPermissionRequest": {
       "allow": "اجازه دادن",
+      "allowAlways": "همیشه اجازه بده",
       "allowForSession": "اجرای خودکار جلسه جاری",
       "allowForSessionTooltip": "این دستور را در جلسه جاری به خاطر بسپارید.",
       "allowOnce": "یک بار مجاز است",
       "allowOnceTooltip": "این دستور فقط این بار اجرا می شود و تصمیم ذخیره نمی شود.",
       "denied": "مجوز رد شد",
       "deny": "رد کردن",
+      "denyAlways": "همیشه رد کن",
+      "denyOnce": "یک بار رد کن",
       "description": {
         "all": "به '%{toolName}' از '%{serverName}' اجازه می‌دهید بخواند و بنویسد؟",
         "command": "اجرای دستور: %{command}",

@@ -16,6 +16,9 @@
     "continued": "Ciąg dalszy"
   },
   "messageBlockPermissionRequest": {
+    "allowAlways": "Zawsze zezwalaj",
+    "denyOnce": "Odmów raz",
+    "denyAlways": "Zawsze odmawiaj",
     "title": "Wymagane pozwolenie",
     "allow": "Zezwól",
     "allowOnce": "Zezwól raz",

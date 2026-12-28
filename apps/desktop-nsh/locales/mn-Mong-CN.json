@@ -1101,12 +1101,15 @@
     },
     "messageBlockPermissionRequest": {
       "allow": "ᠵᠥᠪᠰᠢᠶᠡᠷᠡᠬᠦ",
+      "allowAlways": "ᠦᠷᠭᠦᠯᠵᠢ ᠵᠥᠪᠰᠢᠶᠡᠷᠡᠬᠦ",
       "allowForSession": "ᠳᠤ ᠠᠶᠠᠨᠳᠠᠭᠠᠨ ᠭᠦᠢᠴᠡᠳᠬᠡᠨ᠎ᠡ",
       "allowForSessionTooltip": "ᠤᠨ ᠬᠤᠷᠠᠯ ᠳᠡᠭᠡᠷ᠎ᠡ ᠡᠨᠡ ᠵᠠᠷᠯᠢᠭ ᠢ ᠴᠡᠭᠡᠵᠢᠯᠡᠵᠦ ᠠᠪ ᠃",
       "allowOnce": "ᠢ ᠵᠥᠪᠰᠢᠶᠡᠷᠡᠬᠦ",
       "allowOnceTooltip": "ᠡᠨᠡ ᠤᠳᠠᠭ᠎ᠠ ᠵᠠᠷᠯᠢᠭ ᠢ ᠬᠡᠷᠡᠭ᠍ᠯᠡ ᠂ ᠰᠢᠢᠳᠪᠦᠷᠢ ᠪᠡᠨ ᠪᠢᠲᠡᠭᠡᠢ ᠠᠪᠤᠭᠠᠷᠠᠢ ᠃",
       "denied": "ᠢ ᠵᠥᠪᠰᠢᠶᠡᠷᠡᠬᠦ ᠦᠭᠡᠢ",
       "deny": "ᠦᠭᠡᠢ",
+      "denyAlways": "ᠦᠷᠭᠦᠯᠵᠢ ᠲᠠᠲᠠᠭᠠᠯᠵᠠᠬᠤ",
+      "denyOnce": "ᠨᠢᠭᠡ ᠤᠳᠠᠭ᠎ᠠ ᠲᠠᠲᠠᠭᠠᠯᠵᠠᠬᠤ",
       "description": {
         "all": "〈 %{serverName} 〉 ᠶᠢ ᠤᠩᠰᠢᠬᠤ ᠪᠢᠴᠢᠬᠦ ᠠᠵᠢᠯᠯᠠᠭ᠎ᠠ ᠬᠢᠬᠦ%{toolName} ᠶᠢ ᠵᠥᠪᠰᠢᠶᠡᠷᠡᠬᠦ ᠦᠦ ?",
         "command": "ᠵᠠᠷᠯᠢᠭ ᠭᠦᠢᠴᠡᠳᠬᠡᠨ᠎ᠡ : %{command}",

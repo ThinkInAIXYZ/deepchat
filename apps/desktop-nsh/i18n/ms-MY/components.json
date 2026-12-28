@@ -16,6 +16,9 @@
     "continued": "Bersambung"
   },
   "messageBlockPermissionRequest": {
+    "allowAlways": "Sentiasa benarkan",
+    "denyOnce": "Tolak sekali",
+    "denyAlways": "Sentiasa tolak",
     "title": "Kebenaran diperlukan",
     "allow": "benarkan",
     "allowOnce": "dibenarkan sekali",

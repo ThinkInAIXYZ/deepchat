@@ -1101,12 +1101,15 @@
     },
     "messageBlockPermissionRequest": {
       "allow": "Разрешить",
+      "allowAlways": "Всегда разрешать",
       "allowForSession": "Разрешить для сеанса",
       "allowForSessionTooltip": "Запомнить команду для этой беседы.",
       "allowOnce": "Разрешить один раз",
       "allowOnceTooltip": "Выполнить команду один раз без сохранения решения.",
       "denied": "Разрешение отклонено",
       "deny": "Отклонить",
+      "denyAlways": "Всегда отклонять",
+      "denyOnce": "Отклонить один раз",
       "description": {
         "all": "Разрешить '%{toolName}' от '%{serverName}' читать и записывать?",
         "command": "Выполнить команду: %{command}",

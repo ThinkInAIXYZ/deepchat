@@ -16,6 +16,9 @@
     "continued": "已继续"
   },
   "messageBlockPermissionRequest": {
+    "allowAlways": "始终允许",
+    "denyOnce": "仅拒绝一次",
+    "denyAlways": "始终拒绝",
     "title": "需要权限",
     "allow": "允许",
     "allowOnce": "允许一次",
