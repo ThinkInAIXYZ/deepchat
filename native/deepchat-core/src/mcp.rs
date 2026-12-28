@@ -559,6 +559,8 @@ pub struct McpService {
     diagnostics: Mutex<HashMap<String, ServerDiagRecord>>,
     pending_decisions: Mutex<HashMap<String, oneshot::Sender<Value>>>,
     memory_tokens: Mutex<HashMap<String, String>>,
+    // Only rejected or expired grants enter the map. Concurrent callers share one refresh.
+    oauth_refreshes: Mutex<HashMap<String, Arc<AsyncMutex<bool>>>>,
     memory_credentials: Mutex<HashMap<String, String>>,
     auth_states: Mutex<HashMap<String, String>>,
     auth_errors: Mutex<HashMap<String, String>>,
@@ -603,6 +605,7 @@ impl McpService {
             diagnostics: Mutex::new(HashMap::new()),
             pending_decisions: Mutex::new(HashMap::new()),
             memory_tokens: Mutex::new(HashMap::new()),
+            oauth_refreshes: Mutex::new(HashMap::new()),
             memory_credentials: Mutex::new(HashMap::new()),
             auth_states: Mutex::new(HashMap::new()),
             auth_errors: Mutex::new(HashMap::new()),
@@ -1314,10 +1317,7 @@ impl McpService {
         if let Ok(mut g) = self.app_views.lock() {
             g.retain(|_, v| v.binding.server_id != server_id);
         }
-        if let Ok(mut g) = self.memory_tokens.lock() {
-            g.remove(server_id);
-        }
-        let _ = self.delete_mcp_setting(&format!("oauth:{server_id}"));
+        self.clear_server_token(server_id);
     }
 
     fn record_diag(&self, server_name: &str, update: impl FnOnce(&mut ServerDiagRecord)) {
@@ -1961,15 +1961,10 @@ impl McpService {
                 }
             }
         }
-        // Static Authorization header takes precedence over OAuth bearer token!
-        let has_static_auth = headers
-            .keys()
-            .any(|k| k.eq_ignore_ascii_case("authorization"));
-        if !has_static_auth {
-            if let Some(token) = self.load_server_token(&identity.server_id) {
-                headers.insert("Authorization".into(), format!("Bearer {token}"));
-            }
-        }
+        let static_headers = headers.clone();
+        let lease = self
+            .authorize_remote(&identity.server_id, &base_url, &mut headers)
+            .await?;
 
         let force_legacy = cfg
             .get("forceLegacyWire")
@@ -2017,6 +2012,7 @@ impl McpService {
             // Strict protocol negotiation rule:
             // NEVER fall back on 401/403 (auth failure), 5xx (server error), or network timeout!
             if status == 401 || status == 403 {
+                self.note_oauth_rejection(&identity.server_id, lease.as_deref(), status);
                 self.record_diag(name, |d| {
                     d.probe_outcome = "failed".into();
                     d.probe_reason_code = Some("authentication-required".into());
@@ -2031,7 +2027,9 @@ impl McpService {
                 return Err(format!("MCP remote server error (HTTP {status})"));
             }
             if status == 404 || status == 405 {
-                let ep = self.probe_legacy_sse(&base_url, &headers).await?;
+                let ep = self
+                    .probe_legacy_sse(&base_url, &headers, &identity.server_id, lease.as_deref())
+                    .await?;
                 self.record_diag(name, |d| {
                     d.probe_outcome = "legacy-fallback".into();
                     d.probe_reason_code = Some("valid-legacy-signal".into());
@@ -2057,7 +2055,9 @@ impl McpService {
                 return Err(format!("MCP Streamable HTTP unexpected HTTP {status}"));
             }
         } else {
-            let ep = self.probe_legacy_sse(&base_url, &headers).await?;
+            let ep = self
+                .probe_legacy_sse(&base_url, &headers, &identity.server_id, lease.as_deref())
+                .await?;
             self.record_diag(name, |d| {
                 d.probe_outcome = "legacy-fallback".into();
                 d.probe_reason_code = Some("valid-legacy-signal".into());
@@ -2084,7 +2084,7 @@ impl McpService {
             session_id,
             sse_endpoint,
             base_url: Some(base_url),
-            headers,
+            headers: static_headers,
             env: cfg.get("env").cloned().unwrap_or_else(|| json!({})),
             icons: cfg
                 .get("icons")
@@ -2108,20 +2108,22 @@ impl McpService {
         let has_prompts_cap = caps.and_then(|c| c.get("prompts")).is_some();
         let has_resources_cap = caps.and_then(|c| c.get("resources")).is_some();
 
-        let raw_tools = self.paginate_remote_list(&state, "tools/list", "tools").await;
+        let raw_tools = self
+            .paginate_remote_list(&state, "tools/list", "tools")
+            .await?;
         state.tools = extract_validated_tools(&json!({ "tools": raw_tools }));
         if has_prompts_cap {
             state.prompts = self
                 .paginate_remote_list(&state, "prompts/list", "prompts")
-                .await;
+                .await?;
         }
         if has_resources_cap {
             state.resources = self
                 .paginate_remote_list(&state, "resources/list", "resources")
-                .await;
+                .await?;
             state.resource_templates = self
                 .paginate_remote_list(&state, "resources/templates/list", "resourceTemplates")
-                .await;
+                .await?;
         }
 
         Ok(state)
@@ -2133,6 +2135,8 @@ impl McpService {
         &self,
         base_url: &str,
         headers: &HashMap<String, String>,
+        auth_key: &str,
+        lease: Option<&str>,
     ) -> Result<String, String> {
         let client = self.http_client(15);
         let mut req = client.get(base_url).header("Accept", "text/event-stream");
@@ -2145,6 +2149,7 @@ impl McpService {
             .map_err(|e| format!("Legacy SSE connect failed: {e}"))?;
         let status = resp.status().as_u16();
         if status == 401 || status == 403 {
+            self.note_oauth_rejection(auth_key, lease, status);
             return Err(format!("Legacy SSE authorization required (HTTP {status})"));
         }
         if !resp.status().is_success() {
@@ -2202,21 +2207,52 @@ impl McpService {
         method: &str,
         params: Value,
     ) -> Result<Value, String> {
-        let endpoint = state
-            .sse_endpoint
-            .as_deref()
-            .or(state.base_url.as_deref())
-            .ok_or_else(|| "remote MCP endpoint missing".to_string())?;
+        self.send_remote_rpc(
+            &state.identity.server_id,
+            state.base_url.as_deref(),
+            state.sse_endpoint.as_deref(),
+            state.session_id.as_deref(),
+            &state.headers,
+            method,
+            params,
+        )
+        .await
+    }
+
+    async fn send_remote_rpc(
+        &self,
+        key: &str,
+        base: Option<&str>,
+        sse: Option<&str>,
+        session: Option<&str>,
+        headers: &HashMap<String, String>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
+        let base = base.ok_or("remote MCP endpoint missing")?;
+        let endpoint = sse.unwrap_or(base);
+        if endpoint != base
+            && url::Url::parse(base)
+                .map_err(|_| "invalid MCP base URL")?
+                .origin()
+                != url::Url::parse(endpoint)
+                    .map_err(|_| "invalid MCP endpoint")?
+                    .origin()
+        {
+            return Err("MCP SSE endpoint must match the server origin".into());
+        }
+        let mut headers = headers.clone();
+        let lease = self.authorize_remote(key, base, &mut headers).await?;
         let id = self.next_rpc_id.fetch_add(1, Ordering::SeqCst);
         let client = self.http_client(60);
         let mut req = client
             .post(endpoint)
             .header("Accept", "application/json, text/event-stream")
             .header("Content-Type", "application/json");
-        if let Some(sid) = &state.session_id {
+        if let Some(sid) = session {
             req = req.header("Mcp-Session-Id", sid);
         }
-        for (k, v) in &state.headers {
+        for (k, v) in &headers {
             req = req.header(k, v);
         }
         let resp = req
@@ -2225,7 +2261,8 @@ impl McpService {
             .await
             .map_err(|e| format!("MCP remote RPC `{method}` failed: {e}"))?;
         let status = resp.status();
-        if status.as_u16() == 202 {
+        self.note_oauth_rejection(key, lease.as_deref(), status.as_u16());
+        if status.as_u16() == 202 && method != "tools/call" {
             return Ok(Value::Null);
         }
         if !status.is_success() {
@@ -2274,7 +2311,7 @@ impl McpService {
         state: &RunningServerState,
         method: &str,
         list_key: &str,
-    ) -> Vec<Value> {
+    ) -> Result<Vec<Value>, String> {
         let mut items = Vec::new();
         let mut seen_cursors: HashSet<String> = HashSet::new();
         let mut cursor: Option<String> = None;
@@ -2283,8 +2320,16 @@ impl McpService {
                 Some(c) => json!({ "cursor": c }),
                 None => json!({}),
             };
-            let Ok(res) = self.remote_rpc(state, method, params).await else {
-                break;
+            let res = match self.remote_rpc(state, method, params).await {
+                Ok(value) => value,
+                Err(err)
+                    if err.ends_with(" HTTP 401")
+                        || err.starts_with("MCP authorization")
+                        || err.starts_with("MCP OAuth") =>
+                {
+                    return Err(err);
+                }
+                Err(_) => break,
             };
             if let Some(arr) = res.get(list_key).and_then(Value::as_array) {
                 items.extend(arr.iter().cloned());
@@ -2299,7 +2344,7 @@ impl McpService {
                 _ => break,
             }
         }
-        items
+        Ok(items)
     }
 
     #[cfg(test)]
@@ -3581,6 +3626,12 @@ impl McpService {
             .filter(|&secs| secs > 0)
             .map(|secs| now_ms() + secs * 1000);
         let mut stored_payload = json!({
+            "grantId": uuid::Uuid::new_v4().to_string(),
+            "baseUrl": cfg.get("baseUrl").and_then(Value::as_str).map(str::trim),
+            "tokenEndpoint": flow.token_endpoint,
+            "clientId": flow.client_id,
+            "clientSecret": flow.client_secret,
+            "resource": flow.resource,
             "accessToken": access_token,
             "tokenType": token_body
                 .get("token_type")
@@ -3665,9 +3716,6 @@ impl McpService {
 
     pub async fn logout_managed_server_auth(&self, plugin_id: &str, server_id: &str) -> Value {
         let auth_key = format!("plugin:{plugin_id}:{server_id}");
-        if let Ok(mut g) = self.memory_tokens.lock() {
-            g.remove(&auth_key);
-        }
         if let Ok(mut g) = self.auth_states.lock() {
             g.remove(&auth_key);
         }
@@ -3683,7 +3731,7 @@ impl McpService {
         if let Ok(mut g) = self.plugin_discovery_attempted.lock() {
             g.remove(server_id);
         }
-        let _ = self.delete_mcp_setting(&format!("oauth:{auth_key}"));
+        self.clear_server_token(&auth_key);
         let _ = self.delete_mcp_setting(&Self::plugin_tools_cache_key(plugin_id, server_id));
         let _ = self.stop_server(server_id).await;
         let cfg = self
@@ -4007,11 +4055,9 @@ impl McpService {
                 }
             }
         }
-        if !headers.keys().any(|k| k.eq_ignore_ascii_case("authorization")) {
-            if let Some(token) = self.load_server_token(&identity.server_id) {
-                headers.insert("Authorization".into(), format!("Bearer {token}"));
-            }
-        }
+        let lease = self
+            .authorize_remote(&identity.server_id, base_url, &mut headers)
+            .await?;
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(4))
             .timeout(Duration::from_secs(5))
@@ -4041,6 +4087,11 @@ impl McpService {
             .await
             .map_err(|e| format!("Remote MCP probe init failed: {e}"))?;
         if !init_resp.status().is_success() {
+            self.note_oauth_rejection(
+                &identity.server_id,
+                lease.as_deref(),
+                init_resp.status().as_u16(),
+            );
             return Err(format!(
                 "Remote MCP probe init HTTP {}",
                 init_resp.status().as_u16()
@@ -4078,6 +4129,14 @@ impl McpService {
                 .await
                 .map_err(|e| format!("Remote MCP probe tools/list failed: {e}"))?;
             if !resp.status().is_success() {
+                self.note_oauth_rejection(
+                    &identity.server_id,
+                    lease.as_deref(),
+                    resp.status().as_u16(),
+                );
+                if resp.status().as_u16() == 401 {
+                    return Err("MCP authorization required (HTTP 401)".into());
+                }
                 break;
             }
             let Ok(res) = read_rpc_http_response(resp, rpc_id).await else {
@@ -4417,6 +4476,7 @@ impl McpService {
                 NegotiatedProtocolEra::StreamableHttp | NegotiatedProtocolEra::LegacySse
             ) {
                 Some((
+                    state.identity.server_id.clone(),
                     state.sse_endpoint.clone(),
                     state.base_url.clone(),
                     state.session_id.clone(),
@@ -4443,41 +4503,18 @@ impl McpService {
                     .await
             }
             NegotiatedProtocolEra::StreamableHttp | NegotiatedProtocolEra::LegacySse => {
-                let (sse_ep, base_url, sid, headers) =
+                let (key, sse_ep, base_url, sid, headers) =
                     remote_clone.ok_or_else(|| "remote MCP endpoint missing".to_string())?;
-                let endpoint = sse_ep
-                    .as_deref()
-                    .or(base_url.as_deref())
-                    .ok_or_else(|| "remote MCP endpoint missing".to_string())?;
-                let id = self.next_rpc_id.fetch_add(1, Ordering::SeqCst);
-                let client = self.http_client(60);
-                let mut req = client
-                    .post(endpoint)
-                    .header("Accept", "application/json, text/event-stream")
-                    .header("Content-Type", "application/json");
-                if let Some(s) = &sid {
-                    req = req.header("Mcp-Session-Id", s);
-                }
-                for (k, v) in &headers {
-                    req = req.header(k, v);
-                }
-                let resp = req
-                    .json(&json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "method": "tools/call",
-                        "params": { "name": tool_name, "arguments": args }
-                    }))
-                    .send()
-                    .await
-                    .map_err(|e| format!("MCP remote RPC `tools/call` failed: {e}"))?;
-                if !resp.status().is_success() {
-                    return Err(format!(
-                        "MCP remote RPC `tools/call` HTTP {}",
-                        resp.status().as_u16()
-                    ));
-                }
-                read_rpc_http_response(resp, id).await
+                self.send_remote_rpc(
+                    &key,
+                    base_url.as_deref(),
+                    sse_ep.as_deref(),
+                    sid.as_deref(),
+                    &headers,
+                    "tools/call",
+                    json!({ "name": tool_name, "arguments": args }),
+                )
+                .await
             }
         }
     }
@@ -5088,7 +5125,38 @@ impl McpService {
         }
     }
 
+    fn clear_server_token(&self, server_id: &str) {
+        let mut pending = self
+            .oauth_refreshes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(grant) = self
+            .server_grant(server_id)
+            .and_then(|v| v["grantId"].as_str().map(str::to_owned))
+        {
+            pending.remove(&grant);
+        }
+        if let Ok(mut tokens) = self.memory_tokens.lock() {
+            tokens.remove(server_id);
+        }
+        let _ = self.delete_mcp_setting(&format!("oauth:{server_id}"));
+    }
+
     pub fn save_server_token(&self, server_id: &str, token: &str) -> Result<(), String> {
+        let mut pending = self
+            .oauth_refreshes
+            .lock()
+            .map_err(|_| "OAuth state unavailable")?;
+        if let Some(grant) = self
+            .server_grant(server_id)
+            .and_then(|v| v["grantId"].as_str().map(str::to_owned))
+        {
+            pending.remove(&grant);
+        }
+        self.store_token(server_id, token)
+    }
+
+    fn store_token(&self, server_id: &str, token: &str) -> Result<(), String> {
         if self.master_key.is_none() {
             if let Ok(mut g) = self.memory_tokens.lock() {
                 g.insert(server_id.to_string(), token.to_string());
@@ -5104,7 +5172,7 @@ impl McpService {
         self.save_server_token(server_id, &serialized)
     }
 
-    pub fn load_server_token(&self, server_id: &str) -> Option<String> {
+    fn server_grant(&self, server_id: &str) -> Option<Value> {
         if server_id.is_empty() {
             return None;
         }
@@ -5125,17 +5193,184 @@ impl McpService {
             return None;
         }
         if trimmed.starts_with('{') {
-            if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
-                return parsed
-                    .get("accessToken")
-                    .or_else(|| parsed.get("access_token"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from);
+            return serde_json::from_str(trimmed).ok();
+        }
+        Some(json!({"accessToken": trimmed}))
+    }
+
+    pub fn load_server_token(&self, server_id: &str) -> Option<String> {
+        let grant = self.server_grant(server_id)?;
+        Self::access_token(&grant).map(str::to_owned)
+    }
+
+    fn access_token(grant: &Value) -> Option<&str> {
+        grant
+            .get("accessToken")
+            .or_else(|| grant.get("access_token"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    fn note_oauth_rejection(&self, key: &str, lease: Option<&str>, status: u16) {
+        let Some(id) = lease.filter(|_| status == 401) else {
+            return;
+        };
+        if let Ok(mut pending) = self.oauth_refreshes.lock() {
+            if self.server_grant(key).is_some_and(|g| g["grantId"] == id) {
+                pending.entry(id.into()).or_default();
             }
         }
-        Some(trimmed.to_string())
+    }
+
+    async fn authorize_remote(
+        &self,
+        key: &str,
+        base: &str,
+        headers: &mut HashMap<String, String>,
+    ) -> Result<Option<String>, String> {
+        if headers
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("authorization"))
+        {
+            return Ok(None);
+        }
+        let (mut grant, refresh) = {
+            let mut pending = self
+                .oauth_refreshes
+                .lock()
+                .map_err(|_| "OAuth state unavailable")?;
+            let Some(grant) = self.server_grant(key) else {
+                return Ok(None);
+            };
+            if grant["baseUrl"].as_str().is_some_and(|url| url != base) {
+                return Err("MCP authorization does not match this server".into());
+            }
+            let refresh = grant["grantId"].as_str().and_then(|id| {
+                if grant["expiresAt"].as_i64().is_some_and(|at| at <= now_ms()) {
+                    pending.entry(id.into()).or_default();
+                }
+                pending.get(id).cloned()
+            });
+            (grant, refresh)
+        };
+        if let Some(refresh) = refresh {
+            let mut denied = refresh.lock().await;
+            let latest = self
+                .server_grant(key)
+                .ok_or("MCP authorization was revoked")?;
+            if latest["grantId"] != grant["grantId"] {
+                grant = latest;
+            } else {
+                if *denied {
+                    return Err("MCP authorization requires sign-in".into());
+                }
+                let updated = self.refresh_oauth_grant(grant.clone()).await;
+                // Logout or a new login while the token endpoint was in flight wins.
+                let mut pending = self
+                    .oauth_refreshes
+                    .lock()
+                    .map_err(|_| "OAuth state unavailable")?;
+                if !self
+                    .server_grant(key)
+                    .is_some_and(|g| g["grantId"] == grant["grantId"])
+                {
+                    return Err("MCP authorization changed during refresh".into());
+                }
+                let Some(updated) = updated? else {
+                    let msg = "MCP authorization requires sign-in";
+                    *denied = true;
+                    self.set_auth_error_state(key, msg);
+                    return Err(msg.into());
+                };
+                self.store_token(key, &updated.to_string())?;
+                if let Some(id) = grant["grantId"].as_str() {
+                    pending.remove(id);
+                }
+                grant = updated;
+            }
+        }
+        if grant["baseUrl"].as_str().is_some_and(|url| url != base) {
+            return Err("MCP authorization does not match this server".into());
+        }
+        let token = Self::access_token(&grant).ok_or("MCP authorization required")?;
+        headers.insert("Authorization".into(), format!("Bearer {token}"));
+        Ok(grant["grantId"].as_str().map(str::to_owned))
+    }
+
+    async fn refresh_oauth_grant(&self, mut grant: Value) -> Result<Option<Value>, String> {
+        let missing = "MCP authorization requires sign-in";
+        if grant["refreshToken"].as_str().is_none() {
+            return Ok(None);
+        }
+        let endpoint = grant["tokenEndpoint"]
+            .as_str()
+            .filter(|url| is_allowed_oauth_url(url))
+            .ok_or(missing)?;
+        let body = {
+            let mut form = url::form_urlencoded::Serializer::new(String::new());
+            form.append_pair("grant_type", "refresh_token");
+            form.append_pair(
+                "refresh_token",
+                grant["refreshToken"].as_str().ok_or(missing)?,
+            );
+            form.append_pair("client_id", grant["clientId"].as_str().ok_or(missing)?);
+            if let Some(secret) = grant["clientSecret"].as_str() {
+                form.append_pair("client_secret", secret);
+            }
+            if let Some(resource) = grant["resource"].as_str() {
+                form.append_pair("resource", resource);
+            }
+            form.finish()
+        };
+        let client = self
+            .ctx
+            .get()
+            .map_or_else(
+                || reqwest::Client::builder().timeout(Duration::from_secs(20)),
+                |ctx| ctx.http_client_builder(20),
+            )
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| "OAuth client unavailable")?;
+        let res = client
+            .post(endpoint)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .header("Accept", "application/json")
+            .body(body)
+            .send()
+            .await
+            .map_err(|_| "MCP OAuth refresh failed")?;
+        if matches!(res.status().as_u16(), 400 | 401 | 403) {
+            return Ok(None);
+        }
+        if !res.status().is_success() {
+            return Err(format!(
+                "MCP OAuth refresh failed (HTTP {})",
+                res.status().as_u16()
+            ));
+        }
+        let body: Value = res
+            .json()
+            .await
+            .map_err(|_| "Invalid MCP OAuth refresh response")?;
+        grant["accessToken"] = json!(Self::access_token(&body).ok_or(missing)?);
+        if let Some(rt) = body["refresh_token"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+        {
+            grant["refreshToken"] = json!(rt);
+        }
+        grant["updatedAt"] = json!(now_ms());
+        grant["expiresAt"] = json!(
+            body["expires_in"]
+                .as_i64()
+                .filter(|n| *n > 0)
+                .and_then(|n| n.checked_mul(1000))
+                .and_then(|ms| now_ms().checked_add(ms))
+        );
+        grant["grantId"] = json!(uuid::Uuid::new_v4().to_string());
+        Ok(Some(grant))
     }
 
     fn compute_auth_state(&self, server_id: &str, cfg: &Value) -> &'static str {
@@ -6467,9 +6702,6 @@ impl McpService {
                     Ok(None) => return Some(Err(format!("MCP server not found: {sid}"))),
                     Err(e) => return Some(Err(e)),
                 };
-                if let Ok(mut g) = self.memory_tokens.lock() {
-                    g.remove(sid);
-                }
                 if let Ok(mut g) = self.auth_states.lock() {
                     g.remove(sid);
                 }
@@ -6479,7 +6711,7 @@ impl McpService {
                 if let Ok(mut g) = self.pending_oauth_flows.lock() {
                     g.remove(sid);
                 }
-                let _ = self.delete_mcp_setting(&format!("oauth:{sid}"));
+                self.clear_server_token(sid);
                 let status = self.build_server_auth_status(&sname, sid, &cfg, None);
                 self.emit(
                     "mcp.server.auth.changed",
@@ -9586,6 +9818,144 @@ mod tests {
         );
 
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn remote_mcp_rejected_grants_refresh_once_without_replaying_tools() {
+        use axum::{
+            Json, Router,
+            http::{HeaderMap, StatusCode},
+            routing::{get, post},
+        };
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let rpc_count = calls.clone();
+        let token_count = refreshes.clone();
+        let app = Router::new()
+            .route(
+                "/mcp",
+                get(|| async { StatusCode::UNAUTHORIZED }).post(
+                    move |headers: HeaderMap, Json(body): Json<Value>| {
+                        let calls = rpc_count.clone();
+                        async move {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                            let ok = headers["authorization"] == "Bearer rotated";
+                            let status = if ok {
+                                StatusCode::OK
+                            } else {
+                                StatusCode::UNAUTHORIZED
+                            };
+                            (status, Json(json!({"id":body["id"],"result":{"ok":ok}})))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/token",
+                post(move |form: String| {
+                    let refreshes = token_count.clone();
+                    async move {
+                        assert!(form.contains("grant_type=refresh_token"));
+                        refreshes.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        if form.contains("refresh_token=expired") {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({"error":"invalid_grant"})),
+                            );
+                        }
+                        (
+                            StatusCode::OK,
+                            Json(json!({"access_token":"rotated","refresh_token":"next"})),
+                        )
+                    }
+                }),
+            );
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let (_db, _handle, mcp) = build_test_mcp(tmp.path());
+        let mut grant = json!({
+            "baseUrl":base,"grantId":"first","clientId":"test","accessToken":"old",
+            "refreshToken":"valid","tokenEndpoint":base.replace("/mcp","/token")
+        });
+        mcp.save_server_oauth_tokens("a", &grant).unwrap();
+        let headers = HashMap::new();
+        let call = || {
+            mcp.send_remote_rpc(
+                "a",
+                Some(&base),
+                None,
+                None,
+                &headers,
+                "tools/call",
+                json!({}),
+            )
+        };
+        assert!(call().await.unwrap_err().contains("401"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(refreshes.load(Ordering::SeqCst), 0);
+        let (a, b) = tokio::join!(call(), call());
+        assert_eq!(a.unwrap()["ok"], true);
+        assert_eq!(b.unwrap()["ok"], true);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(refreshes.load(Ordering::SeqCst), 1);
+        assert_eq!(mcp.server_grant("a").unwrap()["refreshToken"], "next");
+
+        mcp.note_oauth_rejection("a", Some("first"), 401);
+        let static_headers = HashMap::from([("authorization".into(), "Bearer static".into())]);
+        assert!(
+            mcp.send_remote_rpc(
+                "a",
+                Some(&base),
+                None,
+                None,
+                &static_headers,
+                "tools/call",
+                json!({})
+            )
+            .await
+            .is_err()
+        );
+        assert!(call().await.is_ok());
+        assert_eq!(refreshes.load(Ordering::SeqCst), 1);
+
+        grant["grantId"] = json!("second");
+        grant["refreshToken"] = json!("expired");
+        mcp.save_server_oauth_tokens("a", &grant).unwrap();
+        assert!(
+            mcp.probe_legacy_sse(&base, &headers, "a", Some("second"))
+                .await
+                .is_err()
+        );
+        for _ in 0..2 {
+            assert!(call().await.unwrap_err().contains("sign-in"));
+        }
+        assert_eq!(refreshes.load(Ordering::SeqCst), 2);
+
+        grant["grantId"] = json!("third");
+        grant["refreshToken"] = json!("valid");
+        grant["expiresAt"] = json!(1);
+        mcp.save_server_oauth_tokens("a", &grant).unwrap();
+        let logout = async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while refreshes.load(Ordering::SeqCst) < 3 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            mcp.clear_server_token("a");
+        };
+        let (result, ()) = tokio::join!(call(), logout);
+        assert!(result.is_err());
+        assert!(mcp.load_server_token("a").is_none());
+        task.abort();
     }
 
     #[tokio::test]
