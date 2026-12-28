@@ -644,29 +644,109 @@ impl SqliteKnowledgeDb {
         Ok(())
     }
 
-    pub fn insert_chunks(&self, chunks: &[KnowledgeChunkRecord]) -> Result<(), String> {
+    /// Publish the file and all of its search data together, after embedding has finished.
+    pub fn replace_file_index(
+        &self,
+        file: &KnowledgeFileRecord,
+        chunks: &[KnowledgeChunkRecord],
+        vectors: &[Vec<f32>],
+    ) -> Result<(), String> {
+        if chunks.is_empty()
+            || chunks.iter().any(|c| c.file_id != file.id)
+            || (file.status == "completed" && vectors.len() != chunks.len())
+            || (file.status != "completed" && !vectors.is_empty())
+        {
+            return Err("Incomplete knowledge file index".into());
+        }
         let mut conn = self.conn.lock().map_err(|_| "knowledge db lock poisoned")?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        {
-            let mut stmt = tx
-                .prepare(
-                    "INSERT OR REPLACE INTO chunk (id, file_id, content, metadata, status, error)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        let changed = tx.execute(
+            "UPDATE file SET name=?2,path=?3,mime_type=?4,status=?5,uploaded_at=?6,metadata=?7 WHERE id=?1",
+            params![
+                file.id, file.name, file.path, file.mime_type,
+                file.status, file.uploaded_at, file.metadata.to_string()
+            ]
+        ).map_err(|e|e.to_string())?;
+        if changed != 1 {
+            return Err("Knowledge file was removed during indexing".into());
+        }
+        tx.execute("DELETE FROM vector WHERE file_id=?1", [&file.id])
+            .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM chunk WHERE file_id=?1", [&file.id])
+            .map_err(|e| e.to_string())?;
+        Self::write_chunks(&tx, chunks)?;
+        if let Some(first) = vectors.first() {
+            let dim = first.len();
+            if dim == 0
+                || vectors
+                    .iter()
+                    .any(|v| v.len() != dim || v.iter().any(|n| !n.is_finite()))
+            {
+                return Err("Invalid knowledge embeddings".into());
+            }
+            let incompatible: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM vector WHERE length(embedding) != ?1)",
+                    [dim as i64 * 4],
+                    |r| r.get(0),
                 )
                 .map_err(|e| e.to_string())?;
-            for c in chunks {
-                stmt.execute(params![
-                    c.id,
-                    c.file_id,
-                    c.content,
-                    c.metadata.to_string(),
-                    c.status,
-                    c.error
-                ])
+            if incompatible {
+                return Err("Embedding size differs from the existing knowledge base".into());
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO metadata (key, value) VALUES ('dimensions', ?1)",
+                [dim.to_string()],
+            )
+            .map_err(|e| e.to_string())?;
+            let mut insert = tx
+                .prepare(
+                    "INSERT INTO vector (id,file_id,chunk_id,content,metadata,embedding)
+                 VALUES (?1,?2,?3,?4,?5,?6)",
+                )
                 .map_err(|e| e.to_string())?;
+            for (chunk, vector) in chunks.iter().zip(vectors) {
+                insert
+                    .execute(params![
+                        format!("vec-{}", chunk.id),
+                        file.id,
+                        chunk.id,
+                        chunk.content,
+                        chunk.metadata.to_string(),
+                        encode_f32_blob(vector)
+                    ])
+                    .map_err(|e| e.to_string())?;
             }
         }
         tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub fn insert_chunks(&self, chunks: &[KnowledgeChunkRecord]) -> Result<(), String> {
+        let mut conn = self.conn.lock().map_err(|_| "knowledge db lock poisoned")?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        Self::write_chunks(&tx, chunks)?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    fn write_chunks(tx: &Connection, chunks: &[KnowledgeChunkRecord]) -> Result<(), String> {
+        let mut stmt = tx
+            .prepare(
+                "INSERT OR REPLACE INTO chunk (id, file_id, content, metadata, status, error)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )
+            .map_err(|e| e.to_string())?;
+        for c in chunks {
+            stmt.execute(params![
+                c.id,
+                c.file_id,
+                c.content,
+                c.metadata.to_string(),
+                c.status,
+                c.error
+            ])
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     pub fn update_chunk_status(
@@ -1133,6 +1213,25 @@ mod tests {
         assert_eq!(hits_before[0]["metadata"]["from"], "spec.md");
         assert_eq!(hits_before[0]["metadata"]["filePath"], "/tmp/spec.md");
         assert_eq!(hits_before[0]["metadata"]["content"], "SQLCipher vector cascade");
+
+        // A rejected replacement must roll back the metadata, chunks and vectors together.
+        let mut replacement = db.get_file("f1").unwrap().unwrap();
+        replacement.name = "replacement.md".into();
+        let mut chunks = db.query_chunks(Some("f1"), None).unwrap();
+        chunks[0].content = "New content".into();
+        assert!(
+            db.replace_file_index(&replacement, &chunks, &[vec![f32::NAN]])
+                .is_err()
+        );
+        assert_eq!(db.get_file("f1").unwrap().unwrap().name, "spec.md");
+        assert_eq!(
+            db.query_chunks(Some("f1"), None).unwrap()[0].content,
+            "SQLCipher vector cascade"
+        );
+        assert_eq!(
+            db.similarity_query(&[1.0, 0.0, 0.0, 0.0], 5, None).unwrap(),
+            hits_before
+        );
 
         db.delete_file("f1").unwrap();
         assert!(db.list_files().unwrap().is_empty());

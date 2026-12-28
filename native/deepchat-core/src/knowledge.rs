@@ -42,6 +42,19 @@ impl Default for ResolvedKbConfig {
     }
 }
 
+struct ActiveImport<'a> {
+    tasks: &'a Mutex<HashSet<(String, String)>>,
+    key: (String, String),
+}
+
+impl Drop for ActiveImport<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut tasks) = self.tasks.lock() {
+            tasks.remove(&self.key);
+        }
+    }
+}
+
 pub struct KnowledgeService {
     storage: Arc<StorageRuntime>,
     llm: Arc<NativeLlmEngine>,
@@ -232,6 +245,8 @@ impl KnowledgeService {
     ) -> Result<Value, String> {
         let store = self.get_or_open_store(kb_id)?;
         let cfg = self.resolve_kb_config(kb_id);
+        let previous = store.get_file(file_id)?;
+        let replacing = previous.as_ref().is_some_and(|f| f.status == "completed");
         let doc = extract_document(file_path)?;
         let meta = std::fs::metadata(file_path).map_err(|e| e.to_string())?;
         let name = file_path
@@ -258,6 +273,11 @@ impl KnowledgeService {
         };
         // Empty documents have no embedding task that could transition them out of the queue.
         if chunks.is_empty() {
+            if replacing {
+                return Err(
+                    "No indexable text found. The previous index is still available.".into(),
+                );
+            }
             file_record.status = "error".into();
             file_record.metadata["errorReason"] = json!(
                 "No indexable text found. Check the file format or run OCR on scans, then retry."
@@ -266,147 +286,79 @@ impl KnowledgeService {
             self.emit_file_updated(&file_record);
             return Ok(json!({ "data": format_file_message(&file_record) }));
         }
-        store.upsert_file(&file_record)?;
-        self.emit_file_updated(&file_record);
+        let key = (kb_id.to_owned(), file_id.to_owned());
+        if !self
+            .active_tasks
+            .lock()
+            .map_err(|_| "Knowledge tasks lock poisoned")?
+            .insert(key.clone())
+        {
+            return Err("This file is already being indexed".into());
+        }
+        let _task = ActiveImport {
+            tasks: &self.active_tasks,
+            key,
+        };
+        if !replacing {
+            store.upsert_file(&file_record)?;
+            self.emit_file_updated(&file_record);
+        }
         self.emit_file_progress(file_id, 0, 0, total_chunks);
 
-        if let Ok(mut active) = self.active_tasks.lock() {
-            active.insert((kb_id.to_string(), file_id.to_string()));
-        }
-
-        // Check if KB is paused before embedding
-        if self.is_paused(kb_id) {
-            let paused_chunks: Vec<KnowledgeChunkRecord> = chunks
-                .iter()
-                .enumerate()
-                .map(|(idx, text)| KnowledgeChunkRecord {
-                    id: format!("{file_id}-c{idx}"),
-                    file_id: file_id.to_string(),
-                    content: text.clone(),
-                    metadata: json!({
-                        "from": name,
-                        "filePath": file_path_str,
-                        "fileName": name,
-                        "chunkIndex": idx,
-                        "source": file_path_str,
-                    }),
-                    status: "paused".into(),
-                    error: None,
-                })
-                .collect();
-            let _ = store.insert_chunks(&paused_chunks);
-            file_record.status = "paused".into();
-            let _ = store.upsert_file(&file_record);
-            self.emit_file_updated(&file_record);
-            if let Ok(mut active) = self.active_tasks.lock() {
-                active.remove(&(kb_id.to_string(), file_id.to_string()));
-            }
-            return Ok(json!({ "data": format_file_message(&file_record) }));
-        }
-
-        let mut completed_count = 0usize;
-        let mut paused_midway = false;
-        let mut recorded_dim: Option<usize> = None;
-
-        for (batch_idx, batch) in chunks.chunks(EMBED_BATCH_SIZE).enumerate() {
+        // Keep the published index readable while the replacement is being prepared.
+        // No database locks or transactions span the provider request.
+        let mut vectors = Vec::new();
+        for batch in chunks.chunks(EMBED_BATCH_SIZE) {
             if self.is_paused(kb_id) {
-                paused_midway = true;
-                // Persist remaining chunks as paused
-                let start_idx = batch_idx * EMBED_BATCH_SIZE;
-                let remaining: Vec<KnowledgeChunkRecord> = chunks[start_idx..]
-                    .iter()
-                    .enumerate()
-                    .map(|(off, text)| {
-                        let idx = start_idx + off;
-                        KnowledgeChunkRecord {
-                            id: format!("{file_id}-c{idx}"),
-                            file_id: file_id.to_string(),
-                            content: text.clone(),
-                            metadata: json!({
-                                "from": name,
-                                "filePath": file_path_str,
-                                "fileName": name,
-                                "chunkIndex": idx,
-                                "source": file_path_str,
-                            }),
-                            status: "paused".into(),
-                            error: None,
-                        }
-                    })
-                    .collect();
-                let _ = store.insert_chunks(&remaining);
                 break;
             }
-
-            let batch_vec: Vec<String> = batch.to_vec();
             let embeddings = self
                 .llm
                 .embed_texts(
                     cfg.embedding_provider_id.as_deref(),
                     cfg.embedding_model_id.as_deref(),
-                    &batch_vec,
+                    batch,
                     cfg.dimensions,
                 )
                 .await;
+            vectors.extend(embeddings);
+            self.emit_file_progress(file_id, vectors.len(), 0, total_chunks);
+        }
 
-            let base_idx = batch_idx * EMBED_BATCH_SIZE;
-            let mut chunk_records = Vec::with_capacity(batch.len());
-            let mut vector_records = Vec::with_capacity(batch.len());
-            for (off, (chunk_text, emb)) in batch.iter().zip(embeddings.iter()).enumerate() {
-                if recorded_dim.is_none() && !emb.is_empty() {
-                    recorded_dim = Some(emb.len());
-                }
-                let idx = base_idx + off;
-                let chunk_id = format!("{file_id}-c{idx}");
-                let meta_json = json!({
-                    "from": name,
-                    "filePath": file_path_str,
-                    "content": chunk_text,
-                    "fileName": name,
-                    "chunkIndex": idx,
-                    "source": file_path_str,
-                });
-                chunk_records.push(KnowledgeChunkRecord {
-                    id: chunk_id.clone(),
-                    file_id: file_id.to_string(),
-                    content: chunk_text.clone(),
-                    metadata: meta_json.clone(),
-                    status: "completed".into(),
-                    error: None,
-                });
-                vector_records.push(json!({
-                    "id": format!("vec-{chunk_id}"),
-                    "fileId": file_id,
-                    "chunkId": chunk_id,
-                    "content": chunk_text,
-                    "metadata": meta_json,
-                    "embedding": emb,
-                }));
+        let paused = self.is_paused(kb_id);
+        if paused && replacing {
+            return Err("Indexing is paused. Resume the knowledge base and retry. The previous index is still available.".into());
+        }
+        if paused {
+            vectors.clear();
+        }
+        file_record.status = if paused { "paused" } else { "completed" }.into();
+        let records: Vec<_> = chunks
+            .into_iter()
+            .enumerate()
+            .map(|(idx, text)| KnowledgeChunkRecord {
+                id: format!("{file_id}-c{idx}"),
+                file_id: file_id.to_owned(),
+                metadata: json!({
+                    "from": name, "filePath": file_path_str, "content":text,
+                    "fileName":name, "chunkIndex":idx, "source":file_path_str,
+                }),
+                content: text,
+                status: file_record.status.clone(),
+                error: None,
+            })
+            .collect();
+        if let Err(reason) = store.replace_file_index(&file_record, &records, &vectors) {
+            if !replacing && store.get_file(file_id)?.is_some() {
+                file_record.status = "error".into();
+                file_record.metadata["errorReason"] = json!(reason);
+                store.upsert_file(&file_record)?;
+                self.emit_file_updated(&file_record);
             }
-            store.insert_chunks(&chunk_records)?;
-            store.insert_vectors(&vector_records)?;
-            completed_count += batch.len();
-            self.emit_file_progress(file_id, completed_count, 0, total_chunks);
+            return Err(reason);
         }
-
-        if let Some(dim) = recorded_dim {
-            let _ = store.set_dimensions(dim);
-        }
-
-        file_record.status = if paused_midway {
-            "paused".into()
-        } else {
-            "completed".into()
-        };
-        store.upsert_file(&file_record)?;
         self.emit_file_updated(&file_record);
-        if let Ok(mut active) = self.active_tasks.lock() {
-            active.remove(&(kb_id.to_string(), file_id.to_string()));
-        }
-
-        Ok(json!({
-            "data": format_file_message(&file_record)
-        }))
+        Ok(json!({"data": format_file_message(&file_record)}))
     }
 
     pub async fn query(&self, kb_id: &str, query: &str, top_k: usize) -> Result<Vec<Value>, String> {
@@ -551,9 +503,6 @@ impl KnowledgeService {
                     .and_then(|s| s.get_file(fid).ok().flatten().map(|f| f.path));
                 Some(match maybe_path {
                     Some(p) => {
-                        if let Ok(s) = self.get_or_open_store(kb_id) {
-                            let _ = s.delete_file(fid);
-                        }
                         match self.index_file_with_id(kb_id, Path::new(&p), fid).await {
                             Ok(r) => Ok(json!({ "result": r })),
                             Err(e) => Ok(json!({ "result": { "error": e } })),
@@ -601,25 +550,46 @@ impl KnowledgeService {
                 if let Ok(mut g) = self.paused_kbs.lock() {
                     g.remove(kb_id);
                 }
-                let to_resume: Vec<(String, String)> = match self.get_or_open_store(kb_id) {
-                    Ok(store) => {
-                        let _ = store.resume_all_paused();
-                        store
-                            .list_files()
-                            .unwrap_or_default()
-                            .into_iter()
-                            .filter(|f| f.status == "pending" || f.status == "paused")
-                            .map(|f| (f.id, f.path))
-                            .collect()
-                    }
-                    Err(_) => Vec::new(),
+                let store = match self.get_or_open_store(kb_id) {
+                    Ok(s) => s,
+                    Err(e) => return Some(Err(e)),
                 };
-                for (fid, fpath) in to_resume {
-                    if Path::new(&fpath).is_file() {
-                        if let Ok(store) = self.get_or_open_store(kb_id) {
-                            let _ = store.delete_file(&fid);
+                let files = match store.list_files() {
+                    Ok(files) => files,
+                    Err(e) => return Some(Err(e)),
+                };
+                for mut file in files
+                    .into_iter()
+                    .filter(|f| matches!(f.status.as_str(), "pending" | "paused"))
+                {
+                    if self.is_paused(kb_id) {
+                        break;
+                    }
+                    if self
+                        .active_tasks
+                        .lock()
+                        .unwrap()
+                        .contains(&(kb_id.to_owned(), file.id.clone()))
+                    {
+                        continue;
+                    }
+                    if let Err(reason) = self
+                        .index_file_with_id(kb_id, Path::new(&file.path), &file.id)
+                        .await
+                        && store
+                            .get_file(&file.id)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|f| matches!(f.status.as_str(), "pending" | "paused"))
+                    {
+                        file.status = "error".into();
+                        file.metadata["errorReason"] = json!(format!(
+                            "Cannot resume indexing. Check or restore the source file and retry. {reason}"
+                        ));
+                        if let Err(e) = store.upsert_file(&file) {
+                            return Some(Err(e));
                         }
-                        let _ = self.index_file_with_id(kb_id, Path::new(&fpath), &fid).await;
+                        self.emit_file_updated(&file);
                     }
                 }
                 Some(Ok(json!({ "resumed": true })))
@@ -718,6 +688,108 @@ mod tests {
             "{pdf}{xref}trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
             pdf.len()
         )
+    }
+
+    #[tokio::test]
+    async fn moved_sources_preserve_search_results_and_resume_with_a_recoverable_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, events) = crate::tests::make_test_core(dir.path());
+        let kb = json!({"knowledgeBaseId":"moved"});
+        let search = json!({"knowledgeBaseId":"moved","query":"Original"});
+        for paused in [false, true] {
+            let path = dir
+                .path()
+                .join(if paused { "paused.txt" } else { "indexed.txt" });
+            std::fs::write(&path, "Original").unwrap();
+            if paused {
+                core.handle_route("knowledge.pauseAllRunningTasks", &kb, 1)
+                    .await
+                    .unwrap();
+            }
+            let add = core
+                .handle_route(
+                    "knowledge.addFile",
+                    &json!({"knowledgeBaseId":"moved","filePath":path}),
+                    1,
+                )
+                .await
+                .unwrap();
+            let original = &add["result"]["data"];
+            assert_eq!(
+                original["status"],
+                if paused { "paused" } else { "completed" }
+            );
+            let retry = json!({"knowledgeBaseId":"moved","fileId":original["id"]});
+            let moved = path.with_extension("moved");
+            std::fs::rename(&path, &moved).unwrap();
+            if paused {
+                core.handle_route("knowledge.resumeAllPausedTasks", &kb, 1)
+                    .await
+                    .unwrap();
+                let listed = core
+                    .handle_route("knowledge.listFiles", &kb, 1)
+                    .await
+                    .unwrap();
+                let failed = listed["files"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|f| f["id"] == original["id"])
+                    .unwrap();
+                assert_eq!(failed["status"], "error");
+                assert!(
+                    failed["metadata"]["errorReason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("restore")
+                );
+                assert!(
+                    events
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|(name, v)| name == "knowledge.file.updated"
+                            && v["id"] == original["id"]
+                            && v["status"] == "error")
+                );
+            } else {
+                for missing in [true, false] {
+                    if !missing {
+                        std::fs::write(&path, "  ").unwrap();
+                    }
+                    let failed = core
+                        .handle_route("knowledge.reAddFile", &retry, 1)
+                        .await
+                        .unwrap();
+                    assert!(failed["result"]["error"].is_string());
+                    let listed = core
+                        .handle_route("knowledge.listFiles", &kb, 1)
+                        .await
+                        .unwrap();
+                    assert_eq!(listed["files"], json!([original]));
+                    let hits = core
+                        .handle_route("knowledge.similarityQuery", &search, 1)
+                        .await
+                        .unwrap();
+                    assert_eq!(hits["results"][0]["content"], "Original");
+                }
+            }
+            std::fs::write(&path, "Restored").unwrap();
+            let replaced = core
+                .handle_route("knowledge.reAddFile", &retry, 1)
+                .await
+                .unwrap();
+            assert_eq!(replaced["result"]["data"]["id"], original["id"]);
+            assert_eq!(replaced["result"]["data"]["status"], "completed");
+            let hits = core
+                .handle_route("knowledge.similarityQuery", &search, 1)
+                .await
+                .unwrap();
+            let results = hits["results"].as_array().unwrap();
+            assert_eq!(results.len(), if paused { 2 } else { 1 });
+            assert!(results.iter().all(|hit| hit["content"] == "Restored"));
+            assert!(core.knowledge.active_tasks.lock().unwrap().is_empty());
+        }
     }
 
     #[tokio::test]
