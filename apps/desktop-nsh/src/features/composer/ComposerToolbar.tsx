@@ -116,34 +116,39 @@ const labels=${labels};
 recBtn.textContent=labels.start;
 cancelBtn.textContent=labels.cancel;
 function post(obj){try{window.nsh&&window.nsh.postMessage(JSON.stringify(obj))}catch{}}
+function releaseStream(){stream?.getTracks().forEach(t=>t.stop());stream=null;}
+window.addEventListener('pagehide',()=>{cancelled=true;releaseStream()});
 recBtn.onclick=async()=>{
-  if(recorder&&recorder.state==='recording'){recorder.stop();return;}
+  if(recorder&&recorder.state==='recording'){recBtn.disabled=true;recorder.stop();return;}
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
     statusEl.textContent=labels.unsupported;
     post({type:'error',code:'unsupported',message:labels.unsupported});
     return;
   }
   try{
-    cancelled=false;chunks=[];
+    recBtn.disabled=true;cancelled=false;chunks=[];
     stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    if(cancelled){releaseStream();return;}
     const mime=MediaRecorder.isTypeSupported('audio/webm')?'audio/webm':'audio/mp4';
     recorder=new MediaRecorder(stream,{mimeType:mime});
     recorder.ondataavailable=e=>{if(e.data&&e.data.size>0)chunks.push(e.data)};
     recorder.onstop=async()=>{
-      stream.getTracks().forEach(t=>t.stop());
+      releaseStream();
       recBtn.textContent=labels.start;recBtn.className='primary';cancelBtn.style.display='none';
-      if(cancelled||chunks.length===0){statusEl.textContent=labels.cancelled;return;}
+      if(cancelled||chunks.length===0){recBtn.disabled=false;statusEl.textContent=labels.cancelled;return;}
       statusEl.textContent=labels.loading;
       const blob=new Blob(chunks,{type:mime});
       const buf=await blob.arrayBuffer();
       const bytes=new Uint8Array(buf);let bin='';
       for(let i=0;i<bytes.length;i+=32768)bin+=String.fromCharCode(...bytes.subarray(i,i+32768));
-      post({type:'audio',mimeType:mime,base64:btoa(bin),filename:mime.includes('webm')?'voice.webm':'voice.m4a'});
+      recBtn.disabled=false;
+      if(!cancelled)post({type:'audio',mimeType:mime,base64:btoa(bin),filename:mime.includes('webm')?'voice.webm':'voice.m4a'});
     };
-    recorder.start();
+    recorder.start();recBtn.disabled=false;
     recBtn.textContent=labels.stop;recBtn.className='danger';cancelBtn.style.display='inline-block';
     statusEl.textContent=labels.recording;
   }catch(err){
+    releaseStream();recBtn.disabled=false;
     const name=(err&&err.name)||'error';
     statusEl.textContent=labels.denied;
     post({type:'error',code:name==='NotAllowedError'?'not-allowed':'audio-capture',message:String(err&&err.message||name)});
@@ -403,6 +408,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
   }
 
   const transcribePayload = async (base64: string, mimeType: string, filename: string) => {
+    if (voiceTranscribing()) return
     const providerId = selectedProviderId()
     const modelId = selectedModelId()
     if (!providerId || !modelId || coreStatus().state !== 'ready') {
@@ -892,6 +898,9 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                   <Spinner size={12} color={token('primary')} />
                 </If>
               </View>
+              <Text class="text-xs text-muted-foreground">
+                {tr('settings.model.modelConfig.speechRecognition.description')}
+              </Text>
               <If when={voiceSandboxInfo()}>
                 {(info) => (
                   <WebView

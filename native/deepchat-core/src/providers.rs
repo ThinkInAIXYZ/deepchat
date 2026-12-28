@@ -5864,12 +5864,13 @@ impl ProviderCatalogService {
                 let name = model.get("name").and_then(Value::as_str).unwrap_or(&mid).to_string();
                 let now = now_ms();
                 Some(with_main_db(&self.storage, &self.main_db_handle, |conn| {
+                    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
                     if let Some(orig) = input.get("originalModelId").and_then(Value::as_str) {
                         if orig != mid {
-                            let _ = conn.execute(
+                            tx.execute(
                                 "DELETE FROM provider_models WHERE provider_id = ?1 AND model_id = ?2 AND source = 'custom'",
                                 params![pid, orig],
-                            );
+                            ).map_err(|e| e.to_string())?;
                         }
                     }
                     let mut saved = model.clone();
@@ -5878,7 +5879,7 @@ impl ProviderCatalogService {
                         m.insert("group".into(), json!("custom"));
                         m.insert("isCustom".into(), json!(true));
                     }
-                    conn.execute(
+                    tx.execute(
                         "INSERT INTO provider_models (provider_id, model_id, source, name, group_name, sort_order, model_json, created_at, updated_at)
                          VALUES (?1, ?2, 'custom', ?3, 'custom', 0, ?4, ?5, ?5)
                          ON CONFLICT(provider_id, model_id, source) DO UPDATE SET
@@ -5889,14 +5890,15 @@ impl ProviderCatalogService {
                     if let Some(cfg) = input.get("config") {
                         let ck = format!("{pid}::{mid}");
                         let envelope = json!({ "id": mid, "providerId": pid, "config": cfg, "source": "user" });
-                        let _ = conn.execute(
+                        tx.execute(
                             "INSERT INTO model_configs (cache_key, provider_id, model_id, source, config_json, created_at, updated_at)
                              VALUES (?1, ?2, ?3, 'user', ?4, ?5, ?5)
                              ON CONFLICT(cache_key) DO UPDATE SET config_json = excluded.config_json, updated_at = excluded.updated_at",
                             params![ck, pid, mid, envelope.to_string(), now],
-                        );
+                        ).map_err(|e| e.to_string())?;
                     }
-                    self.ctx.emit("models.changed", json!({ "providerId": pid }));
+                    tx.commit().map_err(|e| e.to_string())?;
+                    self.ctx.emit("models.changed", json!({ "reason": "custom-models", "version": now, "providerId": pid }));
                     Ok(json!({ "model": saved }))
                 }))
             }
@@ -5982,7 +5984,7 @@ impl ProviderCatalogService {
                     .map_err(|e| e.to_string())?;
                     self.ctx.emit(
                         "models.config.changed",
-                        json!({ "providerId": pid, "modelId": mid, "config": cfg }),
+                        json!({ "changeType": "updated", "version": now, "providerId": pid, "modelId": mid, "config": cfg }),
                     );
                     let mut out_cfg = cfg;
                     if is_public {
@@ -6105,7 +6107,6 @@ impl ProviderCatalogService {
                     "capabilities": self.build_full_model_capabilities_json(pid, mid)
                 })))
             }
-            "models.transcribeAudio" => Some(Err("Audio transcription requires an audio-capable provider endpoint".into())),
             _ => None,
         }
     }

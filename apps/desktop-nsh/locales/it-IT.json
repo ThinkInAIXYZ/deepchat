@@ -3946,7 +3946,7 @@
         "resetToDefault": "Ripristina predefinito",
         "saveConfig": "Salva configurazione",
         "speechRecognition": {
-          "description": "Controlla se questo modello consente input vocale convertito in testo tramite riconoscimento vocale locale.",
+          "description": "L’audio viene inviato al fornitore selezionato per la trascrizione.",
           "label": "Riconoscimento vocale"
         },
         "temperature": {

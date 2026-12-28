@@ -3946,7 +3946,7 @@
         "resetToDefault": "Gendan standard",
         "saveConfig": "Gem konfiguration",
         "speechRecognition": {
-          "description": "Styrer om denne model tillader stemmeinput med lokal tale-til-tekst.",
+          "description": "Lyden sendes til den valgte udbyder for at blive transskriberet.",
           "label": "Stemmegenkendelse"
         },
         "temperature": {

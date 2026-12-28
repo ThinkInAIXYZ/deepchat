@@ -605,7 +605,7 @@
       "editTitle": "Edit Model Configuration - {name}",
       "speechRecognition": {
         "label": "音声認識",
-        "description": "このモデルでローカル音声認識によるテキスト入力を許可するかどうかを制御します。"
+        "description": "文字起こしのため、音声は選択したプロバイダーに送信されます。"
       },
       "functionCall": {
         "description": "モデルが機能コールをネイティブにサポートするかどうか（このオプションをオフにした後、DeepChatは機能コールを自動的にシミュレートします）",

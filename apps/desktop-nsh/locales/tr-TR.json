@@ -3946,7 +3946,7 @@
         "resetToDefault": "Varsayılana sıfırla",
         "saveConfig": "Yapılandırmayı kaydet",
         "speechRecognition": {
-          "description": "Bu modelin yerel konuşmayı metne dönüştürmeyle ses girişine izin verip vermediğini kontrol eder.",
+          "description": "Ses, yazıya dönüştürülmek üzere seçilen sağlayıcıya gönderilir.",
           "label": "Konuşma Tanıma"
         },
         "temperature": {

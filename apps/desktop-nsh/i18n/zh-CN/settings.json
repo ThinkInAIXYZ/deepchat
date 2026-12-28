@@ -995,7 +995,7 @@
       },
       "speechRecognition": {
         "label": "语音识别",
-        "description": "控制此模型是否允许通过本地语音识别转成文字输入。"
+        "description": "音频将发送给所选服务商转写成文字。"
       },
       "functionCall": {
         "label": "函数调用",

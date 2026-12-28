@@ -979,7 +979,7 @@
       "editTitle": "Edytuj konfigurację modelu — {name}",
       "speechRecognition": {
         "label": "Rozpoznawanie mowy",
-        "description": "Określa, czy ten model umożliwia wprowadzanie głosowe z lokalną transkrypcją mowy na tekst."
+        "description": "Dźwięk jest wysyłany do wybranego dostawcy w celu transkrypcji."
       },
       "functionCall": {
         "description": "Czy model natywnie obsługuje wywołania funkcji (DeepChat będzie automatycznie symulował wywołania funkcji po wyłączeniu tej opcji)",

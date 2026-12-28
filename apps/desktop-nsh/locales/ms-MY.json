@@ -3946,7 +3946,7 @@
         "resetToDefault": "set semula kepada lalai",
         "saveConfig": "Simpan konfigurasi",
         "speechRecognition": {
-          "description": "Mengawal sama ada model ini membenarkan penukaran kepada input teks melalui pengecaman pertuturan asli.",
+          "description": "Audio dihantar kepada penyedia yang dipilih untuk transkripsi.",
           "label": "pengecaman pertuturan"
         },
         "temperature": {

@@ -995,7 +995,7 @@
       },
       "speechRecognition": {
         "label": "Spracherkennung",
-        "description": "Steuert, ob dieses Modell lokale Spracherkennung in Texteingabe erlaubt."
+        "description": "Die Audiodaten werden zur Transkription an den ausgewählten Anbieter gesendet."
       },
       "functionCall": {
         "label": "Funktionsaufrufe",

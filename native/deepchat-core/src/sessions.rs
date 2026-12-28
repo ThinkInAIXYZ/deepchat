@@ -2437,6 +2437,30 @@ impl SessionService {
             "videos.generate" => Some(self.handle_videos_generate(input).await),
 
             // === Audio Transcription (K04 — exact routes!) ===
+            "models.transcribeAudio" => {
+                let audio = input
+                    .get("audioBase64")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if audio.is_empty()
+                    || audio.len() > 15_000_000
+                    || input.get("mimeType").and_then(Value::as_str).is_none()
+                    || ["modelId", "providerId"]
+                        .iter()
+                        .any(|key| input[*key].as_str().is_none_or(|id| id.trim().is_empty()))
+                    || input.get("filename").is_some_and(|v| {
+                        v.as_str()
+                            .is_none_or(|name| name.is_empty() || name.chars().count() > 255)
+                    })
+                {
+                    return Some(Err("Invalid audio payload or MIME type".into()));
+                }
+                Some(
+                    self.handle_audio_transcribe_upload(input)
+                        .await
+                        .map(|result| json!({"text": result["text"]})),
+                )
+            }
             "audio.transcribeUpload" => Some(self.handle_audio_transcribe_upload(input).await),
             "audio.transcribeArtifact" => Some(self.handle_audio_transcribe_artifact(input).await),
 
@@ -5536,6 +5560,12 @@ impl SessionService {
         if bytes.len() > AUDIO_TRANSCRIPTION_MAX_INPUT_BYTES {
             return Err("audio payload exceeds 25 MB limit".into());
         }
+        if mime_type.len() > 255
+            || !mime_type.to_ascii_lowercase().starts_with("audio/")
+            || mime_type.chars().any(char::is_control)
+        {
+            return Err("Invalid audio MIME type".into());
+        }
         let (base, secret, headers) = self.resolve_provider_http_target(provider_id).await?;
         let boundary = format!("----DeepChatBoundary{}", uuid::Uuid::new_v4().simple());
         let body = build_multipart_audio_body(&boundary, model_id, filename, mime_type, bytes);
@@ -5563,11 +5593,22 @@ impl SessionService {
                 txt.chars().take(400).collect::<String>()
             ));
         }
-        let raw_text = resp.text().await.unwrap_or_default();
-        let extracted = serde_json::from_str::<Value>(&raw_text)
-            .ok()
-            .and_then(|v| v.get("text").and_then(Value::as_str).map(String::from))
-            .unwrap_or(raw_text);
+        let raw_text = resp
+            .text()
+            .await
+            .map_err(|e| format!("audio transcription response failed: {e}"))?;
+        let extracted = match serde_json::from_str::<Value>(&raw_text) {
+            Ok(Value::Object(obj)) => obj
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or("audio transcription response missing text")?
+                .to_owned(),
+            Ok(Value::String(text)) => text,
+            _ if raw_text.trim_start().starts_with(['{', '[']) => {
+                return Err("invalid audio transcription response".into());
+            }
+            _ => raw_text,
+        };
         let truncated = extracted.chars().count() > AUDIO_TRANSCRIPTION_MAX_TEXT_CHARS;
         let final_text: String = if truncated {
             extracted
@@ -5600,8 +5641,8 @@ impl SessionService {
             .and_then(Value::as_str)
             .unwrap_or("audio.wav");
         let b64 = input
-            .get("dataBase64")
-            .or_else(|| input.get("audioBase64"))
+            .get("audioBase64")
+            .or_else(|| input.get("dataBase64"))
             .or_else(|| input.get("contentBase64"))
             .and_then(Value::as_str)
             .ok_or_else(|| "audio.transcribeUpload requires uploaded audio bytes".to_string())?;

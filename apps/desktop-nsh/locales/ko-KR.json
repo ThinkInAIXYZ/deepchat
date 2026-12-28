@@ -3946,7 +3946,7 @@
         "resetToDefault": "기본값으로 재설정",
         "saveConfig": "구성 저장",
         "speechRecognition": {
-          "description": "이 모델에서 로컬 음성 인식을 통한 텍스트 입력을 허용할지 제어합니다.",
+          "description": "음성을 텍스트로 변환하기 위해 선택한 제공업체로 전송합니다.",
           "label": "음성 인식"
         },
         "temperature": {

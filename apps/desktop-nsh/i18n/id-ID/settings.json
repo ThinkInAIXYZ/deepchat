@@ -995,7 +995,7 @@
       },
       "speechRecognition": {
         "label": "pengenalan suara",
-        "description": "Mengontrol apakah model ini mengizinkan konversi ke input teks melalui pengenalan ucapan asli."
+        "description": "Audio dikirim ke penyedia yang dipilih untuk ditranskripsikan."
       },
       "functionCall": {
         "label": "panggilan fungsi",

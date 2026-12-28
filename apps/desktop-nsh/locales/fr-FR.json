@@ -3946,7 +3946,7 @@
         "resetToDefault": "Réinitialiser à la valeur par défaut",
         "saveConfig": "Enregistrer la configuration",
         "speechRecognition": {
-          "description": "Contrôle si ce modèle autorise la saisie vocale avec transcription locale en texte.",
+          "description": "L’audio est envoyé au fournisseur sélectionné pour transcription.",
           "label": "Reconnaissance vocale"
         },
         "temperature": {

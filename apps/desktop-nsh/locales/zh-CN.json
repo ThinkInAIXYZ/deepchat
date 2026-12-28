@@ -3946,7 +3946,7 @@
         "resetToDefault": "重置为默认",
         "saveConfig": "保存配置",
         "speechRecognition": {
-          "description": "控制此模型是否允许通过本地语音识别转成文字输入。",
+          "description": "音频将发送给所选服务商转写成文字。",
           "label": "语音识别"
         },
         "temperature": {

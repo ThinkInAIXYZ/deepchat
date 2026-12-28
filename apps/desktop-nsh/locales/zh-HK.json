@@ -3946,7 +3946,7 @@
         "resetToDefault": "重置為默認",
         "saveConfig": "保存配置",
         "speechRecognition": {
-          "description": "控制此模型是否允許透過本地語音辨識轉成文字輸入。",
+          "description": "音訊會傳送至所選服務供應商以轉錄為文字。",
           "label": "語音辨識"
         },
         "temperature": {

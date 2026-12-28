@@ -184,6 +184,9 @@ export function ProvidersPage() {
   const newModelVision = signal(false)
   const newModelFunctionCall = signal(true)
   const newModelReasoning = signal(false)
+  const newModelSpeechRecognition = signal(false)
+  const editingCatalogModel = signal(false)
+  let editingConfig: ModelConfig | null = null
   const savingModel = signal(false)
   const modelFormError = signal<string | null>(null)
 
@@ -726,6 +729,9 @@ export function ProvidersPage() {
   // H08: Open Add or Edit custom model modal with real capacity & capability parameters
   const openAddModelDialog = () => {
     editingModelOriginalId.set(null)
+    editingConfig = null
+    editingCatalogModel.set(false)
+    newModelSpeechRecognition.set(false)
     newModelId.set('')
     newModelName.set('')
     newModelType.set(ModelType.Chat)
@@ -743,6 +749,9 @@ export function ProvidersPage() {
     if (!provider) return
     const initialLimits = resolveModelTokenLimits(model.contextLength, model.maxTokens)
     editingModelOriginalId.set(model.id)
+    editingConfig = null
+    editingCatalogModel.set(!model.isCustom)
+    newModelSpeechRecognition.set(false)
     newModelId.set(model.id)
     newModelName.set(model.name)
     newModelType.set(model.type ?? ModelType.Chat)
@@ -752,12 +761,13 @@ export function ProvidersPage() {
     newModelFunctionCall.set(model.functionCall !== false)
     newModelReasoning.set(Boolean(model.reasoning))
     modelFormError.set(null)
-    addModelOpen.set(true)
-
     if (coreStatus().state === 'ready') {
       try {
         const cfg = await createModelClient().getModelConfig(model.id, provider.id)
-        if (cfg && editingModelOriginalId() === model.id) {
+        if (activeProvider()?.id !== provider.id || editingModelOriginalId() !== model.id) return
+        if (cfg) {
+          editingConfig = cfg as ModelConfig
+          newModelSpeechRecognition.set(cfg.speechRecognition === true)
           const cfgLimits = resolveModelTokenLimits(cfg.contextLength, cfg.maxTokens)
           newModelContextLength.set(String(cfgLimits.contextLength))
           newModelMaxTokens.set(String(cfgLimits.maxTokens))
@@ -767,9 +777,11 @@ export function ProvidersPage() {
           newModelReasoning.set(Boolean(cfg.reasoning))
         }
       } catch {
-        // Keep hydrated metadata values if config read fails
+        pushToast({ title: tr('common.error.requestFailed'), tone: 'error' })
+        return
       }
     }
+    addModelOpen.set(true)
   }
 
   const handleSaveCustomModel = async () => {
@@ -824,6 +836,8 @@ export function ProvidersPage() {
       type: newModelType()
     }
     const modelConfig: ModelConfig = {
+      ...editingConfig,
+      speechRecognition: newModelSpeechRecognition(),
       contextLength: ctxLen,
       maxTokens: maxTok,
       vision: newModelVision(),
@@ -832,17 +846,22 @@ export function ProvidersPage() {
       type: newModelType(),
       isUserDefined: true
     }
+    if (editingConfig?.maxTokens !== maxTok) delete modelConfig.derivedMaxTokens
 
     savingModel.set(true)
     modelFormError.set(null)
     try {
       if (coreStatus().state === 'ready') {
-        await createModelClient().saveCustomModel(
-          provider.id,
-          originalId ?? undefined,
-          modelMeta,
-          modelConfig
-        )
+        if (editingCatalogModel()) {
+          await createModelClient().setModelConfig(mid, provider.id, modelConfig)
+        } else {
+          await createModelClient().saveCustomModel(
+            provider.id,
+            originalId ?? undefined,
+            modelMeta,
+            modelConfig
+          )
+        }
         await hydrateProviderDetail(provider)
         await loadModelCatalog()
       } else {
@@ -1423,14 +1442,16 @@ export function ProvidersPage() {
                             </Text>
                           </View>
                           <View class="flex-row items-center gap-1.5 shrink-0">
+                            <Button
+                              testID={`provider-edit-model-${model().id}`}
+                              variant="ghost"
+                              size="icon"
+                              icon="pencil"
+                              disabled={!model().isCustom && coreStatus().state !== 'ready'}
+                              accessibilityLabel={`${tr('common.edit')} ${model().id}`}
+                              onPress={() => void openEditModelDialog(model())}
+                            />
                             <If when={Boolean(model().isCustom)}>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                icon="pencil"
-                                accessibilityLabel={`Edit ${model().id}`}
-                                onPress={() => void openEditModelDialog(model())}
-                              />
                               <Button
                                 variant="ghost"
                                 size="icon"
@@ -1572,20 +1593,25 @@ export function ProvidersPage() {
       >
         <View class="gap-3">
           <If when={modelFormError()}>{(err) => <InlineError message={err()} />}</If>
-          <Input
-            testID="custom-model-id-input"
-            label={tr('settings.model.form.id.label')}
-            value={newModelId()}
-            placeholder="gpt-5-mini"
-            onChange={(v) => newModelId.set(v)}
-          />
-          <Input
-            testID="custom-model-name-input"
-            label={tr('promptSetting.name')}
-            value={newModelName()}
-            placeholder="GPT-5 Mini"
-            onChange={(v) => newModelName.set(v)}
-          />
+          <If when={editingCatalogModel()}>
+            <Text class="font-mono text-sm truncate">{newModelId()}</Text>
+          </If>
+          <If when={!editingCatalogModel()}>
+            <Input
+              testID="custom-model-id-input"
+              label={tr('settings.model.form.id.label')}
+              value={newModelId()}
+              placeholder="gpt-5-mini"
+              onChange={(v) => newModelId.set(v)}
+            />
+            <Input
+              testID="custom-model-name-input"
+              label={tr('promptSetting.name')}
+              value={newModelName()}
+              placeholder="GPT-5 Mini"
+              onChange={(v) => newModelName.set(v)}
+            />
+          </If>
           <Select
             testID="custom-model-type-select"
             label={tr('settings.model.modelConfig.type.label')}
@@ -1633,6 +1659,17 @@ export function ProvidersPage() {
             label={tr('settings.model.modelConfig.reasoning.label')}
             control={
               <Switch checked={newModelReasoning()} onChange={(v) => newModelReasoning.set(v)} />
+            }
+          />
+          <SettingsFieldRow
+            label={tr('settings.model.modelConfig.speechRecognition.label')}
+            control={
+              <Switch
+                testID="model-speech-recognition"
+                accessibilityLabel={tr('settings.model.modelConfig.speechRecognition.label')}
+                checked={newModelSpeechRecognition()}
+                onChange={(v) => newModelSpeechRecognition.set(v)}
+              />
             }
           />
         </View>

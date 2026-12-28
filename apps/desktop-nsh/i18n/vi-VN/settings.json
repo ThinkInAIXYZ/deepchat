@@ -979,7 +979,7 @@
       "editTitle": "Chỉnh sửa cấu hình mô hình - {name}",
       "speechRecognition": {
         "label": "Nhận dạng giọng nói",
-        "description": "Kiểm soát xem mô hình này có cho phép nhập giọng nói bằng tính năng chuyển lời nói thành văn bản cục bộ hay không."
+        "description": "Âm thanh được gửi đến nhà cung cấp đã chọn để chuyển thành văn bản."
       },
       "functionCall": {
         "description": "Model có hỗ trợ các lệnh gọi hàm nguyên bản hay không (DeepChat sẽ tự động mô phỏng các lệnh gọi hàm sau khi tắt tùy chọn này)",

@@ -995,7 +995,7 @@
       },
       "speechRecognition": {
         "label": "Riconoscimento vocale",
-        "description": "Controlla se questo modello consente input vocale convertito in testo tramite riconoscimento vocale locale."
+        "description": "L’audio viene inviato al fornitore selezionato per la trascrizione."
       },
       "functionCall": {
         "label": "Chiamata funzione",

@@ -3946,7 +3946,7 @@
         "resetToDefault": "Đặt lại về mặc định",
         "saveConfig": "Lưu cấu hình",
         "speechRecognition": {
-          "description": "Kiểm soát xem mô hình này có cho phép nhập giọng nói bằng tính năng chuyển lời nói thành văn bản cục bộ hay không.",
+          "description": "Âm thanh được gửi đến nhà cung cấp đã chọn để chuyển thành văn bản.",
           "label": "Nhận dạng giọng nói"
         },
         "temperature": {

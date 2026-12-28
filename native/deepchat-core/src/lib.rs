@@ -4248,6 +4248,18 @@ rl.on('line', (line) => {
                 }),
             )
             .route(
+                "/v1/audio/transcriptions",
+                post(|headers: axum::http::HeaderMap, body: String| async move {
+                    assert_eq!(headers["authorization"], "Bearer sk-test-img");
+                    if body.contains("invalid-response.webm") {
+                        return axum::Json(json!({"error": "invalid audio"}));
+                    }
+                    assert!(body.contains("name=\"model\"\r\n\r\nwhisper-1"));
+                    assert!(body.contains("filename=\"voice.webm\"\r\nContent-Type: audio/webm\r\n\r\nvoice"));
+                    axum::Json(json!({"text":"hello", "duration":2}))
+                }),
+            )
+            .route(
                 "/v1/images/generations",
                 post(move |_body: String| async move {
                     axum::Json(json!({
@@ -4277,6 +4289,31 @@ rl.on('line', (line) => {
                 None,
             )
             .unwrap();
+
+        let mut audio = json!({
+            "providerId":"openai", "modelId":"whisper-1", "audioBase64":"dm9pY2U=",
+            "mimeType":"audio/webm","filename":"voice.webm"
+        });
+        assert_eq!(
+            core.handle_route("models.transcribeAudio", &audio, 1)
+                .await
+                .unwrap(),
+            json!({"text":"hello"})
+        );
+        audio["filename"] = json!("invalid-response.webm");
+        assert!(
+            core.handle_route("models.transcribeAudio", &audio, 1)
+                .await
+                .unwrap_err()
+                .contains("missing text")
+        );
+        audio["mimeType"] = json!("text/plain");
+        assert!(
+            core.handle_route("models.transcribeAudio", &audio, 1)
+                .await
+                .unwrap_err()
+                .contains("MIME")
+        );
 
         let created = core
             .handle_route(

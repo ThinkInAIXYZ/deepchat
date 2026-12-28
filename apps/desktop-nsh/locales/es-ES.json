@@ -3946,7 +3946,7 @@
         "resetToDefault": "Restablecer los valores predeterminados",
         "saveConfig": "Guardar configuración",
         "speechRecognition": {
-          "description": "Controla si este modelo permite la entrada de voz con transcripción local de voz a texto.",
+          "description": "El audio se envía al proveedor seleccionado para su transcripción.",
           "label": "Reconocimiento de voz"
         },
         "temperature": {

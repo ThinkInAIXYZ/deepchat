@@ -3946,7 +3946,7 @@
         "resetToDefault": "Reset to default",
         "saveConfig": "Save configuration",
         "speechRecognition": {
-          "description": "Controls whether this model allows voice input with local speech-to-text transcription.",
+          "description": "Audio is sent to the selected provider for transcription.",
           "label": "Speech Recognition"
         },
         "temperature": {

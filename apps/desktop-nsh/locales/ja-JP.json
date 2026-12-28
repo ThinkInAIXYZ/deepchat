@@ -3946,7 +3946,7 @@
         "resetToDefault": "デフォルトにリセットします",
         "saveConfig": "構成を保存します",
         "speechRecognition": {
-          "description": "このモデルでローカル音声認識によるテキスト入力を許可するかどうかを制御します。",
+          "description": "文字起こしのため、音声は選択したプロバイダーに送信されます。",
           "label": "音声認識"
         },
         "temperature": {

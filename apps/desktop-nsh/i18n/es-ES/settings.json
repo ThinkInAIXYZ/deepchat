@@ -995,7 +995,7 @@
       },
       "speechRecognition": {
         "label": "Reconocimiento de voz",
-        "description": "Controla si este modelo permite la entrada de voz con transcripción local de voz a texto."
+        "description": "El audio se envía al proveedor seleccionado para su transcripción."
       },
       "functionCall": {
         "label": "Llamadas a funciones",

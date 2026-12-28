@@ -3946,7 +3946,7 @@
         "resetToDefault": "אפס לברירת מחדל",
         "saveConfig": "שמור תצורה",
         "speechRecognition": {
-          "description": "קובע אם המודל הזה מאפשר קלט קולי עם המרה מקומית מדיבור לטקסט.",
+          "description": "השמע נשלח לתמלול אצל הספק שנבחר.",
           "label": "זיהוי דיבור"
         },
         "temperature": {
